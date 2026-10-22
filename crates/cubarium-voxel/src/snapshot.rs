@@ -285,7 +285,7 @@ mod tests {
             !world.material[i].is_solid(),
             "the fixture's (1, 2, 0) must be air"
         );
-        world.material[i] = crate::Material::Soil;
+        std::sync::Arc::make_mut(&mut world.material)[i] = crate::Material::Soil;
         let err = World::load(&world.save()).expect_err("the buckets miss the new soil");
         assert!(format!("{err:#}").contains("do not match"), "{err:#}");
     }

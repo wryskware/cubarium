@@ -1124,3 +1124,45 @@ fn the_controller_stage_reads_and_chooses_the_same_on_one_thread_and_four() {
         assert!(read[f.index()] > 0, "no {} observation was read", f.name());
     }
 }
+
+/// Sparse counts must preserve both live views while overlapping bodies separate,
+/// cross the x seam, disappear, and the same scratch is reused for another world.
+#[test]
+fn the_live_grid_sparse_counts_match_crowds_across_the_seam() {
+    let (world, flora, mut fauna) = landscape(31);
+    let template = fauna.animals()[0].clone();
+    fauna.lane(|cx| {
+        cx.animals.retain(|_| false);
+        for k in 0..48 {
+            let mut animal = template.clone();
+            animal.id = k + 1;
+            animal.pose.x = if k % 2 == 0 { 0.05 * V } else { (f64::from(W) - 0.05) * V };
+            animal.pose.z = 3.5 * V;
+            cx.animals.insert(animal);
+        }
+    });
+    let mut live = senses::LiveGrid::default();
+    let check = |live: &mut senses::LiveGrid, world: &World, flora: &Flora, fauna: &Fauna| {
+        let (v, fv, av) = (world.view(), flora.view(), fauna.view());
+        live.refresh(&v, &fv, &av, 1, (true, true));
+        let observers: Vec<_> = av.animals.iter().map(|a| a.id).chain([u64::MAX]).collect();
+        for (flavour, volume) in [(senses::Flavour::Flat, false), (senses::Flavour::Volume, true)] {
+            let dense = senses::build_occupancy_as(&v, &fv, &av, true, None, volume);
+            assert_same_cells(&v, &live.view(&v, flavour), &dense, &observers);
+        }
+    };
+    check(&mut live, &world, &flora, &fauna);
+    fauna.lane(|cx| {
+        for (k, a) in cx.animals.iter_mut().enumerate() {
+            a.pose.x = (k % 8) as f64 * V + 0.1 * V;
+            a.pose.y_m += (k % 3) as f64 * V;
+        }
+    });
+    check(&mut live, &world, &flora, &fauna);
+    for remaining in [24, 1, 0] {
+        fauna.lane(|cx| cx.animals.retain(|a| a.id <= remaining));
+        check(&mut live, &world, &flora, &fauna);
+    }
+    let (other, plants, animals) = landscape(19);
+    check(&mut live, &other, &plants, &animals);
+}

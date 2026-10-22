@@ -1505,13 +1505,13 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
 pub(crate) struct OpenAir {
     width: usize,
     height: usize,
-    comp: Vec<u32>,
-    open: u32,
+    cells: usize,
+    open: Vec<u64>,
 }
 
 impl std::fmt::Debug for OpenAir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OpenAir {{ cells: {}, open: {} }}", self.comp.len(), self.open)
+        write!(f, "OpenAir {{ cells: {} }}", self.cells)
     }
 }
 
@@ -1533,48 +1533,73 @@ impl OpenAir {
             let base = y as f64 * v;
             base <= top + band_max_m + EPS && base + EPS >= top + water
         };
-        let mut comp = vec![u32::MAX; w * h * d];
-        let mut sizes: Vec<u64> = Vec::new();
+        let cells = w * h * d;
+        let mut visited = vec![0u64; cells.div_ceil(64)];
         let mut stack = Vec::new();
+        // Keep only membership, not component labels. A second flood from the winning
+        // seed avoids retaining a world-sized list of that component's cells.
+        let mut flood = |seed: usize, bits: &mut [u64], allowed: Option<&[u64]>| {
+            bits[seed / 64] |= 1 << (seed % 64);
+            stack.push(seed);
+            let mut n = 0usize;
+            while let Some(k) = stack.pop() {
+                n += 1;
+                let (x, y, z) = (k % w, k / w % h, k / w / h);
+                let mut visit = |a: usize, b: usize, cc: usize| {
+                    let k = idx(a, b, cc);
+                    let mask = 1 << (k % 64);
+                    if bits[k / 64] & mask == 0
+                        && allowed.map_or_else(|| air(a, b, cc), |air| air[k / 64] & mask != 0)
+                    {
+                        bits[k / 64] |= mask;
+                        stack.push(k);
+                    }
+                };
+                visit((x + 1) % w, y, z);
+                visit((x + w - 1) % w, y, z);
+                if y + 1 < h {
+                    visit(x, y + 1, z);
+                }
+                if y > 0 {
+                    visit(x, y - 1, z);
+                }
+                if z + 1 < d {
+                    visit(x, y, z + 1);
+                }
+                if z > 0 {
+                    visit(x, y, z - 1);
+                }
+            }
+            n
+        };
+        let mut largest = 0;
+        let mut seed = None;
         for z in 0..d {
             for y in 0..h {
                 for x in 0..w {
-                    if comp[idx(x, y, z)] != u32::MAX || !air(x, y, z) {
+                    let k = idx(x, y, z);
+                    if visited[k / 64] & (1 << (k % 64)) != 0 || !air(x, y, z) {
                         continue;
                     }
-                    let id = sizes.len() as u32;
-                    comp[idx(x, y, z)] = id;
-                    stack.push((x, y, z));
-                    let mut n = 0u64;
-                    while let Some((x, y, z)) = stack.pop() {
-                        n += 1;
-                        let mut visit = |a: usize, b: usize, cc: usize, stack: &mut Vec<(usize, usize, usize)>| {
-                            if comp[idx(a, b, cc)] == u32::MAX && air(a, b, cc) {
-                                comp[idx(a, b, cc)] = id;
-                                stack.push((a, b, cc));
-                            }
-                        };
-                        visit((x + 1) % w, y, z, &mut stack);
-                        visit((x + w - 1) % w, y, z, &mut stack);
-                        if y + 1 < h {
-                            visit(x, y + 1, z, &mut stack);
-                        }
-                        if y > 0 {
-                            visit(x, y - 1, z, &mut stack);
-                        }
-                        if z + 1 < d {
-                            visit(x, y, z + 1, &mut stack);
-                        }
-                        if z > 0 {
-                            visit(x, y, z - 1, &mut stack);
-                        }
+                    let n = flood(k, &mut visited, None);
+                    // max_by_key selected the last component when sizes tied.
+                    if n >= largest {
+                        largest = n;
+                        seed = Some(k);
                     }
-                    sizes.push(n);
                 }
             }
         }
-        let open = (0..sizes.len()).max_by_key(|&k| sizes[k]).map_or(u32::MAX, |k| k as u32);
-        OpenAir { width: w, height: h, comp, open }
+        let mut open = vec![0u64; visited.len()];
+        if let Some(seed) = seed {
+            flood(seed, &mut open, Some(&visited));
+        }
+        OpenAir {
+            width: w,
+            height: h,
+            cells,
+            open,
+        }
     }
 
     /// Whether the air cell over support face `site` is in the open air.
@@ -1585,13 +1610,187 @@ impl OpenAir {
     /// Whether the air cell `(x, y, z)` is part of the open air.
     pub(crate) fn cell_is_open(&self, x: u32, y: u32, z: u32) -> bool {
         let y = y as usize;
-        if y >= self.height || self.open == u32::MAX {
+        if y >= self.height {
             return false;
         }
         let k = (z as usize * self.height + y) * self.width + x as usize;
-        self.comp.get(k).is_some_and(|&c| c == self.open)
+        k < self.cells && self.open[k / 64] & (1 << (k % 64)) != 0
     }
 }
 
+crate::memory::owner!(OpenAir { vectors [open] maps [] fields [] });
 
-crate::memory::owner!(OpenAir { vectors [comp] maps [] fields [] });
+#[cfg(test)]
+mod open_air_bits_tests {
+    use super::*;
+    struct DenseOpenAir {
+        width: usize,
+        height: usize,
+        comp: Vec<u32>,
+        open: u32,
+    }
+
+    impl std::fmt::Debug for DenseOpenAir {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "DenseOpenAir {{ cells: {}, open: {} }}",
+                self.comp.len(),
+                self.open
+            )
+        }
+    }
+
+    impl DenseOpenAir {
+        fn build(view: &VoxelView<'_>, band_max_m: f64) -> DenseOpenAir {
+            let c = view.config;
+            let v = c.voxel_m;
+            let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
+            let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
+            let air = |x: usize, y: usize, z: usize| -> bool {
+                if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
+                    return false;
+                }
+                let Some(s) = view.highest_support_in(x as i64, z as u32, 0, (y - 1) as u32) else {
+                    return false;
+                };
+                let top = surface_m(s, v);
+                let water = view.standing_depth_m(x as i64, s, z as u32);
+                let base = y as f64 * v;
+                base <= top + band_max_m + EPS && base + EPS >= top + water
+            };
+            let mut comp = vec![u32::MAX; w * h * d];
+            let mut sizes: Vec<u64> = Vec::new();
+            let mut stack = Vec::new();
+            for z in 0..d {
+                for y in 0..h {
+                    for x in 0..w {
+                        if comp[idx(x, y, z)] != u32::MAX || !air(x, y, z) {
+                            continue;
+                        }
+                        let id = sizes.len() as u32;
+                        comp[idx(x, y, z)] = id;
+                        stack.push((x, y, z));
+                        let mut n = 0u64;
+                        while let Some((x, y, z)) = stack.pop() {
+                            n += 1;
+                            let mut visit = |a: usize, b: usize, cc: usize, stack: &mut Vec<(usize, usize, usize)>| {
+                            if comp[idx(a, b, cc)] == u32::MAX && air(a, b, cc) {
+                                comp[idx(a, b, cc)] = id;
+                                stack.push((a, b, cc));
+                            }
+                        };
+                            visit((x + 1) % w, y, z, &mut stack);
+                            visit((x + w - 1) % w, y, z, &mut stack);
+                            if y + 1 < h {
+                                visit(x, y + 1, z, &mut stack);
+                            }
+                            if y > 0 {
+                                visit(x, y - 1, z, &mut stack);
+                            }
+                            if z + 1 < d {
+                                visit(x, y, z + 1, &mut stack);
+                            }
+                            if z > 0 {
+                                visit(x, y, z - 1, &mut stack);
+                            }
+                        }
+                        sizes.push(n);
+                    }
+                }
+            }
+            let open = (0..sizes.len())
+                .max_by_key(|&k| sizes[k])
+                .map_or(u32::MAX, |k| k as u32);
+            DenseOpenAir {
+                width: w,
+                height: h,
+                comp,
+                open,
+            }
+        }
+
+        /// Whether the air cell over support face `site` is in the open air.
+        fn over_face_is_open(&self, site: Site) -> bool {
+            self.cell_is_open(site.x, site.y + 1, site.z)
+        }
+
+        /// Whether the air cell `(x, y, z)` is part of the open air.
+        fn cell_is_open(&self, x: u32, y: u32, z: u32) -> bool {
+            let y = y as usize;
+            if y >= self.height || self.open == u32::MAX {
+                return false;
+            }
+            let k = (z as usize * self.height + y) * self.width + x as usize;
+            self.comp.get(k).is_some_and(|&c| c == self.open)
+        }
+    }
+
+    fn parity(world: &cubarium_voxel::World) {
+        let view = world.view();
+        for band in [0.0, 0.25, 0.75, 4.0] {
+            let dense = DenseOpenAir::build(&view, band);
+            let bits = OpenAir::build(&view, band);
+            for z in 0..=view.config.depth {
+                for y in 0..=view.config.height {
+                    for x in 0..view.config.width {
+                        assert_eq!(
+                            bits.cell_is_open(x, y, z),
+                            dense.cell_is_open(x, y, z),
+                            "cell ({x},{y},{z}), band {band}"
+                        );
+                        let site = Site { x, y, z };
+                        assert_eq!(bits.over_face_is_open(site), dense.over_face_is_open(site));
+                    }
+                }
+            }
+            assert_eq!(bits.open.len(), bits.cells.div_ceil(64));
+        }
+    }
+
+    #[test]
+    fn open_air_bits_match_dense_caves_overhangs_seam_edges_and_digs() {
+        use cubarium_voxel::{Command, Config, Material, World};
+        let mut world = World::empty(Config {
+            width: 9,
+            height: 8,
+            depth: 5,
+            voxel_m: 0.25,
+            ..Config::default()
+        });
+        parity(&world); // no supported air
+        for z in 0..5 {
+            for y in 1..8 {
+                for x in 0..9 {
+                    // Floor, roof, and walls: isolated rooms, an overhang, a room
+                    // connected only through the x seam, and bounded z edges.
+                    if y == 1 || y == 5 || x == 2 || x == 6 || z == 2 {
+                        world.apply(Command::SetMaterial {
+                            x,
+                            y,
+                            z,
+                            material: Material::Rock,
+                        });
+                    }
+                }
+            }
+        }
+        parity(&world); // equal-sized enclosed rooms also exercise ties
+        world.apply(Command::AddWater {
+            x: 0,
+            y: 2,
+            z: 0,
+            volume_m3: 0.25f64.powi(3),
+        });
+        parity(&world);
+        for (x, y, z) in [(2, 3, 0), (6, 3, 4), (0, 5, 0), (8, 5, 4), (4, 3, 2)] {
+            world.apply(Command::SetMaterial {
+                x,
+                y,
+                z,
+                material: Material::Air,
+            });
+            parity(&world);
+        }
+    }
+}
