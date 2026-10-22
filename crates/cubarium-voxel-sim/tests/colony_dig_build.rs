@@ -160,3 +160,59 @@ fn a_crew_builds_a_shelter_from_stored_stone() {
     assert!(alive(&sim, a) && alive(&sim, b));
     closes(&sim);
 }
+
+/// Soil cells of the world (every column, the layers a dig or dump here can touch).
+fn soil_in_world(sim: &Sim) -> u64 {
+    let c = sim.world().config().clone();
+    let mut n = 0;
+    for z in 0..c.depth {
+        for y in 0..=FLOOR + 2 {
+            for x in 0..c.width {
+                n += u64::from(sim.world().view().material_at(i64::from(x), y, z) == Material::Soil);
+            }
+        }
+    }
+    n
+}
+
+/// Soil cells the colony holds, every holder (stores, loose, blueprints, ops, hands).
+fn soil_held(sim: &Sim) -> u64 {
+    let h = cubarium_voxel_colony::holdings(sim.fauna(), sim.flora().config());
+    u64::try_from(h.cells[Material::Soil as usize]).expect("never negative")
+}
+
+/// **A dug bank's spoil is conserved exactly through two-cell loads to a dump** (DIG-CLOSE).
+/// Four soil cells are dug with a load of two cells; each load is dumped one cell an op, the
+/// rest going back to the hands. Hand-worked: the world's soil plus the colony's soil is the
+/// same before and after (no cell made or lost), the four dug cells are air, all four are in
+/// the dump (nothing is left in the hands or loose once the colonist is idle), and the books
+/// close. A committed dump that dropped the load's second cell would leave two dump cells empty
+/// and two cells short.
+#[test]
+fn a_dug_bank_dumped_in_two_cell_loads_conserves_every_cell() {
+    let mut config = config();
+    config.settlement.dig.load_cells = 2;
+    let mut sim = Sim::new(world(), Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+    let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).expect("a colonist");
+    let total = soil_in_world(&sim);
+    let bank = vec![[14, FLOOR, 10], [15, FLOOR, 10], [14, FLOOR, 11], [15, FLOOR, 11]];
+    let dump: Vec<[u32; 3]> = (0..4).map(|k| [8 + k, FLOOR + 1, 16]).collect();
+    dig::designate_dig(sim.fauna_mut(), bank.clone()).unwrap();
+    dig::designate_dump(sim.fauna_mut(), dump.clone()).unwrap();
+    for _ in 0..3000 {
+        sim.step();
+        let idle = cubarium_voxel_colony::colonist(sim.fauna(), id).is_some_and(|(_, j, c, _)| j.kind == cubarium_voxel_colony::JobKind::Idle && c.load.is_none());
+        if idle && bank.iter().all(|&c| material(&sim, c) == Material::Air) {
+            break;
+        }
+        assert_eq!(soil_in_world(&sim) + soil_held(&sim), total, "soil conserved at tick {}", sim.world().tick());
+    }
+    for &c in &bank {
+        assert_eq!(material(&sim, c), Material::Air, "bank cell {c:?} dug");
+    }
+    let dumped = dump.iter().filter(|&&c| material(&sim, c) == Material::Soil).count();
+    assert_eq!(dumped, 4, "every dug cell is in the dump");
+    assert_eq!(soil_held(&sim), 0, "nothing left in the hands or loose");
+    assert_eq!(soil_in_world(&sim), total);
+    closes(&sim);
+}
