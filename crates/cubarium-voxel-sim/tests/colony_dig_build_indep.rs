@@ -575,6 +575,77 @@ fn a_digger_never_stands_on_the_cell_it_digs() {
     closes(&sim);
 }
 
+/// **A dig is assigned when any of its cells has a standing face the colonist can reach, even
+/// if its first-listed cell has none.** A 9 × 9 rock block rises `RISE` cells off the floor,
+/// taller than the colonist's step up and its step down, so its top is a walking component of
+/// its own. The designation lists first a cell in the middle of the block's top (every face
+/// within `reach_m` of it is on the block top) and then the top cell of the block's west edge
+/// (a floor face beside the block is within reach: horizontally one cell, vertically
+/// `RISE` cells less one, inside twice the reach). A colonist on the floor west of the block
+/// takes the dig and digs the edge cell from the floor; the middle cell stays. Catches the
+/// assignment testing reach from the first cell's approach (a block-top face): it counted the
+/// dig unreachable and the colonist idled forever.
+#[test]
+fn a_dig_whose_first_cell_is_out_of_reach_is_still_taken_for_a_cell_in_reach() {
+    const RISE: u32 = 6;
+    let top = FLOOR + RISE;
+    let (x0, x1, z0, z1) = (16, 24, 8, 16);
+    let mut cfg = config();
+    cfg.settlement.reach_m = 0.4;
+    cfg.settlement.work_search_steps = 64;
+    {
+        let c = &mut cfg.founders[Founder::Colonist.index()];
+        c.step_up_m = 0.25;
+        c.step_down_m = 0.5;
+        c.climbs_walls = false;
+    }
+    let limits = cfg.founder(Founder::Colonist).step_limits(V);
+    assert!(RISE > limits.up && RISE > limits.down, "the block is taller than a step either way: {limits:?}");
+    let reach = cfg.settlement.reach_m;
+    let mut w = world(40, 24);
+    for z in z0..=z1 {
+        for x in x0..=x1 {
+            for y in FLOOR + 1..=top {
+                w.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
+            }
+        }
+    }
+    let mut sim = sim_of(w, Flora::new(FloraConfig::default()), cfg);
+    let id = sim.spawn_colonist(At::Face { x: 12, y: FLOOR, z: 12 }, 0.0).expect("a colonist");
+    let middle = [(x0 + x1) / 2, top, 12];
+    let edge = [x0, top, 12];
+    // The geometry the case needs, on the colonist's live graph: the block top is a walking
+    // component apart from the floor; no floor face is within reach of the middle cell; one
+    // floor face is within reach of the edge cell, inside twice the reach vertically.
+    let world_now = sim.world().clone();
+    let g = sim.fauna_mut().probe_routes(&world_now.view(), Founder::Colonist);
+    let (on_top, on_floor) = (g.component_of(Site { x: middle[0], y: top, z: 12 }), g.component_of(Site { x: 12, y: FLOOR, z: 12 }));
+    assert!(on_top.is_some() && on_floor.is_some(), "the block top and the floor are colonist route nodes");
+    assert_ne!(on_top, on_floor, "the block top is a walking component apart from the floor");
+    let floor_within = |c: [u32; 3]| (0..40u32).flat_map(|x| (0..24u32).map(move |z| (x, z))).any(|(x, z)| {
+        let s = Site { x, y: FLOOR, z };
+        g.component_of(s) == on_floor && (f64::from(x) - f64::from(c[0])).hypot(f64::from(z) - f64::from(c[2])) * V <= reach
+    });
+    assert!(!floor_within(middle), "no floor face within reach of the middle cell");
+    assert!(floor_within(edge), "a floor face within reach of the edge cell");
+    assert!(f64::from(top - (FLOOR + 1)) * V <= 2.0 * reach, "the edge cell's bottom within twice the reach of the floor's surface");
+
+    let des = dig::designate_dig(sim.fauna_mut(), vec![middle, edge]).unwrap();
+    let mut taken = false;
+    for _ in 0..(20 * TICK_HZ) {
+        sim.step();
+        taken |= colony::colonist(sim.fauna(), id).is_some_and(|c| c.1.kind == JobKind::Dig && c.1.designation == Some(des));
+        if material(&sim, edge) == Material::Air {
+            break;
+        }
+    }
+    assert!(taken, "the floor colonist took the dig (its edge cell has a standing face in its component)");
+    assert_eq!(material(&sim, edge), Material::Air, "the edge cell was dug from the floor");
+    assert_eq!(material(&sim, middle), Material::Rock, "the middle cell, out of reach, stays");
+    assert!(alive(&sim, id));
+    closes(&sim);
+}
+
 // ------------------------------------------------------------------ blocked reasons
 
 /// **A build with no stone anywhere holds "missing materials" and builds nothing.** One

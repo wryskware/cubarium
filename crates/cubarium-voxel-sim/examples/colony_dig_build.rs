@@ -131,7 +131,33 @@ struct Bank {
     dig: Vec<[u32; 3]>,
 }
 
-fn find_bank(sim: &Sim, max_dig: usize) -> Option<Bank> {
+/// The colonist lineage's walking graph as the world stands, and its largest component: where a
+/// colony set down by the quick can walk to everything it is given (COLONY-STALLS: the bank
+/// picked on seed 1 sat on a 1985-node shelf 3.6 m above the 35978-node ground its colonists
+/// were spawned on, so no dig cell had a standing face they could reach).
+struct Walk {
+    graph: cubarium_voxel_fauna::RouteGraph,
+    largest: Option<cubarium_voxel_fauna::ComponentId>,
+}
+
+impl Walk {
+    fn of(sim: &Sim) -> Walk {
+        let view = sim.world().view();
+        let cfg = sim.fauna().config();
+        let phys = *cfg.founder(Founder::Colonist);
+        let graph = cfg.walking_graph(&cubarium_voxel_fauna::passage_view(&view, Founder::Colonist.passes_doors()), &phys);
+        let largest = graph.sizes().into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(c, _)| c);
+        Walk { graph, largest }
+    }
+
+    /// Whether column `(x, z)`'s top support face is a node of the largest component.
+    fn on(&self, w: &World, x: i64, z: u32) -> bool {
+        let Some(y) = top(w, x, z) else { return false };
+        self.largest.is_some() && self.graph.component_of(cubarium_voxel_flora::Site { x: wrap(w, x), y, z }) == self.largest
+    }
+}
+
+fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk) -> Option<Bank> {
     let w = sim.world();
     let c = w.config();
     let s = sim.fauna().config().settlement.dig.shelter;
@@ -167,6 +193,12 @@ fn find_bank(sim: &Sim, max_dig: usize) -> Option<Bank> {
             if !ok || dig.is_empty() || dig.len() > max_dig {
                 continue;
             }
+            // Its doorstep, its store's floor and its dump patch on the colonists' ground.
+            let store_z = z0.saturating_sub(5);
+            let dump_ok = (0..8u32).all(|dz| (0..8i64).all(|dx| walk.on(w, x0 + ox + 3 + dx, z0 + dz)));
+            if !walk.on(w, step_x, z0 - 1) || !walk.on(w, x0 + ox / 2, store_z) || !dump_ok {
+                continue;
+            }
             if best.as_ref().is_none_or(|(n, _)| dig.len() > *n) {
                 best = Some((dig.len(), Bank { x0, z0, floor, dig }));
             }
@@ -189,7 +221,8 @@ fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(
     while sim.world().tick() < 2 * per_min {
         sim.step();
     }
-    let bank = find_bank(sim, 400).ok_or("no bank found")?;
+    let walk = Walk::of(sim);
+    let bank = find_bank(sim, 400, &walk).ok_or("no bank found with its doorstep, store and dump on the colonists' largest walking component")?;
     let v = sim.world().config().voxel_m;
     let knobs = sim.fauna().config().settlement;
     let s = knobs.dig.shelter;
@@ -219,10 +252,17 @@ fn quick(sim: &mut Sim, out: &mut Out, minutes: u64, colonists: u32) -> Result<(
     let store_at = top(sim.world(), step_x, store_z).ok_or("no store floor")?;
     let store_xm = (f64::from(wrap(sim.world(), step_x)) + 0.5) * v;
     let store = cubarium_voxel_colony::place_store(sim.fauna_mut(), [store_xm, f64::from(store_at + 1) * v, (f64::from(store_z) + 0.5) * v], v, 1000.0)?;
+    // The colonists on the same ground: the columns before the store, row by row, those whose
+    // top face is on the largest component.
     let mut ids = Vec::new();
-    for k in 0..colonists {
-        let x = step_x - 6 + 3 * i64::from(k % 5);
-        let z = store_z.saturating_sub(2 + 3 * (k / 5));
+    let spots: Vec<(i64, u32)> = (0..12u32)
+        .flat_map(|row| (0..5i64).map(move |k| (step_x - 6 + 3 * k, store_z.saturating_sub(2 + 3 * row))))
+        .filter(|&(x, z)| walk.on(sim.world(), x, z))
+        .collect();
+    for (x, z) in spots {
+        if ids.len() >= colonists as usize {
+            break;
+        }
         if let Ok(id) = sim.spawn_colonist(At::Column { x, z }, 0.0) {
             ids.push(id);
         }
@@ -314,11 +354,23 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
     let mut jobs = std::collections::BTreeMap::<&str, u32>::new();
     let mut blocked = std::collections::BTreeMap::<&str, u32>::new();
+    let mut open_reasons = std::collections::BTreeMap::<&str, u64>::new();
+    for d in st.designations.list.iter().filter(|d| d.status == cubarium_voxel_colony::Status::Open) {
+        for (why, count) in cubarium_voxel_colony::Blocked::ALL.iter().zip(d.reasons) {
+            if count > 0 { *open_reasons.entry(why.name()).or_default() += u64::from(count); }
+        }
+    }
+    let mut idle_gates = Vec::new();
     for id in ids {
-        if let Some((_, j, _, _)) = cubarium_voxel_colony::colonist(sim.fauna(), *id) {
+        if let Some((_, j, _, needs)) = cubarium_voxel_colony::colonist(sim.fauna(), *id) {
             *jobs.entry(j.kind.name()).or_default() += 1;
             if let Some(b) = j.blocked {
                 *blocked.entry(b.name()).or_default() += 1;
+            }
+            if j.kind == cubarium_voxel_colony::JobKind::Idle
+                && let Some(a) = sim.fauna().view().animal(*id)
+            {
+                idle_gates.push((*id, a.state, a.eating, needs.fear));
             }
         }
     }
@@ -326,7 +378,7 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     format!(
         "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} store_stone={stone} loose_items={} loose_spoil={loose_spoil} backlog={} \
          flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
-         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?}",
+         colonist_deaths(removed={},fell={}) jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
         ids.len(),
         l.cells_from_world[Material::Rock as usize],
         l.cells_from_world[Material::Soil as usize],
@@ -344,6 +396,8 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
         r.colony_cells,
         deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Removed),
         deaths.departed_founder(Founder::Colonist, cubarium_voxel_fauna::Departure::Fell),
+        cubarium_voxel_colony::pass(sim.fauna()),
+        cubarium_voxel_colony::route_counters(sim.fauna()),
     )
 }
 

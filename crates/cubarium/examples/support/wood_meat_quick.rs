@@ -47,10 +47,36 @@ impl Quick {
 
     fn start(&mut self, sim: &mut Sim, minute: u64) {
         let colonists: Vec<cubarium_voxel_fauna::Animal> = sim.fauna().view().animals.iter().filter(|a| a.founder == Some(Founder::Colonist)).copied().collect();
-        let Some(first) = colonists.first().copied() else { return };
+        if colonists.is_empty() {
+            return;
+        }
         self.started = true;
         let c = sim.world().config().clone();
         let v = c.voxel_m;
+        // COLONY-STALLS: the colonists stand scattered round the lake, some on pockets of the
+        // walking graph (seed 1: the first on 758 nodes, 3.2 m above the 667-node shelf where the
+        // hunt's grazer fell), so the store, the prey and the stand are all taken on the walking
+        // component of the colonist that stands on the largest one: what the colony is given
+        // to work, it can walk between.
+        let walk = {
+            let view = sim.world().view();
+            let cfg = sim.fauna().config();
+            cfg.walking_graph(&cubarium_voxel_fauna::passage_view(&view, Founder::Colonist.passes_doors()), cfg.founder(Founder::Colonist))
+        };
+        let comp_at = |site: cubarium_voxel_flora::Site, x: f64, z: f64| walk.node_near(site, (x, z), 2).map(|i| walk.components[i]);
+        let sizes = walk.sizes();
+        let first = colonists
+            .iter()
+            .copied()
+            .max_by_key(|a| (comp_at(a.site, a.pose.x, a.pose.z).and_then(|k| sizes.get(&k).copied()).unwrap_or(0), std::cmp::Reverse(a.id)))
+            .expect("one colonist");
+        let home = comp_at(first.site, first.pose.x, first.pose.z);
+        eprintln!(
+            "wood_meat_quick: the colony's ground: colonist {} on a walking component of {} nodes (largest {})",
+            first.id,
+            home.and_then(|k| sizes.get(&k).copied()).unwrap_or(0),
+            sizes.values().copied().max().unwrap_or(0)
+        );
         let ring = f64::from(c.width) * v;
         let dist = |x: f64, z: f64| {
             let dx = (x - first.pose.x).rem_euclid(ring);
@@ -67,6 +93,7 @@ impl Quick {
             .animals
             .iter()
             .filter(|a| a.founder == Some(Founder::Browser) && a.body >= birth && a.attached.is_none())
+            .filter(|a| home.is_some() && comp_at(a.site, a.pose.x, a.pose.z) == home)
             .map(|a| (dist(a.pose.x, a.pose.z), a.id))
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some((d, g)) = grazer
@@ -86,6 +113,7 @@ impl Quick {
             .stands
             .iter()
             .filter(|s| s.wood > 0.0)
+            .filter(|s| home.is_some() && comp_at(s.site, (f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v) == home)
             .map(|s| (dist((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v), s.id, s.site, s.wood))
             .filter(|s| s.0 <= RADIUS_M)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -131,9 +159,13 @@ impl Quick {
         }
         let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
         let worst = |a: [f64; 3]| a.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        let mut haul_blocked = BTreeMap::<&str, usize>::new();
+        for why in state.haul_blocked.values() {
+            *haul_blocked.entry(why.name()).or_default() += 1;
+        }
         format!(
             "hunt={} prey_alive={} prey_wound={:.3} prey_gap_m={} strikes={} hits={} dodges={} killed_by_colonist={} butcher_designations={} butcher_done={} carcass_pool={pool:.3} \
-             fell={} store_meat={:.3} store_wood={:.3} loose={} loose_qty={:.3} from_flora={:.3} jobs={jobs:?} colony_res={:.2e} from_flora_res={:.2e} to_flora_res={:.2e} eaten_res={:.2e} cells_off={}",
+             fell={} store_meat={:.3} store_wood={:.3} loose={} loose_qty={:.3} from_flora={:.3} jobs={jobs:?} haul_blocked={haul_blocked:?} colony_res={:.2e} from_flora_res={:.2e} to_flora_res={:.2e} eaten_res={:.2e} cells_off={}",
             status(self.hunt),
             prey.is_some(),
             prey.map_or(0.0, |p| p.wound),
