@@ -2042,6 +2042,11 @@ impl Animals {
 #[path = "hunker_tests.rs"]
 mod hunker_tests;
 
+/// R3-PACKER-TESTS: the sparse grid's part and pose through rebuilds.
+#[cfg(test)]
+#[path = "animal_r3_tests.rs"]
+mod r3_tests;
+
 #[cfg(test)]
 mod tests {
     use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};

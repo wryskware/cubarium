@@ -3002,6 +3002,11 @@ mod tests {
 #[path = "stand_dig_tests.rs"]
 mod dig_tests;
 
+/// R3-PACKER-TESTS: the sparse grid's parts and owners through plants and removals.
+#[cfg(test)]
+#[path = "stand_r3_tests.rs"]
+mod r3_tests;
+
 // Retained CPU allocations; inline fields belong to their enclosing container.
 impl cubarium_voxel::memory::HeapBytes for Stands {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {

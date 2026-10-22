@@ -1908,6 +1908,11 @@ mod sky_planes_tests;
 #[path = "light_sky_planes_indep_tests.rs"]
 mod sky_planes_indep_tests;
 
+/// R3-PACKER-TESTS: the glow set's shared terrain counts.
+#[cfg(test)]
+#[path = "light_r3_tests.rs"]
+mod r3_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
