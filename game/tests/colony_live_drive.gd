@@ -1,0 +1,842 @@
+extends SceneTree
+## **ORDERS-UI-LIVE: the colony HUD on the real loop** — the app shell (main.tscn) with its
+## real session, world view and colony HUD on a loaded world, played by a script: camera
+## moves, brush strokes and clicks sent as mouse and key events (the HUD's own input path),
+## hovers on the marks, the card's dots, log clicks. Everything the HUD shows comes from the
+## session; nothing here edits a colonist's state. Never a window on the screen:
+##
+##   scripts/hidden.sh env CUBARIUM_GODOT_GPU=1 scripts/run-game.sh --resolution 1920x1080 \
+##       --script res://tests/colony_live_drive.gd -- --load WORLD_DIR --plan PLAN.json --out DIR
+##
+## The plan (JSON): `site` (metres: the camera's focus and the dev spawn's point), `camera`
+## (`yaw`, `pitch`, `zoom` applied once the free camera is on), `speed` (the session's),
+## `video_s`, `rate` (sim seconds per video second), `fps`, `auto_stills`, and `steps`, each
+## `{"t": sim seconds after the spawn, "do": ...}` (see `_step`). Times are sim time, so the
+## video plays the same whatever pace the sim keeps on this machine.
+##
+## **The video** is keyed to sim ticks, not wall time: frame k shows the newest picture once
+## the sim has reached the spawn tick + k × rate × 20 / fps (a frame is repeated when the sim
+## jumps past several), piped raw into ffmpeg (x264, yuv444p, crf 12). Stills are the same
+## frames saved as PNG at named moments, with each one's crop box in DIR/marks.json for
+## `python3 game/tests/colony_hud_sheet.py DIR`. DIR/events.json lists every refusal,
+## interruption and impossible order the session reported (tick, colonist, order, reason).
+
+const MainScene := preload("res://main.tscn")
+const Log := preload("res://ui/colony/colony_log.gd")
+const Brush := preload("res://ui/colony/colony_brush.gd")
+const Look := preload("res://ui/colony/colony_look.gd")
+const Dev := preload("res://ui/colony/colony_dev.gd")
+const TICK_HZ := 20.0
+
+var load_dir := ""
+var plan_path := ""
+var out := ""
+var plan := {}
+var main
+var session
+var view
+var hud
+var cursor: Control
+
+var spawn_tick := -1
+var site: Array = []
+var tick := 0
+var voxel_m := 0.125
+var pointer := Vector2(-1, -1)
+var buttons := 0
+var busy := false
+var shot_states := {}
+var boxes := {}
+var marks := {}
+var events: Array = []
+var last_colony := {}
+var _seen_events := {}
+var _next_report := 0.0
+
+# The video.
+var video_s := 180.0
+var rate := 3.0
+var fps := 30
+var frames_written := 0
+var _ff := {}
+var _ff_format := ""
+var _want_still := ""
+var _still_box := []
+var _done := false
+
+
+func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	for i in args.size() - 1:
+		match args[i]:
+			"--load": load_dir = args[i + 1]
+			"--plan": plan_path = args[i + 1]
+			"--out": out = args[i + 1]
+	plan = JSON.parse_string(FileAccess.get_file_as_string(plan_path)) if plan_path != "" else {}
+	if not (plan is Dictionary):
+		push_error("colony_live_drive: no plan")
+		quit(2)
+		return
+	video_s = float(plan.get("video_s", 180.0))
+	rate = float(plan.get("rate", 3.0))
+	fps = int(plan.get("fps", 30))
+	DirAccess.make_dir_recursive_absolute(out)
+	run.call_deferred()
+
+
+func say(text: String) -> void:
+	print("DRIVE [tick %d, t %.1f] %s" % [tick, sim_t(), text])
+
+
+func sim_t() -> float:
+	return (tick - spawn_tick) / TICK_HZ if spawn_tick >= 0 else -1.0
+
+
+func frame() -> void:
+	await process_frame
+	var st = session.status() if session != null else null
+	if st is Dictionary:
+		tick = int(st.get("tick", tick))
+	_watch()
+
+
+func frames(n: int) -> void:
+	for i in n:
+		await frame()
+
+
+## Wait `s` sim seconds (frames go by meanwhile).
+func wait_sim(s: float) -> void:
+	var end := tick + int(s * TICK_HZ)
+	while tick < end and not _done:
+		await frame()
+
+
+func until(cond: Callable, timeout_s: float) -> bool:
+	var end := Time.get_ticks_msec() + int(timeout_s * 1000.0)
+	while not cond.call():
+		if Time.get_ticks_msec() >= end:
+			return false
+		await frame()
+	return true
+
+
+# --- the run ---------------------------------------------------------------------------------
+
+func run() -> void:
+	main = MainScene.instantiate()
+	main.saves_root = out.path_join("saves")
+	main.settings_path = out.path_join("shell.cfg")
+	main.quit_hook = func(): pass
+	root.add_child(main)
+	await process_frame
+	session = main.session
+	view = main.world_view
+	hud = main.colony
+	_add_cursor()
+	say("loading %s" % load_dir)
+	session.load(load_dir)
+	if not await until(func(): return int(session.status()["generation"]) > 0 and not main.overlay_open(), 300.0):
+		say("FAIL load: %s" % session.status())
+		return finish(1)
+	await until(func(): return int(view.get("frames_shown")) > 0, 120.0)
+	session.set_speed(float(plan.get("speed", 1.0)))
+	session.resume()
+	var s = session.query("summary", null)
+	if s is Dictionary and s.has("voxel_m"):
+		voxel_m = float(s["voxel_m"])
+	say("loaded: %s" % JSON.stringify(session.query("clock", null)))
+
+	# Colony mode by the dev toggle (F5) so the free camera is on before anyone lands.
+	_key(KEY_F5)
+	await until(func(): return hud.active and bool(view.get("frame_free")), 120.0)
+	site = _anchor(plan.get("site", [40.0, 4.0, 6.0]))
+	if site.is_empty():
+		site = _anchor(plan.get("site_fallback", [40.0, 4.0, 6.0]))
+	say("site %s (pack %s)" % [JSON.stringify(site), JSON.stringify(_pack())])
+	var cam: Dictionary = plan.get("camera", {})
+	view.set_focus(_vox(site))
+	view.renderer.free_orbit(float(cam.get("yaw", 0.0)), float(cam.get("pitch", 0.0)))
+	if cam.has("zoom"):
+		view.renderer.free_zoom(float(cam["zoom"]))
+	await frames(20)
+
+	# The video starts as the colonists land: the dev menu's spawn at the camera's focus.
+	spawn_tick = tick
+	_start_video()
+	_key(KEY_F4)
+	await frames(4)
+	await still("dev", _rect_box(hud.dev_menu, 40))
+	# The dev menu's spawn edit at the site; up or down a metre at a time until it finds ground.
+	for dy in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, 4.0]:
+		var r = hud._send(Dev.spawn_payload([site[0], site[1] + dy, site[2]], int(plan.get("colonists", 6))))
+		say("spawn at y %+.0f m: %s" % [dy, JSON.stringify(r)])
+		if r is Dictionary and bool(r.get("ok", false)):
+			break
+	await wait_sim(1.0)
+	_key(KEY_F4)
+
+	var steps: Array = plan.get("steps", [])
+	for st in steps:
+		var at := float(st.get("t", 0.0))
+		while sim_t() < at and not _done:
+			await frame()
+			await _auto_stills()
+		if _done:
+			break
+		busy = true
+		await _step(st)
+		busy = false
+	while not _done:
+		await frame()
+		await _auto_stills()
+	finish(0)
+
+
+func finish(code: int) -> void:
+	_stop_video()
+	_write_json("events.json", {"events": events, "spawn_tick": spawn_tick, "end_tick": tick})
+	_write_json("marks.json", {"marks": marks, "boxes": boxes, "live": true,
+		"colonists": {}})
+	say("finished (%d frames, %d events)" % [frames_written, events.size()])
+	quit(code)
+
+
+# --- steps -----------------------------------------------------------------------------------
+
+func _step(st: Dictionary) -> void:
+	var what := str(st.get("do", ""))
+	say("step %s" % JSON.stringify(st))
+	match what:
+		"arm":
+			if not hud.brush.armed:
+				_key(KEY_B)
+		"disarm":
+			if hud.brush.armed:
+				_key(KEY_B)
+		"radius":
+			var n := int(st.get("n", 1))
+			while hud.brush.radius != n:
+				_key(KEY_BRACKETRIGHT if hud.brush.radius < n else KEY_BRACKETLEFT)
+				await frame()
+		"stroke":
+			await _stroke(st)
+		"click_animal":
+			await _click_animal(st)
+		"hover_state":
+			await _hover_state(str(st.get("state", "")), float(st.get("hold", 3.0)), str(st.get("still", "")))
+		"hover_order":
+			await _hover_order(st)
+		"click_log":
+			await _click_log(int(st.get("index", -1)))
+		"follow":
+			await _click_chip(int(st.get("index", 0)))
+		"focus":
+			var a := _anchor(st["at"])
+			if not a.is_empty():
+				view.set_focus(_vox(a))
+		"orbit":
+			view.renderer.free_orbit(float(st.get("yaw", 0.0)), float(st.get("pitch", 0.0)))
+		"zoom":
+			view.renderer.free_zoom(float(st.get("f", 1.0)))
+		"still":
+			if str(st["name"]) == "rest":
+				boxes["bar"] = _rect_box(hud.bar, 16)
+			await still(str(st["name"]), _named_box(str(st.get("box", "full"))))
+		"pointer":
+			await _move_to(Vector2(st["at"][0], st["at"][1]), float(st.get("dur", 0.5)))
+		"pointer_off":
+			_motion(Vector2(-1, -1))
+		"wait":
+			await wait_sim(float(st.get("s", 1.0)))
+		_:
+			say("unknown step %s" % what)
+
+
+## A brush stroke along `path` (metres): press at its first point, out through the ring
+## toward `job` when the ring opens, then along the path over `dur` sim seconds, release.
+func _stroke(st: Dictionary) -> void:
+	var path: Array = []
+	for p in st.get("path", []):
+		var a := _anchor(p)
+		if not a.is_empty():
+			path.append(a)
+	if st.has("find"):
+		path = _find_targets(st["find"], str(st.get("job", "")))
+	if path.is_empty():
+		say("SKIP stroke: no targets")
+		return
+	if not hud.brush.armed:
+		_key(KEY_B)
+	# Press where the pick offers the job: near each target in turn, the pointer searches a few
+	# pixels round its projection (a crown in front or a gap can hide it), as a player would.
+	var p0 := Vector2(-1, -1)
+	var want_job := str(st.get("job", ""))
+	for i in mini(path.size(), 4):
+		var q := _project(path[i])
+		if q.x < 0.0:
+			continue
+		await _move_to(q, 0.6)
+		p0 = await _seek(q, want_job)
+		if p0.x >= 0.0:
+			path = path.slice(i)
+			path[0] = null
+			break
+	if p0.x < 0.0:
+		say("SKIP stroke: no %s under the pointer near its targets" % want_job)
+		return
+	_button(MOUSE_BUTTON_LEFT, true, p0)
+	await frames(2)
+	if hud.brush.state == Brush.State.IDLE:
+		say("SKIP stroke: the press found no job (hint %s)" % hud.brush.hint)
+		_button(MOUSE_BUTTON_LEFT, false, p0)
+		return
+	if hud.brush.state == Brush.State.RING:
+		var jobs: Array = hud.brush.ring_jobs
+		var want := str(st.get("job", jobs[0]))
+		var i := maxi(jobs.find(want), 0)
+		var dir := Brush.ring_direction(i, jobs.size())
+		await _move_to(p0 + dir * Look.RING_PICK_PX * 0.5, 0.4)
+		if st.has("ring_still"):
+			await still(str(st["ring_still"]), _box_round(p0, 640, 360))
+		await wait_sim(float(st.get("ring_hold", 0.5)))
+		await _move_to(p0 + dir * (Look.RING_PICK_PX + 12.0), 0.3)
+	if hud.brush.state != Brush.State.PAINTING:
+		say("SKIP stroke: no job here (hint %s, jobs_at %s)" % [hud.brush.hint, JSON.stringify(hud.brush.target)])
+		_button(MOUSE_BUTTON_LEFT, false, pointer)
+		return
+	var dur := float(st.get("dur", 3.0))
+	var start := tick
+	var shot := false
+	var press_at := p0
+	while true:
+		var f := clampf((tick - start) / (dur * TICK_HZ), 0.0, 1.0)
+		var p := _along(path, f, press_at)
+		if p.x >= 0.0:
+			_motion(p)
+		if not shot and f >= 0.6 and st.has("still"):
+			shot = true
+			await still(str(st["still"]), _box_round(pointer, 640, 360))
+		if f >= 1.0:
+			break
+		await frame()
+	await frames(2)
+	_button(MOUSE_BUTTON_LEFT, false, pointer)
+	await frames(2)
+	say("stroke sent %s -> %s" % [JSON.stringify(hud.brush.last_payload).left(300), JSON.stringify(hud.brush.last_reply).left(200)])
+
+
+## Search a few pixels round `q` for a point whose pick offers `job` (`jobs_at` on the pick, as
+## the press will ask); the point, or (−1, −1).
+func _seek(q: Vector2, job: String) -> Vector2:
+	var offsets := [Vector2.ZERO]
+	for r in [10.0, 22.0]:
+		for k in 6:
+			offsets.append(Vector2.from_angle(TAU * k / 6.0) * r)
+	# Up the screen too: a stand's crown stands above its root cell.
+	for k in 4:
+		offsets.append(Vector2(0, -24.0 * (k + 1)))
+	for off in offsets:
+		_motion(q + off)
+		await frames(3)
+		var pick: Dictionary = view.free_pick()
+		if pick.get("cell") == null and int(pick.get("animal", -1)) < 0:
+			continue
+		var cell = pick.get("cell")
+		var args := {"cell": Brush._cell(cell) if cell != null else [-1, -1, -1], "animal": int(pick.get("animal", -1))}
+		var r = session.query("jobs_at", args)
+		if r is Dictionary and job in r.get("jobs", []):
+			return q + off
+	return Vector2(-1, -1)
+
+
+## Targets for a stroke: the plants the session's pick finds within `radius_m` of `near` whose
+## `jobs_at` allows `job`, nearest first, at most `max`, ordered along x (metres, their sites).
+func _find_targets(f: Dictionary, job: String) -> Array:
+	var c := _anchor(f.get("near", {"near": "site"}))
+	if c.is_empty():
+		return []
+	var picked = session.query("pick", {"x_m": c[0], "y_m": c[1], "z_m": c[2], "radius_m": float(f.get("radius_m", 6.0))})
+	var plants: Array = picked.get("plants", []).duplicate() if picked is Dictionary else []
+	if picked is Dictionary:
+		for v in picked.get("vines", []):
+			plants.append({"site": v["root"], "distance_m": v.get("distance_m", 0.0)})
+	plants.sort_custom(func(a, b): return float(a.get("distance_m", 0.0)) < float(b.get("distance_m", 0.0)))
+	var out := []
+	for p in plants:
+		if float(p.get("distance_m", 0.0)) < float(f.get("min_m", 0.0)):
+			continue
+		var site_cell: Dictionary = p["site"]
+		var cell := [int(site_cell["x"]), int(site_cell["y"]), int(site_cell["z"])]
+		var r = session.query("jobs_at", {"cell": cell, "animal": -1})
+		if not (r is Dictionary) or not (job in r.get("jobs", [])):
+			continue
+		out.append([(cell[0] + 0.5) * voxel_m, (cell[1] + 1.0) * voxel_m, (cell[2] + 0.5) * voxel_m])
+		if out.size() >= int(f.get("max", 3)):
+			break
+	out.sort_custom(func(a, b): return a[0] < b[0])
+	say("targets for %s near %s: %s" % [job, JSON.stringify(c), JSON.stringify(out)])
+	return out
+
+
+## A click on an animal (armed: a hunt by `jobs_at`): by `id`, or the nearest on screen of
+## `species` (code ids, one or a list) to `near` (metres x, z; or "colonists": their middle).
+func _click_animal(st: Dictionary) -> void:
+	var ids: Array = [int(st["id"])] if st.has("id") else []
+	if ids.is_empty():
+		var sp = st.get("species", "")
+		ids = _animals_by_distance(sp if sp is Array else [sp], _near(st.get("near", null)))
+	if ids.is_empty():
+		say("SKIP click: no %s on screen" % st.get("species", "animal"))
+		return
+	if not hud.brush.armed:
+		_key(KEY_B)
+	for id in ids.slice(0, 4):
+		var p: Vector2 = view.animal_screen(id)
+		if p.x < 0.0:
+			continue
+		await _move_to(p, 0.6)
+		# Keep the pointer on it while the pick lands (it may walk).
+		var held := false
+		for i in 20:
+			p = view.animal_screen(id)
+			if p.x >= 0.0:
+				_motion(p)
+			await frame()
+			if i >= 6 and int(view.free_pick().get("animal", -1)) == id:
+				held = true
+				break
+		if not held:
+			say("click: animal %d is not under the pointer's pick (hidden?)" % id)
+			continue
+		_button(MOUSE_BUTTON_LEFT, true, pointer)
+		await frames(2)
+		_button(MOUSE_BUTTON_LEFT, false, pointer)
+		await frames(2)
+		say("click on %d sent %s -> %s (hint %s)" % [id, JSON.stringify(hud.brush.last_payload), JSON.stringify(hud.brush.last_reply).left(200), hud.brush.hint])
+		return
+	say("SKIP click: none of %s could be picked" % JSON.stringify(ids.slice(0, 4)))
+
+
+## A place in metres: `[x, y, z]`, or `{"near": "site" | "pack" | "colonists", "d": [dx, dy, dz]}`
+## (the pack: the Veilhounds' middle, found by their pack); [] when its anchor is not there.
+func _anchor(spec) -> Array:
+	if spec is Array:
+		return [float(spec[0]), float(spec[1]), float(spec[2])]
+	if not (spec is Dictionary):
+		return []
+	var base: Array = []
+	match str(spec.get("near", "")):
+		"site": base = site
+		"pack": base = _pack()
+		"colonists":
+			var c = _near("colonists")
+			if c is Array:
+				base = [c[0], site[1] if not site.is_empty() else 4.0, c[1]]
+	if base.is_empty():
+		return []
+	var d: Array = spec.get("d", [0, 0, 0])
+	return [base[0] + float(d[0]), base[1] + float(d[1]), base[2] + float(d[2])]
+
+
+## The Veilhound pack's middle (metres), from the animals with a pack; [] when there is none.
+func _pack() -> Array:
+	var rows = session.query("animals", null)
+	var sum := Vector3.ZERO
+	var n := 0
+	if rows is Array:
+		for a in rows:
+			if a.get("pack") != null and str(a.get("state", "")) != "dead":
+				sum += Vector3(float(a["x_m"]), float(a["y_m"]), float(a["z_m"]))
+				n += 1
+	if n == 0:
+		return []
+	sum /= n
+	return [sum.x, sum.y, sum.z]
+
+
+func _near(near) -> Variant:
+	if near is Dictionary:
+		var a := _anchor(near)
+		return [a[0], a[2]] if not a.is_empty() else null
+	if str(near) != "colonists":
+		return near
+	var sum := Vector2.ZERO
+	var n := 0
+	for c in hud.reply.get("colonists", []):
+		if c.get("at") is Array:
+			sum += Vector2(float(c["at"][0]), float(c["at"][2]))
+			n += 1
+	return [sum.x / n, sum.y / n] if n > 0 else null
+
+
+## On-screen animals of `species` (code ids; "pack" for any pack member), nearest to `near`
+## (metres x, z) first.
+func _animals_by_distance(species: Array, near) -> Array:
+	var rows = session.query("animals", null)
+	if not (rows is Array):
+		return []
+	var found := []
+	for a in rows:
+		var wanted := species.has(str(a.get("species", ""))) or (species.has("pack") and a.get("pack") != null)
+		if not wanted or str(a.get("state", "")) == "dead":
+			continue
+		var q: Vector2 = view.animal_screen(int(a["id"]))
+		if q.x < 60.0 or q.y < 140.0 or q.x > 1860.0 or q.y > 1020.0:
+			continue
+		var d := 0.0
+		if near is Array:
+			d = Vector2(float(a["x_m"]) - float(near[0]), float(a["z_m"]) - float(near[1])).length()
+		found.append([d, int(a["id"])])
+	found.sort_custom(func(x, y): return x[0] < y[0])
+	return found.map(func(x): return x[1])
+
+
+## The glyph (HUD mark) of an order or colonist in `state`, as a HUD-local point, or (−1, −1).
+func _glyph_of(state: String) -> Vector2:
+	for k in hud._glyphs:
+		var l: Label = hud._glyphs[k]
+		if l.visible and str(l.get_meta("state", "")) == state:
+			var c := l.position + l.size * 0.5
+			if c.x > 40 and c.y > 120 and c.x < 1880 and c.y < 1040:
+				return hud.get_global_transform() * c
+	return Vector2(-1, -1)
+
+
+func _hover_state(state: String, hold: float, name: String) -> bool:
+	var p := _glyph_of(state)
+	if p.x < 0.0:
+		say("SKIP hover: no %s mark on screen" % state)
+		return false
+	if hud.brush.armed:
+		_key(KEY_B)
+	await _move_to(p, 0.5)
+	await frames(4)
+	if name != "":
+		await still(name, _box_round(p + Vector2(180, 80), 800, 450))
+		marks[state] = [p.x, p.y]
+	await wait_sim(hold)
+	return true
+
+
+## Hover an order's mark (the newest, or `id`) to open its card; `dots` presses + or - that
+## many times while hovering (the priority edit).
+func _hover_order(st: Dictionary) -> void:
+	var key := ""
+	var best := -1
+	for k in hud._glyphs:
+		if not str(k).begins_with("d") or not hud._glyphs[k].visible:
+			continue
+		var id := int(str(k).substr(1))
+		if st.has("id") and id != int(st["id"]):
+			continue
+		if id > best:
+			best = id
+			key = k
+	if key == "":
+		say("SKIP hover_order: no order mark on screen")
+		return
+	if hud.brush.armed:
+		_key(KEY_B)
+	var l: Label = hud._glyphs[key]
+	var p: Vector2 = hud.get_global_transform() * (l.position + l.size * 0.5)
+	await _move_to(p, 0.5)
+	await frames(4)
+	var dots := int(st.get("dots", 0))
+	for i in absi(dots):
+		_key(KEY_EQUAL if dots > 0 else KEY_MINUS)
+		await wait_sim(0.6)
+	await frames(4)
+	if st.has("still"):
+		var r: Rect2 = hud.card.get_global_rect().merge(Rect2(p - Vector2(30, 30), Vector2(60, 60)))
+		await still(str(st["still"]), _rect_pad(r, 60))
+	await wait_sim(float(st.get("hold", 2.0)))
+
+
+func _click_log(index: int) -> void:
+	var rows: Array = hud.log_rows.get_children()
+	if rows.is_empty():
+		say("SKIP click_log: empty log")
+		return
+	var row: Control = rows[clampi(index if index >= 0 else rows.size() + index, 0, rows.size() - 1)]
+	var p := row.get_global_rect().get_center()
+	await _move_to(p, 0.5)
+	await frames(3)
+	_button(MOUSE_BUTTON_LEFT, true, p)
+	await frames(2)
+	_button(MOUSE_BUTTON_LEFT, false, p)
+	await frames(2)
+
+
+func _click_chip(index: int) -> void:
+	var chips: Array = hud.bar.get_children()
+	if chips.is_empty():
+		say("SKIP follow: no colonist chips")
+		return
+	var chip: Control = chips[clampi(index, 0, chips.size() - 1)]
+	var p := chip.get_global_rect().get_center()
+	await _move_to(p, 0.5)
+	await frames(3)
+	_button(MOUSE_BUTTON_LEFT, true, p)
+	await frames(2)
+	_button(MOUSE_BUTTON_LEFT, false, p)
+	await frames(2)
+
+
+## Between steps: the first time an order or colonist shows one of the four states on screen,
+## hover its mark and save the still (the shell's sheet has one panel per state).
+func _auto_stills() -> void:
+	if busy or not bool(plan.get("auto_stills", true)) or spawn_tick < 0:
+		return
+	for state in Log.FOUR:
+		if shot_states.has(state):
+			continue
+		if _glyph_of(state).x < 0.0:
+			continue
+		shot_states[state] = true
+		busy = true
+		var keep := pointer
+		await _hover_state(state, 1.5, "mark-" + state)
+		if keep.x >= 0.0:
+			await _move_to(keep, 0.4)
+		else:
+			_motion(Vector2(-1, -1))
+		busy = false
+		return
+
+
+# --- input -----------------------------------------------------------------------------------
+
+func _key(code: Key) -> void:
+	for pressed in [true, false]:
+		var e := InputEventKey.new()
+		e.physical_keycode = code
+		e.keycode = code
+		e.pressed = pressed
+		root.push_input(e)
+
+
+func _motion(p: Vector2) -> void:
+	var e := InputEventMouseMotion.new()
+	e.position = p
+	e.global_position = p
+	e.relative = p - pointer if pointer.x >= 0.0 and p.x >= 0.0 else Vector2.ZERO
+	e.button_mask = buttons
+	pointer = p
+	if p.x >= 0.0:
+		root.push_input(e)
+	cursor.queue_redraw()
+
+
+func _button(b: MouseButton, pressed: bool, p: Vector2) -> void:
+	var e := InputEventMouseButton.new()
+	e.button_index = b
+	e.pressed = pressed
+	e.position = p
+	e.global_position = p
+	if pressed:
+		buttons |= (1 << (b - 1))
+	else:
+		buttons &= ~(1 << (b - 1))
+	e.button_mask = buttons
+	root.push_input(e)
+
+
+## Glide the pointer to `p` over `dur` sim seconds.
+func _move_to(p: Vector2, dur: float) -> void:
+	var from := pointer if pointer.x >= 0.0 else Vector2(960, 700)
+	var start := tick
+	while true:
+		var f := clampf((tick - start) / maxf(dur * TICK_HZ, 1.0), 0.0, 1.0)
+		_motion(from.lerp(p, f * f * (3.0 - 2.0 * f)))
+		if f >= 1.0:
+			break
+		await frame()
+
+
+func _add_cursor() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 128
+	root.add_child(layer)
+	cursor = Control.new()
+	cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cursor.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cursor.draw.connect(func():
+		if pointer.x < 0.0:
+			return
+		# A plain arrow for the capture only (Xvfb draws no cursor): where the player points.
+		var pts := PackedVector2Array([Vector2(0, 0), Vector2(0, 22), Vector2(6, 17), Vector2(10, 26), Vector2(14, 24), Vector2(10, 15), Vector2(17, 15)])
+		for i in pts.size():
+			pts[i] += pointer
+		cursor.draw_colored_polygon(pts, Color(1, 1, 1, 0.95))
+		pts.append(pts[0])
+		cursor.draw_polyline(pts, Color(0, 0, 0, 0.9), 1.5, true))
+	layer.add_child(cursor)
+
+
+# --- geometry --------------------------------------------------------------------------------
+
+func _vox(m: Array) -> Vector3:
+	return Vector3(float(m[0]), float(m[1]), float(m[2])) / voxel_m
+
+
+func _project(m: Array) -> Vector2:
+	return view.world_screen(_vox(m))
+
+
+## The point `f` (0..1) along a path of metres, on screen (a null point is `first`, the press).
+func _along(path: Array, f: float, first := Vector2(-1, -1)) -> Vector2:
+	var at := func(m) -> Vector2: return first if m == null else _project(m)
+	if path.size() == 1:
+		return at.call(path[0])
+	var x := f * (path.size() - 1)
+	var i := mini(int(x), path.size() - 2)
+	var a: Vector2 = at.call(path[i])
+	var b: Vector2 = at.call(path[i + 1])
+	if a.x < 0.0 or b.x < 0.0:
+		return Vector2(-1, -1)
+	return a.lerp(b, x - i)
+
+
+func _box_round(c: Vector2, w: int, h: int) -> Array:
+	var x0 := clampi(int(c.x - w / 2), 0, 1920 - w)
+	var y0 := clampi(int(c.y - h / 2), 0, 1080 - h)
+	return [x0, y0, x0 + w, y0 + h]
+
+
+func _rect_pad(r: Rect2, pad: float) -> Array:
+	var g := r.grow(pad)
+	return [maxi(0, int(g.position.x)), maxi(0, int(g.position.y)), mini(1920, int(g.end.x)), mini(1080, int(g.end.y))]
+
+
+func _rect_box(c: Control, pad: float) -> Array:
+	return _rect_pad(c.get_global_rect(), pad)
+
+
+func _named_box(name: String) -> Array:
+	match name:
+		"log":
+			return _rect_box(hud.log_box, 24)
+		"bar":
+			return _rect_box(hud.bar, 24)
+		"card":
+			return _rect_box(hud.card, 60)
+	return [0, 0, 1920, 1080]
+
+
+# --- what happened ---------------------------------------------------------------------------
+
+## Once a frame: the newest colony reply's refusals, interruptions and impossible orders, each
+## logged once (tick, colonist, order, reason), and a status line every 10 sim seconds.
+func _watch() -> void:
+	if session == null or spawn_tick < 0:
+		return
+	var r: Dictionary = hud.reply if hud != null else {}
+	if r.is_empty() or r == last_colony:
+		pass
+	else:
+		last_colony = r
+		for d in r.get("designations", []):
+			var id := int(d["id"])
+			for f in d.get("refused", []):
+				_event("refused", {"tick": int(f["since"]), "colonist": int(f["by"]), "order": id, "kind": d["kind"], "reason": f["why"], "dots": d.get("priority"), "at": d.get("at")})
+			if d.get("interrupted") is Dictionary:
+				var it: Dictionary = d["interrupted"]
+				_event("interrupted", {"tick": int(it["since"]), "colonist": int(it["by"]), "order": id, "kind": d["kind"], "reason": it["cause"], "at": d.get("at")})
+			if d.get("blocked") != null:
+				_event("impossible", {"tick": tick, "colonist": -1, "order": id, "kind": d["kind"], "reason": d["blocked"], "at": d.get("at")})
+			var nd = d.get("not_delivered")
+			if nd is Dictionary and str(nd.get("reason", "")) != "en_route":
+				_event("not_delivered", {"tick": tick, "colonist": -1, "order": id, "kind": d["kind"], "reason": nd.get("reason"), "at": d.get("at")})
+			if d.get("by") != null:
+				_event("taken", {"tick": tick, "colonist": int(d["by"]), "order": id, "kind": d["kind"], "reason": "", "at": d.get("at")})
+	if sim_t() >= _next_report:
+		_next_report += 10.0
+		var c = session.query("clock", null)
+		var parts := []
+		for col in r.get("colonists", []):
+			parts.append("%d:%s/%s h%.2f r%.2f f%.2f" % [col["id"], col.get("job"), col.get("phase"), float(col.get("hunger", 0)), float(col.get("rest", 0)), float(col.get("fear", 0))])
+		say("status %s | orders %d | %s | frames %d" % [c.get("time_of_day", "?") if c is Dictionary else "?", r.get("designations", []).size(), ", ".join(parts), frames_written])
+
+
+func _event(kind: String, e: Dictionary) -> void:
+	var key := "%s/%d/%d/%s" % [kind, e["order"], e["colonist"], e["reason"]]
+	if _seen_events.has(key):
+		return
+	_seen_events[key] = true
+	e["event"] = kind
+	e["sim_t"] = sim_t()
+	e["video_s"] = frames_written / float(fps)
+	events.append(e)
+	say("EVENT %s" % JSON.stringify(e))
+
+
+# --- pictures --------------------------------------------------------------------------------
+
+## Save the next drawn frame as DIR/<name>.png, with its crop box for the sheet.
+func still(name: String, box: Array) -> void:
+	if name == "" or boxes.has(name):
+		return
+	_want_still = name
+	_still_box = box
+	await RenderingServer.frame_post_draw
+	await frames(2)
+
+
+func _start_video() -> void:
+	RenderingServer.frame_post_draw.connect(_post_draw)
+	if video_s <= 0.0:
+		return
+	var path := out.path_join("orders-ui-live.mp4")
+	var size := root.get_texture().get_image().get_size()
+	var img := root.get_texture().get_image()
+	_ff_format = "rgba" if img.get_format() == Image.FORMAT_RGBA8 else "rgb24"
+	var args := PackedStringArray(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", _ff_format,
+		"-s", "%dx%d" % [size.x, size.y], "-r", str(fps), "-i", "-",
+		"-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv444p", path])
+	_ff = OS.execute_with_pipe("ffmpeg", args)
+	say("video -> %s (%s %dx%d, %d fps, %.0fx)" % [path, _ff_format, size.x, size.y, fps, rate])
+
+
+func _stop_video() -> void:
+	if _ff.is_empty():
+		return
+	var io: FileAccess = _ff["stdio"]
+	io.close()
+	var pid := int(_ff["pid"])
+	var end := Time.get_ticks_msec() + 120000
+	while OS.is_process_running(pid) and Time.get_ticks_msec() < end:
+		OS.delay_msec(100)
+	_ff = {}
+
+
+func _post_draw() -> void:
+	if _want_still != "":
+		var img := root.get_texture().get_image()
+		img.save_png(out.path_join(_want_still + ".png"))
+		boxes[_want_still] = _still_box
+		print("SHOT %s" % out.path_join(_want_still + ".png"))
+		_want_still = ""
+	if _ff.is_empty() or _done or spawn_tick < 0:
+		return
+	var per := rate * TICK_HZ / float(fps)
+	var due := int(floor((tick - spawn_tick) / per)) + 1
+	if due <= frames_written:
+		return
+	var img := root.get_texture().get_image()
+	if (_ff_format == "rgba") != (img.get_format() == Image.FORMAT_RGBA8):
+		img.convert(Image.FORMAT_RGBA8 if _ff_format == "rgba" else Image.FORMAT_RGB8)
+	var data := img.get_data()
+	var io: FileAccess = _ff["stdio"]
+	var total := int(video_s * fps)
+	while frames_written < due and frames_written < total:
+		io.store_buffer(data)
+		frames_written += 1
+	if frames_written >= total:
+		_done = true
+
+
+func _write_json(name: String, v) -> void:
+	var f := FileAccess.open(out.path_join(name), FileAccess.WRITE)
+	f.store_string(JSON.stringify(v, " "))
+	f.close()
