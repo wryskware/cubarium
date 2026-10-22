@@ -1014,7 +1014,10 @@ pub struct ScentConfig {
     pub nectar_per_s: f64,
     /// Nectar units held by a full flower: its scent rate is `nectar_per_s` times
     /// its nectar divided by this reference. When not positive, every flower gives
-    /// the full rate. Defaults to the bloomcrown's default nectar capacity.
+    /// the full rate. 0.02, the bloomcrown's first nectar capacity: a fixed unit, so
+    /// smell and near-IR per unit of nectar stay what they were when a plant's cap moves
+    /// (POLLINATION, 2026-10-22: the bloomcrown's cap went to 0.005 and its flower reads at
+    /// a quarter, as the lanternberry's does).
     pub nectar_full: f64,
 }
 
@@ -1029,7 +1032,7 @@ impl Default for ScentConfig {
             carrion_per_s: 1.0,
             step_m: 0.5,
             nectar_per_s: 2.25,
-            nectar_full: cubarium_voxel_flora::FloraConfig::default().bloomcrown.nectar_cap,
+            nectar_full: 0.02,
         }
     }
 }

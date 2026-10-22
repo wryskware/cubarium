@@ -822,6 +822,7 @@ impl SummaryStart {
                 fruit_eaten_by_source,
                 fruit_bites_by_source,
                 contact_visits_by_founder,
+                sips_by_kind,
                 clutches_by_founder,
                 vine_clutches_by_founder,
                 eggs_laid_by_founder,
@@ -2196,6 +2197,9 @@ fn print_header() {
     // stands and vines (cumulative, organic).
     header.push_str(",lantern_in_flower,flower_visits_stand,flower_visits_vine,crops_set_floor,crops_set_visited");
     header.push_str(",fruit_set_floor,fruit_set_visited,fruit_overhead,fruit_eaten_seedporter,fruit_eaten_seedporter_stand,fruit_eaten_seedporter_vine");
+    // POLLINATION (2026-10-22): the per-bloom sip ledger, nectar sips by the kind of bloom
+    // (cumulative), and the vine blooms in flower now (faces in flower grouped by bloom).
+    header.push_str(",sips_bloomcrown,sips_lanternberry,sips_vine,sips_other_stand,vine_blooms_open");
     // NUTS (2026-10-12): vaulttree nuts hanging now and fallen uneaten (cumulative), the
     // seedporters' vaulttree fruit eaten (cumulative, organic), and the tree checks (session):
     // check walks set out on, crown visits, checks made, checks that found food, and the
@@ -2620,6 +2624,13 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         // The seedporter is the only fruit eater; its glide-and-perch bites book here.
         row.push(format!("{:.6}", a.ledger.fruit_eaten_by_source.iter().sum::<f64>()));
         row.extend(a.ledger.fruit_eaten_by_source.iter().map(|q| format!("{q:.6}")));
+        row.extend(a.ledger.sips_by_kind.iter().map(|n| n.to_string()));
+        {
+            let side = f.config.vine_bloom_side();
+            let open: std::collections::BTreeSet<cubarium_voxel_flora::Face> =
+                faces.iter().filter(|c| c.spur == SpurPhase::Flower).map(|c| c.face.bloom(side)).collect();
+            row.push(open.len().to_string());
+        }
         row.push(format!("{:.6}", of(Plant::Vaulttree).map(|s| s.fruit).sum::<f64>()));
         row.push(format!("{:.6}", l.fruit_fell[Plant::Vaulttree.index()]));
         row.push(format!("{:.6}", a.ledger.fruit_eaten_by_plant[Plant::Vaulttree.index()]));
@@ -3663,6 +3674,17 @@ struct VineLog {
     bw_s: u64,
     /// GC-PERCH: bellwing-seconds perched on a ground-cover field cell's cover.
     bw_field: u64,
+    /// POLLINATION: the vine blooms open now (by [`cubarium_voxel_flora::Face::bloom`]):
+    /// whether any face was visited and the most faces seen open at once.
+    blooms_open: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)>,
+    /// Vine blooms opened, closed, closed visited, and their faces summed at close.
+    blooms: [u64; 4],
+    /// POLLINATION: lanternberries in flower now, by stand id: the visits seen.
+    lantern_open: std::collections::HashMap<u64, u32>,
+    /// Lanternberry flowerings closed, closed visited, the visits they closed with, and the
+    /// fruit their crops set at (organic).
+    lantern: [u64; 3],
+    lantern_set: f64,
 }
 
 fn face_key(f: &cubarium_voxel_flora::Face) -> (u32, u32, u32, u8) {
@@ -3691,6 +3713,11 @@ impl VineLog {
             bw_perch: [0; 4],
             bw_s: 0,
             bw_field: 0,
+            blooms_open: Default::default(),
+            blooms: [0; 4],
+            lantern_open: Default::default(),
+            lantern: [0; 3],
+            lantern_set: 0.0,
         }
     }
 
@@ -3757,6 +3784,51 @@ impl VineLog {
         }
         self.open = now_open;
         self.fruiting = now_fruit;
+        // POLLINATION: the blooms (a cluster of faces opening together), and the
+        // lanternberry flowerings, each closed with the visits it had.
+        let side = fv.config.vine_bloom_side();
+        let mut now_blooms: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)> = Default::default();
+        for c in faces.iter().filter(|c| c.spur == SpurPhase::Flower) {
+            let e = now_blooms.entry(c.face.bloom(side)).or_insert((false, 0));
+            e.0 |= c.visits > 0;
+            e.1 += 1;
+        }
+        for (b, e) in now_blooms.iter_mut() {
+            match self.blooms_open.get(b) {
+                Some(was) => {
+                    e.0 |= was.0;
+                    e.1 = e.1.max(was.1);
+                }
+                None => self.blooms[0] += 1,
+            }
+        }
+        for (b, was) in &self.blooms_open {
+            if !now_blooms.contains_key(b) {
+                self.blooms[1] += 1;
+                self.blooms[2] += u64::from(was.0);
+                self.blooms[3] += u64::from(was.1);
+            }
+        }
+        self.blooms_open = now_blooms;
+        let mut now_lantern: std::collections::HashMap<u64, u32> = Default::default();
+        for st in fv.stands.iter().filter(|s| s.species == cubarium_voxel_flora::Species::Lanternberry) {
+            match st.crop.phase {
+                cubarium_voxel_flora::CropPhase::Flower => {
+                    now_lantern.insert(st.id, st.crop.visits);
+                }
+                cubarium_voxel_flora::CropPhase::Fruit => {
+                    if let Some(&v) = self.lantern_open.get(&st.id) {
+                        let v = v.max(st.crop.visits);
+                        self.lantern[0] += 1;
+                        self.lantern[1] += u64::from(v > 0);
+                        self.lantern[2] += u64::from(v);
+                        self.lantern_set += st.crop.to_make + st.fruit;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.lantern_open = now_lantern;
         self.standing += faces.iter().map(|c| c.fruit).sum::<f64>();
         self.samples += 1;
 
@@ -3842,6 +3914,25 @@ impl VineLog {
             self.sp[3],
             self.sp[4],
             self.sp[5],
+        );
+        // POLLINATION (2026-10-22): the per-bloom sip ledger (bellwing sips by the kind of
+        // bloom), vine blooms (faces opening together) and how many were visited, and the
+        // lanternberry flowerings, their visits and the fruit their crops set at.
+        let sk = &l.sips_by_kind;
+        let lb = self.lantern[0].max(1) as f64;
+        let bl = self.blooms[1].max(1) as f64;
+        eprintln!(
+            "blooms: sips bloomcrown/lanternberry/vine/other={}/{}/{}/{} vine_blooms opened/closed={}/{}              visited_share={:.4} faces_per_bloom={:.2} vine_fruit_set={:.6} lantern_flowerings={}              lantern_visited_share={:.4} lantern_visits_per_flowering={:.3} lantern_fruit_set={:.6}",
+            sk[0], sk[1], sk[2], sk[3],
+            self.blooms[0],
+            self.blooms[1],
+            self.blooms[2] as f64 / bl,
+            self.blooms[3] as f64 / bl,
+            self.bunch_fruit[0] + self.bunch_fruit[1],
+            self.lantern[0],
+            self.lantern[1] as f64 / lb,
+            self.lantern[2] as f64 / lb,
+            self.lantern_set,
         );
         // SEEDPORTER-POLLEN: the vine visits by contact (a body that carries pollen brushing
         // open flowers as it moves), by lineage, kept apart from the sips (the rest of the

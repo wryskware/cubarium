@@ -121,6 +121,10 @@ fn colony(tune: impl Fn(&mut FloraConfig)) -> (World, Flora, VineId, Vec<Face>) 
     c.latticevine.spread_cost = 1e12;
     c.latticevine.sister_cost = 1e12;
     c.latticevine.transpiration_m3_per_s = 0.0;
+    // Every face its own flower: these are statistics over 480 faces on their own clocks.
+    // POLLINATION's blooms (faces flowering together, blooms independent, the same rate per
+    // face) are `tests/vine_bloom.rs`.
+    c.latticevine.cluster_m = 0.0;
     tune(&mut c);
     let mut flora = Flora::new(c);
     let wf = |y: u32, z: u32| Face::new(WALL_X, y, z, FaceDir::NegX);

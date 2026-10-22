@@ -71,6 +71,8 @@ pub type VineId = u64;
 
 /// Stream key for the spur start jitter (`step.rs` keeps the others).
 const DOMAIN_SPUR: u64 = 10;
+/// Stream key for a bloom's start (POLLINATION, [`VineConfig::cluster_m`]).
+const DOMAIN_BLOOM: u64 = 19;
 /// Stream key for the founders' draw.
 const DOMAIN_VINE_FOUNDERS: u64 = 11;
 /// Slack on timers and spells counted in `DT` steps: twenty additions of 0.05 are not 1.0.
@@ -170,6 +172,18 @@ impl Face {
     /// (`z` outside `0..depth`, `y` below 0).
     pub fn front(&self, view: &VoxelView<'_>) -> Option<(u32, u32, u32)> {
         front_in(view.config, *self)
+    }
+
+    /// **The bloom this face flowers in** (POLLINATION, [`VineConfig::cluster_m`]): the face
+    /// of the same direction at the low corner of its `side`-voxel cube of the grid (cubes
+    /// laid from the origin), the name every face of one bloom shares. With `side` at most 1
+    /// every face is its own bloom.
+    pub fn bloom(self, side: u32) -> Face {
+        if side <= 1 {
+            return self;
+        }
+        let corner = |q: u32| q / side * side;
+        Face { x: corner(self.x), y: corner(self.y), z: corner(self.z), dir: self.dir }
     }
 
     fn key(self) -> (u64, u64, u64) {
@@ -605,6 +619,30 @@ impl Cover {
         self.faces.iter().enumerate().filter(|(_, c)| c.in_flower())
     }
 
+    /// **The covered faces of `face`'s bloom** (POLLINATION, [`Face::bloom`] at `side`): their
+    /// storage slots ([`Cover::in_slot`]), `face`'s own among them when it is covered, in
+    /// `y`, `z`, `x` order of the bloom's cube (storage order on a layer not yet indexed).
+    /// With `side` at most 1, `face` alone.
+    pub fn bloom_slots(&self, face: Face, side: u32) -> Vec<usize> {
+        let b = face.bloom(side);
+        if !self.rt.built {
+            return self.faces.iter().enumerate().filter(|(_, c)| c.face.bloom(side) == b).map(|(s, _)| s).collect();
+        }
+        let side = side.max(1);
+        let mut out = Vec::new();
+        for dy in 0..side {
+            for dz in 0..side {
+                for dx in 0..side {
+                    let f = Face { x: b.x + dx, y: b.y + dy, z: b.z + dz, dir: b.dir };
+                    if let Some(&s) = self.rt.index.get(&f) {
+                        out.push(s as usize);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The covered face in storage slot `slot` ([`Cover::iter`]'s order), `None` past
     /// the end. A slot names a face only until a face is added or removed.
     pub fn in_slot(&self, slot: usize) -> Option<&CoveredFace> {
@@ -979,6 +1017,25 @@ pub struct VineConfig {
     /// times the mean cycle, so the long-run supply of a colony of `N` faces is
     /// `N · nectar_per_face_s` whatever [`VineConfig::spur_share`] is.
     pub nectar_per_face_s: f64,
+    /// **Flowers in clusters** (POLLINATION, Wrysk 2026-10-22: vine flowers open in clusters,
+    /// "one bloom spans about 30 faces and one sip pollinates the cluster"): a bloom's side,
+    /// metres. The covered faces of one direction in one cube of the grid
+    /// [`VineConfig::cluster_side`] voxels a side ([`Face::bloom`]) are **one bloom**:
+    ///
+    /// - they start their cycles together: a start drawn for the bloom, memoryless, at the
+    ///   rate a lone face's rest would give ([`VineConfig::spur_rest_s`]), so the share in
+    ///   flower and each face's long-run nectar and fruit are what they were;
+    /// - their nectar is one pool (each face still opens with
+    ///   [`VineConfig::nectar_per_flower`], so the pool is that times the faces in it, set by
+    ///   [`VineConfig::nectar_per_face_s`]): a sip at any of them draws on all of them;
+    /// - they read as one flower to a flyer's light and smell;
+    /// - one pollinator's visit to any of them visits them all ([`Flora::visit_face`]).
+    ///
+    /// A flat wall fully covered holds `side²` faces in a bloom. 0.75 m: 6 voxels a side on
+    /// the 0.125 m voxel (at most 36 faces; walls that bend or are partly covered fewer), 3
+    /// on the reference 0.25 m voxel. At or below one voxel every face flowers on its own, as
+    /// before.
+    pub cluster_m: f64,
     /// **Bead fruit a covered face sets per second over the long run**, organic units per
     /// reference face, the same way: a bunch sets holding this rate times the mean cycle —
     /// when its flower was pollinated; an unvisited flower sets `pollination_floor` of it.
@@ -1105,6 +1162,9 @@ impl Default for VineConfig {
             // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
             // 0.01 fruit; a 0.125 m face a quarter of that.
             nectar_per_face_s: 0.002 / 3600.0,
+            // POLLINATION (Wrysk 2026-10-22): about 30 faces a bloom on the wide world's
+            // 0.125 m voxel; a plausible start, untuned.
+            cluster_m: 0.75,
             fruit_per_face_s: 0.005 / 3600.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
@@ -1147,6 +1207,15 @@ impl VineConfig {
     pub fn nectar_per_flower(&self) -> f64 {
         let t = self.spur_cycle_s();
         if t.is_finite() { (self.nectar_per_face_s * t).max(0.0) } else { 0.0 }
+    }
+
+    /// **A bloom's side in voxels** on a grid of `voxel_m` cells ([`VineConfig::cluster_m`]):
+    /// `round(cluster_m / voxel_m)`, at least 1 (every face its own bloom).
+    pub fn cluster_side(&self, voxel_m: f64) -> u32 {
+        if !(self.cluster_m > 0.0) || !(voxel_m > 0.0) || !self.cluster_m.is_finite() {
+            return 1;
+        }
+        (self.cluster_m / voxel_m).round().clamp(1.0, f64::from(u16::MAX)) as u32
     }
 
     /// The fruit a bead bunch sets with: [`VineConfig::fruit_per_face_s`] times the mean
@@ -1717,6 +1786,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // that make the long-run production per face the knob's.
     let rest_mean = vc.spur_rest_s();
     let flowering = vc.spur_cycle_s().is_finite();
+    // POLLINATION: the faces of one bloom start together. The bloom's start is memoryless
+    // at the rest's rate: this tick's chance, the same for every face of the bloom.
+    let side = config.vine_bloom_side();
+    let start_p = if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 };
     let (nectar_amount, fruit_amount) = (vc.nectar_per_flower(), vc.fruit_per_bunch());
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
     let fall = dt / vc.leaf_fall_s;
@@ -1790,6 +1863,24 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                     // face.
                     if v.dormant || !flowering {
                         f.spur_timer_s = 0.0;
+                    } else if side > 1 {
+                        // POLLINATION: a bloom's faces wait for the bloom's start, a draw
+                        // keyed by the bloom and the tick, so every bare face of it buds on
+                        // the same tick and they keep step through the fixed phases. A face
+                        // that fell out of step (dormancy, a new face) joins the next start.
+                        f.spur_timer_s = 0.0;
+                        // The tick is a key part of its own: folded into the bloom's address
+                        // (`kb ^ tick`), neighbouring blooms would meet the same keys a few
+                        // ticks apart and start nearly together.
+                        let (ka, kb, kc) = f.face.bloom(side).key();
+                        let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), tick);
+                        if rng.unit() < start_p {
+                            let per_face = v.reserve / f64::from(a.faces.max(1));
+                            if per_face >= vc.spur_reserve_min {
+                                f.spur = SpurPhase::Bud;
+                                f.spur_timer_s = vc.bud_s;
+                            }
+                        }
                     } else {
                         if f.spur_timer_s <= 0.0 {
                             // Exponential, keyed by the face and the tick: memoryless, so
@@ -2588,17 +2679,27 @@ impl Flora {
     /// it is in flower, toward the bunch it sets ([`VineConfig::pollination_visits`]), and
     /// in `FloraLedger::flower_visits`. `false`, booking nothing, unless the face is in
     /// flower.
+    ///
+    /// POLLINATION ([`VineConfig::cluster_m`]): the visit is to the face's whole bloom. Every
+    /// face of it in flower counts the one visit, and the ledger books one visit. A caller
+    /// visiting several faces of one bloom at once visits the bloom once
+    /// ([`Face::bloom`]).
     pub fn visit_face(&mut self, face: Face) -> bool {
+        let side = self.config.vine_bloom_side();
         let cover = &mut self.cover;
         cover.ensure_built();
         let Some(s) = cover.slot_of(face) else {
             return false;
         };
-        let f = &mut cover.faces[s];
-        if f.spur != SpurPhase::Flower {
+        if cover.faces[s].spur != SpurPhase::Flower {
             return false;
         }
-        f.visits = f.visits.saturating_add(1);
+        for m in cover.bloom_slots(face, side) {
+            let f = &mut cover.faces[m];
+            if f.spur == SpurPhase::Flower {
+                f.visits = f.visits.saturating_add(1);
+            }
+        }
         self.ledger.flower_visits[1] += 1;
         true
     }

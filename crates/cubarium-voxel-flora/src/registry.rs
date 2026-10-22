@@ -357,6 +357,8 @@ fn vine_rows() -> Vec<Row> {
         r("spent_s", "s", nonneg, "spent phase").evolve().grade("C"),
         r("nectar_per_face_s", "org-units/s per reference face", nonneg, "long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle)")
             .scale(area).evolve().log().grade("C"),
+        r("cluster_m", "m (a bloom's side)", nonneg, "POLLINATION: the covered faces of one direction in one cube this wide are one bloom: they start together, pool their nectar, read as one flower and one visit pollinates them all; at or below one voxel every face flowers alone")
+            .search(0.0, 1.5).prov("decision"),
         r("fruit_per_face_s", "org-units/s per reference face", nonneg, "long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated")
             .scale(area).evolve().log().grade("C"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired")
