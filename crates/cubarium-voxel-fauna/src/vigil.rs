@@ -71,8 +71,8 @@
 //!
 //! **LS-CALM** (Wrysk 2026-10-16: "they have no reason to attack a veilhound that isnt
 //! actively hunting. real animals can read each other's body language and also keep
-//! distance"). A lineage with `read_hunt` (the loftstrider's) judges a hunter it **sees** by
-//! what sight shows of it ([`hunting_seen`]): it is approaching (pressing: flight, orient,
+//! distance"). A lineage with `read_hunt` (the loftstrider's; FLEE-SITE-2, the colonist's)
+//! judges a hunter it **sees** by what sight shows of it ([`hunting_seen`]): it is approaching (pressing: flight, orient,
 //! alarm, bleat, and the defence's guard, charge and kick) only while it moves with its heading
 //! within `hunt_facing_deg` of the prey or a kin the prey senses, or is at work (a strike or a
 //! meal) in contact. Resting, asleep, standing still or walking off, it is not, at any
@@ -223,7 +223,8 @@ pub struct Vigilance {
     /// contact rule (a still, awake hunter within the predation table's `still_threat_near_m`
     /// is a threat whichever way it faces) holds only for an active one. One it only hears or
     /// feels it still reads as approaching (no posture or heading by ear). A switch, no
-    /// registry row; off (every lineage but the loftstrider): S2's and FEAR-2's rules.
+    /// registry row; off (every lineage but the loftstrider and the colonist): S2's and
+    /// FEAR-2's rules.
     #[serde(default)]
     pub read_hunt: bool,
     /// **LS-CALM**: ...a moving hunter whose heading lies within this of the bearing to it,
@@ -560,7 +561,12 @@ fn vigilance_table(founder: Founder) -> Vigilance {
         // (8 m), stopping beyond 12 m once 10 s calm; one hound is enough (a 1 m body stands no
         // ground); upright, it scans without a head-down pause; it orients to what it hears and
         // its run is three times a walk's noise; the grazer's bolt alarm spreads a flight
-        // through its group ([`crate::calls`]).
+        // through its group ([`crate::calls`]). FLEE-SITE-2: it reads a hunter's body language
+        // as the loftstrider does (LS-CALM, its 45° cone): a hound it sees ambling past or off
+        // is watched, not fled; one headed at it or a fellow colonist it senses, a rush, or one
+        // at work in contact is. In the 2026-10-22 butcher-site probe 3 of 18 flights were shy
+        // colonists bolting from hounds 9–10 m off walking past or away (0.16–0.38 m/s, headed
+        // 90–140° off them); a person reads a dog's gait no worse than a grazer does.
         Founder::Colonist => Vigilance {
             mode: VigilMode::Herd,
             flee_start_m: 8.0,
@@ -572,6 +578,8 @@ fn vigilance_table(founder: Founder) -> Vigilance {
             alarm_emission_factor: 2.0,
             alarm_bolt_s: 3.0,
             alarm_refractory_s: 20.0,
+            read_hunt: true,
+            hunt_facing_deg: 45.0,
             ..WATCH
         },
         // Freeze at the old flee line (predation's `flee_tremor`, 0.015), turn away at four

@@ -7,7 +7,7 @@
 //! reads them). Also each order event (taken, interrupted, refused, done, closed) and the
 //! end's counts. Headless; readouts only, never gameplay.
 //!
-//! `flee_site_probe load=DIR SECONDS [at=X,Y,Z] [n=6] [store=auto|off] [threads=N] [out=FILE]`
+//! `flee_site_probe load=DIR SECONDS [at=X,Y,Z] [n=6] [store=auto|off] [read_hunt=on|off] [threads=N] [out=FILE]`
 //! (`at` metres; default the live capture's site `19.5586,3.90625,7.20910`).
 use std::io::Write as _;
 use std::path::Path;
@@ -64,6 +64,16 @@ fn main() -> Result<(), String> {
     };
     let s = cubarium_voxel_sim::saved::load(Path::new(get("load=").ok_or("load= required")?), &[])?;
     let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::experiment());
+    // FLEE-SITE-2's A/B: the colonists' hunt read as this build ships it (`read_hunt=on`, the
+    // default; a save's own table may predate it), or the old threat rule (`read_hunt=off`).
+    {
+        let shipped = cubarium_voxel_fauna::FaunaConfig::default().founders[Founder::Colonist.index()].vigilance;
+        let vg = &mut sim.fauna_mut().config_mut().founders[Founder::Colonist.index()].vigilance;
+        vg.read_hunt = get("read_hunt=") != Some("off") && shipped.read_hunt;
+        vg.hunt_facing_deg = shipped.hunt_facing_deg;
+        let k = sim.fauna().config().settlement.orders;
+        writeln!(out, "CONFIG read_hunt {} hunt_facing_deg {} fled_memory_s {} danger_radius_m {} danger_allow {}", sim.fauna().config().founders[Founder::Colonist.index()].vigilance.read_hunt, shipped.hunt_facing_deg, k.fled_memory_s, k.danger_radius_m, k.danger_allow).ok();
+    }
     let vm = sim.world().config().voxel_m;
     let ring = f64::from(sim.world().config().width) * vm;
     {
@@ -90,6 +100,11 @@ fn main() -> Result<(), String> {
     let mut flees_on_order = 0u32;
     let mut by_cause: std::collections::BTreeMap<String, u32> = Default::default();
     let mut refusals = 0u32;
+    // FLEE-SITE-2: a refusal is one (order, colonist, since): the colony stamps it with the
+    // boundary's tick, which the world's tick passes before `step` returns, and re-stamps its
+    // `last` each pass the colonist still refuses; counted once, when it first appears.
+    let mut refused: std::collections::BTreeSet<(u64, u64, u64)> = Default::default();
+    let mut alive: std::collections::BTreeSet<u64> = Default::default();
     let mut jobs: std::collections::BTreeMap<u64, String> = Default::default();
     for _ in 0..ticks {
         sim.step();
@@ -118,24 +133,30 @@ fn main() -> Result<(), String> {
                 {
                     writeln!(out, "ORDER t {t:.2} #{} {kind} interrupted {:?} by {}", d.id, i.cause, i.by).ok();
                 }
-                let before = prev.as_ref().map_or(0, |p| p.2);
-                if d.refusals.len() > before || prev.is_some() && d.refusals.iter().any(|r| r.last == wnow) {
-                    for r in d.refusals.iter().filter(|r| r.last == wnow) {
-                        refusals += 1;
-                        writeln!(out, "REFUSE t {t:.2} #{} {kind} by {} {:?}", d.id, r.by, r.why).ok();
-                    }
-                }
                 status.insert(d.id, cur);
-            } else {
-                for r in d.refusals.iter().filter(|r| r.last == wnow) {
+            }
+            if let Status::Claimed(c) = d.status
+                && prev.as_ref().is_none_or(|p| p.0 != d.status)
+            {
+                memory_line(&mut out, f, c, d, t, wnow, ring, vm, "CLAIM");
+            }
+            for r in &d.refusals {
+                if refused.insert((d.id, r.by, r.since)) {
                     refusals += 1;
-                    writeln!(out, "REFUSE t {t:.2} #{} {} by {} {:?}", d.id, d.kind.name(), r.by, r.why).ok();
+                    writeln!(out, "REFUSE t {t:.2} #{} {} by {} {:?} (stamp {} world {wnow})", d.id, d.kind.name(), r.by, r.why, r.since).ok();
+                    memory_line(&mut out, f, r.by, d, t, wnow, ring, vm, "  REFUSER");
                 }
             }
         }
         // Colonist job changes (kind, order, yielded, load in hands, places remembered).
         for &id in &ids {
-            let Some((_, j, c, _)) = cubarium_voxel_colony::colonist(f, id) else { continue };
+            let Some((_, j, c, _)) = cubarium_voxel_colony::colonist(f, id) else {
+                if alive.remove(&id) {
+                    writeln!(out, "GONE t {t:.2} colonist {id}").ok();
+                }
+                continue;
+            };
+            alive.insert(id);
             let w = cubarium_voxel_colony::wary(f, id).map_or(0, |w| w.fled.len());
             let key = format!("{:?} {:?} yielded {} load {} remembered {}", j.kind, j.designation, j.yielded.is_some(), c.load.is_some(), w);
             if jobs.get(&id) != Some(&key) {
@@ -231,7 +252,41 @@ fn main() -> Result<(), String> {
         st.designations.list.iter().filter(|d| matches!(d.kind, DesignationKind::Butcher { .. }) && matches!(d.status, Status::Claimed(_))).count()
     )
     .ok();
+    for d in &st.designations.list {
+        if !d.refusals.is_empty() {
+            writeln!(out, "REFUSALS #{} {:?}: {:?}", d.id, d.status, d.refusals).ok();
+        }
+    }
+    writeln!(out, "ALIVE {} of {}", alive.len(), ids.len()).ok();
     let led = cubarium_voxel_colony::ledger(sim.fauna());
     writeln!(out, "LEDGER {led:?}").ok();
     Ok(())
+}
+
+/// FLEE-SITE-2: colonist `c`'s memory against order `d`'s site at `t`: each place it fled from
+/// (distance to the site, freshness, `freshness × nearness` as the offer rule reads it), the
+/// largest of them, and its danger allowance at the order's dots (its temperament's). `now` is
+/// the world's tick (the colony's clock, which the memory is stamped with).
+#[allow(clippy::too_many_arguments)]
+fn memory_line(out: &mut Box<dyn std::io::Write>, f: &cubarium_voxel_fauna::Fauna, c: u64, d: &cubarium_voxel_colony::Designation, t: f64, now: u64, ring: f64, vm: f64, tag: &str) {
+    use cubarium_voxel_fauna::temperament::{effect, Kind, Sign};
+    let Some(site) = d.place(vm, |_| None, |_| None) else { return };
+    let k = f.config().settlement.orders;
+    let memory = k.fled_memory_s * f64::from(TICK_HZ);
+    let places = cubarium_voxel_colony::wary(f, c).map(|w| w.fled).unwrap_or_default();
+    let mut worst = 0.0f64;
+    let mut parts = Vec::new();
+    for p in &places {
+        let (dx, dz) = wrapped(site[0], site[2], p.x, p.z, ring);
+        let dist = dx.hypot(dz);
+        let fresh = if memory > 0.0 { (1.0 - now.saturating_sub(p.last) as f64 / memory).clamp(0.0, 1.0) } else { 0.0 };
+        let danger = fresh * (1.0 - dist / k.danger_radius_m).clamp(0.0, 1.0);
+        worst = worst.max(danger);
+        parts.push(format!("({:.1},{:.1}) d {dist:.1} fresh {fresh:.2} -> {danger:.2}", p.x, p.z));
+    }
+    let allow = f.view().animal(c).map_or(f64::NAN, |b| {
+        let amp = b.founder.map_or(0.0, |fo| f.config().founder(fo).temperament.amplitude.bold);
+        effect(k.allowance(k.danger_allow, d.priority), Kind::Mul, amp, Sign::Up, b.temperament.bold)
+    });
+    writeln!(out, "{tag} t {t:.2} #{} by {c} dots {} memory danger {worst:.2} allow {allow:.2} places [{}]", d.id, d.priority, parts.join("; ")).ok();
 }

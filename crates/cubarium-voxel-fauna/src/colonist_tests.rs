@@ -222,3 +222,71 @@ fn a_full_grown_colonist_never_comes_into_breeding_unless_the_switch_is_on() {
         assert_eq!(animal(&fauna, id).reproduction.eligible_now, breeds, "breeds {breeds}");
     }
 }
+
+/// A flat soil field 24 × 12 m at the fixture's voxel, clock off: room for a hound to walk
+/// past a colonist rather than along a lane.
+fn field(seed: u64) -> World {
+    use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material};
+    let (width, depth) = (96u32, 48u32);
+    let mut w = World::empty(VoxelConfig {
+        width,
+        height: 8,
+        depth,
+        voxel_m: VOXEL_M,
+        seed,
+        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        ..VoxelConfig::default()
+    });
+    for z in 0..depth {
+        for x in 0..i64::from(width) {
+            for y in 1..=SURFACE_Y {
+                w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    w
+}
+
+/// Whether a colonist at (6, 6) m facing east flees, within two seconds, a walking hound
+/// placed `(dx, dz)` metres from it and walking with heading `heading` (radians, from `+z`
+/// toward `+x`), with the colonist's `read_hunt` set to `read` (its cone set to 45° here).
+fn flees_walker(seed: u64, read: bool, (dx, dz): (f64, f64), heading: f64) -> bool {
+    let world = field(seed);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    c.founders[COL.index()].active = Activity::Always;
+    c.founders[VH.index()].active = Activity::Always;
+    let vg = &mut c.founders[COL.index()].vigilance;
+    vg.read_hunt = read;
+    vg.hunt_facing_deg = 45.0;
+    // Every placement below lies well inside the flight start distance (the shyest dial).
+    assert!(dx.hypot(dz) < 0.5 * vg.flee_start_m, "fixture: the hound starts inside the flight distance");
+    let mut fauna = Fauna::new(c);
+    fauna.set_births_enabled(false);
+    let col = introduce(&mut fauna, &world, COL, StartingStores::FULL);
+    place(&mut fauna, col, 6.0, 6.0, EAST);
+    let teachers = fauna.config.teachers;
+    fauna.controllers.set(col, crate::heuristic(COL, teachers));
+    let hound = introduce(&mut fauna, &world, VH, StartingStores::FULL);
+    place(&mut fauna, hound, 6.0 + dx, 6.0 + dz, heading);
+    drive(&mut fauna, hound, 1.0, false);
+    step_until(&mut fauna, &world, &mut flora, 2 * crate::TICK_HZ, |f| f.percept(col).is_some_and(|p| p.vigil.fleeing && p.vigil.flee_id == hound)).is_some()
+}
+
+/// **FLEE-SITE-2: a colonist reads a hound's body language** (the loftstrider's LS-CALM read,
+/// `vigilance.read_hunt`). A hound it sees walking past it (headed across, its heading more
+/// than the cone off the bearing to the colonist and widening as it goes) or walking straight
+/// off is not fled, though it starts well inside the flight distance; the same hound from the
+/// same place walking at it is. With the read off, the hound walking past is fled (the old
+/// rule: any hunter seen moving presses).
+#[test]
+fn a_colonist_does_not_flee_a_hound_walking_past_or_off_but_flees_one_walking_at_it() {
+    // 3.5 m ahead and 1.5 m to the side: the bearing from the hound to the colonist is about
+    // 67° off `+z`, so a hound headed `+z` walks past it, outside a 45° cone all the way.
+    let (dx, dz): (f64, f64) = (3.5, -1.5);
+    let at_it = (-dx).atan2(-dz);
+    assert!(!flees_walker(411, true, (dx, dz), 0.0), "walking past it: watched, not fled");
+    assert!(!flees_walker(412, true, (dx, 0.0), EAST), "walking straight off: not fled");
+    assert!(flees_walker(413, true, (dx, dz), at_it), "walking at it from the same place: fled");
+    assert!(flees_walker(414, false, (dx, dz), 0.0), "read off: the hound walking past is fled");
+}
