@@ -181,17 +181,11 @@ fn top(sim: &Sim, x: i64, z: u32) -> Option<Site> {
 
 fn designate(sim: &mut Sim, kind: DesignationKind) {
     let tick = sim.fauna().tick();
+    let dots = sim.fauna().config().settlement.orders.normal_dots();
     let mut state = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
     let id = state.ids.take();
-    state.designations.push(colony::Designation {
-        id,
-        colony: colony::PLACEHOLDER_COLONY,
-        kind,
-        status: Status::Open,
-        since: tick,
-        blocked: None,
-        reasons: [0; colony::Blocked::ALL.len()],
-    });
+    // ORDERS-SIM-A: the quick's orders open at once (a dev placement), normal dots.
+    state.designations.push(colony::Designation::new(id, kind, tick, dots, colony::Delivery::Instant));
 }
 
 struct Manager {

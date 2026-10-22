@@ -271,7 +271,19 @@ fn store_for(f: &Frozen<'_>, me: &Seat, load: &Stock) -> Option<u64> {
 
 /// Whether its body needs it elsewhere: food, or its hour to sleep with a shelter to go to.
 fn needs_break(f: &Frozen<'_>, body: &Animal) -> bool {
-    crate::jobs::eat::hungry(body) || (crate::jobs::sleep::wants(f, body) && crate::jobs::sleep::shelters(f.state).next().is_some())
+    break_for(f, body).is_some()
+}
+
+/// ORDERS-SIM-A: what its body needs it for, when anything: food first (ate), then its hour to
+/// sleep with a shelter to go to (slept).
+fn break_for(f: &Frozen<'_>, body: &Animal) -> Option<crate::designate::Interrupt> {
+    if crate::jobs::eat::hungry(body) {
+        Some(crate::designate::Interrupt::Ate)
+    } else if crate::jobs::sleep::wants(f, body) && crate::jobs::sleep::shelters(f.state).next().is_some() {
+        Some(crate::designate::Interrupt::Slept)
+    } else {
+        None
+    }
 }
 
 /// Where it travels this tick: its site (`Travel`) or its store (`Deliver`).
@@ -405,6 +417,10 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                     next.target = None;
                     out.push(Out::Job(next));
                 } else {
+                    // ORDERS-SIM-A: an order let go for the body's needs is interrupted.
+                    if designated && let Some(cause) = break_for(f, body) {
+                        out.push(Out::Interrupted(cause));
+                    }
                     out.push(Out::Done);
                 }
                 return;
@@ -488,6 +504,10 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         next.progress = 0.0;
                         out.push(Out::Job(next));
                     } else {
+                        // ORDERS-SIM-A: an order let go for the body's needs is interrupted.
+                        if designated && me.carry.load.is_none() && let Some(cause) = break_for(f, body) {
+                            out.push(Out::Interrupted(cause));
+                        }
                         out.push(Out::Done);
                     }
                 }
@@ -558,17 +578,5 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, sites: Vec<Site>) -> R
     if sites.is_empty() {
         return Err("a gather designation of no site".into());
     }
-    let tick = fauna.tick();
-    let mut state = crate::state_mut(fauna)?;
-    let id = state.ids.take();
-    state.designations.push(crate::designate::Designation {
-        id,
-        colony: crate::PLACEHOLDER_COLONY,
-        kind: DesignationKind::Gather { sites },
-        status: crate::designate::Status::Open,
-        since: tick,
-        blocked: None,
-        reasons: [0; Blocked::ALL.len()],
-    });
-    Ok(id)
+    crate::offer(fauna, DesignationKind::Gather { sites }, None, true)
 }

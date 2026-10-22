@@ -218,7 +218,5 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, animal: u64) -> Result
     if fauna.view().animals.binary_search_by_key(&animal, |a| a.id).is_err() {
         return Err(format!("no animal {animal}"));
     }
-    let tick = fauna.tick();
-    let mut state = crate::state_mut(fauna)?;
-    Ok(crate::jobs::butcher::push(&mut state, DesignationKind::Hunt { animal }, tick))
+    crate::offer(fauna, DesignationKind::Hunt { animal }, None, true)
 }

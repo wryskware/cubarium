@@ -38,12 +38,12 @@ use cubarium_voxel_flora::{DugParcel, Site, Taken};
 use crate::assign::Target;
 use crate::boundary::{Frozen, Out, Seat};
 use crate::commit::{CommitCx, Shape, Written};
-use crate::designate::{Blocked, Designation, DesignationKind, Status};
+use crate::designate::{Blocked, DesignationKind, Status};
 use crate::jobs::{Dest, Job, Phase, Spot, ARRIVE_VOXELS};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, GoalKey, Travel};
 use crate::stock::{BioFood, Cell, Held, Stock};
-use crate::{ColonyState, PLACEHOLDER_COLONY};
+use crate::ColonyState;
 
 /// Whether this job plans and commits.
 pub const READY: bool = true;
@@ -768,14 +768,10 @@ pub(crate) fn commit_return(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
 
 // ------------------------------------------------------------------ dev ops
 
-/// A designation of `kind` for the placeholder colony, open from now. Its id.
+/// A designation of `kind` for the placeholder colony, open from now (a dev placement: no
+/// drone), normal dots. Its id.
 fn designate(fauna: &mut Fauna, kind: DesignationKind) -> Result<u64, String> {
-    crate::install(fauna).map_err(|e| format!("{e:#}"))?;
-    let tick = fauna.tick();
-    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
-    let id = state.ids.take();
-    state.designations.push(Designation { id, colony: PLACEHOLDER_COLONY, kind, status: Status::Open, since: tick, blocked: None, reasons: [0; crate::Blocked::ALL.len()] });
-    Ok(id)
+    crate::offer(fauna, kind, None, true)
 }
 
 /// **Dev op: designate `cells` to dig** (x wrapped by the caller). One colonist works it at a

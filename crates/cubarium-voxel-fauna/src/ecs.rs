@@ -720,6 +720,18 @@ impl<'a> ExtView<'a> {
     pub fn fleeing(&self, id: u64) -> bool {
         crate::side::SideSeen::frozen(self.side).percepts().get(&id).is_some_and(|p| p.vigil.fleeing)
     }
+
+    /// **ORDERS-SIM-A: the threats body `id` senses**, from its own percept in the frozen side
+    /// projection by the flight's own rule (fresh tracks of bodies whose lineage hunts its own:
+    /// [`crate::vigil`]), each `(threat id, x, z)` in metres, nearest first. Empty for a body
+    /// with no percept, or none. `now` is the tick, `ring` the ring's circumference and `vm` the
+    /// voxel edge, metres. A read: nothing is sensed for it.
+    pub fn threats(&self, config: &crate::FaunaConfig, id: u64, now: u64, ring: f64, vm: f64) -> Vec<(u64, f64, f64)> {
+        let Ok(k) = self.rows.binary_search_by_key(&id, |a| a.id) else { return Vec::new() };
+        let seen = crate::side::SideSeen::frozen(self.side);
+        let Some(p) = seen.percepts().get(&id) else { return Vec::new() };
+        crate::vigil::threats(config, &self.rows[k], p, now, ring, vm).into_iter().map(|t| (t.id, t.x, t.z)).collect()
+    }
 }
 
 /// Row `id` of `rows` (id order) when below the pending spawns.

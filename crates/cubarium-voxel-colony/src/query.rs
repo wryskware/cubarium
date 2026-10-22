@@ -34,7 +34,15 @@ pub enum ColonyEdit {
         bounds: BoxSel,
         layer: Layer,
         face: [i8; 3],
+        /// ORDERS-SIM-A: its priority dots (normal when absent; held to the levels).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        /// ORDERS-SIM-A, dev/test: open at once, no drone flight.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
     },
+    /// ORDERS-SIM-A: set designation `id`'s priority dots (held to the levels).
+    Priority { id: u64, dots: u8 },
     /// Cancel designation (or blueprint) `id`.
     Cancel { id: u64 },
     /// Place a blueprint of `kind` with its origin at `at` (a cell), on the picked face.
@@ -137,7 +145,7 @@ pub struct ColonistRow {
     /// Its job kind and phase (`crate::jobs::JobKind::name`, `Phase::name`).
     pub job: String,
     pub phase: String,
-    /// Why its job stopped, if it did (`Blocked::name`).
+    /// Why its job stopped, if it did (`Blocked::name`): the **impossible** case.
     pub blocked: Option<String>,
     pub carry: Option<StockRow>,
     pub hunger: f64,
@@ -145,6 +153,11 @@ pub struct ColonistRow {
     pub fear: f64,
     /// Metres.
     pub at: [f64; 3],
+    /// ORDERS-SIM-A **interrupted**: what last took it off an order's job (the newest), until
+    /// it resumes or the order is taken again.
+    pub interrupted: Option<InterruptRow>,
+    /// ORDERS-SIM-A **refused**: the open orders it weighed and declined, by order id.
+    pub refused: Vec<RefusalRow>,
 }
 
 /// One designation in `query("colony")`.
@@ -156,7 +169,91 @@ pub struct DesignationRow {
     /// The colonist working it.
     pub by: Option<u64>,
     pub cells: u32,
+    /// The **impossible** case: its blocked reason (`Blocked::name`).
     pub blocked: Option<String>,
+    /// ORDERS-SIM-A: its priority dots.
+    pub priority: u8,
+    /// ORDERS-SIM-A **not delivered**: its drone en route (with its arrival) or failed.
+    pub not_delivered: Option<NotDeliveredRow>,
+    /// ORDERS-SIM-A **interrupted**: what took its colonist off its job.
+    pub interrupted: Option<InterruptRow>,
+    /// ORDERS-SIM-A **refused**: who declined it, why, when; by colonist id.
+    pub refused: Vec<RefusalRow>,
+}
+
+/// ORDERS-SIM-A: an order not yet delivered: `reason` is `en_route` (its drone flying, arriving
+/// at `eta_tick`, `eta_s` seconds from the query) or why it never will be
+/// (`crate::designate::Undelivered::name`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotDeliveredRow {
+    pub reason: String,
+    pub eta_tick: Option<u64>,
+    pub eta_s: Option<f64>,
+}
+
+/// ORDERS-SIM-A: an order's interruption: colonist `by` was taken off order `designation` by
+/// `cause` (`fled`, `ate`, `slept`) at tick `since`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InterruptRow {
+    pub designation: u64,
+    pub by: u64,
+    pub cause: String,
+    pub since: u64,
+}
+
+/// ORDERS-SIM-A: colonist `by` declined order `designation` for `why` (`danger`, `hunger`,
+/// `tired`), first at tick `since` for that reason, last at `last`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefusalRow {
+    pub designation: u64,
+    pub by: u64,
+    pub why: String,
+    pub since: u64,
+    pub last: u64,
+}
+
+/// ORDERS-SIM-A: designation `d`'s **not delivered** row at `tick`, when it is not.
+pub fn not_delivered(d: &crate::Designation, tick: u64) -> Option<NotDeliveredRow> {
+    match d.delivery {
+        crate::Delivery::Instant => None,
+        crate::Delivery::Drone { eta } if tick >= eta => None,
+        crate::Delivery::Drone { eta } => Some(NotDeliveredRow {
+            reason: "en_route".into(),
+            eta_tick: Some(eta),
+            eta_s: Some((eta - tick) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)),
+        }),
+        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None }),
+    }
+}
+
+/// ORDERS-SIM-A: designation `d`'s **interrupted** row (none once done).
+pub fn interrupted(d: &crate::Designation) -> Option<InterruptRow> {
+    let i = d.interrupted.filter(|_| d.status != crate::Status::Done)?;
+    Some(InterruptRow { designation: d.id, by: i.by, cause: i.cause.name().into(), since: i.since })
+}
+
+/// ORDERS-SIM-A: designation `d`'s **refused** rows, by colonist (none once done).
+pub fn refused(d: &crate::Designation) -> Vec<RefusalRow> {
+    if d.status == crate::Status::Done {
+        return Vec::new();
+    }
+    d.refusals.iter().map(|r| RefusalRow { designation: d.id, by: r.by, why: r.why.name().into(), since: r.since, last: r.last }).collect()
+}
+
+/// ORDERS-SIM-A: colonist `id`'s **interrupted** row (its newest) and **refused** rows (by order
+/// id), from the orders in `state`.
+pub fn colonist_offers(state: &crate::ColonyState, id: u64) -> (Option<InterruptRow>, Vec<RefusalRow>) {
+    let mut last: Option<InterruptRow> = None;
+    let mut refusals = Vec::new();
+    for d in &state.designations.list {
+        if let Some(i) = interrupted(d).filter(|i| i.by == id)
+            && last.as_ref().is_none_or(|l| (i.since, i.designation) > (l.since, l.designation))
+        {
+            last = Some(i);
+        }
+        refusals.extend(refused(d).into_iter().filter(|r| r.by == id));
+    }
+    (last, refusals)
 }
 
 /// One store in `query("colony")`.

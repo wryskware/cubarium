@@ -16,6 +16,16 @@
       17.5,
       5.25,
       12.0
+    ],
+    "interrupted": null,
+    "refused": [
+      {
+        "designation": 59,
+        "by": 9001,
+        "why": "danger",
+        "since": 71900,
+        "last": 72010
+      }
     ]
   },
   "designation": null,

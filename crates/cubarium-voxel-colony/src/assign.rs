@@ -160,7 +160,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state)
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state)
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -187,7 +187,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         }
         let Some(founder) = seat.body.founder else { continue };
         let Some(epoch) = routes.epoch(founder).cloned() else {
-            note(state, Blocked::RouteNotReady);
+            note(state, Blocked::RouteNotReady, f.tick);
             out.idle += 1;
             continue;
         };
@@ -237,7 +237,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             continue;
         }
         let Some(from) = crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body) else {
-            note(state, Blocked::Unreachable);
+            note(state, Blocked::Unreachable, f.tick);
             out.idle += 1;
             continue;
         };
@@ -272,10 +272,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         }
         let mut cands = candidates(f, state, routes, &field, seat, w, d);
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
-        for why in failures { note(state, why); }
+        for why in failures { note(state, why, f.tick); }
         cands.retain(|c| !busy.contains(&c.claim) && !state.shunned.contains_key(&(seat.id, c.claim)));
         cands.sort_by_key(|c| c.id);
-        let mut best: Option<(u32, u64, usize)> = None;
+        let mut ranked: Vec<(u32, u64, usize)> = Vec::new();
         let mut unreachable = 0;
         for (ci, c) in cands.iter().enumerate() {
             let Some(site) = routes.resolve(founder, &c.goal, f.ring_m) else {
@@ -287,17 +287,43 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                 unreachable += 1;
                 continue;
             };
-            if best.is_none_or(|(s, id, _)| (steps, c.id) < (s, id)) {
-                best = Some((steps, c.id, ci));
+            ranked.push((steps, c.id, ci));
+        }
+        ranked.sort_unstable();
+        if ranked.is_empty() && unreachable > 0 {
+            note(state, Blocked::Unreachable, f.tick);
+        }
+        // ORDERS-SIM-A: nearest first, each order weighed as an offer (`crate::offer`); a refusal
+        // is recorded and the next nearest weighed. Implicit hauls are not offers.
+        let orders = f.knobs.orders;
+        let mut weigher: Option<crate::offer::Weigher> = None;
+        let mut chosen = None;
+        for &(_, _, ci) in &ranked {
+            let c = &cands[ci];
+            let Some(dg) = c.job.designation else {
+                chosen = Some(ci);
+                break;
+            };
+            let Some(dots) = state.designations.get(dg).map(|d| d.priority) else { continue };
+            let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
+            let burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m);
+            match crate::offer::weigh(&orders, f.config, &seats[k].body, dots, burdens) {
+                None => {
+                    chosen = Some(ci);
+                    break;
+                }
+                Some(why) => {
+                    if let Some(d) = state.designations.get_mut(dg) {
+                        d.refuse(seats[k].id, why, f.tick);
+                    }
+                }
             }
         }
-        let Some((_, _, ci)) = best else {
-            if unreachable > 0 {
-                note(state, Blocked::Unreachable);
-            }
+        let Some(ci) = chosen else {
             out.idle += 1;
             continue;
         };
+        let seat = &seats[k];
         let c = cands.swap_remove(ci);
         let by = seat.id;
         if !state.claims.take(c.claim, by) {
@@ -308,6 +334,8 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             && let Some(des) = state.designations.get_mut(dg)
         {
             des.status = Status::Claimed(by);
+            // ORDERS-SIM-A: taken (again): its refusal by this colonist and any interruption end.
+            des.taken(by);
             // Taken again: the watchdog's mark is over (other reasons are their owners').
             if des.blocked == Some(Blocked::NoProgress) {
                 des.blocked = None;
@@ -325,9 +353,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
 
 /// One count of `why` on every open designation (the most common shows after
 /// `blocked_after_s`).
-fn note(state: &mut ColonyState, why: Blocked) {
+fn note(state: &mut ColonyState, why: Blocked, tick: u64) {
     let ix = Blocked::ALL.iter().position(|b| *b == why).unwrap_or(0);
-    for d in state.designations.list.iter_mut().filter(|d| d.status == Status::Open) {
+    // ORDERS-SIM-A: an order not yet delivered is not blocked; it is not delivered.
+    for d in state.designations.list.iter_mut().filter(|d| d.offered(tick)) {
         d.reasons[ix] = d.reasons[ix].saturating_add(1);
     }
 }
@@ -405,7 +434,8 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             if crate::jobs::dig::backlog_full(&frozen, cells)
                 || (crate::jobs::dig::loose_cells(state, cells, f.voxel_m) > 0 && crate::jobs::dig::next_cell(&frozen, &seat.body, cells).is_none()) { continue; }
         }
-        if !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
+        // ORDERS-SIM-A: an order is offered only once its drone has delivered it.
+        if !des.delivery.delivered(f.tick) || !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
             continue;
         }
         // A dig is worked from its next cell's standing face in the colonist's own walking
@@ -468,7 +498,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         });
     }
     if no_stand {
-        note(state, Blocked::Unreachable);
+        note(state, Blocked::Unreachable, f.tick);
     }
     // The designations with no reachable store stay open, each counted under NoReachableStore.
     let ix = Blocked::ALL.iter().position(|b| *b == Blocked::NoReachableStore).unwrap_or(0);

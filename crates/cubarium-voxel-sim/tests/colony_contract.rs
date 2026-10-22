@@ -779,17 +779,9 @@ fn an_unreachable_target_with_a_prepared_graph_is_unreachable_not_route_not_read
     {
         let mut s = state_mut(&mut sim);
         let id = s.ids.take();
-        s.designations.push(colony::Designation {
-            id,
-            colony: colony::PLACEHOLDER_COLONY,
-            // J-DIG-BUILD: dig is a ready job now, so the open designation's cell is inside the
-            // box too (a reachable one would be taken, and nothing would be noted).
-            kind: colony::DesignationKind::Dig { cells: vec![[18, TOP, 6]] },
-            status: colony::Status::Open,
-            since: 0,
-            blocked: None,
-            reasons: [0; colony::designate::Blocked::ALL.len()],
-        });
+        // J-DIG-BUILD: dig is a ready job now, so the open designation's cell is inside the
+        // box too (a reachable one would be taken, and nothing would be noted).
+        s.designations.push(colony::Designation::new(id, colony::DesignationKind::Dig { cells: vec![[18, TOP, 6]] }, 0, 3, colony::Delivery::Instant));
     }
     for _ in 0..3 {
         sim.step();

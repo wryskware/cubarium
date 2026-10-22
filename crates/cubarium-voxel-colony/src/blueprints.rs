@@ -21,7 +21,7 @@ use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 
 use crate::buildings::{Building, BuildingKind, SiteCell, Store};
-use crate::designate::{Designation, DesignationKind, Status};
+use crate::designate::{Designation, DesignationKind};
 use crate::stock::{BioFood, Cell, LotKey};
 use crate::{ColonyState, PLACEHOLDER_COLONY};
 
@@ -149,15 +149,7 @@ pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
     if !complete {
         for _ in 0..crews {
             let d = state.ids.take();
-            state.designations.push(Designation {
-                id: d,
-                colony: PLACEHOLDER_COLONY,
-                kind: DesignationKind::Build { blueprint: id },
-                status: Status::Open,
-                since: tick,
-                blocked: None,
-                reasons: [0; crate::Blocked::ALL.len()],
-            });
+            state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, knobs.orders.normal_dots(), crate::designate::Delivery::Instant));
         }
     }
     Ok(id)

@@ -863,6 +863,17 @@ fn knob_rows() -> Vec<Row> {
         s("gather.wood_yield", "fraction", nonneg, "COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield)"),
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
     ]);
+    // `fauna.settlement.orders.*` (ORDERS-SIM-A): orders are offers, laid by drones. Interim.
+    rows.extend([
+        s("orders.levels", "dots", pos, "ORDERS-SIM-A: how many priority dot levels an order has (dots run 1..=levels)"),
+        s("orders.normal", "dots", pos, "ORDERS-SIM-A: the dots a new order gets unless set (normal), within 1..=levels"),
+        s("orders.allow_per_dot", "burden 0..1 per dot", nonneg, "ORDERS-SIM-A: each dot above normal adds this to every allowance (below normal takes it off)"),
+        s("orders.danger_allow", "danger 0..1", nonneg, "ORDERS-SIM-A: the danger (fear, or a sensed threat's nearness to the work) a colonist accepts at normal dots; scaled by its bold score"),
+        s("orders.hunger_allow", "hunger 0..1", nonneg, "ORDERS-SIM-A: the hunger (gut and reserve) a colonist accepts at normal dots"),
+        s("orders.tired_allow", "tiredness 0..1", nonneg, "ORDERS-SIM-A: the tiredness (its hour to rest near: 1) a colonist accepts at normal dots"),
+        s("orders.danger_radius_m", "m", nonneg, "ORDERS-SIM-A: a threat the colonist senses this near the work counts as danger, 1 on it to 0 here (0: never)"),
+        s("orders.drone_speed_mps", "m/s", nonneg, "ORDERS-SIM-A: a drone's straight-line speed from the first store to a new order, which opens on arrival (0: at once)"),
+    ]);
     // `fauna.settlement.dig.*` (colony P1 J-DIG-BUILD): dig, dump and build. Interim values; the
     // costs' stock (`wall.stock`, `door.stock`: stone, spoil or wood) is a switch, no row.
     rows.extend([
