@@ -1574,6 +1574,25 @@ fn jobs_at_fruiting_tree_offers_fell_then_gather_and_ground_offers_none() {
     );
 }
 
+#[test]
+fn colony_dev_spawn_brings_a_store_once_so_drones_have_an_origin() {
+    let session = colony_session_with(|_, _, _| {});
+    let stores = |s: &Session| s.query("colony", &Value::Null).unwrap()["stores"].as_array().unwrap().len();
+    assert_eq!(stores(&session), 0, "the fixture starts with no store");
+    let first = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [2.0, 0.5, 2.0], "n": 2}}));
+    assert!(first.ok && first.count >= 1, "{first:?}");
+    assert_eq!(stores(&session), 1, "colonists arrive with their store");
+    let again = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [5.0, 0.5, 2.0], "n": 1}}));
+    assert!(again.ok, "{again:?}");
+    assert_eq!(stores(&session), 1, "a colony that has a store gets no second one");
+    // An order now flies from that store instead of failing for want of a drone origin.
+    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 6]}, "layer": "slice", "face": [0, 1, 0]}}));
+    assert!(order.ok, "{order:?}");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    let row = reply["designations"].as_array().unwrap().iter().find(|d| d["id"].as_u64() == order.id).unwrap().clone();
+    assert_ne!(row["not_delivered"]["reason"], json!("no_drone_origin"), "{row}");
+}
+
 // --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------
 
 /// A hook that holds the loop at its install until the test lets it go (bounded): a busy loop

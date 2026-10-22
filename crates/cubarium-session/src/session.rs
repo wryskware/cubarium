@@ -2352,6 +2352,16 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                     Err(_) => break,
                 }
             }
+            // ORDERS-UI-LIVE: colonists arrive with their store, as the quicks place it (at the
+            // first colonist, `settlement.store_organic`): without one no drone can fly an
+            // order out (`Undelivered::NoDroneOrigin`) and the app has no other way to make one.
+            if let Some(id) = first.filter(|_| colony::designate::drone_origin(&colony::state(sim.fauna())).is_none()) {
+                let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied();
+                if let Some(a) = a {
+                    let (v, cap) = (sim.world().config().voxel_m, sim.fauna().config().settlement.store_organic);
+                    colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?;
+                }
+            }
             Ok((first, count, Vec::new()))
         }
         ColonyEdit::Blueprint { kind: _, at, face, wall: _ } => {

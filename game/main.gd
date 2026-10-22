@@ -515,6 +515,9 @@ func _process(delta: float) -> void:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
 	paused_label.visible = player_paused and not overlay_open()
+	# Interim (cubarium-b7): in colony mode the badge moves clear of the HUD's tools column,
+	# which also sits at (40, 40); elsewhere it keeps its own place.
+	paused_label.position = colony.badge_at(paused_label.size) if colony.active else Vector2(40, 40)
 	busy_panel.visible = (pending_load != "" or pending_autosave in ["initial", "attach", "quit"]) and not slots.visible
 	if tooltip.visible:
 		var at := ui.get_local_mouse_position() + Vector2(18, 18)

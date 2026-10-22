@@ -986,6 +986,17 @@ func _layout_bar() -> void:
 	bar.custom_minimum_size = Vector2(w - scroll_w, 0)
 
 
+## **Interim** (cubarium-b7: a bug, not a look call): where the app's paused badge of
+## `badge_size` goes while the HUD shows — at the tools column's left edge, just under it (and
+## under the dev menu, which sits in it), and under the colonist bar too when it would touch
+## it — so it never covers the brush button. HUD-local, as main's `ui` is full-rect too.
+func badge_at(badge_size: Vector2) -> Vector2:
+	var at := Vector2(tools.position.x, tools.position.y + tools.get_combined_minimum_size().y + BAR_CLEAR)
+	if bar_scroll != null and bar_scroll.visible and Rect2(at, badge_size).intersects(Rect2(bar_scroll.position, bar_scroll.size)):
+		at.y = bar_scroll.position.y + bar_scroll.size.y + BAR_CLEAR
+	return at
+
+
 ## How many rows chips of `widths` take, greedily, in `room` px (as the flow lays them out).
 static func _rows(widths: Array, room: float) -> int:
 	var rows := 1
