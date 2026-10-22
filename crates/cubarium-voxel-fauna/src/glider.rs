@@ -2813,6 +2813,8 @@ pub(crate) fn off_graph_exit_own(fauna: &mut crate::own::Own<'_>, view: &VoxelVi
 fn off_graph_exit_on(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::RouteGraph, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
     let fauna = &fauna.see();
     let Some(founder) = a.founder else { return OffGraph::On };
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let tc = fauna.config.teachers;
     let phys = *fauna.config.founder(founder);
     let v = view.config.voxel_m;
@@ -2887,6 +2889,8 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
 ) -> Option<(Actions, usize)> {
     let a = fauna.animal(i);
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.layer().core().config.founder(founder);
     let tc = fauna.layer().config.teachers;
     let v = view.config.voxel_m;

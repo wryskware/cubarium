@@ -5958,7 +5958,7 @@ impl FaunaCore {
         let now = (view.tick, self.tick);
         let Some(key) = view.solid_cache_key() else {
             let phys = *self.config.founder(founder);
-            return Some(std::sync::Arc::new(self.config.walking_graph(view, &phys)));
+            return Some(std::sync::Arc::new(self.config.walking_graph(&passage_view(view, founder.passes_doors()), &phys)));
         };
         let c = self.pack_routes.get(&founder.index())?;
         (c.terrain_key == key && c.checked == now).then(|| c.graph.clone())
@@ -5966,11 +5966,11 @@ impl FaunaCore {
 
     /// FAUNA-PAR: some graph for a decision that bailed (its answer is thrown away).
     pub(crate) fn routes_any(&self, view: &VoxelView<'_>, founder: Founder) -> std::sync::Arc<encounter::RouteGraph> {
-        match self.pack_routes.values().next() {
+        match self.pack_routes.get(&founder.index()) {
             Some(c) => c.graph.clone(),
             None => {
                 let phys = *self.config.founder(founder);
-                std::sync::Arc::new(self.config.walking_graph(view, &phys))
+                std::sync::Arc::new(self.config.walking_graph(&passage_view(view, founder.passes_doors()), &phys))
             }
         }
     }
@@ -8004,7 +8004,7 @@ impl Fauna {
                 stores,
                 heading_rad,
             } => {
-                let view = world.view();
+                let view = passage_view(&world.view(), founder.passes_doors());
                 let c = view.config;
                 if site.x >= c.width
                     || site.z >= c.depth

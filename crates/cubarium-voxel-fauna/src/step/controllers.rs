@@ -1744,6 +1744,8 @@ pub(super) fn shallows_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
 pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, reach: f64, keep: impl Fn(Site) -> bool) -> Option<Site> {
     let a = fauna.animal(i);
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.layer().core().config.founder(founder);
     let geometry = phys.body_at(a.body);
     let wade = phys.wade_depth_m(&geometry);
