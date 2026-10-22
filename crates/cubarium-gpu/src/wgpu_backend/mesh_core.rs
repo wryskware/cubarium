@@ -929,7 +929,7 @@ impl MeshPipelines {
                     constants: &constants,
                     ..Default::default()
                 },
-                cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                cache: gpu.disk_pipeline_cache(),
             }))
         })?;
         let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
@@ -1065,7 +1065,7 @@ impl MeshPipelines {
                 ..Default::default()
             },
             multiview_mask: None,
-            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+            cache: gpu.disk_pipeline_cache(),
         })
     }
 
@@ -1092,7 +1092,7 @@ impl MeshPipelines {
                 constants: &constants,
                 ..Default::default()
             },
-            cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+            cache: gpu.disk_pipeline_cache(),
         })
     }
 

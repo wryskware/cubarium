@@ -167,6 +167,8 @@ fn stop_then(clear: impl FnOnce()) {
     for t in fallbacks {
         let _ = t.join();
     }
+    // The frames' cache saves ([`save_soon`]) too: none may outlive the extension.
+    cubarium_gpu::pipeline_cache::join_saves();
     clear();
 }
 
@@ -190,6 +192,43 @@ pub fn key_of(config: &Path, root: &Path) -> String {
 
 fn timing(what: std::fmt::Arguments<'_>) {
     super::super::pack_timer::render_timing(what);
+}
+
+// --- the disk pipeline cache, saved as pipelines compile (APP-CACHE) -----------------------
+
+/// Save the disk pipeline cache on this thread when pipelines were created since the last
+/// save began, so a process killed afterwards keeps them. Off the frame path only: it
+/// serialises the whole cache (~7 MB, 2026-10-22).
+fn save_now(gpu: &Gpu, after: &str) {
+    if cubarium_gpu::pipeline_cache::unsaved(gpu) {
+        save_here(gpu, after);
+    }
+}
+
+/// Save the disk pipeline cache on this thread (written only when it grew), with a
+/// `CUBARIUM_RENDER_TIMING` line either way.
+pub(crate) fn save_here(gpu: &Gpu, after: &str) {
+    let at = Instant::now();
+    report_save(cubarium_gpu::pipeline_cache::save(gpu), at.elapsed(), after);
+}
+
+/// After a frame: save the disk pipeline cache on a thread of its own when the frame (or
+/// anything since the last save began) created pipelines; otherwise two atomic loads.
+/// [`stop`] joins the save.
+pub(crate) fn save_soon(gpu: &Gpu, after: &'static str) {
+    cubarium_gpu::pipeline_cache::save_soon(gpu, move |saved, took| report_save(saved, took, after));
+}
+
+fn report_save(saved: Result<cubarium_gpu::pipeline_cache::Saved>, took: Duration, after: &str) {
+    match saved {
+        Ok(s) => timing(format_args!(
+            "pipeline cache save after {after}: {} bytes, {} in {:.0} ms",
+            s.bytes,
+            if s.written { "written" } else { "not grown, unwritten" },
+            took.as_secs_f64() * 1e3
+        )),
+        Err(e) => eprintln!("cubarium: save pipeline cache (after {after}): {e:#}"),
+    }
 }
 
 /// Start compiling `cfg`'s pipelines in the background, Still first, unless a warm-up has
@@ -328,6 +367,7 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
                 r.destroy(&gpu)
             });
             done(kind, made);
+            save_now(&gpu, if kind == Pipelines::Still { "the warm-up's Still" } else { "the warm-up's All" });
             if let Some(layout) = layout.filter(|_| !core_started)
                 && !STOPPING.load(Ordering::SeqCst)
             {
@@ -346,7 +386,8 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
             }
         }
     });
-    cubarium_gpu::pipeline_cache::save(&gpu)?;
+    // Each phase and the core saved as they ended; this catches anything left.
+    save_now(&gpu, "the warm-up");
     Ok(())
 }
 
@@ -480,6 +521,7 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
         }
     };
     drop(store);
+    save_now(gpu, "the render core's build");
     // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
     // meanwhile).
     #[cfg(feature = "rtx")]
@@ -593,6 +635,8 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
             store.failed.push((gpu.id(), mesh.clone()));
         }
     }
+    drop(store);
+    save_now(gpu, "the hardware sun's build");
 }
 
 #[cfg(test)]

@@ -1223,6 +1223,8 @@ impl Shared {
                 }
                 let tag = st.sink.frames;
                 if st.ring.submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                    // APP-CACHE: what this frame compiled reaches the disk even on a kill.
+                    warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
                     st.flight.push_back((tag, HostedFrame {
                         width: p.raster_w, height: p.raster_h,
