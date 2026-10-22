@@ -261,7 +261,8 @@ pub struct SurfaceHit {
     pub cell: [u32; 3],
     /// 0 −z front, 1 +y top, 2 +z back, 3 −x, 4 +x, 5 −y bottom.
     pub face: u32,
-    /// 1 terrain, 2 a stamped plant or animal cell.
+    /// 1 terrain, 2 a stamped plant or animal cell, 3 an animal the figure pass drew
+    /// (`cell` then holds its index in the frame's figures: [`Self::figure`]).
     pub kind: u32,
     pub material: u32,
     /// View depth, voxels.
@@ -283,6 +284,13 @@ impl SurfaceHit {
             material: (t[1] >> 13) & 3,
             depth: f32::from_bits(t[2]),
         })
+    }
+
+    /// FIGURE-PICK: for a texel the figure pass wrote (kind 3: the figure nearest the camera
+    /// that covers at least half the pixel, terrain and plants in front of it hiding it),
+    /// the figure's index in its frame's `FigureFrame::figures` (the texel's x word).
+    pub fn figure(&self) -> Option<usize> {
+        (self.kind == 3).then(|| (self.cell[0] | self.cell[1] << 12 | self.cell[2] << 21) as usize)
     }
 }
 
@@ -412,6 +420,8 @@ pub struct FreeSubmit {
     pub terrain: (u8, usize),
     /// The frame carries the pick at [`FreeFlight::set_probe`]'s pixel (ASTRA D4).
     pub probed: bool,
+    /// The submitted frame's tag (FIGURE-PICK: its picks are handed back with it).
+    pub tag: u64,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
 }
@@ -603,6 +613,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
         out.probed = probed;
+        out.tag = tag;
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
@@ -867,5 +878,16 @@ mod tests {
         let hit = SurfaceHit::decode([cell, info, 12.5f32.to_bits(), 0]).unwrap();
         assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5 });
         assert_eq!(SurfaceHit::decode([0, 7, 0, 0]), None);
+        assert_eq!(hit.figure(), None, "terrain names no figure");
+    }
+
+    /// FIGURE-PICK: the figure pass's texel (`rcore_figure.wgsl`'s composite: x the frame
+    /// index, y kind 3 alone) gives back the whole index, past the cell's 12-bit x.
+    #[test]
+    fn a_figure_texel_names_its_frame_index() {
+        for index in [0u32, 1, 4095, 4096, 1 << 21 | 77] {
+            let hit = SurfaceHit::decode([index, 3 << 11, 2.5f32.to_bits(), 0]).expect("a figure texel is a hit");
+            assert_eq!((hit.kind, hit.figure(), hit.depth), (3, Some(index as usize), 2.5));
+        }
     }
 }

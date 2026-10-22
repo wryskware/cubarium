@@ -83,6 +83,13 @@ mod hosted_frame_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
+/// FIGURE-PICK: how far behind the surface under the cursor (voxels, view depth) a figure's
+/// cell may lie and still pick by nearness: a figure standing on that surface, not one
+/// behind a wall or a hill.
+const FIGURE_FRONT_SLACK: f32 = 1.0;
+/// FIGURE-PICK: free frames whose figures are kept for their picks (the frames in flight,
+/// the probes between them, and room).
+const FREE_FIGURES: usize = 8;
 /// How many still worlds stage at once in this process ([`StageTurns`]).
 const STATIC_STAGERS: usize = 2;
 /// How often a waiting stager looks at its quit flag (a shutdown joins it, on the app's
@@ -659,6 +666,10 @@ pub struct FreePick {
     pub hit: Option<SurfaceHit>,
     /// The animal under it, or the nearest within the pick radius in front of the surface.
     pub animal: Option<u64>,
+    /// PICK-STAND: the flora stand whose drawn cell the surface is (a stamped plant cell:
+    /// trunk, crown, a model's voxel), read from the packer's own stand-owner grid at that
+    /// cell; `None` for terrain, sky, an animal, a ground mark, a log or a vine.
+    pub stand: Option<u64>,
     /// The camera and picture size of the frame the pick was read from, and that frame's tag
     /// in the free camera's flight (it is handed over with or before the pick).
     pub cam: CoreCamera,
@@ -799,6 +810,9 @@ struct SinkState {
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
+    /// FIGURE-PICK: the figures each free frame drew, by its tag, newest last
+    /// ([`FREE_FIGURES`] of them): a pick names the figure its frame drew at the pixel.
+    free_figures: VecDeque<(u64, Arc<FigurePick>)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
@@ -946,6 +960,7 @@ impl Shared {
             free_uploaded: None,
             free_picked: None,
             free_flight: FreeFlight::default(),
+            free_figures: VecDeque::new(),
             flight: VecDeque::new(),
             highlight_drawn: None,
             proj,
@@ -1298,9 +1313,31 @@ impl Shared {
         let mut picks = Vec::new();
         st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
-            let animal = self.free_animal(hit, &p.cam, p.size, p.at, p.radius, width);
+            // The figures that frame drew (the newest, for a frame no longer kept).
+            let figures = st
+                .free_figures
+                .iter()
+                .rev()
+                .find(|(t, _)| *t == tag)
+                .map(|(_, f)| f.clone())
+                .or_else(|| self.figures.lock().ok().and_then(|f| f.clone()));
+            let animal = self.free_animal(hit, figures.as_deref(), &p.cam, p.size, p.at, p.radius);
+            // A figure's texel carries its frame index, not a cell: the pick names the cell
+            // the animal stands in.
+            let hit = hit.map(|h| match h.figure().and_then(|i| figures.as_ref()?.figures.get(i)) {
+                Some(f) => {
+                    let w = i64::from(width.max(1));
+                    let x = (f.pos[0].floor() as i64).rem_euclid(w) as u32;
+                    SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, f.pos[2].floor().max(0.0) as u32], ..h }
+                }
+                None => h,
+            });
+            // What you see is what you pick: the stand the packer stamped in the hit cell.
+            let stand = hit
+                .filter(|h| h.kind == 2 && animal.is_none())
+                .and_then(|h| st.sink.packer.stands.owner_id(i64::from(h.cell[0]), h.cell[1], h.cell[2]));
             if let Ok(mut slot) = self.free_pick.lock() {
-                *slot = Some(FreePick { at: p.at, hit, animal, cam: p.cam, size: p.size, tag });
+                *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
             }
         }
         let n = done.len();
@@ -1370,10 +1407,11 @@ impl Shared {
         let cam = fs.rig.unwrap().camera();
         let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
         st.sink.set_clock(t.floor() as u64, t.fract());
-        if st.sink.figures_on()
+        let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
+        if let Some(d) = &drawn_figures
             && let Ok(mut f) = self.figures.lock()
         {
-            *f = Some(st.sink.figure_pick());
+            *f = Some(d.clone());
         }
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
@@ -1406,6 +1444,12 @@ impl Shared {
             st.free_flight.set_probe(probe);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(fs.size), fs.look, fs.size, upload, meta)?;
             if sub.submitted {
+                if let Some(d) = drawn_figures {
+                    if st.free_figures.len() >= FREE_FIGURES {
+                        st.free_figures.pop_front();
+                    }
+                    st.free_figures.push_back((sub.tag, d));
+                }
                 if !sub.upload_owed {
                     st.free_uploaded = Some(version);
                 }
@@ -1491,39 +1535,55 @@ impl Shared {
         Some([sum[0] / n + 0.5, sum[1] / n, sum[2] / n + 0.5])
     }
 
-    /// The animal under picture pixel `at`: a stamped animal's cell, or the model whose
-    /// place lands nearest within `radius` pixels (and 1.5 voxels) and not behind the
-    /// surface there.
-    fn free_animal(&self, hit: Option<SurfaceHit>, cam: &CoreCamera, size: (u32, u32), at: (u32, u32), radius: f32, width: u32) -> Option<u64> {
+    /// The animal under picture pixel `at`: a stamped animal's cell; the figure the figure
+    /// pass drew there (FIGURE-PICK: `hit` a kind-3 texel, an index into `figures`, the
+    /// frame's own); else, for a small figure or a cursor at a figure's edge, the figure
+    /// with a body cell within `radius` pixels and half a voxel of the cursor, not behind the
+    /// surface there ([`FigurePick::near_on_screen`]).
+    fn free_animal(&self, hit: Option<SurfaceHit>, figures: Option<&FigurePick>, cam: &CoreCamera, size: (u32, u32), at: (u32, u32), radius: f32) -> Option<u64> {
         if let Some(h) = hit
             && h.kind == 2
             && let Some(id) = self.pick.lock().ok().and_then(|p| p.clone()).and_then(|m| m.animal(h.cell[0], h.cell[1], h.cell[2]))
         {
             return Some(id);
         }
-        let figures = self.figures.lock().ok().and_then(|f| f.clone())?;
+        let figures = figures?;
+        if let Some(f) = hit.and_then(|h| h.figure()).and_then(|i| figures.figures.get(i)) {
+            return Some(f.id);
+        }
         let view = cam.view(size);
         let (eye, fwd) = (cam.eye(), view.forward);
-        let w = width.max(1) as f32;
+        let depth = |p: [f32; 3]| (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+        // A voxel's size in pixels at depth `d`.
+        let voxel_px = |d: f32| {
+            size.1 as f32 / cam.picture_height()
+                * match cam.projection {
+                    cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. } => cam.zoom / d.max(0.25),
+                    cubarium_gpu::wgpu_backend::render_core::Projection::Orthographic => 1.0,
+                }
+        };
+        let surface = hit.map(|h| h.depth);
         let q = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
-        let mut best: Option<(f32, u64)> = None;
-        for f in &figures.figures {
-            let dx = f.pos[0] - cam.focus[0];
-            let p = [cam.focus[0] + dx - w * (dx / w).round(), f.pos[1] + 0.5, f.pos[2]];
-            let Some(s) = view.project(p, size) else { continue };
-            let depth = (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
-            // A voxel's size in pixels at that depth.
-            let voxel_px = size.1 as f32 / cam.picture_height() * match cam.projection {
-                cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. } => cam.zoom / depth.max(0.25),
-                cubarium_gpu::wgpu_backend::render_core::Projection::Orthographic => 1.0,
-            };
-            let d = ((s[0] - q.0).powi(2) + (s[1] - q.1).powi(2)).sqrt();
-            let in_front = hit.is_none_or(|h| depth <= h.depth + 2.0);
-            if in_front && d <= radius + 1.5 * voxel_px && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, f.id));
-            }
-        }
-        best.map(|(_, id)| id)
+        // The cull: a cell at depth d passes only within radius / voxel_px(d) + ½ voxels of
+        // the cursor's ray (a pixel and a voxel spare, for the ray's pixel centre and the pose).
+        let (o, dir) = view.rays.at([q.0, q.1]);
+        let k = size.1 as f32 / cam.picture_height();
+        let perspective = matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. });
+        let may_reach = |c: [f32; 3], r: f32| {
+            let v = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+            let along = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
+            let perp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - along * along).max(0.0).sqrt();
+            let px_vox = if perspective { (depth(c) + r).max(0.25) / (k * cam.zoom) } else { 1.0 / k };
+            perp - r - 1.0 <= (radius + 1.0) * px_vox + 0.5
+        };
+        figures.near_on_screen(
+            cam.focus[0],
+            q,
+            |p| view.project(p, size).map(|s| ([s[0], s[1]], depth(p))),
+            |d| radius + 0.5 * voxel_px(d),
+            |d| surface.is_none_or(|s| d <= s + FIGURE_FRONT_SLACK),
+            may_reach,
+        )
     }
 }
 

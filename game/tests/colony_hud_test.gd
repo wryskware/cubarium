@@ -87,6 +87,7 @@ func _initialize() -> void:
 	test_stroke_payload("edit_paint_seam.json")
 	test_hunt_click()
 	test_tree_ring_gather()
+	test_crown_pick_names_its_stand()
 	test_release_inside_ring()
 	test_ground_press()
 	test_refused_paint_hints()
@@ -179,6 +180,43 @@ func test_tree_ring_gather() -> void:
 	check(b.kind == "gather", "tree: one ring per stroke")
 	var sent := b.release(Vector2(500, 400))
 	check(not sent.is_empty() and sent["colony"]["kind"] == "gather", "tree: the edit is a gather paint")
+
+
+## PICK-STAND: a press on a tree's crown (a stamped plant cell above the root, with the stand id
+## the renderer's pick names there) asks `jobs_at` with that stand and the face hit; the tree's
+## two jobs open the ring; the flick through fell paints fell, and the stroke carries the stand
+## once in `stands` (the crown cells stay in `at`), however often the cursor crosses it.
+func test_crown_pick_names_its_stand() -> void:
+	var s := FakeSession.new()
+	s.replies["jobs_at"] = fixture("reply_jobs_at_tree.json")
+	var p := FakePicker.new()
+	var b := make_brush(p, s)
+	var stand := 4242
+	var crown := [80, 47, 41]
+	p.now = {"cell": Vector3i(80, 47, 41), "animal": -1, "stand": stand, "face": 4, "kind": 2, "sky": false}
+	b.press(Vector2(400, 400))
+	var asked: Array = s.queries[0] if not s.queries.is_empty() else ["", {}]
+	check(asked[0] == "jobs_at" and int(asked[1].get("stand", -1)) == stand and asked[1]["cell"] == crown
+		and int(asked[1].get("face", -1)) == 4 and int(asked[1]["animal"]) == -1,
+		"crown: jobs_at asked with the pick's stand and face (%s)" % str(asked))
+	check(b.state == Brush.State.RING and b.ring_jobs.size() == 2, "crown: the ring opens for the tree's two jobs (%s)" % str(b.ring_jobs))
+	var fell: int = b.ring_jobs.find("fell")
+	b.motion(Vector2(400, 400) + Brush.ring_direction(fell, b.ring_jobs.size()) * 90.0)
+	check(b.state == Brush.State.PAINTING and b.kind == "fell", "crown: a flick through fell paints fell")
+	p.now = {"cell": Vector3i(81, 47, 41), "animal": -1, "stand": stand, "face": 1, "kind": 2, "sky": false}
+	b.sample()
+	b.sample()
+	var sent := b.release(Vector2(500, 400))
+	var op: Dictionary = sent.get("colony", {})
+	check(op.get("stands", []) == [stand], "crown: the stroke names the stand once (%s)" % str(op))
+	check(op.get("at", []) == [crown, [81, 47, 41]], "crown: the crown cells stay in at (%s)" % str(op.get("at")))
+	# A stroke with no stand under it leaves `stands` out, as the frozen payload has it.
+	var b2 := make_brush(p, s)
+	p.now = pick([77, 33, 41])
+	b2.press(Vector2(400, 400))
+	b2.motion(Vector2(400, 400) + Brush.ring_direction(0, b2.ring_jobs.size()) * 90.0)
+	var plain := b2.release(Vector2(500, 400))
+	check(not plain.get("colony", {}).has("stands"), "no stand picked: no stands key (%s)" % str(plain))
 
 
 func test_release_inside_ring() -> void:

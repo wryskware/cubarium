@@ -401,6 +401,10 @@ pub struct Stands {
     owner: SparseGrid<u32>,
     /// The owner [`Stands::place`] writes: the stand being stamped, or 0.
     placing: u32,
+    /// PICK-STAND: the id of each stand of the last rebuild's `FloraView::stands`, by its
+    /// index there (what [`Stands::owner`] answers), while owners are tracked: so
+    /// [`Stands::owner_id`] names the stand a drawn cell belongs to after the view is gone.
+    stand_ids: Vec<u64>,
     /// Whether styles carry the dossiers' emissive colours ([`Stands::set_emission`]):
     /// the GPU renderer's lit tier with emission on. Off, no style emits and the styles are
     /// exactly what they were before emission existed.
@@ -645,6 +649,7 @@ impl Stands {
             cover_override: None,
             owner: SparseGrid::new(0, 0),
             placing: 0,
+            stand_ids: Vec::new(),
             emission: false,
             emits: Vec::new(),
             film_drawn: Vec::new(),
@@ -838,6 +843,13 @@ impl Stands {
         }
     }
 
+    /// **The id of the flora stand whose part is drawn in this voxel** (PICK-STAND: what the
+    /// free camera's pick names under the cursor), as of the last rebuild; `None` where
+    /// [`Stands::owner`] has none.
+    pub fn owner_id(&self, x: i64, y: u32, z: u32) -> Option<u64> {
+        self.owner(x, y, z).and_then(|k| self.stand_ids.get(k).copied())
+    }
+
     /// Rebuild from a flora view with the **dev-mode glyphs**: every stand drawn by
     /// [`parts_of`]. Reuses the allocation: the presenter calls this every frame.
     pub fn rebuild(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) {
@@ -867,7 +879,15 @@ impl Stands {
     ) {
         let c = view.config;
         self.advance_fade_clock();
+        // The rebuild's stand ids by index, for [`Stands::owner_id`].
+        let mut ids = std::mem::take(&mut self.stand_ids);
+        ids.clear();
+        if !self.owner.is_empty() {
+            ids.extend(flora.stands.iter().map(|s| s.id));
+        }
+        self.stand_ids = ids;
         if (self.width, self.height, self.depth) != (c.width, c.height, c.depth) {
+            let stand_ids = std::mem::take(&mut self.stand_ids);
             let (vine_cells, cover_override) = (self.vine_cells, self.cover_override.take());
             let owners = !self.owner.is_empty();
             let emission = self.emission;
@@ -884,6 +904,7 @@ impl Stands {
             if owners {
                 self.track_owners();
             }
+            self.stand_ids = stand_ids;
         } else if self.inc.is_some() {
             return delta::rebuild(self, view, flora, lib);
         } else {
@@ -3017,6 +3038,7 @@ impl cubarium_voxel::memory::HeapBytes for Stands {
         r.vec(&child(path, "model_styles"), &self.model_styles);
         r.vec(&child(path, "model_tags"), &self.model_tags);
         self.owner.heap_bytes(r, &child(path, "owner"));
+        r.vec(&child(path, "stand_ids"), &self.stand_ids);
         r.vec(&child(path, "emits"), &self.emits);
         r.vec(&child(path, "film_drawn"), &self.film_drawn);
         crate::memory::map(
@@ -3033,3 +3055,8 @@ impl cubarium_voxel::memory::HeapBytes for Stands {
         }
     }
 }
+
+/// PICK-STAND: the stand a drawn cell names, and the session's brush fed a crown pick.
+#[cfg(test)]
+#[path = "stand_pick_tests.rs"]
+mod pick_tests;

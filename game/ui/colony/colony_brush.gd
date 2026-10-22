@@ -39,6 +39,9 @@ var ring_hot := -1
 ## The stroke: picked cells in stroke order without repeats, and animals under the cursor.
 var cells: Array = []
 var animals: Array = []
+## PICK-STAND: the plant stands under the cursor (the pick's `stand`), so a stroke on a crown
+## reaches its tree; sent as `paint`'s `stands` when there are any.
+var stands: Array = []
 ## What `jobs_at` said at the press (target, species).
 var target := {}
 ## The last stroke's outcome: the payload sent ({} when none), the reply, a hint ("" none).
@@ -50,6 +53,7 @@ var hint := ""
 var in_flight: Array = []
 var _seen := {}
 var _animals_seen := {}
+var _stands_seen := {}
 ## The press's `jobs_at` ticket while ASKING (−1 none), and whether the button is already up.
 var _ask := -1
 var _released := false
@@ -82,8 +86,10 @@ func cancel() -> void:
 	ring_hot = -1
 	cells = []
 	animals = []
+	stands = []
 	_seen = {}
 	_animals_seen = {}
+	_stands_seen = {}
 
 
 ## A press at `at` (HUD pixels) while armed: ask what can be done with what is picked.
@@ -102,7 +108,9 @@ func press(at: Vector2) -> State:
 	if cell == null and animal < 0:
 		_say(Words.hint("no_pick"))
 		return state
-	var args := {"cell": _cell(cell) if cell != null else [-1, -1, -1], "animal": animal}
+	# PICK-STAND: the stand drawn under the cursor and the face hit (a vine's wall face).
+	var args := {"cell": _cell(cell) if cell != null else [-1, -1, -1], "animal": animal,
+		"stand": int(pick.get("stand", -1)), "face": int(pick.get("face", -1)) if cell != null else -1}
 	_ask = session.query_send("jobs_at", args)
 	state = State.ASKING
 	ring_at = at
@@ -240,6 +248,8 @@ static func take(s, ticket: int) -> Dictionary:
 ## The frozen `paint` edit for the stroke so far.
 func payload() -> Dictionary:
 	var op := {"op": "paint", "kind": kind, "at": cells.duplicate(true), "radius": radius, "animals": animals.duplicate()}
+	if not stands.is_empty():
+		op["stands"] = stands.duplicate()
 	if instant:
 		op["instant"] = true
 	return {"colony": op}
@@ -277,8 +287,10 @@ func _begin(job: String, keep := false) -> void:
 	if not keep:
 		cells = []
 		animals = []
+		stands = []
 		_seen = {}
 		_animals_seen = {}
+		_stands_seen = {}
 
 
 func _say(text: String) -> void:
@@ -287,7 +299,8 @@ func _say(text: String) -> void:
 
 
 ## A pick joins the stroke: an animal by its id (its body's cell is the animal, not ground, so
-## it is left out of `at`, as ORDERS-BRUSH's click fixture has it); anything else by its cell.
+## it is left out of `at`, as ORDERS-BRUSH's click fixture has it); anything else by its cell,
+## and a plant's drawn cell by its stand too (PICK-STAND).
 func _add(pick: Dictionary) -> void:
 	var cell = pick.get("cell")
 	if cell != null and int(pick.get("animal", -1)) < 0:
@@ -299,6 +312,10 @@ func _add(pick: Dictionary) -> void:
 	if animal >= 0 and not _animals_seen.has(animal):
 		_animals_seen[animal] = true
 		animals.append(animal)
+	var stand := int(pick.get("stand", -1))
+	if animal < 0 and stand >= 0 and not _stands_seen.has(stand):
+		_stands_seen[stand] = true
+		stands.append(stand)
 
 
 static func _cell(v) -> Array:
