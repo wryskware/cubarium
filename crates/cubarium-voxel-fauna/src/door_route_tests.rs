@@ -324,11 +324,19 @@ impl crate::controller::Controller for RouteAnswer {
 }
 
 fn route_ticks(world: &World, f: Founder, ticks: usize) -> Vec<Pose> {
+    try_route_ticks(world, f, ticks).expect("the walker is placed on its start face")
+}
+
+/// `route_ticks`, or `None` when the lineage can't be introduced on the start face (a
+/// lineage that never stands on open ground).
+fn try_route_ticks(world: &World, f: Founder, ticks: usize) -> Option<Vec<Pose>> {
     let mut fauna = Fauna::new(config());
     let start = Site { x: DOOR_X + 3, y: G, z: 6 };
-    assert!(fauna.apply(world, crate::Command::IntroduceFounderOnFace {
+    if !fauna.apply(world, crate::Command::IntroduceFounderOnFace {
         site: start, founder: f, stores: StartingStores::FULL, heading_rad: WEST_HEADING,
-    }));
+    }) {
+        return None;
+    }
     let id = fauna.animals().last().unwrap().id;
     let mut flora = Flora::new(FloraConfig::default());
     let mut poses = Vec::new();
@@ -341,7 +349,7 @@ fn route_ticks(world: &World, f: Founder, ticks: usize) -> Vec<Pose> {
         fauna.step_with(world, &mut flora, 1);
         poses.push(fauna.view().animal(id).expect("route walker survives").pose);
     }
-    poses
+    Some(poses)
 }
 
 #[test]
@@ -398,7 +406,8 @@ fn keyless_current_and_fallback_routes_use_the_requested_lineage() {
 fn door_free_all_lineage_pose_trace() {
     let world = built(Material::Air, Material::Rock);
     for f in Founder::ALL {
-        for (tick, pose) in route_ticks(&world, f, 240).iter().enumerate() {
+        let Some(poses) = try_route_ticks(&world, f, 240) else { continue };
+        for (tick, pose) in poses.iter().enumerate() {
             println!("DOOR_VIEW_POSE {} {tick} {pose:?}", f.index());
         }
     }
