@@ -349,7 +349,7 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     if !dir.is_dir() {
         return Err(LoadError::Missing(format!("{} is not a save directory", dir.display())));
     }
-    if newest_world(dir).is_none() && is_grown_cache(dir) {
+    if loads_as_grown(dir) {
         return load_grown(dir);
     }
     let now = Schemas::current();
@@ -419,6 +419,12 @@ fn grown_world_file(dir: &Path) -> Option<PathBuf> {
 /// load after: colonists arrive on a live world, so a session can start from one as well.
 pub fn is_grown_cache(dir: &Path) -> bool {
     grown_world_file(dir).is_some() && ["flora.bin", "fauna.bin", "minute"].iter().all(|n| dir.join(n).is_file())
+}
+
+/// Whether [`load_save`] reads `dir` as a grown-world cache: the cache's files and no save's
+/// `world-N.voxel` (a save that also holds cache files is still that save, and its home).
+pub fn loads_as_grown(dir: &Path) -> bool {
+    newest_world(dir).is_none() && is_grown_cache(dir)
 }
 
 /// Read a grown-world cache entry with the quicks' reader ([`cubarium_voxel_sim::saved::load`],

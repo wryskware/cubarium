@@ -1623,7 +1623,7 @@ impl Loop {
             ToSim::Install(p, home) => self.install_at(*p, 0, home),
             ToSim::Load(dir, home, reply) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
-                let home = home.filter(|h| !store::is_grown_cache(h));
+                let home = home.filter(|h| !store::loads_as_grown(h));
                 let made = prepare_loaded(&self.options.exec, &dir);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
