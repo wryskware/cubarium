@@ -870,6 +870,25 @@ pub struct HuntConfig {
     /// cues and weighted by this, so a boom's scent draws it. 0 reads no scent. 1.
     #[serde(default = "patch_scent_weight")]
     pub patch_scent_weight: f64,
+    /// **Follow the carrion scent** (SCENT-CARRION, Wrysk 2026-10-22: "definitely connect the
+    /// smell sense"). On, a hungry hunter that eats carrion and smells
+    /// ([`crate::perception::follows_carrion`]) reads the carrion channel the ground's carrion
+    /// lays: a Veilhound off a hunt, with no usable carcass in its carcass scan, walks up the
+    /// carrion gradient it smells (at its `smell_min` or above) until its scan finds the
+    /// carcass, as it would go to one it knows (a carcass before a new hunt); a patrolling
+    /// lanternjaw counts it among its patch cues ([`HuntConfig::patch_scent_weight`]). Off,
+    /// main's rule: no rule reads the carrion channel. A switch.
+    pub carrion_scent: bool,
+    /// A carrion trail (SCENT-CARRION) that has not brought its scan to a carcass after this
+    /// long is given up and its place remembered fruitless for
+    /// [`HuntConfig::fruitless_memory_s`] (a smell it cannot reach: a carcass up a ledge, or
+    /// carrion under its carcass record's cut-off, which no mouth takes), seconds. 60 s, the
+    /// patrol's give-up: a full carcass is smelled from ~17 m, about 15 s at a Veilhound's cruise.
+    pub carrion_trail_give_up_s: f64,
+    /// A given-up carrion trail is not taken again while the hunter, or the point it would step
+    /// to, is within this of where it gave up, metres. 3 m, the carcass scan: closer, the scan
+    /// would have found what it smelled.
+    pub carrion_trail_shun_m: f64,
 }
 
 fn patch_scent_weight() -> f64 {
@@ -908,6 +927,9 @@ impl Default for HuntConfig {
             success_memory_s: 1800.0,
             success_boost: 1.0,
             patch_scent_weight: 1.0,
+            carrion_scent: true,
+            carrion_trail_give_up_s: 60.0,
+            carrion_trail_shun_m: 3.0,
         }
     }
 }

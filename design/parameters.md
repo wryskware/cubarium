@@ -1661,7 +1661,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5984 rows)
+**`fauna.*`** (5986 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7585,6 +7585,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.hunt.success_memory_s` | 1800.0 | s | [0, inf) | 120–14400 log | - | placeholder | how long a kill marks its place productive in the killer's memory |
 | `fauna.hunt.success_boost` | 1.0 | fraction | [0, inf) | 0–4 | - | placeholder | a patch by a remembered kill scores 1 + this times its food cue |
 | `fauna.hunt.patch_scent_weight` | 1.0 | weight | [0, inf) |  | - | placeholder | S2: its prey's scent on a square's food faces is one more patch cue at this weight (0: no scent) |
+| `fauna.hunt.carrion_trail_give_up_s` | 60.0 | s | [0, inf) | 15–300 log | - | placeholder | SCENT-CARRION: a carrion trail that has not brought a carcass into its scan by now is given up and its place held fruitless |
+| `fauna.hunt.carrion_trail_shun_m` | 3.0 | m | [0, inf) | 1–8 | - | placeholder | SCENT-CARRION: a given-up carrion trail is not taken again within this of where it was given up |
 | `fauna.perception.remote_hz` | 4.0 | Hz | (0, inf) | 1–20 | - | placeholder | how often a body's remote senses (sight, hearing, the pair's tremor) run, staggered by id |
 | `fauna.perception.max_candidates` | 8 | bodies | [0, inf) | 2–32 | - | placeholder | prey and threats weighed (one terrain ray each) per observer per remote sensing, nearest first |
 | `fauna.perception.bin_m` | 2.0 | m | (0, inf) | 0.5–8 | - | placeholder | the spatial bins bodies are sorted into each tick |

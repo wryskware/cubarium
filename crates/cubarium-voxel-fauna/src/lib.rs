@@ -3876,6 +3876,16 @@ pub struct FaunaLedger {
     pub pack_hunts_by_prey: [u64; Founder::COUNT],
     #[serde(skip)]
     pub pack_standoffs_by_prey: [u64; Founder::COUNT],
+    /// **SCENT-CARRION readouts**: controller samples a hunter walked a carrion trail
+    /// ([`crate::HuntConfig::carrion_scent`]), trails that brought a carcass into its scan, and
+    /// trails given up. Read by no rule. Diagnostics: skipped in the positional save, reset at
+    /// a load.
+    #[serde(skip)]
+    pub carrion_trail_samples: u64,
+    #[serde(skip)]
+    pub carrion_trail_finds: u64,
+    #[serde(skip)]
+    pub carrion_trail_give_ups: u64,
     #[serde(default)]
     pub hound_substitutions: u64,
     #[serde(default)]

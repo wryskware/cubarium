@@ -1099,6 +1099,9 @@ fn knob_rows() -> Vec<Row> {
         hk("success_memory_s", "s", nonneg, "how long a kill marks its place productive in the killer's memory").search(120.0, 14400.0).log(),
         hk("success_boost", "fraction", nonneg, "a patch by a remembered kill scores 1 + this times its food cue").search(0.0, 4.0),
         hk("patch_scent_weight", "weight", nonneg, "S2: its prey's scent on a square's food faces is one more patch cue at this weight (0: no scent)"),
+        // SCENT-CARRION's `carrion_scent` (true / false) is a switch: no row.
+        hk("carrion_trail_give_up_s", "s", nonneg, "SCENT-CARRION: a carrion trail that has not brought a carcass into its scan by now is given up and its place held fruitless").search(15.0, 300.0).log(),
+        hk("carrion_trail_shun_m", "m", nonneg, "SCENT-CARRION: a given-up carrion trail is not taken again within this of where it was given up").search(1.0, 8.0),
     ]);
 
     // `fauna.perception.*`: the perception core (SENSES-CORE).
