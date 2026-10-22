@@ -153,6 +153,30 @@ pub(crate) fn reaches(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
     dx.hypot(dz) <= 1.5 * reach && (body.pose.y_m - p[1]).abs() <= 2.0 * reach.max(0.25)
 }
 
+/// **Whether `body` may work cell `c` where it stands**: within `reach_m` of the cell's bottom
+/// centre (horizontally; twice it in height, as [`crate::route::within`]), standing in its own
+/// walking component, not on the cell for a dig, clear of it by an arrival's slack for a fill.
+/// A travel that comes this near has arrived: the exact standing face is only the route's goal.
+/// (DIG-CLOSE: held to half a voxel of that face, colonists bound for faces inside the dug bank
+/// overshot it, stepped off its ledges and circled the bank for the rest of the run.)
+pub(crate) fn in_reach_off(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand) -> bool {
+    let Some(founder) = body.founder else { return false };
+    if !crate::route::within(body, cell_point(c, f.voxel_m), f.knobs.reach_m, f.ring_m) {
+        return false;
+    }
+    let on_graph = f.routes.epoch(founder).is_some_and(|e| crate::route::node_of(&e.graph, &f.world, f.config, body).is_some_and(|i| e.graph.faces[i] == body.site));
+    if !on_graph {
+        return false;
+    }
+    match how {
+        Stand::Dig => [body.site.x, body.site.y, body.site.z] != c,
+        Stand::Fill => {
+            let b = f.config.founder(founder).body_at(body.body);
+            !overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius() + ARRIVE_VOXELS * f.voxel_m, b.height_m)
+        }
+    }
+}
+
 /// Whether `body` (as it stands) is in cell `c`.
 pub(crate) fn body_in(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
     let Some(founder) = body.founder else { return false };
@@ -215,7 +239,10 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
     dump_from(f, body, epoch.graph.faces[from])
 }
 
-/// Rank available dump approaches by route distance from the load, ties by cell.
+/// Rank available dump cells **bottom up** (the lowest cell first, so a dump rises in level
+/// courses one cell high), then by route distance from the load, ties by cell. (DIG-CLOSE: ranked
+/// by distance alone, the near cells of a dump were stacked three high before its far cells had
+/// a first course, and the piles walled two colonists into a one-cell pocket of the dump.)
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
     let epoch = f.routes.epoch(body.founder?)?;
@@ -230,7 +257,7 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
             if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
             let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
             let Some(steps) = epoch.graph.face(site).and_then(|n| field.get(&n)).copied() else { continue };
-            if best.is_none_or(|(n, cell, _)| (steps, c) < (n, cell)) { best = Some((steps, c, site)); }
+            if best.is_none_or(|(n, cell, _)| (c[1], steps, c) < (cell[1], n, cell)) { best = Some((steps, c, site)); }
         }
     }
     best.map(|(_, c, site)| (c, site))
@@ -441,7 +468,9 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
         return hold_blocked(f, &job, Blocked::OutOfReach, out);
     };
     let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
-    match f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) {
+    // Arrived on the way, too: within reach of the cell and not on it (what `work` asks).
+    let near = in_reach_off(f, body, c, Stand::Dig);
+    match if near { Travel::Arrived } else { f.travel(body, &goal, ARRIVE_VOXELS * f.voxel_m) } {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             let mut next = job.at(Phase::Work, f.tick);
@@ -500,7 +529,8 @@ fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             None => return start_delivery(f, me, body, Job { dest: None, ..job }, out),
         },
     };
-    match f.travel(body, &goal, arrive) {
+    let near = matches!(dest, Dest::Dump(c) if in_reach_off(f, body, c, Stand::Fill));
+    match if near { Travel::Arrived } else { f.travel(body, &goal, arrive) } {
         Travel::Arrived => {
             out.push(Out::Hold(Actions::REST));
             match dest {

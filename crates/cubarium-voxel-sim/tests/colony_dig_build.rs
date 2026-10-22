@@ -216,3 +216,33 @@ fn a_dug_bank_dumped_in_two_cell_loads_conserves_every_cell() {
     assert_eq!(soil_in_world(&sim), total);
     closes(&sim);
 }
+
+/// **A dump rises bottom up** (DIG-CLOSE; the dump designation's rule, "filled bottom up"): a
+/// dump of two columns two cells high, one beside the dig and one four cells beyond it, gets
+/// both first-course cells before either second-course cell, though the near column's second
+/// cell is the shorter walk. Stacked by distance alone, a dump's near cells rose three high
+/// before its far cells had a course and walled colonists into its pockets.
+#[test]
+fn a_dump_fills_its_lowest_course_first() {
+    let mut config = config();
+    config.settlement.dig.load_cells = 2;
+    let mut sim = Sim::new(world(), Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+    let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).expect("a colonist");
+    let bank = vec![[10, FLOOR, 14], [11, FLOOR, 14]];
+    let near = [[10, FLOOR + 1, 18], [10, FLOOR + 2, 18]];
+    let far = [[14, FLOOR + 1, 18], [14, FLOOR + 2, 18]];
+    dig::designate_dig(sim.fauna_mut(), bank.clone()).unwrap();
+    dig::designate_dump(sim.fauna_mut(), vec![near[0], near[1], far[0], far[1]]).unwrap();
+    let filled = |sim: &Sim| [near[0], near[1], far[0], far[1]].into_iter().filter(|&c| material(sim, c) == Material::Soil).collect::<Vec<_>>();
+    for _ in 0..3000 {
+        sim.step();
+        if filled(&sim).len() >= 2 {
+            break;
+        }
+    }
+    let got = filled(&sim);
+    assert_eq!(got.len(), 2, "both dug cells dumped: {got:?}");
+    assert!(got.iter().all(|c| c[1] == FLOOR + 1), "the first course before the second: {got:?}");
+    assert!(alive(&sim, id));
+    closes(&sim);
+}
