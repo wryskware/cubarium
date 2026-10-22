@@ -300,7 +300,7 @@ session's loop), `show_candidate(session, i)`, `take_frame()`, `set_view_x`,
 |---|---|
 | `free_world_screen(p: Vector3) -> Vector2` | `p` in voxels; picture pixels in the newest frame's camera, or `(-1,-1)` behind it or before a frame is known |
 | `free_set_focus(p: Vector3)` | focus the free camera at voxel point `p`, preserving yaw, pitch and zoom |
-| `free_pick() -> Dictionary` | what the cursor is over (a frame behind it): `at`, `animal` (−1 none), `stand` (PICK-STAND: the plant stand id whose drawn cell is hit, read from the renderer's own stand-owner grid at that cell; −1 for none: terrain, sky, an animal, a mark, a log, a vine), `sky`, and over a surface `cell`, `face` (0 −z, 1 +y, 2 +z, 3 −x, 4 +x, 5 −y), `kind` (1 terrain, 2 a stamped plant or animal cell), `material`, `depth`; `{}` before a pick |
+| `free_pick() -> Dictionary` | what the cursor is over (a frame behind it): `at`, `animal` (−1 none), `stand` (PICK-STAND: the plant stand id whose drawn cell is hit, read from the renderer's own stand-owner grid at that cell; −1 for none: terrain, sky, an animal, a mark, a log, a vine), `sky`, and over a surface `cell`, `face` (0 −z, 1 +y, 2 +z, 3 −x, 4 +x, 5 −y), `kind` (1 terrain, 2 a stamped plant or animal cell, 3 an animal model the figure pass drew there: `cell` is then the cell it stands in), `material`, `depth`; `animal` (FIGURE-PICK) is the animal whose drawn body covers the pixel, nearest the camera, never one hidden behind terrain or a plant, else one with a body cell within the pick radius (and half a voxel) of the cursor; `{}` before a pick |
 
 ## The view
 

@@ -297,3 +297,181 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     assert_eq!((p.stand, p.animal, p.hit.map(|h| h.kind)), (None, None, Some(1)), "{p:?}");
     host.set_free(false);
 }
+
+/// Draw frames until the free camera's shown frame holds still (the same camera for 300 ms),
+/// bounded; that camera and picture size.
+fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (mut last, mut since) = (None, Instant::now());
+    loop {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        while host.take_frame().is_some() {}
+        let shown = *host.shared.free_shown.lock().unwrap();
+        if shown != last {
+            (last, since) = (shown, Instant::now());
+        } else if let Some(s) = shown
+            && since.elapsed() > Duration::from_millis(300)
+        {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "the camera never settled: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The render core's whole surface output for the newest free frame (row-major).
+fn surface(host: &Hosted) -> Vec<[u32; 4]> {
+    let guard = host.shared.sink.lock().unwrap();
+    let st = guard.as_ref().expect("a world staged");
+    let (core, _) = st.sink.core.as_ref().expect("the render core drew");
+    core.read_surface(&st.sink.gpu).expect("the surface read back")
+}
+
+fn kind_of(t: [u32; 4]) -> u32 {
+    (t[1] >> 11) & 3
+}
+
+/// **FIGURE-PICK: a pixel of an animal's drawn body picks it, however far from its anchor;
+/// ground beside it and an animal behind terrain do not.** A soil floor with two awake
+/// browsers in the open and a third behind a stone wall (from the camera), seen zoomed in
+/// (about 8 px a voxel) through the hosted free camera, the pick radius the app's 5 px. For
+/// each browser in the open, alone on screen: the oracle is the render core's surface
+/// output read whole, where the figure pass marks the pixels an animal covers (kind 3);
+/// the pointer goes to such a pixel (all its neighbours covered too) farthest from the
+/// browser's anchor and at least `5 + 1.5` voxels' pixels from it (outside the anchor test
+/// the pick had), and the pick names that browser, as a figure (kind 3) at the cell it
+/// stands in; the pointer on floor 2.5–4 voxels' pixels from the body names no animal. The
+/// browser behind the wall: the pointer where its body projects meets the wall and names no
+/// animal. Rejects the anchor-distance pick (the body pixel misses), a pick reading
+/// another frame's figure list (the two browsers swap), a nearness pick that reaches the
+/// floor beside a body or through the wall.
+#[test]
+fn figure_pick_a_body_pixel_far_from_the_anchor_picks_its_animal_and_terrain_hides_one() {
+    use cubarium_voxel_fauna::{Founder, Placed, Spot};
+    use cubarium_voxel_flora::Site;
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 48, height: 40, depth: 16, ..Config::default() };
+    let mut world = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+        }
+    }
+    // The wall: between the camera (toward −z, above) and the hidden browser.
+    for x in 30..=46 {
+        for y in 2..=13 {
+            for z in 9..=10 {
+                set(&mut world, x, y, z, Material::Rock);
+            }
+        }
+    }
+    let (flora, mut fauna) = bare();
+    let mut place = |x, z| {
+        let Placed::Body { id, .. } = fauna.place_body(&world, &flora, Founder::Browser, Spot::Face(Site { x, y: 1, z }), Default::default()).expect("fixture: a browser") else {
+            panic!("fixture: a body")
+        };
+        id
+    };
+    let (a, b, hidden) = (place(8, 5), place(22, 5), place(38, 13));
+    let host = host("figure-pick");
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = SunPath::March);
+    let drawn = until(&host, Duration::from_secs(30), "the three figures drawn", || {
+        let f = host.shared.figures.lock().ok()?.clone()?;
+        let ids: Vec<u64> = f.figures.iter().map(|f| f.id).collect();
+        [a, b, hidden].iter().all(|id| ids.contains(id)).then_some(ids)
+    });
+    assert_eq!(drawn.len(), 3, "fixture: just the three browsers drawn: {drawn:?}");
+    // About 8 px a voxel at the focus.
+    let cam = until(&host, Duration::from_secs(30), "the free camera framed", || host.free_camera());
+    let want = SIZE.1 as f32 / (2.0 * 8.0 * (free_cam::FOV_Y_DEG.to_radians() * 0.5).tan());
+    host.free_zoom(want / cam.zoom);
+    let anchor = |id: u64| host.shared.animal_world(id).expect("the animal's place");
+    let radius = 5.0;
+    for (id, other) in [(a, b), (b, a)] {
+        let p = anchor(id);
+        host.free_set_focus([p[0], p[1] + 0.5, p[2]]);
+        let (cam, size) = settled(&host, "on a browser");
+        assert_eq!(size, SIZE);
+        let at = host.free_animal_screen(id).expect("the browser's anchor on screen");
+        if let Some(o) = host.free_animal_screen(other) {
+            assert!(o.0 < -40.0 || o.0 > SIZE.0 as f32 + 40.0 || o.1 < -40.0 || o.1 > SIZE.1 as f32 + 40.0, "fixture: the other browser well off screen ({o:?})");
+        }
+        // The anchor test the pick had: radius + 1.5 voxels' pixels at the anchor's depth.
+        let view = cam.view(size);
+        let (eye, fwd) = (cam.eye(), view.forward);
+        let q = [p[0], p[1] + 0.5, p[2]];
+        let depth = (0..3).map(|i| (q[i] - eye[i]) * fwd[i]).sum::<f32>();
+        let voxel_px = size.1 as f32 / cam.picture_height() * cam.zoom / depth.max(0.25);
+        let s = surface(&host);
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        let covered = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && kind_of(s[(y * w + x) as usize]) == 3;
+        let body: Vec<(i32, i32)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| covered(x, y)).collect();
+        let far = body
+            .iter()
+            .copied()
+            .filter(|&(x, y)| (-1..=1).all(|dy| (-1..=1).all(|dx| covered(x + dx, y + dy))))
+            .map(|(x, y)| (((x as f32 + 0.5 - at.0).powi(2) + (y as f32 + 0.5 - at.1).powi(2)).sqrt(), (x, y)))
+            .max_by(|l, r| l.0.total_cmp(&r.0))
+            .expect("fixture: the browser covers pixels");
+        assert!(
+            far.0 > radius + 1.5 * voxel_px,
+            "fixture: a body pixel {far:?} beyond the anchor test ({radius} + 1.5 x {voxel_px} px from the anchor at {at:?}; {} body pixels)",
+            body.len()
+        );
+        let px = (far.1.0 as u32, far.1.1 as u32);
+        host.free_set_pointer(Some(px), radius);
+        let pick = pick_at(&host, px, Duration::from_secs(30), "a body pixel far from the anchor naming its browser", |p| p.animal.is_some());
+        assert_eq!(pick.animal, Some(id), "{pick:?}");
+        let cell = [p[0].floor().rem_euclid(c.width as f32) as u32, p[1].floor() as u32, p[2].floor() as u32];
+        assert_eq!(pick.hit.map(|h| (h.kind, h.cell)), Some((3, cell)), "a figure, at the cell it stands in: {pick:?}");
+        assert_eq!(pick.stand, None);
+
+        // Floor beside the body: 2.5 to 4 voxels' pixels from its nearest covered pixel.
+        let gap = |x: i32, y: i32| body.iter().map(|&(bx, by)| (((bx - x).pow(2) + (by - y).pow(2)) as f32).sqrt()).fold(f32::MAX, f32::min);
+        let beside = (2..h - 2)
+            .flat_map(|y| (2..w - 2).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let t = s[(y * w + x) as usize];
+                kind_of(t) == 1 && t[1] & 7 == 1
+            })
+            .map(|(x, y)| ((gap(x, y) - 3.0 * voxel_px).abs(), gap(x, y), (x, y)))
+            .filter(|&(_, g, _)| g >= 2.5 * voxel_px && g <= 4.0 * voxel_px)
+            .min_by(|l, r| l.0.total_cmp(&r.0))
+            .expect("fixture: floor beside the browser");
+        let px = (beside.2.0 as u32, beside.2.1 as u32);
+        host.free_set_pointer(Some(px), radius);
+        let pick = pick_at(&host, px, Duration::from_secs(30), "the floor beside the browser", |p| p.hit.is_some());
+        assert_eq!((pick.animal, pick.hit.map(|h| h.kind)), (None, Some(1)), "floor {} px from the body: {pick:?}", beside.1);
+    }
+
+    // The browser behind the wall.
+    let p = anchor(hidden);
+    host.free_set_focus([p[0], p[1] + 0.5, p[2]]);
+    let (cam, size) = settled(&host, "on the hidden browser");
+    let view = cam.view(size);
+    let (eye, fwd) = (cam.eye(), view.forward);
+    for up in [0.5f32, 1.5] {
+        let q = [p[0], p[1] + up, p[2]];
+        let depth = (0..3).map(|i| (q[i] - eye[i]) * fwd[i]).sum::<f32>();
+        let at = host.free_world_screen(q).expect("the hidden browser's place on screen");
+        assert!(at.0 >= 0.0 && at.1 >= 0.0 && at.0 < size.0 as f32 && at.1 < size.1 as f32, "fixture: {at:?} in the picture");
+        let px = (at.0 as u32, at.1 as u32);
+        host.free_set_pointer(Some(px), radius);
+        let pick = pick_at(&host, px, Duration::from_secs(30), "the wall in front of the hidden browser", |p| p.hit.is_some());
+        let hit = pick.hit.unwrap();
+        assert!(hit.kind == 1 && (9..=10).contains(&hit.cell[2]) && hit.depth < depth, "fixture: the wall hides the browser there (its depth {depth}): {pick:?}");
+        assert_eq!(pick.animal, None, "picked through the wall: {pick:?}");
+    }
+    host.set_free(false);
+}
