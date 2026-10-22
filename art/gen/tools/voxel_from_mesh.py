@@ -23,6 +23,12 @@ Pipeline (all mechanical; no look decisions are made here):
    legs line up with x (principal axis of the boots/lower legs), keeping it facing +z, so
    the views are fitted to the squared figure. Off by default. (Hunyuan3D 2.1 returned
    the botanist turned ~32 deg from its own front axis; squared, the concept fits it.)
+   --colour-from mesh instead takes the colour from the mesh itself (a GLB with per-vertex
+   COLOR_0, e.g. TRELLIS.2's PaintMesh output): every sample interpolates its triangle's
+   vertex colours (barycentric), read as sRGB = COLOR_0 ** (1/--mesh-gamma) (PaintMesh stores
+   sRGB ** 2.2); the palette is k-means in Oklab over all kept samples, median sRGB per
+   cluster; every sample gets a palette index (no views, no "none"). The raw mesh GLB then
+   keeps these colours.
 3. (yaw: see 2.)
 4. Voxelise at each N: a voxel is solid when its centre is inside the mesh (ray parity
    along +-z and +-x, inside on at least 3 of the 4 votes) or the surface passes through it (any surface sample falls in it). Its
@@ -36,6 +42,7 @@ Pipeline (all mechanical; no look decisions are made here):
     voxel_from_mesh.py --mesh M.glb --front F.png [--front-mask FM.png] [--back B.png]
         [--left L.png] [--right R.png] [--sheet S.png --sheet-order front,right,back]
         --name botanist --out DIR [--heights 32 16] [--colors 20] [--yaw auto|DEG]
+    voxel_from_mesh.py --mesh M.glb --colour-from mesh --name botanist --out DIR [--heights 32 16]
         [--render --show F.png --show-back B.png --ref-dir OLD --ref-name botanist]
 
 View directions: front = seen from +z (her front), image right = her left (+x); back =
@@ -61,13 +68,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from voxel_from_views import (BLENDER_SCRIPT, FONT, assign, background_mask, kmeans,  # noqa: E402
-                              palette_png, split_sheet, to_oklab, write_glb, write_vox)
+                              palette_png, split_sheet, srgb_to_linear, to_oklab, write_glb, write_vox)
 from img2mesh_hunyuan import components  # noqa: E402
 
 # ---------------------------------------------------------------- mesh io
 
 
-def read_glb(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
+def read_glb(path: pathlib.Path, colours: bool = False):
+    """Vertices, triangles and, with colours=True, per-vertex COLOR_0 as float RGB in [0, 1]
+    (None when any primitive has none)."""
     b = path.read_bytes()
     jl = struct.unpack("<I", b[12:16])[0]
     js = json.loads(b[20:20 + jl])
@@ -81,6 +90,11 @@ def read_glb(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
         a = js["accessors"][i]
         v = js["bufferViews"][a["bufferView"]]
         dt = {5126: np.float32, 5125: np.uint32, 5123: np.uint16, 5121: np.uint8}[a["componentType"]]
+        if dt is not np.float32 and a.get("normalized"):  # normalised integer colours
+            return acc_raw(a, v, dt).astype(np.float64) / np.iinfo(dt).max
+        return acc_raw(a, v, dt)
+
+    def acc_raw(a, v, dt):
         nc = {"SCALAR": 1, "VEC3": 3, "VEC2": 2, "VEC4": 4}[a["type"]]
         start = v.get("byteOffset", 0) + a.get("byteOffset", 0)
         stride = v.get("byteStride", 0)
@@ -89,17 +103,21 @@ def read_glb(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
             return raw[:, :nc * np.dtype(dt).itemsize].copy().view(dt).reshape(a["count"], nc)
         return np.frombuffer(binbuf, dt, count=a["count"] * nc, offset=start).reshape(a["count"], nc)
 
-    P, F = [], []
+    P, F, C = [], [], []
     for m in js["meshes"]:
         for p in m["primitives"]:
             v = acc(p["attributes"]["POSITION"]).astype(np.float64)
             f = acc(p["indices"]).reshape(-1, 3).astype(np.int64) if "indices" in p else np.arange(len(v)).reshape(-1, 3)
             F.append(f + sum(len(x) for x in P))
             P.append(v)
-    return np.concatenate(P), np.concatenate(F)
+            C.append(acc(p["attributes"]["COLOR_0"])[:, :3].astype(np.float64) if "COLOR_0" in p["attributes"] else None)
+    if not colours:
+        return np.concatenate(P), np.concatenate(F)
+    return np.concatenate(P), np.concatenate(F), (None if any(c is None for c in C) else np.concatenate(C))
 
 
-def write_mesh_glb(path: pathlib.Path, V: np.ndarray, F: np.ndarray):
+def write_mesh_glb(path: pathlib.Path, V: np.ndarray, F: np.ndarray, lin_rgb: np.ndarray | None = None):
+    """Raw mesh; lin_rgb (per vertex, linear) is written as COLOR_0 like the voxel GLBs."""
     P = V.astype(np.float32)
     I = F.astype(np.uint32).reshape(-1)
     binbuf = I.tobytes()
@@ -107,6 +125,9 @@ def write_mesh_glb(path: pathlib.Path, V: np.ndarray, F: np.ndarray):
     binbuf += b"\0" * pad
     poff = len(binbuf)
     binbuf += P.tobytes()
+    coff = len(binbuf)
+    if lin_rgb is not None:
+        binbuf += lin_rgb.astype(np.float32).tobytes()
     gltf = {
         "asset": {"version": "2.0", "generator": "cubarium voxel_from_mesh.py"},
         "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": path.stem}],
@@ -118,6 +139,10 @@ def write_mesh_glb(path: pathlib.Path, V: np.ndarray, F: np.ndarray):
                       {"bufferView": 1, "componentType": 5126, "count": len(P), "type": "VEC3",
                        "min": P.min(0).tolist(), "max": P.max(0).tolist()}],
     }
+    if lin_rgb is not None:
+        gltf["bufferViews"].append({"buffer": 0, "byteOffset": coff, "byteLength": len(P) * 12, "target": 34962})
+        gltf["accessors"].append({"bufferView": 2, "componentType": 5126, "count": len(P), "type": "VEC3"})
+        gltf["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 2
     j = json.dumps(gltf, separators=(",", ":")).encode()
     j += b" " * ((-len(j)) % 4)
     out = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(j) + 8 + len(binbuf))
@@ -130,7 +155,7 @@ def write_mesh_glb(path: pathlib.Path, V: np.ndarray, F: np.ndarray):
 
 def sample_surface(V, F, spacing, seed=0):
     """Area-weighted random points, about one per spacing^2, plus every vertex.
-    Returns points, face normals (outward), face index."""
+    Returns points, face normals (outward), face index, barycentric weights (n, 3)."""
     a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
     cr = np.cross(b - a, c - a)
     area = 0.5 * np.linalg.norm(cr, axis=1)
@@ -144,8 +169,9 @@ def sample_surface(V, F, spacing, seed=0):
     fi = rng.choice(len(F), n, p=area / area.sum())
     r1, r2 = rng.random(n), rng.random(n)
     s = np.sqrt(r1)
-    pts = (1 - s)[:, None] * a[fi] + (s * (1 - r2))[:, None] * b[fi] + (s * r2)[:, None] * c[fi]
-    return pts, nrm[fi], fi
+    w = np.stack([1 - s, s * (1 - r2), s * r2], 1)
+    pts = w[:, :1] * a[fi] + w[:, 1:2] * b[fi] + w[:, 2:] * c[fi]
+    return pts, nrm[fi], fi, w
 
 
 def drop_specks(pts, cell, min_frac):
@@ -503,6 +529,10 @@ def main():
     ap.add_argument("--samples-per-voxel", type=float, default=6.0)
     ap.add_argument("--min-piece", type=float, default=0.002)
     ap.add_argument("--yaw", default="0", help="'auto' (legs onto x) or degrees")
+    ap.add_argument("--colour-from", choices=("views", "mesh"), default="views",
+                    help="views: project the given views (default); mesh: the mesh's own vertex colours (COLOR_0)")
+    ap.add_argument("--mesh-gamma", type=float, default=2.2,
+                    help="mesh mode: sRGB = COLOR_0 ** (1/gamma) (ComfyUI PaintMesh stores sRGB ** 2.2)")
     ap.add_argument("--majority", type=int, default=0,
                     help="surface colour majority filter passes after colouring (0 = off)")
     ap.add_argument("--majority-share", type=float, default=0.5,
@@ -535,30 +565,41 @@ def main():
             mp = getattr(a, f"{v}_mask")
             m = np.asarray(Image.open(mp).convert("L")) > 127 if mp else clean_mask(background_mask(rgb, a.bg_thresh))
             raw.append((v, rgb, m))
-    labs = [to_oklab(r[m].astype(np.float64)) for _, r, m in raw]
-    allp = np.concatenate(labs)
+    def make_palette(allrgb, allidx):
+        palette, counts = [], []
+        for j in range(a.colors):
+            sel = allrgb[allidx == j]
+            counts.append(len(sel))
+            palette.append(tuple(int(v) for v in np.median(sel, 0)) if len(sel) else (255, 0, 255))
+        palette_png(palette, counts).save(out / f"{a.name}-palette.png")
+        return palette
+
     rng = np.random.default_rng(0)
-    centres, _ = kmeans(allp[rng.choice(len(allp), min(60_000, len(allp)), replace=False)], a.colors)
-    idx_imgs, allidx = [], []
-    for (_, r, m), lab in zip(raw, labs):
-        img = np.full(m.shape, -1, np.int32)
-        img[m] = assign(lab, centres)
-        allidx.append(img[m])
-        idx_imgs.append(grow_index(img, 4))
-    allrgb = np.concatenate([r[m] for _, r, m in raw])
-    allidx = np.concatenate(allidx)
-    palette, counts = [], []
-    for j in range(a.colors):
-        sel = allrgb[allidx == j]
-        counts.append(len(sel))
-        palette.append(tuple(int(v) for v in np.median(sel, 0)) if len(sel) else (255, 0, 255))
-    palette_png(palette, counts).save(out / f"{a.name}-palette.png")
+    if a.colour_from == "views":
+        if not raw:
+            raise SystemExit("--colour-from views needs at least one view")
+        labs = [to_oklab(r[m].astype(np.float64)) for _, r, m in raw]
+        allp = np.concatenate(labs)
+        centres, _ = kmeans(allp[rng.choice(len(allp), min(60_000, len(allp)), replace=False)], a.colors)
+        idx_imgs, allidx = [], []
+        for (_, r, m), lab in zip(raw, labs):
+            img = np.full(m.shape, -1, np.int32)
+            img[m] = assign(lab, centres)
+            allidx.append(img[m])
+            idx_imgs.append(grow_index(img, 4))
+        palette = make_palette(np.concatenate([r[m] for _, r, m in raw]), np.concatenate(allidx))
 
     # Mesh and samples
-    V, F = read_glb(pathlib.Path(a.mesh))
+    if a.colour_from == "mesh":
+        V, F, VC = read_glb(pathlib.Path(a.mesh), colours=True)
+        if VC is None:
+            raise SystemExit("--colour-from mesh: the mesh has no COLOR_0")
+        vsrgb = np.clip(VC, 0, 1) ** (1 / a.mesh_gamma) * 255  # per-vertex sRGB 0..255
+    else:
+        V, F = read_glb(pathlib.Path(a.mesh))
     H0 = V[:, 1].max() - V[:, 1].min()
     spacing = H0 / (max(a.heights) * a.samples_per_voxel)
-    pts, nrm, _ = sample_surface(V, F, spacing)
+    pts, nrm, sfi, sw = sample_surface(V, F, spacing)
     keep, pieces, dropped, dropped_n = drop_specks(pts, H0 / (4 * max(a.heights)), a.min_piece)
     print(f"mesh: {len(V)} vertices, {len(F)} triangles; {len(pts)} surface samples "
           f"(spacing {spacing:.4f} = 1/{a.samples_per_voxel:g} voxel at N={max(a.heights)}); "
@@ -574,17 +615,29 @@ def main():
     pr = (pts - [0, ymin, 0]) @ R.T
     nr = nrm @ R.T
 
-    views = [ViewFit(nm, r, m) for nm, r, m in raw]
-    for v in views:
-        print(f"view {v.name}: silhouette IoU after fit {v.fit(pr, keep):.2f}")
-    pal, src = colour_samples(pr, nr, keep, views, idx_imgs, spacing)
-    print("samples coloured: " + ", ".join(f"{v.name} {int((src[keep] == i).sum() / keep.sum() * 100)}%"
-                                           for i, v in enumerate(views))
-          + f", none {int((keep & (pal < 0)).sum() / keep.sum() * 100)}%")
+    if a.colour_from == "mesh":
+        # Each sample: its triangle's vertex colours, interpolated at the sample (sRGB). Palette:
+        # k-means in Oklab over the kept samples (area-weighted, as sampled), median sRGB per cluster.
+        srgb = (sw[:, :, None] * vsrgb[F[sfi]]).sum(1)
+        lab = to_oklab(srgb[keep])
+        centres, _ = kmeans(lab[rng.choice(len(lab), min(60_000, len(lab)), replace=False)], a.colors)
+        pal = np.full(len(pts), -1, np.int32)
+        pal[keep] = assign(lab, centres)
+        palette = make_palette(srgb[keep], pal[keep])
+        print(f"samples coloured: mesh COLOR_0 100% ({int(keep.sum())} samples)")
+    else:
+        views = [ViewFit(nm, r, m) for nm, r, m in raw]
+        for v in views:
+            print(f"view {v.name}: silhouette IoU after fit {v.fit(pr, keep):.2f}")
+        pal, src = colour_samples(pr, nr, keep, views, idx_imgs, spacing)
+        print("samples coloured: " + ", ".join(f"{v.name} {int((src[keep] == i).sum() / keep.sum() * 100)}%"
+                                               for i, v in enumerate(views))
+              + f", none {int((keep & (pal < 0)).sum() / keep.sum() * 100)}%")
     low = keep & (pr[:, 1] < 0.25 * H)
     cx, cz = pr[low, 0].mean(), pr[low, 2].mean()
     unit = a.height_m / H
-    write_mesh_glb(out / f"{a.name}-mesh-1m.glb", (Vr - [cx, 0, cz]) * unit, F)
+    write_mesh_glb(out / f"{a.name}-mesh-1m.glb", (Vr - [cx, 0, cz]) * unit, F,
+                   srgb_to_linear(vsrgb) if a.colour_from == "mesh" else None)
 
     for n in a.heights:
         vs = H / n

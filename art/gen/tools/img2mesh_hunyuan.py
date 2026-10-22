@@ -138,6 +138,15 @@ def place(rgb: np.ndarray, mask: np.ndarray, size: int, scale: float, cy: float,
     return out
 
 
+def placed_mask(mask: np.ndarray, size: int, scale: float, cy: float, cx: float) -> Image.Image:
+    """The figure mask placed exactly as place() places the figure (white = figure)."""
+    im = Image.fromarray((mask * 255).astype(np.uint8))
+    im = im.resize((int(round(im.width * scale)), int(round(im.height * scale))), Image.LANCZOS)
+    out = Image.new("L", (size, size), 0)
+    out.paste(im, (int(round(size / 2 - cx * scale)), int(round(size / 2 - cy * scale))))
+    return out
+
+
 def prep(a):
     out = pathlib.Path(a.out)
     border = a.border
@@ -150,6 +159,8 @@ def prep(a):
         out.parent.mkdir(parents=True, exist_ok=True)
         place(rgb, m, a.size, s, (ys.min() + ys.max()) / 2, (xs.min() + xs.max()) / 2).save(out)
         Image.fromarray((m * 255).astype(np.uint8)).save(out.with_name(out.stem + "-mask.png"))
+        placed_mask(m, a.size, s, (ys.min() + ys.max()) / 2, (xs.min() + xs.max()) / 2).save(
+            out.with_name(out.stem + "-placed-mask.png"))
         print(f"{out}: figure {ys.max() - ys.min() + 1} px tall, scale {s:.3f}")
         return
     rgb = np.asarray(Image.open(a.sheet).convert("RGB"))
