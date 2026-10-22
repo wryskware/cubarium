@@ -133,3 +133,75 @@ fn a_gpu_sky_worker_hands_out_the_cpu_plane() {
     };
     assert_same(&c, &plane, &cpu_bake(&c, &m), "worker");
 }
+
+/// SKY-BAKE-BOUND: the GPU bake in dispatches of at most `cell_steps` loop steps.
+fn gpu_bake_bounded(c: &Config, m: &[Material], cell_steps: u64) -> Vec<u8> {
+    let gpu = super::super::voxel::warm::shared_gpu().expect("a GPU");
+    let baker = cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(&gpu).expect("the sky bake's pipeline").with_cell_steps(cell_steps);
+    let mut out = vec![7u8; m.len()];
+    let whole = gpu_plane(&gpu, &baker, c, &solid_bits(m), &mut out, &AtomicBool::new(false)).expect("a GPU bake");
+    assert!(whole, "nothing cancelled it");
+    out
+}
+
+/// **SKY-BAKE-BOUND: however small the dispatches, the plane is the CPU's.** A word a dispatch
+/// (budget 1), dispatches that end mid-row and mid-slab, and one dispatch for the whole plane, on a
+/// width that is no multiple of four. Rejects a planner that skips or repeats a word, a stale
+/// params record, and a read-back before the last dispatch.
+#[test]
+#[ignore = "GPU: held since the 10-21 fault; run by name when Wrysk allows GPU jobs"]
+fn a_bake_in_small_dispatches_is_the_cpu_plane() {
+    let c = cfg(23, 13, 11);
+    let m = rough(&c);
+    let cpu = cpu_bake(&c, &m);
+    for cell_steps in [1, 997, 40_000, u64::MAX] {
+        assert_same(&c, &gpu_bake_bounded(&c, &m, cell_steps), &cpu, &format!("cell_steps {cell_steps}"));
+    }
+}
+
+/// **SKY-BAKE-BOUND: a tall world's long fan, bounded, is the CPU's plane.** 96 rows (a fan of
+/// thousands of steps a cell), cut at the default budget and at one that splits every slab.
+#[test]
+#[ignore = "GPU: held since the 10-21 fault; run by name when Wrysk allows GPU jobs"]
+fn a_long_fan_bounded_bake_is_the_cpu_plane() {
+    let c = cfg(30, 96, 14);
+    let m = rough(&c);
+    let cpu = cpu_bake(&c, &m);
+    for cell_steps in [cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT, 250_000] {
+        assert_same(&c, &gpu_bake_bounded(&c, &m, cell_steps), &cpu, &format!("cell_steps {cell_steps}"));
+    }
+}
+
+/// **SKY-BAKE-BOUND: a faulted device gets no bake and no wait, and its worker hands out the
+/// CPU's planes.** A device of the test's own is marked faulted (as a timed-out wait marks it):
+/// `gpu_plane` fails and leaves the output, `Gpu::wait` fails without polling, and a worker on it
+/// hands out the CPU plane for two jobs. Rejects a bake or wait that goes on submitting to it.
+#[test]
+#[ignore = "GPU: held since the 10-21 fault; run by name when Wrysk allows GPU jobs"]
+fn a_faulted_device_gets_no_more_sky_bakes() {
+    let gpu = Arc::new(cubarium_gpu::Gpu::open_with_cache_dir(None).expect("a GPU"));
+    let baker = cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake::new(&gpu).expect("the pipeline");
+    gpu.fault("a test's fault");
+    assert!(gpu.check_alive().is_err(), "a faulted device is alive");
+    assert!(gpu.wait(None, Duration::from_secs(1)).is_err(), "a wait on a faulted device succeeded");
+    let c = cfg(19, 11, 7);
+    let m = rough(&c);
+    let mut out = vec![0x5Au8; m.len()];
+    assert!(gpu_plane(&gpu, &baker, &c, &solid_bits(&m), &mut out, &AtomicBool::new(false)).is_err(), "a bake on a faulted device");
+    assert!(out.iter().all(|&b| b == 0x5A), "a failed bake wrote the output");
+    let mut worker = SkyWorker::with(2, false, Some(gpu));
+    for (id, c) in [(1, cfg(19, 11, 7)), (2, cfg(21, 9, 5))] {
+        let m = rough(&c);
+        worker.submit(id, &c, &m);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let plane = loop {
+            if let Some((got, plane)) = worker.poll() {
+                assert_eq!(got, id);
+                break plane;
+            }
+            assert!(std::time::Instant::now() < deadline, "the plane never came");
+            worker.wait(Duration::from_millis(20));
+        };
+        assert_same(&c, &plane, &cpu_bake(&c, &m), &format!("job {id}"));
+    }
+}
