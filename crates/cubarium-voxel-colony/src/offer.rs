@@ -19,13 +19,16 @@
 //! other work, and the order stays open for others. Danger is there because a colonist is a real
 //! animal that a Veilhound eats; hunger and tiredness because its body, not the AI, decides when
 //! it must eat and rest; temperament because the bold take the far hunt and the shy gather near
-//! home. Nothing here scores or rewards an action: the rule reads the body's state as it is.
+//! home. A hunt whose target's lineage hunts the colonist's (the flight's own relation) puts
+//! that threat on the work, danger 1, asleep or awake and sensed or not (HUNT-DANGER): a
+//! predator as the quarry is the most dangerous work there is. Nothing here scores or rewards
+//! an action: the rule reads the body's state as it is.
 
 use cubarium_voxel_fauna::temperament::{Kind, Sign, effect};
 use cubarium_voxel_fauna::{Animal, FaunaConfig, OrderKnobs};
 
 use crate::boundary::{Ctx, Seat};
-use crate::designate::Refuse;
+use crate::designate::{DesignationKind, Refuse};
 
 /// **A colonist's burdens**, each in 0..1 (module note).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,9 +57,11 @@ impl Weigher {
     }
 
     /// Its burdens for work at `at` (metres), with threats counted within `radius_m` of it on a
-    /// ring `ring_m` round.
-    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, ring_m: f64) -> Burdens {
-        let near = if radius_m > 0.0 {
+    /// ring `ring_m` round; `quarry` when the work's own target is a threat ([`quarry`]).
+    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, ring_m: f64, quarry: bool) -> Burdens {
+        let near = if quarry {
+            1.0
+        } else if radius_m > 0.0 {
             self.threats
                 .iter()
                 .map(|&(x, z)| {
@@ -69,6 +74,13 @@ impl Weigher {
         };
         Burdens { danger: self.fear.max(near), hunger: self.hunger, tired: self.tired }
     }
+}
+
+/// **HUNT-DANGER**: whether order `kind` hunts a body that is a threat to `body` (its lineage
+/// hunts the colonist's: [`cubarium_voxel_fauna::perception::threat_to`]), whatever its state.
+pub(crate) fn quarry(f: &Ctx<'_>, body: &Animal, kind: &DesignationKind) -> bool {
+    let DesignationKind::Hunt { animal } = *kind else { return false };
+    f.view.body(animal).is_some_and(|t| cubarium_voxel_fauna::perception::threat_to(f.config, body, t))
 }
 
 /// **The rule** (module note): `None` when body `body` takes an offer of `dots` with burdens

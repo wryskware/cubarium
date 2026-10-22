@@ -304,9 +304,9 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                 chosen = Some(ci);
                 break;
             };
-            let Some(dots) = state.designations.get(dg).map(|d| d.priority) else { continue };
+            let Some((dots, quarry)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, &seats[k].body, &d.kind))) else { continue };
             let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
-            let burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m);
+            let burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m, quarry);
             match crate::offer::weigh(&orders, f.config, &seats[k].body, dots, burdens) {
                 None => {
                     chosen = Some(ci);
