@@ -5,10 +5,77 @@ mark things, and painting replaces rectangles. Astra's independent set lands in
 `design/7_Research/astra-colony-orders-brainstorm-2026-10-22.md`. Look and UI style stay his; this is about
 interaction, information and fiction only.
 
+## Wrysk's reactions (2026-10-22)
+- He read the ideas as one combined design and liked it that way.
+- **Beacons (3):** "really good".
+- **Plan layer (4):** "definitely how building and digging should work". His look for it: a virtual
+  cyber/synth model of the world, everything drawn as outlines in glowing cyber colours (blue, purple and
+  so on), with bloom and scanlines as post-processing shaders.
+- **Offers (6):** "agree with 6 completely".
+- **Crew chiefs (7):** out ("the only one im not really feeling").
+- **The rest (1, 2, 5):** pick and choose as they fit.
+- **Astra's set:** "meh".
+- **Study is a job too:** colonists study the ecology to unlock things.
+
+## Combined model (working draft)
+- **Two views.** The world as it looks, and the AI's model (his cyber outline look).
+- **In the world:** the brush, with the verb taken from the target, for one-off touches (fell this, gather
+  that, hunt it, study it). Beacons for ongoing work in an area (radius, stop condition, crew size).
+- **In the model:** building and digging. You sculpt the future as ghosts, and the jobs are the
+  difference between the plan and the world.
+- **Drones** plant the beacons and lay the marks.
+- **Every order is an offer** (6). Colonists weigh it against fear, hunger and temperament, and the AI
+  says why someone refused.
+- **Standing needs** (5) come in later for routine work, if they fit.
+- **Study:** a brush mark on a specimen, or a study beacon on a habitat. Colonists go and observe;
+  results feed the field guide and unlock projects.
+- **The model shows only what the colony knows** (Wrysk, 2026-10-22: "yeah B"). On landing the AI knows
+  the surface shape; rock underneath is unknown until it's dug or scanned; unstudied species show as
+  unidentified. The Core can't appear in the model until someone reaches it.
+- **Survey beacons** slowly scan the rock beneath them (his idea).
+- **Beacons can observe wildlife,** but an ecology specialist has to review the data to learn from it.
+  The AI works out basic things on its own, such as what an animal looks like. His words: "i think it
+  takes an ecology specialist to review the data. maybe some basic stuff the AI can figure out on its
+  own, like what they look like of course."
+- **Specialists learn by doing** (Wrysk, 2026-10-22). Normal mode starts with at least one colonist
+  trained in some ecology work; custom or harder modes may start with different specialisations. His
+  words: "learn by doing. normal mode will start with at least one colonist trained in some ecology
+  work. later, custom or harder modes might have different starting specializations". My reading, his
+  to veto, confirmed by him: every trade (hunting, digging, building, study) grows with practice ("every
+  trade improving with practice is correct").
+- **Offers are priority dots** (Wrysk, 2026-10-22: "lets start with A"). Every mark, beacon and plan piece
+  has a few dots, normal by default, changed with the wheel or the bumpers on what you point at. More dots
+  and colonists accept more risk and hunger. Rewards backed by real stock wait in the backlog (backlog
+  §26).
+- **The brush takes the job from what you paint** (Wrysk, 2026-10-22: "id prefer A"). When the target has
+  more than one job (a fruiting tree: fell, gather, study), a ring opens at the cursor to choose. His
+  words: "if the intention is ambiguous, we can show a ring at the cursor to choose the action. that way
+  we arent limited to only one action per entity". My call, his to veto: the ring opens once at the start
+  of a stroke and its choice holds for the whole stroke.
+- **Wildlife notices drones and beacons** (Wrysk, 2026-10-22: "start with B for sure"). Prey nearby startle
+  and then settle, as they do round a resting predator, so where you put things matters.
+- **Planned next, if it isn't a huge lift: reactions by sense** (C). His examples: animals mistake a drone
+  for a bellwing and try to eat it, destroying it; a loftstrider or grazer tramples a beacon; Veilhounds
+  attack ones that are too noisy. His words: "idk, exactly but we'll figure out the reactions." Sim need:
+  drones and beacons become bodies with a sensory signature (sight, sound, smell) that can be destroyed,
+  so they need replacing.
+- **How the AI explains** (Wrysk, 2026-10-22: "C works"): both. A mark in the world over the colonist or
+  the order, with its line on hover, and a log in the AI's voice that keeps the history; clicking a line
+  moves the camera there. Four cases stay distinct: not delivered, impossible, interrupted, refused.
+  How the marks and the log look is his.
+
 ## The frame: the player is the colony's AI
 
-- It came down with the colonists (a lander's mind; its name is open). It advises and organises; it
-  doesn't own them. That's the reason they can say no.
+- **Updated 2026-10-22** (Wrysk, relayed by the colony-sim session): colonists never land on a freshly
+  founded world. Terrarium mode grows the world; when it's advanced enough you can summon the colonists'
+  ship, or start colony mode from any saved checkpoint, a starter world or your own. In his words, the
+  player AI "you were there already kindof observing maybe?". So the AI arrives first and observes;
+  the colonists come later.
+- **What that means for orders (my proposal):** the AI's observations from the terrarium years become an
+  archive. On landing, the model already knows the surface and what each species looks like; the deep
+  knowledge waits in the archive until an ecologist reviews it, which makes reviewing the archive the
+  ecologist's first job.
+- It advises and organises; it doesn't own the colonists. That's the reason they can say no.
 - Its reach is physical. It sees through drones and relays, and acts by putting things in the world.
   Signal range is a progression lever (Surviving Mars' drone hubs). Outside range, colonists act on their
   own judgment and the AI's map goes stale.
