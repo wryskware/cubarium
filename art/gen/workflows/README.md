@@ -63,6 +63,11 @@ colour) → `SaveGLB` with per-vertex `COLOR_0` (= sRGB ** 2.2). The template's 
 Run with `tools/img2mesh_trellis2.py` (uploads image + mask, queues, copies the GLB); voxelise with
 `tools/voxel_from_mesh.py --colour-from mesh`.
 
+**Known failure (2026-10-22):** flat-colour vector-style inputs (the GPT "large flat areas of solid colour" redraws in
+`runs/colonist-voxel-colour-2026-10-22/flat/`) give good geometry but a black texture (vertex colour median 0), for all
+four figures, with another seed and with either mask; the shaded concept art colours normally in the same ComfyUI session.
+Feed it shaded art. Evidence: `runs/colonist-trellis2-flat-2026-10-22/` (`overview-flat.png`, `diag/`).
+
 | file | role | model files | defaults |
 | --- | --- | --- | --- |
 | `trellis2-i2m.json` | single image to coloured mesh | `diffusion_models/trellis_2_bf16.safetensors`, `vae/trellis_2_shape_vae_bf16.safetensors`, `vae/trellis_2_texture_vae_bf16.safetensors` (Comfy-Org/TRELLIS.2, Comfy's repackage of microsoft/TRELLIS.2-4B), `clip_vision/dinov3-vitl16-pretrain-lvd1689m.safetensors` (facebook/dinov3-vitl16-pretrain-lvd1689m `model.safetensors`, renamed). All four match the repos' sha256 (checked 2026-10-22). | Image node 5 (`LoadImage`), mask node 6 (`LoadImageMask`, red channel, white = figure, **same size as the image**), crop node 7 (`ImageCropToMask` 1024², pad 1.0, black behind), seeds on KSamplers 13/18/20/23, upsample resolution node 19, face budget node 27. RTX 5090 (2026-10-22, with the decimate node at 700k faces): 55–86 s per mesh warm, queue included; GPU 0 peak 19.4–22.0 GB used for the whole card. Before decimation: 208 s cold, 167 s warm, 25.7–28.8 GB (the 1.2 GB GLB export dominated). Undecimated output is ~25 M vertices / 49 M triangles (1.2 GB GLB), hence node 27. |
