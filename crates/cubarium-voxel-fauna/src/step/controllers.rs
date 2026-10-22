@@ -512,7 +512,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     let mut defend_kick = None;
     side!(fauna, ls_teach).remove();
     side!(fauna, call_answer).remove();
-    if driven && hunters_here && !retracts && prey {
+    // An ongoing flight must still run its calm-down after the last hunter leaves.
+    let fleeing = fauna.percept(id).is_some_and(|p| p.vigil.fleeing);
+    if driven && (hunters_here || fleeing) && !retracts && prey {
         if let Some(flee) = timed!(Flee, flee_own(fauna, i, view, &fv, predation_occupancy, actions)) {
             actions = flee;
             lure = 0.0;

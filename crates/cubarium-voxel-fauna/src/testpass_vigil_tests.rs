@@ -155,6 +155,46 @@ fn a_flight_ends_on_the_tick_its_calm_has_run_and_not_one_before() {
     assert!(!vigil(&fauna, g).fleeing, "the calm has run: the flight ends on tick {}", fauna.tick);
 }
 
+/// The last hunter leaving still lets an ongoing flight run its normal lost-threat calm.
+#[test]
+fn a_flight_ends_after_the_last_hunter_is_removed() {
+    let world = world(111);
+    let flora = Flora::new(FloraConfig::default());
+    let (calm_s, lost_calm_s) = (3.0 * crate::DT, 6.0 * crate::DT);
+    let mut c = config();
+    c.founders[GRAZER.index()].vigilance = Vigilance { lost_calm_s, ..flight_only(1.5, 3.0, calm_s) };
+    let mut fauna = Fauna::new(c);
+    fauna.set_births_enabled(false);
+    let g = body(&mut fauna, &world, GRAZER, 2.0, EAST, 0.0);
+    let vh = body(&mut fauna, &world, VH, 3.0, WEST, 1.0);
+    // Use the real controller stage (including its hunter gate), keeping the prey still
+    // inside the stop distance of the hunter's last position: only the lost calm can end it.
+    assert!(fauna.set_controller(g, crate::controller::heuristic(GRAZER, fauna.config.teachers)));
+    let sample = |fauna: &mut Fauna| {
+        fauna.tick += 1;
+        animal_mut(fauna, g).age_ticks = GRAZER.manifest().cadence_ticks();
+        let sky = super::Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 1.0 };
+        fauna.with_parts(|core, bodies| {
+            super::controllers(core, bodies, &world.view(), &flora, None, &sky, 1, Some(&[g]));
+        });
+    };
+    sample(&mut fauna);
+    assert!(vigil(&fauna, g).fleeing, "the nearby moving hunter starts the flight");
+    let hunter = animal(&fauna, vh);
+    assert!(fauna.apply(&world, crate::Command::Remove { x: i64::from(hunter.site.x), z: hunter.site.z }));
+    assert_eq!(fauna.animals().len(), 1, "only the prey remains");
+    sample(&mut fauna);
+    assert!(vigil(&fauna, g).fleeing, "removal does not bypass the normal calm-down");
+    let bound = 2 * fauna.config.perception.stagger_ticks() + 2 * cubarium_voxel::ticks_at_least_one(calm_s.max(lost_calm_s));
+    for _ in 0..bound {
+        sample(&mut fauna);
+        if !vigil(&fauna, g).fleeing {
+            break;
+        }
+    }
+    assert!(!vigil(&fauna, g).fleeing, "the flight ends after its lost-threat calm");
+}
+
 // ------------------------------------------------------------------ S2: the freeze's turn
 
 /// **The shredder turns away from the side the footfall comes from**: a walker on its left
