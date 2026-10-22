@@ -399,6 +399,21 @@ fn quick(
         dump_cells.len(),
         ids
     ));
+    // Where the packs den, from the bank, metres (x wrapped round the ring): a landing beside a
+    // den reads differently from one far off.
+    let ring = f64::from(sim.world().config().width) * v;
+    let dens: Vec<String> = sim
+        .fauna()
+        .packs()
+        .iter()
+        .map(|p| {
+            let dx = (f64::from(p.den.x) - bank.x0 as f64) * v;
+            let dx = dx - ring * (dx / ring).round();
+            let dz = (f64::from(p.den.z) - f64::from(bank.z0)) * v;
+            format!("pack {} den {:.1} m", p.id, dx.hypot(dz))
+        })
+        .collect();
+    out.line(&format!("colony_dig_build: dens from the bank: {dens:?}"));
     let mut building: Option<u64> = None;
     let mut fl = Flushes::default();
     let mut verdict_dig_done = None;
