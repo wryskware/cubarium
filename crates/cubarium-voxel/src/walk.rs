@@ -193,7 +193,7 @@ mod tests {
         for z in 0..depth {
             for x in 0..width as i64 {
                 for y in 1..=4 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -203,7 +203,7 @@ mod tests {
     fn raise(world: &mut World, x: i64, z: u32, to: u32) {
         let c = world.config().clone();
         for y in 1..=to {
-            world.material[c.index(x, y, z)] = Material::Rock;
+            std::sync::Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Rock;
         }
     }
 
