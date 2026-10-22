@@ -29,6 +29,10 @@ extends Control
 ##   (`CUBARIUM_ANIMALS`, `CUBARIUM_ANIMAL_SUBPIXEL`); a change while it runs applies whole.
 ##   Kept and applied when the renderer starts if it has not yet. `animal_motion()` is the
 ##   renderer's view of them (`WorldRenderer.animal_motion`), {} before it starts.
+## - `set_particle_level(level)`: the Settings tab's particle effects, "off", "low",
+##   "medium" or "high", over the config's `[particles]`; kept and applied when the renderer
+##   starts if it has not yet. `particle_level()` is the level in force ("" before it starts
+##   with none asked).
 ## - `capture(size) -> Image`: the latest frame as framed, fitted into `size`.
 ## - `problem() -> String`: why nothing is drawn yet, when the renderer did not start or
 ##   gave up ("" otherwise), so a thumbnail can say so instead of staying blank.
@@ -175,6 +179,8 @@ var frame_factor := 1.0
 var frame_s := 1
 var frame_base_s := 1
 var scope_enabled := true
+## The particle level asked for (`set_particle_level`); "" for the config's.
+var particles := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -285,6 +291,24 @@ func set_scope_enabled(enabled: bool) -> void:
 ## renderer to start opens the device with ray queries only if they are allowed then.
 func set_ray_queries(on: bool) -> void:
 	WorldRenderer.set_ray_queries(on)
+
+
+func set_particle_level(level: String) -> void:
+	particles = level
+	if renderer != null:
+		_apply_particles()
+
+
+func particle_level() -> String:
+	return renderer.particle_level() if renderer != null else particles
+
+
+func _apply_particles() -> void:
+	if particles == "":
+		return
+	var refused: String = renderer.set_particle_level(particles)
+	if refused != "":
+		push_warning("WorldView: particle level refused (%s)" % refused)
 
 
 func set_highlight(id: int) -> void:
@@ -433,6 +457,7 @@ func _begin() -> void:
 		if highlighted >= 0:
 			renderer.set_highlight(highlighted)
 		_apply_motion()
+		_apply_particles()
 		if free_camera:
 			_apply_free()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)
