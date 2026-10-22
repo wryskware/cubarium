@@ -1681,3 +1681,6 @@ fn tickets_never_outlive_their_bound_and_a_stopped_loop_loses_them() {
     let orphan = session.edit_send(&dig_edit());
     assert_eq!(session.take_reply(orphan), Reply::Lost(Lost::LoopGone));
 }
+
+// Independent tests of the send-now replies (HUD-NONBLOCK-TESTS).
+mod replies_indep;
