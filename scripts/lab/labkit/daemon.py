@@ -1771,9 +1771,22 @@ class Daemon:
         keep = int(self.inv.build.get("keep_trees", 3))
         if not trees.is_dir() or not self._due("janitor", 600):
             return
+        # Deleting a tree (its target is ~12 GB) took minutes under write load and stalled every job (2026-10-21):
+        # a pruned tree is moved aside at once and deleted by a detached rm; snaprun's `worktree prune` drops its
+        # git entry when the next tree is made. A trash folder whose rm died (a labd restart) gets a new one.
+        removers = getattr(self, "_tree_removers", {})
+        self._tree_removers = removers
+        for trash in trees.glob(".trash-*"):
+            if trash.is_dir() and (trash not in removers or removers[trash].poll() is not None):
+                removers[trash] = subprocess.Popen(["ionice", "-c", "3", "nice", "-n", "19", "rm", "-rf", "--",
+                                                    str(trash)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        for trash in [t for t, rm in removers.items() if rm.poll() is not None and not t.exists()]:
+            del removers[trash]
         busy = {json.loads(r["spec"]).get("meta", {}).get("tree")
                 for r in self.store.q("SELECT spec FROM tasks WHERE state IN ('running', 'pending')")}
-        candidates = sorted((t for t in trees.iterdir() if t.is_dir() and not t.name.endswith(".partial")),
+        candidates = sorted((t for t in trees.iterdir()
+                             if t.is_dir() and not t.name.endswith(".partial") and not t.name.startswith(".")),
                             key=lambda t: t.stat().st_mtime, reverse=True)
         for tree in candidates[keep:]:
             if str(tree) in busy:
@@ -1784,10 +1797,11 @@ class Daemon:
                     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
-                done = subprocess.run(["git", "-C", str(tree), "worktree", "remove", "--force", str(tree)],
-                                      capture_output=True, timeout=600)
-                if done.returncode:
-                    shutil.rmtree(tree, ignore_errors=True)
+                trash = trees / f".trash-{tree.name}-{int(time.time())}"
+                tree.rename(trash)
+                removers[trash] = subprocess.Popen(["ionice", "-c", "3", "nice", "-n", "19", "rm", "-rf", "--",
+                                                    str(trash)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                   stderr=subprocess.DEVNULL, start_new_session=True)
                 # The lock outlived every pruned tree (196 empty files by 2026-10-18).
                 lock.unlink(missing_ok=True)
             self.events.emit("tree-pruned", path=str(tree))
