@@ -43,3 +43,47 @@ state directly. Other CLI commands remain available through `lab --help`.
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
+
+## GPU
+
+Code: `labkit/gpuguard.py` (inference, kernel-log watch, the hold), `labkit/hosts.py` (slots, lane);
+tests: `tests/test_gpu_guard.py`, `tests/test_pause_gpu.py`. Why: on 2026-10-21 a GPU submission hung
+the RTX 5080 ("device lost"), the kernel logged NVRM Xid 109 for 30 minutes while labd kept starting
+GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
+
+- **Every GPU job is flagged.** `lab submit` (and labd, for a spec dropped into `incoming/`) sets
+  `gpu = true` when the spec's argv, `command`, env, cached binary or a shell script it runs touches
+  the GPU, and says so on stderr (stdout stays the job id). Signals: a cargo test run
+  (`cargo test`, `cargo nextest run`, `cargo bench`) of `cubarium-gpu`, `cubarium` or `cubarium-godot` (`[lab] gpu_packages`: the latter two run GPU tests when a device is present), of the
+  whole workspace (`--workspace`/`--all` without `--exclude cubarium-gpu`, or a bare `cargo test` in
+  the workspace root), or with `--features rtx`; `cargo run -p cubarium-gpu`; `--gpu`, `gpu=on`,
+  `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`, `CUBARIUM_GPU=`/`CUBARIUM_GODOT_GPU=`;
+  `godot` (`--headless` is no opt-out: the Rust renderer still draws; `--import`, `--no-gpu`,
+  `--rendering-driver dummy`, `--version`, `--export-*` are); `nvidia-smi`; `blender` rendering
+  (`-f`, `-a`, `--render-*`, `bpy.ops.render.render`); a binary (`binary = {...}`,
+  `target/*/examples/NAME`) whose example or `src/bin` source names `cubarium_gpu`, `sink::gpu` or
+  `wgpu`, unless its argv says `gpu=off`. `bash script.sh` (or a `.sh` command) has its text scanned,
+  comments dropped, nested scripts too (three levels); `-c` code is scanned as text. Python scripts
+  are not scanned. `cargo check`/`build`/`clippy` only compile and are never GPU. Every planned task
+  (any kind, spawned ones too) gets the same check on its argv; the event is `gpu-flagged`.
+- **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
+  signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
+  refused at submit.
+- **One GPU task at a time** per GPU slot (`gpus` in a host's inventory; 1 on the desktop), with the
+  GPU lane as below.
+- **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
+  (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
+  `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
+  off, env `LABD_GPU_WATCH` overrides; an unavailable log is retried every `[lab] gpu_watch_retry_s`
+  (60) and reported as `gpu-watch-unavailable`), and each running local GPU task's stdout, stderr
+  and top-level `{out}/*.log` (only what was written since the task started) for device loss
+  (`Device is lost`, `device lost`, `VK_ERROR_DEVICE_LOST`, `DeviceLost`). On the first one labd
+  stops every GPU task on that host, frozen and paused ones included (SIGTERM to the whole unit,
+  SIGKILL after `[lab] gpu_stop_grace_s` (10)); they end `failed` with the fault in their reason and
+  their jobs react as to any failed task. It then holds the host's GPU lane closed: no GPU task
+  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). CPU tasks keep running.
+  Events: `gpu-fault` (wakes `lab wait --any-new`), `gpu-task-stopped`, `gpu-resumed`. Later fault
+  lines only count as repeats on the hold.
+- **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
+  watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
+  prints a `gpu: HELD` line. `lab gpu resume [HOST]` reopens the lane (every held host by default).

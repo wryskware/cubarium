@@ -33,6 +33,8 @@ $L cancel ID
 $L priority ID N [--preempt]  # change a job's priority; --preempt: may freeze lower work (Preemption)
 $L pause ID[/TASK]          # freeze running tasks and free their threads (Pause); a job also holds its pending tasks
 $L resume ID[/TASK]         # run them again now
+$L gpu status               # the GPU fault watch and any held GPU lane (GPU, under Placement)
+$L gpu resume [HOST]        # reopen a GPU lane a GPU fault closed
 $L approve ec2 REQUEST --max-hours H --max-usd D [--type c6g.16xlarge]
 $L events -n 50             # tail of events.jsonl
 $L kinds                    # registered kinds
@@ -427,6 +429,12 @@ tests: `tests/test_pause_gpu.py`.
   the CPU tasks already running there, never by GPU arrivals. Outside load (which `fits` still
   counts) is the exception: a reserved task that fits beside the GPU tasks only without it waits
   for a GPU task to end, at most one GPU task per slot at a time.
+- **Flagging and the fault guard** (2026-10-21 desktop freeze: three unflagged GPU jobs ran while
+  the kernel logged NVRM Xid 109 for 30 minutes). `lab submit` infers `gpu = true` from a spec's
+  argv, scripts and binaries, every planned task gets the same check, `gpu = false` opts out; labd
+  watches the kernel log and GPU task logs and, on the first fault, stops the host's GPU tasks and
+  holds its GPU lane until `lab gpu resume`. Rules, sources and commands: `scripts/lab/README.md`
+  (GPU); code `labkit/gpuguard.py`; tests `tests/test_gpu_guard.py`.
 
 ## Execution, restart, reconcile
 

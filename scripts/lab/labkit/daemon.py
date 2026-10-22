@@ -36,6 +36,7 @@ from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, pause
 from .store import TERMINAL, Events, Store, atomic_write, new_id
 from . import budget
 from .ec2 import Ec2Pool, estimate
+from .gpuguard import GpuGuard, apply_spec, task_signals
 from . import providers
 from . import transfer
 from .stops import evaluate, run_hook, validate_rules
@@ -116,6 +117,7 @@ class Daemon:
         budget.migrate(self.store, paths.events)  # past ec2 spend from the event log, once
         self.ec2 = Ec2Pool(self)
         self.preempt = Preemption(self)
+        self.gpu = GpuGuard(self)   # GPU faults: stop GPU work, hold the lane (labkit/gpuguard.py)
         for host in self.inv.hosts.values():
             self._connect(host)
 
@@ -275,11 +277,16 @@ class Daemon:
         if kind is None:
             raise SpecError(f"unknown kind {spec.get('kind')!r}; known: {', '.join(sorted(self.kinds))}")
         spec = validate_rules(kind.validate(dict(spec), self.ctx), self.ctx, kind)
+        apply_spec(spec, self.ctx)   # a no-op for a spec `lab submit` already checked
         out = Path(spec["out"]) if spec.get("out") else self.paths.runs / job_id
         self.store.x("INSERT INTO jobs(id, kind, name, state, spec, out, priority, submitted, parent) "
                      "VALUES(?, ?, ?, 'submitted', ?, ?, ?, ?, ?)", job_id, spec["kind"], spec.get("name"),
                      json.dumps(spec), str(out), int(spec.get("priority", 0)), submitted or self.clock(), parent)
         self.events.emit("submitted", job=job_id, kind=spec["kind"], name=spec.get("name"), parent=parent)
+        gpu = spec.get("_gpu") or {}
+        if gpu.get("source") in ("inferred", "opt-out") and gpu.get("signals"):
+            self.events.emit("gpu-flagged" if gpu["source"] == "inferred" else "gpu-opt-out", job=job_id,
+                             signals=gpu["signals"])
         return job_id
 
     def ingest(self):
@@ -340,6 +347,8 @@ class Daemon:
                     self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
                 elif command["op"] in ("pause", "resume"):
                     self.pause_control(command["op"], command["target"])
+                elif command["op"] == "gpu-resume":
+                    self.gpu.resume(command.get("host"))
                 elif command["op"] == "approve" and command.get("what") == "ec2":
                     self.ec2.approve(command["id"], float(command["max_hours"]), float(command["max_usd"]),
                                      command.get("type"))
@@ -490,9 +499,18 @@ class Daemon:
         for task in tasks:
             if task.name in names:
                 raise ValueError(f"duplicate task name {task.name}")
+            # Every GPU task is flagged, whatever kind planned it (labkit/gpuguard.py); a job's
+            # explicit gpu = false opts all its tasks out.
+            if not task.gpu and job.spec.get("gpu") is not False:
+                signals = task_signals(task, self.ctx)
+                if signals:
+                    task.gpu = True
+                    task.meta = dict(task.meta, gpu_inferred=signals)
+                    self.events.emit("gpu-flagged", job=job.id, task=task.name, signals=signals)
             if not self.placeable(task):
                 raise ValueError(f"task {task.name} can never be placed ({task.threads} threads, "
-                                 f"{task.mem_gb} GB, l3={task.l3}, arch={task.arch}, hosts={task.hosts})")
+                                 f"{task.mem_gb} GB, l3={task.l3}, arch={task.arch}, hosts={task.hosts}"
+                                 + (", gpu=True" if task.gpu else "") + ")")
             names.add(task.name)
             self.store.x("INSERT INTO tasks(job, name, seq, state, spec) VALUES(?, ?, ?, 'pending', ?)",
                          job.id, task.name, seq, json.dumps(task.to_dict()))
@@ -1182,6 +1200,7 @@ class Daemon:
         states = {}
         reservations = {}
         now = self.clock()
+        held = self.gpu.holds()   # hosts whose GPU lane a GPU fault closed (until `lab gpu resume`)
         self.preempt.begin()
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
@@ -1204,6 +1223,11 @@ class Daemon:
             candidates = sorted(self.hosts(), key=lambda h: (
                 local_first and h.kind != "local",
                 -(h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))))
+            if task.gpu and held:
+                closed = [h for h in candidates if h.name in held]
+                candidates = [h for h in candidates if h.name not in held]
+            else:
+                closed = []
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
@@ -1244,7 +1268,10 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
-                if eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
+                if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
+                    host = next(h for h in closed if h.up and could_ever_fit(task, h))
+                    self.store.update("tasks", key, reason=self.gpu.reason(host.name))
+                elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
                     self.store.update("tasks", key, reason=f"waiting for the GPU on {eligible[0].name}"
                                       + (f"; {note}" if note else ""))
@@ -1460,6 +1487,9 @@ class Daemon:
         self.store.update("tasks", key, state="running", host=host.name, grp=group, unit=unit,
                           launcher=launcher.name, started=self.clock(), attempts=attempts + 1, reason=None,
                           live=json.dumps(dict(since=self.clock())), spec=json.dumps(task.to_dict()))
+        if task.gpu and host.kind == "local":
+            job_out = self.store.one("SELECT out FROM jobs WHERE id=?", job_id)["out"]
+            self.gpu.launched(job_id, task.name, spec, task.outputs or f"{job_out}/{task.name}")
         try:
             launcher.start(unit, f"{start['lab']}/launch.json", start["lab"], spec["cwd"], mem_gb=host.max_mem_gb,
                            timeout_h=task.timeout_h, taskwrap=start["taskwrap"])
@@ -1772,6 +1802,7 @@ class Daemon:
         self.collect_preflights()
         self.probe_hosts()
         self.poll_tasks()
+        self.gpu.tick()
         self.watch_freezer()
         self.quick_timeouts()
         self.collect_stop_hooks()
@@ -1817,6 +1848,7 @@ class Daemon:
                 time.sleep(tick)
         finally:
             self.events.emit("daemon-stop", pid=os.getpid())
+            self.gpu.close()
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.xfer.shutdown(wait=False, cancel_futures=True)
             lock.close()

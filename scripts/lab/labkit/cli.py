@@ -1,4 +1,4 @@
-"""lab: submit, quick, status, top, hosts, cancel, priority, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, gpu, approve, budget, wait, events, kinds, install, daemon."""
 
 import argparse
 import json
@@ -15,6 +15,7 @@ from . import budget
 from .core import Context, SpecError, Task, load_kinds
 from .top import cmd_top
 from .ec2 import fill_label
+from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec
 from .hosts import Inventory, charges, group_label, lane
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
@@ -22,7 +23,7 @@ from .stops import rule_labels, validate_rules
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 WAKE = set(TERMINAL) | {"approval-needed", "approval-refused", "ec2-auth-expired", "ec2-down-failed", "ec2-limit",
-                        "preempt-expired"}
+                        "preempt-expired", "gpu-fault"}
 
 
 def read_spec(path):
@@ -72,6 +73,9 @@ def submit_spec(spec, paths):
     # Validate now: commits are pinned at submit time, so later commits never leak in.
     ctx = Context(paths, inventory=inventory)
     spec = validate_rules(kind.validate(spec, ctx), ctx, kind)
+    note = apply_spec(spec, ctx)   # every GPU job flagged (labkit/gpuguard.py); stdout stays the job id
+    if note:
+        print(f"lab: {note}", file=sys.stderr)
     job_id = new_id(spec["kind"], spec.get("name"))
     spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
     return job_id
@@ -148,6 +152,9 @@ def cmd_status(args, paths):
                  + f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
                  f" (ec2 budget left ${left['remaining']:.2f})")
     print(line)
+    for name, hold in store.kv_get(HOLD_KEY, {}).items():
+        print(f"gpu: HELD on {name} since {fmt_clock(hold['at'])} ({hold['source']}: {hold['line'][:100]}); "
+              f"no GPU task starts there until `lab gpu resume {name}`")
     print(budget.status_line(left))
     tail = store.kv_get("ec2-tail", {})
     if tail:
@@ -244,6 +251,55 @@ def print_hosts(store, paths, brief=False):
             fallback = f"; fallback {info['fallback']}" if info.get("fallback") else ""
             print(f"{'ec2':10} {'ec2':6} {info.get('arch', '?'):8} {'-':6} {info.get('cpus', '?'):>12} "
                   f"{info.get('mem_gb', '?'):>10}  {name}: ~${info.get('spot_usd_h')}/h spot (assumed), approval per launch{fallback}")
+
+
+def fmt_clock(at):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) if at else "?"
+
+
+def cmd_gpu(args, paths):
+    """`lab gpu status`: the GPU fault watch and any held GPU lane. `lab gpu resume [HOST]`: reopen it."""
+    store = Store(paths, readonly=True)
+    holds = store.kv_get(HOLD_KEY, {})
+    if args.action == "resume":
+        if args.host and args.host not in holds:
+            raise SpecError(f"the GPU lane on {args.host} is not held")
+        if not holds:
+            raise SpecError("no GPU lane is held")
+        spool(paths, "control", dict(op="gpu-resume", host=args.host), f"{time.time():.6f}-gpu-resume")
+        print(f"gpu resume queued for {args.host or ', '.join(holds)} (labd reopens the GPU lane on its next tick; "
+              "`lab gpu status` shows it)")
+        return
+    watch = store.kv_get(WATCH_KEY)
+    if watch is None:
+        print("gpu watch: not reported yet (labd has not run the GPU guard)")
+    elif watch.get("state") == "watching":
+        print(f"gpu watch: watching the kernel log ({watch.get('source')}) for NVRM Xid since "
+              f"{fmt_clock(watch.get('at'))}; GPU task logs for device loss")
+    else:
+        print(f"gpu watch: kernel log {watch.get('state')}" + (f" ({watch['error']})" if watch.get("error") else "")
+              + "; GPU task logs are still watched for device loss")
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+        names = [h.name for h in inventory.hosts.values() if h.gpu_slots > 0]
+    except OSError:
+        names = []
+    running = [r for r in store.q("SELECT job, name, host, spec FROM tasks WHERE state='running'")
+               if json.loads(r["spec"]).get("gpu")]
+    for name in dict.fromkeys(names + list(holds)):
+        hold = holds.get(name)
+        if hold:
+            print(f"{name}: HELD since {fmt_clock(hold['at'])}: {hold['source']}")
+            print(f"  line: {hold['line']}")
+            if hold.get("stopped"):
+                print(f"  stopped: {', '.join(hold['stopped'])}")
+            if hold.get("repeats"):
+                print(f"  {hold['repeats']} more fault lines since, last {fmt_clock(hold.get('last_at'))}: "
+                      f"{hold.get('last_line', '')[:160]}")
+            print(f"  no GPU task starts on {name} until `lab gpu resume {name}`; CPU tasks run on")
+        else:
+            mine = [f"{r['job']}/{r['name']}" for r in running if r["host"] == name]
+            print(f"{name}: open" + (f"; running {', '.join(mine)}" if mine else ""))
 
 
 def cmd_hosts(args, paths):
@@ -462,6 +518,10 @@ def main(argv=None):
     p = sub.add_parser("resume", help="lab resume JOB|JOB/TASK: run paused tasks again now (their threads are "
                        "charged again even if that oversubscribes the host)")
     p.add_argument("target")
+    p = sub.add_parser("gpu", help="lab gpu status: the GPU fault watch and any held GPU lane; "
+                       "lab gpu resume [HOST]: reopen a GPU lane a GPU fault closed (every held host by default)")
+    p.add_argument("action", nargs="?", choices=["status", "resume"], default="status")
+    p.add_argument("host", nargs="?")
     p = sub.add_parser("approve", help="lab approve ec2 ID --max-hours H --max-usd D [--type T]")
     p.add_argument("what")
     p.add_argument("id")
