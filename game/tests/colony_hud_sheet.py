@@ -48,6 +48,11 @@ def main(d: Path) -> None:
         ("Colonist bar", "rest", (460, 30, 1480, 96)),
         ("Dev menu (F4, dev only)", "dev", (0, 0, 640, 360)),
     ]
+    # ORDERS-UI-LIVE-3: the live drive's extra shots, panels only where the run made them.
+    for label, shot in [("Hunt: hound under the pointer", "hunt"), ("Ring on a tree crown", "ring-crown"),
+                        ("Brush on a tree crown", "stroke-crown"), ("Brush on a vine", "stroke-vine")]:
+        if meta.get("live") and (d / f"{shot}.png").is_file():
+            cells.append((label, shot, (640, 360, 1280, 720)))
     rows = (len(cells) + COLS - 1) // COLS
     sheet = Image.new("RGB", (COLS * CELL[0], rows * (CELL[1] + BAND)), (12, 10, 20))
     draw = ImageDraw.Draw(sheet)

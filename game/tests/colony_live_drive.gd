@@ -52,6 +52,7 @@ var events: Array = []
 var last_colony := {}
 var _seen_events := {}
 var _next_report := 0.0
+var _target_meta: Array = []
 
 # The video.
 var video_s := 180.0
@@ -308,6 +309,9 @@ func _stroke(st: Dictionary) -> void:
 	if path.is_empty():
 		say("SKIP stroke: no targets")
 		return
+	var meta: Array = _target_meta.duplicate() if st.has("find") else []
+	# ORDERS-UI-LIVE-3: the camera on the targets first, near the picture's middle and close in.
+	await _aim(_middle(path), _span(path))
 	if not hud.brush.armed:
 		_key(KEY_B)
 	# Press where the pick offers the job: near each target in turn, the pointer searches a few
@@ -319,7 +323,8 @@ func _stroke(st: Dictionary) -> void:
 		if q.x < 0.0:
 			continue
 		await _move_to(q, 0.6)
-		p0 = await _seek(q, want_job, 2 if bool(st.get("ring", false)) else 1)
+		var tm: Dictionary = meta[i] if i < meta.size() else {}
+		p0 = await _seek(q, want_job, 2 if bool(st.get("ring", false)) else 1, tm)
 		if p0.x >= 0.0:
 			path = path.slice(i)
 			path[0] = null
@@ -374,14 +379,21 @@ func _stroke(st: Dictionary) -> void:
 
 ## Search a few pixels round `q` for a point whose pick offers `job` (`jobs_at` on the pick, as
 ## the press will ask); the point, or (−1, −1).
-func _seek(q: Vector2, job: String, min_jobs := 1) -> Vector2:
+## The pick is asked as the brush's press asks it (PICK-STAND: with the pick's `stand` and
+## `face`). `tm` (from `_find_targets`): `stand` (that stand's id: the pick must name it),
+## `root_y` (its root cell's y), `crown` (the pick's cell must stand at least 2 cells above the
+## root: the press lands on the crown), `vine` (the reply's target must be the vine).
+func _seek(q: Vector2, job: String, min_jobs := 1, tm := {}) -> Vector2:
 	var offsets := [Vector2.ZERO]
-	for r in [10.0, 22.0]:
-		for k in 6:
-			offsets.append(Vector2.from_angle(TAU * k / 6.0) * r)
-	# Up the screen too: a stand's crown stands above its root cell.
-	for k in 4:
-		offsets.append(Vector2(0, -24.0 * (k + 1)))
+	var crown := bool(tm.get("crown", false))
+	if not crown:
+		for r in [10.0, 22.0]:
+			for k in 6:
+				offsets.append(Vector2.from_angle(TAU * k / 6.0) * r)
+	# Up the screen too: a stand's crown stands above its root cell, a vine climbs its wall.
+	for k in (24 if crown or bool(tm.get("vine", false)) else 4):
+		for dx in ([0.0, -14.0, 14.0] if crown else [0.0]):
+			offsets.append(Vector2(dx, -24.0 * (k + 1)))
 	for off in offsets:
 		_motion(q + off)
 		await frames(3)
@@ -389,10 +401,20 @@ func _seek(q: Vector2, job: String, min_jobs := 1) -> Vector2:
 		if pick.get("cell") == null and int(pick.get("animal", -1)) < 0:
 			continue
 		var cell = pick.get("cell")
-		var args := {"cell": Brush._cell(cell) if cell != null else [-1, -1, -1], "animal": int(pick.get("animal", -1))}
+		var stand := int(pick.get("stand", -1))
+		if tm.has("stand") and stand != int(tm["stand"]):
+			continue
+		if crown and (cell == null or int(Brush._cell(cell)[1]) < int(tm.get("root_y", 0)) + 2):
+			continue
+		var args := {"cell": Brush._cell(cell) if cell != null else [-1, -1, -1], "animal": int(pick.get("animal", -1)),
+			"stand": stand, "face": int(pick.get("face", -1)) if cell != null else -1}
 		var r = await ask("jobs_at", args)
-		if r is Dictionary and job in r.get("jobs", []) and r.get("jobs", []).size() >= min_jobs:
-			return q + off
+		if not (r is Dictionary) or not (job in r.get("jobs", [])) or r.get("jobs", []).size() < min_jobs:
+			continue
+		if bool(tm.get("vine", false)) and str(r.get("target", "")) != "vine":
+			continue
+		say("seek: %s at %s (pick %s)" % [JSON.stringify(r), JSON.stringify(q + off), JSON.stringify(pick)])
+		return q + off
 	return Vector2(-1, -1)
 
 
@@ -404,28 +426,41 @@ func _find_targets(f: Dictionary, job: String) -> Array:
 		return []
 	var sent = await send_edit({"op": "pick", "x_m": c[0], "y_m": c[1], "z_m": c[2], "radius_m": float(f.get("radius_m", 6.0))})
 	var picked = sent.get("picked") if sent is Dictionary else null
-	var plants: Array = picked.get("plants", []).duplicate() if picked is Dictionary else []
+	var vines_only := bool(f.get("vine", false))
+	var plants: Array = picked.get("plants", []).duplicate() if picked is Dictionary and not vines_only else []
 	if picked is Dictionary:
 		for v in picked.get("vines", []):
-			plants.append({"site": v["root"], "distance_m": v.get("distance_m", 0.0)})
+			plants.append({"site": v["root"], "distance_m": v.get("distance_m", 0.0), "vine": true})
 	plants.sort_custom(func(a, b): return float(a.get("distance_m", 0.0)) < float(b.get("distance_m", 0.0)))
-	var out := []
+	var found := []
 	for p in plants:
 		if float(p.get("distance_m", 0.0)) < float(f.get("min_m", 0.0)):
 			continue
 		var site_cell: Dictionary = p["site"]
 		var cell := [int(site_cell["x"]), int(site_cell["y"]), int(site_cell["z"])]
-		var r = await ask("jobs_at", {"cell": cell, "animal": -1})
-		if not (r is Dictionary) or not (job in r.get("jobs", [])):
+		var tm := {"root_y": cell[1], "crown": bool(f.get("crown", false))}
+		if bool(p.get("vine", false)):
+			# A vine's jobs are asked at its faces, which only the live pick finds (`_seek`).
+			tm["vine"] = true
+		else:
+			tm["stand"] = int(p.get("id", -1))
+			var r = await ask("jobs_at", {"cell": cell, "animal": -1, "stand": int(p.get("id", -1)), "face": -1})
+			if not (r is Dictionary) or not (job in r.get("jobs", [])):
+				continue
+			# A ring stroke wants a plant with more than one job (the ring opens on the press).
+			if bool(f.get("ring", false)) and r.get("jobs", []).size() < 2:
+				continue
+		var m := [(cell[0] + 0.5) * voxel_m, (cell[1] + 1.0) * voxel_m, (cell[2] + 0.5) * voxel_m]
+		# Kept within `span_m` of the nearest, so one close view holds the whole stroke.
+		if not found.is_empty() and Vector3(m[0], m[1], m[2]).distance_to(Vector3(found[0]["m"][0], found[0]["m"][1], found[0]["m"][2])) > float(f.get("span_m", 5.0)):
 			continue
-		# A ring stroke wants a plant with more than one job (the ring opens on the press).
-		if bool(f.get("ring", false)) and r.get("jobs", []).size() < 2:
-			continue
-		out.append([(cell[0] + 0.5) * voxel_m, (cell[1] + 1.0) * voxel_m, (cell[2] + 0.5) * voxel_m])
-		if out.size() >= int(f.get("max", 3)):
+		found.append({"m": m, "tm": tm})
+		if found.size() >= int(f.get("max", 3)):
 			break
-	out.sort_custom(func(a, b): return a[0] < b[0])
-	say("targets for %s near %s: %s" % [job, JSON.stringify(c), JSON.stringify(out)])
+	found.sort_custom(func(a, b): return a["m"][0] < b["m"][0])
+	var out := found.map(func(x): return x["m"])
+	_target_meta = found.map(func(x): return x["tm"])
+	say("targets for %s near %s: %s" % [job, JSON.stringify(c), JSON.stringify(found)])
 	return out
 
 
@@ -435,13 +470,18 @@ func _click_animal(st: Dictionary) -> void:
 	var ids: Array = [int(st["id"])] if st.has("id") else []
 	if ids.is_empty():
 		var sp = st.get("species", "")
-		ids = _animals_by_distance(sp if sp is Array else [sp], _near(st.get("near", null)))
+		ids = _animals_by_distance(sp if sp is Array else [sp], _near(st.get("near", null)), false)
 	if ids.is_empty():
 		say("SKIP click: no %s on screen" % st.get("species", "animal"))
 		return
 	if not hud.brush.armed:
 		_key(KEY_B)
 	for id in ids.slice(0, 4):
+		# ORDERS-UI-LIVE-3: the camera on the animal first, close in, so its body covers many pixels.
+		var at := _animal_m(id)
+		if at.is_empty():
+			continue
+		await _aim(at)
 		var p: Vector2 = view.animal_screen(id)
 		if p.x < 0.0:
 			continue
@@ -459,6 +499,8 @@ func _click_animal(st: Dictionary) -> void:
 		if not held:
 			say("click: animal %d is not under the pointer's pick (hidden?)" % id)
 			continue
+		if st.has("still"):
+			await still(str(st["still"]), _box_round(pointer, 640, 360))
 		_button(MOUSE_BUTTON_LEFT, true, pointer)
 		await frames(2)
 		_button(MOUSE_BUTTON_LEFT, false, pointer)
@@ -523,7 +565,7 @@ func _near(near) -> Variant:
 
 ## On-screen animals of `species` (code ids; "pack" for any pack member), nearest to `near`
 ## (metres x, z) first.
-func _animals_by_distance(species: Array, near) -> Array:
+func _animals_by_distance(species: Array, near, on_screen := true) -> Array:
 	var rows = session.query("animals", null)
 	if not (rows is Array):
 		return []
@@ -533,7 +575,7 @@ func _animals_by_distance(species: Array, near) -> Array:
 		if not wanted or str(a.get("state", "")) == "dead":
 			continue
 		var q: Vector2 = view.animal_screen(int(a["id"]))
-		if q.x < 60.0 or q.y < 140.0 or q.x > 1860.0 or q.y > 1020.0:
+		if on_screen and (q.x < 60.0 or q.y < 140.0 or q.x > 1860.0 or q.y > 1020.0):
 			continue
 		var d := 0.0
 		if near is Array:
@@ -740,6 +782,51 @@ func _add_cursor() -> void:
 
 
 # --- geometry --------------------------------------------------------------------------------
+
+## ORDERS-UI-LIVE-3: aim the free camera at `m` (metres) before a pick: the focus on it and the
+## zoom at the plan's `aim_zoom_m` (the camera's distance, metres; widened to hold `span_m`),
+## then frames until the newest picture shows it near the middle (bounded).
+func _aim(m: Array, span_m := 0.0) -> void:
+	var want := maxf(float(plan.get("aim_zoom_m", 9.0)), minf(span_m * 1.6, 2.0 * float(plan.get("aim_zoom_m", 9.0)))) / voxel_m
+	view.set_focus(_vox(m))
+	var cam: Dictionary = view.renderer.free_camera()
+	if float(cam.get("zoom", 0.0)) > 0.0:
+		view.renderer.free_zoom(want / float(cam["zoom"]))
+	var ok := await until(func(): return _near_middle(m), 4.0)
+	await frames(4)
+	say("aim at %s (%s): camera %s, on screen at %s" % [JSON.stringify(m), "centred" if ok else "NOT centred",
+		JSON.stringify(view.renderer.free_camera()), JSON.stringify(_project(m))])
+
+
+func _near_middle(m: Array) -> bool:
+	var q := _project(m)
+	return q.x >= 0.0 and q.distance_to(Vector2(960, 540)) < 200.0
+
+
+func _middle(path: Array) -> Array:
+	var sum := Vector3.ZERO
+	for p in path:
+		sum += Vector3(p[0], p[1], p[2])
+	sum /= maxf(path.size(), 1)
+	return [sum.x, sum.y, sum.z]
+
+
+func _span(path: Array) -> float:
+	var s := 0.0
+	for a in path:
+		for b in path:
+			s = maxf(s, Vector3(a[0], a[1], a[2]).distance_to(Vector3(b[0], b[1], b[2])))
+	return s
+
+
+## Animal `id`'s place (metres) from the session's animal rows; [] when it is gone.
+func _animal_m(id: int) -> Array:
+	var rows = session.query("animals", null)
+	if rows is Array:
+		for a in rows:
+			if int(a["id"]) == id:
+				return [float(a["x_m"]), float(a["y_m"]), float(a["z_m"])]
+	return []
 
 func _vox(m: Array) -> Vector3:
 	return Vector3(float(m[0]), float(m[1]), float(m[2])) / voxel_m
