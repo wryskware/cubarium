@@ -63,6 +63,11 @@ interaction, information and fiction only.
   the order, with its line on hover, and a log in the AI's voice that keeps the history; clicking a line
   moves the camera there. Four cases stay distinct: not delivered, impossible, interrupted, refused.
   How the marks and the log look is his.
+- **First slice / next split** (Wrysk, 2026-10-22: "yeah sounds fine"). First: brush + ring, priority dots,
+  marks + AI log, gather/hunt beacons, model view for build and dig (interim outline look until his cyber
+  look lands), drones as a simple straight flight (an order activates when its drone arrives; wildlife
+  ignores them). Next: reactive drones and beacons, survey beacons and the knowledge-limited model, the
+  study and review jobs, skills by practice, standing needs.
 
 ## The frame: the player is the colony's AI
 
