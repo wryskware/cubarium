@@ -44,6 +44,7 @@ use super::colours;
 use super::model::{self, ModelCell, ModelLibrary, Tag};
 use super::hunker;
 use super::idle;
+use super::sparse::SparseGrid;
 use super::sleep;
 use super::stand::{Cell, Style, wilted};
 
@@ -727,7 +728,11 @@ pub struct Animals {
     width: u32,
     height: u32,
     depth: u32,
-    grid: Vec<AnimalPart>,
+    /// Per voxel, the part in it and its **pose byte**, stored only where something is
+    /// stamped (R3-PACKER, [`SparseGrid`]): the byte is an animal cell's [`sleep::Class`]
+    /// and pose entry, 0 for a body not posing, or, in an empty voxel under a settling
+    /// torso, the byte of the faceless leg cell the sink stamps there ([`Animals::pose_at`]).
+    grid: SparseGrid<(AnimalPart, u8)>,
     /// Every grid index this rebuild wrote, once each: what the next rebuild clears
     /// instead of the whole grid, and what a packer walks instead of every voxel.
     stamped: Vec<u32>,
@@ -741,10 +746,6 @@ pub struct Animals {
     /// Each style's emissive colour in linear light, beside `styles`; shorter than it, or
     /// `None`, for a style that does not emit ([`colours::animal_emission`]).
     emits: Vec<Option<[f32; 3]>>,
-    /// Beside `grid`, per voxel: an animal cell's **pose byte** (its [`sleep::Class`] and
-    /// pose entry, 0 for a body not posing), or, in an empty voxel under a settling torso,
-    /// the byte of the faceless leg cell the sink stamps there ([`Animals::pose_at`]).
-    pose: Vec<u8>,
     /// This rebuild's pose entries, index 0 unused (a cell's entry 0 is no pose); and each
     /// entry's index by its bits, so animals in the same pose share one.
     entries: Vec<PoseEntry>,
@@ -910,13 +911,12 @@ impl Animals {
             width,
             height,
             depth,
-            grid: vec![AnimalPart::None; width as usize * height as usize * depth as usize],
+            grid: SparseGrid::new(width as usize * height as usize * depth as usize, (AnimalPart::None, 0)),
             stamped: Vec::new(),
             styles: Vec::new(),
             model_styles: vec![u16::MAX; AnimalKey::COUNT],
             emission: false,
             emits: Vec::new(),
-            pose: vec![0; width as usize * height as usize * depth as usize],
             entries: Vec::new(),
             entry_of: FxHashMap::default(),
             sleep_blend: FxHashMap::default(),
@@ -1382,10 +1382,10 @@ impl Animals {
     /// under a settling torso, a faceless leg cell's. `x` wraps; outside the world is 0.
     #[inline]
     pub fn pose_at(&self, x: i64, y: i64, z: u32) -> u8 {
-        if y < 0 || y >= i64::from(self.height) || z >= self.depth || self.pose.is_empty() {
+        if y < 0 || y >= i64::from(self.height) || z >= self.depth || self.grid.is_empty() {
             return 0;
         }
-        self.pose[self.index(x, y as u32, z)]
+        self.grid.get(self.index(x, y as u32, z)).1
     }
 
     /// Give model styles their emissive colours ([`colours::animal_emission`]) from the
@@ -1446,8 +1446,7 @@ impl Animals {
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
-                self.grid[i as usize] = AnimalPart::None;
-                self.pose[i as usize] = 0;
+                self.grid.set(i as usize, (AnimalPart::None, 0));
             }
             self.styles.clear();
             self.emits.clear();
@@ -1632,12 +1631,13 @@ impl Animals {
             return;
         }
         let i = self.index(x, y as u32, z);
-        if self.grid[i] != AnimalPart::None {
+        let (part, pose) = self.grid.get(i);
+        if part != AnimalPart::None {
             return;
         }
-        if self.pose[i] == 0 {
+        if pose == 0 {
             self.stamped.push(i as u32);
-            self.pose[i] = byte;
+            self.grid.set(i, (part, byte));
         }
     }
 
@@ -1989,11 +1989,10 @@ impl Animals {
             return false;
         }
         let i = self.index(cell.x, cell.y, cell.z);
-        if self.grid[i] == AnimalPart::None && self.pose[i] == 0 {
+        if self.grid.get(i) == (AnimalPart::None, 0) {
             self.stamped.push(i as u32);
         }
-        self.grid[i] = part;
-        self.pose[i] = pose;
+        self.grid.set(i, (part, pose));
         if self.owner != NO_OWNER {
             self.owners.push((i as u32, self.owner));
         }
@@ -2023,7 +2022,7 @@ impl Animals {
         if y < 0 || y >= i64::from(self.height) || z >= self.depth || self.grid.is_empty() {
             return AnimalPart::None;
         }
-        self.grid[self.index(x, y as u32, z)]
+        self.grid.get(self.index(x, y as u32, z)).0
     }
 
     /// The colours a part paints with.
@@ -2043,12 +2042,57 @@ impl Animals {
 #[path = "hunker_tests.rs"]
 mod hunker_tests;
 
+/// R3-PACKER-TESTS: the sparse grid's part and pose through rebuilds.
+#[cfg(test)]
+#[path = "animal_r3_tests.rs"]
+mod r3_tests;
+
 #[cfg(test)]
 mod tests {
     use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
     use cubarium_voxel_fauna::{Command, Fauna, FaunaConfig, Founder, StartingStores};
 
     use super::*;
+
+    /// R3-PACKER: the sparse grid reads as the dense one did. A body cell or a leg mark
+    /// placed past the x seam reads at the wrapped column, with its pose byte; a mark never
+    /// lands on a body cell; the world's corner cells hold their own; and the next rebuild
+    /// empties every stamped cell.
+    #[test]
+    fn the_sparse_grid_reads_through_the_seam_and_clears_as_the_dense_grid_did() {
+        let w = world();
+        let view = w.view();
+        let c = view.config;
+        let (wd, h, d) = (c.width, c.height, c.depth);
+        let mut g = Animals::empty(wd, h, d);
+        let body = AnimalPart::Body { style: 1, head: false, facing_right: true };
+        assert!(g.place_with(&view, Cell { x: -1, y: 4, z: 0 }, body, 9));
+        g.put_mark(&view, i64::from(wd), 3, 0, 17);
+        g.put_mark(&view, -1, 4, 0, 33);
+        g.place(&view, Cell { x: i64::from(wd - 1), y: h - 1, z: d - 1 }, AnimalPart::Model(2));
+        g.place(&view, Cell { x: 0, y: 3, z: d - 1 }, AnimalPart::Interim(3));
+        assert_eq!(g.at(i64::from(wd - 1), 4, 0), body, "x = -1 is the last column");
+        assert_eq!(g.pose_at(i64::from(wd - 1), 4, 0), 9);
+        assert_eq!(g.pose_at(-1, 4, 0), 9, "a mark never lands on a body cell");
+        assert_eq!(g.at(0, 3, 0), AnimalPart::None, "a mark is no part");
+        assert_eq!(g.pose_at(0, 3, 0), 17, "x = width is column 0");
+        assert_eq!(g.pose_at(i64::from(wd), 3, 0), 17);
+        assert_eq!(g.at(-1, i64::from(h) - 1, d - 1), AnimalPart::Model(2));
+        assert_eq!(g.at(0, 3, d - 1), AnimalPart::Interim(3));
+        assert_eq!(g.at(1, 4, 0), AnimalPart::None, "the seam's neighbour is empty");
+        assert_eq!(g.pose_at(1, 3, 0), 0);
+        assert_eq!(g.at(0, i64::from(h), 0), AnimalPart::None, "above the world is empty");
+        assert_eq!(g.pose_at(0, -1, 0), 0, "below the world is empty");
+        assert_eq!(g.cells().count(), 4, "each cell listed once");
+        g.place(&view, Cell { x: 1, y: 2, z: 0 }, AnimalPart::Model(5));
+        assert_eq!(g.at(1, 2, 0), AnimalPart::None, "nothing stamps into rock");
+        g.rebuild(&view, None);
+        for (x, y, z) in [(-1, 4, 0), (0, 3, 0), (-1, i64::from(h) - 1, d - 1), (0, 3, d - 1)] {
+            assert_eq!(g.at(x, y, z), AnimalPart::None);
+            assert_eq!(g.pose_at(x, y, z), 0);
+        }
+        assert_eq!(g.cells().count(), 0);
+    }
 
     fn world() -> World {
         let c = VoxelConfig {
@@ -2713,12 +2757,11 @@ mod tests {
 impl cubarium_voxel::memory::HeapBytes for Animals {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(path, "grid"), &self.grid);
+        self.grid.heap_bytes(r, &child(path, "grid"));
         r.vec(&child(path, "stamped"), &self.stamped);
         r.vec(&child(path, "styles"), &self.styles);
         r.vec(&child(path, "model_styles"), &self.model_styles);
         r.vec(&child(path, "emits"), &self.emits);
-        r.vec(&child(path, "pose"), &self.pose);
         r.vec(&child(path, "entries"), &self.entries);
         r.vec(&child(path, "owners"), &self.owners);
         crate::memory::map(

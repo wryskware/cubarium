@@ -62,6 +62,10 @@ pub mod project;
 pub mod rig;
 pub mod save;
 pub mod sleep;
+pub mod sparse;
+/// R3-PACKER-TESTS: the sparse grid against a dense `Vec` model.
+#[cfg(test)]
+mod sparse_model_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;

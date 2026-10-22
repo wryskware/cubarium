@@ -53,6 +53,7 @@ use crate::present::{mix, srgb_linear};
 
 use super::colours;
 use super::model::{self, ModelCell, ModelLibrary, Tag};
+use super::sparse::SparseGrid;
 use super::vine;
 
 // --- The five palettes ---------------------------------------------------------------
@@ -376,7 +377,8 @@ pub struct Stands {
     width: u32,
     height: u32,
     depth: u32,
-    grid: Vec<Part>,
+    /// The part in each voxel, stored only where one stands (R3-PACKER, [`SparseGrid`]).
+    grid: SparseGrid<Part>,
     /// Every grid index this rebuild wrote, once each: what the next rebuild clears
     /// instead of the whole grid, and what a packer walks instead of every voxel.
     stamped: Vec<u32>,
@@ -396,7 +398,7 @@ pub struct Stands {
     /// Which flora stand (its index in `FloraView::stands`, plus one) placed each cell,
     /// 0 for a ground mark, a log or a vine; empty unless [`Stands::track_owners`] asked.
     /// The GPU renderer's lit tier reads it: the model never lets a stand shade itself.
-    owner: Vec<u32>,
+    owner: SparseGrid<u32>,
     /// The owner [`Stands::place`] writes: the stand being stamped, or 0.
     placing: u32,
     /// Whether styles carry the dossiers' emissive colours ([`Stands::set_emission`]):
@@ -634,14 +636,14 @@ impl Stands {
             width,
             height,
             depth,
-            grid: vec![Part::None; width as usize * height as usize * depth as usize],
+            grid: SparseGrid::new(width as usize * height as usize * depth as usize, Part::None),
             stamped: Vec::new(),
             styles: Vec::new(),
             model_styles: vec![NO_STYLE; ModelKey::COUNT],
             model_tags: Vec::new(),
             vine_cells: true,
             cover_override: None,
-            owner: Vec::new(),
+            owner: SparseGrid::new(0, 0),
             placing: 0,
             emission: false,
             emits: Vec::new(),
@@ -741,7 +743,7 @@ impl Stands {
     /// The part at grid index `i` (`(z · width + x) · height + y`).
     #[inline]
     pub fn at_index(&self, i: u32) -> Part {
-        self.grid[i as usize]
+        self.grid.get(i as usize)
     }
 
     /// Every grid index something stands in, in no particular order.
@@ -753,10 +755,7 @@ impl Stands {
     pub fn crowns_in_column(&self, x: u32, z: u32) -> u16 {
         let h = self.height as usize;
         let at = (z as usize * self.width as usize + x as usize) * h;
-        self.grid[at..at + h]
-            .iter()
-            .filter(|p| matches!(p, Part::Crown { .. }))
-            .count() as u16
+        self.grid.count_in(at..at + h, |p| matches!(p, Part::Crown { .. })) as u16
     }
 
     /// A new style for `id` (the full rebuild: a fresh index every time), or in the
@@ -820,7 +819,7 @@ impl Stands {
 
     /// Record which stand placed each cell ([`Stands::owner`]) from the next rebuild on.
     pub fn track_owners(&mut self) {
-        self.owner = vec![0; self.grid.len()];
+        self.owner = SparseGrid::new(self.grid.len(), 0);
     }
 
     /// The index in `FloraView::stands` of the stand that placed the part in this voxel,
@@ -831,7 +830,7 @@ impl Stands {
         if self.owner.is_empty() || y >= self.height || z >= self.depth {
             return None;
         }
-        let o = self.owner[self.index(x, y, z)].checked_sub(1)?;
+        let o = self.owner.get(self.index(x, y, z)).checked_sub(1)?;
         match &self.inc {
             // The change-only grid records the stand's slot, which outlives its index.
             Some(inc) => inc.k_of_slot.get(o as usize).map(|&k| k as usize),
@@ -890,7 +889,7 @@ impl Stands {
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
-                self.grid[i as usize] = Part::None;
+                self.grid.set(i as usize, Part::None);
             }
             self.styles.clear();
             self.model_tags.clear();
@@ -1029,7 +1028,7 @@ impl Stands {
             let i = self.index(i64::from(c.x), c.y, c.z);
             // A claim is placed whatever the cell holds: the change-only rebuild gives a vine
             // the lowest rank instead.
-            if self.collect.is_none() && self.grid[i] != Part::None {
+            if self.collect.is_none() && self.grid.get(i) != Part::None {
                 continue;
             }
             let key = c.density as usize * 4 + c.accent as usize;
@@ -1408,13 +1407,14 @@ impl Stands {
             Part::Crown { .. } => 4,
             Part::Trunk(_) => 5,
         };
-        if rank(part) >= rank(self.grid[i]) {
-            if self.grid[i] == Part::None {
+        let held = self.grid.get(i);
+        if rank(part) >= rank(held) {
+            if held == Part::None {
                 self.stamped.push(i as u32);
             }
-            self.grid[i] = part;
+            self.grid.set(i, part);
             if !self.owner.is_empty() {
-                self.owner[i] = self.placing;
+                self.owner.set(i, self.placing);
             }
         }
     }
@@ -1442,7 +1442,7 @@ impl Stands {
         if y < 0 || y >= i64::from(self.height) || z >= self.depth || self.grid.is_empty() {
             return Part::None;
         }
-        self.grid[self.index(x, y as u32, z)]
+        self.grid.get(self.index(x, y as u32, z))
     }
 
     /// The colours a part paints with.
@@ -1806,6 +1806,63 @@ mod tests {
             }
         }
         world
+    }
+
+    /// R3-PACKER: the sparse grid reads as the dense one did. A part placed past the x seam
+    /// (`x = -1`, `x = width`) is the part at the wrapped column; the world's first and
+    /// last cells hold their own; a higher-ranked part replaces a lower one and not the
+    /// other way; clearing the stamped cells empties the grid; the owner follows the
+    /// placing stand; and a column's crown count is what reading its cells finds.
+    #[test]
+    fn the_sparse_grid_reads_through_the_seam_and_clears_as_the_dense_grid_did() {
+        let world = world();
+        let view = world.view();
+        let c = view.config;
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let mut s = Stands::empty(w, h, d);
+        s.track_owners();
+        let cell = |x: i64, y: u32, z: u32| Cell { x, y, z };
+        s.placing = 3;
+        s.place(&view, cell(-1, 5, 0), Part::Trunk(1));
+        s.place(&view, cell(i64::from(w), 6, 0), Part::Crown { style: 2, heart: false });
+        s.place(&view, cell(i64::from(w - 1), h - 1, d - 1), Part::Litter(4));
+        s.place(&view, cell(0, h - 1, d - 1), Part::Sprout(5));
+        assert_eq!(s.at(i64::from(w - 1), 5, 0), Part::Trunk(1), "x = -1 is the last column");
+        assert_eq!(s.at(-1, 5, 0), Part::Trunk(1));
+        assert_eq!(s.at(0, 6, 0), Part::Crown { style: 2, heart: false }, "x = width is column 0");
+        assert_eq!(s.at(i64::from(2 * w), 6, 0), Part::Crown { style: 2, heart: false });
+        assert_eq!(s.at(-1, i64::from(h) - 1, d - 1), Part::Litter(4));
+        assert_eq!(s.at(0, i64::from(h) - 1, d - 1), Part::Sprout(5));
+        assert_eq!(s.at(1, 6, 0), Part::None, "the seam's neighbour is empty");
+        assert_eq!(s.at(0, i64::from(h), 0), Part::None, "above the world is empty");
+        assert_eq!(s.at(0, -1, 0), Part::None, "below the world is empty");
+        assert_eq!(s.owner(-1, 5, 0), Some(2), "the placing stand, less one");
+        assert_eq!(s.owner(1, 5, 0), None);
+        // Rank: a crown never overwrites a trunk; a trunk overwrites a crown.
+        s.placing = 7;
+        s.place(&view, cell(-1, 5, 0), Part::Crown { style: 9, heart: true });
+        assert_eq!(s.at(-1, 5, 0), Part::Trunk(1));
+        assert_eq!(s.owner(-1, 5, 0), Some(2));
+        s.place(&view, cell(0, 6, 0), Part::Trunk(8));
+        assert_eq!(s.at(i64::from(w), 6, 0), Part::Trunk(8));
+        assert_eq!(s.owner(0, 6, 0), Some(6));
+        // The crown count of a column, against reading the column cell by cell.
+        s.place(&view, cell(3, 7, 1), Part::Crown { style: 1, heart: false });
+        s.place(&view, cell(3, h - 1, 1), Part::Crown { style: 1, heart: true });
+        s.place(&view, cell(3, 8, 1), Part::Trunk(1));
+        for (x, z) in [(3, 1), (0, 0), (w - 1, 0), (5, 2)] {
+            let read = (0..h).filter(|&y| matches!(s.at(i64::from(x), i64::from(y), z), Part::Crown { .. })).count();
+            assert_eq!(usize::from(s.crowns_in_column(x, z)), read, "column ({x}, {z})");
+        }
+        assert_eq!(s.crowns_in_column(3, 1), 2);
+        // Every stamped cell back to empty.
+        for i in std::mem::take(&mut s.stamped) {
+            s.grid.set(i as usize, Part::None);
+        }
+        for (x, y, z) in [(-1, 5, 0), (0, 6, 0), (3, 7, 1), (0, i64::from(h) - 1, d - 1)] {
+            assert_eq!(s.at(x, y, z), Part::None);
+        }
+        assert_eq!(s.grid.pages_in_use(), 0, "an emptied grid keeps no pages");
     }
 
     /// A seeded stand becomes a trunk of `round(crown_height)` cells standing on the
@@ -2945,16 +3002,21 @@ mod tests {
 #[path = "stand_dig_tests.rs"]
 mod dig_tests;
 
+/// R3-PACKER-TESTS: the sparse grid's parts and owners through plants and removals.
+#[cfg(test)]
+#[path = "stand_r3_tests.rs"]
+mod r3_tests;
+
 // Retained CPU allocations; inline fields belong to their enclosing container.
 impl cubarium_voxel::memory::HeapBytes for Stands {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(path, "grid"), &self.grid);
+        self.grid.heap_bytes(r, &child(path, "grid"));
         r.vec(&child(path, "stamped"), &self.stamped);
         r.vec(&child(path, "styles"), &self.styles);
         r.vec(&child(path, "model_styles"), &self.model_styles);
         r.vec(&child(path, "model_tags"), &self.model_tags);
-        r.vec(&child(path, "owner"), &self.owner);
+        self.owner.heap_bytes(r, &child(path, "owner"));
         r.vec(&child(path, "emits"), &self.emits);
         r.vec(&child(path, "film_drawn"), &self.film_drawn);
         crate::memory::map(

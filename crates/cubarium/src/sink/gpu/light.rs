@@ -1326,9 +1326,10 @@ impl Canopy {
 /// when either moved, and bumps [`Glow::key`], the key the plane is uploaded under.
 pub(crate) struct Glow {
     dims: (u32, u32, u32),
-    /// Per glow cell: its voxels inside the world, and how many of them are air.
-    total: Vec<u16>,
-    air: Vec<u16>,
+    /// Per glow cell: its voxels inside the world, and how many of them are air. Shared
+    /// across a [`GlowSet`]'s grids, which all see the one terrain (R3-PACKER).
+    total: Arc<Vec<u16>>,
+    air: Arc<Vec<u16>>,
     /// Bumped when the terrain changes.
     terrain: u64,
     /// The terrain and sources the volume was last built from.
@@ -1353,8 +1354,8 @@ impl Glow {
         let n = dims.0 as usize * dims.1 as usize * dims.2 as usize;
         Glow {
             dims,
-            total: vec![0; n],
-            air: vec![0; n],
+            total: Arc::new(vec![0; n]),
+            air: Arc::new(vec![0; n]),
             terrain: 0,
             built: None,
             bytes: vec![0; n * 4],
@@ -1369,24 +1370,39 @@ impl Glow {
     /// The glow cell of voxel `(x, y, z)`, in the plane's order.
     #[inline]
     fn cell_of(&self, x: u32, y: u32, z: u32) -> u32 {
+        Glow::cell_in(self.dims, x, y, z)
+    }
+
+    #[inline]
+    fn cell_in(dims: (u32, u32, u32), x: u32, y: u32, z: u32) -> u32 {
         let (cx, cy, cz) = (x / GLOW_CELL, y / GLOW_CELL, z / GLOW_CELL);
-        (cz * self.dims.1 + cy) * self.dims.0 + cx
+        (cz * dims.1 + cy) * dims.0 + cx
+    }
+
+    /// Give up this grid's share of the terrain counts, so the grid that keeps them can
+    /// change them in place ([`GlowSet`]).
+    fn drop_terrain(&mut self) {
+        self.total = Arc::default();
+        self.air = Arc::default();
     }
 
     /// Count each cell's air from `material` (the world's `(y · depth + z) · width + x`
     /// order). Called when the terrain moves.
     pub(crate) fn set_terrain(&mut self, config: &Config, material: &[Material]) {
         let (w, h, d) = (config.width, config.height, config.depth);
-        self.total.fill(0);
-        self.air.fill(0);
+        let dims = self.dims;
+        let total = Arc::make_mut(&mut self.total);
+        let air = Arc::make_mut(&mut self.air);
+        total.fill(0);
+        air.fill(0);
         for y in 0..h {
             for z in 0..d {
                 let row = ((y * d + z) * w) as usize;
                 for x in 0..w {
-                    let c = self.cell_of(x, y, z) as usize;
-                    self.total[c] += 1;
+                    let c = Glow::cell_in(dims, x, y, z) as usize;
+                    total[c] += 1;
                     if !material[row + x as usize].is_solid() {
-                        self.air[c] += 1;
+                        air[c] += 1;
                     }
                 }
             }
@@ -1398,12 +1414,14 @@ impl Glow {
     /// whose solidity flipped: their cells' air counts move by one each, as a whole
     /// [`Self::set_terrain`] of the new terrain would count them.
     pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
+        let dims = self.dims;
+        let counts = Arc::make_mut(&mut self.air);
         for &(x, y, z, air) in flips {
-            let c = self.cell_of(x, y, z) as usize;
+            let c = Glow::cell_in(dims, x, y, z) as usize;
             if air {
-                self.air[c] += 1;
+                counts[c] += 1;
             } else {
-                self.air[c] -= 1;
+                counts[c] -= 1;
             }
         }
         self.terrain += 1;
@@ -1576,7 +1594,7 @@ impl GlowSet {
         let n = usize::from(crate::voxel::candle::CLASSES) + 1;
         let grids: Vec<Glow> = (0..n).map(|_| Glow::new(width, height, depth)).collect();
         let cells = grids[0].light.len();
-        GlowSet {
+        let mut set = GlowSet {
             bytes: vec![0; cells * 4],
             key: 0,
             grids,
@@ -1597,29 +1615,42 @@ impl GlowSet {
             anim_in: vec![false; cells],
             anim_cells: Vec::new(),
             anim_prev: Vec::new(),
-        }
+        };
+        set.share_terrain();
+        set
     }
 
     /// DIG-PATH: [`Glow::edit_terrain`] on every grid; every grid spreads again at its next
     /// update, as after [`Self::set_terrain`].
     pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
-        for g in &mut self.grids {
-            g.edit_terrain(flips);
+        for g in &mut self.grids[1..] {
+            g.drop_terrain();
         }
+        self.grids[0].edit_terrain(flips);
+        self.share_terrain();
         self.stale = true;
     }
 
     /// The terrain moved: every grid spreads again at its next update.
     pub(crate) fn set_terrain(&mut self, config: &Config, material: &[Material]) {
-        self.grids[0].set_terrain(config, material);
-        let (total, air, terrain) = (self.grids[0].total.clone(), self.grids[0].air.clone(), self.grids[0].terrain);
         for g in &mut self.grids[1..] {
-            g.total.clone_from(&total);
-            g.air.clone_from(&air);
-            g.terrain = terrain;
+            g.drop_terrain();
         }
+        self.grids[0].set_terrain(config, material);
+        self.share_terrain();
         // An unlit grid stays unlit whatever the terrain; a lit one spreads again.
         self.stale = true;
+    }
+
+    /// Every grid reads grid 0's terrain counts (one copy, not one per grid: R3-PACKER) and
+    /// its terrain number.
+    fn share_terrain(&mut self) {
+        let (first, rest) = self.grids.split_at_mut(1);
+        for g in rest {
+            g.total = Arc::clone(&first[0].total);
+            g.air = Arc::clone(&first[0].air);
+            g.terrain = first[0].terrain;
+        }
     }
 
     /// This tick's emitters, each a voxel, its candle curve (0 steady) and its emissive
@@ -1876,6 +1907,11 @@ mod sky_planes_tests;
 #[cfg(test)]
 #[path = "light_sky_planes_indep_tests.rs"]
 mod sky_planes_indep_tests;
+
+/// R3-PACKER-TESTS: the glow set's shared terrain counts.
+#[cfg(test)]
+#[path = "light_r3_tests.rs"]
+mod r3_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2610,6 +2646,14 @@ impl cubarium_voxel::memory::HeapBytes for Glow {
         use cubarium_voxel::memory::child;
         r.vec(&child(path, "total"), &self.total);
         r.vec(&child(path, "air"), &self.air);
+        self.own_bytes(r, path);
+    }
+}
+
+impl Glow {
+    /// Everything but the terrain counts, which a [`GlowSet`]'s grids share.
+    fn own_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
         r.vec(&child(path, "bytes"), &self.bytes);
         r.vec(&child(path, "light"), &self.light);
         r.vec(&child(path, "sources"), &self.sources);
@@ -2641,8 +2685,12 @@ impl cubarium_voxel::memory::HeapBytes for GlowSet {
             &child(path, "footprints.payload_lower_bound"),
             &self.footprints,
         );
-        for v in &self.grids {
-            v.heap_bytes(r, &child(path, "grids.items"));
+        for (k, v) in self.grids.iter().enumerate() {
+            if k == 0 {
+                v.heap_bytes(r, &child(path, "grids.items"));
+            } else {
+                v.own_bytes(r, &child(path, "grids.items"));
+            }
         }
         for v in &self.support {
             r.vec(&child(path, "support.items"), v);

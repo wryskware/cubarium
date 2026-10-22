@@ -87,6 +87,10 @@ libc = "0.2"
 [lints]
 workspace = true
 
+[dev-dependencies]
+# R3-PACKER-TESTS: the sparse grid's model test (random operation sequences, shrunk).
+proptest = { workspace = true }
+
 # Safe OS wrappers for locks, readiness, scheduling and signal-driven saves.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "event", "process", "thread"] }
