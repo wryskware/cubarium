@@ -51,9 +51,9 @@ fn save(sim: &Sim, dir: &Path, minute: u64) {
     let (world, flora, fauna) = sim.layers();
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("checkpoint dir {}: {e}", dir.display()));
     let put = |name: &str, bytes: Vec<u8>| std::fs::write(dir.join(name), bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-    put("world.bin", world.save());
-    put("flora.bin", cubarium_voxel_flora::snapshot::encode(flora));
-    put("fauna.bin", fauna.save());
+    put("world.bin", cubarium_voxel::savefile::compress(&world.save()));
+    put("flora.bin", cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)));
+    put("fauna.bin", cubarium_voxel::savefile::compress(&fauna.save()));
     put("minute", minute.to_string().into_bytes());
 }
 

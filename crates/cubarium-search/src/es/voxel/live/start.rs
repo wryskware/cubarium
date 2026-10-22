@@ -270,9 +270,9 @@ pub fn write_start(
 ) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let [w, fl, fa] = layer_files(dir, m.tick);
-    write_whole(&fl, &cubarium_voxel_flora::snapshot::encode(flora))?;
-    write_whole(&fa, &fauna.save())?;
-    write_whole(&w, &world.save())?;
+    write_whole(&fl, &cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)))?;
+    write_whole(&fa, &cubarium_voxel::savefile::compress(&fauna.save()))?;
+    write_whole(&w, &cubarium_voxel::savefile::compress(&world.save()))?;
     write_whole(&dir.join(PARAMS_FILE), params_toml(&layers_of(flora, fauna)).as_bytes())?;
     let text = toml::to_string(m).map_err(|e| format!("cannot write the manifest: {e}"))?;
     write_whole(&dir.join(MANIFEST), text.as_bytes())

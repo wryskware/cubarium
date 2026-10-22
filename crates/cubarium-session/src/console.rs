@@ -215,7 +215,7 @@ impl Console {
             "save-terrain" => match rest.first() {
                 // Terrain only, and the message says so: `World::save` holds the voxels,
                 // the water and the world's tick, and neither layer of the ecology.
-                Some(path) => match std::fs::write(path, world.save()) {
+                Some(path) => match std::fs::write(path, cubarium_voxel::savefile::compress(&world.save())) {
                     Ok(()) => say!(out, "saved {path} — terrain and water only, no plants and no animals"),
                     Err(e) => say!(out, "saving {path}: {e}"),
                 },

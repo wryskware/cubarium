@@ -116,10 +116,13 @@ impl std::error::Error for SchemaMismatch {}
 /// The schema tag at the front of a saved world (positional postcard), if it has one. The plant
 /// and animal layers are named envelopes since SAVE-FORMAT: [`crate::statecodec::head`].
 pub fn schema_tag(bytes: &[u8]) -> Option<u32> {
-    postcard::take_from_bytes::<u32>(bytes).ok().map(|(t, _)| t)
+    let bytes = crate::savefile::decompress(bytes).ok()?;
+    postcard::take_from_bytes::<u32>(&bytes).ok().map(|(t, _)| t)
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
+    let decoded = crate::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
     let (tag, _): (u32, &[u8]) =
         postcard::take_from_bytes(bytes).context("not a voxel world snapshot")?;
     let mut world = match tag {
