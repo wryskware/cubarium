@@ -163,7 +163,9 @@ fn crews_clear(sim: &Sim, t: u64, buildings: &[u64], ids: &[u64]) {
         }
         let b = building_of(sim, id).expect("a Build job names its blueprint");
         assert!(buildings.contains(&b), "fixture: building {b} is watched");
-        let inside = cells_in(sim, &[b], id, false);
+        // Every watched building, not only its own: a body in another building's wall line
+        // holds that building's flush too.
+        let inside = cells_in(sim, buildings, id, false);
         assert!(inside.is_empty(), "tick {t}: colonist {id} works a build with its body in unbuilt cells {inside:?}");
         let site = sim.fauna().view().animal(id).expect("alive").site;
         let on = s.buildings.get(b).and_then(|bl| bl.cell([site.x, site.y, site.z]));

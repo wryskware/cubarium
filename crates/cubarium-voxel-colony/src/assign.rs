@@ -157,7 +157,13 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state);
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.status == Status::Open) || crate::jobs::eat::needs_work(state)
+        // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
+        // nothing else is open (the crews' ops wait on it until it does).
+        || {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            idle.iter().any(|&k| crate::jobs::build::blocking_any(&frozen, &seats[k].body))
+        };
     if !any_work {
         out.idle = idle.len() as u32;
         return out;
