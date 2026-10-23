@@ -1,0 +1,332 @@
+//! TERRAIN-P01 fixed-camera stills, adapted from torus_stills and SC2's camera set.
+//! Headless only. Run through labd; first GPU render is bounded to 160x90.
+//! `terrain_plan_stills OUT CONFIG SEED [W H]`, at most 2560x1440.
+//! Art direction: design/art-direction/Cubarium_Art_Direction_v0.1.md.
+//! Geometry and populated views use the same founded water, camera and light.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use cubarium::sink::GpuTargetKind;
+use cubarium::sink::gpu::voxel::hosted::free_cam;
+use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
+use cubarium::voxel::project::Projection;
+use cubarium::voxel::{LayerConfig, Seeds, VoxelConfig, found as found_habitat, params_of};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, RenderCore, SunPath};
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+const FOV: f32 = 35.0;
+
+struct View {
+    name: &'static str,
+    label: String,
+    camera: CoreCamera,
+}
+
+fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
+    for _ in 0..16 {
+        if !sink.stage_world(sim.world(), sim.flora(), sim.fauna()) {
+            bail!("renderer refused pack");
+        }
+        if !sink.light_pending() {
+            sink.set_clock(sim.world().tick(), 0.0);
+            return Ok(());
+        }
+        // Blocking worker notification with a deadline, not a sleep/poll loop.
+        if !sink.wait_sky(std::time::Duration::from_secs(30)) {
+            bail!("sky bake deadline");
+        }
+        sink.land_shafts();
+    }
+    bail!("lighting did not become ready in its bounded staging budget")
+}
+
+/// Draw `views` of `sim`, each settled over a few frames, into `out`.
+fn draw(
+    cfg: &VoxelConfig,
+    sim: &Sim,
+    views: &[View],
+    size: (u32, u32),
+    out: &std::path::Path,
+    log: &mut String,
+) -> Result<()> {
+    let proj = Projection::new(
+        cfg.tilt_degrees,
+        cfg.px_per_voxel,
+        cfg.raster_height,
+        &cfg.sim.world,
+    )?;
+    let mut sink = VoxelGpuSink::new(
+        cfg,
+        proj,
+        VoxelGpuSinkOptions {
+            target: GpuTargetKind::Headless,
+            models: cubarium::voxel::load_models(cfg),
+            ..VoxelGpuSinkOptions::default()
+        },
+    )?;
+    stage(&mut sink, sim)?;
+    stage(&mut sink, sim)?;
+    let mut core = {
+        let (gpu, renderer) = sink.renderer_parts();
+        RenderCore::new(gpu, renderer)?
+    };
+    let mut look = free_cam::app_look();
+    look.sun = SunPath::March;
+    let (gpu, renderer) = sink.renderer_parts();
+    core.sync_meshes(gpu, renderer, sink.cells())?;
+    log.push_str(&format!("device {}\n", gpu.name));
+    let probe_size = (160, 90);
+    core.render(
+        gpu,
+        renderer,
+        &views[0].camera.view(probe_size),
+        look,
+        probe_size,
+    )?;
+    for v in views {
+        let view = v.camera.view(size);
+        let mut rgba = Vec::new();
+        for _ in 0..6 {
+            rgba = core.render(gpu, renderer, &view, look, size)?.0;
+        }
+        cubarium_gpu::target::write_png(
+            &out.join(format!("{}.png", v.name)),
+            size.0,
+            size.1,
+            &rgba,
+        )?;
+        log.push_str(&format!(
+            "{}: focus {:?} yaw {} pitch {}\n",
+            v.name, v.camera.focus, v.camera.yaw_deg, v.camera.pitch_deg
+        ));
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() < 3 {
+        bail!("terrain_plan_stills OUT CONFIG SEED [W H]");
+    }
+    let out = PathBuf::from(&args[0]);
+    let config = PathBuf::from(&args[1]);
+    let seed: u64 = args[2].parse()?;
+    let size = match (args.get(3), args.get(4)) {
+        (Some(w), Some(h)) => (w.parse::<u32>()?, h.parse::<u32>()?),
+        _ => (960, 540),
+    };
+    if size.0 > 2560 || size.1 > 1440 {
+        bail!("capture exceeds the still lane bound");
+    }
+    let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
+    let table: toml::Table = text.parse()?;
+    let mut cfg: VoxelConfig = toml::Value::Table(table).try_into()?;
+    cfg.figures.plants = cubarium::voxel::figure::PlantDraw::Models;
+    std::fs::create_dir_all(&out)?;
+    let params = params_of(&cfg, &[])?;
+    let at = Instant::now();
+    let founded = found_habitat(
+        &cfg.sim.world,
+        &LayerConfig::new(&params, cfg.sim.world.voxel_m),
+        params.fauna.founder_counts(),
+        Seeds::from(seed),
+        false,
+    );
+    let mut log = format!(
+        "seed={seed} founding_s={:.6} accepted={} warnings={:?}\n",
+        at.elapsed().as_secs_f64(),
+        founded.accepted,
+        founded.warnings
+    );
+    log.push_str(&format!(
+        "food_route_acceptance={:#?}\n",
+        founded.seeded.acceptance
+    ));
+    let world = &founded.world;
+    let c = world.config();
+    if !c.topology.wraps_z() {
+        bail!("capture requires a torus");
+    }
+    let routes = cubarium_voxel::walk::torus_routes(world, 0.5);
+    let total: usize = routes.iter().map(|r| r.faces).sum();
+    let largest = routes.first().copied().unwrap_or_default();
+    let lake = cubarium_voxel::hydrate::lake(world);
+    let walk = routes.iter().any(|r| r.round_x && r.seam_x && r.seam_z);
+    log.push_str(&format!("walk_gate={walk} largest_coverage={} round_x={} round_z={} lake_m2={} ledger_residual={}\n",
+        largest.faces as f64 / total.max(1) as f64, largest.round_x, largest.round_z, lake.visible_m2, world.view().total_residual()));
+    if let cubarium_voxel::Landform::Planned(settings) = &c.landform {
+        let plan = settings.layout(c);
+        let view = world.view();
+        let surface: Vec<f64> = (0..c.depth)
+            .flat_map(|z| (0..c.width).map(move |x| (x, z)))
+            .map(|(x, z)| {
+                view.surface_y(x as i64, z)
+                    .map_or(0.0, |y| (y + 1) as f64 * c.voxel_m)
+            })
+            .collect();
+        let basins = cubarium_voxel::terrain_plan::basins::analyze(&surface, c.wrap(), c.voxel_m);
+        let mut wet_intent_columns = vec![false; surface.len()];
+        for (id, intent) in plan.basins.iter().enumerate() {
+            let (x, z) = c
+                .wrap_m()
+                .canon(
+                    plan.origin_m[0] + intent.position_m[0],
+                    plan.origin_m[1] + intent.position_m[1],
+                )
+                .unwrap();
+            let start = (z / c.voxel_m).floor() as usize * c.width as usize
+                + (x / c.voxel_m).floor() as usize;
+            let mask = cubarium_voxel::terrain_plan::basins::footprint(
+                &surface,
+                c.wrap(),
+                basins.basins[basins.labels[start]].minimum,
+                intent.level_m,
+            );
+            let mut wet_columns = 0usize;
+            let mut volume_m3 = 0.0;
+            for (i, &inside) in mask.iter().enumerate() {
+                if !inside {
+                    continue;
+                }
+                let (x, z) = (i % c.width as usize, i / c.width as usize);
+                let mut water = 0.0;
+                for y in (surface[i] / c.voxel_m) as u32..c.height {
+                    water += view.free_at(x as i64, y, z as u32);
+                }
+                wet_columns += usize::from(water > 0.0);
+                wet_intent_columns[i] |= water > 0.0;
+                volume_m3 += water * c.voxel_m.powi(3);
+            }
+            log.push_str(&format!(
+                "basin={id} principal={} wet_area_m2={} water_m3={volume_m3}\n",
+                intent.principal,
+                wet_columns as f64 * c.cell_area()
+            ));
+        }
+        let faces: Vec<_> = (0..c.depth)
+            .flat_map(|z| (0..c.width).map(move |x| (x, z)))
+            .flat_map(|(x, z)| {
+                view.supports_in_column(x as i64, z)
+                    .into_iter()
+                    .map(move |y| (x, y, z))
+            })
+            .collect();
+        let components = cubarium_voxel::walk::components_on(
+            &faces,
+            c.wrap(),
+            cubarium_voxel::walk::climb_voxels(0.5, c.voxel_m),
+            &[],
+        );
+        let mut sizes = std::collections::BTreeMap::new();
+        for &id in &components {
+            *sizes.entry(id).or_insert(0usize) += 1;
+        }
+        let main = sizes.into_iter().max_by_key(|&(_, n)| n).map(|(id, _)| id);
+        let (mut shore, mut reachable) = (0usize, 0usize);
+        for (&(x, y, z), id) in faces.iter().zip(components) {
+            let col = z as usize * c.width as usize + x as usize;
+            if !wet_intent_columns[col]
+                && view.water_depth_m(x as i64, y, z) == 0.0
+                && c.wrap()
+                    .neighbours4(col)
+                    .iter()
+                    .any(|&j| wet_intent_columns[j])
+            {
+                shore += 1;
+                reachable += usize::from(main == Some(id));
+            }
+        }
+        log.push_str(&format!(
+            "shore_faces={shore} shore_faces_in_largest_component={reachable}\n"
+        ));
+    }
+    let (w, d) = (c.width as f32, c.depth as f32);
+    let focus = [w * 0.5, c.height as f32 * 0.25, d * 0.5];
+    let cam = |f, yaw, pitch, across| CoreCamera::framing(f, yaw, pitch, FOV, across, size);
+    let mut views = Vec::new();
+    for (name, yaw) in [
+        ("side-0", 0.0),
+        ("side-90", 90.0),
+        ("side-180", 180.0),
+        ("side-270", 270.0),
+    ] {
+        views.push(View {
+            name,
+            label: format!("seed {seed} | {yaw}° / 35°"),
+            camera: cam(focus, yaw, 35.0, w.max(d) * 1.1),
+        });
+    }
+    for (name, label, f, yaw, pitch, across) in [
+        ("low", "12 deg low view", focus, 30.0, 12.0, w.max(d) * 1.1),
+        ("top", "top view", focus, 0.0, 89.0, w.max(d) * 1.1),
+        (
+            "seam-x",
+            "x seam",
+            [0.0, focus[1], d * 0.5],
+            0.0,
+            35.0,
+            w * 0.55,
+        ),
+        (
+            "seam-z",
+            "z seam",
+            [w * 0.5, focus[1], 0.0],
+            90.0,
+            35.0,
+            w * 0.55,
+        ),
+        (
+            "corner",
+            "x/z corner",
+            [0.0, focus[1], 0.0],
+            45.0,
+            35.0,
+            w * 0.55,
+        ),
+    ] {
+        views.push(View {
+            name,
+            label: format!("seed {seed} | {label}"),
+            camera: cam(f, yaw, pitch, across),
+        });
+    }
+    let bare = out.join("bare");
+    std::fs::create_dir_all(&bare)?;
+    let sim = Sim::new(
+        founded.world.clone(),
+        cubarium_voxel_flora::Flora::new(params.flora.clone()),
+        cubarium_voxel_fauna::Fauna::new(params.fauna),
+        SimConfig::with_threads(4),
+        None,
+    );
+    draw(&cfg, &sim, &views, size, &bare, &mut log)?;
+    drop(sim);
+    let populated = out.join("populated");
+    std::fs::create_dir_all(&populated)?;
+    let accepted = founded.accepted;
+    let sim = Sim::new(
+        founded.world,
+        founded.flora,
+        founded.fauna,
+        SimConfig::with_threads(4),
+        None,
+    );
+    draw(&cfg, &sim, &views, size, &populated, &mut log)?;
+    let labels: String = ["bare", "populated"]
+        .iter()
+        .flat_map(|stage| {
+            views
+                .iter()
+                .map(move |v| format!("{stage}/{}.png\t{} | {stage}\n", v.name, v.label))
+        })
+        .collect();
+    std::fs::write(out.join("labels.tsv"), labels)?;
+    std::fs::write(out.join("stills.txt"), log)?;
+    std::fs::write(
+        out.join("DONE"),
+        format!("capture complete; founding_accepted={accepted} walk_gate={walk}\n"),
+    )?;
+    Ok(())
+}
