@@ -251,7 +251,6 @@ fn the_watchdogs_no_progress_is_kept_while_it_holds() {
 /// order must not still read `NoStoreRoom`.
 /// Rejects keeping an order's old reason whenever some colonist searched elsewhere.
 #[test]
-#[ignore = "BRUSH-REASON defect: PassReasons::write keeps an unseen order's old reason whenever any colonist searched (assign.rs `else { continue }`)"]
 fn a_reason_whose_cause_went_is_not_kept_by_a_pass_that_did_not_see_the_order() {
     // 256 columns = 8 index chunks of 32. B at x 200 (chunk 6) searches chunks 4..=7 and 0;
     // the order at x 80 is in chunk 2.
