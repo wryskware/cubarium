@@ -1996,31 +1996,22 @@ fn colony_cells(
     layer: colony::query::Layer,
 ) -> Result<Vec<colony::Cell>, String> {
     use colony::query::Layer;
-    bounds.validate()?;
     let c = world.config();
-    if bounds.x[0] < 0
-        || bounds.x[0] >= i64::from(c.width)
-        || bounds.x[1] > i64::from(c.width)
-        || bounds.y[0] < 0
-        || bounds.y[1] >= i64::from(c.height)
-        || bounds.z[0] < 0
-        || bounds.z[1] >= i64::from(c.depth)
-    {
-        return Err("box is outside the world or its x interval is not canonical".into());
-    }
+    // x and z canonical intervals (z crosses its seam only on a torus), y inside.
+    let region = bounds.region(c.wrap(), c.height)?;
     if layer == Layer::Slice && bounds.y[0] != bounds.y[1] {
         return Err("a slice needs y0 == y1".into());
     }
     let mut cells = Vec::new();
-    for (x, z) in bounds.columns(c.width) {
+    region.for_each_col(|x, z| {
         let y = match layer {
-            Layer::Slice => Some(bounds.y[0] as u32),
+            Layer::Slice => Some(region.y.0),
             Layer::Top => world.view().surface_y(i64::from(x), z),
         };
         if let Some(y) = y {
             cells.push([x, y, z]);
         }
-    }
+    });
     cells.sort_unstable();
     Ok(cells)
 }
@@ -2048,7 +2039,7 @@ fn colony_orders(
     let knobs = sim.fauna().config().settlement.orders;
     let dots = knobs.dots(priority.unwrap_or(knobs.normal));
     let c = sim.world().config();
-    let (voxel_m, ring_m) = (c.voxel_m, f64::from(c.width) * c.voxel_m);
+    let (voxel_m, wrap) = (c.voxel_m, c.wrap_m());
     let poses: Vec<_> = sim
         .fauna()
         .view()
@@ -2074,7 +2065,7 @@ fn colony_orders(
                 |b| state.buildings.get(b).map(|b| b.origin),
             );
             d.delivery_from = colony::designate::drone_origin(&state);
-            d.delivery = colony::designate::drone(&state, place, &knobs, tick, ring_m);
+            d.delivery = colony::designate::drone(&state, place, &knobs, tick, wrap);
         }
         state.designations.push(d);
     }
@@ -2103,15 +2094,19 @@ fn colony_brush_columns(
         }
     }
     let mut columns = std::collections::BTreeSet::new();
-    // Clip the integer search extent to the world before converting even a huge radius.
+    let wrap = c.wrap();
+    // Clip the integer search extent to the world before converting even a huge radius: half
+    // an axis that wraps (x, and z on a torus), the whole depth of a ring's.
     let rx = radius.ceil().min(f64::from(c.width / 2)) as i64;
-    let rz = radius.ceil().min(f64::from(c.depth)) as i64;
+    let rz = radius.ceil().min(f64::from(if wrap.wrap_z { c.depth / 2 } else { c.depth })) as i64;
     let samples: std::collections::BTreeSet<_> = at.iter().map(|p| (p[0], p[2])).collect();
     for (sx, sz) in samples {
-        for z in (sz - rz).max(0)..=(sz + rz).min(i64::from(c.depth) - 1) {
+        for dz in -rz..=rz {
+            // z wraps on a torus; past a ring's walls there is nothing.
+            let Some(z) = wrap.z(sz + dz) else { continue };
             for dx in -rx..=rx {
-                if (dx as f64).hypot((z - sz) as f64) <= radius {
-                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z as u32));
+                if (dx as f64).hypot(dz as f64) <= radius {
+                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z));
                 }
             }
         }
@@ -2249,11 +2244,13 @@ fn colony_vine_site(
     }
     FaceDir::ALL.iter().find_map(|&d| {
         let (dx, dy, dz) = d.offset();
-        let (wx, wy, wz) = (cell[0] - dx, cell[1] - dy, cell[2] - dz);
-        if wy < 0 || wy >= i64::from(c.height) || wz < 0 || wz >= i64::from(c.depth) {
+        let (wx, wy) = (cell[0] - dx, cell[1] - dy);
+        // The wall voxel behind: z across the seam on a torus, none past a ring's wall.
+        let wz = c.wrap().z(cell[2] - dz)?;
+        if wy < 0 || wy >= i64::from(c.height) {
             return None;
         }
-        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz as u32);
+        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz);
         covered(w, d).then_some(Site { x: w.0, y: w.1, z: w.2 })
     })
 }

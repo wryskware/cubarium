@@ -413,6 +413,7 @@ SESSION-COLONY → UI-LIVE.
    `{"colony": {"op": "designate", "kind": …, "box": {"x": [x0, len], "y": [y0, y1], "z": [z0, z1]},
    "layer": "top" | "slice", "face": [nx, ny, nz]}}`.
    - x is a canonical wrapped interval, a start and a length, so a box across the seam is one box.
+   - WRAP-APP (2026-10-23): z is now `[z0, len]` like x on every world (it crosses its seam only on a torus); the fixtures are regenerated.
    - The bounds are inclusive.
    - The layer is explicit: the top face under the box, or a slice at the picked height.
    - The face normal says where a build goes when it is placed on a face.

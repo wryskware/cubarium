@@ -378,22 +378,29 @@ pub fn drone_origin(state: &crate::ColonyState) -> Option<[f64; 3]> {
 }
 
 /// **A drone's delivery** of an order at `place` made at `tick`: from the [`drone_origin`] in a
-/// straight line (x wrapped round a ring `ring_m` round) at `drone_speed_mps`, arriving at the
+/// straight line (the short way round the world `wrap`: x, and z on a torus) at `drone_speed_mps`, arriving at the
 /// tick it covers the distance (at once with a speed of 0 or below). Failed with no origin or
 /// no place.
-pub fn drone(state: &crate::ColonyState, place: Option<[f64; 3]>, knobs: &cubarium_voxel_fauna::OrderKnobs, tick: u64, ring_m: f64) -> Delivery {
+pub fn drone(state: &crate::ColonyState, place: Option<[f64; 3]>, knobs: &cubarium_voxel_fauna::OrderKnobs, tick: u64, wrap: cubarium_voxel::WrapM) -> Delivery {
     let Some(origin) = drone_origin(state) else { return Delivery::Failed(Undelivered::NoDroneOrigin) };
     let Some(to) = place else { return Delivery::Failed(Undelivered::NoPlace) };
     let speed = knobs.drone_speed_mps;
     if !(speed > 0.0) || !speed.is_finite() {
         return Delivery::Drone { eta: tick };
     }
-    let mut dx = (to[0] - origin[0]).abs();
-    if ring_m > 0.0 {
-        dx = dx.rem_euclid(ring_m);
-        dx = dx.min(ring_m - dx);
-    }
-    let d = (dx * dx + (to[1] - origin[1]).powi(2) + (to[2] - origin[2]).powi(2)).sqrt();
+    // Each wrapping axis the short way round (z on a torus only), as the ring's x always was.
+    let short = |d: f64, period: f64| {
+        let d = d.abs();
+        if period > 0.0 {
+            let d = d.rem_euclid(period);
+            d.min(period - d)
+        } else {
+            d
+        }
+    };
+    let dx = short(to[0] - origin[0], wrap.x_m);
+    let dz = short(to[2] - origin[2], wrap.z_m);
+    let d = (dx * dx + (to[1] - origin[1]).powi(2) + dz * dz).sqrt();
     let ticks = (d / speed * f64::from(cubarium_voxel_fauna::TICK_HZ)).ceil();
     Delivery::Drone { eta: tick.saturating_add(if ticks.is_finite() { ticks.max(0.0) as u64 } else { u64::MAX / 2 }) }
 }
@@ -463,9 +470,11 @@ impl Designations {
     }
 
     /// **The open designations whose anchor lies in the chunks within `r` columns of column
-    /// `(x, z)`** (x wrapping round a ring `width` wide, z clipped to `depth`), rising id, plus
-    /// every open one with no anchor. The index is rebuilt first when stale.
-    pub fn open_near(&mut self, width: u32, depth: u32, x: u32, z: u32, r: u32) -> Vec<u64> {
+    /// `(x, z)`** (x wrapping round the world `wrap`, z too on a torus, else clipped to its
+    /// depth), rising id, plus every open one with no anchor. The index is rebuilt first when
+    /// stale.
+    pub fn open_near(&mut self, wrap: cubarium_voxel::Wrap, x: u32, z: u32, r: u32) -> Vec<u64> {
+        let (width, depth) = (wrap.width, wrap.depth);
         if !self.indexed {
             self.index.clear();
             for d in &self.list {
@@ -482,8 +491,12 @@ impl Designations {
         let mut chunks = std::collections::BTreeSet::new();
         let span_x = (2 * rc + 1).min(cw);
         for dz in -(rc as i64)..=(rc as i64) {
-            let zz = i64::from(cz) + dz;
-            if zz < 0 || zz >= i64::from(cd) {
+            let mut zz = i64::from(cz) + dz;
+            if wrap.wrap_z {
+                // Chunk rows round the torus (a partial last chunk is within the margin `rc`
+                // keeps); a row met twice is one entry of the set.
+                zz = zz.rem_euclid(i64::from(cd));
+            } else if !(0..i64::from(cd)).contains(&zz) {
                 continue;
             }
             for k in 0..span_x {

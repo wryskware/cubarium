@@ -34,13 +34,6 @@ const CRATES: &[&str] = &[
 /// their input validation (and the ring's own sky march); every other row is a layer
 /// package's to port (WRAP-FAUNA, WRAP-FLORA, WRAP-APP, WRAP-TERRAIN).
 const ALLOWED: &[(&str, usize)] = &[
-    ("crates/cubarium-session/src/console.rs", 2),
-    ("crates/cubarium-session/src/session.rs", 2),
-    ("crates/cubarium-session/src/view_state/vine.rs", 4),
-    ("crates/cubarium-voxel-colony/src/blueprints.rs", 1),
-    ("crates/cubarium-voxel-colony/src/designate.rs", 1),
-    ("crates/cubarium-voxel-colony/src/jobs/hunt.rs", 1),
-    ("crates/cubarium-voxel-colony/src/wear.rs", 2),
     ("crates/cubarium-voxel-fauna/src/body.rs", 21),
     ("crates/cubarium-voxel-fauna/src/cone_speed_tests.rs", 2),
     ("crates/cubarium-voxel-fauna/src/edit.rs", 4),
@@ -73,8 +66,8 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-flora/src/lib.rs", 4),
     ("crates/cubarium-voxel-flora/src/seeds.rs", 12),
     ("crates/cubarium-voxel-flora/src/step.rs", 20),
-    ("crates/cubarium-voxel-sim/src/edit.rs", 2),
     ("crates/cubarium-voxel-sim/src/habitat.rs", 4),
+    // Ring only: the BRAIN-NEXT arena's closed edges (its own config; always a ring).
     ("crates/cubarium-voxel-sim/src/mode_scenes.rs", 1),
     // Input validation only: `SkyCone::contains` refuses a row off the world.
     ("crates/cubarium-voxel/src/edit_log.rs", 1),

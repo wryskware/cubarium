@@ -44,7 +44,8 @@ pub enum At {
     },
 }
 
-/// A rectangle of columns, inclusive; `x` wraps (`x[0] > x[1]` runs across the seam).
+/// A rectangle of columns, inclusive; `x` wraps (`x[0] > x[1]` runs across the seam), and
+/// `z` the same way on a torus (`z[0] > z[1]` across the z seam; a ring's holds nothing then).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Region {
     pub x: [i64; 2],
@@ -52,12 +53,25 @@ pub struct Region {
 }
 
 impl Region {
-    fn holds(&self, width: u32, s: Site) -> bool {
-        let w = i64::from(width);
+    fn holds(&self, wrap: cubarium_voxel::Wrap, s: Site) -> bool {
+        let w = i64::from(wrap.width);
         let (a, b) = (self.x[0].rem_euclid(w), self.x[1].rem_euclid(w));
         let x = i64::from(s.x);
         let in_x = if a <= b { (a..=b).contains(&x) } else { x >= a || x <= b };
-        in_x && (self.z[0]..=self.z[1]).contains(&s.z)
+        let [z0, z1] = self.z;
+        let in_z = if z0 <= z1 || !wrap.wrap_z { (z0..=z1).contains(&s.z) } else { s.z >= z0 || s.z <= z1 };
+        in_x && in_z
+    }
+}
+
+/// `d` the short way round an axis of period `period` (0: one that does not wrap, `d` as it
+/// is): the old ring's x rule, `rem_euclid` then the nearer side, for z on a torus too.
+fn short(d: f64, period: f64) -> f64 {
+    if period > 0.0 {
+        let d = d.rem_euclid(period);
+        d.min(period - d)
+    } else {
+        d
     }
 }
 
@@ -193,21 +207,19 @@ impl<'a> Edit<'a> {
         let c = view.config;
         let v = c.voxel_m;
         let (cx, cz) = ((x_m / v).floor() as i64, (z_m / v).floor() as i64);
-        let ring = f64::from(c.width) * v;
+        let (wrap, wm) = (c.wrap(), c.wrap_m());
         let mut out: Vec<(f64, Site)> = Vec::new();
         for dz in -SNAP_CELLS..=SNAP_CELLS {
-            let z = cz + dz;
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            // z wraps on a torus; past a ring's walls there is nothing.
+            let Some(z) = wrap.z(cz + dz) else { continue };
             for dx in -SNAP_CELLS..=SNAP_CELLS {
                 let x = (cx + dx).rem_euclid(i64::from(c.width));
-                for y in view.supports_in_column(x, z as u32) {
-                    let s = Site { x: x as u32, y, z: z as u32 };
+                for y in view.supports_in_column(x, z) {
+                    let s = Site { x: x as u32, y, z };
                     let (fx, fy, fz) = ((f64::from(s.x) + 0.5) * v, f64::from(s.y + 1) * v, (f64::from(s.z) + 0.5) * v);
-                    let ddx = (fx - x_m).rem_euclid(ring);
-                    let ddx = ddx.min(ring - ddx);
-                    let d = (ddx * ddx + (fy - y_m).powi(2) + (fz - z_m).powi(2)).sqrt();
+                    let ddx = short(fx - x_m, wm.x_m);
+                    let ddz = short(fz - z_m, wm.z_m);
+                    let d = (ddx * ddx + (fy - y_m).powi(2) + ddz * ddz).sqrt();
                     out.push((d, s));
                 }
             }
@@ -272,17 +284,14 @@ impl<'a> Edit<'a> {
     fn place_colony(&mut self, at: At) -> Result<Placed, String> {
         let c = self.world.config();
         let v = c.voxel_m;
-        let ring = f64::from(c.width) * v;
+        let wm = c.wrap_m();
         let (x_m, z_m) = match at {
             At::Face { x, z, .. } => ((f64::from(x % c.width.max(1)) + 0.5) * v, (f64::from(z) + 0.5) * v),
             At::Column { x, z } => ((x.rem_euclid(i64::from(c.width.max(1))) as f64 + 0.5) * v, (f64::from(z) + 0.5) * v),
             At::Point { x_m, z_m, .. } => (x_m, z_m),
         };
         let reach = (SNAP_CELLS as f64 + 0.5) * v;
-        let dist = |x: u32, z: u32| {
-            let dx = ((f64::from(x) + 0.5) * v - x_m).rem_euclid(ring);
-            dx.min(ring - dx).hypot((f64::from(z) + 0.5) * v - z_m)
-        };
+        let dist = |x: u32, z: u32| short((f64::from(x) + 0.5) * v - x_m, wm.x_m).hypot(short((f64::from(z) + 0.5) * v - z_m, wm.z_m));
         let guarded: std::collections::BTreeSet<LarvaHost> = self
             .fauna
             .view()
@@ -385,14 +394,14 @@ impl<'a> Edit<'a> {
         }
         let age_ticks = (age_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round() as u64;
         let birth = self.fauna.config().founder(founder).core.birth_body;
-        let width = self.world.config().width;
+        let wrap = self.world.config().wrap();
         let mothers: Vec<(u64, f64, f64, f64)> = self
             .fauna
             .view()
             .animals
             .iter()
             .filter(|a| a.founder == Some(founder) && a.attached.is_none() && a.body >= birth)
-            .filter(|a| region.is_none_or(|r| r.holds(width, a.site)))
+            .filter(|a| region.is_none_or(|r| r.holds(wrap, a.site)))
             .map(|a| (a.id, a.pose.x, a.pose.y_m, a.pose.z))
             .enumerate()
             .filter(|(rank, _)| share.is_none_or(|[k, every]| rank % every == k))
@@ -467,10 +476,10 @@ impl<'a> Edit<'a> {
 
     /// The support faces in `region` (every face when `None`), low to high.
     pub fn faces_in(&self, region: Option<Region>) -> Vec<Site> {
-        let w = self.world.config().width;
+        let wrap = self.world.config().wrap();
         let mut all = crate::habitat::support_sites(self.world);
         if let Some(r) = region {
-            all.retain(|s| r.holds(w, *s));
+            all.retain(|s| r.holds(wrap, *s));
         }
         all
     }

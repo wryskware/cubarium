@@ -17,8 +17,8 @@
 //!   plus the organic matter each cohort body passed to offspring in the minute; over
 //!   cohort bodies × minute hours.
 //!
-//! Distances wrap in x around the ring (`ring_m`, the world's width × voxel size), so a
-//! seam crossing is a short step. `displacement_m_per_body` is net displacement from the
+//! Distances wrap in x around the ring (the world's width × voxel size), and in z too on a
+//! torus ([`WrapM`]), so a seam crossing is a short step. `displacement_m_per_body` is net displacement from the
 //! minute's start; `delivered_bl_per_s` is that displacement in each survivor's current
 //! body lengths, summed and divided by the survivors' awake body-seconds in the minute
 //! (pacing on the spot scores near zero; `moving_share` stays the state-based share).
@@ -46,6 +46,8 @@ use cubarium_voxel_fauna::{
     Animal, DT, Fauna, Food, Founder, MobilityMode, State, Steer, Temperament,
 };
 use cubarium_voxel_flora::{Flora, Species as Plant};
+
+use cubarium_voxel::WrapM;
 
 use crate::life::{LifeEvent, LifeRecorder, What};
 use crate::query::{self, LifeStage};
@@ -148,12 +150,13 @@ impl LifeRow {
     }
 }
 
-/// Ground distance (x, z; x wrapped on the ring) from body `me` at `pos` to the nearest other
-/// body in `kin` (`(id, position)`), or `None` when it has none.
-fn nearest_kin(me: u64, pos: [f64; 3], kin: &[(u64, [f64; 3])], ring_m: f64) -> Option<f64> {
+/// Ground distance (x, z; wrapped as the world wraps) from body `me` at `pos` to the nearest
+/// other body in `kin` (`(id, position)`), or `None` when it has none.
+fn nearest_kin(me: u64, pos: [f64; 3], kin: &[(u64, [f64; 3])], wrap: impl Into<WrapM>) -> Option<f64> {
+    let wrap = wrap.into();
     kin.iter()
         .filter(|(id, _)| *id != me)
-        .map(|(_, p)| distance([pos[0], 0.0, pos[2]], [p[0], 0.0, p[2]], ring_m))
+        .map(|(_, p)| distance([pos[0], 0.0, pos[2]], [p[0], 0.0, p[2]], wrap))
         .min_by(f64::total_cmp)
 }
 
@@ -269,8 +272,8 @@ struct Track {
 /// Owns all histories. Keep it across checkpoints; create a new one after loading.
 pub struct Recorder {
     options: Options,
-    /// The ring's circumference in x, metres (`width × voxel_m`); 0 disables wrapping.
-    ring_m: f64,
+    /// The world's periods, metres: x (`width × voxel_m`; 0 disables wrapping), and z on a torus.
+    wrap: WrapM,
     segment: u32,
     life: LifeRecorder,
     tracks: BTreeMap<u64, Track>,
@@ -291,15 +294,21 @@ pub struct Recorder {
 fn position(a: &Animal) -> [f64; 3] {
     [a.pose.x, a.pose.y_m, a.pose.z]
 }
-/// Straight-line distance with x wrapped around a ring of `ring_m` metres (no wrap when
-/// `ring_m` is not positive).
-fn distance(a: [f64; 3], b: [f64; 3], ring_m: f64) -> f64 {
-    let mut dx = (a[0] - b[0]).abs();
-    if ring_m > 0.0 {
-        dx = dx.rem_euclid(ring_m);
-        dx = dx.min(ring_m - dx);
-    }
-    (dx * dx + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+/// Straight-line distance with x wrapped round the world's x period, and z round its z period
+/// on a torus (no wrap on an axis whose period is not positive).
+fn distance(a: [f64; 3], b: [f64; 3], wrap: impl Into<WrapM>) -> f64 {
+    let wrap = wrap.into();
+    let short = |d: f64, period: f64| {
+        let d = d.abs();
+        if period > 0.0 {
+            let d = d.rem_euclid(period);
+            d.min(period - d)
+        } else {
+            d
+        }
+    };
+    let (dx, dz) = (short(a[0] - b[0], wrap.x_m), short(a[2] - b[2], wrap.z_m));
+    (dx * dx + (a[1] - b[1]).powi(2) + dz * dz).sqrt()
 }
 fn organic_store(a: &Animal) -> f64 {
     a.organic() + a.reproduction.escrow.map_or(0.0, |e| e.organic)
@@ -378,9 +387,9 @@ fn stuck(
     ate_now: (f64, u64),
     length: f64,
     options: Options,
-    ring_m: f64,
+    wrap: impl Into<WrapM>,
 ) -> Option<bool> {
-    stuck_with(history, now, pos, active_now, ate_now, length, options, ring_m, |s| s.active)
+    stuck_with(history, now, pos, active_now, ate_now, length, options, wrap.into(), |s| s.active)
 }
 /// [`stuck`] with the sample's activity flag chosen by `pick` (the dump's old rule).
 #[allow(clippy::too_many_arguments)]
@@ -392,7 +401,7 @@ fn stuck_with(
     (swallowed_now, bites_now): (f64, u64),
     length: f64,
     options: Options,
-    ring_m: f64,
+    wrap: WrapM,
     pick: fn(&Sample) -> bool,
 ) -> Option<bool> {
     let first = history.front()?;
@@ -403,18 +412,18 @@ fn stuck_with(
     if !active_now || history.iter().any(|s| !pick(s)) || ate {
         return None;
     }
-    Some(distance(first.pos, pos, ring_m) < options.stuck_body_lengths * length)
+    Some(distance(first.pos, pos, wrap) < options.stuck_body_lengths * length)
 }
 
 impl Recorder {
-    /// `ring_m`: the world's x circumference (`width × voxel_m`); `segment`: written on
-    /// every row (module docs).
-    pub fn new(options: Options, ring_m: f64, segment: u32, fauna: &Fauna, minute: f64) -> Self {
+    /// `wrap`: the world's periods (`Config::wrap_m`; a bare `f64` is the x circumference
+    /// `width × voxel_m` of a ring); `segment`: written on every row (module docs).
+    pub fn new(options: Options, wrap: impl Into<WrapM>, segment: u32, fauna: &Fauna, minute: f64) -> Self {
         assert!(options.stuck_window_min.is_finite() && options.stuck_window_min > 0.0);
         assert!(options.stuck_body_lengths.is_finite() && options.stuck_body_lengths >= 0.0);
         let mut r = Self {
             options,
-            ring_m,
+            wrap: wrap.into(),
             segment,
             life: LifeRecorder::new(),
             tracks: BTreeMap::new(),
@@ -490,7 +499,7 @@ impl Recorder {
                     fled: None,
                 }
             });
-            track.row.path_m += distance(track.position, pos, self.ring_m);
+            track.row.path_m += distance(track.position, pos, self.wrap);
             track.position = pos;
             let stomach = stomach_pools(a);
             track.swallowed += swallowed_between(&track.stomach, &stomach);
@@ -609,11 +618,13 @@ impl Recorder {
             .iter()
             .map(|a| {
                 let lineage = self.tracks[&a.id].row.lineage.as_str();
-                nearest_kin(a.id, position(a), &kin[lineage], self.ring_m)
+                nearest_kin(a.id, position(a), &kin[lineage], self.wrap)
             })
             .collect();
         drop(kin);
-        let (now, ring_m, voxel_m) = (fauna.view().tick, self.ring_m, self.voxel_m);
+        // WRAP-MERGE: the animal layer's readout takes the x period here; once WRAP-FAUNA's
+        // `impl Into<WrapM>` lands, pass `self.wrap` whole so a torus's z seam counts.
+        let (now, ring_m, voxel_m) = (fauna.view().tick, self.wrap.x_m, self.voxel_m);
         for (a, kin_m) in fauna.view().animals.iter().zip(kin_m) {
             let row = query::animal_row(fauna, a);
             let t = self.tracks.get_mut(&a.id).expect("observe before sample");
@@ -823,7 +834,7 @@ impl Recorder {
                     survivors += 1;
                     energy += a.stored_energy() - b.stored_energy;
                     path += t.row.path_m - b.path_m;
-                    let moved = distance(b.pos, position(a), self.ring_m);
+                    let moved = distance(b.pos, position(a), self.wrap);
                     displacement += moved;
                     cohort_n += 1;
                     cohort += organic_store(a) - b.organic + (a.reproduction.given - b.given);
@@ -843,7 +854,7 @@ impl Recorder {
                             (t.swallowed, bites),
                             length,
                             self.options,
-                            self.ring_m,
+                            self.wrap,
                             pick,
                         )
                     };
@@ -875,7 +886,7 @@ impl Recorder {
                             [before.is_some(), current.is_some()],
                             is_stuck,
                             length,
-                            self.ring_m,
+                            self.wrap,
                         )
                         .expect("write stuck dump");
                     }
@@ -998,7 +1009,7 @@ fn dump_exposed(
     exposed: [bool; 2],
     is_stuck: bool,
     length: f64,
-    ring_m: f64,
+    ring_m: WrapM,
 ) -> io::Result<()> {
     let h = &t.history;
     let n = h.len().max(1) as f64;

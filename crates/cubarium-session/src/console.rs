@@ -639,42 +639,44 @@ pub fn ecology_state(flora: &Flora, fauna: &Fauna) -> Option<String> {
 /// `X Y Z` from a command's arguments, or `None` with the reason said.
 ///
 /// `x` wraps — the strip is a ring and has no end to fall off — so any integer is a
-/// column. `y` and `z` have real ends, so one outside the world is refused and named
-/// rather than folded into a cell the caller did not mean.
+/// column; on a torus `z` wraps the same way (and is folded onto the world). `y`, and a
+/// ring's `z`, have real ends, so one outside the world is refused and named rather than
+/// folded into a cell the caller did not mean.
 fn coords(world: &World, usage: &str, rest: &[&str], out: &mut Vec<String>) -> Option<(i64, u32, u32)> {
     let triple = (
         rest.first().and_then(|t| t.parse::<i64>().ok()),
         rest.get(1).and_then(|t| t.parse::<u32>().ok()),
-        rest.get(2).and_then(|t| t.parse::<u32>().ok()),
+        rest.get(2).and_then(|t| t.parse::<i64>().ok()),
     );
     let (Some(x), Some(y), Some(z)) = triple else {
         say!(out, "`{usage}` wants three integers for X Y Z");
         return None;
     };
     let c = world.config();
-    if y >= c.height || z >= c.depth {
+    let Some(z) = c.wrap().z(z).filter(|_| y < c.height) else {
         say!(out, "({x}, {y}, {z}) is outside a {}x{}x{} world", c.width, c.height, c.depth);
         return None;
-    }
+    };
     Some((x, y, z))
 }
 
 /// `X Z` from a command's arguments: a column, for the commands that act on whichever
-/// support face is the highest one in it. `x` wraps; `z` is refused if it is outside.
+/// support face is the highest one in it. `x` wraps, and `z` on a torus; a ring's `z` is
+/// refused if it is outside.
 fn column(world: &World, usage: &str, rest: &[&str], out: &mut Vec<String>) -> Option<(i64, u32)> {
     let pair = (
         rest.first().and_then(|t| t.parse::<i64>().ok()),
-        rest.get(1).and_then(|t| t.parse::<u32>().ok()),
+        rest.get(1).and_then(|t| t.parse::<i64>().ok()),
     );
     let (Some(x), Some(z)) = pair else {
         say!(out, "`{usage}` wants two integers for X Z");
         return None;
     };
     let c = world.config();
-    if z >= c.depth {
+    let Some(z) = c.wrap().z(z) else {
         say!(out, "z = {z} is outside a {}-deep world", c.depth);
         return None;
-    }
+    };
     Some((x, z))
 }
 

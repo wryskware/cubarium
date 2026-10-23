@@ -4,9 +4,11 @@
 //! (`examples/colony_fixtures.rs` writes them from these types).
 //!
 //! **The drag payload**: `{"colony": {"op": "designate", "kind": …, "box": {"x": [x0, len],
-//! "y": [y0, y1], "z": [z0, z1]}, "layer": "top" | "slice", "face": [nx, ny, nz]}}`.
-//! - `x` is a canonical wrapped interval, a start (in `0..width`) and a length (≥ 1), so a box
-//!   across the seam is one box; `y` and `z` are inclusive bounds;
+//! "y": [y0, y1], "z": [z0, len]}, "layer": "top" | "slice", "face": [nx, ny, nz]}}`.
+//! - `x` and `z` are canonical intervals, a start (in `0..width`, `0..depth`) and a length
+//!   (≥ 1): `x` wraps on every world and `z` on a torus, so a box across either seam is one
+//!   box; on a ring `z` never crosses (`z0 + len <= depth`). One format for every world
+//!   (WRAP-APP, 2026-10-23: `z` was `[z0, z1]`). `y` is inclusive bounds;
 //! - `layer` is explicit: the top face under the box (`top`), or a slice at the picked height
 //!   (`slice`, `y0 == y1`);
 //! - `face` is the picked face's normal: where a build goes when it is placed on a face.
@@ -124,7 +126,8 @@ pub struct JobsAtReply {
     pub species: Option<String>,
 }
 
-/// **A box of cells** (module note): `x = [x0, len]` wrapped, `y` and `z` inclusive.
+/// **A box of cells** (module note): `x = [x0, len]` and `z = [z0, len]` canonical intervals
+/// (x wrapping, z wrapping on a torus), `y` inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoxSel {
@@ -133,37 +136,73 @@ pub struct BoxSel {
     pub z: [i64; 2],
 }
 
+/// One axis of [`BoxSel::from_corners`]: `[start, len]` from picks `a` and `b` on an axis of
+/// `n` cells, the shorter way round when it wraps (ties forward from `a`), their bounds when it
+/// does not.
+fn interval(a: i64, b: i64, n: i64, wraps: bool) -> [i64; 2] {
+    let n = n.max(1);
+    if !wraps {
+        return [a.min(b), (a - b).abs() + 1];
+    }
+    let (a, b) = (a.rem_euclid(n), b.rem_euclid(n));
+    let fwd = (b - a).rem_euclid(n);
+    let (start, len) = if fwd <= n - fwd { (a, fwd + 1) } else { (b, n - fwd + 1) };
+    [start, len.min(n)]
+}
+
 impl BoxSel {
-    /// The box from two picked cells `a` and `b` on a ring `width` round: x the shorter way
-    /// round from `a` to `b` (so a drag across the seam is one box), y and z their bounds.
-    pub fn from_corners(a: [i64; 3], b: [i64; 3], width: i64) -> BoxSel {
-        let w = width.max(1);
-        let (ax, bx) = (a[0].rem_euclid(w), b[0].rem_euclid(w));
-        let fwd = (bx - ax).rem_euclid(w);
-        let (x0, len) = if fwd <= w - fwd { (ax, fwd + 1) } else { (bx, w - fwd + 1) };
-        BoxSel { x: [x0, len.min(w)], y: [a[1].min(b[1]), a[1].max(b[1])], z: [a[2].min(b[2]), a[2].max(b[2])] }
+    /// The box from two picked cells `a` and `b` in the world `wrap`: x the shorter way round
+    /// from `a` to `b` (so a drag across the seam is one box), z the same on a torus and their
+    /// bounds on a ring, y their bounds.
+    pub fn from_corners(a: [i64; 3], b: [i64; 3], wrap: cubarium_voxel::Wrap) -> BoxSel {
+        BoxSel {
+            x: interval(a[0], b[0], i64::from(wrap.width), true),
+            y: [a[1].min(b[1]), a[1].max(b[1])],
+            z: interval(a[2], b[2], i64::from(wrap.depth), wrap.wrap_z),
+        }
     }
 
-    /// Every column `(x, z)` in it, x wrapped onto `0..width`, in x-then-z order.
-    pub fn columns(&self, width: u32) -> Vec<(u32, u32)> {
-        let w = i64::from(width.max(1));
-        let len = self.x[1].clamp(0, w);
-        let mut out = Vec::new();
-        for z in self.z[0].max(0)..=self.z[1] {
-            for k in 0..len {
-                out.push(((self.x[0] + k).rem_euclid(w) as u32, z as u32));
+    /// **The box as a [`Region`](cubarium_voxel::Region) of the world `wrap`, `height` rows
+    /// tall**: its intervals checked canonical (a start inside the axis, a length of 1 up to the
+    /// axis; on a ring's z, no crossing of the walls) and its rows inside.
+    pub fn region(&self, wrap: cubarium_voxel::Wrap, height: u32) -> Result<cubarium_voxel::Region, String> {
+        use cubarium_voxel::Span;
+        self.validate()?;
+        let axis = |v: [i64; 2], n: u32, wraps: bool, name: &str| -> Result<Span, String> {
+            let n64 = i64::from(n);
+            if v[0] < 0 || v[0] >= n64 || v[1] > n64 || (!wraps && v[0] + v[1] > n64) {
+                return Err(format!("box {name} interval {v:?} is outside the world or not canonical"));
             }
+            Ok(Span { start: v[0] as u32, len: v[1] as u32, n, wraps })
+        };
+        let x = axis(self.x, wrap.width, true, "x")?;
+        let z = axis(self.z, wrap.depth, wrap.wrap_z, "z")?;
+        if self.y[0] < 0 || self.y[1] >= i64::from(height) {
+            return Err(format!("box y {:?} is outside the world", self.y));
+        }
+        Ok(cubarium_voxel::Region { x, y: (self.y[0] as u32, self.y[1] as u32), z })
+    }
+
+    /// Every column `(x, z)` in it, canonical, x fastest (z outer), each once; nothing for a
+    /// box [`Self::region`] refuses.
+    pub fn columns(&self, wrap: cubarium_voxel::Wrap) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        if let Ok(r) = self.region(wrap, u32::MAX) {
+            r.for_each_col(|x, z| out.push((x, z)));
         }
         out
     }
 
-    /// Its rules: a length of at least one, bounds in order.
+    /// Its rules: lengths of at least one, y bounds in order.
     pub fn validate(&self) -> Result<(), String> {
         if self.x[1] < 1 {
             return Err(format!("box x length {} is below 1", self.x[1]));
         }
-        if self.y[0] > self.y[1] || self.z[0] > self.z[1] {
-            return Err(format!("box bounds out of order: y {:?}, z {:?}", self.y, self.z));
+        if self.z[1] < 1 {
+            return Err(format!("box z length {} is below 1", self.z[1]));
+        }
+        if self.y[0] > self.y[1] {
+            return Err(format!("box bounds out of order: y {:?}", self.y));
         }
         Ok(())
     }

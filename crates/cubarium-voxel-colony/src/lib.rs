@@ -423,11 +423,23 @@ pub struct Geometry {
     pub depth: u32,
     /// The voxel edge, metres (ORDERS-SIM-A: where a drone flies).
     pub voxel_m: f64,
+    /// Whether z wraps too (a torus world; WRAP-APP).
+    pub wrap_z: bool,
 }
 
 impl Geometry {
     pub fn new(config: &cubarium_voxel::Config) -> Self {
-        Self { width: config.width, height: config.height, depth: config.depth, voxel_m: config.voxel_m }
+        Self { width: config.width, height: config.height, depth: config.depth, voxel_m: config.voxel_m, wrap_z: config.topology.wraps_z() }
+    }
+
+    /// The world's topology in columns.
+    pub fn wrap(self) -> cubarium_voxel::Wrap {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }
+    }
+
+    /// The same in metres.
+    pub fn wrap_m(self) -> cubarium_voxel::WrapM {
+        self.wrap().metres(self.voxel_m)
     }
 
     fn cell(self, mut cell: Cell) -> Result<Cell, String> {
@@ -754,7 +766,7 @@ pub fn offer(fauna: &mut Fauna, kind: DesignationKind, dots: Option<u8>, instant
         let state = fauna.ecs().resource::<ColonyState>();
         let probe = Designation::new(0, kind.clone(), tick, 0, Delivery::Instant);
         let place = probe.place(g.voxel_m, animal_at, |b| state.buildings.get(b).map(|b| b.origin));
-        designate::drone(state, place, &knobs, tick, f64::from(g.width) * g.voxel_m)
+        designate::drone(state, place, &knobs, tick, g.wrap_m())
     };
     let priority = knobs.dots(dots.unwrap_or(knobs.normal));
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();

@@ -1176,13 +1176,17 @@ fn colony_contract_fixtures_parse_and_drags_preserve_the_seam() {
     for drag in colony_fixture("drags.json").as_array().unwrap() {
         let a = serde_json::from_value(drag["a"].clone()).unwrap();
         let b = serde_json::from_value(drag["b"].clone()).unwrap();
-        let width = drag["width"].as_i64().unwrap();
+        let wrap = cubarium_voxel::Wrap {
+            width: drag["width"].as_u64().unwrap() as u32,
+            depth: drag["depth"].as_u64().unwrap() as u32,
+            wrap_z: drag["wrap_z"].as_bool().unwrap(),
+        };
         let edit: EditEnvelope =
             serde_json::from_value(colony_fixture(drag["edit"].as_str().unwrap())).unwrap();
         let ColonyEdit::Designate { bounds, .. } = edit.colony else {
             panic!("designation")
         };
-        assert_eq!(BoxSel::from_corners(a, b, width), bounds);
+        assert_eq!(BoxSel::from_corners(a, b, wrap), bounds);
     }
 }
 
@@ -1199,9 +1203,9 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
         let mut edit = colony_fixture(name);
         let seam = name.contains("seam");
         edit["colony"]["box"] = if seam {
-            json!({"x": [30, 6], "y": [1, 1], "z": [4, 8]})
+            json!({"x": [30, 6], "y": [1, 1], "z": [4, 5]})
         } else {
-            json!({"x": [4, 1], "y": [1, 1], "z": [4, 4]})
+            json!({"x": [4, 1], "y": [1, 1], "z": [4, 1]})
         };
         let reply = colony_edit(&session, edit);
         assert!(reply.ok, "{name}: {reply:?}");
@@ -1263,7 +1267,7 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
 fn colony_malformed_payloads_are_refused_without_applying_anything() {
     let session = colony_session();
     let before = session.query("colony", &Value::Null).unwrap();
-    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}});
+    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}});
     let mut invalid = vec![
         json!({"colony": null}),
         json!({"colony": {"op": "bogus"}}),
@@ -1590,7 +1594,7 @@ fn colony_dev_spawn_brings_a_store_once_so_drones_have_an_origin() {
     assert!(again.ok, "{again:?}");
     assert_eq!(stores(&session), 1, "a colony that has a store gets no second one");
     // An order now flies from that store instead of failing for want of a drone origin.
-    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 6]}, "layer": "slice", "face": [0, 1, 0]}}));
+    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 1]}, "layer": "slice", "face": [0, 1, 0]}}));
     assert!(order.ok, "{order:?}");
     let reply = session.query("colony", &Value::Null).unwrap();
     let row = reply["designations"].as_array().unwrap().iter().find(|d| d["id"].as_u64() == order.id).unwrap().clone();
@@ -1638,7 +1642,7 @@ fn hold_loop(session: &Session) -> std::sync::mpsc::Sender<()> {
 }
 
 fn dig_edit() -> Value {
-    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}})
+    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}})
 }
 
 #[test]

@@ -113,25 +113,19 @@ pub struct RouteCache {
     pub counters: RouteCounters,
 }
 
-/// Wrapped horizontal offset from `(x0, z0)` to `(x1, z1)` on a ring `ring_m` round.
-pub fn wrapped(x0: f64, z0: f64, x1: f64, z1: f64, ring_m: f64) -> (f64, f64) {
-    let mut dx = x1 - x0;
-    if ring_m > 0.0 && ring_m.is_finite() {
-        dx = dx.rem_euclid(ring_m);
-        if dx > 0.5 * ring_m {
-            dx -= ring_m;
-        }
-    }
-    (dx, z1 - z0)
+/// The horizontal offset from `(x0, z0)` to `(x1, z1)` the shortest way round the world `wrap`
+/// (x on every world, z on a torus too): [`WrapM::delta`], bit for bit the ring's old offset.
+pub fn wrapped(x0: f64, z0: f64, x1: f64, z1: f64, wrap: cubarium_voxel::WrapM) -> (f64, f64) {
+    wrap.delta((x0, z0), (x1, z1))
 }
 
-/// The actions that take `body` toward `to` (metres, `(x, z)`, x wrapping on a ring `ring_m`
+/// The actions that take `body` toward `to` (metres, `(x, z)`, x wrapping round the world `wrap`
 /// round): turn toward it (a full turn at a quarter turn off or more) and walk at cruise × the
 /// cosine of the heading error (none facing away), feed 0. `None` within `arrive_m`.
-pub fn steer(body: &Animal, to: (f64, f64), arrive_m: f64, ring_m: f64) -> Option<Actions> {
+pub fn steer(body: &Animal, to: (f64, f64), arrive_m: f64, wrap: cubarium_voxel::WrapM) -> Option<Actions> {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
     let p = body.pose;
-    let (dx, dz) = wrapped(p.x, p.z, to.0, to.1, ring_m);
+    let (dx, dz) = wrapped(p.x, p.z, to.0, to.1, wrap);
     if dx.hypot(dz) <= arrive_m {
         return None;
     }
@@ -142,8 +136,8 @@ pub fn steer(body: &Animal, to: (f64, f64), arrive_m: f64, ring_m: f64) -> Optio
 
 /// Whether `body` is within `reach_m` of `at`: horizontally (wrapped) and, in height, within
 /// twice that of its base.
-pub fn within(body: &Animal, at: [f64; 3], reach_m: f64, ring_m: f64) -> bool {
-    let (dx, dz) = wrapped(body.pose.x, body.pose.z, at[0], at[2], ring_m);
+pub fn within(body: &Animal, at: [f64; 3], reach_m: f64, wrap: cubarium_voxel::WrapM) -> bool {
+    let (dx, dz) = wrapped(body.pose.x, body.pose.z, at[0], at[2], wrap);
     dx.hypot(dz) <= reach_m && (body.pose.y_m - at[1]).abs() <= 2.0 * reach_m.max(0.25)
 }
 
@@ -207,11 +201,11 @@ impl RouteCache {
     /// **Prepare `goal` for lineage `founder`** (serial, before the plans): its approach face
     /// (cached for the epoch) and the field to it (built if missing, its use stamped; the cache
     /// trimmed to `max_fields`). Nothing without an epoch.
-    pub fn prepare(&mut self, founder: Founder, goal: &Goal, ring_m: f64, max_fields: usize) {
+    pub fn prepare(&mut self, founder: Founder, goal: &Goal, wrap: cubarium_voxel::WrapM, max_fields: usize) {
         let k = founder.index();
         let Some(epoch) = self.epoch(founder) else { return };
         let graph = epoch.graph.clone();
-        let Some(site) = self.resolve(founder, goal, ring_m) else { return };
+        let Some(site) = self.resolve(founder, goal, wrap) else { return };
         self.clock += 1;
         let clock = self.clock;
         match self.fields.get_mut(&(k, site)) {
@@ -234,7 +228,7 @@ impl RouteCache {
 
     /// **`goal`'s approach face for lineage `founder`** (cached for the epoch; no field built):
     /// `None` without an epoch or with none in reach.
-    pub fn resolve(&mut self, founder: Founder, goal: &Goal, ring_m: f64) -> Option<Site> {
+    pub fn resolve(&mut self, founder: Founder, goal: &Goal, wrap: cubarium_voxel::WrapM) -> Option<Site> {
         let k = founder.index();
         let graph = self.epoch(founder)?.graph.clone();
         if let Some((old, site)) = self.approach.get(&(k, goal.key))
@@ -243,7 +237,7 @@ impl RouteCache {
             return *site;
         }
         self.counters.approaches += 1;
-        let site = approach(&graph, goal, ring_m);
+        let site = approach(&graph, goal, wrap);
         self.approach.insert((k, goal.key), (*goal, site));
         site
     }
@@ -261,7 +255,7 @@ impl RouteCache {
     /// Nearest store by delivery route from the item's approach face, ties by store id.
     /// Both successful and failed choices stay cached until the epoch, item face or eligible
     /// stores change. Fields share the movement cache and its configured bound.
-    pub fn haul_store(&mut self, founder: Founder, item: u64, source: Site, stores: Vec<(u64, [f64; 3])>, reach: f64, ring_m: f64, max_fields: usize) -> Result<u64, Blocked> {
+    pub fn haul_store(&mut self, founder: Founder, item: u64, source: Site, stores: Vec<(u64, [f64; 3])>, reach: f64, wrap: cubarium_voxel::WrapM, max_fields: usize) -> Result<u64, Blocked> {
         let key = (founder.index(), item);
         if let Some(cached) = self.haul_destinations.get(&key)
             && cached.source == source
@@ -274,8 +268,8 @@ impl RouteCache {
         let mut best: Option<(u32, u64)> = None;
         for &(id, at) in &stores {
             let goal = Goal { key: GoalKey::Store(id), at, reach_m: reach };
-            self.prepare(founder, &goal, ring_m, max_fields);
-            let Some(site) = self.resolve(founder, &goal, ring_m) else {
+            self.prepare(founder, &goal, wrap, max_fields);
+            let Some(site) = self.resolve(founder, &goal, wrap) else {
                 continue;
             };
             let Some(steps) = self.field(founder, site).and_then(|f| f.get(&from)).copied() else {
@@ -305,7 +299,7 @@ impl RouteCache {
 /// (wrapped), among the nodes within its reach whose surface is within twice the reach of the
 /// point's height; ties by the node's key. When none is in reach, the nearest within four
 /// times the reach (the last steps are straight). `None`: nothing near.
-pub fn approach(graph: &RouteGraph, goal: &Goal, ring_m: f64) -> Option<Site> {
+pub fn approach(graph: &RouteGraph, goal: &Goal, wrap: cubarium_voxel::WrapM) -> Option<Site> {
     let v = graph.voxel_m();
     let tall = 2.0 * goal.reach_m.max(0.25);
     for radius in [goal.reach_m, 4.0 * goal.reach_m] {
@@ -313,7 +307,7 @@ pub fn approach(graph: &RouteGraph, goal: &Goal, ring_m: f64) -> Option<Site> {
             .nodes_around((goal.at[0], goal.at[2]), radius)
             .filter_map(|i| {
                 let (cx, cz) = graph.centre(i);
-                let (dx, dz) = wrapped(goal.at[0], goal.at[2], cx, cz, ring_m);
+                let (dx, dz) = wrapped(goal.at[0], goal.at[2], cx, cz, wrap);
                 let d = dx.hypot(dz);
                 let surface = (f64::from(graph.faces[i].y) + 1.0) * v;
                 (d <= radius && (surface - goal.at[1]).abs() <= tall).then(|| (d, graph.node_key(i), i))

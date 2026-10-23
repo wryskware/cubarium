@@ -114,7 +114,7 @@ pub(crate) struct Ctx<'a> {
     pub knobs: &'a SettlementConfig,
     pub tick: u64,
     pub voxel_m: f64,
-    pub ring_m: f64,
+    pub wrap: cubarium_voxel::WrapM,
     /// Where in the day it is (the animals' horizon clock; noon with the day clock off): what
     /// the sleep job reads (J-GATHER).
     pub horizon: cubarium_voxel_fauna::Horizon,
@@ -141,10 +141,10 @@ impl Frozen<'_> {
     /// `RouteNotReady` with no epoch, `OutOfReach` with no approach face, `Unreachable` off the
     /// field.
     pub fn travel(&self, body: &Animal, goal: &Goal, arrive_m: f64) -> Travel {
-        if crate::route::within(body, goal.at, arrive_m, self.ring_m) {
+        if crate::route::within(body, goal.at, arrive_m, self.wrap) {
             return Travel::Arrived;
         }
-        let straight = || match crate::route::steer(body, (goal.at[0], goal.at[2]), arrive_m, self.ring_m) {
+        let straight = || match crate::route::steer(body, (goal.at[0], goal.at[2]), arrive_m, self.wrap) {
             Some(a) => Travel::Go(a),
             None => Travel::Arrived,
         };
@@ -163,7 +163,7 @@ impl Frozen<'_> {
         match epoch.graph.pursue(field, from, (body.pose.x, body.pose.z), self.knobs.pursue_steps.max(1)) {
             Some(j) => {
                 let c = epoch.graph.centre(j);
-                match crate::route::steer(body, c, 0.0, self.ring_m) {
+                match crate::route::steer(body, c, 0.0, self.wrap) {
                     Some(a) => Travel::Go(a),
                     None => straight(),
                 }
@@ -286,7 +286,7 @@ impl ColonyParam<'_, '_> {
         }
         let wc = world.config();
         let voxel_m = wc.voxel_m;
-        let ring_m = f64::from(wc.width) * voxel_m;
+        let wrap = wc.wrap_m();
         let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
             cubarium_voxel_fauna::Horizon::NOON
         } else {
@@ -300,7 +300,7 @@ impl ColonyParam<'_, '_> {
             knobs: &config.settlement,
             tick: world.tick(),
             voxel_m,
-            ring_m,
+            wrap,
             horizon,
         };
         let frozen = Frozen {
@@ -341,7 +341,7 @@ impl ColonyParam<'_, '_> {
         let config = *fauna.core().config();
         let tick = world.tick();
         let wc = world.config();
-        let (voxel_m, ring_m) = (wc.voxel_m, f64::from(wc.width) * wc.voxel_m);
+        let (voxel_m, wrap) = (wc.voxel_m, wc.wrap_m());
         // 1. The seats, id order, and their needs.
         let mut seats: Vec<Seat> = {
             let view = fauna.ext_view();
@@ -389,7 +389,7 @@ impl ColonyParam<'_, '_> {
         } else {
             cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
         };
-        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, ring_m, horizon };
+        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon };
         // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
         // designations), then the assignment pass.
         let people = seats.iter().find_map(|s| s.body.founder);
@@ -403,7 +403,7 @@ impl ColonyParam<'_, '_> {
             let goal = jobs::goal(&f, s);
             drop(f);
             if let (Some(goal), Some(founder)) = (goal, s.body.founder) {
-                self.routes.prepare(founder, &goal, ring_m, config.settlement.route_fields_max as usize);
+                self.routes.prepare(founder, &goal, wrap, config.settlement.route_fields_max as usize);
             }
             goals.push(goal);
         }

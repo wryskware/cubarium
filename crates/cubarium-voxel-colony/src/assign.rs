@@ -284,7 +284,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
                 .ok_or(Blocked::NoReachableStore)
                 .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
-                    f.knobs.reach_m, f.ring_m, f.knobs.route_fields_max as usize)).map(Dest::Store) };
+                    f.knobs.reach_m, f.wrap, f.knobs.route_fields_max as usize)).map(Dest::Store) };
             crate::release(state, seat.id);
             let mut job = Job {
                 kind: JobKind::Haul, phase: Phase::Deliver,
@@ -363,7 +363,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         let mut ranked: Vec<(u32, u64, usize)> = Vec::new();
         let mut unreachable = 0;
         for (ci, c) in cands.iter().enumerate() {
-            let Some(site) = routes.resolve(founder, &c.goal, f.ring_m) else {
+            let Some(site) = routes.resolve(founder, &c.goal, f.wrap) else {
                 unreachable += 1;
                 if let Some(dg) = c.job.designation { why.found(dg, Blocked::Unreachable); }
                 continue;
@@ -393,7 +393,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             };
             let Some((dots, quarry)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, &seats[k].body, &d.kind))) else { continue };
             let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
-            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m, quarry);
+            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.wrap, quarry);
             // LANDING-PROVISIONS: hunger refuses other work, never food work (it is how the
             // hungry eat); danger and tiredness weigh as ever.
             if c.feeds {
@@ -491,7 +491,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 continue;
             };
             let goal = Goal { key: GoalKey::Item(item.stock.id), at: item.at, reach_m: reach };
-            let dest = match routes.resolve(founder, &goal, f.ring_m) {
+            let dest = match routes.resolve(founder, &goal, f.wrap) {
                 None => Err(Blocked::OutOfReach),
                 Some(source) if routes.epoch(founder).and_then(|e| e.graph.face(source)).is_none_or(|node| !field.contains_key(&node)) => Err(Blocked::Unreachable),
                 Some(source) if item.stock.stock.item() == crate::stock::Item::Spoil => {
@@ -501,7 +501,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 }
                 Some(source) => {
                     let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
-                    routes.haul_store(founder, item.stock.id, source, stores, reach, f.ring_m, f.knobs.route_fields_max as usize).map(Dest::Store)
+                    routes.haul_store(founder, item.stock.id, source, stores, reach, f.wrap, f.knobs.route_fields_max as usize).map(Dest::Store)
                 }
             };
             let shunned = state.shunned.keys().any(|(_, target)| *target == Target::Item(item.stock.id));
@@ -536,8 +536,10 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         }
     }
     let cx = (seat.body.pose.x / f.voxel_m).floor().rem_euclid(f64::from(w)) as u32;
-    let cz = (seat.body.pose.z / f.voxel_m).floor().clamp(0.0, f64::from(d.saturating_sub(1))) as u32;
-    let near = state.designations.open_near(w, d, cx, cz, f.knobs.work_search_steps);
+    let wrap = f.world.config.wrap();
+    let cz = (seat.body.pose.z / f.voxel_m).floor();
+    let cz = if wrap.wrap_z { cz.rem_euclid(f64::from(d)) as u32 % d.max(1) } else { cz.clamp(0.0, f64::from(d.saturating_sub(1))) as u32 };
+    let near = state.designations.open_near(wrap, cx, cz, f.knobs.work_search_steps);
     let mut no_stand = false;
     let mut no_store: Vec<u64> = Vec::new();
     for id in near {
@@ -659,7 +661,7 @@ fn output_gate(
         let comp = if matches!(kind, DesignationKind::Hunt { .. }) {
             crate::jobs::butcher::component_of_body(f, &seat.body).map(|(_, c)| c)
         } else {
-            crate::route::approach(&epoch.graph, goal, f.ring_m)
+            crate::route::approach(&epoch.graph, goal, f.wrap)
                 .and_then(|s| epoch.graph.component_of(s))
         };
         if let Some(comp) = comp {

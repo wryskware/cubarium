@@ -69,7 +69,9 @@ impl Weigher {
     /// Seat `seat`'s state as the pass finds it.
     pub(crate) fn of(f: &Ctx<'_>, seat: &Seat) -> Weigher {
         let needs = crate::needs::of(&seat.body, f.config, seat.fleeing);
-        let threats = f.view.threats(f.config, seat.id, f.tick, f.ring_m, f.voxel_m).into_iter().map(|(_, x, z)| (x, z)).collect();
+        // WRAP-MERGE: the animal layer's `threats` takes the x period here; once WRAP-FAUNA's
+        // `impl Into<WrapM>` lands, pass `f.wrap` whole so threats across a torus's z seam count.
+        let threats = f.view.threats(f.config, seat.id, f.tick, f.wrap.x_m, f.voxel_m).into_iter().map(|(_, x, z)| (x, z)).collect();
         let tired = if crate::jobs::sleep::wants(f, &seat.body) { 1.0 } else { 0.0 };
         let memory = f.knobs.orders.fled_memory_s * f64::from(cubarium_voxel_fauna::TICK_HZ);
         let fled = if memory > 0.0 {
@@ -80,11 +82,11 @@ impl Weigher {
         Weigher { fear: needs.fear, hunger: needs.hunger, tired, threats, fled }
     }
 
-    /// Its burdens for work at `at` (metres), with threats counted within `radius_m` of it on a
-    /// ring `ring_m` round; `quarry` when the work's own target is a threat ([`quarry`]).
-    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, ring_m: f64, quarry: bool) -> Burdens {
+    /// Its burdens for work at `at` (metres), with threats counted within `radius_m` of it the
+    /// short way round the world `wrap`; `quarry` when the work's own target is a threat ([`quarry`]).
+    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, wrap: cubarium_voxel::WrapM, quarry: bool) -> Burdens {
         let nearness = |x: f64, z: f64| {
-            let (dx, dz) = crate::route::wrapped(at[0], at[2], x, z, ring_m);
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], x, z, wrap);
             (1.0 - dx.hypot(dz) / radius_m).clamp(0.0, 1.0)
         };
         let near = if quarry {
@@ -119,7 +121,7 @@ pub(crate) fn reweigh(f: &crate::boundary::Frozen<'_>, me: &Seat) -> Option<Refu
     let d = f.state.designations.get(me.job.designation?)?;
     let goal = crate::assign::designation_goal(f.cx, f.state, &d.kind)?;
     let orders = f.knobs.orders;
-    let mut b = Weigher::of(f.cx, me).at(goal.at, orders.danger_radius_m, f.ring_m, quarry(f.cx, &me.body, &d.kind));
+    let mut b = Weigher::of(f.cx, me).at(goal.at, orders.danger_radius_m, f.wrap, quarry(f.cx, &me.body, &d.kind));
     // LANDING-PROVISIONS: hunger never refuses food work.
     if crate::assign::feeds(f.cx, f.state, f.routes, &d.kind, me) {
         b.hunger = 0.0;

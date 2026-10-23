@@ -42,8 +42,18 @@ impl Sim {
 }
 
 /// The faces of `faces` (in order) a colony would take on one component: each at least
-/// `spacing_m` (wrapped round a ring of `ring_m`) from those taken before it, at most `count`.
-pub fn spaced(graph: &RouteGraph, faces: impl IntoIterator<Item = Site>, count: usize, spacing_m: f64, ring_m: f64) -> Vec<Site> {
+/// `spacing_m` (the short way round the world `wrap`: x, and z on a torus; a bare `f64` is a
+/// ring's x circumference) from those taken before it, at most `count`.
+pub fn spaced(graph: &RouteGraph, faces: impl IntoIterator<Item = Site>, count: usize, spacing_m: f64, wrap: impl Into<cubarium_voxel::WrapM>) -> Vec<Site> {
+    let wrap = wrap.into();
+    let short = |d: f64, period: f64| {
+        if period > 0.0 {
+            let d = d.rem_euclid(period);
+            d.min(period - d)
+        } else {
+            d
+        }
+    };
     let v = graph.voxel_m();
     let centre = |s: Site| ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
     let mut out: Vec<Site> = Vec::new();
@@ -54,8 +64,7 @@ pub fn spaced(graph: &RouteGraph, faces: impl IntoIterator<Item = Site>, count: 
         let (x, z) = centre(s);
         let clear = out.iter().all(|&t| {
             let (tx, tz) = centre(t);
-            let dx = (x - tx).rem_euclid(ring_m);
-            dx.min(ring_m - dx).hypot(z - tz) >= spacing_m
+            short(x - tx, wrap.x_m).hypot(short(z - tz, wrap.z_m)) >= spacing_m
         });
         if clear {
             out.push(s);
@@ -68,7 +77,8 @@ pub fn spaced(graph: &RouteGraph, faces: impl IntoIterator<Item = Site>, count: 
 /// site's, in the caller's order), the largest on which [`spaced`] finds `count` faces (ties: the
 /// one met first in `near`); else the graph's largest component (ties: the lower id). `None`
 /// only for a graph with no node.
-pub fn choose(graph: &RouteGraph, near: &[Site], count: usize, spacing_m: f64, ring_m: f64) -> Option<Ground> {
+pub fn choose(graph: &RouteGraph, near: &[Site], count: usize, spacing_m: f64, wrap: impl Into<cubarium_voxel::WrapM>) -> Option<Ground> {
+    let wrap = wrap.into();
     let sizes = graph.sizes();
     let mut order: Vec<ComponentId> = Vec::new();
     for &s in near {
@@ -85,7 +95,7 @@ pub fn choose(graph: &RouteGraph, near: &[Site], count: usize, spacing_m: f64, r
             continue;
         }
         let on = near.iter().copied().filter(|&s| graph.component_of(s) == Some(k));
-        if spaced(graph, on, count, spacing_m, ring_m).len() >= count {
+        if spaced(graph, on, count, spacing_m, wrap).len() >= count {
             best = Some(Ground { component: k, size, near: true });
         }
     }

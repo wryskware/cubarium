@@ -50,11 +50,12 @@ pub fn wetness(view: &VoxelView<'_>, c: Cell) -> (f64, f64) {
     let soak = if wc.materials.pore_capacity(m) > 0.0 && fc < 1.0 { ((view.pore_at(x, y, z) - fc) / (1.0 - fc)).clamp(0.0, 1.0) } else { 0.0 };
     let mut flow: f64 = 0.0;
     for (dx, dy, dz) in [(1i64, 0i64, 0i64), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
-        let (ny, nz) = (i64::from(y) + dy, i64::from(z) + dz);
-        if ny < 0 || nz < 0 || ny >= i64::from(wc.height) || nz >= i64::from(wc.depth) {
+        let ny = i64::from(y) + dy;
+        let Some(nz) = wc.wrap().z(i64::from(z) + dz) else { continue };
+        if ny < 0 || ny >= i64::from(wc.height) {
             continue;
         }
-        let (ny, nz) = (ny as u32, nz as u32);
+        let ny = ny as u32;
         if !view.material_at(x + dx, ny, nz).is_solid() {
             flow = flow.max(view.free_at(x + dx, ny, nz).clamp(0.0, 1.0));
         }
@@ -228,22 +229,25 @@ fn reopen(cx: &mut CommitCx<'_>, bi: usize) {
 }
 
 /// **Whether a body standing at `(x, y, z)` (metres) is inside shelter `b`**: its column strictly
-/// within the walls' ring (x wrapped round the ring) and its feet between the floor and the
-/// roof.
-pub fn inside(b: &Building, width: u32, voxel_m: f64, at: [f64; 3]) -> bool {
+/// within the walls' ring (x wrapped round the world, z too on a torus) and its feet between the
+/// floor and the roof.
+pub fn inside(b: &Building, wrap: cubarium_voxel::Wrap, voxel_m: f64, at: [f64; 3]) -> bool {
     if b.cells.is_empty() {
         return false;
     }
-    // x as a signed offset from the building's origin column, round the ring.
-    let (w, ox) = (i64::from(width), i64::from(b.origin[0]));
+    // x (and z on a torus) as signed offsets from the building's origin column, round the world.
+    let (w, ox) = (i64::from(wrap.width), i64::from(b.origin[0]));
     let off = |x: i64| (x - ox + w / 2).rem_euclid(w) - w / 2;
+    let (d, oz) = (i64::from(wrap.depth), i64::from(b.origin[2]));
+    let off_z = |z: i64| if wrap.wrap_z { (z - oz + d / 2).rem_euclid(d) - d / 2 } else { z };
     let xs = b.cells.iter().map(|c| off(i64::from(c.cell[0])));
     let (x0, x1) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
-    let (z0, z1) = (b.cells.iter().map(|c| c.cell[2]).min().unwrap_or(0), b.cells.iter().map(|c| c.cell[2]).max().unwrap_or(0));
+    let zs = b.cells.iter().map(|c| off_z(i64::from(c.cell[2])));
+    let (z0, z1) = (zs.clone().min().unwrap_or(0), zs.max().unwrap_or(0));
     let (y0, y1) = (b.cells.iter().map(|c| c.cell[1]).min().unwrap_or(0), b.cells.iter().map(|c| c.cell[1]).max().unwrap_or(0));
     let (cx, cy, cz) = ((at[0] / voxel_m).floor() as i64, (at[1] / voxel_m).floor() as i64, (at[2] / voxel_m).floor() as i64);
-    let rx = off(cx);
-    rx > x0 && rx < x1 && cz > i64::from(z0) && cz < i64::from(z1) && cy >= i64::from(y0) - 1 && cy < i64::from(y1)
+    let (rx, rz) = (off(cx), off_z(cz));
+    rx > x0 && rx < x1 && rz > z0 && rz < z1 && cy >= i64::from(y0) - 1 && cy < i64::from(y1)
 }
 
 /// **The sleep cover of `body`** (module note): the largest `sleep_saving` of the complete
@@ -255,7 +259,7 @@ pub(crate) fn cover(f: &crate::boundary::Frozen<'_>, body: &Animal) -> f64 {
         .0
         .iter()
         .filter(|b| b.kind == BuildingKind::Shelter && b.complete)
-        .filter(|b| inside(b, f.world.config.width, f.voxel_m, at))
+        .filter(|b| inside(b, f.world.config.wrap(), f.voxel_m, at))
         .filter_map(|b| b.wall())
         .map(|w| f.knobs.dig.walls.of(w).sleep_saving.clamp(0.0, 1.0))
         .fold(0.0, f64::max)

@@ -424,7 +424,7 @@ func test_pass_reasons() -> void:
 func test_dev_box() -> void:
 	var drags = JSON.parse_string(FileAccess.get_file_as_string("res://tests/colony_fixtures/drags.json"))
 	for d in drags:
-		var got := Dev.box_payload(d["kind"], normal(d["a"]), normal(d["b"]), d["layer"], normal(d["face"]), int(d["width"]))
+		var got := Dev.box_payload(d["kind"], normal(d["a"]), normal(d["b"]), d["layer"], normal(d["face"]), int(d["width"]), int(d["depth"]), bool(d["wrap_z"]))
 		var want = normal(JSON.parse_string(FileAccess.get_file_as_string("res://tests/colony_fixtures/" + d["edit"])))
 		check(got == want, "dev box: %s (%s)" % [d["name"], JSON.stringify(got)])
 

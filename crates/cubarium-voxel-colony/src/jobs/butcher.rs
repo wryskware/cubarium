@@ -89,7 +89,7 @@ pub(crate) fn store_with_room(f: &Frozen<'_>, at: [f64; 3], items: f64, m: Measu
         .iter()
         .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .map(|s| {
-            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.wrap);
             (dx.hypot(dz), s.id)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
@@ -109,10 +109,10 @@ pub(crate) fn store_on(f: &Frozen<'_>, founder: Founder, comp: ComponentId, at: 
         .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .filter(|s| {
             let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
-            crate::route::approach(&epoch.graph, &goal, f.ring_m).and_then(|site| epoch.graph.component_of(site)) == Some(comp)
+            crate::route::approach(&epoch.graph, &goal, f.wrap).and_then(|site| epoch.graph.component_of(site)) == Some(comp)
         })
         .map(|s| {
-            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.ring_m);
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], s.at[0], s.at[2], f.wrap);
             (dx.hypot(dz), s.id)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
@@ -422,7 +422,7 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
     let wm = f.knobs.wood_meat;
     let reach = f.knobs.reach_m;
     let dist = |a: [f64; 3], b: [f64; 3]| {
-        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.ring_m);
+        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.wrap);
         dx.hypot(dz)
     };
     let stores: Vec<([f64; 3], ComponentId)> = state
@@ -431,7 +431,7 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
         .iter()
         .filter_map(|s| {
             let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: reach };
-            Some((s.at, graph.component_of(crate::route::approach(graph, &goal, f.ring_m)?)?))
+            Some((s.at, graph.component_of(crate::route::approach(graph, &goal, f.wrap)?)?))
         })
         .collect();
     if stores.is_empty() {
@@ -455,7 +455,7 @@ pub(crate) fn scavenge(f: &crate::boundary::Ctx<'_>, state: &mut ColonyState, ro
             continue;
         }
         let goal = Goal { key: GoalKey::Site(g.site), at, reach_m: reach };
-        let Some(comp) = crate::route::approach(graph, &goal, f.ring_m).and_then(|s| graph.component_of(s)) else { continue };
+        let Some(comp) = crate::route::approach(graph, &goal, f.wrap).and_then(|s| graph.component_of(s)) else { continue };
         let Some(d) = stores.iter().filter(|(_, c)| *c == comp).map(|(p, _)| dist(*p, at)).filter(|d| *d <= wm.scavenge_radius_m).min_by(f64::total_cmp) else {
             continue;
         };
