@@ -2022,6 +2022,17 @@ impl VoxelRenderer {
         let t = self.timing.stamps()?;
         Some(t[5].wrapping_sub(t[4]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6)
     }
+    /// APP-PERF-4K (a measurement only): the fixed view's sky and sun (slot 1 to 8), its
+    /// figures (7 to 5) and its bloom (11 to 2), from the last retired frame's stamps.
+    pub fn stage_gpu_ms(&self, gpu: &Gpu) -> Option<[f64; 3]> {
+        let t = self.timing.stamps()?;
+        let ns = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        Some([
+            t[8].wrapping_sub(t[1]) as f64 * ns,
+            t[5].wrapping_sub(t[7]) as f64 * ns,
+            t[2].wrapping_sub(t[11]) as f64 * ns,
+        ])
+    }
     pub fn weather_gpu_ms(&self, gpu: &Gpu) -> Option<f64> {
         let t = self.timing.stamps()?;
         Some(t[11].wrapping_sub(t[10]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6)

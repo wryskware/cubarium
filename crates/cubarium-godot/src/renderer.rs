@@ -534,6 +534,12 @@ impl WorldRenderer {
             d.set("free_uploads", s.free_uploads as i64);
             d.set("free_latency_ms", s.free_latency_ms);
             d.set("free_uploads_owed", s.free_uploads_owed as i64);
+            // APP-PERF-AB: cumulative GPU ms per pass and their sample counts.
+            for (name, ms) in cubarium::sink::gpu::voxel::hosted::PASS_NAMES.iter().zip(s.passes) {
+                d.set(format!("pass_{name}_ms").as_str(), ms);
+            }
+            d.set("pass_fixed_n", s.pass_fixed_n as i64);
+            d.set("pass_free_n", s.pass_free_n as i64);
         }
         d
     }
