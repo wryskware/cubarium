@@ -91,8 +91,10 @@ wrapper (Wrysk: "do we need a cargo wrapper? ... so we dont break on updates"), 
 `scripts/host/install-cargo-hooks.sh`: `~/.cargo/config.toml` sets `[build] jobs = 4`,
 `build.rustc-wrapper = ~/.local/bin/rustc-gentle` (every rustc, and the linker it spawns, at
 SCHED_IDLE, niceness 19 and the idle IO class) and the x86_64 target `runner =
-~/.local/bin/run-gentle` (run/test binaries likewise). `WRYSK_CARGO_FOREGROUND=1` skips the
-priority change. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
+~/.local/bin/run-gentle` (run/test binaries likewise). Since 2026-10-23 his own terminal builds run at
+normal priority ("id prefer i guess if it only appied to agents and labd"): his interactive fish sets
+`WRYSK_CARGO_FOREGROUND=1`, and the hooks honour it only when no agent or lab marker is present
+(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
 `background-build.slice` is retired: builds write to `/build`, so its IO caps on the system drive
 guarded nothing.
 
