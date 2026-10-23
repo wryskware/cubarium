@@ -52,6 +52,8 @@ pub mod cpus;
 /// Hydraulic erosion on a heightfield. Generation only; geological time is iterations.
 pub mod edit_log;
 pub mod erosion;
+/// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
+pub mod fixture;
 pub mod generate;
 pub mod genome;
 /// Roofed void a body can stand inside: undercuts, galleries and shelves.
@@ -101,7 +103,10 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::{Config, Core, Pipes, WaterSleep};
+pub use config::{Config, Core, Pipes, TORUS_MIN_DEPTH, Topology, WaterSleep};
+/// The topology helpers every layer steps, measures and spans with (WRAP-CORE), from
+/// `cubarium-rules`: [`Config::wrap`] and [`Config::wrap_m`] build them.
+pub use cubarium_rules::wrap::{self, Region, Span, Wrap, WrapM};
 pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};

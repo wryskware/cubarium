@@ -83,16 +83,19 @@ pub fn transfer_want(vol: f64, have: f64, room: f64) -> f64 {
 // ---------------------------------------------------------------- geometry
 
 /// The grid's extents. A cell is `y * plane + col`, a column `z * width + x`: the
-/// world's own index order.
+/// world's own index order. `wrap_z`: the world is a torus (WRAP-CORE), so `z` wraps as `x`
+/// does and the last row's `+z` face is the seam face to row 0; false, a ring, whose `z`
+/// ends are no-flow walls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
     pub width: usize,
     pub depth: usize,
     pub height: usize,
+    pub wrap_z: bool,
 }
 
-/// No neighbour (past a `z` wall).
-pub const NONE: usize = usize::MAX;
+/// No neighbour (past a ring's `z` wall): [`crate::wrap::NONE`].
+pub const NONE: usize = crate::wrap::NONE;
 
 impl Grid {
     /// Words per column. A short world keeps the original one-word layout.
@@ -121,20 +124,48 @@ impl Grid {
         self.plane() * self.height
     }
 
+    /// The grid's topology ([`crate::wrap::Wrap`]).
+    #[inline]
+    pub fn wrap(&self) -> crate::wrap::Wrap {
+        crate::wrap::Wrap {
+            width: self.width as u32,
+            depth: self.depth as u32,
+            wrap_z: self.wrap_z,
+        }
+    }
+
     /// A column's four horizontal neighbours in the exchange's face order — `x - 1`,
-    /// `x + 1`, `z - 1`, `z + 1` — with [`NONE`] past a `z` wall. `x` wraps.
+    /// `x + 1`, `z - 1`, `z + 1` — with [`NONE`] past a ring's `z` wall. `x` wraps, and `z`
+    /// on a torus ([`crate::wrap::Wrap::neighbours4`]).
     #[inline]
     pub fn neighbours(&self, col: usize) -> [usize; 4] {
-        let w = self.width;
-        let z = col / w;
-        let x = col - z * w;
-        let row = z * w;
-        [
-            row + (x + w - 1) % w,
-            row + (x + 1) % w,
-            if z > 0 { col - w } else { NONE },
-            if z + 1 < self.depth { col + w } else { NONE },
-        ]
+        self.wrap().neighbours4(col)
+    }
+
+    /// The column across `col`'s `+z` face: the next row, row 0 from a torus's last, [`NONE`]
+    /// past a ring's back wall.
+    #[inline]
+    pub fn north(&self, col: usize) -> usize {
+        if col + self.width < self.plane() {
+            col + self.width
+        } else if self.wrap_z {
+            col + self.width - self.plane()
+        } else {
+            NONE
+        }
+    }
+
+    /// The column across `col`'s `-z` face: the row before, a torus's last row from row 0,
+    /// [`NONE`] past a ring's front wall.
+    #[inline]
+    pub fn south(&self, col: usize) -> usize {
+        if col >= self.width {
+            col - self.width
+        } else if self.wrap_z {
+            col + self.plane() - self.width
+        } else {
+            NONE
+        }
     }
 }
 

@@ -78,7 +78,7 @@ impl RouteTerrain {
         let c = view.config;
         let (w, d) = (c.width, c.depth);
         let lin = *l0.lineages().get(slot)?;
-        if !g.sorted || w < 4 || (g.width, g.depth) != (w, d) || g.wet.is_some() || lin.has_lines() != g.lines.is_some() {
+        if !g.sorted || w < 4 || (g.width, g.depth, g.wrap_z) != (w, d, c.topology.wraps_z()) || g.wet.is_some() || lin.has_lines() != g.lines.is_some() {
             return None;
         }
         let cols_n = l0.columns().clone();
@@ -224,7 +224,7 @@ impl RouteTerrain {
                 }
             }
         }
-        let raw = RawGraph { faces, index: NodeIndex { cols: cols_n, remap }, adj, lines, climb: g.climb, width: w, depth: d, voxel_m: g.voxel_m };
+        let raw = RawGraph { faces, index: NodeIndex { cols: cols_n, remap }, adj, lines, climb: g.climb, width: w, depth: d, wrap_z: g.wrap_z, voxel_m: g.voxel_m };
         let shape = RouteGraph::unlabelled_sorted(raw, true);
         Some((RouteTerrain { shape, above, wade: self.wade, node_of: Vec::new() }, Splice { map, inv, old_dirty, new_dirty }))
     }
@@ -250,7 +250,7 @@ impl RouteTerrain {
         if self.above != other.above {
             return Some("cells over the nodes".into());
         }
-        if (a.climb, a.width, a.depth, a.sorted) != (b.climb, b.width, b.depth, b.sorted) {
+        if (a.climb, a.width, a.depth, a.wrap_z, a.sorted) != (b.climb, b.width, b.depth, b.wrap_z, b.sorted) {
             return Some("dimensions".into());
         }
         None
@@ -326,7 +326,7 @@ impl RouteGraph {
     /// dirty nodes on each graph are the same faces, and each has the same row and line row
     /// (as faces, its masked neighbours left out) on both.
     pub(crate) fn same_across(&self, new: &RouteGraph, sp: &Splice, clean_flips: usize) -> bool {
-        if clean_flips != 0 || (self.climb, self.width, self.depth) != (new.climb, new.width, new.depth) || self.voxel_m.to_bits() != new.voxel_m.to_bits() {
+        if clean_flips != 0 || (self.climb, self.width, self.depth, self.wrap_z) != (new.climb, new.width, new.depth, new.wrap_z) || self.voxel_m.to_bits() != new.voxel_m.to_bits() {
             return false;
         }
         let olds = sp.old_dirty.iter().map(|&i| i as usize).filter(|&i| self.is_node(i));

@@ -216,12 +216,9 @@ pub fn pools(world: &World) -> Vec<Pool> {
                 c.index(i64::from(x) + 1, y, z),
                 c.index(i64::from(x) - 1, y, z),
             ];
-            if z + 1 < c.depth {
-                around.push(c.index(i64::from(x), y, z + 1));
-            }
-            if z > 0 {
-                around.push(c.index(i64::from(x), y, z - 1));
-            }
+            // `z` wraps on a torus; a ring's walls stop it.
+            around.extend(c.index_at(i64::from(x), y, i64::from(z) + 1));
+            around.extend(c.index_at(i64::from(x), y, i64::from(z) - 1));
             if i >= plane {
                 around.push(i - plane);
             }
@@ -651,11 +648,12 @@ pub fn basins(world: &World) -> Vec<Basin> {
     let c = world.config();
     let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
     let plane = w * d;
+    let wrap = c.wrap();
     let material = &world.material;
     let void = |i: usize| !material[i].is_solid();
 
     // One pass upward. At each level the void is cut into **sheets** — connected in
-    // `(x, z)`, `x` wrapping — and each sheet learns the lowest `y` anything on it can
+    // `(x, z)`, `x` wrapping (and `z` on a torus) — and each sheet learns the lowest `y` anything on it can
     // reach by going down or sideways, which is the floor of the basin it drains into.
     let mut sheet_of = vec![u32::MAX; plane * h];
     let mut sheet_cells: Vec<Vec<usize>> = Vec::new();
@@ -679,12 +677,9 @@ pub fn basins(world: &World) -> Vec<Basin> {
                 k += 1;
                 let (x, z) = (cur % w, cur / w);
                 let mut around = vec![((x + 1) % w, z), ((x + w - 1) % w, z)];
-                if z + 1 < d {
-                    around.push((x, z + 1));
-                }
-                if z > 0 {
-                    around.push((x, z - 1));
-                }
+                // `z` wraps on a torus; a ring's walls stop it.
+                around.extend(wrap.z(z as i64 + 1).map(|nz| (x, nz as usize)));
+                around.extend(wrap.z(z as i64 - 1).map(|nz| (x, nz as usize)));
                 for (nx, nz) in around {
                     let nc = nz * w + nx;
                     if comp[nc] == u32::MAX && void(y * plane + nc) {
@@ -936,7 +931,8 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
             let d = (i64::from(x) - i64::from(sx)).rem_euclid(i64::from(c.width));
             let dx = d.min(i64::from(c.width) - d) as f64;
             let dy = f64::from(y) - f64::from(sy);
-            let dz = f64::from(z) - f64::from(sz);
+            // The shortest way in `z` on a torus; `z - sz` on a ring.
+            let dz = c.wrap().dz(i64::from(sz), i64::from(z)) as f64;
             (dx * dx + dy * dy + dz * dz).sqrt() * c.voxel_m
         });
         rf.fill(fc, h, depth, near)

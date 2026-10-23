@@ -896,7 +896,7 @@ impl Sleep {
     /// roots at each pool's lowest column, pools and their members in column order.
     fn build_pools(&mut self, grid: Grid, free: &[f64], wet: &[u128], g: &PoolGround<'_>) {
         const OUT: u32 = u32::MAX;
-        let (plane, width, depth) = (grid.plane(), grid.width, grid.depth);
+        let (plane, width) = (grid.plane(), grid.width);
         self.pools.clear();
         self.pools.hard = false;
         self.pools.left = false;
@@ -927,7 +927,8 @@ impl Sleep {
             }
             let x = c % width;
             let east = if width > 1 { Some(if x + 1 == width { c + 1 - width } else { c + 1 }) } else { None };
-            let north = (c / width + 1 < depth).then_some(c + width);
+            // The +z face's column: across the seam from a torus's last row; none past a ring's.
+            let north = Some(grid.north(c)).filter(|&n| n != NONE);
             for n in [east, north].into_iter().flatten() {
                 if uf[n] == OUT || !Self::joined(grid, c, eta[c], n, eta[n], g) {
                     continue;
@@ -1058,7 +1059,7 @@ mod lake_sleep_edge_tests {
     fn local_faces_wake_on_head_only_when_the_exchange_can_conduct() {
         let edge = 2e-4;
         for base in [0, 125] {
-            let grid = Grid { width: 2, depth: 1, height: base + 9 };
+            let grid = Grid { width: 2, depth: 1, height: base + 9, wrap_z: false };
             let mut free = vec![0.0; grid.cells()];
             let mut wet = vec![0; grid.plane() * grid.mask_words()];
             let mut void = wet.clone();

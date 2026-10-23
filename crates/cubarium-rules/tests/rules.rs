@@ -66,6 +66,7 @@ impl Pond {
             width,
             depth,
             height,
+            wrap_z: false,
         };
         let plane = grid.plane();
         let mut s = seed;
@@ -157,6 +158,7 @@ fn a_full_column_pushes_into_its_dry_neighbour() {
         width: 3,
         depth: 1,
         height: 10,
+        wrap_z: false,
     };
     let mut pond = Pond {
         grid,
@@ -385,6 +387,7 @@ mod columns {
                 width,
                 depth,
                 height,
+                wrap_z: false,
             };
             let (plane, n) = (grid.plane(), grid.cells());
             let mut s = seed;
@@ -693,6 +696,7 @@ mod columns {
                 width: 70,
                 depth: 1,
                 height,
+                wrap_z: false,
             };
             let n = grid.cells();
             let mut serial = Land {

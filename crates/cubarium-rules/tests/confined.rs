@@ -31,6 +31,7 @@ fn one_word_roofed_and_top_runs_are_confined_open_runs_are_not() {
         width: 1,
         depth: 1,
         height: 10,
+        wrap_z: false,
     };
     let void = rows(1, (1..10).filter(|&y| y != 5));
     let full = rows(1, [1, 2, 3, 4, 6, 7, 9]);
@@ -55,6 +56,7 @@ fn one_word_run_reaching_the_last_row_is_confined() {
         width: 1,
         depth: 1,
         height: MASK_ROWS,
+        wrap_z: false,
     };
     let void = rows(1, 1..MASK_ROWS);
     let full = rows(1, 120..MASK_ROWS);
@@ -71,6 +73,7 @@ fn multi_word_runs_across_word_boundaries_follow_the_same_rule() {
         width: 1,
         depth: 1,
         height,
+        wrap_z: false,
     };
     let words = grid.mask_words();
     assert_eq!(words, 3, "fixture: three words");

@@ -805,8 +805,12 @@ impl<'a> VoxelView<'a> {
     ///
     /// The fan is the zenith (weight 1), eight azimuths at 45-degree steps at 60 degrees
     /// of elevation (weight `sin 60`) and the same eight at 30 degrees (weight
-    /// `sin 30`). A ray leaves the world at `y >= height` or at `z` outside
-    /// `0..depth`; `x` wraps, so the strip never has a side to escape through. Marching
+    /// `sin 30`). A ray leaves the world at `y >= height` or, on a ring, at `z` outside
+    /// `0..depth`; `x` wraps, so the strip never has a side to escape through. On a torus
+    /// `z` wraps too and a ray leaves only through the top (WRAP-CORE, plan §2.4): it still
+    /// ends, because every ray climbs. A torus marches by whole-cell offsets from the face
+    /// (`floor(0.5 + d·t)` added to the face's own column), so a world rolled by whole cells
+    /// in `x` and `z` sees exactly the same sky, bit for bit. Marching
     /// is by fixed sub-voxel steps of a quarter voxel, sampling the voxel each step
     /// lands in: cheap, and exactly symmetric under an `x` reflection because the
     /// azimuth set is closed under negating the `x` component.
@@ -857,6 +861,7 @@ impl<'a> VoxelView<'a> {
             return false;
         }
         const STEP: f64 = RAY_STEP;
+        let torus = c.topology.wraps_z();
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let first = rows.partition_point(|&r| r <= y);
         for &(dx, dy, dz, _) in RAY_FAN.iter() {
@@ -871,12 +876,30 @@ impl<'a> VoxelView<'a> {
                     let (t0, t1) = (STEP * lo as f64, STEP * hi as f64);
                     let (xa, xb) = (origin.0 + dx * t0, origin.0 + dx * t1);
                     let (za, zb) = (origin.2 + dz * t0, origin.2 + dz * t1);
-                    if !k.footprint_meets(xa.min(xb).floor() as i64, xa.max(xb).floor() as i64, za.min(zb).floor() as i64, za.max(zb).floor() as i64) {
+                    // A torus samples by whole-cell offsets, which may round to the next cell
+                    // where the sum above does not: one cell wider each way.
+                    let pad = i64::from(torus);
+                    if !k.footprint_meets(
+                        xa.min(xb).floor() as i64 - pad,
+                        xa.max(xb).floor() as i64 + pad,
+                        za.min(zb).floor() as i64 - pad,
+                        za.max(zb).floor() as i64 + pad,
+                    ) {
                         continue;
                     }
                 }
                 for k in lo..hi.max(lo) {
                     let t = STEP * k as f64;
+                    if torus {
+                        let (sx, py, sz) = self.torus_sample((x, y, z), (dx, dy, dz), t);
+                        if py.floor() as u32 != r || cone.is_some_and(|k| !k.footprint_holds(sx, sz)) {
+                            continue;
+                        }
+                        if cells.binary_search(&(c.index(sx, r, sz) as u32)).is_ok() {
+                            return true;
+                        }
+                        continue;
+                    }
                     let (py, pz) = (origin.1 + dy * t, origin.2 + dz * t);
                     if pz < 0.0 || pz >= c.depth as f64 || py.floor() as u32 != r {
                         continue;
@@ -897,16 +920,53 @@ impl<'a> VoxelView<'a> {
 
     /// [`VoxelView::sky_visibility`] computed: the hemisphere of rays.
     fn sky_visibility_direct(&self, x: i64, y: u32, z: u32) -> f64 {
+        let torus = self.config.topology.wraps_z();
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let mut total = 0.0;
         let mut open = 0.0;
         for &(dx, dy, dz, weight) in RAY_FAN.iter() {
             total += weight;
-            if self.ray_escapes(origin, (dx, dy, dz)) {
+            let escapes = if torus {
+                self.ray_escapes_torus((x, y, z), (dx, dy, dz))
+            } else {
+                self.ray_escapes(origin, (dx, dy, dz))
+            };
+            if escapes {
                 open += weight;
             }
         }
         open / total
+    }
+
+    /// The sample a torus ray of face `(x, y, z)` takes at `t` voxels along `dir`: its cell's
+    /// `x` (unwrapped), its height in rows (float), and its `z` (wrapped). The column is the
+    /// face's own plus a whole-cell offset, so rolling the world rolls every sample exactly.
+    #[inline]
+    fn torus_sample(&self, (x, y, z): (i64, u32, u32), dir: (f64, f64, f64), t: f64) -> (i64, f64, u32) {
+        let ox = (0.5 + dir.0 * t).floor() as i64;
+        let oz = (0.5 + dir.2 * t).floor() as i64;
+        let py = f64::from(y + 1) + dir.1 * t;
+        let wz = (i64::from(z) + oz).rem_euclid(i64::from(self.config.depth)) as u32;
+        (x + ox, py, wz)
+    }
+
+    /// [`Self::ray_escapes`] on a torus: the ray wraps in `z` as in `x` and leaves only
+    /// through the top.
+    fn ray_escapes_torus(&self, face: (i64, u32, u32), dir: (f64, f64, f64)) -> bool {
+        let c = self.config;
+        const STEP: f64 = RAY_STEP;
+        let limit = 8 * c.height as u64 + 8 * c.depth as u64 + 16;
+        for k in 1..=limit {
+            let (sx, py, sz) = self.torus_sample(face, dir, STEP * k as f64);
+            if py >= c.height as f64 {
+                return true;
+            }
+            if self.material_at(sx, py.floor() as u32, sz).is_solid() {
+                return false;
+            }
+        }
+        // Unreachable for a climbing ray; a blocked answer is the safe one.
+        false
     }
 
     /// March one ray by quarter-voxel steps: `true` if it leaves the world, `false` if
@@ -1202,6 +1262,9 @@ struct SkyMemoData {
 struct SkyPages {
     plane: usize,
     cells: usize,
+    /// The topology the slots were filled under (WRAP-CORE): a ring's sky is never read on a
+    /// torus of the same shape.
+    wrap_z: bool,
     segments: Box<[std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64; SKY_SEGMENT_ROWS]>>]>,
 }
 
@@ -1284,7 +1347,7 @@ impl Clone for SkyMemoData {
                 }
                 copy
             }).collect();
-            let _ = slots.set(SkyPages { plane: old.plane, cells: old.cells, segments });
+            let _ = slots.set(SkyPages { plane: old.plane, cells: old.cells, wrap_z: old.wrap_z, segments });
         }
         Self {
             version: AtomicU64::new(self.version.load(Ordering::Acquire)),
@@ -1304,13 +1367,15 @@ impl SkyMemoData {
             return None;
         }
         let plane = config.width as usize * config.depth as usize;
+        let wrap_z = config.topology.wraps_z();
         let slots = self.slots.get_or_init(|| SkyPages {
             plane,
             cells,
+            wrap_z,
             segments: (0..plane * (config.height as usize).div_ceil(SKY_SEGMENT_ROWS))
                 .map(|_| std::sync::OnceLock::new()).collect(),
         });
-        if slots.cells != cells || slots.plane != plane {
+        if slots.cells != cells || slots.plane != plane || slots.wrap_z != wrap_z {
             return None;
         }
         if self.version.load(Ordering::Acquire) != version {
@@ -1352,7 +1417,7 @@ impl SkyMemoData {
         let Some(slots) = self.slots.get_mut() else {
             return;
         };
-        if *self.version.get_mut() != old || slots.cells != n {
+        if *self.version.get_mut() != old || slots.cells != n || slots.wrap_z != config.topology.wraps_z() {
             return;
         }
         #[cfg(feature = "profile")]

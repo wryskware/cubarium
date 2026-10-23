@@ -65,7 +65,9 @@ use crate::{Config, World};
 /// field of `World` or anything it holds, other than its config, added, removed, reordered or
 /// retyped), or a change to what a saved field or knob *means*. **What does not:** adding,
 /// removing or retuning a config knob (`Config` and everything inside it) — the document
-/// carries names, so an older save takes the new knob's default.
+/// carries names, so an older save takes the new knob's default. WRAP-CORE's `topology`
+/// (2026-10-23) is such a knob: a save without it is a ring, which every save before it was,
+/// and a ring writes no `topology` key, so its save is the same bytes as before.
 pub const SCHEMA: u32 = 29;
 
 #[derive(Serialize)]
@@ -138,7 +140,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
                      build that changed the state layout without bumping the schema)"
                 )
             })?;
-            let (config, ignored) = crate::savedoc::from_doc(&env.config, &Config::default())
+            let (config, ignored) = crate::savedoc::from_doc_skipping(&env.config, &Config::default(), crate::config::SKIPPED_FIELDS)
                 .context("the voxel world snapshot's config")?;
             crate::savedoc::note_ignored("voxel world", &ignored);
             let mut world = env.world;
