@@ -38,6 +38,11 @@ are main at `2c1f8513`.
   crater follow soon as their own map types. For bigger worlds (1024²) he wants more experimental generators: "a coarse
   wavefunction collapse builder which then does the erosion. or just a fractal based terrain generator ... maybe theres
   more than one valley or a single ridge, or multiple bodies of water".
+- **The horizon (2026-10-23).** Asked what zooming out toward the horizon shows (today: copy after copy under a haze that
+  stops at about half strength), with options A distance haze to the sky colour at about one world-width, B the world
+  curving into a sphere when zoomed out, C A now and B later: **"i think if we do C, maybe we just have spherical worlds
+  when we do part B.."** So distance haze ships now on torus worlds. The curve is not a bend over the torus: when it comes,
+  it is spherical worlds (his leaning, "maybe").
 
 ## What's on main today
 
