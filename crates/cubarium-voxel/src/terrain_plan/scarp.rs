@@ -307,8 +307,9 @@ impl ScarpRecipe {
             });
             fronts.push(front);
         }
-        // Uneven tributaries cross caps and extend into the shoulders, rather than
-        // a comb of parallel full-depth cuts. Negative curves remain finite too.
+        // Uneven tributaries cross caps and extend into the shoulders. Incision
+        // tapers with the landform support: a reach is not a full-depth trench
+        // continued beyond the broad return onto the lowland.
         let gullies = (span / self.saddle_spacing_m).ceil() as u32;
         for i in 0..gullies {
             let spacing = span / gullies as f64;
@@ -326,21 +327,78 @@ impl ScarpRecipe {
             let reach = random();
             // Some tributaries breach the whole shoulder; the others stop on
             // the upland. Their slant, reach and bend are independent draws.
+            let support = self.back_slope_run_m * (1.0 + self.back_offset_share);
             let run = if reach > 0.0 {
-                self.back_slope_run_m * (1.0 + self.back_offset_share) + reach * self.gully_run_m
+                support
             } else {
-                self.gully_run_m * (1.0 + reach * 0.5)
+                (self.gully_run_m * (1.0 + reach * 0.5)).min(support)
             };
-            plan.curves.push(Curve {
-                points_m: vec![
-                    point(front.offset(t, drift, -self.front_width_m)),
-                    point(front.at(t)),
-                    point(front.offset(t, -drift, run * 0.5)),
-                    point(front.offset(t, self.gully_meander_m * random(), run)),
-                ],
-                winding: [0, 0],
-                width_m: self.saddle_width_m,
-                relief_m: -self.saddle_depth_m,
+            let controls = [
+                front.offset(t, drift, -self.front_width_m),
+                front.at(t),
+                front.offset(t, -drift, run * 0.5),
+                front.offset(t, self.gully_meander_m * random(), run),
+            ];
+            // Eight graph samples per narrowest support, matching the shared
+            // smoother's quadrature scale; voxel refinement adds no new nodes.
+            let course = super::channel::smooth(&controls, 1.0, self.saddle_width_m);
+            let cap = front.at(t);
+            let tangent = front.tangent(t);
+            // Integrate compact kernels along the shared C1 course. Per-support
+            // width and incision allow a broad, shallow termination, which a
+            // constant-width/depth Curve cannot express. For the shared kernel,
+            // integral(-radius..radius) = 2*radius/3, hence the 3/2 normalization.
+            for edge in course.windows(2) {
+                let length = (edge[1][0] - edge[0][0]).hypot(edge[1][1] - edge[0][1]);
+                let q = [
+                    (edge[0][0] + edge[1][0]) * 0.5,
+                    (edge[0][1] + edge[1][1]) * 0.5,
+                ];
+                let across = -(q[0] - cap[0]) * tangent[1] + (q[1] - cap[1]) * tangent[0];
+                let fraction = if across < 0.0 {
+                    -across / self.front_width_m
+                } else {
+                    across / run
+                }
+                .clamp(0.0, 1.0);
+                let fade = (1.0 - fraction).powi(4) * (1.0 + 4.0 * fraction);
+                let width = self.saddle_width_m
+                    + (self.fan_radius_m.max(self.saddle_width_m) - self.saddle_width_m) * fraction;
+                let position_m = point(q);
+                // A compact incision support must fit inside at least one
+                // uplifting support. Even a tiny negative tail on a perfectly
+                // level plain can quantize to a one-voxel slot.
+                let clearance = plan
+                    .curves
+                    .iter()
+                    .filter(|curve| curve.relief_m > 0.0)
+                    .flat_map(|curve| {
+                        curve.points_m.windows(2).map(move |edge| {
+                            let d = [edge[1][0] - edge[0][0], edge[1][1] - edge[0][1]];
+                            let q = [position_m[0] - edge[0][0], position_m[1] - edge[0][1]];
+                            let t = ((q[0] * d[0] + q[1] * d[1])
+                                / (d[0] * d[0] + d[1] * d[1]).max(f64::EPSILON))
+                            .clamp(0.0, 1.0);
+                            curve.width_m - (q[0] - t * d[0]).hypot(q[1] - t * d[1])
+                        })
+                    })
+                    .fold(0.0, f64::max);
+                let width = width.min(clearance);
+                if width <= f64::EPSILON {
+                    continue;
+                }
+                plan.nodes.push(Node {
+                    kind: NodeKind::Saddle,
+                    position_m,
+                    radius_m: width,
+                    relief_m: -self.saddle_depth_m * fade * length * 1.5 / width,
+                });
+            }
+            plan.nodes.push(Node {
+                kind: NodeKind::Shoulder,
+                position_m: point(controls[0]),
+                radius_m: self.fan_radius_m,
+                relief_m: self.cliff_height_m * self.fan_share,
             });
         }
         // A compact lobed bowl in its own frame. Its outline has no dependency on
@@ -618,6 +676,138 @@ mod tests {
             }
         }
         longest
+    }
+
+    /// Search the entire finished torus, including flats, without using graph
+    /// locations. Endpoints on a one-cell annulus resolve every bearing to one
+    /// voxel over the shared straight-run limit, including non-unit grid slopes.
+    fn straight_incision(
+        v: &crate::generate::Volume,
+        limit_m: f64,
+        bank_m: f64,
+    ) -> Option<([f64; 2], [f64; 2])> {
+        let cell = v.config.voxel_m;
+        let reach = (limit_m / cell).ceil() as i32 + 2;
+        for dz in -reach..=reach {
+            for dx in 0..=reach {
+                if dx == 0 && dz <= 0 {
+                    continue;
+                }
+                let length = (dx as f64).hypot(dz as f64) * cell;
+                if length <= limit_m || length > limit_m + cell {
+                    continue;
+                }
+                let delta = [dx as f64 * cell, dz as f64 * cell];
+                let normal = [-delta[1] / length, delta[0] / length];
+                let steps = (length / (cell * 0.5)).ceil() as usize;
+                for z in 0..v.config.depth {
+                    for x in 0..v.config.width {
+                        let a = [(x as f64 + 0.5) * cell, (z as f64 + 0.5) * cell];
+                        let incised = (0..=steps).all(|j| {
+                            let t = j as f64 / steps as f64;
+                            let p = [a[0] + t * delta[0], a[1] + t * delta[1]];
+                            let h = surface_at(v, p);
+                            [-1.0, 1.0].into_iter().all(|side| {
+                                surface_at(
+                                    v,
+                                    [
+                                        p[0] + side * bank_m * normal[0],
+                                        p[1] + side * bank_m * normal[1],
+                                    ],
+                                ) >= h + cell
+                            })
+                        });
+                        if incised {
+                            return Some((a, [a[0] + delta[0], a[1] + delta[1]]));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn finished_surface_has_no_long_straight_incision_on_slopes_or_plain() {
+        for (seed, yaw) in [(1, 0.0), (2, 0.7)] {
+            let (c, s) = shape_fixture(seed, yaw);
+            let p = s.layout(&c);
+            let ready = finish::prepare(&c, &s, &p).unwrap();
+            let limit = 2.0 * s.channel_smooth_m;
+            // Also check the continuous graph outside uplift support. A tiny
+            // subtraction here may quantize to a slot despite a shallow profile.
+            let mut cut = p.clone();
+            cut.nodes.retain(|n| n.kind != NodeKind::Basin);
+            let mut uncut = cut.clone();
+            uncut.nodes.retain(|n| n.kind != NodeKind::Saddle);
+            let cut_sampler = fields::Sampler::new(&c, &cut, &s);
+            let uncut_sampler = fields::Sampler::new(&c, &uncut, &s);
+            let height = |sampler: &fields::Sampler<'_>, q| {
+                let (rock, mantle, _) = sampler.sample(q, c.voxel_m);
+                rock + mantle
+            };
+            let mut flats = 0;
+            for z in 0..c.depth {
+                for x in 0..c.width {
+                    let q = [(x as f64 + 0.5) * c.voxel_m, (z as f64 + 0.5) * c.voxel_m];
+                    let before = height(&uncut_sampler, q);
+                    if (before - p.base_m).abs() < 1e-12 {
+                        flats += 1;
+                        assert!(
+                            (height(&cut_sampler, q) - before).abs() < 1e-12,
+                            "gully cuts unsupported plain at {q:?}"
+                        );
+                    }
+                }
+            }
+            assert!(flats > 0, "fixture must include the unsupported plain");
+            // Check narrow cuts and wider tapered reaches, with bank scales
+            // derived from the requested gully/fan supports and voxel size.
+            let banks = (s.scarp.as_ref().unwrap().fan_radius_m / c.voxel_m).ceil() as usize;
+            for bank in 1..=banks {
+                let slot = straight_incision(&ready.volume, limit, bank as f64 * c.voxel_m);
+                assert!(
+                    slot.is_none(),
+                    "seed={seed} yaw={yaw} straight incision {slot:?}, limit={limit} m bank_cells={bank}"
+                );
+            }
+            println!(
+                "scarp whole surface seed={seed} yaw={yaw}: no straight incision > {limit:.3} m"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_surface_detector_rejects_slots_on_plain_at_oblique_and_seam_bearings() {
+        let (c, s) = shape_fixture(1, 0.0);
+        let mut v = finish::prepare(&c, &s, &s.layout(&c)).unwrap().volume;
+        let limit = 2.0 * s.channel_smooth_m;
+        for direction in [[1.0_f64, 0.0], [0.0, 1.0], [1.0, 2.0], [3.0, -5.0]] {
+            v.surface.fill(12);
+            let length = direction[0].hypot(direction[1]);
+            let u = [direction[0] / length, direction[1] / length];
+            for z in 0..c.depth {
+                for x in 0..c.width {
+                    // Put the incision across x/z seams, away from the scarp;
+                    // the detector gets only the finished surface, no centreline.
+                    let d = c.wrap_m().delta(
+                        (0.0, 0.0),
+                        ((x as f64 + 0.5) * c.voxel_m, (z as f64 + 0.5) * c.voxel_m),
+                    );
+                    let along = d.0 * u[0] + d.1 * u[1];
+                    let across = -d.0 * u[1] + d.1 * u[0];
+                    if along.abs() < limit && across.abs() < c.voxel_m {
+                        v.surface[(z * c.width + x) as usize] -= 2;
+                    }
+                }
+            }
+            assert!(
+                straight_incision(&v, limit, 3.0 * c.voxel_m).is_some(),
+                "missed plain slot along {direction:?}"
+            );
+        }
+        v.surface.fill(12);
+        assert!(straight_incision(&v, limit, 3.0 * c.voxel_m).is_none());
     }
 
     #[test]
