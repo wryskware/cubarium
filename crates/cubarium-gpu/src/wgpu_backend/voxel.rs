@@ -71,6 +71,10 @@ pub struct VoxelRenderer {
     params: VoxelParams,
     raster: Plane,
     walk_diag: Option<super::walk_diag::WalkDiag>,
+    /// WALK-SKIP: the volume's column heights, kept on the GPU, and whether the walk starts
+    /// past the empty air they bound (`[render] walk_skip`; the picture is the same either way).
+    walk_skip: super::walk_skip::WalkSkip,
+    walk_skip_on: bool,
     backdrop: Plane,
     dummy_colour: Plane,
     dummy_depth: Plane,
@@ -443,6 +447,26 @@ impl VoxelRenderer {
         self.ring.for_pack().is_some()
     }
 
+    /// **WALK-SKIP** (`[render] walk_skip`): start each pixel's walk past the empty air in
+    /// front of the first cell its ray can meet, or at slab 0. The same picture either way;
+    /// only the walk's cost differs. `CUBARIUM_WALK_SKIP=0|1` wins over this (diagnostics).
+    pub fn set_walk_skip(&mut self, on: bool) {
+        let on = super::walk_skip::env_override().unwrap_or(on);
+        if self.walk_skip_on != on {
+            self.walk_skip_on = on;
+            self.raster_current = false;
+        }
+    }
+
+    pub fn walk_skip(&self) -> bool {
+        self.walk_skip_on
+    }
+
+    /// The skip map as the GPU holds it (tests and diagnostics; waits for the device).
+    pub fn read_walk_skip_map(&self, gpu: &Gpu) -> Result<Vec<u32>> {
+        self.walk_skip.read_map(gpu)
+    }
+
     /// RC-GODOT: while on, a recorded frame carries the world's uploads and draws nothing
     /// (no sky, walk, plants, figures, weather or bloom): what the free camera's render core
     /// needs to stay current. Turning it off redraws the walk's raster on the next frame.
@@ -489,6 +513,8 @@ impl VoxelRenderer {
     /// never reach the GPU, because recording cleared the dirty flag.
     pub fn discard_frame(&mut self) {
         self.timing.discard();
+        // Its map pass never ran, nor perhaps its copies: rebuild the whole map next frame.
+        self.walk_skip.invalidate();
         if let Some(Some(format)) = self.present_frames.pop_back() {
             if let Some(p) = self.present.get(&format) {
                 p.discarded();
@@ -896,9 +922,12 @@ impl VoxelRenderer {
             }
             None => None,
         };
+        let walk_skip = super::walk_skip::WalkSkip::new(gpu, &world[0].view, volume);
+        // The walk's passes (its variants, the sky, the weather: one module) read the skip
+        // map in group 1; every other pass keeps the world group alone.
         let layout = gpu.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world passes"),
-            bind_group_layouts: &[Some(&world_layout)],
+            bind_group_layouts: &[Some(&world_layout), Some(walk_skip.layout())],
             immediate_size: 0,
         });
         let mut targets = if p.lit {
@@ -1039,6 +1068,8 @@ impl VoxelRenderer {
             params,
             raster,
             walk_diag,
+            walk_skip,
+            walk_skip_on: super::walk_skip::env_override().unwrap_or(true),
             backdrop,
             dummy_colour,
             dummy_depth,
@@ -1380,6 +1411,7 @@ fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64) -> u64
         + super::geometry::upload_capacity()
         + (EMIT_TABLE * 16) as u64
         + uniform_stride
+        + super::walk_skip::WalkSkip::list_bytes((p.width, p.height, p.depth))
         + 4096
 }
 fn extent(size: (u32, u32, u32)) -> wgpu::Extent3d {
@@ -1566,7 +1598,7 @@ impl VoxelRenderer {
         }
         block.vol[3] = self.sunvis.fade();
         block.view[0] = self.view_x;
-        block.camera = [self.view_y, self.projection_height as i32, 0, 0];
+        block.camera = [self.view_y, self.projection_height as i32, 0, i32::from(self.walk_skip_on)];
         if let Some(h) = &self.highlight {
             let (lo, hi, count, cells) = h.block(self.params.width);
             block.hi_min = lo;
@@ -1740,6 +1772,17 @@ impl VoxelRenderer {
                 }
             }
         }
+        // WALK-SKIP: the map follows the volume. A frame that writes the volume rebuilds the
+        // columns it wrote (all of them while the map is stale); an upload-only frame (the free
+        // camera's) leaves it stale for the next walking frame instead.
+        let written = (upload && redraw).then(|| frame.staging.map(|i| &self.carried[i])).flatten();
+        if self.upload_only {
+            if written.is_some() {
+                self.walk_skip.invalidate();
+            }
+        } else {
+            self.walk_skip.stage(&mut writer, encoder, written)?;
+        }
         if redraw {
             self.sunvis
                 .record_upload(&mut writer, encoder, frame.slot)?;
@@ -1767,6 +1810,9 @@ impl VoxelRenderer {
         }
         writer.finish(encoder);
         self.last_upload_ms = upload_started.elapsed().as_secs_f64() * 1e3;
+        if !draw {
+            self.walk_skip.record(encoder);
+        }
         let [
             world,
             sky_world,
@@ -1781,6 +1827,7 @@ impl VoxelRenderer {
                     encoder,
                     pipeline,
                     &sky_world,
+                    self.walk_skip.group(),
                     &[colour(&self.backdrop.view, true)],
                 );
             }
@@ -1788,6 +1835,8 @@ impl VoxelRenderer {
             if let Some(t) = &timing {
                 t.stamp(encoder, 8);
             }
+            // Its cost is the walk's (stamps 8 to 4).
+            self.walk_skip.record(encoder);
             let weather =
                 self.weather_pipeline.is_some() && weather_drawn(&self.look, &self.params);
             let plant_light = block.view[3] as u32 & EMIT_PLANTS != 0;
@@ -1804,7 +1853,7 @@ impl VoxelRenderer {
                 .as_ref()
                 .or_else(|| self.walk[index & 2].as_ref())
                 .expect("plain walk exists for this depth mode");
-            draw_fullscreen(encoder, walk, &walk_world, &attachments);
+            draw_fullscreen(encoder, walk, &walk_world, self.walk_skip.group(), &attachments);
             if let Some(diag) = &mut self.walk_diag {
                 diag.record(encoder, (self.view_x, self.view_y), self.params.s);
             }
@@ -1861,6 +1910,7 @@ impl VoxelRenderer {
                     encoder,
                     self.weather_pipeline.as_ref().unwrap(),
                     &world,
+                    self.walk_skip.group(),
                     &[colour(&self.raster.view, false)],
                 );
             }
@@ -1965,6 +2015,7 @@ fn draw_fullscreen(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     world: &wgpu::BindGroup,
+    skip: &wgpu::BindGroup,
     attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>],
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1975,6 +2026,7 @@ fn draw_fullscreen(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, world, &[0]);
+    pass.set_bind_group(1, skip, &[]);
     pass.draw(0..3, 0..1);
 }
 impl FrameSource for VoxelRenderer {
@@ -2185,6 +2237,7 @@ impl VoxelRenderer {
         }).sum();
         texture_bytes + self.uniforms.size()
             + self.emit_buffers.iter().map(wgpu::Buffer::size).sum::<u64>()
+            + self.walk_skip.bytes()
             + self.mapped_upload_bytes()
     }
 }
