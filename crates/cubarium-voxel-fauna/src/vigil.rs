@@ -717,7 +717,8 @@ pub(crate) struct Threat {
 /// **FEAR's judgement** of track `t` by the body at `a` with response `vg` (module note):
 /// seen (only sight reads a posture), neither heard nor felt nor moving, and asleep, or
 /// resting with its heading more than `calm_facing_deg` off the bearing to `a`.
-fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: f64) -> bool {
+fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     use crate::perception::posture;
     if !vg.watch_calm || t.modes & SIGHT == 0 || t.modes & (HEARING | TREMOR) != 0 || t.moving {
         return false;
@@ -725,7 +726,7 @@ fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: f6
     match t.posture {
         posture::ASLEEP | posture::DOZE => true,
         posture::REST => {
-            let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, a.pose.x, a.pose.z, ring);
+            let (dx, dz) = ring.delta((t.x, t.z), (a.pose.x, a.pose.z));
             // FEAR-2: awake in contact (within the predation table's `still_threat_near_m`),
             // it is a threat whichever way it faces: a hunter working at a hunkered grazer.
             // LS-CALM: not for a lineage that reads the hunt (`read_hunt`): a hunter resting
@@ -749,7 +750,8 @@ fn calm_of(config: &FaunaConfig, vg: &Vigilance, a: &Animal, t: &Track, ring: f6
 /// `still_threat_near_m` (FEAR-2's contact, at work). Resting, asleep, standing still at any
 /// heading, or moving with its heading off every one of them is not hunting.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hunting_seen(config: &FaunaConfig, vg: &Vigilance, a: &Animal, p: &Percept, t: &Track, d: f64, now: u64, ring: f64) -> bool {
+pub(crate) fn hunting_seen(config: &FaunaConfig, vg: &Vigilance, a: &Animal, p: &Percept, t: &Track, d: f64, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     use crate::perception::{posture, stance};
     if t.stance == stance::RUSH {
         return true;
@@ -759,7 +761,7 @@ pub(crate) fn hunting_seen(config: &FaunaConfig, vg: &Vigilance, a: &Animal, p: 
     }
     let cone = vg.hunt_facing_deg.max(0.0).to_radians();
     let toward = |x: f64, z: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, x, z, ring);
+        let (dx, dz) = ring.delta((t.x, t.z), (x, z));
         if dx.hypot(dz) <= 1e-9 {
             return true;
         }
@@ -777,7 +779,8 @@ pub(crate) fn hunting_seen(config: &FaunaConfig, vg: &Vigilance, a: &Animal, p: 
     })
 }
 
-pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64, vm: f64) -> Vec<Threat> {
+pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, vm: f64) -> Vec<Threat> {
+    let ring = ring.into();
     let fresh = 2 * config.perception.stagger_ticks();
     let vg = a.founder.map(|f| config.founder(f).vigilance).unwrap_or_default();
     let base = crate::perception::base_m(a, vm);
@@ -786,7 +789,7 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
         .iter()
         .filter(|t| t.class == class::THREAT && now.saturating_sub(t.tick) <= fresh)
         .map(|t| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
             let d = (dx * dx + dz * dz).sqrt();
             let seen_pressing = t.modes & SIGHT != 0 && (t.moving || d <= config.predation.still_threat_near_m);
             let calm = calm_of(config, &vg, a, t, ring);
@@ -826,14 +829,15 @@ pub(crate) fn pressing_since(fauna: &(impl crate::live::AsSee + ?Sized), a: &Ani
     if p.tick < since {
         return false;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     threats(&fauna.config, a, p, fauna.tick, ring, view.config.voxel_m).iter().any(|t| t.pressing)
 }
 
 /// **A readout** (FEAR-2's probe; no rule reads it): the threats the body `a` knows from its
 /// record `p` at `now`, nearest first, each as `(id, distance on the ring, pressing as the herd
 /// reads it, watched)`. The arboreal rule counts every unwatched one as pressing.
-pub fn threat_readout(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64, vm: f64) -> Vec<(u64, f64, bool, bool)> {
+pub fn threat_readout(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, vm: f64) -> Vec<(u64, f64, bool, bool)> {
+    let ring = ring.into();
     threats(config, a, p, now, ring, vm).into_iter().map(|t| (t.id, t.d, t.pressing, t.calm)).collect()
 }
 
@@ -845,7 +849,8 @@ pub fn threat_readout(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
 /// heard, felt) sets the point it flees and holds the flight; a threat it knows where it is
 /// and sees still lets the calm run and ends the flight there, as being beyond `flee_stop_m`
 /// of the point does. Before, a hunter lying still within `flee_stop_m` held it for good.
-fn flight(v: &mut Vigil, vg: &Vigilance, a: &Animal, th: &[Threat], need: usize, now: u64, ring: f64) -> bool {
+fn flight(v: &mut Vigil, vg: &Vigilance, a: &Animal, th: &[Threat], need: usize, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let start = vg.flee_start_m.max(0.0);
     let stop = vg.flee_stop_m.max(start);
     let mut started = false;
@@ -864,7 +869,7 @@ fn flight(v: &mut Vigil, vg: &Vigilance, a: &Animal, th: &[Threat], need: usize,
                 v.close_tick = now;
             }
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, v.from_x, v.from_z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (v.from_x, v.from_z));
         let beyond = (dx * dx + dz * dz).sqrt() > stop;
         let seen_still = th.iter().any(|t| t.id == v.flee_id && !t.pressing);
         // FEAR-2: no hunter known within `flee_stop_m` for `lost_calm_s` (out of sight, a
@@ -891,7 +896,8 @@ fn flight(v: &mut Vigil, vg: &Vigilance, a: &Animal, th: &[Threat], need: usize,
 /// ([`route_away`]): to the neighbouring node farthest from the point it flees, if any is
 /// farther than its own; else it holds still, not pressing a wall it cannot pass. A body off
 /// its graph keeps the axis rule.
-fn away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, v: &Vigil, ring: f64, cornered: bool) -> Actions {
+fn away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, v: &Vigil, ring: impl Into<cubarium_voxel::WrapM> + Copy, cornered: bool) -> Actions {
+    let ring = ring.into();
     let press = fauna.config.teachers.press_replan_s;
     let pressed = Some(&fauna.pressed_now()).is_some_and(|&t| press.is_finite() && press >= 0.0 && t >= cubarium_voxel::ticks_at_least_one(press));
     // EDGE-2: off its route graph with no walking way back on, it is cornered from the start:
@@ -906,7 +912,7 @@ fn away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraVie
             return act;
         }
     }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, v.from_x, v.from_z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (v.from_x, v.from_z));
     let side = |d: f64| -> f64 {
         if d > 0.0 {
             -1.0
@@ -941,7 +947,7 @@ pub(crate) fn along_end(view: &VoxelView<'_>, a: &Animal, r: f64, want: f64, dx:
     // `forward` is `(sin h, cos h)`, so `cos` is the heading's z.
     let vm = view.config.voxel_m;
     let (near, depth_m) = (r + 0.5 * vm, f64::from(view.config.depth) * vm);
-    if (a.pose.z <= near && want.cos() < 0.0) || (a.pose.z >= depth_m - near && want.cos() > 0.0) {
+    if !view.config.topology.wraps_z() && ((a.pose.z <= near && want.cos() < 0.0) || (a.pose.z >= depth_m - near && want.cos() > 0.0)) {
         let side = if dx > 0.0 {
             -1.0
         } else if dx < 0.0 {
@@ -962,7 +968,8 @@ pub(crate) fn along_end(view: &VoxelView<'_>, a: &Animal, r: f64, want: f64, dx:
 /// that is farther than its own node's; else still. Off its graph, toward the first face of
 /// its own body's way back onto it ([`crate::RouteGraph::way_on`], out to
 /// `teachers.way_on_m`); with none, still.
-fn route_away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, v: &Vigil, ring: f64) -> Option<Actions> {
+fn route_away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, v: &Vigil, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let founder = a.founder?;
     let graph = fauna.routes(view, founder);
     let vm = view.config.voxel_m;
@@ -974,10 +981,10 @@ fn route_away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &Fl
     let Some(from) = graph.node_near(a.site, (a.pose.x, a.pose.z), own) else {
         // EDGE-2: its own way back on; else, a glider, off its ledge away from the threat;
         // else still.
-        let (ax, az) = crate::pose::wrapped_delta(v.from_x, v.from_z, a.pose.x, a.pose.z, ring);
+        let (ax, az) = ring.delta((v.from_x, v.from_z), (a.pose.x, a.pose.z));
         return Some(match crate::step::off_graph_exit_own(fauna, view, fv, a, (ax, az)) {
             crate::step::OffGraph::Way(f) => {
-                let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(f.x) + 0.5) * vm, (f64::from(f.z) + 0.5) * vm, ring);
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(f.x) + 0.5) * vm, (f64::from(f.z) + 0.5) * vm));
                 head(a, dx.atan2(dz), 1.0, 0.0)
             }
             crate::step::OffGraph::Glide(h) => head(a, h, 1.0, 0.0),
@@ -985,7 +992,7 @@ fn route_away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &Fl
         });
     };
     let d_of = |(x, z): (f64, f64)| {
-        let (dx, dz) = crate::pose::wrapped_delta(x, z, v.from_x, v.from_z, ring);
+        let (dx, dz) = ring.delta((x, z), (v.from_x, v.from_z));
         dx * dx + dz * dz
     };
     let here = d_of(graph.centre(from));
@@ -998,7 +1005,7 @@ fn route_away_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &Fl
     Some(match best {
         Some((_, _, j)) => {
             let (cx, cz) = graph.centre(j);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
             head(a, dx.atan2(dz), 1.0, 0.0)
         }
         None => still,
@@ -1015,7 +1022,8 @@ fn cornered(config: &FaunaConfig, a: &Animal, v: &Vigil, now: u64) -> bool {
 /// `calm_margin_m` (3D), at its walk (forward 1, no sprint), not feeding; at the strip's end,
 /// along it, as [`away`] does. `None` with none that near, or once its motor has refused the
 /// walk for `teachers.press_replan_s` (it does not press a wall to keep the margin).
-fn calm_walk_own(fauna: &crate::own::Own<'_>, view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: f64) -> Option<Actions> {
+fn calm_walk_own(fauna: &crate::own::Own<'_>, view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     if !(vg.calm_margin_m > 0.0) || a.mobility.mode != MobilityMode::Ground {
         return None;
     }
@@ -1024,7 +1032,7 @@ fn calm_walk_own(fauna: &crate::own::Own<'_>, view: &VoxelView<'_>, a: &Animal, 
     if Some(&fauna.pressed_now()).is_some_and(|&n| press.is_finite() && press >= 0.0 && n >= cubarium_voxel::ticks_at_least_one(press)) {
         return None;
     }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
     let want = if dx == 0.0 && dz == 0.0 { a.pose.heading_rad } else { (-dx).atan2(-dz) };
     let r = a.founder.map_or(0.0, |f| fauna.config.founder(f).body_at(a.body).footprint_radius());
     Some(head(a, along_end(view, a, r, want, dx), 1.0, 0.0))
@@ -1039,7 +1047,8 @@ fn condition_of(config: &FaunaConfig, a: &Animal) -> f64 {
 
 /// **Many eyes** (HERD-PULL): the kin it knows (its record's fresh kin tracks) within `r`
 /// metres; none at `r` 0.
-fn kin_within(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64, r: f64) -> u32 {
+fn kin_within(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, r: f64) -> u32 {
+    let ring = ring.into();
     if !(r > 0.0) {
         return 0;
     }
@@ -1048,7 +1057,7 @@ fn kin_within(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64
         .iter()
         .filter(|t| t.class == class::KIN && t.id != a.id && now.saturating_sub(t.tick) <= fresh)
         .filter(|t| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
             dx.hypot(dz) <= r
         })
         .count() as u32
@@ -1056,11 +1065,12 @@ fn kin_within(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64
 
 /// The kin it knows (its record's fresh kin tracks): their mean point, and the distance to
 /// the nearest; `None` with none.
-fn kin_of(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64) -> Option<((f64, f64), f64)> {
+fn kin_of(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<((f64, f64), f64)> {
+    let ring = ring.into();
     let fresh = 2 * config.perception.stagger_ticks();
     let (mut sx, mut sz, mut n, mut nearest) = (0.0, 0.0, 0usize, f64::INFINITY);
     for t in p.tracks().iter().filter(|t| t.class == class::KIN && t.id != a.id && now.saturating_sub(t.tick) <= fresh) {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         sx += dx;
         sz += dz;
         n += 1;
@@ -1076,12 +1086,14 @@ pub(crate) fn respond(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, 
 }
 
 #[cfg(test)]
-pub(crate) fn arboreal(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
+pub(crate) fn arboreal(fauna: &mut crate::Fauna, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: impl Into<cubarium_voxel::WrapM> + Copy, held: Actions) -> Option<Actions> {
+    let ring = ring.into();
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| arboreal_own(o, i, view, fv, ring, held)))
 }
 
 #[cfg(test)]
-pub(crate) fn calm_walk(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: f64) -> Option<Actions> {
+pub(crate) fn calm_walk(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, vg: &Vigilance, th: &[Threat], ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let i = fauna.animals.iter().position(|b| b.id == a.id).expect("a living body");
     calm_walk_own(&crate::own::Own::frozen(*fauna, i), view, a, vg, th, ring)
@@ -1096,7 +1108,7 @@ pub(crate) fn respond_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &Voxe
     if !phys.senses.live {
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     match phys.vigilance.mode {
         VigilMode::None => None,
         VigilMode::Herd => herd_own(fauna, i, view, fv, ring, held),
@@ -1117,11 +1129,12 @@ pub(crate) fn walk_clear(fauna: &(impl crate::live::AsSee + ?Sized), view: &Voxe
         b.footprint_radius(), phys.wade_depth_m(&b), b.headroom_voxels(view.config.voxel_m), phys.step_limits(view.config.voxel_m)).is_some()
 }
 
-fn escape_blocked(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, t: &Threat, ring: f64) -> bool {
+fn escape_blocked(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, t: &Threat, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let reach = fauna.config.founder(a.founder.unwrap()).hunker.escape_probe_m;
     if !(reach > 0.0) { return false; }
-    let (dx, dz) = crate::pose::wrapped_delta(t.x, t.z, a.pose.x, a.pose.z, ring);
+    let (dx, dz) = ring.delta((t.x, t.z), (a.pose.x, a.pose.z));
     let d = dx.hypot(dz);
     d > 0.0 && !walk_clear(fauna, view, a, (dx / d * reach, dz / d * reach))
 }
@@ -1141,16 +1154,18 @@ fn shelter_adults<'a>(fauna: crate::live::See<'a>, prey: &'a Animal, vm: f64) ->
     })
 }
 
-fn beside_shield(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, adult: &Animal, ring: f64) -> bool {
+fn beside_shield(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, adult: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let p = fauna.config.founder(prey.founder.unwrap());
     let r = p.body_at(prey.body).footprint_radius() + p.body_at(adult.body).footprint_radius() + p.hunker.shelter_margin_m;
-    let (dx, dz) = crate::pose::wrapped_delta(prey.pose.x, prey.pose.z, adult.pose.x, adult.pose.z, ring);
+    let (dx, dz) = ring.delta((prey.pose.x, prey.pose.z), (adult.pose.x, adult.pose.z));
     dx.hypot(dz) <= r
 }
 
 /// HERD readout: a juvenile physically against a closed adult's shield (not merely seeking).
-pub fn sheltered(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, ring: f64, voxel_m: f64) -> bool {
+pub fn sheltered(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy, voxel_m: f64) -> bool {
+    let ring = ring.into();
     let fauna = &fauna.see();
     shelter_adults(*fauna, prey, voxel_m).any(|o| beside_shield(fauna, prey, o, ring))
 }
@@ -1158,13 +1173,14 @@ pub fn sheltered(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, ring
 /// The strike's path to a sheltered calf crosses a closed adult footprint. It must work
 /// around that shield to reach the calf: only `shelter_exposure` of those lunges reach it.
 /// A shield on the far side, across a ledge, or turned over gives no cover.
-pub(crate) fn shelter_exposure(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, striker: &Animal, ring: f64, vm: f64) -> f64 {
+pub(crate) fn shelter_exposure(fauna: &(impl crate::live::AsSee + ?Sized), prey: &Animal, striker: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy, vm: f64) -> f64 {
+    let ring = ring.into();
     let fauna = &fauna.see();
-    let (dx, dz) = crate::pose::wrapped_delta(striker.pose.x, striker.pose.z, prey.pose.x, prey.pose.z, ring);
+    let (dx, dz) = ring.delta((striker.pose.x, striker.pose.z), (prey.pose.x, prey.pose.z));
     let length2 = dx * dx + dz * dz;
     if length2 <= f64::EPSILON { return 1.0; }
     for o in shelter_adults(*fauna, prey, vm).filter(|o| beside_shield(fauna, prey, o, ring)) {
-        let (ox, oz) = crate::pose::wrapped_delta(striker.pose.x, striker.pose.z, o.pose.x, o.pose.z, ring);
+        let (ox, oz) = ring.delta((striker.pose.x, striker.pose.z), (o.pose.x, o.pose.z));
         let along = (ox * dx + oz * dz) / length2;
         if !(0.0..=1.0).contains(&along) { continue; }
         let cross = (ox - along * dx).hypot(oz - along * dz);
@@ -1178,7 +1194,8 @@ pub(crate) fn shelter_exposure(fauna: &(impl crate::live::AsSee + ?Sized), prey:
 
 /// Seek only an adult in the juvenile's fresh kin record, by a walking path, and tuck in
 /// against its far side from the nearest known hunter. No adult reachable: keep running.
-fn seek_shelter(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, p: &Percept, th: &[Threat], v: &mut Vigil, ring: f64) -> Option<Actions> {
+fn seek_shelter(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, p: &Percept, th: &[Threat], v: &mut Vigil, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let phys = fauna.config.founder(a.founder?);
     let hk = phys.hunker;
@@ -1186,17 +1203,17 @@ fn seek_shelter(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>
     let adult = shelter_adults(*fauna, a, view.config.voxel_m)
         .filter(|o| p.tracks().iter().any(|t| t.id == o.id && t.class == class::KIN && fauna.tick.saturating_sub(t.tick) <= fresh))
         .filter_map(|o| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
             let d = dx.hypot(dz);
             (d <= hk.shelter_seek_m).then_some((d, o))
         }).min_by(|(d, o), (e, q)| d.total_cmp(e).then(o.id.cmp(&q.id)))?.1;
     let threat = th.iter().find(|t| t.pressing);
     let (tx, tz) = threat.map_or((v.from_x, v.from_z), |t| (t.x, t.z));
-    let (dx, dz) = crate::pose::wrapped_delta(tx, tz, adult.pose.x, adult.pose.z, ring);
+    let (dx, dz) = ring.delta((tx, tz), (adult.pose.x, adult.pose.z));
     let length = dx.hypot(dz);
     let gap = phys.body_at(a.body).footprint_radius() + phys.body_at(adult.body).footprint_radius();
     let (ox, oz) = if length > 0.0 { (dx / length * gap, dz / length * gap) } else { (0.0, 0.0) };
-    let (gx, gz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, adult.pose.x + ox, adult.pose.z + oz, ring);
+    let (gx, gz) = ring.delta((a.pose.x, a.pose.z), (adult.pose.x + ox, adult.pose.z + oz));
     if gx.hypot(gz) <= hk.shelter_margin_m.max(f64::EPSILON) {
         // Tucked in, it stays in its flight (aware of its hunter) without running; clearing
         // it here restarted the flight every sample (TEST-PASS-4 F1).
@@ -1209,7 +1226,8 @@ fn seek_shelter(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>
     Some(head(a, v.bolt_heading, 1.0, 0.0))
 }
 
-fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
+fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: impl Into<cubarium_voxel::WrapM> + Copy, held: Actions) -> Option<Actions> {
+    let ring = ring.into();
     let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
@@ -1404,7 +1422,7 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
         }
         let facing = if now < v.orient_until { th.iter().find(|t| t.id == v.orient_id) } else { None };
         if let Some(t) = facing.or(standing) {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
             let mut act = head(&a, dx.atan2(dz), 0.0, 0.0);
             act.forward = 0.0;
             out = Some(act);
@@ -1452,7 +1470,8 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
     out
 }
 
-fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: f64, held: Actions) -> Option<Actions> {
+fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, ring: impl Into<cubarium_voxel::WrapM> + Copy, held: Actions) -> Option<Actions> {
+    let ring = ring.into();
     let a = *fauna.me;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
@@ -1534,13 +1553,14 @@ fn arboreal_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>,
 /// `p` holds by tremor from its latest sensing (within the perception's stagger), split
 /// `[left, right]` of its heading. A grazer's or a kin's footfall is not in it: the record
 /// tracks only kin, prey and threats, and only a threat's counts.
-pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: f64) -> [f64; 2] {
+pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> [f64; 2] {
+    let ring = ring.into();
     let window = config.perception.stagger_ticks();
     let (fx, fz) = a.pose.forward();
     let (rx, rz) = (fz, -fx);
     let mut out = [0.0, 0.0];
     for t in p.tracks().iter().filter(|t| t.class == class::THREAT && t.modes & TREMOR != 0 && now.saturating_sub(t.tick) <= window) {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         let side = dx * rx + dz * rz;
         if side > 0.0 {
             out[1] += t.felt;
@@ -1556,7 +1576,8 @@ pub(crate) fn threat_tremor(config: &FaunaConfig, a: &Animal, p: &Percept, now: 
 
 /// **The freeze** (module note, FROZEN-PREY): on its hunters' footfall
 /// ([`threat_tremor`]) only.
-fn freeze_own(fauna: &mut crate::own::Own<'_>, _i: usize, ring: f64) -> Option<Actions> {
+fn freeze_own(fauna: &mut crate::own::Own<'_>, _i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let a = *fauna.me;
     let founder = a.founder?;
     let vg = crate::temperament::Dials::of(&fauna.config, &a).vigilance(&fauna.config.founder(founder).vigilance);
@@ -1686,7 +1707,8 @@ pub fn opened(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> bool {
 /// with a hunker is pried at by the awake, grown hunters of it in contact, and resists; at
 /// progress 1 it is turned over (open for `opened_s`). The readouts: hunkered ticks, worked
 /// ticks and the members working, opens.
-pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: f64) {
+pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+    let ring = ring.into();
     let now = fauna.tick;
     let dt = cubarium_voxel::DT;
     let worked: Vec<(usize, Founder)> = fauna
@@ -1709,7 +1731,7 @@ pub(crate) fn pry(fauna: &mut crate::live::Cx<'_>, ring: f64) {
                 continue;
             }
             let Some(of) = o.founder else { continue };
-            let (dx, dz) = crate::pose::wrapped_delta(p.pose.x, p.pose.z, o.pose.x, o.pose.z, ring);
+            let (dx, dz) = ring.delta((p.pose.x, p.pose.z), (o.pose.x, o.pose.z));
             let d = (dx * dx + dz * dz).sqrt();
             if of == f {
                 if o.hunkered && d <= hk.ring_m {

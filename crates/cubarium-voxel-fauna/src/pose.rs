@@ -5,7 +5,7 @@
 //! follows the pose's column. Forward and turn effort move `x`/`z`/`heading`, and the
 //! receptors sample at sub-voxel positions.
 //!
-//! `x` is wrapped by the world width and `z` runs `0..depth`; both are in metres from the
+//! `x` wraps by the world width; `z` wraps on a torus and is bounded on a ring; both are in metres from the
 //! origin of the voxel grid, with voxel centres at `(i + 0.5) · voxel_m`. Heading is
 //! measured from **+z** (into the habitat, away from the camera) and rotates toward +x, so
 //! the forward unit vector is `(sin h, cos h)`.
@@ -55,14 +55,13 @@ impl Pose {
     /// or `z` falls outside `0..depth` — a pose off the strip's front or back is rejected,
     /// never clamped onto a ground row.
     pub fn column(&self, voxel_m: f64, depth: u32) -> Option<(i64, u32)> {
-        if !self.is_finite() || !(voxel_m > 0.0) {
-            return None;
-        }
-        let z = (self.z / voxel_m).floor();
-        if z < 0.0 || z >= depth as f64 {
-            return None;
-        }
-        Some(((self.x / voxel_m).floor() as i64, z as u32))
+        self.column_in(voxel_m, cubarium_voxel::Wrap { width: 1, depth, wrap_z: false })
+    }
+
+    /// The pose's column, with the world's topology. X stays unwrapped for column queries.
+    pub fn column_in(&self, voxel_m: f64, wrap: cubarium_voxel::Wrap) -> Option<(i64, u32)> {
+        if !self.is_finite() || !(voxel_m > 0.0) { return None; }
+        Some(((self.x / voxel_m).floor() as i64, wrap.z((self.z / voxel_m).floor() as i64)?))
     }
 
     /// The forward unit vector `(sin h, cos h)`.
@@ -77,17 +76,10 @@ impl Pose {
     }
 }
 
-/// `(to − from)` in metres on the ring: `x` the short way round a ring `ring_m` long, `z`
-/// as it is.
-pub(crate) fn wrapped_delta(from_x: f64, from_z: f64, to_x: f64, to_z: f64, ring_m: f64) -> (f64, f64) {
-    let mut dx = to_x - from_x;
-    if ring_m > 0.0 && ring_m.is_finite() {
-        dx = dx.rem_euclid(ring_m);
-        if dx > 0.5 * ring_m {
-            dx -= ring_m;
-        }
-    }
-    (dx, to_z - from_z)
+/// Compatibility entry point for the route half and ring-only callers. World-aware
+/// paths pass `WrapM`; scalar x periods describe a ring. Uses CORE's exact delta.
+pub(crate) fn wrapped_delta(from_x: f64, from_z: f64, to_x: f64, to_z: f64, wrap: impl Into<cubarium_voxel::WrapM>) -> (f64, f64) {
+    wrap.into().delta((from_x, from_z), (to_x, to_z))
 }
 
 #[cfg(test)]

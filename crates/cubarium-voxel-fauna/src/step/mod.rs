@@ -367,7 +367,7 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         bodies.lane(fauna, |fauna| {
             // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
             let kicks = crate::kick::advance(fauna, &view, seed);
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
+            let ring = view.config.wrap_m();
             // HUNKER: the pack's work on its hunkered prey, before this tick's strikes land.
             crate::vigil::pry(fauna, ring);
             for hit in hits {

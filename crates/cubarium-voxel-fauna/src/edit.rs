@@ -285,7 +285,7 @@ impl FaunaCore {
                 }
                 let r = shape.footprint_radius();
                 let zc = (f64::from(site.z) + 0.5) * v;
-                if zc + 1e-9 < r || zc > f64::from(c.depth) * v - r + 1e-9 {
+                if !c.topology.wraps_z() && (zc + 1e-9 < r || zc > f64::from(c.depth) * v - r + 1e-9) {
                     return Err("too near the world's edge for its body".into());
                 }
                 if !crate::disc_clear_on_face(view, &shape, site, phys.step_limits(v)) {
@@ -327,13 +327,13 @@ impl FaunaCore {
             Group::New => Ok(Some(None)),
             Group::Auto => {
                 let v = view.config.voxel_m;
-                let ring = f64::from(view.config.width) * v;
+                let ring = view.config.wrap_m();
                 let (sx, sz) = crate::pack_centre(site, v);
                 let mut best: Option<(f64, u64)> = None;
                 for p in self.packs.iter().filter(|p| p.lineage == founder) {
                     let (dx, dz) = {
                         let (px, pz) = crate::pack_centre(p.den, v);
-                        crate::pose::wrapped_delta(sx, sz, px, pz, ring)
+                        ring.delta((sx, sz), (px, pz))
                     };
                     let d = dx.hypot(dz);
                     if best.is_none_or(|(b, bid)| d < b || (d == b && p.id < bid)) {
@@ -359,7 +359,8 @@ impl crate::live::Cx<'_> {
     }
 
     /// **The host a rider placed near `(x, z)` would hold** (the hatching rule, module note).
-    fn host_near(&self, lineage: Founder, rider_body: f64, (x, z): (f64, f64), ring: f64) -> Option<u64> {
+    fn host_near(&self, lineage: Founder, rider_body: f64, (x, z): (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<u64> {
+        let ring = ring.into();
         let radius = self.config.parasite_attach_radius_m;
         let most = self.config.parasite_max_per_host as usize;
         let mut best: Option<(f64, u64)> = None;
@@ -367,7 +368,7 @@ impl crate::live::Cx<'_> {
             if a.founder == Some(lineage) || a.attached.is_some() {
                 continue;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(x, z, a.pose.x, a.pose.z, ring);
+            let (dx, dz) = ring.delta((x, z), (a.pose.x, a.pose.z));
             let d = dx.hypot(dz);
             if d > radius || best.is_some_and(|(b, _)| d >= b) {
                 continue;
@@ -426,8 +427,8 @@ impl crate::live::Cx<'_> {
             (BodyStage::Rider, Spot::Aloft(_)) => return Err("a rider is placed near its host's face".into()),
             _ => self.stance(&view, founder, body, spot, spec.heading_rad)?,
         };
-        let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let _v = view.config.voxel_m;
+        let ring = view.config.wrap_m();
         let host = if spec.stage == BodyStage::Rider {
             Some(self.host_near(founder, body, (stance.pose.x, stance.pose.z), ring).ok_or_else(|| {
                 format!(
@@ -1003,19 +1004,14 @@ impl FaunaCore {
         let (fx, fz) = host.pose.forward();
         // Left, right, behind, in front of the heading, as (dx, dz) unit vectors.
         let sides = [(fz, -fx), (-fz, fx), (-fx, -fz), (fx, fz)];
-        let ring = f64::from(c.width) * v;
+        let ring = c.wrap_m();
         let mut d = start.max(v);
         while d <= DROP_OFF_REACH_M.max(start) + 1e-9 {
             for (sx, sz) in sides {
-                let x = (host.pose.x + sx * d).rem_euclid(ring);
+                let x = (host.pose.x + sx * d).rem_euclid(ring.x_m);
                 let z = host.pose.z + sz * d;
-                if !(z >= 0.0) {
-                    continue;
-                }
+                let Some((x, z)) = c.wrap_m().canon(x, z) else { continue };
                 let (cx, cz) = ((x / v).floor() as i64, (z / v).floor() as u32);
-                if cz >= c.depth {
-                    continue;
-                }
                 let Ok(cx) = u32::try_from(cx.rem_euclid(i64::from(c.width))) else {
                     continue;
                 };
