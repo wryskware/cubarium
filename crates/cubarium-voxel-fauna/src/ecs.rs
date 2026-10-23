@@ -734,7 +734,8 @@ impl<'a> ExtView<'a> {
     /// [`crate::vigil`]), each `(threat id, x, z)` in metres, nearest first. Empty for a body
     /// with no percept, or none. `now` is the tick, `ring` the ring's circumference and `vm` the
     /// voxel edge, metres. A read: nothing is sensed for it.
-    pub fn threats(&self, config: &crate::FaunaConfig, id: u64, now: u64, ring: f64, vm: f64) -> Vec<(u64, f64, f64)> {
+    pub fn threats(&self, config: &crate::FaunaConfig, id: u64, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, vm: f64) -> Vec<(u64, f64, f64)> {
+        let ring = ring.into();
         let Ok(k) = self.rows.binary_search_by_key(&id, |a| a.id) else { return Vec::new() };
         let seen = crate::side::SideSeen::frozen(self.side);
         let Some(p) = seen.percepts().get(&id) else { return Vec::new() };

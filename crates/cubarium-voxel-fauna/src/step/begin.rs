@@ -22,6 +22,7 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     let tick = fauna.tick;
     let view = world.view();
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
+    fauna.world_wrap = Some(view.config.wrap_m());
     let seed = view.config.seed;
     // Dusk (the egg bank's hour, predation §2.13): the tick the world's daylight first
     // falls below the day line, with the clock on.

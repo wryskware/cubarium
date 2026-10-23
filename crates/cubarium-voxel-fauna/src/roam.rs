@@ -329,7 +329,8 @@ fn lost_ticks(y: &Young, k: f64) -> u64 {
 
 /// Why body `i`'s excursion `e` ends now, if it does (module note), from its own record and
 /// calls; `k` its roam.
-fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Young, k: f64, ring: f64) -> Option<End> {
+fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Young, k: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<End> {
+    let ring = ring.into();
     let a = &fauna.animal(i);
     let heard = fauna.layer().heard(a.id);
     if heard.iter().any(|r| r.relation == 1 && r.tick >= e.since) {
@@ -341,7 +342,7 @@ fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Y
     if !senses_class(fauna, a.id, class::KIN) && fauna.layer().tick.saturating_sub(e.kin_tick) >= lost_ticks(y, k) {
         return Some(End::LostSight);
     }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (e.x, e.z));
     if dx.hypot(dz) <= y.arrive_m.max(0.0) {
         return Some(End::Arrived);
     }
@@ -354,7 +355,8 @@ fn ends<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, e: &Excursion, y: &Y
 /// **Set off** (module note): the goal body `i` picks, from its own record — a food or another
 /// animal it senses, or an unvisited place `excursion_m` off away from its mother (where it
 /// senses her; else along a heading drawn at random) — each candidate alike.
-fn pick<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, y: &Young, rng: &mut cubarium_voxel::KeyedRng, ring: f64) -> Excursion {
+fn pick<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, y: &Young, rng: &mut cubarium_voxel::KeyedRng, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Excursion {
+    let ring = ring.into();
     let a = &fauna.animal(i);
     let now = fauna.layer().tick;
     let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
@@ -370,7 +372,7 @@ fn pick<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, y: &Young, rng: &mut
     }
     // An unvisited place: away from its mother, give or take a quarter turn.
     let away = crate::nurse::mother_track(fauna, i).map(|m| {
-        let (dx, dz) = crate::pose::wrapped_delta(m.x, m.z, a.pose.x, a.pose.z, ring);
+        let (dx, dz) = ring.delta((m.x, m.z), (a.pose.x, a.pose.z));
         dx.atan2(dz)
     });
     let u = rng.unit();
@@ -379,7 +381,7 @@ fn pick<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, y: &Young, rng: &mut
         None => u * std::f64::consts::TAU,
     };
     let m = y.excursion_m.max(0.0);
-    let px = (a.pose.x + m * heading.sin()).rem_euclid(ring.max(f64::EPSILON));
+    let px = (a.pose.x + m * heading.sin()).rem_euclid(ring.x_m.max(f64::EPSILON));
     options.push((Goal::Place, 0, px, a.pose.z + m * heading.cos(), a.pose.y_m));
     let k = ((rng.unit() * options.len() as f64) as usize).min(options.len() - 1);
     let (goal, track, x, z, y_m) = options[k];
@@ -397,12 +399,14 @@ pub(crate) fn subject(e: &Excursion) -> crate::intent::Subject {
 /// chance for its roam; returns the walk toward its goal while one is under way. `period_s`
 /// is its controller period.
 #[cfg(test)]
-pub(crate) fn excursion(fauna: &mut crate::Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+pub(crate) fn excursion(fauna: &mut crate::Fauna, i: usize, calm: bool, period_s: f64, seed: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<crate::Actions> {
+    let ring = ring.into();
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| excursion_own(o, calm, period_s, seed, ring)))
 }
 
 /// [`excursion`] for the deciding body ([`crate::own`]).
-pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_s: f64, seed: u64, ring: f64) -> Option<crate::Actions> {
+pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_s: f64, seed: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<crate::Actions> {
+    let ring = ring.into();
     use crate::own::side;
     let i = fauna.i;
     let a = *fauna.me;
@@ -440,7 +444,7 @@ pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_
             return None;
         }
         side!(fauna, excursions).insert(e);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (e.x, e.z));
         return Some(crate::vigil::head(&a, dx.atan2(dz), 1.0, 0.0));
     }
     // Setting off: calm, resting not, kin in sense and no threat.
@@ -457,14 +461,15 @@ pub(crate) fn excursion_own(fauna: &mut crate::own::Own<'_>, calm: bool, period_
     let goal = e.goal as usize;
     fauna.claim(move |fz| fz.roam_tally[f.index()].started[goal] += 1);
     side!(fauna, excursions).insert(e);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (e.x, e.z));
     Some(crate::vigil::head(&a, dx.atan2(dz), 1.0, 0.0))
 }
 
 /// **The mother comes** (module note) for heuristic body `i`: the walk to where its own
 /// young's distress call came from, while the record is younger than the kind's `heed_s` and
 /// it is farther than its calls' `arrive_m`; `None` else. Reads its own call records only.
-pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: f64) -> Option<(crate::Actions, crate::calls::CallRecord)> {
+pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<(crate::Actions, crate::calls::CallRecord)> {
+    let ring = ring.into();
     let a = fauna.animal(i);
     let f = a.founder?;
     let t = fauna.layer().core().config.founder(f).calls;
@@ -477,7 +482,7 @@ pub(crate) fn answer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, rin
         .filter(|r| r.kind == 1 && r.relation == 2 && now.saturating_sub(r.tick) as f64 * DT <= t.heed_s[1])
         .max_by_key(|r| r.tick)
         .copied()?;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, r.x, r.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (r.x, r.z));
     if dx.hypot(dz) <= t.arrive_m.max(0.0) {
         return None;
     }

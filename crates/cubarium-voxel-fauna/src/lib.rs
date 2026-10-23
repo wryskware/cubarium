@@ -3522,7 +3522,9 @@ pub struct Dispersal {
 ///
 /// Shared by dispersal (a loftstrider-style lineage's group is its herd) and the editor's
 /// `thin` (herds are kept whole).
-pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: f64) -> Vec<usize> {
+pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: impl Into<cubarium_voxel::WrapM>) -> Vec<usize> {
+    let wrap = ring_m.into();
+    let ring_m = wrap.x_m;
     let n = bodies.len();
     let mut label: Vec<usize> = (0..n).collect();
     fn root(label: &mut [usize], mut i: usize) -> usize {
@@ -3535,7 +3537,8 @@ pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: f64) -> Vec<usize
     for i in 0..n {
         for j in i + 1..n {
             let dx = (bodies[i].pose.x - bodies[j].pose.x).rem_euclid(ring_m);
-            if dx.min(ring_m - dx).hypot(bodies[i].pose.z - bodies[j].pose.z) <= comfort_m {
+            let dz = if wrap.z_m > 0.0 { wrap.delta((bodies[j].pose.x, bodies[j].pose.z), (bodies[i].pose.x, bodies[i].pose.z)).1 } else { bodies[i].pose.z - bodies[j].pose.z };
+            if dx.min(ring_m - dx).hypot(dz) <= comfort_m {
                 let (a, b) = (root(&mut label, i), root(&mut label, j));
                 // The smaller index is the root, so a herd's label is its first body.
                 label[a.max(b)] = a.min(b);
@@ -4517,7 +4520,7 @@ pub(crate) fn tremor_among(config: &FaunaConfig, animals: live::Seen<'_>, view: 
     let Some(o) = animals.index_of(observer).map(|k| animals.at(k)) else {
         return [0.0, 0.0];
     };
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let (fx, fz) = o.pose.forward();
     let (rx, rz) = (fz, -fx);
     let mut out = [0.0, 0.0];
@@ -4526,7 +4529,7 @@ pub(crate) fn tremor_among(config: &FaunaConfig, animals: live::Seen<'_>, view: 
         if a.id == observer || !(a.speed_m_s > 0.0) || anchored(a) {
             continue;
         }
-        let (dx, dz) = pose::wrapped_delta(o.pose.x, o.pose.z, a.pose.x, a.pose.z, ring);
+        let (dx, dz) = ring.delta((o.pose.x, o.pose.z), (a.pose.x, a.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > cfg.tremor_radius_m {
             continue;
@@ -5167,6 +5170,9 @@ pub struct FaunaCore {
     /// exact death readouts that need cover geometry. Runtime cache, never saved.
     #[serde(skip)]
     world_geometry: Option<(f64, f64)>,
+    /// Topology for geometry queries without a world view. Runtime only.
+    #[serde(skip)]
+    world_wrap: Option<cubarium_voxel::WrapM>,
     tick: u64,
     /// **The anchored bodies set aside for the tick's shared phases** (COLONY C1,
     /// [`step::set_anchored_aside`]): from the start of [`step::begin`] until the colony
@@ -6136,6 +6142,11 @@ pub enum FeastEnd {
 }
 
 impl FaunaCore {
+    /// Cached world topology, with the legacy geometry cache as the ring fallback.
+    pub(crate) fn geometry_wrap(&self) -> cubarium_voxel::WrapM {
+        self.world_wrap.unwrap_or_else(|| cubarium_voxel::WrapM::from(self.world_geometry.map_or(f64::INFINITY, |(r, _)| r)))
+    }
+
     /// The layer's read surface ([`Fauna::view`]) over `animals` (ECS-S8b: a stage's frozen
     /// roster, [`ecs::Bodies::roster`]).
     pub(crate) fn view_of<'a>(&'a self, animals: &'a [Animal]) -> FaunaView<'a> {
@@ -6959,6 +6970,7 @@ impl FaunaCore {
         Ok(FaunaCore {
             config: std::sync::Arc::new(config),
             world_geometry: None,
+            world_wrap: None,
             tick: 0,
             anchored_aside: Vec::new(),
             colony_events: Vec::new(),
@@ -7785,6 +7797,7 @@ impl Fauna {
         let view = world.view();
         let v = view.config.voxel_m;
         self.world_geometry = Some((f64::from(view.config.width) * v, v));
+        self.world_wrap = Some(view.config.wrap_m());
         let fv = flora.view();
         if let larva::LarvaHost::Stand(id) = host {
             fv.stands.iter().find(|s| s.id == id).filter(|s| larva::stand_hosts(&fv, s))?;
@@ -8634,6 +8647,7 @@ impl live::Apply<'_> {
         }
         let view = world.view();
         self.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
+        self.world_wrap = Some(view.config.wrap_m());
         // A founder body is introduced under its **own** physiology: thresholds,
         // densities and tissue mineral content come from the founder table, not from
         // the placeholder species it shares a [`Species`] tag with.
@@ -8779,3 +8793,6 @@ crate::memory::owner!(ActionTap { vectors [] maps [] fields [streams, decisions,
 cubarium_voxel::heap_struct!(TapSample { observation });
 cubarium_voxel::heap_struct!(TapDecision { prep });
 cubarium_voxel::heap_struct!(Ledge {});
+
+#[cfg(test)]
+mod wrap_port_tests;

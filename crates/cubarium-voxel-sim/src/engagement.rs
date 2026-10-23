@@ -310,15 +310,13 @@ struct RoamRead {
 }
 
 /// The calf's distance to its mother now, metres on the ring (`None`: either gone).
-fn calf_to_mother(fauna: &cubarium_voxel_fauna::Fauna, calf: Option<u64>, ring: f64) -> Option<f64> {
+fn calf_to_mother(fauna: &cubarium_voxel_fauna::Fauna, calf: Option<u64>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<f64> {
+    let ring = ring.into();
     let view = fauna.view();
     let c = view.animal(calf?)?;
     let m = view.animal(c.mother?)?;
-    let mut dx = (m.pose.x - c.pose.x).rem_euclid(ring);
-    if dx > 0.5 * ring {
-        dx -= ring;
-    }
-    Some(dx.hypot(m.pose.z - c.pose.z))
+    let (dx, dz) = ring.delta((c.pose.x, c.pose.z), (m.pose.x, m.pose.z));
+    Some(dx.hypot(dz))
 }
 
 /// Offsets along a row, centred on its middle, for bodies of radii `radii` in order, each
@@ -699,7 +697,7 @@ impl Episode {
         // YOUNG-ROAM: the calf's excursions, its bleats and its mother's coming.
         {
             let w = self.sim.world().config();
-            let ring = f64::from(w.width) * w.voxel_m;
+            let ring = w.wrap_m();
             let calf_mother = self.calf.and_then(|c| fauna.view().animal(c)).and_then(|c| c.mother);
             if let Some(c) = self.calf {
                 if matches!(fauna.steer_of(c), Some(cubarium_voxel_fauna::Steer::Explore)) {
@@ -716,11 +714,8 @@ impl Episode {
             // From the calf's bleat point to its mother, now.
             let to_point = |x: f64, z: f64| -> Option<f64> {
                 let m = fauna.view().animal(calf_mother?)?;
-                let mut dx = (m.pose.x - x).rem_euclid(ring);
-                if dx > 0.5 * ring {
-                    dx -= ring;
-                }
-                Some(dx.hypot(m.pose.z - z))
+                let (dx, dz) = ring.delta((x, z), (m.pose.x, m.pose.z));
+                Some(dx.hypot(dz))
             };
             let bleats = fauna.roam_tally(Founder::Loftstrider).bleats;
             if bleats > self.roam.bleats_seen {
@@ -783,7 +778,7 @@ impl Episode {
                     if self.calf == Some(target) {
                         self.calf_chases += 1;
                         let w = self.sim.world().config();
-                        let ring = f64::from(w.width) * w.voxel_m;
+                        let ring = w.wrap_m();
                         if let Some(d) = calf_to_mother(self.sim.fauna(), self.calf, ring) {
                             self.roam.chase_from_mother_m.push(d);
                         }

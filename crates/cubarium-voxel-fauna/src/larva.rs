@@ -1140,7 +1140,7 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
         return 0.0;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let bodies: Vec<(f64, f64)> =
         animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
     if bodies.is_empty() {
@@ -1150,7 +1150,7 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
         bodies
             .iter()
             .map(|&(bx, bz)| {
-                let (dx, dz) = crate::pose::wrapped_delta(bx, bz, x, z, ring);
+                let (dx, dz) = ring.delta((bx, bz), (x, z));
                 dx.hypot(dz)
             })
             .fold(f64::INFINITY, f64::min)

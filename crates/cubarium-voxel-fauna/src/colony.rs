@@ -332,10 +332,11 @@ fn host_leaf(fv: &FloraView<'_>, vines: &BTreeMap<VineId, f64>, host: LarvaHost)
 }
 
 /// Wrapped horizontal distance between two sites' column centres, metres (`x` wraps).
-fn site_distance(a: Site, b: Site, voxel_m: f64, ring: f64) -> f64 {
-    let dx = ((f64::from(a.x) - f64::from(b.x)) * voxel_m).rem_euclid(ring.max(f64::MIN_POSITIVE));
-    let dx = dx.min(ring - dx).max(0.0);
-    let dz = (f64::from(a.z) - f64::from(b.z)) * voxel_m;
+fn site_distance(a: Site, b: Site, voxel_m: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let dx = ((f64::from(a.x) - f64::from(b.x)) * voxel_m).rem_euclid(ring.x_m.max(f64::MIN_POSITIVE));
+    let dx = dx.min(ring.x_m - dx).max(0.0);
+    let dz = if ring.z_m > 0.0 { ring.delta((0.0, f64::from(b.z) * voxel_m), (0.0, f64::from(a.z) * voxel_m)).1 } else { (f64::from(a.z) - f64::from(b.z)) * voxel_m };
     dx.hypot(dz)
 }
 
@@ -376,8 +377,9 @@ fn nearest_unguarded(
     from: Site,
     t: &ColonyTable,
     voxel_m: f64,
-    ring: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
 ) -> Option<LarvaHost> {
+    let ring = ring.into();
     targets
         .iter()
         .filter(|(h, _, _)| !guarded.contains(h))
@@ -397,8 +399,9 @@ fn territories(
     hosts: impl IntoIterator<Item = (LarvaHost, Site)>,
     t: &ColonyTable,
     voxel_m: f64,
-    ring: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
 ) -> BTreeMap<LarvaHost, u64> {
+    let ring = ring.into();
     let mut out = BTreeMap::new();
     for (k, s) in hosts {
         let owner = nests.iter().filter(|n| n.1 == k).map(|n| n.0).min().or_else(|| {
@@ -434,7 +437,7 @@ fn territories(
 fn hunts(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, skip: &BTreeSet<u64>) -> Vec<(usize, Vec<(LarvaHost, f64)>)> {
     let fauna = &fauna.see();
     let Some(geometry) = fauna.world_geometry else { return Vec::new() };
-    hunt_core(&fauna.config, fauna.larvae.hosts(), || fauna.animals.iter(), fv, geometry, skip)
+    hunt_core(&fauna.config, fauna.larvae.hosts(), || fauna.animals.iter(), fv, (fauna.geometry_wrap(), geometry.1), skip)
         .into_iter()
         .filter(|c| !c.reach.is_empty())
         .map(|c| (c.index, c.reach.iter().map(|r| (r.host, r.h)).collect()))
@@ -470,9 +473,10 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
     larvae: impl Iterator<Item = (&'b LarvaHost, &'b crate::larva::HostLarvae)>,
     animals: impl Fn() -> I,
     fv: &FloraView<'_>,
-    (ring, v): (f64, f64),
+    (ring, v): (impl Into<cubarium_voxel::WrapM> + Copy, f64),
     skip: &BTreeSet<u64>,
 ) -> Vec<Hunt> {
+    let ring = ring.into();
     let t = config.colony;
     let a_s = t.attack_m2_per_h.max(0.0) / 3600.0;
     let th = t.handling_s.max(0.0);
@@ -558,7 +562,7 @@ pub struct Hunted {
 /// Cost: one pass over hosts × colonies for the territories, plus each colony's own reach.
 pub fn grounds(fauna: &crate::FaunaView<'_>, flora: &FloraView<'_>, world: &VoxelView<'_>) -> Vec<Ground> {
     let v = world.config.voxel_m;
-    let geometry = (f64::from(world.config.width) * v, v);
+    let geometry = (world.config.wrap_m(), v);
     let animals = fauna.animals;
     let mut out: Vec<Ground> = hunt_core(fauna.config, fauna.larvae.hosts(), || animals.iter(), flora, geometry, &BTreeSet::new())
         .into_iter()
@@ -642,7 +646,7 @@ fn pool_full(t: &ColonyTable, pool: f64) -> bool {
 
 /// **What the samples read of the world**, once per colony step.
 struct Scene {
-    ring: f64,
+    ring: cubarium_voxel::WrapM,
     v: f64,
     /// The longest horizontal distance in the world (a bud target's proximity reference with
     /// `bud_range_m` 0).
@@ -665,7 +669,7 @@ impl Scene {
     fn of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>, lost: &BTreeSet<u64>) -> Scene {
         let fauna = &fauna.see();
         let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let ring = view.config.wrap_m();
         let vines = vine_leaf(fv);
         let mut hosts: BTreeMap<LarvaHost, Site> = BTreeMap::new();
         for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
@@ -687,7 +691,7 @@ impl Scene {
         Scene {
             ring,
             v,
-            span: (0.5 * ring).hypot(f64::from(view.config.depth) * v),
+            span: (0.5 * ring.x_m).hypot(f64::from(view.config.depth) * v),
             hosts,
             targets: guardable(fv, t, &vines),
             guarded: guarded.clone(),
@@ -779,7 +783,7 @@ fn observe(
         .iter()
         .filter(|b| b.founder == Some(Founder::Seedporter))
         .filter(|b| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.pose.x, b.pose.z, scene.ring);
+            let (dx, dz) = scene.ring.delta((a.pose.x, a.pose.z), (b.pose.x, b.pose.z));
             dx.hypot(dz) <= SEEDPORTER_ON_HOST_M
         })
         .count();
@@ -1026,8 +1030,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     }
     let dt = s as f64 * DT;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    fauna.world_geometry = Some((ring, v));
+    let ring = view.config.wrap_m();
+    fauna.world_geometry = Some((ring.x_m, v));
+    fauna.world_wrap = Some(ring);
     let t = fauna.config.colony;
     let core = fauna.config.founder(Founder::Colony).core;
     let n_tissue = core.n_tissue.max(0.0);
@@ -1326,7 +1331,7 @@ pub(crate) fn found(fauna: &mut crate::Fauna, world: &World, flora: &Flora) -> u
     let t = fauna.config.colony;
     let c = world.config();
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let fv = flora.view();
     let mut cands = guardable(&fv, &t, &vine_leaf(&fv));
     // Trees first (host order), then vines by leaf, leafiest first.
@@ -1540,7 +1545,8 @@ pub struct ColonyReach {
 pub fn reach_census(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>) -> ColonyReach {
     let fauna = &fauna.see();
     let mut r = ColonyReach::default();
-    let Some((ring, v)) = fauna.world_geometry else { return r };
+    let Some((_, v)) = fauna.world_geometry else { return r };
+    let ring = fauna.geometry_wrap();
     let t = fauna.config.colony;
     let m2 = t.leaf_m2_per_foliage.max(0.0);
     let nests: Vec<Site> = fauna.animals.iter().chain(fauna.anchored_aside.iter()).filter(|a| is_colony(a) && a.anchor.is_some()).map(|a| a.site).collect();

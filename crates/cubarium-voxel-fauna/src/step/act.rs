@@ -235,11 +235,11 @@ pub(super) fn act_serial(
     }
     // What the body did, for the senses of others (predation §2.2): its ground speed
     // this tick, and how long it has been still.
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let length = crate::body_of(&fauna.config, &fauna.animals[i]).map_or(v, |b| b.length_m);
     let still_speed = fauna.config.predation.still_speed_bl_per_s * length;
     let a = &mut fauna.animals[i];
-    let (dx, dz) = crate::pose::wrapped_delta(before.x, before.z, a.pose.x, a.pose.z, ring);
+    let (dx, dz) = ring.delta((before.x, before.z), (a.pose.x, a.pose.z));
     let speed = (dx * dx + dz * dz).sqrt() / DT;
     a.speed_m_s = if speed.is_finite() { speed } else { 0.0 };
     if a.speed_m_s > still_speed {
@@ -540,7 +540,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     // all leaves the site as it was.
     {
         let a = &mut o.me;
-        if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+        if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
             a.site = Site {
                 x: cx.rem_euclid(i64::from(view.config.width)) as u32,
                 y: standing_y,
@@ -690,7 +690,7 @@ fn flyer_motion_in(
     // FLUSH (HUNT-ESCAPE, `crate::flush`): a hunter sensed coming sends it off in a burst.
     let escape = {
         let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let ring = view.config.wrap_m();
         let calm = asleep || grounded || o.me.mobility.falling;
         let mut escape = crate::flush::step_own(o, flush, &flight, hunters, calm, v, ring);
         if escape.is_some_and(|e| e.takeoff) && o.me.mobility.mode == crate::MobilityMode::Perched {
@@ -991,9 +991,10 @@ pub(crate) fn jaw_of(x: f64, z: f64, heading: f64, length_m: f64, forward_fracti
 }
 
 /// The horizontal distance from `(px, pz)` to the segment `a → b`, `x` on the ring.
-pub(super) fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: f64) -> f64 {
-    let (bx, bz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, ring);
-    let (px, pz) = crate::pose::wrapped_delta(a.0, a.1, p.0, p.1, ring);
+pub(super) fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let (bx, bz) = ring.delta((a.0, a.1), (b.0, b.1));
+    let (px, pz) = ring.delta((a.0, a.1), (p.0, p.1));
     let len2 = bx * bx + bz * bz;
     let t = if len2 > 0.0 {
         ((px * bx + pz * bz) / len2).clamp(0.0, 1.0)
@@ -1020,8 +1021,8 @@ pub(super) fn meets_capsule(
     let Some(pg) = crate::body_of(config, prey) else {
         return false;
     };
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let reach = geometry.footprint_radius() + pg.footprint_radius();
     if segment_distance(jaw_from, jaw_to, (prey.pose.x, prey.pose.z), ring) > reach {
         return false;
@@ -1052,7 +1053,7 @@ pub(super) fn lunge_start_band(
         return false;
     }
     let v = view.config.voxel_m;
-    let Some((cx, cz)) = (crate::Pose { x: s.from_x, z: s.from_z, ..striker.pose }).column(v, view.config.depth) else {
+    let Some((cx, cz)) = (crate::Pose { x: s.from_x, z: s.from_z, ..striker.pose }).column_in(v, view.config.wrap()) else {
         return false;
     };
     let limits = config.founder(crate::Founder::Lanternjaw).step_limits(v);
@@ -1122,7 +1123,7 @@ pub(crate) fn prey_in_capsule(
         || (a.founder == Some(crate::Founder::Seedporter) && fauna.night.since_set_h.is_finite()) {
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let jaw = jaw_of(
         a.pose.x,
         a.pose.z,
@@ -1136,7 +1137,7 @@ pub(crate) fn prey_in_capsule(
         jaw.1 + reach * a.pose.heading_rad.cos(),
     );
     // The pack seam (R3): a pack member's window is its nearby adult packmates' body.
-    let window = crate::pack::window_body(fauna, i, ring);
+    let window = crate::pack::window_body(fauna, i, ring.x_m);
     // D2b: a patroller strikes only a prey its attack choice accepts this window.
     let choosy = fauna.config.hunt.patrol && (a.founder == Some(crate::Founder::Lanternjaw) && fauna.controllers.layer(a.id) == crate::Layer::Heuristic);
     // VH-TACTICS (§11.4): a tactics hound strikes its target, or a young body it substitutes.
@@ -1169,7 +1170,7 @@ pub(crate) fn prey_in_capsule(
         if !meets_capsule(&fauna.config, view, end, geometry, h, *from, *to, o) {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(jaw.0, jaw.1, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((jaw.0, jaw.1), (o.pose.x, o.pose.z));
         let d = dx * dx + dz * dz;
         if rule.as_ref().is_some_and(|r| r.target == Some(o.id)) {
             chosen = Some((d, o.id));
@@ -1187,11 +1188,11 @@ pub(crate) fn prey_in_capsule(
 /// between a hound and a calf. `None`: nothing comes before the prey.
 pub(super) fn first_in_sweep(config: &crate::FaunaConfig, view: &VoxelView<'_>, fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, geometry: &crate::Body, h: &crate::Hunter, from: (f64, f64), to: (f64, f64), prey: &Animal) -> Option<Animal> {
     let fauna = &fauna.see();
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (sx, sz) = crate::pose::wrapped_delta(from.0, from.1, to.0, to.1, ring);
+    let ring = view.config.wrap_m();
+    let (sx, sz) = ring.delta((from.0, from.1), (to.0, to.1));
     let len2 = sx * sx + sz * sz;
     let along = |o: &Animal| {
-        let (ox, oz) = crate::pose::wrapped_delta(from.0, from.1, o.pose.x, o.pose.z, ring);
+        let (ox, oz) = ring.delta((from.0, from.1), (o.pose.x, o.pose.z));
         if len2 > 0.0 { (ox * sx + oz * sz) / len2 } else { 0.0 }
     };
     let at = along(prey);
@@ -1241,7 +1242,7 @@ pub(super) fn advance_lunge(
             lunge,
         );
     }
-    if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+    if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
         a.site = Site {
             x: cx.rem_euclid(i64::from(view.config.width)) as u32,
             y: standing_y,
@@ -1350,8 +1351,8 @@ pub(super) fn strike_tick(
         Some(p) if h.lunge_blocks && meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p) => {
             match first_in_sweep(&fauna.config, view, fauna, &a, &geometry, &h, jaw_from, jaw_to, &p) {
                 Some(b) => {
-                    let ring = f64::from(view.config.width) * view.config.voxel_m;
-                    let window = crate::pack::window_body(fauna, i, ring);
+                    let ring = view.config.wrap_m();
+                    let window = crate::pack::window_body(fauna, i, ring.x_m);
                     fauna.ledger_mut().lunges_blocked += 1;
                     if crate::predation::is_prey_in_window(&fauna.config, &a, &b, window) {
                         Some(b)
@@ -1389,8 +1390,8 @@ pub(super) fn strike_tick(
         if contact {
             let pf = p.founder.expect("a prey has a lineage");
             let pp = *fauna.config.founder(pf);
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            let (dx, dz) = crate::pose::wrapped_delta(p.pose.x, p.pose.z, a.pose.x, a.pose.z, ring);
+            let ring = view.config.wrap_m();
+            let (dx, dz) = ring.delta((p.pose.x, p.pose.z), (a.pose.x, a.pose.z));
             let (fx, fz) = p.pose.forward();
             let from_rear = dx * fx + dz * fz < 0.0;
             let cap = pp.core.reserve_of(p.body);
@@ -1490,8 +1491,8 @@ pub(super) fn counter_answer(config: &crate::FaunaConfig, view: &VoxelView<'_>, 
         return None;
     }
     let pg = crate::body_of(config, prey)?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (dx, dz) = crate::pose::wrapped_delta(prey.pose.x, prey.pose.z, jaw_to.0, jaw_to.1, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((prey.pose.x, prey.pose.z), (jaw_to.0, jaw_to.1));
     if (dx * dx + dz * dz).sqrt() > pg.footprint_radius() + c.reach {
         return None;
     }
@@ -1598,7 +1599,7 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     if let (Departure::Killed { by }, Some(Founder::Browser)) = (cause, fauna.animals[j].founder) {
         let prey = &fauna.animals[j];
         let posture = if prey.body < fauna.config.founder(Founder::Browser).core.birth_body {
-            if fauna.world_geometry.is_some_and(|(ring, vm)| crate::vigil::sheltered(fauna, prey, ring, vm)) { 0 } else { 1 }
+            if fauna.world_geometry.is_some_and(|(_, vm)| crate::vigil::sheltered(fauna, prey, fauna.geometry_wrap(), vm)) { 0 } else { 1 }
         } else if prey.hunkered { 2 } else if fauna.percept(prey.id).is_some_and(|p| p.vigil.running(fauna.tick)) { 3 } else { 4 };
         fauna.ledger_mut().vigil.grazer_kills_by_posture[by.index()][posture] += 1;
     }
@@ -1751,7 +1752,7 @@ pub(super) fn attach(
     let a = *me;
     let r = geometry.footprint_radius();
     let headroom = geometry.headroom_voxels(v);
-    let Some((cx, cz)) = a.pose.column(v, c.depth) else {
+    let Some((cx, cz)) = a.pose.column_in(v, c.wrap()) else {
         return Attach::Nothing;
     };
     let cx = cx.rem_euclid(i64::from(c.width));
@@ -2103,7 +2104,7 @@ pub(super) fn founder_feed(
     }
     let (founder, pose, site_y, supported) = {
         let a = &fauna.animals[i];
-        let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) else {
+        let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) else {
             return false;
         };
         let cx = cx.rem_euclid(i64::from(view.config.width));

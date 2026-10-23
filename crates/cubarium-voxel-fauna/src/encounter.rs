@@ -114,7 +114,7 @@ pub fn mouth_columns_from_face(view: &VoxelView<'_>, face: Site, body: &Body) ->
             if dx > width / 2 {
                 dx -= width;
             }
-            let dz = i64::from(entry.1) - cz;
+            let dz = view.config.wrap().dz(cz, i64::from(entry.1));
             if dx.abs() <= half && dz.abs() <= half {
                 let at = (dz + half) as usize * side + (dx + half) as usize;
                 if !seen[at] {
@@ -217,15 +217,23 @@ pub fn layer_columns(
     let span = layer.radius_v.floor() as i64;
     let r2 = layer.radius_v * layer.radius_v;
     let mut out = Vec::new();
+    if c.topology.wraps_z() {
+        for z in c.wrap().z_span(stand.site.z, span as u32).iter() {
+            for x in c.wrap().x_span(stand.site.x, span as u32).iter() {
+                let dx = c.wrap().dx(i64::from(stand.site.x), i64::from(x));
+                let dz = c.wrap().dz(i64::from(stand.site.z), i64::from(z));
+                if (dx * dx + dz * dz) as f64 <= r2 { out.push((x, z)); }
+            }
+        }
+        return out;
+    }
     for dz in -span..=span {
         for dx in -span..=span {
             if (dx * dx + dz * dz) as f64 > r2 {
                 continue;
             }
             let z = i64::from(stand.site.z) + dz;
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(z) = c.wrap().z(z) else { continue; };
             let x = (i64::from(stand.site.x) + dx).rem_euclid(i64::from(c.width));
             out.push((x as u32, z as u32));
         }
@@ -267,15 +275,23 @@ pub fn crown_columns(fv: &FloraView<'_>, view: &VoxelView<'_>, stand: &Stand) ->
     let span = radius.floor() as i64;
     let r2 = radius * radius;
     let mut out = Vec::new();
+    if c.topology.wraps_z() {
+        for z in c.wrap().z_span(stand.site.z, span as u32).iter() {
+            for x in c.wrap().x_span(stand.site.x, span as u32).iter() {
+                let dx = c.wrap().dx(i64::from(stand.site.x), i64::from(x));
+                let dz = c.wrap().dz(i64::from(stand.site.z), i64::from(z));
+                if (dx * dx + dz * dz) as f64 <= r2 { out.push((x, z)); }
+            }
+        }
+        return out;
+    }
     for dz in -span..=span {
         for dx in -span..=span {
             if (dx * dx + dz * dz) as f64 > r2 {
                 continue;
             }
             let z = i64::from(stand.site.z) + dz;
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(z) = c.wrap().z(z) else { continue; };
             let x = (i64::from(stand.site.x) + dx).rem_euclid(i64::from(c.width));
             out.push((x as u32, z as u32));
         }
@@ -550,11 +566,14 @@ pub fn covering_arc(cols: &mut [u32], width: u32) -> u32 {
 /// Rows of a derived graph ([`RouteTerrain::graph`]) keep the order, less the dropped nodes.
 pub fn row_entry_key(i: Site, n: Site, width: u32, climb: bool) -> (u64, u8, u32) {
     let next = |a: u32| (a + 1) % width.max(1);
+    // Rows contain face-adjacent columns. A jump from the last z row to zero is +z;
+    // on a ring only the ordinary +1 case can occur. Torus depths are at least four.
+    let next_z = |from: u32, to: u32| to == from + 1 || (to == 0 && from > 1);
     if climb {
         let (p, q) = if i.y < n.y { (i, n) } else { (n, i) };
         let dir = if q.z == p.z {
             if q.x == next(p.x) { 0 } else { 1 }
-        } else if q.z > p.z {
+        } else if next_z(p.z, q.z) {
             2
         } else {
             3
@@ -563,7 +582,7 @@ pub fn row_entry_key(i: Site, n: Site, width: u32, climb: bool) -> (u64, u8, u32
     }
     if n.z == i.z && n.x == next(i.x) {
         (site_key(i), 0, n.y)
-    } else if n.x == i.x && n.z == i.z + 1 {
+    } else if n.x == i.x && next_z(i.z, n.z) {
         (site_key(i), 1, n.y)
     } else if i.z == n.z && i.x == next(n.x) {
         (site_key(n), 0, i.y)
@@ -1362,6 +1381,10 @@ impl RouteTerrain {
 }
 
 impl RouteGraph {
+    fn wrap(&self) -> cubarium_voxel::Wrap {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }
+    }
+
     /// The route graph of a founder lineage's adult body, its disc grown by `margin_m`
     /// ([`crate::FoundingConfig::clearance_margin_m`], as the founding's): the founding's
     /// and the habitat verdict's graph, nodes, edges and lines alike on the grown disc.
@@ -1436,7 +1459,7 @@ impl RouteGraph {
             .into_iter()
             .filter(|f| {
                 let z = (f64::from(f.z) + 0.5) * v;
-                z + 1e-9 >= body.footprint_radius() && z <= f64::from(c.depth) * v - body.footprint_radius() + 1e-9
+                c.topology.wraps_z() || (z + 1e-9 >= body.footprint_radius() && z <= f64::from(c.depth) * v - body.footprint_radius() + 1e-9)
             })
             .filter(|f| clear((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, f.y))
             .collect();
@@ -1453,9 +1476,7 @@ impl RouteGraph {
         for (i, f) in faces.iter().enumerate() {
             for (dx, dz) in [(1i64, 0i64), (0, 1)] {
                 let nz = i64::from(f.z) + dz;
-                if nz >= i64::from(c.depth) {
-                    continue;
-                }
+                let Some(nz) = c.wrap().z(nz) else { continue };
                 let nx = (i64::from(f.x) + dx).rem_euclid(i64::from(c.width)) as u32;
                 let (mx, mz) = ((f64::from(f.x) + 0.5 + dx as f64 / 2.0) * v, (f64::from(f.z) + 0.5 + dz as f64 / 2.0) * v);
                 for ny in f.y.saturating_sub(climb)..=f.y + climb {
@@ -1611,7 +1632,7 @@ impl RouteGraph {
             }
             let wade = view.water_depth_m(i64::from(x), y, z) <= phys.wade_depth_m(&body);
             let head = has_headroom(view, i64::from(x), y, z, room);
-            let edge = cz + 1e-9 >= r0 && cz <= f64::from(c.depth) * v - r0 + 1e-9;
+            let edge = c.topology.wraps_z() || (cz + 1e-9 >= r0 && cz <= f64::from(c.depth) * v - r0 + 1e-9);
             let clear_m = crate::body::pose_clear(view, cx, cz, y, r, room, step);
             let clear_0 = crate::body::pose_clear(view, cx, cz, y, r0, room, step);
             let pen_m = crate::body::pose_penetration(view, cx, cz, y, r, room, step);
@@ -1780,8 +1801,8 @@ impl RouteGraph {
                 let (cx, cz, rows) = (col(x), col(z), r.floor() as i64 + 1);
                 // A column costs about two faces of a scan: past that, scan the nodes.
                 let w = i64::from(self.width);
-                let (z0, z1) = (cz.saturating_sub(rows).max(0), cz.saturating_add(rows).min(i64::from(self.depth) - 1));
-                let cols: i64 = (z0..=z1).map(|z| span(z - cz)).filter(|&s| s >= 0).map(|s| s.saturating_mul(2).saturating_add(1).min(w)).sum();
+                let zs = self.wrap().z_interval(cz.saturating_sub(rows), cz.saturating_add(rows)).unwrap_or(cubarium_voxel::Span { start: 0, len: 0, n: self.depth, wraps: false });
+                let cols: i64 = zs.iter().map(|z| span(self.wrap().dz(cz, i64::from(z)))).filter(|&s| s >= 0).map(|s| s.saturating_mul(2).saturating_add(1).min(w)).sum();
                 if cols.saturating_mul(2) >= self.faces.len() as i64 {
                     out.extend(self.nodes());
                 } else {
@@ -1797,9 +1818,10 @@ impl RouteGraph {
     /// span), pushed onto `out` column by column.
     fn nodes_in_rows(&self, x: i64, z: i64, r: i64, span: impl Fn(i64) -> i64, out: &mut Vec<usize>) {
         let w = i64::from(self.width);
-        let (z0, z1) = (z.saturating_sub(r).max(0), z.saturating_add(r).min(i64::from(self.depth) - 1));
-        for cz in z0..=z1 {
-            let s = span(cz - z);
+        let Some(zs) = self.wrap().z_interval(z.saturating_sub(r), z.saturating_add(r)) else { return };
+        for cz in zs.iter() {
+            let cz = i64::from(cz);
+            let s = span(self.wrap().dz(z, cz));
             if s < 0 {
                 continue;
             }
@@ -1863,7 +1885,7 @@ impl RouteGraph {
             let f = self.faces[j];
             let dx = (i64::from(f.x) - i64::from(origin.x)).rem_euclid(w);
             let dx = if dx > w / 2 { dx - w } else { dx };
-            let dz = i64::from(f.z) - i64::from(origin.z);
+            let dz = self.wrap().dz(i64::from(origin.z), i64::from(f.z));
             (x0, x1, z0, z1) = (x0.min(dx), x1.max(dx), z0.min(dz), z1.max(dz));
             if x1 - x0 >= side || z1 - z0 >= side {
                 return false;
@@ -1898,7 +1920,7 @@ impl RouteGraph {
         radius: u32,
     ) -> Option<usize> {
         let side = Self::island_side(radius);
-        let ring = f64::from(self.width) * self.voxel_m;
+        let ring = self.wrap().metres(self.voxel_m);
         self.node_near_where(site, xz, radius, |f| {
             let Some(j) = self.face(f) else { return false };
             if self.island(j, side) {
@@ -1908,7 +1930,7 @@ impl RouteGraph {
                 return true;
             }
             let (cx, cz) = self.centre(j);
-            let (dx, dz) = crate::pose::wrapped_delta(xz.0, xz.1, cx, cz, ring);
+            let (dx, dz) = ring.delta((xz.0, xz.1), (cx, cz));
             let deep = view.water_depth_m(i64::from(f.x), f.y, f.z);
             crate::body::motor_walk(view, xz, (xz.0 + dx, xz.1 + dz), site.y, r, wade_m.max(deep), headroom, step) == Some(f.y)
         })
@@ -1921,14 +1943,12 @@ impl RouteGraph {
             return Some(i);
         }
         let v = self.voxel_m;
-        let ring = f64::from(self.width) * v;
+        let ring = self.wrap().metres(v);
         let (r, climb) = (i64::from(radius), i64::from(self.climb));
         let mut best: Option<(f64, usize)> = None;
         for dz in -r..=r {
             let nz = i64::from(site.z) + dz;
-            if nz < 0 || nz >= i64::from(self.depth) {
-                continue;
-            }
+            let Some(nz) = self.wrap().z(nz) else { continue; };
             for dx in -r..=r {
                 let nx = (i64::from(site.x) + dx).rem_euclid(i64::from(self.width)) as u32;
                 for dy in -climb..=climb {
@@ -1940,7 +1960,7 @@ impl RouteGraph {
                         continue;
                     };
                     let (cx, cz) = self.centre(j);
-                    let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, ring);
+                    let (ddx, ddz) = ring.delta((x, z), (cx, cz));
                     let d = ddx * ddx + ddz * ddz;
                     // PATH-S0: a tie goes to the lower key, not the lower index.
                     if best.is_none_or(|(b, bj)| d < b || (d == b && self.node_key(j) < self.node_key(bj))) {
@@ -2131,11 +2151,9 @@ impl RouteGraph {
             let (fx, fz) = centre(f);
             for (dx, dz) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
                 let nz = i64::from(f.z) + dz;
-                if nz < 0 || nz >= i64::from(self.depth) {
-                    continue;
-                }
+                let Some(nz) = self.wrap().z(nz) else { continue; };
                 let nx = (i64::from(f.x) + dx).rem_euclid(w);
-                if span(nx, i64::from(site.x)) > i64::from(max_cols) || (nz - i64::from(site.z)).abs() > i64::from(max_cols) {
+                if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {
                     continue;
                 }
                 let Some(ny) = view.nearest_support(nx, nz as u32, f.y, step.down, step.up) else {
@@ -2207,8 +2225,8 @@ impl RouteGraph {
 
     /// `to` brought within half the ring of `from` (the motor's walk does not wrap).
     fn toward(&self, from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
-        let ring = f64::from(self.width) * self.voxel_m;
-        let (dx, dz) = crate::pose::wrapped_delta(from.0, from.1, to.0, to.1, ring);
+        let ring = self.wrap().metres(self.voxel_m);
+        let (dx, dz) = ring.delta((from.0, from.1), (to.0, to.1));
         (from.0 + dx, from.1 + dz)
     }
 
@@ -2328,11 +2346,9 @@ impl RouteGraph {
             let (fx, fz) = centre(f);
             for (dx, dz) in dirs {
                 let nz = i64::from(f.z) + dz;
-                if nz < 0 || nz >= i64::from(self.depth) {
-                    continue;
-                }
+                let Some(nz) = self.wrap().z(nz) else { continue; };
                 let nx = (i64::from(f.x) + dx).rem_euclid(w);
-                if span(nx, i64::from(site.x)) > i64::from(max_cols) || (nz - i64::from(site.z)).abs() > i64::from(max_cols) {
+                if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {
                     continue;
                 }
                 let Some(ny) = view.nearest_support(nx, nz as u32, f.y, step.down, step.up) else {
@@ -2385,7 +2401,7 @@ impl RouteGraph {
             for (dx, dz) in dirs {
                 let col = |k: i64| -> Option<(i64, u32)> {
                     let z = i64::from(f.z) + dz * k;
-                    (z >= 0 && z < i64::from(self.depth)).then(|| ((i64::from(f.x) + dx * k).rem_euclid(w), z as u32))
+                    self.wrap().z(z).map(|z| ((i64::from(f.x) + dx * k).rem_euclid(w), z))
                 };
                 let Some((ex, ez)) = col(1) else { continue };
                 if view.nearest_support(ex, ez, f.y, step.down, step.up).is_some() {
@@ -2569,11 +2585,9 @@ impl RouteGraph {
             let (fx, fz) = centre(f);
             for (dx, dz) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
                 let nz = i64::from(f.z) + dz;
-                if nz < 0 || nz >= i64::from(self.depth) {
-                    continue;
-                }
+                let Some(nz) = self.wrap().z(nz) else { continue; };
                 let nx = (i64::from(f.x) + dx).rem_euclid(w);
-                if span(nx, i64::from(site.x)) > i64::from(max_cols) || (nz - i64::from(site.z)).abs() > i64::from(max_cols) {
+                if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {
                     continue;
                 }
                 let Some(ny) = view.nearest_support(nx, nz as u32, f.y, step.down, step.up) else {
@@ -2644,9 +2658,7 @@ impl RouteGraph {
             let (fx, fz) = centre(f);
             for (dx, dz) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
                 let nz = i64::from(f.z) + dz;
-                if nz < 0 || nz >= i64::from(self.depth) {
-                    continue;
-                }
+                let Some(nz) = self.wrap().z(nz) else { continue; };
                 let nx = (i64::from(f.x) + dx).rem_euclid(w);
                 let Some(ny) = view.nearest_support(nx, nz as u32, f.y, step.down, step.up) else {
                     continue;
@@ -2660,7 +2672,7 @@ impl RouteGraph {
                 if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
                     continue;
                 }
-                if span(nx, i64::from(site.x)) > i64::from(max_cols) || (nz - i64::from(site.z)).abs() > i64::from(max_cols) {
+                if span(nx, i64::from(site.x)) > i64::from(max_cols) || self.wrap().dz(i64::from(site.z), i64::from(nz)).abs() > i64::from(max_cols) {
                     return (false, pocket);
                 }
                 seen.insert(n, ());
@@ -2723,7 +2735,7 @@ impl RouteGraph {
         let h = |i: usize| -> u32 {
             let f = self.faces[i];
             let dx = (i64::from(f.x) - i64::from(g.x)).rem_euclid(w);
-            (dx.min(w - dx) + (i64::from(f.z) - i64::from(g.z)).abs()) as u32
+            (dx.min(w - dx) + self.wrap().dz(i64::from(g.z), i64::from(f.z)).abs()) as u32
         };
         if h(from) > max_steps {
             return None;
@@ -2767,7 +2779,7 @@ impl RouteGraph {
         let h = |i: usize| -> u32 {
             let f = self.faces[i];
             let dx = (i64::from(f.x) - i64::from(g.x)).rem_euclid(w);
-            (dx.min(w - dx) + (i64::from(f.z) - i64::from(g.z)).abs()) as u32
+            (dx.min(w - dx) + self.wrap().dz(i64::from(g.z), i64::from(f.z)).abs()) as u32
         };
         if h(from) > max_steps {
             return None;
@@ -2844,8 +2856,8 @@ impl RouteGraph {
     /// on ([`RouteGraph::walk_line`]); `None` when it is not walkable.
     fn line_end(&self, from: usize, (x0, z0): (f64, f64), (x1, z1): (f64, f64)) -> Option<usize> {
         let v = self.voxel_m;
-        let ring = f64::from(self.width) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(x0, z0, x1, z1, ring);
+        let ring = self.wrap().metres(v);
+        let (dx, dz) = ring.delta((x0, z0), (x1, z1));
         let len = (dx * dx + dz * dz).sqrt();
         let n = ((len / (0.5 * v)).ceil() as usize).max(1);
         let adj: &Csr = self.lines.as_deref().unwrap_or(&self.adj);
@@ -2909,7 +2921,7 @@ pub fn founding_faces(
         // radius (roster mechanics: a disc founded over the end could not move).
         .filter(|f| {
             let z = (f64::from(f.z) + 0.5) * v;
-            z + 1e-9 >= body.footprint_radius() && z <= f64::from(c.depth) * v - body.footprint_radius() + 1e-9
+            c.topology.wraps_z() || (z + 1e-9 >= body.footprint_radius() && z <= f64::from(c.depth) * v - body.footprint_radius() + 1e-9)
         })
         .filter(|f| clear((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, f.y))
         .collect();
@@ -2932,9 +2944,7 @@ pub fn founding_faces(
     for (i, f) in faces.iter().enumerate() {
         for (dx, dz) in [(1i64, 0i64), (0, 1)] {
             let nz = i64::from(f.z) + dz;
-            if nz >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(nz) = c.wrap().z(nz) else { continue };
             let nx = (i64::from(f.x) + dx).rem_euclid(i64::from(c.width)) as u32;
             // The midpoint between the two centres, unwrapped on x: the disc's lookups wrap.
             let (mx, mz) = (
@@ -3302,15 +3312,15 @@ impl RouteMap {
         diet: Diet,
     ) -> Vec<usize> {
         let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
-        let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
+        let width = i64::from(view.config.width);
         // No disc of the cell's covers reaches past this, at any size.
         let span = cell.stocks.iter().map(|s| cubarium_voxel_flora::reach_span(fv.config, s.species)).max().unwrap_or(0);
-        let (sx, sz) = (i64::from(cell.site.x), i64::from(cell.site.z));
+        let sx = i64::from(cell.site.x);
         let xs = (2 * span + 1).min(width);
         let mut judged: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
         let mut out = Vec::new();
         let mut cols = Vec::new();
-        for z in (sz - span).max(0)..=(sz + span).min(depth - 1) {
+        for z in view.config.wrap().z_span(cell.site.z, span as u32).iter() {
             for k in 0..xs {
                 let x = (sx - span.min((width - 1) / 2) + k).rem_euclid(width);
                 for &i in self.covering(x as u32, z as u32) {
