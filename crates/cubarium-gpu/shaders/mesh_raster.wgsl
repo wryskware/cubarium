@@ -3,12 +3,13 @@
 // sample (multisampled, 1, 4 or 8) stores which face texel it met, and `mesh_shade.wgsl`
 // shades those texels with the core's own functions.
 //
-// The visibility texel (rgba16uint, a sample):
+// The visibility texel (rgba16uint on rings, rgba32uint on a torus, a sample):
 //   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
 //   w:    1 (met terrain; 0 is sky) | k << 1 (the core's face numbering) | 16 (a stamped
-//         cell's face, MESH-GLYPHS) | (lap + 128) << 8
+//         cell's face, MESH-GLYPHS) | (lap + 128) << 8; on a torus (WRAP_Z) the high bits hold
+//         the laps' slot in x and z instead (`rcLapsOf`), z on its lap too
 // Depth is reversed (1 near, 0 far) for float precision over the long perspective rays.
 //
 // MESH-GLYPHS: the stamped cells' quads (their face k | 8, `mesher.rs`'s GLYPH_FACE) draw
@@ -26,7 +27,8 @@ struct RasterCam {
 @group(0) @binding(0) var<uniform> rc: RasterCam;
 
 struct Lap {
-    lap: vec4<f32>,      // x: which copy of the ring, whole laps of x
+    lap: vec4<f32>,      // x: which copy of the ring, whole laps of x; on a torus y: whole laps
+                         // of z, z: the pair's slot (`mesh_core::Laps::slot`)
 }
 @group(1) @binding(0) var<uniform> lapU: Lap;
 
@@ -42,7 +44,8 @@ struct VOut {
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) k: u32) -> VOut {
     var o: VOut;
-    let p = pos + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    var p = pos + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    if (WRAP_Z) { p.z += lapU.lap.y * rc.info.w; }
     var c = rc.vp * vec4(p, 1.0);
     c.z = c.w - c.z;
     o.pos = c;
@@ -81,8 +84,13 @@ fn mrSample(i: VOut) -> MrSample {
     var c = vec3<i32>(floor(i.p));
     c[a] = i32(round(i.p[a])) - select(0, 1, s.n[a] > 0);
     // A sample on a quad's outer edge stays in the quad's cells.
-    let lo = vec3(lap * ring, 0, 0);
-    let hi = vec3(lap * ring + ring - 1, i32(rc.info.z) - 1, i32(rc.info.w) - 1);
+    var lo = vec3(lap * ring, 0, 0);
+    var hi = vec3(lap * ring + ring - 1, i32(rc.info.z) - 1, i32(rc.info.w) - 1);
+    if (WRAP_Z) {
+        let depth = i32(rc.info.w);
+        lo.z = i32(lapU.lap.y) * depth;
+        hi.z = lo.z + depth - 1;
+    }
     s.c = clamp(c, lo, hi);
     return s;
 }
@@ -92,9 +100,15 @@ fn mrVis(i: VOut, s: MrSample, glyph: bool) -> vec4<u32> {
     let lap = i32(lapU.lap.x);
     let fu = clamp(i.p[s.ua] - f32(s.c[s.ua]), 0.0, 0.999);
     let fv = clamp(i.p[s.va] - f32(s.c[s.va]), 0.0, 0.999);
-    let cell = u32(s.c.x - lap * ring) | (u32(s.c.y) << 12u) | (u32(s.c.z) << 21u);
+    var cz = s.c.z;
+    var lapBits = u32(lap + 128) << 8u;
+    if (WRAP_Z) {
+        cz -= i32(lapU.lap.y) * i32(rc.info.w);
+        lapBits = u32(lapU.lap.z) << 8u;
+    }
+    let cell = u32(s.c.x - lap * ring) | (u32(s.c.y) << 12u) | (u32(cz) << 21u);
     let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
-    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | ((i.k & 7u) << 1u) | select(0u, 16u, glyph) | (u32(lap + 128) << 8u));
+    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | ((i.k & 7u) << 1u) | select(0u, 16u, glyph) | lapBits);
 }
 
 @fragment
@@ -109,7 +123,7 @@ fn fs(i: VOut) -> @location(0) vec4<u32> {
 // Whether cell `c` holds a stamped cell's faces (`mesher.rs`'s class: not terrain, a part the
 // core draws as a glyph). Whether the walk stops there is `fsGlyph`'s test after.
 fn mrGlyphCell(c: vec3<i32>) -> bool {
-    if (c.y < 0 || c.y >= H || c.z < 0 || c.z >= D) { return false; }
+    if (c.y < 0 || c.y >= H || offZ(c.z)) { return false; }
     let v = at(c.x, c.y, c.z);
     return !solidV(v) && drawnCell(partOf(v));
 }

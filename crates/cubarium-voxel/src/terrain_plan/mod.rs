@@ -17,6 +17,7 @@ pub mod fields;
 pub mod finish;
 mod rows;
 pub mod ridge;
+pub mod scarp;
 
 use crate::{Config, Erosion, Water};
 pub use finish::{PreparedTerrain, prepare};
@@ -171,6 +172,8 @@ pub struct Settings {
     pub plan: MacroPlan,
     /// Optional P3 graph author; lengths are in metres.
     pub ridge: Option<ridge::RidgeRecipe>,
+    /// Optional organic scarp layout; downstream processing is shared.
+    pub scarp: Option<scarp::ScarpRecipe>,
     pub fields: fields::Settings,
     pub erosion: Erosion,
     pub water: Water,
@@ -209,6 +212,7 @@ impl Default for Settings {
         Self {
             plan: MacroPlan::default(),
             ridge: None,
+            scarp: None,
             fields: fields::Settings::default(),
             erosion: Erosion {
                 iterations: 8,
@@ -242,8 +246,14 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = self.ridge.as_ref().map_or_else(|| self.plan.clone(), |r| r.layout(c, &self.streams));
-        if self.ridge.is_some() { p.origin_m = self.plan.origin_m; }
+        let mut p = match (&self.ridge, &self.scarp) {
+            (Some(ridge), _) => ridge.layout(c, &self.streams),
+            (None, Some(scarp)) => scarp.layout(c, &self.streams),
+            (None, None) => self.plan.clone(),
+        };
+        if self.ridge.is_some() || self.scarp.is_some() {
+            p.origin_m = self.plan.origin_m;
+        }
         if self.random_translation {
             for (axis, n) in [c.width, c.depth].into_iter().enumerate() {
                 let u = crate::mix(c.seed ^ self.streams.layout ^ axis as u64);
@@ -275,6 +285,10 @@ impl Settings {
             "deposition cannot exceed available load"
         );
         ensure!(c.topology.wraps_z(), "planned terrain requires a torus");
+        if let Some(recipe) = &self.scarp {
+            recipe.validate()?;
+        }
+        let plan = self.layout(c);
         let ratio = self.coarse_cell_m / c.voxel_m;
         ensure!(
             ratio >= 1.0 && (ratio - ratio.round()).abs() < 1e-9,
@@ -285,7 +299,7 @@ impl Settings {
             "coarse grid must divide both periods"
         );
         ensure!(
-            self.plan.basins.iter().filter(|b| b.principal).count() == 1,
+            plan.basins.iter().filter(|b| b.principal).count() == 1,
             "exactly one principal basin is required"
         );
         let extent = [
@@ -293,13 +307,13 @@ impl Settings {
             f64::from(c.depth) * c.voxel_m,
         ];
         let half = extent[0].min(extent[1]) * 0.5;
-        for n in &self.plan.nodes {
+        for n in &plan.nodes {
             ensure!(
                 n.radius_m > 0.0 && n.radius_m < half,
                 "node support must end before its antipode"
             );
         }
-        for curve in &self.plan.curves {
+        for curve in &plan.curves {
             ensure!(
                 curve.width_m > 0.0 && curve.width_m < half && curve.points_m.len() >= 2,
                 "invalid curve support"
@@ -313,7 +327,7 @@ impl Settings {
                 }
             }
         }
-        for f in &self.plan.frames {
+        for f in &plan.frames {
             ensure!(
                 f.size_m.iter().all(|&v| v > 0.0) && f.size_m[0].hypot(f.size_m[2]) < half,
                 "opening must fit in a local frame"

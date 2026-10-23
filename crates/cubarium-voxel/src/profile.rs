@@ -1317,3 +1317,6 @@ mod tests {
         assert_eq!(census::totals().substeps, 12);
     }
 }
+
+/// The founding wall trace, which also builds without this feature.
+pub use crate::founding_profile as founding;

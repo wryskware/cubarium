@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (538 rows)
+**`world.*`** (572 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -546,6 +546,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.ridge.basin_depth_m.*` | (absent) | m | (0, inf) |  | - | placeholder | bowl depths |
 | `world.landform.planned.ridge.basin_level_m.*` | (absent) | m | (0, inf) |  | - | placeholder | desired finite water planes |
 | `world.landform.planned.ridge.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | principal spring in spine frame |
+| `world.landform.planned.scarp.base_m` | (absent) | m | (0, inf) |  | - | placeholder | scarp lowland height |
+| `world.landform.planned.scarp.anchor_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local cliff group centre |
+| `world.landform.planned.scarp.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | cliff tangent orientation |
+| `world.landform.planned.scarp.segments` | (absent) | count | [1, 16] |  | - | placeholder | bounded finite front count |
+| `world.landform.planned.scarp.segment_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite front length |
+| `world.landform.planned.scarp.segment_gap_m` | (absent) | m | [0, inf) |  | - | placeholder | gap between cliff segments |
+| `world.landform.planned.scarp.cliff_height_m` | (absent) | m | (0, inf) |  | - | placeholder | cap and shoulder relief |
+| `world.landform.planned.scarp.front_width_m` | (absent) | m | (0, inf) |  | - | placeholder | narrow cap support |
+| `world.landform.planned.scarp.back_slope_run_m` | (absent) | m | (0, inf) |  | - | placeholder | broad descending return support |
+| `world.landform.planned.scarp.cap_share` | (absent) | fraction | [0, 1] |  | - | placeholder | relief in narrow cap |
+| `world.landform.planned.scarp.back_offset_share` | (absent) | fraction | [0, 1] |  | - | placeholder | upland offset relative to return support |
+| `world.landform.planned.scarp.curvature_m` | (absent) | m | [0, inf) |  | - | placeholder | front bow amplitude |
+| `world.landform.planned.scarp.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | segment retreat amplitude |
+| `world.landform.planned.scarp.height_variation` | (absent) | fraction | [0, 1] |  | - | placeholder | segment height variation |
+| `world.landform.planned.scarp.saddle_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | mean gully spacing |
+| `world.landform.planned.scarp.saddle_width_m` | (absent) | m | (0, inf) |  | - | placeholder | gully compact support |
+| `world.landform.planned.scarp.saddle_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | gully and saddle incision |
+| `world.landform.planned.scarp.gully_run_m` | (absent) | m | (0, inf) |  | - | placeholder | gully reach behind front |
+| `world.landform.planned.scarp.gully_meander_m` | (absent) | m | [0, inf) |  | - | placeholder | lateral tributary deviation |
+| `world.landform.planned.scarp.buttress_run_m` | (absent) | m | (0, inf) |  | - | placeholder | projecting buttress support |
+| `world.landform.planned.scarp.buttress_share` | (absent) | fraction | [0, 1] |  | - | placeholder | buttress relief share |
+| `world.landform.planned.scarp.fan_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | depositional foot fan support |
+| `world.landform.planned.scarp.fan_share` | (absent) | fraction | [0, 1] |  | - | placeholder | foot fan relief share |
+| `world.landform.planned.scarp.lake_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | foot basin location in cliff frame |
+| `world.landform.planned.scarp.lake_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | principal bowl support |
+| `world.landform.planned.scarp.lake_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | principal bowl depression |
+| `world.landform.planned.scarp.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | desired lake plane capped at spill |
+| `world.landform.planned.scarp.lake_yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | independent basin lobe orientation |
+| `world.landform.planned.scarp.lake_lobe_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | lobe displacement in basin frame |
+| `world.landform.planned.scarp.lake_lobe_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | secondary lobe support |
+| `world.landform.planned.scarp.lake_lobe_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | additional basin lobe depression |
+| `world.landform.planned.scarp.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | spring position in cliff frame |
+| `world.landform.planned.scarp.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | local hall width height depth |
+| `world.landform.planned.scarp.hall_floor_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor above lowland |
 
 **`flora.*`** (1217 rows)
 
@@ -7821,3 +7855,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `mode_scenes.host_fullness` | 0.2 | fraction | [0, 1] | BRAIN-FIX mode scenes: the groom scene's host's reserve and stomach (hungry: held still eating a carcass at its mouth) |
 | `mode_scenes.carcass_organic` | 0.5 | kg | (0, inf) | BRAIN-NEXT mode scenes: the carcass's organic matter (feed, give way; the groom scene's host's meal) |
 | `mode_scenes.big_distance_m` | 1.0 | m | [0, inf) | BRAIN-NEXT mode scenes: carcass to the Veilhound standing by it (give way) |
+
+**`light.*`** (presentation distance haze; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.torus_haze_full_worlds` | 1.0 | larger world-widths | [0, inf) | torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged |

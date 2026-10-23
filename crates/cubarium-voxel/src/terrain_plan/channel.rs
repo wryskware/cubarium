@@ -71,7 +71,7 @@ fn controls(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
 /// between bends does not survive as a ruled segment. Shared Hermite tangents
 /// keep the curve C1 even when clearance requires less overshoot. Endpoints stay
 /// fixed; all knot distances and derivatives are in metres.
-fn smooth(points: &[[f64; 2]], tension: f64, cell: f64) -> Vec<[f64; 2]> {
+pub(super) fn smooth(points: &[[f64; 2]], tension: f64, cell: f64) -> Vec<[f64; 2]> {
     let n = points.len();
     if n < 3 {
         return points.to_vec();

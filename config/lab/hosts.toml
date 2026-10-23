@@ -83,6 +83,10 @@ speed = 1.0
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
 kind = "ssh"
+gpu_lanes = ["3070"]
+gpu_pci_buses = { "3070" = "0000:01:00" }
+# Always budget-shared: vram_gb required; combined peaks + 3 GiB reserve fit free VRAM.
+gpu_share_max = 3
 address = "eidolon.local"   # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 24

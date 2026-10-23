@@ -27,6 +27,9 @@ use serde_json::{Value, json};
 struct Args {
     #[arg(long, default_value = "config/desktop/terrarium.toml")]
     config: PathBuf,
+    /// Prepare the normal founded world and exit without simulation or snapshot writes.
+    #[arg(long, conflicts_with_all = ["found_save", "load_save"])]
+    founding_only: bool,
     /// WIDTHxHEIGHTxDEPTH, overriding only the shipped world's dimensions.
     #[arg(long, value_parser = parse_size)]
     size: Option<[u32; 3]>,
@@ -190,6 +193,11 @@ fn main() -> Result<()> {
         let preparation_s = preparation_start.elapsed().as_secs_f64();
         let founding_s = args.load_save.is_none().then_some(preparation_s);
         let loading_s = args.load_save.is_some().then_some(preparation_s);
+        if args.founding_only {
+            emit(&mut out, json!({"kind": "founding", "seed": seed, "size": args.size,
+                "founding_s": founding_s, "tick": prepared.world.tick()}))?;
+            continue;
+        }
         if let Some(dir) = &found_dir {
             let save_start = Instant::now();
             let meta = store::save_whole(dir, &prepared.world, &prepared.flora, &prepared.fauna)?;

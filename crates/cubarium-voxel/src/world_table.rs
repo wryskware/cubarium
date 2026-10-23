@@ -68,9 +68,14 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
         }
         None => unreachable!("the key is there"),
     };
-    if name == "terrain-plan" || name == "terrain-ridge" {
+    if name == "terrain-plan" || name == "terrain-ridge" || name == "terrain-scarp" {
         let mut settings = crate::terrain_plan::Settings::default();
-        if name == "terrain-ridge" { settings.ridge = Some(Default::default()); }
+        if name == "terrain-ridge" {
+            settings.ridge = Some(Default::default());
+        }
+        if name == "terrain-scarp" {
+            settings.scarp = Some(crate::terrain_plan::scarp::ScarpRecipe::default());
+        }
         let mut table = match toml::Value::try_from(settings) {
             Ok(toml::Value::Table(t)) => t,
             _ => return Err("a terrain plan is a table".into()),
@@ -98,7 +103,7 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
             .iter()
             .map(|p| p.name)
             .chain(crate::Terrarium::PRESETS.iter().map(|(n, _)| *n))
-            .chain(["terrain-plan", "terrain-ridge"])
+            .chain(["terrain-plan", "terrain-ridge", "terrain-scarp"])
             .collect();
         format!("no landform preset is called {name:?}; the shipped ones are {known:?}")
     })?;
