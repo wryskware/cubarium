@@ -1,0 +1,177 @@
+// FINE-VOXEL trial (2026-10-23): fine voxel models from their level chains
+// (`crates/cubarium-gpu/src/fine.rs`), drawn from the free camera into the figure pass's two
+// layers (`rcore_figure.wgsl`) and composited with today's figures: a model whose level is
+// changing draws the level it leaves into layer A and the one it reaches into layer B, and the
+// composite mixes them by the arriving level's weight (its `Fig.anchor.z`), as it mixes a
+// figure's two tiles.
+//
+// Composed after `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes' are) and
+// `rcore_life.wgsl`.
+//
+// **Faces.** Every open face of a level is two words (`fine::Grid::faces`): its voxel in the
+// level's box, the face (-x, +x, -y, +y, -z, +z), its palette entry, bone and AO crease mask.
+// One draw per (model, level, layer): six vertices a face, one instance per drawn entry.
+//
+// **Place.** An entry is a model's level at one place on one lap: its anchor and axes (today's
+// figure tile's for an animal, upright for a plant), the level's voxel and box origin in the
+// model frame. A plant's voxels move by its tip (the plant pass's `tips`) times the share of
+// it their height takes (today's `PlantConfig::weight` law, measured at each voxel's middle:
+// the voxels stay cubes). A rigged model's voxels move by their bone's transform this frame
+// (today's figure's bones, in the model frame).
+//
+// **Shade.** Each face flat in its palette colour, with today's figure light at the fragment:
+// the sun march (`rcSun`, with the figures' sun map), the sky plane, the canopy and the glow
+// (`rcore_figure.wgsl`'s `rcFigLit`), the model crease of its open plane over a 4 x 4 grid a
+// face, the haze. An emitting entry draws its glow, as a figure's emitter does.
+
+struct FinePush {
+    k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones, -, -
+}
+var<immediate> pc: FinePush;
+
+struct FineEntry {
+    pos: vec4<f32>,     // the anchor in the world (voxels), on this lap; w: the level's voxel
+    ax: vec4<f32>,      // the model's x (forward), y (up) and z axes in the world
+    ay: vec4<f32>,
+    az: vec4<f32>,
+    origin: vec4<f32>,  // the level's box origin in the model frame; w: the model's top
+    sway: vec4<f32>,    // x: the plant's index in `fineTips`, y: the sway's exponent, z: 1 sways
+    k: vec4<i32>,       // x: its first bone in `fineBones` (-1: none), y: its figure (local), z: its
+                        // first palette entry, -
+}
+
+struct FinePal {
+    base: vec4<f32>,  // linear; w: 1 emits
+    emit: vec4<f32>,
+}
+
+@group(1) @binding(0) var<storage, read> fineFaces: array<vec2<u32>>;
+@group(1) @binding(1) var<storage, read> fineEntries: array<FineEntry>;
+@group(1) @binding(2) var<storage, read> finePal: array<FinePal>;
+// Three rows `[m0, m1, m2, t]` a bone, model frame: a rest point p goes to M p + t.
+@group(1) @binding(3) var<storage, read> fineBones: array<vec4<f32>>;
+// The plant pass's tips this frame (voxels along +x at full share).
+@group(1) @binding(4) var<storage, read> fineTips: array<f32>;
+
+@group(3) @binding(16) var fineOccluder: texture_2d<f32>;
+
+// `figure.wgsl`'s face tables (the faces' order and their unit-square corners).
+const FV_O = array(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0));
+const FV_U = array(vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0));
+const FV_V = array(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0));
+const FV_N = array(vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0));
+const FV_CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
+// Crease texels a face edge.
+const FV_CREASE = 4;
+
+struct FineV {
+    @builtin(position) position: vec4<f32>,
+    @location(0) vWorld: vec3<f32>,
+    // Across the face 0..1, and down it from its top edge (as the figure pass's `vFace`).
+    @location(1) @interpolate(perspective, centroid) vFace: vec2<f32>,
+    // Palette entry, crease mask, face, figure id (1-based, in the composite's numbering).
+    @location(2) @interpolate(flat) vInfo: vec4<i32>,
+    @location(3) @interpolate(flat) vN: vec3<f32>,
+}
+
+fn fineCull() -> FineV {
+    var out: FineV;
+    out.position = vec4(2.0, -2.0, 2.0, 1.0);
+    out.vWorld = vec3(0.0);
+    out.vFace = vec2(0.0);
+    out.vInfo = vec4(0);
+    out.vN = vec3(0.0, 1.0, 0.0);
+    return out;
+}
+
+fn fineMove(row: i32, p: vec3<f32>) -> vec3<f32> {
+    let q = vec4(p, 1.0);
+    return vec3(dot(fineBones[row], q), dot(fineBones[row + 1], q), dot(fineBones[row + 2], q));
+}
+
+fn fineTurn(row: i32, v: vec3<f32>) -> vec3<f32> {
+    return vec3(dot(fineBones[row].xyz, v), dot(fineBones[row + 1].xyz, v), dot(fineBones[row + 2].xyz, v));
+}
+
+// Model-frame point `local` of entry `e` (posed by bone row `row`, -1 none) in the world.
+fn finePlace(e: FineEntry, row: i32, local: vec3<f32>) -> vec3<f32> {
+    var l = local;
+    if (row >= 0) { l = fineMove(row, l); }
+    return e.pos.xyz + e.ax.xyz * l.x + e.ay.xyz * l.y + e.az.xyz * l.z;
+}
+
+@vertex
+fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
+    let e = fineEntries[instanceIndex];
+    let w = fineFaces[u32(pc.k.x) + vertexIndex / 6u];
+    let face = i32((w.x >> 24u) & 7u);
+    let c = vec3(f32(w.x & 255u), f32((w.x >> 8u) & 255u), f32((w.x >> 16u) & 255u));
+    let size = e.pos.w;
+    var shift = vec3(0.0);
+    if (e.sway.z > 0.5) {
+        // Its share of the plant's tip at the voxel's middle height over the root.
+        let h = e.origin.y + (c.y + 0.5) * size;
+        let share = pow(clamp(h / max(e.origin.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
+        shift.x = fineTips[u32(e.sway.x)] * share;
+    }
+    let bone = i32((w.y >> 12u) & 63u);
+    let row = select(-1, 3 * (e.k.x + bone), e.k.x >= 0);
+    var n = FV_N[face];
+    if (row >= 0) { n = fineTurn(row, n); }
+    let nw = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
+    let base = e.origin.xyz + shift;
+    let mid = finePlace(e, row, base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size);
+    if (!lifeFacing(nw, mid)) { return fineCull(); }
+    let ab = FV_CORNER[vertexIndex % 6u];
+    let q = finePlace(e, row, base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size);
+    var out: FineV;
+    out.position = life.viewProj * vec4(q, 1.0);
+    out.vWorld = q;
+    out.vFace = vec2(ab.x, 1.0 - ab.y);
+    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), face, pc.k.y + e.k.y + 1);
+    out.vN = nw;
+    return out;
+}
+
+// `rcFigLit`: the light a face with normal n gets at world point p.
+fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
+    let c = vec3<i32>(floor(p + n * 0.5));
+    let ndl = max(dot(n, u.sunK.xyz), 0.0);
+    var sun = 0.0;
+    if (ndl > 0.0 && u.sunK.y > 0.0) {
+        sun = rcSun(p + n * 0.01, c);
+    }
+    let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
+    return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
+}
+
+struct FineOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) fig: u32,
+    @location(2) emit: vec4<f32>,
+}
+
+@fragment
+fn rcFineFrag(f: FineV) -> FineOut {
+    rcSetup();
+    let px = vec2<i32>(f.position.xy);
+    if (lifeDepth(f.vWorld) > textureLoad(fineOccluder, px, 0).r + life.k.y) { discard; }
+    let pe = finePal[f.vInfo.x];
+    let n = normalize(f.vN);
+    let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
+    let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
+    let ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE));
+    RC_DEPTH = lifeDepth(f.vWorld);
+    let hz = rcHaze(f.vWorld.z);
+    var out: FineOut;
+    out.fig = u32(f.vInfo.w);
+    out.emit = vec4(0.0);
+    if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
+        let drawn = hazed(pe.emit.rgb, hz);
+        out.colour = vec4(drawn, 1.0);
+        out.emit = vec4(rcEmitted(drawn, hz), 1.0);
+        return out;
+    }
+    out.colour = vec4(hazed(fineLit(pe.base.rgb, f.vWorld, n, ao), hz), 1.0);
+    return out;
+}
