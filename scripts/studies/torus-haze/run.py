@@ -151,8 +151,7 @@ def main(stage, out, sha):
         # Each touched crate once; these include shader, haze-curve and lap-distance tests.
         snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium", "-p", "cubarium-gpu", "-p", "cubarium-voxel", "-p", "cubarium-voxel-sim", "--features", "cubarium/rtx"], [])
         captured(tip / "haze_capture", RUN / "smoke", CONFIG, SAVE, "160", "90", "smoke")
-        # LAB-5080 exists on this host; the preceding 5090 smoke proves the GPU path first.
-        submit("stills", sha, "5080", 8)
+        submit("stills", sha, True, 8)
     elif stage == "stills":
         captured(tip / "haze_capture", ART, CONFIG, SAVE, "1280", "720", "stills")
         sheet()

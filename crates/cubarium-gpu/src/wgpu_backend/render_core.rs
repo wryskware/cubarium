@@ -1877,7 +1877,7 @@ impl RenderCore {
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
         let mut sky = self.sky_look;
         if sky.focus_depth <= 0.0 {
-            sky.focus_depth = sky::view_focus_depth(view, size, self.world_size.1, self.world_size.2);
+            sky.focus_depth = sky::auto_focus_depth(view, size, self.world_size.1, self.world_size.2, self.wrap_z);
         }
         let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };

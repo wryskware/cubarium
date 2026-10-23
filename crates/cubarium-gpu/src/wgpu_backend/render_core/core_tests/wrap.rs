@@ -7,9 +7,8 @@
 //!   quad on the wrong copy). Expectation from the topology alone: a torus has no place, so a roll
 //!   changes nothing but where the camera stands. Tolerance: float ties at cell edges (the moved
 //!   camera's rays are not bit-identical), at most 1% of pixels past 2 sRGB steps. The haze is
-//!   on, by view depth from the camera's own focus: the fixtures' rule (by world z, `Rig::core`)
-//!   and the default's focus (the centre ray's crossing of the strip's middle, z = D / 2) are
-//!   both anchored to world z, which a torus doesn't have.
+//!   on, through the app's default sky and auto Distance haze (no `set_sky`): a torus takes
+//!   its focus depth from the free camera, independent of the camera's world z.
 //! - Rays cross the z seam on a torus and stop at it on a ring: a view at `z = 2` looking toward
 //!   -z meets the back rows (`z ≥ D - 4`) on the torus and none on the ring.
 //!
@@ -115,14 +114,6 @@ fn camera((focus, yaw, pitch, persp): (Vec3, f32, f32, bool), shift: Vec3) -> Co
     if persp { CoreCamera::perspective(f, yaw, pitch, 40.0, 60.0) } else { CoreCamera::orthographic(f, yaw, pitch, 30.0) }
 }
 
-/// The core's sky for `camera`: off, as `Rig::core`'s, with the haze by view depth from the
-/// camera's focus. A roll moves every texel's z, so a haze taken by world z (`Rig::core`'s
-/// rule), or from where the centre ray meets z = D / 2 (the default's focus), changes with it;
-/// the camera's own focus depth doesn't.
-fn torus_sky(camera: &CoreCamera) -> SkyLook {
-    SkyLook { on: false, haze: HazeRule::Distance, focus_depth: super::super::sky::focus_depth(camera), ..SkyLook::default() }
-}
-
 fn look(primary: Primary) -> CoreLook {
     CoreLook { primary, aa: Antialias::None, life: true, water: true, ..CoreLook::default() }
 }
@@ -143,12 +134,11 @@ fn a_torus_and_its_rolled_copy_draw_the_same_picture() {
     for (scene, shift) in [(base.clone(), [0.0; 3]), (rolled(&base, dx, dz), [dx as f32, 0.0, dz as f32])] {
         animals(&mut rig, shift[0], shift[2]);
         rig.load(&scene);
-        let mut core = rig.core();
+        let mut core = RenderCore::new(&rig.gpu, &rig.r).expect("default render core");
         let mut these = Vec::new();
         for primary in [Primary::Ray, MESH_4X] {
             for v in wrap_views() {
                 let cam = camera(v, shift);
-                core.set_sky(torus_sky(&cam));
                 these.push(draw(&rig, &mut core, &scene, &cam.view(PIC), look(primary)));
             }
         }

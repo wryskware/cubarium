@@ -202,7 +202,7 @@ impl CoreCamera {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let aspect = w / h;
         let eye = self.eye();
-        match self.projection {
+        let mut view = match self.projection {
             Projection::Perspective { fov_y_deg } => {
                 let th = (fov_y_deg.to_radians() * 0.5).tan();
                 let reach = self.zoom + REACH_PAST_FOCUS;
@@ -227,6 +227,7 @@ impl CoreCamera {
                     view_proj: from_rows(rows, consts),
                     slice: self.slice,
                     haze_full: 0.0,
+                    camera_focus_depth: None,
                 }
             }
             Projection::Orthographic => {
@@ -244,7 +245,9 @@ impl CoreCamera {
                 };
                 CoreView::parallel(rays, self.slice, size)
             }
-        }
+        };
+        view.camera_focus_depth = Some(super::sky::focus_depth(self));
+        view
     }
 }
 
@@ -291,6 +294,9 @@ pub struct CoreView {
     pub slice: Option<i32>,
     /// Full distance haze along the view axis, voxels; zero leaves lap culling off.
     pub haze_full: f32,
+    /// The free camera's eye-to-focus view depth, voxels; torus auto haze uses it.
+    /// Parallel views without a camera leave this absent for the strip-based fallback.
+    pub camera_focus_depth: Option<f32>,
 }
 
 impl CoreView {
@@ -320,6 +326,7 @@ impl CoreView {
             view_proj: from_rows(rows, consts),
             slice,
             haze_full: 0.0,
+            camera_focus_depth: None,
         }
     }
 
