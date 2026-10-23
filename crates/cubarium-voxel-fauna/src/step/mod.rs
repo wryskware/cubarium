@@ -535,6 +535,10 @@ mod fuel_tests;
 #[cfg(test)]
 #[path = "../hunt_tests.rs"]
 mod hunt_tests;
+// WRAP-FAUNA-JOIN-TESTS: the independent pass on animals across the torus seams.
+#[cfg(test)]
+#[path = "../wrap_join_indep_tests.rs"]
+mod wrap_join_indep_tests;
 #[cfg(test)]
 #[path = "../hunt_meal_tests.rs"]
 mod hunt_meal_tests;
