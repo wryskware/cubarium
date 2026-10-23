@@ -1738,7 +1738,7 @@ fn indexed_nest_search_matches_full_scan_across_seam_height_and_candidate_ties()
                         return None;
                     }
                     let (dx, dz) = crate::pose::wrapped_delta(x, a.pose.z,
-                        (f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V, ring);
+                        (f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V, view.config.wrap_m());
                     let d = (dx * dx + dz * dz).sqrt();
                     (d <= reach).then_some((d, face))
                 }).collect();

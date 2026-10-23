@@ -11,6 +11,7 @@ mod perf_tests;
 pub mod mesh_core;
 pub mod render_core;
 pub mod inline;
+pub mod memory;
 #[cfg(test)]
 mod inline_tests;
 #[cfg(test)]
@@ -26,6 +27,8 @@ mod texel_probe;
 pub use texel_probe::TexelProbe;
 pub(crate) mod upload;
 pub mod voxel;
+mod walk_diag;
+pub mod walk_skip;
 pub mod window;
 
 /// Renderer-neutral target for the shared last pass. The target owns submission
@@ -123,6 +126,8 @@ pub struct Gpu {
     waits: std::sync::atomic::AtomicU64,
     /// This device's number in the process ([`Gpu::id`]).
     id: u64,
+    /// FREE-CAM-OOM: allocations made to fail ([`Gpu::set_fail_hook`]; tests).
+    fail_hook: std::sync::RwLock<Option<memory::FailHook>>,
 }
 
 /// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
@@ -439,6 +444,7 @@ impl Gpu {
             creations: Default::default(),
             waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            fail_hook: Default::default(),
             instance,
             adapter,
             device,
@@ -609,6 +615,11 @@ impl Gpu {
         self.creations
             .buffers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.fails(d.label.unwrap_or(""), d.size) {
+            // FREE-CAM-OOM's test hook: an invalid buffer (both map usages: refused).
+            let usage = d.usage | wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE;
+            return self.device.create_buffer(&wgpu::BufferDescriptor { usage, mapped_at_creation: false, ..d.clone() });
+        }
         self.device.create_buffer(d)
     }
     pub(crate) fn bind_group(&self, d: &wgpu::BindGroupDescriptor<'_>) -> wgpu::BindGroup {
@@ -640,7 +651,7 @@ impl Gpu {
         self.creations
             .textures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.device.create_texture(&wgpu::TextureDescriptor {
+        self.sized_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size,
             mip_level_count: 1,
@@ -1111,9 +1122,23 @@ impl ReadbackRing {
     pub fn submit(
         &mut self,
         gpu: &Gpu,
+        encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        tag: u64,
+    ) -> Result<bool> {
+        self.submit_checked(gpu, encoder, texture, tag, || Ok(()))
+    }
+
+    /// [`Self::submit`], with `check` asked after the encoder is finished and before anything
+    /// is submitted (FREE-CAM-OOM: the error scopes the frame was recorded in). When it fails
+    /// nothing is submitted, no slot is taken, and its error comes back.
+    pub fn submit_checked(
+        &mut self,
+        gpu: &Gpu,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         tag: u64,
+        check: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
         if !self.can_submit() {
             return Ok(false);
@@ -1149,8 +1174,10 @@ impl ReadbackRing {
                 depth_or_array_layers: 1,
             },
         );
+        let commands = encoder.finish();
+        check()?;
         slot.tag = tag;
-        slot.submission = Some(gpu.queue.submit([encoder.finish()]));
+        slot.submission = Some(gpu.queue.submit([commands]));
         let ready = slot.ready.clone();
         slot.buffer
             .slice(..)

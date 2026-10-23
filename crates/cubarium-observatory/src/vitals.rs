@@ -624,7 +624,7 @@ impl Recorder {
             let fleeing = steer == Some(Steer::Flee) || percept.is_some_and(|p| p.vigil.hunkered);
             if t.fled == Some(false) && fleeing {
                 let threat_m = voxel_m.zip(percept).and_then(|(vm, p)| {
-                    let th = cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), a, p, now, ring_m, vm);
+                    let th = cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), a, p, now, cubarium_voxel::WrapM::ring(ring_m, f64::INFINITY), vm);
                     th.iter().find(|t| t.2).or(th.first()).map(|t| t.1)
                 });
                 t.row.flee_sample(t.fled, fleeing, threat_m);

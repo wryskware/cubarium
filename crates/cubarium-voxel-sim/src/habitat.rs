@@ -391,21 +391,43 @@ const LAKE_REST_CAP: u32 = 12_000;
 /// lake is at rest after one window. `watch` returning `false` stops it at once (a
 /// cancelled founding, whose world is thrown away).
 fn rest_the_lake(world: &mut World, mut watch: impl FnMut(&World, u32) -> bool) -> u32 {
-    let mut before = cubarium_voxel::hydrate::lake(world).volume_m3;
+    let _profile = cubarium_voxel::profile::founding::span("lake_rest");
+    #[cfg(feature = "profile")]
+    let water_before = cubarium_voxel::profile::founding::enabled().then(||
+        cubarium_voxel::profile::Phase::ALL.map(cubarium_voxel::profile::nanos));
+    let mut before = {
+        let _sample = cubarium_voxel::profile::founding::span("lake_read");
+        cubarium_voxel::hydrate::lake(world).volume_m3
+    };
     let mut ticks = 0;
     while ticks < LAKE_REST_CAP {
         for k in 0..LAKE_REST_WINDOW {
-            world.step();
+            {
+                let _step = cubarium_voxel::profile::founding::span("world_step");
+                world.step();
+            }
             if !watch(world, ticks + k + 1) {
                 return ticks + k + 1;
             }
         }
         ticks += LAKE_REST_WINDOW;
-        let now = cubarium_voxel::hydrate::lake(world).volume_m3;
+        let now = {
+            let _sample = cubarium_voxel::profile::founding::span("lake_read");
+            cubarium_voxel::hydrate::lake(world).volume_m3
+        };
         if (now - before).abs() <= LAKE_REST_TOLERANCE * now.max(before) {
             break;
         }
         before = now;
+    }
+    #[cfg(feature = "profile")]
+    if let Some(before) = water_before {
+        for (phase, before) in cubarium_voxel::profile::Phase::ALL.into_iter().zip(before) {
+            let nanos = cubarium_voxel::profile::nanos(phase).saturating_sub(before);
+            if nanos > 0 {
+                eprintln!("founding_water_profile {{\"phase\":\"{phase:?}\",\"nanos\":{nanos},\"ticks\":{ticks},\"nested\":{}}}", phase.is_total());
+            }
+        }
     }
     ticks
 }
@@ -610,6 +632,8 @@ pub fn pre_roll_watched(
     mut mid_shower: Option<&mut Option<World>>,
     watcher: &dyn FoundingWatch,
 ) -> Option<PreRoll> {
+    let _profile = cubarium_voxel::profile::founding::span("pre_roll");
+    let mut stage = cubarium_voxel::profile::founding::span("settling");
     let tell = |phase: FoundingPhase, ticks: u32| {
         watcher.progress(phase, ticks);
         watcher.go_on()
@@ -625,9 +649,11 @@ pub fn pre_roll_watched(
     if !watcher.go_on() {
         return None;
     }
+    stage.next("support_sites");
     let sites = support_sites(world);
     let mut wettest = vec![0.0f64; sites.len()];
     let watch = |w: &World, wettest: &mut [f64]| {
+        let _profile = cubarium_voxel::profile::founding::span("wettest_watch");
         let view = w.view();
         for (d, s) in wettest.iter_mut().zip(&sites) {
             let here = view.water_depth_m(i64::from(s.x), s.y, s.z);
@@ -644,6 +670,7 @@ pub fn pre_roll_watched(
         if !world.outlet_open() {
             world.apply(cubarium_voxel::Command::SetOutlet { open: true });
         }
+        stage.next("shower");
         let before = world.view().ledger.rain_events;
         if !tell(FoundingPhase::Shower, 0) {
             return None;
@@ -674,6 +701,7 @@ pub fn pre_roll_watched(
         }
         report.opening_shower = started || world.view().ledger.rain_events > before;
         report.shower_ticks = ticks;
+        stage.next("draining");
         if !tell(FoundingPhase::Draining, 0) {
             return None;
         }
@@ -689,6 +717,7 @@ pub fn pre_roll_watched(
         report.ticks += ticks + report.drain.ticks;
         // **Then the lake comes to rest**, however slowly: founders are placed by the
         // lake the world will have, not by one still filling from under its floor.
+        stage.next("lake_rest");
         if !tell(FoundingPhase::LakeRest, 0) {
             return None;
         }
@@ -708,6 +737,7 @@ pub fn pre_roll_watched(
     // to reach drown in the first seconds — measured on `default`, an umbrellafrond under
     // 0.99 m one tick after seeding and a velvetpad under 0.19 m twelve ticks later, both
     // bone dry when they were planted.
+    stage.next("stream_watch");
     if !tell(FoundingPhase::StreamWatch, 0) {
         return None;
     }
@@ -748,6 +778,8 @@ pub(crate) fn seed_pre_rolled_watched(
     founder_counts: [usize; Founder::COUNT],
     watcher: &dyn FoundingWatch,
 ) -> Seeded {
+    let _profile = cubarium_voxel::profile::founding::span("placement");
+    let mut stage = cubarium_voxel::profile::founding::span("land_and_sky");
     watcher.progress(FoundingPhase::Placing, 0);
     // The founding table at this world's size: every count, and every plant species'
     // founder cap below, scaled by the dry support area over the table's own
@@ -777,6 +809,7 @@ pub(crate) fn seed_pre_rolled_watched(
     let wettest = &pre.wettest;
     let Some(highest_y) = sites.iter().map(|s| s.y).max() else {
         watcher.accepting();
+        stage.next("acceptance");
         seeded.acceptance = accept(world, flora, fauna, founder_counts);
         watcher.judged();
         return seeded;
@@ -798,7 +831,7 @@ pub(crate) fn seed_pre_rolled_watched(
         .max(1.0) as u32;
     let fractions = founding.founder_wood_fractions;
     let log_organic = founding.founder_log_organic;
-    let width = world.config().width;
+    let wrap = world.config().wrap();
     let voxel_m = world.config().voxel_m;
     let mut taken: Vec<Site> = Vec::new();
     // The lake, read once: a species that needs standing water is offered only its banks.
@@ -808,7 +841,9 @@ pub(crate) fn seed_pre_rolled_watched(
     // plus its adult-upkeep check — a seed gate alone does not establish that a founder
     // can keep itself standing — and the terrain-sector proxy only decides which species
     // *prefers* a site it is already allowed to live on.
+    stage.next("producers");
     for species in PRODUCERS {
+        let _species = cubarium_voxel::profile::founding::span(species.name());
         let sc = flora.config().species(species).clone();
         let (per_m2, patch_size, cap) = (
             sc.founder_per_m2,
@@ -844,7 +879,7 @@ pub(crate) fn seed_pre_rolled_watched(
             .min(cap)
             .min(pool.len());
         let wood_max = sc.wood_max;
-        for (i, site) in colonies(&pool, want, patch_size, spacing, width, rise)
+        for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
             .into_iter()
             .enumerate()
         {
@@ -874,7 +909,7 @@ pub(crate) fn seed_pre_rolled_watched(
                     site,
                     &sc,
                     wood,
-                    width,
+                    wrap,
                     voxel_m,
                     founding.founder_canopy_shade,
                 );
@@ -894,6 +929,7 @@ pub(crate) fn seed_pre_rolled_watched(
     // sky, which is what darkness is defined on.
     // A face holds one plant and one fungus (`FaceLayer`): a glowcap founder skips only
     // the faces another glowcap took, and goes under a plant founder's crown.
+    stage.next("fungus");
     let mut taken_fungus: Vec<Site> = Vec::new();
     let sc = flora.config().species(Species::Glowcap).clone();
     // Check the cap's actual exposure at every possible founder size, through the
@@ -963,7 +999,7 @@ pub(crate) fn seed_pre_rolled_watched(
     let dark_pool: Vec<Site> = dark_pool.into_iter().map(|d| d.0).collect();
     let dark_want = ((sc.dark_founder_share.clamp(0.0, 1.0) * want as f64).round() as usize)
         .min(dark_pool.len());
-    for (i, site) in colonies(&dark_pool, dark_want, patch_size, spacing, width, rise)
+    for (i, site) in colonies(&dark_pool, dark_want, patch_size, spacing, wrap, rise)
         .into_iter()
         .enumerate()
     {
@@ -999,7 +1035,7 @@ pub(crate) fn seed_pre_rolled_watched(
     }
     pool.retain(|s| !taken_fungus.contains(s));
     let want = want.saturating_sub(seeded.dark_glowcaps).min(pool.len());
-    for (i, site) in colonies(&pool, want, patch_size, spacing, width, rise)
+    for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
         .into_iter()
         .enumerate()
     {
@@ -1031,16 +1067,19 @@ pub(crate) fn seed_pre_rolled_watched(
         }
     }
 
+    stage.next("crop_and_light");
     flora.stagger_founder_crops(world);
     flora.refresh_founder_light(world);
 
     // Latticevine founders (D15 Revision 2): soil at the foot of a wall or on a ledge's
     // lip, as many as `FloraConfig::latticevine.founders` asks for.
+    stage.next("vines");
     seeded.vines = flora.seed_vine_founders(world);
 
     // Glassfilm at founding (roster R2b): a flora knob, off by default so co-training
     // worlds do not change; the live presets turn it on. The film goes on every
     // wet-eligible face of the pre-rolled world before the animals are founded.
+    stage.next("film");
     if flora.config().seed_film_at_founding {
         seeded.film_sites = flora.seed_film(world);
     }
@@ -1055,7 +1094,9 @@ pub(crate) fn seed_pre_rolled_watched(
     //
     // These heuristics also drive the ambient run by default. An explicit
     // `--founder-policy` replaces the named lineage's factory and standing bodies.
+    stage.next("heuristics");
     install_heuristics(fauna);
+    stage.next("animals");
 
     // **Founders only where they can live** (decisions §8). Each lineage's walkable
     // components are read on its own adult body, wade depth and climb, with the food a
@@ -1067,6 +1108,8 @@ pub(crate) fn seed_pre_rolled_watched(
     // site ([`cubarium_voxel_fauna::Founding`], [`cubarium_voxel_fauna::FoundingSite`]);
     // a count of 0 founds nothing.
     for founder in Founder::ALL {
+        let _lineage = cubarium_voxel::profile::founding::enabled().then(||
+            cubarium_voxel::profile::founding::span(&format!("lineage_{}", founder.index())));
         let want = founder_counts[founder.index()];
         let phys = *fauna.config().founder(founder);
         match phys.founding {
@@ -1164,6 +1207,7 @@ pub(crate) fn seed_pre_rolled_watched(
     // reserve: every seeded founder's stomach at `founding.arrival_stomach · K`. On the
     // introduction's `s0 · K` they sat on their appetite floor and every lineage opened
     // with an eating bout, the Veilhound pack with a hunt in minute 1.
+    stage.next("arrival_and_ledger");
     arrive_fed(fauna);
 
     seeded.imported_organic = flora.view().ledger.seeded_organic_in
@@ -1171,6 +1215,7 @@ pub(crate) fn seed_pre_rolled_watched(
         + fauna.view().ledger.introduced_organic_in
         - organic_before;
     watcher.accepting();
+    stage.next("acceptance");
     seeded.acceptance = accept(world, flora, fauna, founder_counts);
     watcher.judged();
     seeded
@@ -1185,6 +1230,7 @@ pub(crate) fn terrain_food_refusal(
     counts: [usize; Founder::COUNT],
     sites: &[Site],
 ) -> Option<crate::found::TerrainRejection> {
+    let _profile = cubarium_voxel::profile::founding::span("terrain_food_refusal");
     use cubarium_voxel_fauna::{Food, Founding, FoundingSite};
     use crate::found::TerrainRejection;
     let view = world.view();
@@ -1202,8 +1248,10 @@ pub(crate) fn terrain_food_refusal(
         let room = body.headroom_voxels(world.config().voxel_m);
         let body_faces: Vec<usize> = sites.iter().enumerate().filter_map(|(i, s)| {
             let z = (f64::from(s.z) + 0.5) * world.config().voxel_m;
-            (z >= radius && z <= f64::from(world.config().depth) * world.config().voxel_m - radius
-                && has_headroom(&view, i64::from(s.x), s.y, s.z, room)).then_some(i)
+            // Clear of a ring's front and back by the footprint; a torus has neither.
+            let inside = world.config().topology.wraps_z()
+                || (z >= radius && z <= f64::from(world.config().depth) * world.config().voxel_m - radius);
+            (inside && has_headroom(&view, i64::from(s.x), s.y, s.z, room)).then_some(i)
         }).collect();
         let foods: Vec<Species> = PRODUCERS.into_iter().chain([Species::Glowcap]).filter(|&species| {
             let sc = layers.flora.species(species);
@@ -1265,6 +1313,7 @@ pub(crate) fn terrain_food_refusal(
 /// After placement retries, distinguish inadequate habitat from an unlucky placement.
 /// Only a lineage's missing stock or clear perches can justify drawing new terrain.
 pub(crate) fn food_capacity_refusal(world: &World, flora: &Flora, fauna: &Fauna, seeded: &Seeded) -> Option<crate::found::TerrainRejection> {
+    let _profile = cubarium_voxel::profile::founding::span("food_capacity_refusal");
     use crate::found::TerrainRejection;
     use cubarium_voxel_fauna::{Founding, FoundingSite};
     let view = world.view();
@@ -1358,6 +1407,7 @@ pub fn place_bodies(
     taken: &mut Vec<Site>,
     max_attempts: usize,
 ) -> BodyPlacement {
+    let _profile = cubarium_voxel::profile::founding::span("place_bodies");
     let want = stores.len();
     let mut out = BodyPlacement::default();
     if want == 0 {
@@ -1701,11 +1751,12 @@ fn fruit_sources(view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<(f64, f64)> {
 fn near_nectar(view: &VoxelView<'_>, sources: &[(f64, f64)], site: Site, reach: f64) -> bool {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
+    let zring = view.config.wrap_m().z_m;
     let (x, z) = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
     sources.iter().any(|&(sx, sz)| {
         let dx = (x - sx).rem_euclid(ring);
         let dx = dx.min(ring - dx);
-        (dx * dx + (z - sz).powi(2)).sqrt() <= reach
+        (dx * dx + axis_gap(z, sz, zring).powi(2)).sqrt() <= reach
     })
 }
 
@@ -1833,6 +1884,7 @@ fn food_on_graph(
     phys: &FounderPhysiology,
     graph: &RouteGraph,
 ) -> (RouteMap, BTreeMap<usize, ComponentFood>) {
+    let _profile = cubarium_voxel::profile::founding::span("food_on_graph");
     let map = route_map_on_graph(view, phys, graph);
     let food = food_on(&map, view, fv, phys);
     (map, food)
@@ -1842,10 +1894,12 @@ fn food_on_graph(
 /// labelling the acceptance verdict's component indices refer to. Faces outside the
 /// walking graph get a sentinel component that no founder can occupy.
 pub fn judged_route_map(view: &VoxelView<'_>, phys: &FounderPhysiology, clearance_margin_m: f64) -> RouteMap {
+    let _profile = cubarium_voxel::profile::founding::span("judged_route_map");
     route_map_on_graph(view, phys, &RouteGraph::for_founder(view, phys, clearance_margin_m))
 }
 
 fn route_map_on_graph(view: &VoxelView<'_>, phys: &FounderPhysiology, graph: &RouteGraph) -> RouteMap {
+    let _profile = cubarium_voxel::profile::founding::span("route_map_on_graph");
     let mut map = RouteMap::for_founder(view, phys);
     // Mouth reach and body-clear walking must refer to the same components.
     for (site, component) in map.faces.iter().zip(&mut map.components) {
@@ -1868,6 +1922,7 @@ fn nearest_food_faces(
     sources: &[Site],
     seed: u64,
 ) -> std::collections::HashMap<Site, (u32, u64)> {
+    let _profile = cubarium_voxel::profile::founding::span("nearest_food_faces");
     let mut distance = vec![u32::MAX; graph.faces.len()];
     let mut queue = std::collections::VecDeque::new();
     for &site in sources {
@@ -1899,15 +1954,17 @@ fn nearest_food_faces(
 }
 
 fn sort_near_sources(pool: &mut [Site], world: &World, sources: &[(f64, f64)]) {
+    let _profile = cubarium_voxel::profile::founding::span("sort_near_sources");
     let v = world.config().voxel_m;
     let width = f64::from(world.config().width) * v;
+    let zring = world.config().wrap_m().z_m;
     let distance = |s: Site| {
         sources
             .iter()
             .map(|&(x, z)| {
                 let dx = ((f64::from(s.x) + 0.5) * v - x).abs();
                 let dx = dx.min((width - dx).abs());
-                let dz = (f64::from(s.z) + 0.5) * v - z;
+                let dz = axis_gap((f64::from(s.z) + 0.5) * v, z, zring);
                 dx * dx + dz * dz
             })
             .fold(f64::INFINITY, f64::min)
@@ -2086,6 +2143,7 @@ fn food_on(
     fv: &FloraView<'_>,
     phys: &FounderPhysiology,
 ) -> BTreeMap<usize, ComponentFood> {
+    let _profile = cubarium_voxel::profile::founding::span("food_on");
     use cubarium_voxel_fauna::{Food, FoundingSite};
     let diet = phys.diet;
     let reached_produce = phys.founding_site == FoundingSite::AtFood;
@@ -2233,6 +2291,7 @@ pub fn accept(
     fauna: &Fauna,
     wanted: [usize; Founder::COUNT],
 ) -> Acceptance {
+    let _profile = cubarium_voxel::profile::founding::span("accept");
     let view = world.view();
     let fv = flora.view();
     let av = fauna.view();
@@ -2612,10 +2671,8 @@ fn found_packs(
         !wet(s)
             && (-reach..=reach).all(|dx| {
                 (-reach..=reach).all(|dz| {
-                    let z = i64::from(s.z) + dz;
-                    z < 0
-                        || z >= i64::from(view.config.depth)
-                        || has_headroom(&view, i64::from(s.x) + dx, s.y, z as u32, room)
+                    // Across a torus's seam; past a ring's walls nothing roofs it.
+                    view.config.wrap().z(i64::from(s.z) + dz).is_none_or(|z| has_headroom(&view, i64::from(s.x) + dx, s.y, z, room))
                 })
             })
     };
@@ -2635,12 +2692,15 @@ fn found_packs(
     if faces.is_empty() {
         return Err("the prey components have no dry face it fits on".to_string());
     }
+    // Den spacing and the den search read a distance (round the ring in x, and across a
+    // torus's seam in z), never an x interval.
+    let zring = view.config.wrap_m().z_m;
     let dist = |a: Site, b: Site| {
         let (ax, az) = cubarium_voxel_fauna::pack_centre(a, v);
         let (bx, bz) = cubarium_voxel_fauna::pack_centre(b, v);
         let dx = (bx - ax).rem_euclid(ring);
         let dx = dx.min(ring - dx);
-        (dx * dx + (bz - az).powi(2)).sqrt()
+        (dx * dx + axis_gap(bz, az, zring).powi(2)).sqrt()
     };
     // A den must itself be on the range's walking component, with a dry footprint.
     // Rank its actual shelter, rather than roof thickness or proximity to an arbitrary
@@ -2939,6 +2999,7 @@ fn suitable(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig, sky: f64) -> b
 /// The ring's **lake** as a per-cell mask: the cells of [`cubarium_voxel::hydrate::lake`],
 /// the lowest standing water the sky sees, read off the world as it stands.
 fn lake_cells(world: &World) -> Vec<bool> {
+    let _profile = cubarium_voxel::profile::founding::span("lake_cells");
     let mut mask = vec![false; world.config().cells()];
     for i in cubarium_voxel::hydrate::lake(world).cells {
         mask[i] = true;
@@ -2969,11 +3030,10 @@ fn lake_margin(view: &VoxelView<'_>, lake: &[bool], site: Site) -> bool {
         return true;
     }
     for (dx, dz) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-        let z = i64::from(site.z) + dz;
-        if z < 0 || z >= i64::from(c.depth) {
+        let Some(nz) = c.wrap().z(i64::from(site.z) + dz) else {
             continue;
-        }
-        let (nx, nz) = (x + dx, z as u32);
+        };
+        let nx = x + dx;
         if let Some(y) = (0..=site.y).rev().find(|&y| view.is_support(nx, y, nz))
             && wet(nx, y, nz)
         {
@@ -3018,18 +3078,19 @@ fn shade_under(
     at: Site,
     sc: &SpeciesConfig,
     wood: f64,
-    width: u32,
+    wrap: cubarium_voxel::Wrap,
     voxel_m: f64,
     shade: f64,
 ) {
+    let _profile = cubarium_voxel::profile::founding::span("shade_under");
     let radius = sc.crown_radius(wood, voxel_m).max(0.0);
     let top = at.y + sc.crown_voxels(wood, voxel_m);
     for (i, s) in sites.iter().enumerate() {
         if s.y > top {
             continue;
         }
-        let dx = f64::from(wrapped(s.x, at.x, width));
-        let dz = f64::from(s.z.abs_diff(at.z));
+        let dx = f64::from(wrapped(s.x, at.x, wrap.width));
+        let dz = f64::from(z_apart(s.z, at.z, wrap));
         if dx * dx + dz * dz <= radius * radius {
             sky[i] *= 1.0 - shade;
         }
@@ -3038,6 +3099,7 @@ fn shade_under(
 
 /// Where `site` sits in a list built by [`support_sites`].
 fn index_of(sites: &[Site], site: Site) -> Option<usize> {
+    let _profile = cubarium_voxel::profile::founding::span("index_of");
     sites
         .iter()
         .position(|s| s.x == site.x && s.y == site.y && s.z == site.z)
@@ -3047,6 +3109,23 @@ fn index_of(sites: &[Site], site: Site) -> Option<usize> {
 fn wrapped(a: u32, b: u32, width: u32) -> u32 {
     let d = a.abs_diff(b);
     d.min(width.saturating_sub(d))
+}
+
+/// WRAP-FAUNA: how many rows apart `a` and `b` are: the shorter way round a torus, straight
+/// across a ring.
+fn z_apart(a: u32, b: u32, wrap: cubarium_voxel::Wrap) -> u32 {
+    if wrap.wrap_z { wrapped(a, b, wrap.depth) } else { a.abs_diff(b) }
+}
+
+/// WRAP-FAUNA: `|a - b|` in metres the shorter way round an axis `period` metres round
+/// (0: straight across, signed), as the ring's `x` is measured here.
+fn axis_gap(a: f64, b: f64, period: f64) -> f64 {
+    if period > 0.0 {
+        let d = (a - b).rem_euclid(period);
+        d.min(period - d)
+    } else {
+        a - b
+    }
 }
 
 /// A fixed stride sample of `want` items out of `pool`: the whole pool spread over, never
@@ -3069,9 +3148,11 @@ fn colonies(
     want: usize,
     patch_size: usize,
     spacing: u32,
-    width: u32,
+    wrap: cubarium_voxel::Wrap,
     rise: u32,
 ) -> Vec<Site> {
+    let _profile = cubarium_voxel::profile::founding::span("colonies");
+    let width = wrap.width;
     let count = want.min(pool.len());
     if count == 0 {
         return Vec::new();
@@ -3086,7 +3167,7 @@ fn colonies(
         if taken[i]
             || anchors
                 .iter()
-                .any(|a| wrapped(a.x, anchor.x, width) + a.z.abs_diff(anchor.z) < spacing)
+                .any(|a| wrapped(a.x, anchor.x, width) + z_apart(a.z, anchor.z, wrap) < spacing)
         {
             continue;
         }
@@ -3107,7 +3188,7 @@ fn colonies(
                     continue;
                 }
                 let dx = wrapped(other.x, here.x, width);
-                let dz = other.z.abs_diff(here.z);
+                let dz = z_apart(other.z, here.z, wrap);
                 if dx + dz == 1 && other.y.abs_diff(here.y) <= rise {
                     taken[j] = true;
                     queue.push(j);
@@ -3144,6 +3225,26 @@ mod tests {
         assert!(wider[Founder::Browser.index()] > at_reference[Founder::Browser.index()]);
     }
 
+    /// WRAP-FAUNA: on a torus a colony grows across the z seam as across the x seam, and an
+    /// anchor's spacing is measured the short way across it; on a ring the first and last rows
+    /// are the depth apart.
+    #[test]
+    fn a_colony_grows_across_the_z_seam_on_a_torus_and_not_on_a_ring() {
+        let d = 10u32;
+        let at = |z| Site { x: 3, y: 2, z };
+        let pool = [at(0), at(d - 1), at(d - 2)];
+        // A spacing past the depth: one anchor only, so what is taken is its colony alone.
+        let torus = colonies(&pool, 3, 3, d + 1, cubarium_voxel::Wrap::torus(16, d), 2);
+        assert_eq!(torus.len(), 3, "one colony of three, grown across the z seam: {torus:?}");
+        let ring = colonies(&pool, 3, 3, d + 1, cubarium_voxel::Wrap::ring(16, d), 2);
+        assert_eq!(ring, vec![at(0)], "the ring's rows 0 and d - 1 do not touch");
+        // Spacing: rows 1 and d - 2 are three apart across the seam, under a spacing of 4.
+        let spaced = colonies(&[at(1), at(d - 2)], 2, 1, 4, cubarium_voxel::Wrap::torus(16, d), 2);
+        assert_eq!(spaced.len(), 1, "a second anchor three rows away across the seam is too close: {spaced:?}");
+        let spaced = colonies(&[at(1), at(d - 2)], 2, 1, 4, cubarium_voxel::Wrap::ring(16, d), 2);
+        assert_eq!(spaced.len(), 2, "on a ring they are the depth less three apart: {spaced:?}");
+    }
+
     /// A colony grows over the connected suitable faces around its own anchor, wrapping
     /// the seam, and a second anchor keeps its distance.
     #[test]
@@ -3151,7 +3252,7 @@ mod tests {
         let at = |x, y| Site { x, y, z: 1 };
         // Four faces in a row across the seam (15, 0, 1) plus one far away and high.
         let pool = [at(0, 2), at(1, 2), at(8, 9), at(15, 2)];
-        let patch = colonies(&pool, 3, 3, 4, 16, 2);
+        let patch = colonies(&pool, 3, 3, 4, cubarium_voxel::Wrap::ring(16, 4), 2);
         assert_eq!(
             patch.len(),
             3,
@@ -3166,7 +3267,7 @@ mod tests {
             "it did not jump the gap: {patch:?}"
         );
         // Room for two anchors once the spacing allows it.
-        let two = colonies(&pool, 2, 1, 4, 16, 2);
+        let two = colonies(&pool, 2, 1, 4, cubarium_voxel::Wrap::ring(16, 4), 2);
         assert_eq!(two.len(), 2);
         assert!(two.contains(&at(8, 9)), "the far face is its own patch");
     }

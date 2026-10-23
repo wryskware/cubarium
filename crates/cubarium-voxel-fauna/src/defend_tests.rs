@@ -97,7 +97,7 @@ fn radius(f: &Fauna, id: u64) -> f64 {
 /// makes a threat pressing.
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {
     let (m, o) = (animal(f, me), animal(f, id));
-    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     Track {
         known: true,
         id,
@@ -169,7 +169,7 @@ fn held(f: &Fauna, me: u64) -> Option<&'static str> {
 }
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     dx.hypot(dz)
 }
 
@@ -177,7 +177,7 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// it within 60° ahead.
 fn heads_toward(f: &Fauna, me: u64, act: crate::Actions, (x, z): (f64, f64)) -> bool {
     let a = animal(f, me);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     let want = dx.atan2(dz);
     let off = {
         let d = (want - a.pose.heading_rad).rem_euclid(std::f64::consts::TAU);
@@ -205,7 +205,7 @@ fn a_calf_with_a_pressing_threat_runs_to_the_far_side_of_the_nearest_adult_and_s
     let gap = radius(&f, near) + radius(&f, calf) + d(&f).guard_gap_m;
     let (n, h) = (animal(&f, near).pose, animal(&f, vh).pose);
     let along = |m: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(n.x, n.z, h.x, h.z, RING);
+        let (dx, dz) = crate::pose::wrapped_delta(n.x, n.z, h.x, h.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
         let l = dx.hypot(dz);
         (n.x - dx / l * m, n.z - dz / l * m)
     };
@@ -232,7 +232,7 @@ fn an_adult_hearing_a_distress_call_goes_to_the_guard_point_between_the_calf_and
     let act = decide(&mut f, &w, adult).expect("a heeded bleat engages it");
     assert_eq!(held(&f, adult), Some("go_to_calf"));
     let (c, h) = (animal(&f, calf).pose, animal(&f, vh).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(c.x, c.z, h.x, h.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(c.x, c.z, h.x, h.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     let l = dx.hypot(dz);
     let m = radius(&f, adult) + d(&f).guard_gap_m;
     let point = (c.x + dx / l * m, c.z + dz / l * m);
@@ -361,7 +361,7 @@ fn wall(w: &mut World, (x0, x1): (i64, i64), (z0, z1): (u32, u32), rise: u32) {
 
 fn heading_to(f: &Fauna, from: u64, to: u64) -> f64 {
     let (a, b) = (animal(f, from).pose, animal(f, to).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     dx.atan2(dz)
 }
 
@@ -472,8 +472,8 @@ fn the_hounds_target_value_reads_the_guard_stance() {
     let plain = [target, tr(2, 15.0, crate::perception::stance::NONE)];
     let braced = [target, tr(2, 15.0, crate::perception::stance::GUARD)];
     let mem = Hound::default();
-    let a = assess(&f.config, &tac, &pk, &me, &mem, &target, &plain, &[], f.tick, RING);
-    let b = assess(&f.config, &tac, &pk, &me, &mem, &target, &braced, &[], f.tick, RING);
+    let a = assess(&f.config, &tac, &pk, &me, &mem, &target, &plain, &[], f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
+    let b = assess(&f.config, &tac, &pk, &me, &mem, &target, &braced, &[], f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     assert!(b.p_kill <= a.p_kill && b.expected_kicks >= a.expected_kicks, "a guard in stance never helps the hound");
     if tac.guard_factor < 1.0 {
         assert!(b.p_kill < a.p_kill, "guard_factor below 1: the stance lowers p_kill");

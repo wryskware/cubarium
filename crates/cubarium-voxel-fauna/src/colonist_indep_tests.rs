@@ -89,7 +89,7 @@ fn picks(fauna: &mut Fauna, world: &World, flora: &Flora, id: u64, h: &crate::Hu
 
 fn near(p: (f64, f64), q: (f64, f64)) -> bool {
     let ring = 48.0 * V;
-    let (dx, dz) = crate::pose::wrapped_delta(p.0, p.1, q.0, q.1, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(p.0, p.1, q.0, q.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     (dx * dx + dz * dz).sqrt() <= 1.0
 }
 

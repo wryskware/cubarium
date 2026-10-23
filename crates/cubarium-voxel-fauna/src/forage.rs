@@ -150,12 +150,14 @@ pub(crate) fn note_bite(fauna: &mut crate::live::Cx<'_>, i: usize, phys: &Founde
 /// heuristic (and the reflexes before this one) asked. `Some` replaces them: the walk off
 /// a patch given up. `ring` is the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn leave(fauna: &mut crate::Fauna, i: usize, actions: Actions, ring: f64) -> Option<Actions> {
+pub(crate) fn leave(fauna: &mut crate::Fauna, i: usize, actions: Actions, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     fauna.lane(|cx| crate::own::Own::run(cx, i, |o| leave_own(o, actions, ring)))
 }
 
 /// [`leave`] for the deciding body ([`crate::own`]).
-pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: f64) -> Option<Actions> {
+pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     use crate::own::side;
     let tc = fauna.config.teachers;
     let a = *fauna.me;
@@ -182,7 +184,7 @@ pub(crate) fn leave_own(fauna: &mut crate::own::Own<'_>, actions: Actions, ring:
     let zone = tc.give_up_zone_bl.max(0.0) * length;
     let here = (a.pose.x, a.pose.z, a.pose.y_m);
     let near = |p: (f64, f64, f64)| {
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.1, here.0, here.1, ring);
+        let (dx, dz) = ring.delta((p.0, p.1), (here.0, here.1));
         let dy = here.2 - p.2;
         (dx * dx + dz * dz + dy * dy).sqrt() <= zone
     };

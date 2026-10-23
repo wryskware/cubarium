@@ -159,7 +159,7 @@ fn main() -> Result<(), String> {
                 let p = fauna.percept(l.id);
                 let tr = p.and_then(|p| p.track(l.kick.target)).copied();
                 let th = p
-                    .map(|p| cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), l, p, view.tick, ring, vm))
+                    .map(|p| cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), l, p, view.tick, sim.world().config().wrap_m(), vm))
                     .and_then(|v| v.into_iter().find(|t| t.0 == l.kick.target));
                 // HOUND-KICKS: what the kicker's track shows of the hound's heading (and its
                 // age) beside the hound's own pose and intent at the windup's start, and the

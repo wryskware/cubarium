@@ -141,13 +141,11 @@ func run() -> void:
 			await phase("free_uncapped", phase_s * 0.67, func(_i): pass)
 			Engine.max_fps = 60
 			# Far and close (the fixed view's far and close are its fit and its 4x, its limits).
-			view.renderer.free_reset()
-			view.renderer.free_zoom(3.0)
-			await wait_s(2.0)
+			# FREE-WATER: `free_reset` drops the rig and the next free frame makes it anew;
+			# `free_zoom` acts on a rig only, so it waits for that frame.
+			await reset_then_zoom(3.0, "free_far")
 			await phase("free_far_still", phase_s, func(_i): pass)
-			view.renderer.free_reset()
-			view.renderer.free_zoom(0.25)
-			await wait_s(2.0)
+			await reset_then_zoom(0.25, "free_close")
 			await phase("free_close_still", phase_s, func(_i): pass)
 		else:
 			say("free camera never drew")
@@ -209,6 +207,9 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["godot_frames_taken"] = shown
 	row["bridge_ms_per_frame"] = (float(view.upload_ms) - up0) / maxf(float(shown), 1.0)
 	row["raster"] = [view.raster_size.x, view.raster_size.y]
+	# FREE-WATER: the free camera's zoom (voxels: the eye's distance) at the phase's end.
+	if view.renderer != null and view.renderer.free_on():
+		row["free_zoom"] = float(view.renderer.free_camera().get("zoom", -1.0))
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var frames: float = d.call("frames")
 	row["renderer_frames"] = frames
@@ -236,6 +237,19 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["upload_bytes"] = d.call("upload_bytes")
 	print("PERF " + JSON.stringify(row))
 	rows.append(row)
+
+
+## The free camera framed afresh (`free_reset`), then zoomed by `factor` once its rig is back;
+## the zoom before and after (voxels) lands in `info[key + "_zoom"]`, -1 where it never came.
+func reset_then_zoom(factor: float, key: String) -> void:
+	view.renderer.free_reset()
+	var back: bool = await until(func(): return not view.renderer.free_camera().is_empty(), 10.0)
+	var z0: float = float(view.renderer.free_camera().get("zoom", -1.0)) if back else -1.0
+	view.renderer.free_zoom(factor)
+	await wait_s(2.0)
+	info[key + "_zoom"] = [z0, float(view.renderer.free_camera().get("zoom", -1.0))]
+	if not back:
+		say("%s: the free camera's rig never came back after the reset" % key)
 
 
 func wait_s(seconds: float) -> void:

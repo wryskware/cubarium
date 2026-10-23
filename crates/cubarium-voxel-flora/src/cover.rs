@@ -198,12 +198,11 @@ fn step_voxel(
     d: (i64, i64, i64),
 ) -> Option<(u32, u32, u32)> {
     let ny = y as i64 + d.1;
-    let nz = z as i64 + d.2;
-    if ny < 0 || ny >= c.height as i64 || nz < 0 || nz >= c.depth as i64 {
+    if ny < 0 || ny >= c.height as i64 {
         return None;
     }
-    let nx = (x as i64 + d.0).rem_euclid(c.width as i64);
-    Some((nx as u32, ny as u32, nz as u32))
+    let (nx, nz) = c.wrap().step(x, z, d.0, d.2)?;
+    Some((nx, ny as u32, nz))
 }
 
 fn front_in(c: &WorldConfig, f: Face) -> Option<(u32, u32, u32)> {
@@ -2889,21 +2888,19 @@ impl Flora {
             candidates.swap(i, j);
         }
         candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
-        let width = c.width as i64;
+        let wrap = c.wrap();
         let spacing = i64::from(self.config.latticevine.founder_spacing);
         let apart = |a: Site, b: Site| {
-            let dx = (a.x as i64 - b.x as i64).rem_euclid(width);
-            let dx = dx.min(width - dx);
+            let dx = wrap.dx(a.x as i64, b.x as i64);
             let dy = a.y as i64 - b.y as i64;
-            let dz = a.z as i64 - b.z as i64;
+            let dz = wrap.dz(a.z as i64, b.z as i64);
             dx * dx + dy * dy + dz * dz >= spacing * spacing
         };
         // Floor distance in voxels: `x` wrapped and `z`, height ignored.
         let spread = self.config.latticevine.founder_spread_m / c.voxel_m;
         let spread_apart = |a: Site, b: Site| {
-            let dx = (a.x as i64 - b.x as i64).rem_euclid(width);
-            let dx = dx.min(width - dx) as f64;
-            let dz = (a.z as i64 - b.z as i64) as f64;
+            let dx = wrap.dx(a.x as i64, b.x as i64) as f64;
+            let dz = wrap.dz(a.z as i64, b.z as i64) as f64;
             dx * dx + dz * dz >= spread * spread
         };
         let reserve = self.config.latticevine.founder_reserve;

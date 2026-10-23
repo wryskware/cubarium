@@ -244,9 +244,13 @@ pub struct CoreTimes {
     pub shade: f64,
     /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
     /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
-    /// many).
+    /// many). FREE-WATER: of `water_raster`, the build alone (0 on a frame that built nothing).
     pub water: f64,
     pub water_raster: f64,
+    pub water_build: f64,
+    /// W-TILES: the tiles (16 x 8 pixels) the water's shade took (read back with
+    /// `water_listed`; 0 where that is not).
+    pub water_tiles: u32,
     pub water_extra: f64,
     pub water_listed: u32,
     pub flag: f64,
@@ -307,6 +311,8 @@ impl CoreTimes {
             figures: ms(4, 5),
             water: ms(5, 7),
             water_raster: ms(5, 6),
+            water_build: ms(5, 19),
+            water_tiles: 0,
             water_extra: ms(13, 7),
             water_listed,
             atmos: ms(7, 8),
@@ -373,7 +379,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 19;
+pub const STAMPS: u32 = 20;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -1583,6 +1589,13 @@ impl RenderCore {
     /// texels' terms itself where they found no slot (on, the default), rather than listing
     /// the pixel for the extra pass (off, as before). Such a pixel walks each entry's water
     /// itself (WATER-FAR-2), as the extra pass does; its mirrors are the shade's.
+    /// FREE-WATER's W-TILES (on by default; `CUBARIUM_WATER_TILES=0` off): the water's shade
+    /// runs only over the 16 x 8 tiles holding a water sample, the others written dry by a
+    /// light pass. The same picture either way.
+    pub fn set_water_tiles(&mut self, on: bool) {
+        self.water_layer.set_tiles(on);
+    }
+
     pub fn set_water_own_terms(&mut self, on: bool) {
         self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
     }
@@ -1685,11 +1698,48 @@ impl RenderCore {
         }
     }
 
+    /// FREE-CAM-OOM: drop everything sized by the picture: the core's targets and every
+    /// pass's images, lists and groups over them (the mesh primary's, the water's, the life
+    /// passes', the sky's and bloom's, the particles' group). All are made again on the next
+    /// frame. Called before a resize allocates (so the old size is freed before the new one is
+    /// made, not after), when the free camera is put away, and after an allocation failed (so
+    /// nothing made then is drawn with).
+    pub fn release_targets(&mut self) {
+        self.targets = None;
+        self.sky.targets = None;
+        self.life.release_targets();
+        if let Some(m) = &mut self.mesh {
+            m.release_targets();
+        }
+        self.water_layer.release_targets();
+        self.particles.release_targets();
+    }
+
+    /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
+    /// (`None`: as configured; `Some(1)` is the plants without supersampling, their edges
+    /// stepped at the picture's pixels). A change drops the plant targets.
+    pub fn cap_plant_supersample(&mut self, cap: Option<u32>) {
+        self.life.cap_plant_aa(cap);
+    }
+
+    /// The plants' supersample drawn, and as configured.
+    pub fn plant_supersample(&self) -> (u32, u32) {
+        self.life.plant_aa()
+    }
+
+    /// The last [`Self::record_timed`] frame was not submitted (its encoder dropped): its
+    /// timing slot is given back.
+    pub fn timed_discarded(&mut self) {
+        self.timing.discard();
+    }
+
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return false;
         }
+        // FREE-CAM-OOM: the old size's images go before the new size's are made.
+        self.release_targets();
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let s = (size.0, size.1, 1);
@@ -2047,11 +2097,12 @@ impl RenderCore {
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
-            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13][i as usize]))?;
+            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
             // Back into the core's own outputs, which the sky passes and the readback read.
             encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
             encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
         } else {
+            stamp(encoder, 19);
             stamp(encoder, 6);
             stamp(encoder, 13);
             if rebuilt || !self.water_none {
@@ -2160,10 +2211,10 @@ impl RenderCore {
             self.head_read.unmap();
             n
         };
-        let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
+        let (water_listed, water_tiles) = if self.drew_water { self.water_layer.listed(gpu)? } else { (0, 0) };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let parts = self.particles.stats;
-        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts));
+        let times = self.timing.stamps().map(|t| CoreTimes { water_tiles, ..CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts) });
         let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
         Ok((rgba, times))
     }

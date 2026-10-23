@@ -930,9 +930,8 @@ fn a_capgnawer_circling_a_day_lure_gives_up_and_resumes_foraging() {
     assert!(steer(&mut fauna).is_some(), "initially drawn toward the lure");
     fauna.tick += cubarium_voxel::ticks_at_least_one(c.light.visit_s);
     assert!(steer(&mut fauna).is_none(), "a near approach with no bite expires, even outside visit_m");
-    let ring = f64::from(world.view().config.width) * VOXEL_M;
     let p = fauna.percept(id).unwrap();
-    assert!(p.marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring));
+    assert!(p.marked(lx, lz, fauna.tick, c.light.mark_radius_m, world.view().config.wrap_m()));
     assert_eq!(fauna.ledger.failed_visits[cap.index()][BeaconKind::Lure.index()], 1);
     assert_eq!(p.expect, [0.0; light::CLASSES], "marking a place does not teach the near-IR/cyan expectation");
     for _ in 0..3 {
@@ -1050,8 +1049,7 @@ fn a_capgnawer_circling_outside_the_near_band_marks_a_failed_approach() {
     };
     assert!(steer(&mut fauna).is_some(), "the beacon may initially draw it");
     for _ in 0..budget { let _ = steer(&mut fauna); }
-    let ring = f64::from(world.view().config.width) * VOXEL_M;
-    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring), "an orbit cannot renew an unrewarded distant approach forever");
+    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, world.view().config.wrap_m()), "an orbit cannot renew an unrewarded distant approach forever");
     assert!(steer(&mut fauna).is_none(), "the mark returns control to its forager");
     assert_eq!(fauna.ledger.stalled_visits[cap.index()], 1);
 }

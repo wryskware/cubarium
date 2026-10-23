@@ -27,6 +27,28 @@ are main at `2c1f8513`.
   with A"**.
 - So square worlds become a torus (x and z wrap). The strip, today's ring with its back wall, stays
   exactly as it is. UNWRAP is superseded.
+- **Q1 answered (2026-10-23).** Asked whether square worlds are free-camera only for now, with an automatic ambient
+  camera (drone sweeps, framing interesting moments) planned next: **"square can be free only, sure"**. So a torus world
+  has no fixed view. WRAP-RENDER builds no fixed-view cut, and on a torus the generator drops the fixed view's
+  visibility pass (hollows keep only the sky-connected rule, §4.2). The automatic ambient camera is its own later
+  package.
+- **Q2 answered (2026-10-23).** On the tilted profile meeting itself at the z seam: "i mean i guess A is fine as one
+  map type. i think we will want to have B and the massif/crater types made available at some point soon too. we could
+  also get more exotic types." So the scarp (A) is today's generator on a torus. The ridge (B), the massif and the
+  crater follow soon as their own map types. For bigger worlds (1024²) he wants more experimental generators: "a coarse
+  wavefunction collapse builder which then does the erosion. or just a fractal based terrain generator ... maybe theres
+  more than one valley or a single ridge, or multiple bodies of water".
+- **The horizon (2026-10-23).** Asked what zooming out toward the horizon shows (today: copy after copy under a haze that
+  stops at about half strength), with options A distance haze to the sky colour at about one world-width, B the world
+  curving into a sphere when zoomed out, C A now and B later: **"i think if we do C, maybe we just have spherical worlds
+  when we do part B.."** So distance haze ships now on torus worlds. The curve is not a bend over the torus: when it comes,
+  it is spherical worlds (his leaning, "maybe").
+- **The scarp map is test-only (2026-10-23, after the 512² stills).** "honestly i hate the scarf map. the flat backs to
+  the hills is what gets me, along with the linear "lake" perpendicular to it. not shippable. potentially okay to keep
+  using for testing. … what if we just ask astra and sol worker threads to work on the new terrain generator(s). scarf
+  itself isnt a bad idea i think as a map type, but this one doesnt feel at all organic." So today's rolled-profile
+  scarp stays for tests only. New organic generators (an organic scarp among them) are designed by Astra and built by
+  Sol workers: `design/7_Research/astra-terrain-generators-2026-10-23.md`.
 
 ## What's on main today
 
@@ -660,7 +682,7 @@ through labd (`lab submit`), with one waiter in the parent.
 They are look and gameplay only. Bring them to him one at a time (skill one-at-a-time), not as a list.
 The order is the order they block in.
 
-- **Q1. What does the fixed (ambient) view show on a torus world, which has no back wall?**
+- **Q1 (answered: free camera only on a torus; see "His call"). What does the fixed (ambient) view show on a torus world, which has no back wall?**
   - **A. A cut diorama.** Today's view as it is, cut through the world at a line you can move. The
     near cut looks like today's glass. Behind it the land runs one full world deep to the same line
     seen from behind, with open sky above the far edge, not a back wall. Hills in the middle may hide
@@ -672,7 +694,7 @@ The order is the order they block in.
     with the land continuing to the horizon in every direction.
   - **Suggestion: A.** It keeps today's look and renderer, and it is the cheapest. B and C can follow
     if A reads badly.
-- **Q2. The tilted plateau on a torus: where does the high edge go?**
+- **Q2 (answered: A now, B and the massif/crater soon; see "His call"). The tilted plateau on a torus: where does the high edge go?**
   - **A. A scarp.** The plateau tilts up to its crest and ends in a cliff that drops to the next
     lap's lowland.
   - **B. A ridge.** It rises to a crest in the middle and falls back down on the other side.

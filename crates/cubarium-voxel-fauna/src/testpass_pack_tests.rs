@@ -88,7 +88,7 @@ fn ground_track(fauna: &Fauna, id: u64) -> Track {
 
 fn prospect(fauna: &Fauna, member: u64, prey: u64, t: &Track, n: u32) -> f64 {
     let o = animal(fauna, prey);
-    crate::pack::prospect(fauna, index(fauna, member), &o, t, n, RING)
+    crate::pack::prospect(fauna, index(fauna, member), &o, t, n, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
 }
 
 // ------------------------------------------------------------------ the prospect
@@ -304,7 +304,7 @@ fn a_pack_keeps_a_far_target_it_committed_to_while_it_closes_in() {
             let p = animal(f, g).pose;
             members.iter().map(|&m| {
                 let a = animal(f, m).pose;
-                let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, p.x, p.z, RING);
+                let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, p.x, p.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
                 (dx * dx + dz * dz).sqrt()
             }).fold(f64::INFINITY, f64::min)
         };

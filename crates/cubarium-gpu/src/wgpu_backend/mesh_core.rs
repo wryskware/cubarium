@@ -527,7 +527,7 @@ fn group(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, resources: &[(u
     })
 }
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), samples: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Image {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: size.0,
@@ -2467,6 +2467,13 @@ impl MeshCore {
         stamp(encoder, 4);
         encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
         Ok((prep.draws, prep.quads, prep.cull_ms))
+    }
+
+    /// FREE-CAM-OOM: drop the images and buffers sized by the picture, its own and those over
+    /// the core's targets (made again on the next frame).
+    pub(crate) fn release_targets(&mut self) {
+        self.attached = None;
+        self.targets = None;
     }
 
     /// MESH-PRIMARY: the render core's primary pass drawn from the meshes, into the core's

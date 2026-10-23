@@ -515,8 +515,6 @@ impl<'a> Edit<'a> {
     pub fn thin(&mut self, founder: Founder, keep: usize, seed: u64) -> Thinned {
         let phys = *self.fauna.config().founder(founder);
         let birth = phys.core.birth_body;
-        let v = self.world.config().voxel_m;
-        let ring = f64::from(self.world.config().width) * v;
         let bodies: Vec<cubarium_voxel_fauna::Animal> =
             self.fauna.view().animals.iter().filter(|a| a.founder == Some(founder)).copied().collect();
         let before = bodies.len();
@@ -545,7 +543,7 @@ impl<'a> Edit<'a> {
         } else if phys.herding.young_only && phys.herding.comfort_m > 0.0 {
             // The herd, as dispersal counts it: chains within comfort_m, x wrapping.
             let refs: Vec<&cubarium_voxel_fauna::Animal> = bodies.iter().collect();
-            let herd = cubarium_voxel_fauna::herd_labels(&refs, phys.herding.comfort_m, ring);
+            let herd = cubarium_voxel_fauna::herd_labels(&refs, phys.herding.comfort_m, self.world.config().wrap_m());
             for (k, a) in bodies.iter().enumerate() {
                 if herd[k] != k {
                     continue;

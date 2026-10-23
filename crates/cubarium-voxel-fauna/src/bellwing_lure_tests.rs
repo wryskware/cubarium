@@ -164,8 +164,7 @@ fn a_visit_to_a_lure_with_no_nectar_marks_a_failed_nir_visit() {
         animal_mut(&mut fauna, bw).still_ticks = 0;
         let _ = steer(&mut fauna, &world, &flora, bw);
         let p = *fauna.percept(bw).unwrap();
-        let ring = f64::from(world.view().config.width) * VOXEL_M;
-        let marked = p.marked(lx, lz, fauna.tick, fauna.config.light.mark_radius_m, ring);
+        let marked = p.marked(lx, lz, fauna.tick, fauna.config.light.mark_radius_m, world.view().config.wrap_m());
         let failed = fauna.ledger.failed_visits[BW.index()][BeaconKind::Lure.index()];
         (marked, failed, expectation(&fauna, bw, NIR), expectation(&fauna, bw, CYAN), fauna.config.light)
     };

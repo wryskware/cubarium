@@ -637,6 +637,11 @@ pub(super) struct ParticleTargets<'a> {
 }
 
 impl CoreParticles {
+    /// FREE-CAM-OOM: forget the group over the core's targets (made again on the next draw).
+    pub(super) fn release_targets(&mut self) {
+        self.group = None;
+    }
+
     pub(super) fn new(gpu: &Gpu, pipes: &ParticlePipelines, core_cam: &wgpu::Buffer, wrap_z: bool) -> Self {
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core particle camera"),
