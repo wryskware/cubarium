@@ -139,7 +139,7 @@ class Command(Kind):
         if binary:
             key = ctx.binary(binary["tree"], binary["commit"], binary["name"], arch=binary.get("arch"),
                              package=binary.get("package"), example=binary.get("example"), bin=binary.get("bin"),
-                             dirty=binary.get("dirty", False))
+                             features=binary.get("features"), dirty=binary.get("dirty", False))
             argv = [a.replace("{bin}", "{input:" + key + "}") for a in argv]
             fields["inputs"] = list(fields.get("inputs", [])) + [key]
         cwd = spec.get("cwd")

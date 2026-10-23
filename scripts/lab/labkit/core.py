@@ -305,7 +305,9 @@ class Context:
                bin=None, features=None, dirty=False):
         """Key for a cached build of (commit, arch, name); records how to build it."""
         arch = arch or self.arch
-        key = binary_key(commit, arch, name)
+        # Features change the binary, so they name a different artifact (a featureless build of the same
+        # commit must never stand in for it).
+        key = binary_key(commit, arch, "+".join([name, *sorted(features or [])]))
         recipe = dict(provider="binary", repo=str(tree), commit=commit, arch=arch, name=name,
                       package=package, example=example, bin=bin, features=features or [], dirty=dirty)
         if self.store:
