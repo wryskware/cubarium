@@ -12,6 +12,7 @@
 //! the existing water ledger. Report failure on the requested seed; never redraw here.
 
 pub mod basins;
+pub mod crater;
 mod channel;
 pub mod fields;
 pub mod finish;
@@ -172,6 +173,8 @@ pub struct Settings {
     pub plan: MacroPlan,
     /// Optional P3 graph author; lengths are in metres.
     pub ridge: Option<ridge::RidgeRecipe>,
+    /// Optional P5 enclosing rim and lake author.
+    pub crater: Option<crater::CraterRecipe>,
     /// Optional organic scarp layout; downstream processing is shared.
     pub scarp: Option<scarp::ScarpRecipe>,
     pub fields: fields::Settings,
@@ -212,6 +215,7 @@ impl Default for Settings {
         Self {
             plan: MacroPlan::default(),
             ridge: None,
+            crater: None,
             scarp: None,
             fields: fields::Settings::default(),
             erosion: Erosion {
@@ -246,12 +250,13 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = match (&self.ridge, &self.scarp) {
-            (Some(ridge), _) => ridge.layout(c, &self.streams),
-            (None, Some(scarp)) => scarp.layout(c, &self.streams),
-            (None, None) => self.plan.clone(),
+        let mut p = match (&self.crater, &self.ridge, &self.scarp) {
+            (Some(crater), _, _) => crater.layout(c, &self.streams),
+            (None, Some(ridge), _) => ridge.layout(c, &self.streams),
+            (None, None, Some(scarp)) => scarp.layout(c, &self.streams),
+            (None, None, None) => self.plan.clone(),
         };
-        if self.ridge.is_some() || self.scarp.is_some() {
+        if self.crater.is_some() || self.ridge.is_some() || self.scarp.is_some() {
             p.origin_m = self.plan.origin_m;
         }
         if self.random_translation {
@@ -275,6 +280,7 @@ impl Settings {
             .check(&table)
             .map_err(anyhow::Error::msg)?;
         if let Some(r) = &self.ridge { r.validate(c)?; }
+        if let Some(r) = &self.crater { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
         ensure!(
             self.fields.hardness[0] <= self.fields.hardness[1],

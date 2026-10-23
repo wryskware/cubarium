@@ -47,11 +47,13 @@ fn main() -> anyhow::Result<()> {
     );
     for site in &made.sites {
         println!(
-            "intent={} level_y={} capacity_m3={:.6} columns={}",
+            "intent={} level_y={} capacity_m3={:.6} columns={} leaf_spill_m={} leaf_spill_edge={:?}",
             site.intent,
             site.level_y,
             site.capacity_m3,
-            site.columns.iter().filter(|&&b| b).count()
+            site.columns.iter().filter(|&&b| b).count(),
+            made.basins.basins[site.basin].spill_m,
+            made.basins.basins[site.basin].spill_edge
         );
     }
     Ok(())

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (572 rows)
+**`world.*`** (604 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -517,6 +517,38 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.streams.detail` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent detail stream |
 | `world.landform.planned.streams.geology` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent geology stream |
 | `world.landform.planned.streams.cavities` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent cavity stream |
+| `world.landform.planned.crater.base_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior lowland elevation |
+| `world.landform.planned.crater.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical crater placement spacing |
+| `world.landform.planned.crater.rim_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | major rim radius |
+| `world.landform.planned.crater.rim_aspect` | (absent) | ratio | [0.1, 1] |  | - | placeholder | minor/major rim ratio |
+| `world.landform.planned.crater.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | major axis and overflow orientation |
+| `world.landform.planned.crater.rim_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact rim shoulder support |
+| `world.landform.planned.crater.rim_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | rim shoulder uplift |
+| `world.landform.planned.crater.control_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | maximum shoulder and curve control spacing |
+| `world.landform.planned.crater.peak_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | mean arc spacing of uneven peaks |
+| `world.landform.planned.crater.peak_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | extra peak uplift |
+| `world.landform.planned.crater.irregularity` | (absent) | fraction | [0, 1] |  | - | placeholder | radius width height and spacing irregularity |
+| `world.landform.planned.crater.bowl_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | major bowl support |
+| `world.landform.planned.crater.bowl_aspect` | (absent) | ratio | [0.1, 1] |  | - | placeholder | minor/major bowl ratio |
+| `world.landform.planned.crater.bowl_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | bowl depth below base |
+| `world.landform.planned.crater.bowl_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | bowl displacement in crater frame |
+| `world.landform.planned.crater.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | principal water plane |
+| `world.landform.planned.crater.saddle_width_m` | (absent) | m | (0, inf) |  | - | placeholder | low gap arc width controlling rim continuity |
+| `world.landform.planned.crater.saddle_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact spill lip support |
+| `world.landform.planned.crater.saddle_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | spill lip uplift |
+| `world.landform.planned.crater.marsh_width_m` | (absent) | m | (0, inf) |  | - | placeholder | inner wet bench support |
+| `world.landform.planned.crater.marsh_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | inner bench lowering |
+| `world.landform.planned.crater.tributary_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact inner incision support |
+| `world.landform.planned.crater.tributary_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | inner incision depth |
+| `world.landform.planned.crater.tributary_bend_m` | (absent) | m | (0, inf) |  | - | placeholder | inner course meander amplitude |
+| `world.landform.planned.crater.tributary_end` | (absent) | fraction | [0, 1] |  | - | placeholder | mouth distance as share of rim radius |
+| `world.landform.planned.crater.outer_offset_m` | (absent) | m | (0, inf) |  | - | placeholder | outer hollow distance along major axis |
+| `world.landform.planned.crater.outer_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior finite hollow support |
+| `world.landform.planned.crater.outer_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior hollow depth below base |
+| `world.landform.planned.crater.outer_level_m` | (absent) | m | (0, inf) |  | - | placeholder | finite exterior rain storage plane |
+| `world.landform.planned.crater.spring_fraction.*` | (absent) | ratio | (-inf, inf) |  | - | placeholder | spring position in local rim axes |
+| `world.landform.planned.crater.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | hall width height and depth |
+| `world.landform.planned.crater.hall_floor_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor above exterior base |
 | `world.landform.planned.ridge.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
 | `world.landform.planned.ridge.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical spacing of added spines |
 | `world.landform.planned.ridge.crest_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite crest length |

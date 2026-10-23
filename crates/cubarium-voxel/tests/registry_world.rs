@@ -26,6 +26,7 @@ fn staged() -> Config {
 fn planned() -> Config {
     let mut p = cubarium_voxel::terrain_plan::Settings::default();
     p.ridge = Some(Default::default());
+    p.crater = Some(Default::default());
     p.scarp = Some(cubarium_voxel::terrain_plan::scarp::ScarpRecipe::default());
     p.plan.curves.push(cubarium_voxel::terrain_plan::Curve { points_m: vec![[1.0, 1.0], [2.0, 2.0]], winding: [0, 0], width_m: 1.0, relief_m: 0.0 });
     Config { landform: Landform::Planned(p), ..Config::default() }
