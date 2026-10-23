@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """FOUNDING-FAST-B: pin this branch's tip and submit the evidence once; never wait or poll.
 
-builds (desktop): base (main before the change) and tip voxel_census, serially;
-parity (desktop): the nine strip presets, simulate byte-identical and direct founding (needs builds);
+parity (desktop): builds base (main before the change) and tip voxel_census serially, then the nine strip
+  presets, simulate byte-identical and direct founding (builds-parity.sh);
 profile (eidolon): founding time, both modes, 512² and 1024² seed 1 (tick_profile, labd-built);
 census (eidolon): founded water and founders, both modes, plus 30 live minutes (voxel_census);
 stills (desktop, 5080 lane): founded 512² and wide seed 1, simulate against direct (free_water_capture).
@@ -24,18 +24,13 @@ tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True)
 assert not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True).strip(), "commit first"
 specs = OUT / "specs"
 specs.mkdir(parents=True, exist_ok=True)
-key = lambda name: f"founding-fast-b:{tip}:{name}"
 local = dict(kind="command", hosts=["desktop"], l3=False, cwd=str(ROOT), done_marker="DONE", retries=0)
 remote = dict(kind="command", hosts=["eidolon"], gpu=False, l3=False, done_marker="DONE", retries=0, priority=1)
 binary = lambda name, **kw: dict(tree=str(ROOT), commit=tip, name=name, package="cubarium", example=name, dirty=False, pinned=True, **kw)
 study = str(ROOT / "scripts/run-study.py")
 jobs = [
-    ("builds", dict(local, name=f"ffb-builds-{tip[:8]}", threads=8, mem_gb=16, est_h=0.4, timeout_h=2,
-                    argv=["bash", str(S / "builds.sh"), base, tip, "{out}", "{lab}/snaprun.py", str(Paths.from_env().cache)],
-                    produces={key("base"): "base/artifact/voxel_census", key("voxel_census"): "tip/artifact/voxel_census"})),
-    ("parity", dict(local, name=f"ffb-parity-{tip[:8]}", threads=4, mem_gb=16, est_h=1.5, timeout_h=5,
-                    inputs=[key("base"), key("voxel_census")],
-                    argv=["bash", str(S / "parity.sh"), "{input:" + key("base") + "}", "{input:" + key("voxel_census") + "}", "{out}"])),
+    ("parity", dict(local, name=f"ffb-parity-{tip[:8]}", threads=8, mem_gb=16, est_h=2.0, timeout_h=6,
+                    argv=["bash", str(S / "builds-parity.sh"), base, tip, "{out}", "{lab}/snaprun.py", str(Paths.from_env().cache)])),
     ("profile", dict(remote, name=f"ffb-profile-{tip[:8]}", threads=24, mem_gb=30, rlimit_as_gb=40, est_h=1.0, timeout_h=4,
                      out=str(OUT / "profile"), binary=binary("tick_profile"),
                      files={str(S / "profile.py"): "{job}/inputs/profile.py", str(S / "common.py"): "{job}/inputs/common.py",
