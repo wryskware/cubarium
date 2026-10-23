@@ -655,7 +655,26 @@ pub struct HostedStats {
     /// because the last one was still on the GPU.
     pub free_latency_ms: f64,
     pub free_uploads_owed: u64,
+    /// APP-PERF-AB: cumulative GPU ms per pass, named by [`PASS_NAMES`]; the fixed view's
+    /// (the last retired frame's split, once per delivery: `pass_fixed_n` samples) and the free
+    /// camera's (every free frame's [`CoreTimes`](cubarium_gpu::wgpu_backend::render_core::CoreTimes):
+    /// `pass_free_n` samples). A measurement only; nothing reads it but the stats.
+    pub passes: [f64; PASS_NAMES.len()],
+    pub pass_fixed_n: u64,
+    pub pass_free_n: u64,
 }
+
+/// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
+/// then the walk, the plants, the span from the walk's end to the figures' end (plants and
+/// figures) and the weather. `free_*`: the render core's passes (primary, of it raster/shade/
+/// extra on the mesh path, water, flag, refine, plants, figures, atmos, particles, bloom,
+/// resolve) and the particles' CPU preparation and upload.
+pub const PASS_NAMES: [&str; 22] = [
+    "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
+    "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
+    "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
+    "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu",
+];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1180,6 +1199,11 @@ impl Shared {
             }
         }
         let gpu_ms = (!out.is_empty()).then(|| st.sink.renderer.gpu_split(&gpu)).flatten();
+        let more = gpu_ms.map(|_| {
+            let r = &st.sink.renderer;
+            let (walk, plants) = r.walk_plant_gpu_ms(&gpu).unwrap_or((0.0, 0.0));
+            [walk, plants, r.figure_gpu_ms(&gpu).unwrap_or(0.0), r.weather_gpu_ms(&gpu).unwrap_or(0.0)]
+        });
         let camera = self.controls.lock().ok().and_then(|c| c.camera);
         let factor = camera.map_or(1, |c| detail_factor(st.overview.s, c.zoom));
         let (proj, target) = detail_projection(st.overview, factor, camera.map_or((1, 1), |c| c.screen))?;
@@ -1278,6 +1302,10 @@ impl Shared {
             s.copy_ms += copy_ms;
             if let Some(g) = gpu_ms {
                 s.gpu_ms += g.iter().sum::<f64>();
+                for (acc, ms) in s.passes.iter_mut().zip(g.iter().chain(more.iter().flatten())) {
+                    *acc += ms;
+                }
+                s.pass_fixed_n += 1;
             }
             s.frames += out.len() as u64;
         }
@@ -1349,6 +1377,14 @@ impl Shared {
                 if let Some(t) = times {
                     s.free_gpu_ms += t.core() + t.resolve;
                     s.gpu_ms += t.core() + t.resolve;
+                    let each = [
+                        t.primary, t.raster, t.shade, t.extra, t.water, t.flag, t.refine, t.plants, t.figures,
+                        t.atmos, t.particles, t.bloom, t.resolve, t.particle_prep, t.particle_upload,
+                    ];
+                    for (acc, ms) in s.passes[7..].iter_mut().zip(each) {
+                        *acc += ms;
+                    }
+                    s.pass_free_n += 1;
                 }
             }
             if let Ok(mut s) = self.free_shown.lock() {
