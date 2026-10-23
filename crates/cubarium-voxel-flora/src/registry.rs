@@ -187,6 +187,8 @@ fn species_rows() -> Vec<Row> {
         r("clonal_share", "fraction of packages", fraction, "runner/rhizome share").search(0.0, 1.0).grade("C").prov("tuned"),
         r("spore_tries", "tries", Range::at_least(1.0), "a spore package's landing attempts").evolve().grade("C").prov("tuned"),
         r("seed_mass", "minimum packages", Range::at_least(1.0), "seed size and lottery weight").evolve().grade("D"),
+        r("fellable", "role (true / false)", finite, "standing stands may receive colony fell orders")
+            .optional().grade("N").prov("decision: FELLABLE-FLAG, HUD owner's interim role call, 2026-10-22"),
         r("overtop_per_check", "probability per check", fraction, "a seedling comes up through a ground cover overtop_covers allows")
             .evolve().grade("C").prov("tuned"),
         // A list of species names, not a number: the row documents it, and no numeric

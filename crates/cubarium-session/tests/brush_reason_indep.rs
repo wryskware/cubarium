@@ -1,7 +1,7 @@
 //! BRUSH-REASON-TESTS (independent of the implementer's checks): the box `designate` fell path
 //! follows the brush's rule, through the public `Session` edit API: inside the box it marks the
-//! standing trees and never a ground cover; stands outside the box stay unmarked; a box whose
-//! only stands are ground covers is refused and marks nothing. Expectations from the rule and
+//! standing fellable trees and leaves the fixture's non-fellable ground covers; stands outside
+//! the box stay unmarked; a box with only non-fellable stands is refused. Expectations from the rule and
 //! the hand-placed stands, not from the code's output.
 
 use std::time::Duration;
