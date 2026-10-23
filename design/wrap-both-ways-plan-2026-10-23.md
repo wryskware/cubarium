@@ -27,6 +27,11 @@ are main at `2c1f8513`.
   with A"**.
 - So square worlds become a torus (x and z wrap). The strip, today's ring with its back wall, stays
   exactly as it is. UNWRAP is superseded.
+- **Q1 answered (2026-10-23).** Asked whether square worlds are free-camera only for now, with an automatic ambient
+  camera (drone sweeps, framing interesting moments) planned next: **"square can be free only, sure"**. So a torus world
+  has no fixed view. WRAP-RENDER builds no fixed-view cut, and on a torus the generator drops the fixed view's
+  visibility pass (hollows keep only the sky-connected rule, §4.2). The automatic ambient camera is its own later
+  package.
 
 ## What's on main today
 
@@ -660,7 +665,7 @@ through labd (`lab submit`), with one waiter in the parent.
 They are look and gameplay only. Bring them to him one at a time (skill one-at-a-time), not as a list.
 The order is the order they block in.
 
-- **Q1. What does the fixed (ambient) view show on a torus world, which has no back wall?**
+- **Q1 (answered: free camera only on a torus; see "His call"). What does the fixed (ambient) view show on a torus world, which has no back wall?**
   - **A. A cut diorama.** Today's view as it is, cut through the world at a line you can move. The
     near cut looks like today's glass. Behind it the land runs one full world deep to the same line
     seen from behind, with open sky above the far edge, not a back wall. Hills in the middle may hide
