@@ -1602,11 +1602,48 @@ impl RenderCore {
         }
     }
 
+    /// FREE-CAM-OOM: drop everything sized by the picture: the core's targets and every
+    /// pass's images, lists and groups over them (the mesh primary's, the water's, the life
+    /// passes', the sky's and bloom's, the particles' group). All are made again on the next
+    /// frame. Called before a resize allocates (so the old size is freed before the new one is
+    /// made, not after), when the free camera is put away, and after an allocation failed (so
+    /// nothing made then is drawn with).
+    pub fn release_targets(&mut self) {
+        self.targets = None;
+        self.sky.targets = None;
+        self.life.release_targets();
+        if let Some(m) = &mut self.mesh {
+            m.release_targets();
+        }
+        self.water_layer.release_targets();
+        self.particles.release_targets();
+    }
+
+    /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
+    /// (`None`: as configured; `Some(1)` is the plants without supersampling, their edges
+    /// stepped at the picture's pixels). A change drops the plant targets.
+    pub fn cap_plant_supersample(&mut self, cap: Option<u32>) {
+        self.life.cap_plant_aa(cap);
+    }
+
+    /// The plants' supersample drawn, and as configured.
+    pub fn plant_supersample(&self) -> (u32, u32) {
+        self.life.plant_aa()
+    }
+
+    /// The last [`Self::record_timed`] frame was not submitted (its encoder dropped): its
+    /// timing slot is given back.
+    pub fn timed_discarded(&mut self) {
+        self.timing.discard();
+    }
+
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return false;
         }
+        // FREE-CAM-OOM: the old size's images go before the new size's are made.
+        self.release_targets();
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let s = (size.0, size.1, 1);

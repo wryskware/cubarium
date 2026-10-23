@@ -641,6 +641,12 @@ pub struct WaterLayer {
 }
 
 impl WaterLayer {
+    /// FREE-CAM-OOM: drop the images, lists and groups sized by the picture (made again on
+    /// the next frame).
+    pub(crate) fn release_targets(&mut self) {
+        self.targets = None;
+    }
+
     pub(crate) fn new(gpu: &Gpu, pipes: &MeshPipelines, world: [u32; 3]) -> Self {
         let chunks = (world[0].div_ceil(CHUNK), world[2].div_ceil(CHUNK));
         let n = u64::from(chunks.0 * chunks.1);
