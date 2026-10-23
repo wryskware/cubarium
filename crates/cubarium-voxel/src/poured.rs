@@ -589,3 +589,7 @@ mod tests {
         assert_eq!(got.stream_faces, on.len());
     }
 }
+
+#[cfg(test)]
+#[path = "poured_testpass_tests.rs"]
+mod poured_testpass_tests;
