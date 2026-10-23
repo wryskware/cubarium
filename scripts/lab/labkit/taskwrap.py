@@ -140,13 +140,13 @@ def sample_peak(root, peak, every=2.0):
         time.sleep(every)
 
 
-def watch_display_vram(unit, lab, stopped):
+def watch_display_vram(unit, lab, stopped, lane="5080"):
     """Independent of labd's loop/restarts: only this task's systemd cgroup can be killed."""
     while not stopped.is_set():
         began = time.monotonic()
         reason = None
         try:
-            done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1",
+            done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
                                    "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=2)
             if done.returncode:
                 raise ValueError(done.stderr.strip() or "nvidia-smi failed")
@@ -154,9 +154,9 @@ def watch_display_vram(unit, lab, stopped):
             if not 0 <= free < float("inf"):
                 raise ValueError("invalid free VRAM reading")
             if free < 1.5:
-                reason = f"5080 VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
+                reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            reason = f"5080 VRAM watchdog: cannot sample free VRAM: {error}"
+            reason = f"{lane} VRAM watchdog: cannot sample free VRAM: {error}"
         if reason:
             # The unit kill includes this wrapper. Persist the cause before killing it so the
             # daemon can report failure even when no rc.json could be written.
@@ -241,7 +241,7 @@ def main():
         watchdog_stop = threading.Event()
         if spec.get("gpu_watch_unit"):
             threading.Thread(target=watch_display_vram,
-                             args=(spec["gpu_watch_unit"], lab, watchdog_stop), daemon=True).start()
+                             args=(spec["gpu_watch_unit"], lab, watchdog_stop, spec.get("gpu_watch_lane", "5080")), daemon=True).start()
         while True:
             try:
                 rc = child.wait()
