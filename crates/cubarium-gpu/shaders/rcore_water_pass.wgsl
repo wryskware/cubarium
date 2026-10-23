@@ -42,7 +42,6 @@ struct MwAlloc {
     overflow: atomic<u32>,   // faces no range held since the pool was last laid out
     chunks: u32,             // chunks listed for this build
     hold: u32,               // 1: a chunk without room keeps its last whole build
-    greedy: u32,             // FREE-WATER's W-GREEDY: 1 merges runs of equal faces
 }
 @group(2) @binding(29) var<storage, read_write> mwQuads: array<vec2<u32>>;
 @group(2) @binding(32) var<storage, read_write> mwChunks: array<MwChunk>;
@@ -81,61 +80,13 @@ fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
     return fillPxQ(i32(v.g));
 }
 
-// A quad: `run` (1..=16) equal faces of cells along x (along z for the x sides, k 3 and 4)
-// from `c` (W-GREEDY; 1 without it).
-fn mwEmit(c: vec3<i32>, k: u32, lo: i32, hi: i32, run: i32) {
+fn mwEmit(c: vec3<i32>, k: u32, lo: i32, hi: i32) {
     let i = atomicAdd(&mwChunks[MW_CH].count, 1u);
     if (!MW_EMIT || i >= mwChunks[MW_CH].cap) { return; }
     let at = mwChunks[MW_CH].offset + i;
     if (at >= arrayLength(&mwQuads)) { return; }
     let cell = u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
-    mwQuads[at] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u) | (u32(run - 1) << 13u));
-}
-
-// Whether brick `b` can hold a box (water in it; for B, or in a face neighbour).
-fn mwBrickWet(b: vec3<i32>, look: u32) -> bool {
-    let dims = vec3<i32>(textureDimensions(brick1));
-    var wet = (textureLoad(brick1, b, 0).r & BIT_WATER) != 0u;
-    if (!wet && look == SL_SMOOTH) {
-        for (var i = 0; i < 6; i++) {
-            var e = vec3(0);
-            e[i / 2] = select(-1, 1, i % 2 == 1);
-            var q = b + e;
-            q.x = (q.x + dims.x) % dims.x;
-            if (q.y < 0 || q.y >= dims.y || q.z < 0 || q.z >= dims.z) { continue; }
-            wet = wet || (textureLoad(brick1, q, 0).r & BIT_WATER) != 0u;
-        }
-    }
-    return wet;
-}
-
-// Face `k` of cell `c`'s water box (0 -z, 1 top, 2 +z, 3 -x, 4 +x, 5 floor) as the build
-// writes it: its rows (lo, hi), or (-1, -1) for none. The cell must be in the world and
-// under the cut; a cell of a brick the build skips has none.
-fn mwFace(c: vec3<i32>, k: u32, look: u32) -> vec2<i32> {
-    let none = vec2(-1, -1);
-    if (!mwBrickWet(c / 4, look)) { return none; }
-    let rows = mwBoxRows(c.x, c.y, c.z, look);
-    if (rows == 0) { return none; }
-    if (k == 1u) {
-        // The top: inside the cell, or the cell's top with no box over it (a cell over the cut
-        // has none: the cut shows the water's surface) and no terrain on it.
-        let above = c.y + 1 < TOP && solidAt(c.x, c.y + 1, c.z);
-        return select(none, vec2(rows, rows), rows < S || (mwBoxRows(c.x, c.y + 1, c.z, look) == 0 && !above));
-    }
-    if (k == 5u) {
-        // The floor, over open air or a box short of the cell above it.
-        return select(none, vec2(0, 0), c.y > 0 && !solidAt(c.x, c.y - 1, c.z) && mwBoxRows(c.x, c.y - 1, c.z, look) < S);
-    }
-    // The sides: above whatever water stands beside, the whole box at the world's edge in z,
-    // none against terrain.
-    var e = vec2(0, -1);
-    if (k == 2u) { e = vec2(0, 1); } else if (k == 3u) { e = vec2(-1, 0); } else if (k == 4u) { e = vec2(1, 0); }
-    let nz = c.z + e.y;
-    if (nz < 0 || nz >= D) { return vec2(0, rows); }
-    if (solidAt(c.x + e.x, c.y, nz)) { return none; }
-    let rn = mwBoxRows(c.x + e.x, c.y, nz, look);
-    return select(none, vec2(rn, rows), rn < rows);
+    mwQuads[at] = vec2(cell, k | (u32(lo) << 3u) | (u32(hi) << 8u));
 }
 
 // A workgroup a 4^3 brick of a listed chunk (x: the list's chunks, MW_CHUNK / 4 bricks each;
@@ -167,21 +118,17 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
     if (!wet) { return; }
     let c = b * 4 + vec3<i32>(lid);
     if (c.x >= W || c.y >= TOP || c.z >= D) { return; }
-    if (mwAlloc.greedy != 0u) {
-        mwBuildRuns(c, ch, nx, look);
-        return;
-    }
     let rows = mwBoxRows(c.x, c.y, c.z, look);
     if (rows == 0) { return; }
     // The top: inside the cell, or the cell's top with no box over it (a cell over the cut has
     // none: the cut shows the water's surface) and no terrain on it.
     let above = c.y + 1 < TOP && solidAt(c.x, c.y + 1, c.z);
     if (rows < S || (mwBoxRows(c.x, c.y + 1, c.z, look) == 0 && !above)) {
-        mwEmit(c, 1u, rows, rows, 1);
+        mwEmit(c, 1u, rows, rows);
     }
     // The floor, over open air or a box short of the cell above it.
     if (c.y > 0 && !solidAt(c.x, c.y - 1, c.z) && mwBoxRows(c.x, c.y - 1, c.z, look) < S) {
-        mwEmit(c, 5u, 0, 0, 1);
+        mwEmit(c, 5u, 0, 0);
     }
     // The sides: above whatever water stands beside, the whole box at the world's edge in z,
     // none against terrain. k: 0 -z, 2 +z, 3 -x, 4 +x.
@@ -192,36 +139,12 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
         let e = es[i];
         let nz = c.z + e.y;
         if (nz < 0 || nz >= D) {
-            mwEmit(c, k, 0, rows, 1);
+            mwEmit(c, k, 0, rows);
             continue;
         }
         if (solidAt(c.x + e.x, c.y, nz)) { continue; }
         let rn = mwBoxRows(c.x + e.x, c.y, nz, look);
-        if (rn < rows) { mwEmit(c, k, rn, rows, 1); }
-    }
-}
-
-// W-GREEDY: cell `c`'s faces, each written only by the first cell of its run of equal faces
-// (the same face, rows and normal: tops, floors and the z sides along x, the x sides along
-// z), as one quad over the run, at most MW_CHUNK cells and never past chunk `ch`'s columns.
-// The cells of a run are those the build writes one quad each, so the quads cover the same
-// faces.
-fn mwBuildRuns(c: vec3<i32>, ch: u32, nx: u32, look: u32) {
-    let x0 = i32((ch % nx) * u32(MW_CHUNK));
-    let z0 = i32((ch / nx) * u32(MW_CHUNK));
-    var ks = array(1u, 5u, 0u, 2u, 3u, 4u);
-    for (var i = 0; i < 6; i++) {
-        let k = ks[i];
-        let f = mwFace(c, k, look);
-        if (f.x < 0) { continue; }
-        let along_z = k == 3u || k == 4u;
-        let e = select(vec3(1, 0, 0), vec3(0, 0, 1), along_z);
-        let at = select(c.x - x0, c.z - z0, along_z);
-        let end = select(min(x0 + MW_CHUNK, W) - x0, min(z0 + MW_CHUNK, D) - z0, along_z);
-        if (at > 0 && all(mwFace(c - e, k, look) == f)) { continue; }
-        var run = 1;
-        while (at + run < end && all(mwFace(c + e * run, k, look) == f)) { run++; }
-        mwEmit(c, k, f.x, f.y, run);
+        if (rn < rows) { mwEmit(c, k, rn, rows); }
     }
 }
 

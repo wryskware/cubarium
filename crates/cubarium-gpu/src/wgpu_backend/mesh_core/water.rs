@@ -132,8 +132,7 @@ pub(crate) struct WaterPipelines {
     shades: [Option<wgpu::ComputePipeline>; 2],
     tiles: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
-    /// By samples, ray primary and W-GREEDY's runs.
-    rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
+    rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The shade's own modules (one sample, multisampled) where it reads the core's images
     /// directly; the mesh shade's otherwise.
     modules: Option<[wgpu::ShaderModule; 2]>,
@@ -326,9 +325,9 @@ impl MeshPipelines {
         self.water_compute(gpu, "water tiles", "waterTiles", ms, &self.water.shade_layouts[usize::from(ms)])
     }
 
-    pub(crate) fn make_water_raster(&self, gpu: &Gpu, samples: u32, ray: bool, greedy: bool) -> wgpu::RenderPipeline {
+    pub(crate) fn make_water_raster(&self, gpu: &Gpu, samples: u32, ray: bool) -> wgpu::RenderPipeline {
         let w = &self.water;
-        let constants = [("RAY_DEPTH", if ray { 1.0 } else { 0.0 }), ("GREEDY", if greedy { 1.0 } else { 0.0 })];
+        let constants = [("RAY_DEPTH", if ray { 1.0 } else { 0.0 })];
         gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("water raster"),
             layout: Some(&w.raster_pl),
@@ -378,7 +377,7 @@ impl MeshPipelines {
 
     /// The water pipelines a frame at `samples` on the mesh (`ray` false) or ray primary uses,
     /// compiled now if they were not.
-    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool, greedy: bool) {
+    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool) {
         if self.water.build.is_none() {
             self.water.build = Some(self.make_water_build(gpu));
         }
@@ -392,9 +391,9 @@ impl MeshPipelines {
         if self.water.tiles[usize::from(ms)].is_none() {
             self.water.tiles[usize::from(ms)] = Some(self.make_water_tiles(gpu, ms));
         }
-        if !self.water.rasters.contains_key(&(samples, ray, greedy)) {
-            let r = self.make_water_raster(gpu, samples, ray, greedy);
-            self.water.rasters.insert((samples, ray, greedy), r);
+        if !self.water.rasters.contains_key(&(samples, ray)) {
+            let r = self.make_water_raster(gpu, samples, ray);
+            self.water.rasters.insert((samples, ray), r);
         }
     }
 
@@ -424,9 +423,8 @@ impl MeshPipelines {
         self.water.extras[usize::from(ms)] = Some(extra?);
         self.water.build = Some(build);
         for (n, ray) in [(samples, false), (4, true)] {
-            let greedy = env_switch(GREEDY_SWITCH, false);
-            let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray, greedy)))?;
-            self.water.rasters.insert((n, ray, greedy), r);
+            let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
+            self.water.rasters.insert((n, ray), r);
         }
         Ok(())
     }
@@ -505,9 +503,6 @@ struct Targets {
     shade_group: wgpu::BindGroup,
     extra_group: wgpu::BindGroup,
 }
-
-/// W-GREEDY's switch.
-const GREEDY_SWITCH: &str = "CUBARIUM_WATER_GREEDY";
 
 /// A renderer switch from the environment: `0`, `off` or `false` is off, anything else on,
 /// unset `default`.
@@ -658,8 +653,8 @@ pub struct WaterLayer {
     shade_k: wgpu::Buffer,
     dummy_vis: [Image; 2],
     dummy_keys: wgpu::Buffer,
-    /// The visible top, look and W-GREEDY the quads were built for.
-    built: Option<(u32, u32, bool)>,
+    /// The visible top and look the quads were built for.
+    built: Option<(u32, u32)>,
     /// Whether 4x visibility and depth are supported (the ray primary's samples).
     msaa: bool,
     targets: Option<Targets>,
@@ -668,8 +663,6 @@ pub struct WaterLayer {
     head_read: wgpu::Buffer,
     /// W-TILES: the shade only over the tiles holding water (off: every tile listed).
     tiles: bool,
-    /// W-GREEDY: runs of equal faces built as one quad (off: one quad a cell face).
-    greedy: bool,
     /// WATER-FAR: the shade and extra passes' work counters (`rcore_water_pass.wgsl`'s
     /// `mwCount`), and the last frame's laps and chunks with a draw (the chunks a read-back,
     /// made while counting).
@@ -770,18 +763,7 @@ impl WaterLayer {
             cull_chunks: true,
             last_chunk_draws: 0,
             tiles: env_switch("CUBARIUM_WATER_TILES", true),
-            greedy: env_switch(GREEDY_SWITCH, false),
         }
-    }
-
-    /// W-GREEDY (off by default, `CUBARIUM_WATER_GREEDY=1`): the build writes each run of
-    /// equal faces along a chunk's rows (tops, floors and the z sides along x, the x sides
-    /// along z; at most a chunk's 16 cells) as one quad, and the raster names each fragment's
-    /// cell within it. The same faces, fewer quads; not the same bytes at every edge (the
-    /// merged quads' corners are not the cells', so coverage and the interpolated position
-    /// round differently there).
-    pub(crate) fn set_greedy(&mut self, on: bool) {
-        self.greedy = on;
     }
 
     /// W-TILES: shade only the tiles holding water (on), or list every tile (off). The same
@@ -1094,17 +1076,16 @@ impl WaterLayer {
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
         let rt = mesh.as_ref().and_then(|m| m.rt);
-        pipes.water_ready(gpu, f.samples, ray, self.greedy);
+        pipes.water_ready(gpu, f.samples, ray);
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
         self.ensure_targets(gpu, pipes, &f, &io, mesh.as_ref());
         let t = self.targets.as_ref().unwrap();
 
-        // The quads of the chunks the water changed in (all when the slicer, the look or
-        // W-GREEDY did).
-        if self.built != Some((top, f.look, self.greedy)) {
+        // The quads of the chunks the water changed in (all when the slicer or look did).
+        if self.built != Some((top, f.look)) {
             self.dirty.fill(true);
-            self.built = Some((top, f.look, self.greedy));
+            self.built = Some((top, f.look));
         }
         let list: Vec<u32> = (0..self.dirty.len() as u32).filter(|&i| self.dirty[i as usize]).collect();
         self.last_built = list.len() as u32;
@@ -1119,10 +1100,10 @@ impl WaterLayer {
             if self.relayout {
                 encoder.clear_buffer(&self.chunk_meta, 0, None);
                 encoder.clear_buffer(&self.chunk_args, 0, None);
-                gpu.queue.write_buffer(&self.alloc, 0, &[0u32, self.pool.size, 0, n, hold, u32::from(self.greedy)].map(u32::to_le_bytes).concat());
+                gpu.queue.write_buffer(&self.alloc, 0, &[0u32, self.pool.size, 0, n, hold].map(u32::to_le_bytes).concat());
                 self.relayout = false;
             } else {
-                gpu.queue.write_buffer(&self.alloc, 12, &[n, hold, u32::from(self.greedy)].map(u32::to_le_bytes).concat());
+                gpu.queue.write_buffer(&self.alloc, 12, &[n, hold].map(u32::to_le_bytes).concat());
             }
             let kernels = pipes.water.build.as_ref().unwrap();
             let per = CHUNK / 4;
@@ -1225,7 +1206,7 @@ impl WaterLayer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&pipes.water.rasters[&(f.samples, ray, self.greedy)]);
+            pass.set_pipeline(&pipes.water.rasters[&(f.samples, ray)]);
             pass.set_bind_group(0, &self.raster_cam_group, &[]);
             pass.set_bind_group(2, &t.raster_group, &[]);
             let chunks = self.chunks.0 * self.chunks.1;

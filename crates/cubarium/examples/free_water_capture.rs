@@ -20,7 +20,7 @@
 //!   default) and 2 against no cap, mean, p99 and max |a - b| of 255 and the times:
 //!   `OUT/cap.txt`, `OUT/cap/<view>-{off,u1,u2}.png`.
 //!
-//! The renderer's own switches (`CUBARIUM_WATER_TILES`, `CUBARIUM_WATER_GREEDY`) come from the
+//! The renderer's own switch (`CUBARIUM_WATER_TILES`) comes from the
 //! environment. Writes `OUT/DONE` last.
 
 use std::path::{Path, PathBuf};
