@@ -816,6 +816,12 @@ fn waterTiles(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     let size = rcSize();
     let inside = gid.x < size.x && gid.y < size.y;
     let p = vec2<i32>(min(gid.xy, size - 1u));
+    // WATER-FAR's floor counters, once a frame: here, since every tile runs this pass (the
+    // shade's first pixel lies in a dry tile wherever the picture's corner holds no water).
+    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mwc.k.x > 0.5) {
+        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
+        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
+    }
     if (li == 0u) { atomicStore(&wgTileWet, mwc.rows.z); }
     workgroupBarrier();
     var wet = false;
@@ -1325,10 +1331,6 @@ fn mwShade(gid: vec3<u32>, li: u32) {
         if (state >= 2u) { atomicMax(&wgCount[MW_N_WG_WET], 1u); }
     }
     workgroupBarrier();
-    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mesh) {
-        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
-        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
-    }
     if (li < MW_N_SLOTS && mwCount.on != 0u) {
         let k = atomicLoad(&wgCount[li]);
         if (li == MW_N_WG_MAX) {
