@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (509 rows)
+**`world.*`** (538 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -517,6 +517,35 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.streams.detail` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent detail stream |
 | `world.landform.planned.streams.geology` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent geology stream |
 | `world.landform.planned.streams.cavities` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent cavity stream |
+| `world.landform.planned.ridge.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.ridge.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical spacing of added spines |
+| `world.landform.planned.ridge.crest_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite crest length |
+| `world.landform.planned.ridge.control_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | maximum spine control spacing |
+| `world.landform.planned.ridge.relief_m` | (absent) | m | [0, inf) |  | - | placeholder | crest uplift |
+| `world.landform.planned.ridge.crest_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact crest support |
+| `world.landform.planned.ridge.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | spine rotation |
+| `world.landform.planned.ridge.wander_m` | (absent) | m | [0, inf) |  | - | placeholder | crest transverse wander |
+| `world.landform.planned.ridge.wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | crest wander wavelength |
+| `world.landform.planned.ridge.flank_width_m.*` | (absent) | m | (0, inf) |  | - | placeholder | unequal shoulder supports |
+| `world.landform.planned.ridge.flank_offset_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder offsets |
+| `world.landform.planned.ridge.flank_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder uplift |
+| `world.landform.planned.ridge.saddle_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | saddle spacing |
+| `world.landform.planned.ridge.saddle_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact saddle support |
+| `world.landform.planned.ridge.saddle_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | saddle lowering |
+| `world.landform.planned.ridge.spur_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | spur spacing |
+| `world.landform.planned.ridge.spur_length_m.*` | (absent) | m | (0, inf) |  | - | placeholder | spur length by flank |
+| `world.landform.planned.ridge.spur_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact spur support |
+| `world.landform.planned.ridge.spur_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | spur uplift |
+| `world.landform.planned.ridge.irregularity` | (absent) | fraction | [0, 1] |  | - | placeholder | spacing and length irregularity |
+| `world.landform.planned.ridge.tributary_head_m` | (absent) | m | (0, inf) |  | - | placeholder | tributary head offset |
+| `world.landform.planned.ridge.tributary_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact tributary support |
+| `world.landform.planned.ridge.tributary_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | tributary incision |
+| `world.landform.planned.ridge.mouth_spread_m` | (absent) | m | [0, inf) |  | - | placeholder | tributary mouth spread |
+| `world.landform.planned.ridge.basin_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | bowl offsets in spine frame |
+| `world.landform.planned.ridge.basin_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | compact bowl supports |
+| `world.landform.planned.ridge.basin_depth_m.*` | (absent) | m | (0, inf) |  | - | placeholder | bowl depths |
+| `world.landform.planned.ridge.basin_level_m.*` | (absent) | m | (0, inf) |  | - | placeholder | desired finite water planes |
+| `world.landform.planned.ridge.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | principal spring in spine frame |
 
 **`flora.*`** (1217 rows)
 
