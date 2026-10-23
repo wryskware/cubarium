@@ -266,8 +266,10 @@ def needs_pin(binary):
     return not binary.get("pinned") or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit)
 
 
-def binary_key(commit, arch, name):
-    return f"binary:{commit}:{arch}:{name}"
+def binary_key(commit, arch, name, features=None):
+    # Features change the binary, so they name a different artifact (a featureless build of the same
+    # commit must never stand in for it).
+    return f"binary:{commit}:{arch}:" + "+".join([name, *sorted(features or [])])
 
 
 class Context:
@@ -305,9 +307,7 @@ class Context:
                bin=None, features=None, dirty=False):
         """Key for a cached build of (commit, arch, name); records how to build it."""
         arch = arch or self.arch
-        # Features change the binary, so they name a different artifact (a featureless build of the same
-        # commit must never stand in for it).
-        key = binary_key(commit, arch, "+".join([name, *sorted(features or [])]))
+        key = binary_key(commit, arch, name, features)
         recipe = dict(provider="binary", repo=str(tree), commit=commit, arch=arch, name=name,
                       package=package, example=example, bin=bin, features=features or [], dirty=dirty)
         if self.store:
