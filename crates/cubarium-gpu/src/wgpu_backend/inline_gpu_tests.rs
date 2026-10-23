@@ -170,8 +170,14 @@ fn the_walks_fragment_modules_are_accepted_inlined() {
             shader::Shader::PlantShade,
             shader::Shader::FigureFragment,
         ] {
+            // As the renderer builds it: specialised (the default switches), then inlined; with
+            // no overrides left, wgpu-hal writes its SPIR-V and the driver takes it here.
             let module = naga::front::wgsl::parse_str(shader.runtime_source()).unwrap();
-            let (inlined, _, _) = inline_calls(&module, keep).unwrap();
+            let constants = shader::constants(&module, shader::Specialization::default())
+                .into_iter()
+                .collect();
+            let specialised = super::inline::specialize(&module, &constants).unwrap();
+            let (inlined, _, _) = inline_calls(&specialised, keep).unwrap();
             let _module = gpu
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
