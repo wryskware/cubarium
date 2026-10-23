@@ -12,7 +12,7 @@ check() {
   if ((rc != 0)); then failed=1; fi
 }
 printf 'check\texit_code\n' > "$out/status.tsv"
-check touched-tests cargo nextest run -p cubarium-voxel -E 'test(/terrain_plan::/) | binary(terrain_plan) | binary(registry_world)'
+check touched-tests cargo nextest run -p cubarium-voxel --success-output immediate -E 'test(/terrain_plan::scarp::/) | binary(terrain_plan) | binary(registry_world)'
 check workspace cargo check --workspace --all-targets
 check rtx cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets
 check parameters cargo run -p cubarium-voxel-sim --example params -- --write "$worktree/design/parameters.md"

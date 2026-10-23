@@ -35,7 +35,7 @@ pub struct ScarpRecipe {
     pub back_offset_share: f64,
     /// Bow of each front in plan, m.
     pub curvature_m: f64,
-    /// Independent segment retreat amplitude, m.
+    /// Retreat amplitude along and between finite fronts, m.
     pub retreat_m: f64,
     /// Independent segment height variation, fraction of cliff height.
     pub height_variation: f64,
@@ -47,7 +47,7 @@ pub struct ScarpRecipe {
     pub saddle_depth_m: f64,
     /// Gully reach behind the front, m.
     pub gully_run_m: f64,
-    /// Lateral gully deviation, m.
+    /// Lateral gully deviation, including mouth-position jitter, m.
     pub gully_meander_m: f64,
     /// Compact support of projecting buttresses, m.
     pub buttress_run_m: f64,
@@ -127,6 +127,46 @@ fn rotate(p: [f64; 2], yaw: f64) -> [f64; 2] {
     [c * p[0] - s * p[1], s * p[0] + c * p[1]]
 }
 
+/// An unwrapped front in the recipe's local plane. Retreat is a field along
+/// the front, rather than a translation of a straight, four-chord wall.
+struct Front {
+    centre_m: f64,
+    length_m: f64,
+    retreat_m: [f64; 2],
+    bow_m: f64,
+    meander_m: f64,
+}
+
+impl Front {
+    fn at(&self, t: f64) -> [f64; 2] {
+        let envelope = 4.0 * t * (1.0 - t);
+        [
+            self.centre_m + (t - 0.5) * self.length_m,
+            self.retreat_m[0] * (1.0 - t)
+                + self.retreat_m[1] * t
+                + envelope * (self.bow_m + self.meander_m * (std::f64::consts::TAU * t).sin()),
+        ]
+    }
+
+    fn tangent(&self, t: f64) -> [f64; 2] {
+        let (s, c) = (std::f64::consts::TAU * t).sin_cos();
+        let dz = self.retreat_m[1] - self.retreat_m[0]
+            + 4.0 * (1.0 - 2.0 * t) * (self.bow_m + self.meander_m * s)
+            + 4.0 * t * (1.0 - t) * self.meander_m * std::f64::consts::TAU * c;
+        let length = self.length_m.hypot(dz);
+        [self.length_m / length, dz / length]
+    }
+
+    fn offset(&self, t: f64, along_m: f64, across_m: f64) -> [f64; 2] {
+        let p = self.at(t);
+        let u = self.tangent(t);
+        [
+            p[0] + along_m * u[0] - across_m * u[1],
+            p[1] + along_m * u[1] + across_m * u[0],
+        ]
+    }
+}
+
 impl ScarpRecipe {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -160,9 +200,12 @@ impl ScarpRecipe {
         };
         let mut state = c.seed ^ streams.layout;
         let mut random = || {
-            state = crate::mix(state);
+            // The counter step avoids the finalizer's absorbing zero when a
+            // world seed happens to equal the layout stream salt.
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let bits = crate::mix(state);
             // Pure numeric conversion: deterministic signed, unit-interval samples.
-            2.0 * (state >> 11) as f64 / ((1u64 << 53) as f64) - 1.0
+            2.0 * (bits >> 11) as f64 / ((1u64 << 53) as f64) - 1.0
         };
         let mut plan = MacroPlan {
             origin_m: [0.0; 2],
@@ -175,78 +218,125 @@ impl ScarpRecipe {
         };
         let span = self.segments as f64 * self.segment_length_m
             + self.segments.saturating_sub(1) as f64 * self.segment_gap_m;
+        let mut fronts = Vec::new();
         for i in 0..self.segments {
             let centre = -0.5 * span
                 + 0.5 * self.segment_length_m
                 + i as f64 * (self.segment_length_m + self.segment_gap_m);
-            let retreat = self.retreat_m * random();
+            let retreat = [self.retreat_m * random(), self.retreat_m * random()];
             let height = self.cliff_height_m * (1.0 + self.height_variation * random());
-            let bow = self.curvature_m * random();
-            // Fixed four-chord approximation of a bounded parabola: no world raster.
-            let front: Vec<_> = (0..=4)
+            let bend = random();
+            // A configured bow must not disappear for a seed near zero. The two
+            // retreat endpoints also give each segment its own overall heading.
+            let front = Front {
+                centre_m: centre,
+                length_m: self.segment_length_m,
+                retreat_m: retreat,
+                bow_m: self.curvature_m
+                    * if bend < 0.0 { -1.0 } else { 1.0 }
+                    * (1.0 + bend.abs())
+                    * 0.5,
+                meander_m: self.retreat_m * random(),
+            };
+            // Sample curves at the geological grid's scale, not four long ruled
+            // chords. This is graph sampling only; finishing still owns the raster.
+            let steps = (self.segment_length_m / (2.0 * c.voxel_m))
+                .ceil()
+                .clamp(4.0, 128.0) as usize;
+            let samples: Vec<_> = (0..=steps)
                 .map(|j| {
-                    let t = j as f64 / 4.0;
-                    [
-                        centre + (t - 0.5) * self.segment_length_m,
-                        retreat + bow * 4.0 * t * (1.0 - t),
-                    ]
+                    let t = j as f64 / steps as f64;
+                    front.at(t)
                 })
                 .collect();
             plan.curves.push(Curve {
-                points_m: front.iter().copied().map(point).collect(),
+                points_m: samples.iter().copied().map(point).collect(),
                 winding: [0, 0],
                 width_m: self.front_width_m,
                 relief_m: height * self.cap_share,
             });
-            plan.curves.push(Curve {
-                points_m: front
-                    .iter()
-                    .map(|p| point([p[0], p[1] + self.back_slope_run_m * self.back_offset_share]))
-                    .collect(),
-                winding: [0, 0],
-                width_m: self.back_slope_run_m,
-                relief_m: height * (1.0 - self.cap_share),
-            });
-            let u = centre + random() * self.segment_length_m * 0.5;
-            for (v, radius, share) in [
+            // Share the upland relief between overlapping supports at the cap
+            // and behind it. A single displaced copy left a second parallel
+            // crest and a continuous trough where the narrow cap faded out.
+            let phase = random() * std::f64::consts::PI;
+            for back in [false, true] {
+                plan.curves.push(Curve {
+                    points_m: (0..=steps)
+                        .map(|j| {
+                            let t = j as f64 / steps as f64;
+                            let offset = if back {
+                                self.back_offset_share
+                                    * (self.back_slope_run_m
+                                        + self.retreat_m
+                                            * (std::f64::consts::TAU * t + phase).sin())
+                            } else {
+                                0.0
+                            };
+                            point(front.offset(t, 0.0, offset))
+                        })
+                        .collect(),
+                    winding: [0, 0],
+                    width_m: self.back_slope_run_m,
+                    relief_m: height * (1.0 - self.cap_share) * 0.5,
+                });
+            }
+            let t = (1.0 + random()) * 0.5;
+            for (offset, radius, share) in [
                 (
-                    retreat - self.front_width_m * 0.5,
+                    -self.front_width_m * 0.5,
                     self.buttress_run_m,
                     self.buttress_share,
                 ),
-                (
-                    retreat - self.front_width_m,
-                    self.fan_radius_m,
-                    self.fan_share,
-                ),
+                (-self.front_width_m, self.fan_radius_m, self.fan_share),
             ] {
                 plan.nodes.push(Node {
                     kind: NodeKind::Shoulder,
-                    position_m: point([u, v]),
+                    position_m: point(front.offset(t, 0.0, offset)),
                     radius_m: radius,
                     relief_m: height * share,
                 });
             }
-            let mouth = point([centre, retreat + bow - self.front_width_m * 0.5]);
+            let mouth = point(front.offset(0.5, 0.0, -self.front_width_m * 0.5));
+            let tangent = front.tangent(0.5);
             plan.frames.push(FeatureFrame {
                 origin_m: [mouth[0], self.base_m + self.hall_floor_m, mouth[1]],
                 // The shared carver rotates world deltas *into* its local frame.
-                yaw_rad: -self.yaw_rad,
+                yaw_rad: -(self.yaw_rad + tangent[1].atan2(tangent[0])),
                 size_m: self.hall_size_m,
                 opening: Opening::Hall,
             });
+            fronts.push(front);
         }
         // Uneven tributaries cross caps and extend into the shoulders, rather than
         // a comb of parallel full-depth cuts. Negative curves remain finite too.
         let gullies = (span / self.saddle_spacing_m).ceil() as u32;
         for i in 0..gullies {
-            let u = -span * 0.5 + (i as f64 + 0.5) * span / gullies as f64;
+            let spacing = span / gullies as f64;
+            // Stratified jitter preserves a finite work budget and order while
+            // moving the mouths themselves, not just their remote endpoints.
+            let u = -span * 0.5
+                + (i as f64 + 0.5) * spacing
+                + random() * self.gully_meander_m.min(spacing * 0.5);
+            let front = fronts
+                .iter()
+                .min_by(|a, b| (a.centre_m - u).abs().total_cmp(&(b.centre_m - u).abs()))
+                .unwrap();
+            let t = ((u - front.centre_m) / front.length_m + 0.5).clamp(0.0, 1.0);
             let drift = random() * self.gully_meander_m;
+            let reach = random();
+            // Some tributaries breach the whole shoulder; the others stop on
+            // the upland. Their slant, reach and bend are independent draws.
+            let run = if reach > 0.0 {
+                self.back_slope_run_m * (1.0 + self.back_offset_share) + reach * self.gully_run_m
+            } else {
+                self.gully_run_m * (1.0 + reach * 0.5)
+            };
             plan.curves.push(Curve {
                 points_m: vec![
-                    point([u + drift, -self.front_width_m]),
-                    point([u, self.retreat_m * random()]),
-                    point([u - drift, self.gully_run_m]),
+                    point(front.offset(t, drift, -self.front_width_m)),
+                    point(front.at(t)),
+                    point(front.offset(t, -drift, run * 0.5)),
+                    point(front.offset(t, self.gully_meander_m * random(), run)),
                 ],
                 winding: [0, 0],
                 width_m: self.saddle_width_m,
@@ -416,12 +506,215 @@ mod tests {
         let (c, s) = fixture();
         let recipe = s.scarp.as_ref().unwrap();
         let plan = s.layout(&c);
-        let normal = rotate([0.0, 1.0], recipe.yaw_rad);
-        for frame in plan.frames {
+        for (frame, curves) in plan.frames.iter().zip(plan.curves.chunks(3)) {
+            let cap = &curves[0].points_m;
+            let middle = cap[cap.len() / 2];
+            let normal = [
+                (middle[0] - frame.origin_m[0]) / (recipe.front_width_m * 0.5),
+                (middle[1] - frame.origin_m[2]) / (recipe.front_width_m * 0.5),
+            ];
             let (sn, cs) = frame.yaw_rad.sin_cos();
             let u = cs * normal[0] - sn * normal[1];
             let t = sn * normal[0] + cs * normal[1];
             assert!(u.abs() < 1e-12 && (t - 1.0).abs() < 1e-12);
+        }
+    }
+
+    fn shape_fixture(seed: u64, yaw: f64) -> (Config, Settings) {
+        let (mut c, mut s) = fixture();
+        c.width = 96;
+        c.depth = 96;
+        c.height = 40;
+        c.seed = seed;
+        s.coarse_cell_m = c.voxel_m;
+        s.channel_smooth_m = 1.0;
+        let r = s.scarp.as_mut().unwrap();
+        r.anchor_m = [6.0, 7.0];
+        r.segments = 1;
+        r.segment_length_m = 6.0;
+        r.yaw_rad = yaw;
+        r.cliff_height_m = 1.5;
+        r.curvature_m = 1.0;
+        r.retreat_m = 0.5;
+        r.back_slope_run_m = 2.0;
+        r.saddle_spacing_m = 1.0;
+        r.gully_meander_m = 0.375;
+        r.saddle_width_m = 0.25;
+        r.saddle_depth_m = 0.5;
+        r.lake_offset_m = [-0.5, -3.5];
+        r.spring_offset_m = [-2.0, -3.0];
+        (c, s)
+    }
+
+    fn surface_at(v: &crate::generate::Volume, p: [f64; 2]) -> f64 {
+        let c = &v.config;
+        let (x, z) = c
+            .wrap()
+            .col(
+                (p[0] / c.voxel_m).floor() as i64,
+                (p[1] / c.voxel_m).floor() as i64,
+            )
+            .unwrap();
+        (v.surface[(z * c.width + x) as usize] + 1) as f64 * c.voxel_m
+    }
+
+    /// Find the crest cells behind the steep face on the *finished* surface.
+    /// The graph only locates a search corridor; it does not supply the trace.
+    fn top_edge(v: &crate::generate::Volume, cap: &Curve) -> Vec<[f64; 2]> {
+        let cell = v.config.voxel_m;
+        let mut trace = Vec::new();
+        for triple in cap.points_m.windows(3) {
+            let p = triple[1];
+            let d = [triple[2][0] - triple[0][0], triple[2][1] - triple[0][1]];
+            let len = d[0].hypot(d[1]);
+            let n = [-d[1] / len, d[0] / len];
+            let steps = (cap.width_m / cell).ceil() as i32;
+            let mut peak = f64::NEG_INFINITY;
+            let mut at = p;
+            // Start at the lowland side, keeping the first (frontmost) crest
+            // cell on a quantized plateau, rather than its arbitrary far edge.
+            for j in -steps..=steps {
+                let q = [p[0] + n[0] * j as f64 * cell, p[1] + n[1] * j as f64 * cell];
+                let h = surface_at(v, q);
+                if h > peak {
+                    peak = h;
+                    at = [
+                        (q[0] / cell).floor() * cell + cell * 0.5,
+                        (q[1] / cell).floor() * cell + cell * 0.5,
+                    ];
+                }
+            }
+            if trace.last() != Some(&at) {
+                trace.push(at);
+            }
+        }
+        trace
+    }
+
+    fn chord_error(trace: &[[f64; 2]]) -> f64 {
+        let a = trace[0];
+        let b = trace[trace.len() - 1];
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = d[0].hypot(d[1]).max(f64::EPSILON);
+        trace
+            .iter()
+            .map(|p| ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / len)
+            .fold(0.0, f64::max)
+    }
+
+    fn longest_straight(trace: &[[f64; 2]], tolerance_m: f64) -> f64 {
+        let mut longest = 0.0_f64;
+        for first in 0..trace.len() {
+            for last in first + 1..trace.len() {
+                let part = &trace[first..=last];
+                if chord_error(part) <= tolerance_m {
+                    // All directions, including oblique lines and non-unit
+                    // lattice slopes; this is not an x/z-only run counter.
+                    longest = longest.max(
+                        (part[part.len() - 1][0] - part[0][0])
+                            .hypot(part[part.len() - 1][1] - part[0][1]),
+                    );
+                }
+            }
+        }
+        longest
+    }
+
+    #[test]
+    fn finished_top_edge_turns_at_resolved_scale_in_any_direction() {
+        for (seed, yaw) in [(1, 0.0), (2, 0.7)] {
+            let (c, mut s) = shape_fixture(seed, yaw);
+            // Isolate the front mechanism from tributary notches. Otherwise a
+            // perfectly straight wall could pass because the comb interrupted it.
+            s.scarp.as_mut().unwrap().saddle_depth_m = 0.0;
+            let p = s.layout(&c);
+            let ready = finish::prepare(&c, &s, &p).unwrap();
+            let trace = top_edge(&ready.volume, &p.curves[0]);
+            assert!(trace.len() > 2);
+            let longest = longest_straight(&trace, f64::EPSILON);
+            let bend = chord_error(&trace);
+            // Reuse the shared channel limit: two smoothing supports. A bend
+            // must also span two voxels, so subvoxel curvature cannot pass.
+            let limit = 2.0 * s.channel_smooth_m;
+            assert!(
+                longest <= limit,
+                "seed={seed} yaw={yaw} straight_m={longest} limit_m={limit}"
+            );
+            assert!(bend >= 2.0 * c.voxel_m, "unresolved curvature: {bend} m");
+            println!(
+                "scarp top edge seed={seed} yaw={yaw}: longest_straight_m={longest:.3} limit_m={limit:.3} bend_m={bend:.3}"
+            );
+        }
+        // A ruled oblique wall must fail the same detector; rotating the old
+        // defect is not sufficient. These are fixture cells, not world hashes.
+        let straight: Vec<_> = (0..32)
+            .map(|i| [i as f64 * 0.125, i as f64 * 0.25])
+            .collect();
+        assert!(longest_straight(&straight, 0.0625) > 2.0);
+        assert_eq!(chord_error(&straight), 0.0);
+    }
+
+    #[test]
+    fn finished_gully_mouths_have_nonperiodic_spacing() {
+        for (seed, yaw) in [(1, 0.0), (2, 0.7)] {
+            let (c, mut s) = shape_fixture(seed, yaw);
+            // Isolate mouth placement from front curvature: an equal-spacing
+            // comb must fail even when another stage would bend the cliff.
+            let r = s.scarp.as_mut().unwrap();
+            r.curvature_m = 0.0;
+            r.retreat_m = 0.0;
+            let p = s.layout(&c);
+            let cut = finish::prepare(&c, &s, &p).unwrap();
+            let mut uncut = s.clone();
+            uncut.scarp.as_mut().unwrap().saddle_depth_m = 0.0;
+            let uncut = finish::prepare(&c, &uncut, &uncut.layout(&c)).unwrap();
+            let cap = &p.curves[0].points_m;
+            let mut along = 0.0;
+            let mut mouths = Vec::new();
+            let mut cluster = Vec::new();
+            for pair in cap.windows(2) {
+                let length = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+                // Resolve every voxel of a mouth even when the graph samples
+                // are two voxels apart or the front is oblique to the grid.
+                let steps = (length / (c.voxel_m * 0.5)).ceil() as usize;
+                for j in 1..=steps {
+                    let t = j as f64 / steps as f64;
+                    let q = [
+                        pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                        pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                    ];
+                    along += length / steps as f64;
+                    if surface_at(&uncut.volume, q) - surface_at(&cut.volume, q) >= c.voxel_m {
+                        cluster.push(along);
+                    } else if !cluster.is_empty() {
+                        mouths.push(cluster.iter().sum::<f64>() / cluster.len() as f64);
+                        cluster.clear();
+                    }
+                }
+            }
+            if !cluster.is_empty() {
+                mouths.push(cluster.iter().sum::<f64>() / cluster.len() as f64);
+            }
+            assert!(
+                mouths.len() >= 3,
+                "need three resolved mouth cuts: {mouths:?}"
+            );
+            let gaps: Vec<_> = mouths.windows(2).map(|p| p[1] - p[0]).collect();
+            let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+            let cv = (gaps.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / gaps.len() as f64)
+                .sqrt()
+                / mean;
+            // Irregularity must exceed a voxel of spacing, relative to the
+            // requested mean. This rejects periodic teeth plus raster roundoff.
+            let bound = c.voxel_m / s.scarp.as_ref().unwrap().saddle_spacing_m;
+            assert!(
+                cv > bound,
+                "seed={seed} yaw={yaw} gap_cv={cv} bound={bound} mouths={mouths:?}"
+            );
+            println!(
+                "scarp gully mouths seed={seed} yaw={yaw}: count={} gap_cv={cv:.3} bound={bound:.3}",
+                mouths.len()
+            );
         }
     }
 
