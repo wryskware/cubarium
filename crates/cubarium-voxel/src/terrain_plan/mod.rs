@@ -15,6 +15,7 @@ pub mod basins;
 mod channel;
 pub mod fields;
 pub mod finish;
+pub mod massif;
 mod rows;
 pub mod ridge;
 pub mod scarp;
@@ -170,6 +171,8 @@ impl Default for Streams {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub plan: MacroPlan,
+    /// Optional P4 Cartesian uplift cluster; downstream processing is shared.
+    pub massif: Option<massif::MassifRecipe>,
     /// Optional P3 graph author; lengths are in metres.
     pub ridge: Option<ridge::RidgeRecipe>,
     /// Optional organic scarp layout; downstream processing is shared.
@@ -211,6 +214,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plan: MacroPlan::default(),
+            massif: None,
             ridge: None,
             scarp: None,
             fields: fields::Settings::default(),
@@ -246,12 +250,13 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = match (&self.ridge, &self.scarp) {
-            (Some(ridge), _) => ridge.layout(c, &self.streams),
-            (None, Some(scarp)) => scarp.layout(c, &self.streams),
-            (None, None) => self.plan.clone(),
+        let mut p = match (&self.massif, &self.ridge, &self.scarp) {
+            (Some(massif), _, _) => massif.layout(c, &self.streams),
+            (None, Some(ridge), _) => ridge.layout(c, &self.streams),
+            (None, None, Some(scarp)) => scarp.layout(c, &self.streams),
+            (None, None, None) => self.plan.clone(),
         };
-        if self.ridge.is_some() || self.scarp.is_some() {
+        if self.massif.is_some() || self.ridge.is_some() || self.scarp.is_some() {
             p.origin_m = self.plan.origin_m;
         }
         if self.random_translation {
@@ -274,6 +279,7 @@ impl Settings {
         crate::registry::world()
             .check(&table)
             .map_err(anyhow::Error::msg)?;
+        if let Some(r) = &self.massif { r.validate(c)?; }
         if let Some(r) = &self.ridge { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
         ensure!(
