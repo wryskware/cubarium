@@ -319,7 +319,9 @@ def fits(task, host, usage, live_mem=None):
         return None
     if task.gpu and gpu_waiting(task, host, usage):
         return None
-    external = host.external_threads if host.external_load else 0
+    # Whole threads only: a fraction of a thread of outside noise (ssh, monitors) takes no core, and
+    # counting it kept a task that fills an L3 group off an idle host (eidolon at load 0.07, 2026-10-23).
+    external = math.floor(host.external_threads) if host.external_load else 0
     # Charge every running task: each pool is shared across its lane on the host, not per task.
     if not host.threads_fit(task, usage, external):
         return None
