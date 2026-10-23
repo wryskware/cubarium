@@ -124,6 +124,14 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
     // The walk ended on a plant cell the plant pass would draw, because water lay in front
     // of it (`walkSkipsPlant`).
     var plantBehind = false;
+    // RENDER-WALK-DIAG: the ray's solid face (1 a front, 2 a cap) is found in the loop and
+    // shaded once after it, so the face's whole shading (its sun marches, AO, glow, the built
+    // patterns) is compiled once outside the loop instead of inlined into the loop body, where
+    // it held the registers of every step. The same calls on the same values: the same picture.
+    var solidHit = 0;
+    var hitLevel = 0;
+    var hitR = 0;
+    var hitV = vec4<u32>(0u);
     for (; z < D; z++) {
         let q = BASE - z * RISE - px.y - 1;
         // q falls by `rise` a slab: once the pixel is below this slab's y = 0 front face
@@ -167,8 +175,10 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
                 }
             }
             if (solid) {
-                acc += trans * blockFront(x, level, z, v, r, dx);
-                trans = vec3(0.0);
+                solidHit = 1;
+                hitLevel = level;
+                hitR = r;
+                hitV = v;
                 zHit = f32(z); break;
             }
             let p = partOf(v);
@@ -208,8 +218,10 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
         if (r < RISE && below >= 0 && below < H) {
             let v = at(x, below, z);
             if (solidV(v)) {
-                acc += trans * blockTop(x, below, z, v, r, dx);
-                trans = vec3(0.0);
+                solidHit = 2;
+                hitLevel = below;
+                hitR = r;
+                hitV = v;
                 zHit = f32(z) + (f32(r) + 0.5) / f32(RISE); break;
             }
             // The cell's own water before its own plant, here as at the level above: the
@@ -242,6 +254,15 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
         }
 
         if (all(trans <= vec3(0.0))) { zHit = f32(z); break; }
+    }
+
+    // The solid face the walk ended on (z is still its slab).
+    if (solidHit == 1) {
+        acc += trans * blockFront(x, hitLevel, z, hitV, hitR, dx);
+        trans = vec3(0.0);
+    } else if (solidHit == 2) {
+        acc += trans * blockTop(x, hitLevel, z, hitV, hitR, dx);
+        trans = vec3(0.0);
     }
 
     // An emitter ended the walk: what it sends the camera is the bloom's.
