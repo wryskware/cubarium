@@ -32,6 +32,12 @@ are main at `2c1f8513`.
   has no fixed view. WRAP-RENDER builds no fixed-view cut, and on a torus the generator drops the fixed view's
   visibility pass (hollows keep only the sky-connected rule, §4.2). The automatic ambient camera is its own later
   package.
+- **Q2 answered (2026-10-23).** On the tilted profile meeting itself at the z seam: "i mean i guess A is fine as one
+  map type. i think we will want to have B and the massif/crater types made available at some point soon too. we could
+  also get more exotic types." So the scarp (A) is today's generator on a torus. The ridge (B), the massif and the
+  crater follow soon as their own map types. For bigger worlds (1024²) he wants more experimental generators: "a coarse
+  wavefunction collapse builder which then does the erosion. or just a fractal based terrain generator ... maybe theres
+  more than one valley or a single ridge, or multiple bodies of water".
 
 ## What's on main today
 
@@ -677,7 +683,7 @@ The order is the order they block in.
     with the land continuing to the horizon in every direction.
   - **Suggestion: A.** It keeps today's look and renderer, and it is the cheapest. B and C can follow
     if A reads badly.
-- **Q2. The tilted plateau on a torus: where does the high edge go?**
+- **Q2 (answered: A now, B and the massif/crater soon; see "His call"). The tilted plateau on a torus: where does the high edge go?**
   - **A. A scarp.** The plateau tilts up to its crest and ends in a cliff that drops to the next
     lap's lowland.
   - **B. A ridge.** It rises to a crest in the middle and falls back down on the other side.
