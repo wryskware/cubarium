@@ -200,7 +200,16 @@ impl RidgeRecipe {
                         // Stagger the incisions between spurs; each bends towards its own bowl.
                         let head = t + self.spur_spacing_m * 0.5;
                         let a = [head, spine(head) + sign * self.tributary_head_m];
-                        let b = [bowl[0] + (u - 0.5) * self.mouth_spread_m, bowl[1]];
+                        // Join the receiving bank, rather than stacking every cut
+                        // at the bowl bottom. The remaining bowl slope descends to storage.
+                        let mouth = [bowl[0] + (u - 0.5) * self.mouth_spread_m, bowl[1]];
+                        let delta = [a[0] - mouth[0], a[1] - mouth[1]];
+                        let distance = delta[0].hypot(delta[1]).max(f64::EPSILON);
+                        let reach = (self.basin_radius_m[side] - self.tributary_width_m).max(0.0);
+                        let b = [
+                            mouth[0] + delta[0] / distance * reach,
+                            mouth[1] + delta[1] / distance * reach,
+                        ];
                         p.curves.push(curve(
                             vec![
                                 place(a[0], a[1]),
