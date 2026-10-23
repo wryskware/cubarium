@@ -16,6 +16,10 @@ extends SceneTree
 ## own process time), the renderer's frames and their rate, and per frame the renderer's
 ## stats (`gpu_ms`, `record_ms`, `copy_ms`) and per sample each `pass_*_ms` the build exports
 ## (APP-PERF-AB's per-pass sums: `fixed_*` over `pass_fixed_n`, `free_*` over `pass_free_n`).
+## APP-PERF-4K adds, per phase: `raster` (the picture's size in pixels), `godot` (per Godot
+## frame: the root viewport's measured render time on the GPU and the CPU, the frame setup
+## CPU ms, and the world view's own `_process` ms), `bridge_ms_per_frame` (the world view's
+## Image + ImageTexture.update per frame it took), and the free camera far and close.
 
 const MainScene := preload("res://main.tscn")
 
@@ -50,6 +54,7 @@ func _initialize() -> void:
 		quit(2)
 		return
 	Engine.max_fps = 60
+	RenderingServer.viewport_set_measure_render_time(root.get_viewport_rid(), true)
 	run()
 
 
@@ -135,6 +140,15 @@ func run() -> void:
 			Engine.max_fps = 0
 			await phase("free_uncapped", phase_s * 0.67, func(_i): pass)
 			Engine.max_fps = 60
+			# Far and close (the fixed view's far and close are its fit and its 4x, its limits).
+			view.renderer.free_reset()
+			view.renderer.free_zoom(3.0)
+			await wait_s(2.0)
+			await phase("free_far_still", phase_s, func(_i): pass)
+			view.renderer.free_reset()
+			view.renderer.free_zoom(0.25)
+			await wait_s(2.0)
+			await phase("free_close_still", phase_s, func(_i): pass)
 		else:
 			say("free camera never drew")
 	else:
@@ -149,6 +163,10 @@ func stats() -> Dictionary:
 ## Frame times and renderer stats over `seconds` while `step(frame_index)` drives the camera.
 func phase(name: String, seconds: float, step: Callable) -> void:
 	var s0 := stats()
+	var up0: float = view.upload_ms
+	var shown0: int = view.frames_shown
+	var vp := root.get_viewport_rid()
+	var g := {"render_gpu_ms": 0.0, "render_cpu_ms": 0.0, "setup_cpu_ms": 0.0, "view_process_ms": 0.0}
 	var deltas: Array[float] = []
 	var process: Array[float] = []
 	var start := Time.get_ticks_usec()
@@ -161,6 +179,10 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 		var now := Time.get_ticks_usec()
 		deltas.append((now - last) / 1000.0)
 		process.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		g["render_gpu_ms"] += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+		g["render_cpu_ms"] += RenderingServer.viewport_get_measured_render_time_cpu(vp)
+		g["setup_cpu_ms"] += RenderingServer.get_frame_setup_time_cpu()
+		g["view_process_ms"] += float(view.get("_process_ms"))
 		last = now
 	var wall := (Time.get_ticks_usec() - start) / 1e6
 	var s1 := stats()
@@ -180,6 +202,13 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	for p in process:
 		ptotal += p
 	row["process_ms"] = ptotal / process.size()
+	for k in g.keys():
+		g[k] = g[k] / maxf(float(deltas.size()), 1.0)
+	row["godot"] = g
+	var shown: int = view.frames_shown - shown0
+	row["godot_frames_taken"] = shown
+	row["bridge_ms_per_frame"] = (float(view.upload_ms) - up0) / maxf(float(shown), 1.0)
+	row["raster"] = [view.raster_size.x, view.raster_size.y]
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var frames: float = d.call("frames")
 	row["renderer_frames"] = frames

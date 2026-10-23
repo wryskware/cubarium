@@ -668,12 +668,14 @@ pub struct HostedStats {
 /// then the walk, the plants, the span from the walk's end to the figures' end (plants and
 /// figures) and the weather. `free_*`: the render core's passes (primary, of it raster/shade/
 /// extra on the mesh path, water, flag, refine, plants, figures, atmos, particles, bloom,
-/// resolve) and the particles' CPU preparation and upload.
-pub const PASS_NAMES: [&str; 22] = [
+/// resolve) and the particles' CPU preparation and upload. APP-PERF-4K: then the fixed view's
+/// sky and sun, its figures alone and its bloom.
+pub const PASS_NAMES: [&str; 25] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
-    "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu",
+    "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
+    "fixed_bloom",
 ];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
@@ -1202,7 +1204,8 @@ impl Shared {
         let more = gpu_ms.map(|_| {
             let r = &st.sink.renderer;
             let (walk, plants) = r.walk_plant_gpu_ms(&gpu).unwrap_or((0.0, 0.0));
-            [walk, plants, r.figure_gpu_ms(&gpu).unwrap_or(0.0), r.weather_gpu_ms(&gpu).unwrap_or(0.0)]
+            let stage = r.stage_gpu_ms(&gpu).unwrap_or([0.0; 3]);
+            ([walk, plants, r.figure_gpu_ms(&gpu).unwrap_or(0.0), r.weather_gpu_ms(&gpu).unwrap_or(0.0)], stage)
         });
         let camera = self.controls.lock().ok().and_then(|c| c.camera);
         let factor = camera.map_or(1, |c| detail_factor(st.overview.s, c.zoom));
@@ -1302,7 +1305,11 @@ impl Shared {
             s.copy_ms += copy_ms;
             if let Some(g) = gpu_ms {
                 s.gpu_ms += g.iter().sum::<f64>();
-                for (acc, ms) in s.passes.iter_mut().zip(g.iter().chain(more.iter().flatten())) {
+                let (four, stage) = more.unwrap_or_default();
+                for (acc, ms) in s.passes.iter_mut().zip(g.iter().chain(four.iter())) {
+                    *acc += ms;
+                }
+                for (acc, ms) in s.passes[22..].iter_mut().zip(stage) {
                     *acc += ms;
                 }
                 s.pass_fixed_n += 1;

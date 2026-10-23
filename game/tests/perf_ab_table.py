@@ -59,7 +59,7 @@ def main():
         for row in (data[a] or {}).get("phases", []):
             if row["phase"] not in phases:
                 phases.append(row["phase"])
-    print(f"# APP-PERF-AB {run}\n")
+    print(f"# APP-PERF {run}\n")
     for a in arms:
         info = (data[a] or {}).get("info", {})
         print(f"- **{a}**: {json.dumps(info)}")
@@ -87,6 +87,14 @@ def main():
         line("Godot process ms", lambda r: r["process_ms"])
         line("Godot fps", lambda r: r["fps"])
         line("renderer fps", lambda r: r["renderer_fps"])
+        line("raster width", lambda r: r["raster"][0])
+        line("raster height", lambda r: r["raster"][1])
+        line("frames Godot took / s", lambda r: r["godot_frames_taken"] / r["wall_s"])
+        line("bridge (Image + texture update) ms / frame taken", lambda r: r["bridge_ms_per_frame"])
+        line("world view _process ms / Godot frame", lambda r: r["godot"]["view_process_ms"])
+        line("Godot viewport render GPU ms", lambda r: r["godot"]["render_gpu_ms"])
+        line("Godot viewport render CPU ms", lambda r: r["godot"]["render_cpu_ms"])
+        line("Godot frame setup CPU ms", lambda r: r["godot"]["setup_cpu_ms"])
         for k in ["gpu_ms", "record_ms", "copy_ms", "free_gpu_ms", "free_wall_ms", "free_latency_ms"]:
             line(f"{k} / frame", lambda r, k=k: r["per_frame"].get(k))
         names = []
@@ -94,7 +102,7 @@ def main():
             for k in ((rows[a] or {}).get("passes") or {}):
                 if k not in names:
                     names.append(k)
-        for k in names:
+        for k in sorted(names):
             line(f"GPU {k} ms", lambda r, k=k: r["passes"].get(k))
         line("packs", lambda r: r["packs"])
         line("pack ms / pack", lambda r: r["pack_ms_per_pack"])
