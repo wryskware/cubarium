@@ -324,8 +324,8 @@ fn water_refusal(world: &World, settled: bool) -> Option<TerrainRejection> {
         &probe
     };
     stage.next("lake_and_pools");
-    let lake = cubarium_voxel::hydrate::lake(read);
-    let tiers = cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(read), lake.level_y);
+    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(read);
+    let tiers = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
     if lake.visible_m2 < want || tiers < want_tiers {
         Some(TerrainRejection::NoLake { visible_m2: lake.visible_m2, required_m2: want,
             tier_pools: tiers, required_tier_pools: want_tiers })
@@ -464,11 +464,8 @@ pub fn generate_with_a_lake(
     let read = |world: &World| {
         let mut probe = world.clone();
         probe.settle(GATE_SETTLE_TICKS);
-        let lake = cubarium_voxel::hydrate::lake(&probe);
-        let tiers = cubarium_voxel::hydrate::tier_pools(
-            &cubarium_voxel::hydrate::pools(&probe),
-            lake.level_y,
-        );
+        let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(&probe);
+    let tiers = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
         (lake.visible_m2, tiers)
     };
     // Walking is descriptive: some landscapes have disconnected or inaccessible regions
@@ -656,8 +653,8 @@ pub fn draw_terrain(
         let mut probe = world.clone();
         let settling = std::time::Instant::now();
         probe.settle(GATE_SETTLE_TICKS);
-        let lake = cubarium_voxel::hydrate::lake(&probe);
-        let tiers = cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(&probe), lake.level_y);
+        let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(&probe);
+    let tiers = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
         let settled = settling.elapsed();
         let feasible = check.map(|(layers, counts)| feasibility(&mut probe, layers, counts).acceptance);
         drop(probe);
