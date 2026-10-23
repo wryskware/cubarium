@@ -483,6 +483,8 @@ struct ModelInputs {
     anchor: Cell,
     /// The foliage state drawn, for a species with states; `None` thins by layer.
     state: Option<StateDraw>,
+    /// The fruit dressed on the model (BLOOMCROWN-FRUIT, [`super::fruit`]), while it hangs.
+    crop: Option<super::fruit::FruitDraw>,
 }
 
 /// What a stand of a species with foliage states draws: its model's step and variant (the
@@ -524,7 +526,7 @@ struct ModelKey {
 impl ModelKey {
     const MATERIALS: usize = model::PALETTE.len();
     const COUNT: usize = Species::ALL.len()
-        * 4
+        * 5
         * Self::MATERIALS
         * colours::BANDS as usize
         * model::WILT_LEVELS as usize
@@ -541,11 +543,12 @@ impl ModelKey {
             Tag::Accent => 3,
             // Stamped as foliage ([`Stands::stamp_model`]); never a key of its own.
             Tag::Fallen(_) => 1,
+            Tag::Fruit => 4,
         };
         // A hand-built test model's out-of-palette material paints as the first entry.
         let material = usize::from(self.material).min(Self::MATERIALS - 1);
         let mut i = self.species.index();
-        i = i * 4 + class;
+        i = i * 5 + class;
         i = i * Self::MATERIALS + material;
         i = i * colours::BANDS as usize + usize::from(self.band.min(colours::BANDS - 1));
         i = i * model::WILT_LEVELS as usize + usize::from(self.wilt.min(model::WILT_LEVELS - 1));
@@ -1124,6 +1127,7 @@ impl Stands {
             z: stand.site.z,
         };
         let cured = (stand.cured && sc.cured_srgb != 0).then_some(sc.cured_srgb);
+        let crop = super::fruit::FruitDraw::of(stand, sc);
         ModelInputs {
             foliage,
             wilt,
@@ -1133,6 +1137,7 @@ impl Stands {
             cured,
             anchor,
             state,
+            crop,
         }
     }
 
@@ -1215,6 +1220,7 @@ impl Stands {
             cured,
             anchor,
             state,
+            crop,
         } = self.model_inputs(lib, flora, stand);
         // The model's highest cell: each cell's colour comes from its height in the model.
         // Read off the full state, so a cell keeps its colour across the states.
@@ -1236,6 +1242,11 @@ impl Stands {
                 }
             }
         };
+        // BLOOMCROWN-FRUIT: the fruit in place of the pod, the vanes folded into its collar.
+        let dressed = crop.map(|d| super::fruit::dress(cells, d, lib.voxel_m().unwrap_or(0.0)));
+        let cells: &[ModelCell] = dressed.as_ref().map_or(cells, |d| &d.cells[..]);
+        let fruit_ramp = dressed.as_ref().map(|d| (d.base, d.top));
+        let fruit_ripe = crop.is_some_and(|d| d.ripe);
         // The plant beneath: the top plant's trunk cells (it shares this anchor), and the
         // beneath plant's own cells outside them, so a cell moved in front of the trunk
         // never lands on one the model already draws.
@@ -1282,10 +1293,17 @@ impl Stands {
             // ground it would otherwise take the ramp's dark base.
             let (tag, band) = match m.tag {
                 Tag::Fallen(i) => (Tag::Foliage(i), colours::BANDS - 1),
+                // A plate's band is its height up the full fruit.
+                Tag::Fruit => {
+                    let (base, top) = fruit_ramp.unwrap_or((0, 0));
+                    (Tag::Fruit, colours::band(m.offset[1] - base, top - base))
+                }
                 t => (t, colours::band(m.offset[1], top)),
             };
-            let (tint, shown, part) = match tag {
+            let (tint, ripe_key, part) = match tag {
                 Tag::Trunk => (0, true, PartKind::Trunk),
+                // A plate is drawn as crown (its seams are crown edges), never wilted.
+                Tag::Fruit => (0, fruit_ripe, PartKind::Crown),
                 // A cured crown takes no wilt on top (as the glyph path's).
                 Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) if cured.is_some() => (0, true, PartKind::Crown),
                 Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) => (wilt, true, PartKind::Crown),
@@ -1306,7 +1324,7 @@ impl Stands {
                 band,
                 wilt: tint,
                 heart: part == PartKind::Heart,
-                ripe: shown,
+                ripe: ripe_key,
                 lip: if matches!(tag, Tag::Foliage(_))
                     && m.material == model::named_index("p2")
                 {
@@ -1314,7 +1332,7 @@ impl Stands {
                 } else {
                     colours::Lip::None
                 },
-                cured: cured.is_some() && part == PartKind::Crown,
+                cured: cured.is_some() && part == PartKind::Crown && tag != Tag::Fruit,
             };
             let Some(style) = self.model_style(key, cured) else {
                 ok = false;

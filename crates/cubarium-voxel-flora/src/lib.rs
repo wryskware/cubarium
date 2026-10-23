@@ -521,6 +521,10 @@ pub struct CropLook {
     pub fill: f64,
     /// The crop's set (hanging + still to make) ÷ `fruit_cap`: where `fill` is heading.
     pub set: f64,
+    /// Spent only (else 0): the rest still to go ÷ the species' mean rest
+    /// ([`SpeciesConfig::fruit_rest_s`]), at most 1. It runs down to 0 by the next flowering,
+    /// so a crown that gave way to its fruit can grow back over the rest.
+    pub rest: f64,
 }
 
 /// A runner daughter's tie to the parent that feeds it ([`Stand::support`]): the parent's
@@ -546,7 +550,12 @@ impl Stand {
         };
         let of = |x: f64| if sc.fruit_cap > 0.0 { (x / sc.fruit_cap).max(0.0) } else { 0.0 };
         let set = if self.crop.phase == CropPhase::Fruit { self.fruit + self.crop.to_make } else { 0.0 };
-        CropLook { stage, fill: of(self.fruit), set: of(set) }
+        let rest = if stage == CropStage::Spent && sc.fruit_rest_s > 0.0 {
+            (self.fruit_rest_s / sc.fruit_rest_s).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        CropLook { stage, fill: of(self.fruit), set: of(set), rest }
     }
 
     /// `W + P + Q`: the organic matter this stand's **tissue** holds. Not the parcel: that

@@ -3794,7 +3794,7 @@ fn role_of(tag: Option<Tag>) -> u8 {
         Some(Tag::Trunk) => ROLE_BARK,
         Some(Tag::Foliage(_) | Tag::Fallen(_)) => ROLE_LEAF,
         Some(Tag::Drape(_)) => ROLE_DRAPE,
-        Some(Tag::Accent) => ROLE_ACCENT,
+        Some(Tag::Accent | Tag::Fruit) => ROLE_ACCENT,
     }
 }
 
