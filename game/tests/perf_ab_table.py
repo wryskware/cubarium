@@ -89,6 +89,7 @@ def main():
         line("renderer fps", lambda r: r["renderer_fps"])
         line("raster width", lambda r: r["raster"][0])
         line("raster height", lambda r: r["raster"][1])
+        line("free camera zoom (voxels)", lambda r: r.get("free_zoom"))
         line("frames Godot took / s", lambda r: r["godot_frames_taken"] / r["wall_s"])
         line("bridge (Image + texture update) ms / frame taken", lambda r: r["bridge_ms_per_frame"])
         line("world view _process ms / Godot frame", lambda r: r["godot"]["view_process_ms"])

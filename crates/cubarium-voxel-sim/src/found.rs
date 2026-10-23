@@ -292,22 +292,29 @@ fn structural_refusal(
     layers: &LayerConfig,
     counts: [usize; Founder::COUNT],
 ) -> Option<TerrainRejection> {
+    let _profile = cubarium_voxel::profile::founding::span("structural_gate");
+    let mut stage = cubarium_voxel::profile::founding::span("support_sites");
     let sites = habitat::support_sites(world);
+    stage.next("walk_gate");
     if sites.is_empty() || !cubarium_voxel::walk::around_the_ring(world, WALK_STEP_M) {
         return Some(TerrainRejection::NoClosedWalkRoute);
     }
+    stage.next("dark_food_gate");
     let view = world.view();
     if counts[Founder::Capgnawer.index()] > 0 && !sites.iter().any(|s|
         view.sky_visibility(i64::from(s.x), s.y, s.z) <= layers.flora.glowcap.sun_shade_max
     ) {
         return Some(TerrainRejection::NoDarkFoodHabitat { plant: Species::Glowcap, lineage: Founder::Capgnawer });
     }
+    stage.next("terrain_food_gate");
     habitat::terrain_food_refusal(world, layers, counts, &sites)
 }
 
 /// The recipe's lake bar, read on `world` as it stands when `settled`, else on a settled
 /// probe of it. A soft refusal ([`TerrainRejection::is_soft`]).
 fn water_refusal(world: &World, settled: bool) -> Option<TerrainRejection> {
+    let _profile = cubarium_voxel::profile::founding::span("water_gate");
+    let mut stage = cubarium_voxel::profile::founding::span("clone_and_settle");
     let water = world.config().landform.water()?;
     let (want, want_tiers) = (water.min_lake_m2, water.min_tier_pools as usize);
     if want <= 0.0 && want_tiers == 0 { return None; }
@@ -316,6 +323,7 @@ fn water_refusal(world: &World, settled: bool) -> Option<TerrainRejection> {
         probe = { let mut p = world.clone(); p.settle(GATE_SETTLE_TICKS); p };
         &probe
     };
+    stage.next("lake_and_pools");
     let lake = cubarium_voxel::hydrate::lake(read);
     let tiers = cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(read), lake.level_y);
     if lake.visible_m2 < want || tiers < want_tiers {
@@ -349,6 +357,7 @@ fn founding_loop(
     keep_mid_shower: bool,
     water_every: u32,
 ) -> Option<LoopResult> {
+    let _profile = cubarium_voxel::profile::founding::span("founding_loop");
     let (mut lake_rejected, mut terrain_rejected, mut terrain_attempts) = (0, 0, 0);
     let mut warnings = Vec::new();
     loop {
@@ -843,6 +852,7 @@ fn place_settled(
     watcher: &dyn habitat::FoundingWatch,
     accept: &impl Fn(&habitat::Seeded) -> bool,
 ) -> Option<(FoundedTerrain, bool, Option<TerrainRejection>, usize)> {
+    let _profile = cubarium_voxel::profile::founding::span("place_settled");
     let mut best: Option<FoundedTerrain> = None;
     let mut refused = Vec::new();
     let mut rejection = None;
@@ -860,15 +870,18 @@ fn place_settled(
             watcher.attempt(k, tries.max(1), placement);
         }
         attempts += 1;
+        let mut stage = cubarium_voxel::profile::founding::span("clone_and_layers");
         let mut world = settled.clone();
         world.reseed(placement);
         let (mut flora, mut fauna) = layers.layers();
+        stage.next("seed");
         let seeded = habitat::seed_pre_rolled_watched(
             &mut world, &mut flora, &mut fauna, pre, counts, watcher,
         );
         if !watcher.go_on() {
             return None;
         }
+        stage.next("verdict_and_bookkeeping");
         let accepted = accept(&seeded);
         if !watcher.go_on() {
             return None;

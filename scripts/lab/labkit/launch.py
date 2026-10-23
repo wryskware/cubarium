@@ -142,6 +142,7 @@ class Launcher:
         lines = ["for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
                  f"  a=$({self.alive_check('$u', '$d')})",
+                 '  if [ -f "$d/gpu-failure.json" ]; then echo "$u GPUFAIL $(tr -d "\\n" < "$d/gpu-failure.json")"; continue; fi',
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
                  '  echo "$a"',
                  "done"]
@@ -152,9 +153,12 @@ class Launcher:
         for line in done.stdout.splitlines():
             unit, _, rest = line.partition(" ")
             word, _, payload = rest.partition(" ")
-            if word == "RC":
+            if word in ("RC", "GPUFAIL"):
                 try:
-                    result[unit] = (json.loads(payload), False)
+                    rc = json.loads(payload)
+                    if word == "GPUFAIL":
+                        rc = dict(rc=1, gpu_failure=rc["reason"])
+                    result[unit] = (rc, False)
                 except ValueError:
                     result[unit] = (None, True)
             elif word != "UNKNOWN":

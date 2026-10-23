@@ -298,11 +298,21 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     host.set_free(false);
 }
 
-/// Draw frames until the free camera's shown frame holds still (the same camera for 300 ms),
-/// bounded; that camera and picture size.
+/// Draw frames until the free camera's shown frame has landed on the asked camera (focus,
+/// yaw and zoom; the drawn tilt may be lifted clear of the ground) and holds still (the same
+/// camera for 300 ms), bounded; that camera and picture size. A quiet gap alone is not
+/// enough: a frame stalled past 300 ms mid-ease (the hardware sun compiling beside a cold
+/// render core) would hand back a camera still on its way.
 fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let (mut last, mut since) = (None, Instant::now());
+    let landed = |c: &CoreCamera| {
+        host.free_camera().is_some_and(|t| {
+            (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 1e-3)
+                && ((t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0).abs() < 1e-3
+                && (t.zoom / c.zoom - 1.0).abs() < 1e-4
+        })
+    };
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -313,6 +323,7 @@ fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
             (last, since) = (shown, Instant::now());
         } else if let Some(s) = shown
             && since.elapsed() > Duration::from_millis(300)
+            && landed(&s.0)
         {
             return s;
         }

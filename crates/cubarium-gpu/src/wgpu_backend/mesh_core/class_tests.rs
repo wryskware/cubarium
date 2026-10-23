@@ -282,7 +282,7 @@ fn global_size(source: &str, name: &str) -> u32 {
 fn the_mesh_primarys_shared_blocks_match_the_shaders() {
     let core = super::super::render_core::source().unwrap();
     let glyph = super::glyph_raster_source(&core);
-    for (what, source) in [("terrain raster", super::terrain_raster_source().to_string()), ("stamped raster", glyph)] {
+    for (what, source) in [("terrain raster", super::terrain_raster_source()), ("stamped raster", glyph)] {
         assert_eq!(u64::from(struct_size(&source, "RasterCam")), super::RASTER_CAM_BYTES, "{what}: RasterCam");
         assert!(u64::from(struct_size(&source, "Lap")) <= super::LAP_STRIDE, "{what}: Lap outgrows its stride");
     }

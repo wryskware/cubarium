@@ -133,12 +133,39 @@ pub fn compose(name: &str) -> Result<String> {
     Ok(out)
 }
 
+pub(crate) fn walk_diag_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CUBARIUM_WALK_DIAG").is_ok_and(|v| v == "1"))
+}
+
+/// Instrument the composed walk, leaving production WGSL exactly as written when off.
+/// The prefix stops at any nonzero packed cell, including water, vines and plants,
+/// whether that cell ultimately covers this pixel or not. It is a conservative bound.
+pub(crate) fn walk_diag_source(mut source: String) -> String {
+    for (from, to) in [
+        ("    @location(2) depth: f32,", "    @location(2) depth: f32,\n    @location(3) walkDiag: vec2<u32>,"),
+        ("    var z = 0;", "    var diagSteps = 0u;\n    var diagPrefix = 0u;\n    var diagOccupied = false;\n    var z = 0;"),
+        ("    for (; z < D; z++) {", "    for (; z < D; z++) {\n        diagSteps++;"),
+        ("        let r = q - level * S;\n\n        // The band's own voxel,", "        let r = q - level * S;\n        if (!diagOccupied) {\n            var occupied = false;\n            if (level < H) { occupied = any(at(x, level, z) != vec4<u32>(0u)); }\n            if (r < RISE && level > 0 && level - 1 < H) {\n                occupied = occupied || any(at(x, level - 1, z) != vec4<u32>(0u));\n            }\n            diagOccupied = occupied;\n            if (!occupied) { diagPrefix++; }\n        }\n\n        // The band's own voxel,"),
+        ("    out.depth = select(zHit, zHit - 1.0, plantBehind);", "    out.depth = select(zHit, zHit - 1.0, plantBehind);\n    out.walkDiag = vec2(diagSteps, diagPrefix);"),
+    ] {
+        assert_eq!(source.matches(from).count(), 1, "walk diagnostic anchor: {from}");
+        source = source.replace(from, to);
+    }
+    source
+}
+
 impl Shader {
     /// The shader's WGSL, imports spliced in: composed once, then shared.
     pub fn runtime_source(self) -> &'static str {
         static SOURCES: [OnceLock<String>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         SOURCES[self as usize].get_or_init(|| {
-            compose(self.file()).unwrap_or_else(|error| panic!("{}: {error:#}", self.name()))
+            let source = compose(self.file()).unwrap_or_else(|error| panic!("{}: {error:#}", self.name()));
+            if self == Self::Voxel && walk_diag_enabled() {
+                walk_diag_source(source)
+            } else {
+                source
+            }
         })
     }
 
@@ -297,7 +324,7 @@ pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
 
 /// What the inlining setting adds to the disk pipeline cache's key: nothing when off.
 pub fn inline_cache_suffix() -> String {
-    match inline_keep() {
+    let mut suffix = match inline_keep() {
         None => String::new(),
         Some(keep) => {
             let when: Vec<String> = inline_when().iter().map(usize::to_string).collect();
@@ -308,7 +335,9 @@ pub fn inline_cache_suffix() -> String {
                 if when.is_empty() { String::new() } else { format!("@{}", when.join("+")) }
             )
         }
-    }
+    };
+    if walk_diag_enabled() { suffix.push_str("-walkdiag1"); }
+    suffix
 }
 
 impl Shader {
@@ -382,6 +411,22 @@ impl Shader {
     pub fn inlined_key(self) -> String {
         format!("{}{}", self.name(), inline_cache_suffix())
     }
+}
+
+/// WRAP-RENDER: the name of `world.wgsl`'s torus switch (`override WRAP_Z`, true where the
+/// world wraps in z too). It has no `@id` and is not one of the [`Specialization`]'s twelve: a
+/// pipeline sets it by name, and only on a torus ([`constants_for`]), so a ring's constants are
+/// exactly what they were before the switch existed.
+pub const WRAP_Z: &str = "WRAP_Z";
+
+/// [`constants`] for a world that wraps in z (`wrap_z`, a torus) or not: on a torus, with
+/// [`WRAP_Z`] set too where `module` declares it (a module without it sets nothing more).
+pub fn constants_for(module: &naga::Module, specialization: Specialization, wrap_z: bool) -> Vec<(String, f64)> {
+    let mut out = constants(module, specialization);
+    if wrap_z && module.overrides.iter().any(|(_, o)| o.name.as_deref() == Some(WRAP_Z)) {
+        out.push((WRAP_Z.to_string(), 1.0));
+    }
+    out
 }
 
 pub fn constants(module: &naga::Module, specialization: Specialization) -> Vec<(String, f64)> {
@@ -514,6 +559,22 @@ pub fn native_translation(
         reflection.entry_point_names
     );
     Ok((metal.len(), directx.len()))
+}
+
+/// Test support (WRAP-RENDER): `source` declares the torus switch and resolves with it set (the
+/// pipeline path: overrides set, then the constant branches taken, `inline::specialize`), with
+/// it unset too; and a ring's constants are exactly the switch-free [`constants`].
+#[cfg(test)]
+pub(crate) fn assert_wrap_specialises(source: &str) {
+    let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let spec = Specialization::default();
+    assert_eq!(constants_for(&module, spec, false), constants(&module, spec), "a ring sets no torus switch");
+    for wrap_z in [false, true] {
+        let set = constants_for(&module, spec, wrap_z);
+        assert_eq!(set.iter().any(|(k, _)| k == WRAP_Z), wrap_z, "the torus switch is set on a torus only");
+        let set: naga::back::PipelineConstants = set.into_iter().collect();
+        crate::wgpu_backend::inline::specialize(&module, &set).unwrap_or_else(|e| panic!("wrap_z {wrap_z}: {e:#}"));
+    }
 }
 
 #[cfg(test)]
