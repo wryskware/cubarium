@@ -26,6 +26,7 @@ mod texel_probe;
 pub use texel_probe::TexelProbe;
 pub(crate) mod upload;
 pub mod voxel;
+mod walk_diag;
 pub mod window;
 
 /// Renderer-neutral target for the shared last pass. The target owns submission

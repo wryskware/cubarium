@@ -70,6 +70,7 @@ pub struct VoxelRenderer {
     timing: super::timing::Timing,
     params: VoxelParams,
     raster: Plane,
+    walk_diag: Option<super::walk_diag::WalkDiag>,
     backdrop: Plane,
     dummy_colour: Plane,
     dummy_depth: Plane,
@@ -668,6 +669,7 @@ impl VoxelRenderer {
         let raster_size = (p.raster_w, p.raster_h);
         let volume = (p.width, p.height, p.depth);
         let raster_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let walk_diag = super::shader::walk_diag_enabled().then(|| super::walk_diag::WalkDiag::new(gpu, raster_size));
         let raster = plane(
             gpu,
             "voxel raster",
@@ -899,7 +901,7 @@ impl VoxelRenderer {
             bind_group_layouts: &[Some(&world_layout)],
             immediate_size: 0,
         });
-        let targets = if p.lit {
+        let mut targets = if p.lit {
             vec![
                 Some(raster_format),
                 Some(raster_format),
@@ -912,6 +914,9 @@ impl VoxelRenderer {
                 Some(wgpu::TextureFormat::R32Float),
             ]
         };
+        if walk_diag.is_some() {
+            targets.push(Some(wgpu::TextureFormat::Rg32Uint));
+        }
         let (walk, sky_pipeline, weather_pipeline) = std::thread::scope(|scope| -> Result<_> {
             let all = pipelines == Pipelines::All;
             let jobs: Vec<_> = (0..8)
@@ -1033,6 +1038,7 @@ impl VoxelRenderer {
             timing: Default::default(),
             params,
             raster,
+            walk_diag,
             backdrop,
             dummy_colour,
             dummy_depth,
@@ -1791,11 +1797,17 @@ impl VoxelRenderer {
             let mut attachments = vec![colour(&self.raster.view, true)];
             attachments.push(emission.and_then(|v| colour(v, true)));
             attachments.push(colour(&self.figures.walk_depth.view, true));
+            if let Some(diag) = &self.walk_diag {
+                attachments.push(colour(&diag.view, true));
+            }
             let walk = self.walk[index]
                 .as_ref()
                 .or_else(|| self.walk[index & 2].as_ref())
                 .expect("plain walk exists for this depth mode");
             draw_fullscreen(encoder, walk, &walk_world, &attachments);
+            if let Some(diag) = &mut self.walk_diag {
+                diag.record(encoder, (self.view_x, self.view_y), self.params.s);
+            }
             if let Some(t) = &timing {
                 t.stamp(encoder, 4);
             }
