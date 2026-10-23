@@ -13,10 +13,14 @@
 //! voxels `2i` and `2i + 1` on each axis, so a chain authored at the world voxel divided by
 //! 2^n ends exactly on the world's grid.
 //!
-//! **Coverage.** Every voxel carries the share of the finest voxels inside it that are set;
-//! a level's voxel is drawn when that share is at least the threshold. The share is exact
-//! (each level's is the mean of its eight children's), so no level drifts from the finest.
-//! Its colour and bone are the ones covering most of it.
+//! **Coverage.** Every voxel carries the share of the finest voxels inside it that are set
+//! (exact: each level's is the mean of its eight children's, so no level drifts from the
+//! finest); its colour and bone are the ones covering most of it. Which voxels a level draws
+//! is its [`Fill`]: those whose share reaches a threshold, or (the **ball** rule) those with a
+//! set finest voxel's middle within half their edge of their own middle: today's bake rule
+//! (`bake_voxel_models.py`'s `voxelize`, a voxel set when its middle is inside the shape or
+//! within half a voxel of its surface) applied to the finest model at that level's voxel, so
+//! thin parts (legs, petals) stay at every level as today's bake keeps them.
 
 use std::collections::HashMap;
 
@@ -116,6 +120,39 @@ impl Grid {
         self.index(p).is_some_and(|i| self.cover[i] >= threshold && self.cover[i] > 0.0)
     }
 
+    /// Which voxels are drawn at `threshold`, by slot.
+    pub fn mask(&self, threshold: f32) -> Vec<bool> {
+        self.cover.iter().map(|&c| c > 0.0 && c >= threshold).collect()
+    }
+
+    /// **The ball rule** for this level, `level` levels over `finest` (whose voxels are this
+    /// level's divided by `2^level`, on the same aligned grid): by slot, whether a set finest
+    /// voxel's middle lies within half this level's voxel edge of the voxel's middle.
+    pub fn ball(&self, finest: &Grid, level: u32) -> Vec<bool> {
+        let mut out = vec![false; self.cover.len()];
+        let s = 1i64 << level;
+        let r2 = (s * s) as f64 / 4.0;
+        for i in 0..finest.cover.len() {
+            if finest.cover[i] <= 0.0 {
+                continue;
+            }
+            let p = finest.at(i);
+            let q = p.map(|v| (i64::from(v)).div_euclid(s) as i32);
+            let d2: f64 = (0..3)
+                .map(|a| {
+                    let d = (f64::from(p[a]) + 0.5) - (f64::from(q[a]) + 0.5) * s as f64;
+                    d * d
+                })
+                .sum();
+            if d2 <= r2
+                && let Some(j) = self.index(q)
+            {
+                out[j] = true;
+            }
+        }
+        out
+    }
+
     /// How many voxels are drawn at `threshold`.
     pub fn count(&self, threshold: f32) -> usize {
         self.cover.iter().filter(|&&c| c > 0.0 && c >= threshold).count()
@@ -174,12 +211,21 @@ impl Grid {
     ///
     /// `Err` when the box or the palette is past what a word holds.
     pub fn faces(&self, threshold: f32, by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
+        self.faces_of(&self.mask(threshold), by_bone)
+    }
+
+    /// [`Grid::faces`] of the voxels `drawn` names (by slot: [`Grid::mask`], [`Grid::ball`]).
+    pub fn faces_of(&self, drawn: &[bool], by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
         if self.dims.iter().any(|&d| d > MAX_DIM) {
             return Err(format!("a level box {:?} is past {MAX_DIM} voxels", self.dims));
         }
+        if drawn.len() != self.cover.len() {
+            return Err(format!("{} drawn flags for {} voxels", drawn.len(), self.cover.len()));
+        }
+        let set = |r: [i32; 3]| self.index(r).is_some_and(|j| drawn[j]);
         let mut out = Vec::new();
         for i in 0..self.cover.len() {
-            if !(self.cover[i] > 0.0 && self.cover[i] >= threshold) {
+            if !drawn[i] {
                 continue;
             }
             if self.colour[i] as usize >= MAX_COLOURS || self.bone[i] >= MAX_BONES {
@@ -189,7 +235,7 @@ impl Grid {
             for f in 0..6 {
                 let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
                 let open = match self.index(q) {
-                    Some(j) if self.cover[j] > 0.0 && self.cover[j] >= threshold => by_bone && self.bone[j] != self.bone[i],
+                    Some(j) if drawn[j] => by_bone && self.bone[j] != self.bone[i],
                     _ => true,
                 };
                 if !open {
@@ -197,7 +243,7 @@ impl Grid {
                 }
                 let crease = EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
                     let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
-                    m | (u32::from(self.is_set(r, threshold)) << bit)
+                    m | (u32::from(set(r)) << bit)
                 });
                 let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
                 out.push([
@@ -237,6 +283,15 @@ impl Level {
     }
 }
 
+/// Which voxels a level draws (see the module).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fill {
+    /// Those whose cover reaches this share (0..1].
+    Cover(f32),
+    /// Those with a set finest voxel's middle within half their edge of their middle.
+    Ball,
+}
+
 /// How a model's chain is made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelSpec {
@@ -247,8 +302,8 @@ pub struct ModelSpec {
     pub anchor: [f32; 3],
     /// Levels to make, the finest first (at least 1).
     pub levels: usize,
-    /// The cover a voxel needs to be drawn (0..1].
-    pub threshold: f32,
+    /// Which voxels each level draws.
+    pub fill: Fill,
     /// Whether its parts move by bones (faces between bones are kept).
     pub rigged: bool,
 }
@@ -271,16 +326,20 @@ pub struct Model {
 
 impl Model {
     /// The chain from the finest level: `spec.levels` levels, each [`Grid::downsample`] of the
-    /// last, meshed at `spec.threshold`.
+    /// last, each drawn by `spec.fill`.
     pub fn build(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<Model, String> {
-        if spec.levels == 0 || !(spec.threshold > 0.0 && spec.threshold <= 1.0) || !(spec.finest > 0.0) {
-            return Err(format!("{}: levels {}, threshold {}, finest {}", spec.name, spec.levels, spec.threshold, spec.finest));
+        let fill_ok = match spec.fill {
+            Fill::Cover(t) => t > 0.0 && t <= 1.0,
+            Fill::Ball => true,
+        };
+        if spec.levels == 0 || !fill_ok || !(spec.finest > 0.0) {
+            return Err(format!("{}: levels {}, fill {:?}, finest {}", spec.name, spec.levels, spec.fill, spec.finest));
         }
         if palette.len() > MAX_COLOURS {
             return Err(format!("{}: {} colours", spec.name, palette.len()));
         }
         let mut levels = Vec::with_capacity(spec.levels);
-        let mut grid = finest;
+        let mut grid = finest.clone();
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut top = 0.0f32;
         for k in 0..spec.levels {
@@ -289,7 +348,11 @@ impl Model {
             }
             let size = spec.finest * (1u32 << k) as f32;
             let origin = [0, 1, 2].map(|a| spec.anchor[a] + grid.min[a] as f32 * size);
-            let faces = grid.faces(spec.threshold, spec.rigged).map_err(|e| format!("{} level {k}: {e}", spec.name))?;
+            let drawn = match spec.fill {
+                Fill::Cover(t) => grid.mask(t),
+                Fill::Ball => grid.ball(&finest, k as u32),
+            };
+            let faces = grid.faces_of(&drawn, spec.rigged).map_err(|e| format!("{} level {k}: {e}", spec.name))?;
             for a in 0..3 {
                 lo[a] = lo[a].min(origin[a]);
                 hi[a] = hi[a].max(origin[a] + grid.dims[a] as f32 * size);
@@ -297,7 +360,7 @@ impl Model {
             if k == 0 {
                 top = origin[1] + grid.dims[1] as f32 * size;
             }
-            levels.push(Level { size, origin, dims: grid.dims, voxels: grid.count(spec.threshold), faces });
+            levels.push(Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces });
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
@@ -530,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_model_chain_halves_its_voxel_each_level_and_keeps_its_place() {
-        let spec = ModelSpec { name: "t".into(), finest: 0.25, anchor: [-0.5, 0.0, -0.5], levels: 3, threshold: 0.5, rigged: false };
+        let spec = ModelSpec { name: "t".into(), finest: 0.25, anchor: [-0.5, 0.0, -0.5], levels: 3, fill: Fill::Cover(0.5), rigged: false };
         let m = Model::build(&spec, Grid::from_cells(cube(8, [0, 0, 0])), vec![Colour::default(); 2]).unwrap();
         let sizes: Vec<f32> = m.levels.iter().map(|l| l.size).collect();
         assert_eq!(sizes, vec![0.25, 0.5, 1.0]);
@@ -540,6 +603,64 @@ mod tests {
         }
         assert_eq!(m.levels[2].voxels, 8);
         assert_eq!(m.top, 2.0);
+    }
+
+    #[test]
+    fn the_ball_rule_keeps_a_sheet_one_finest_voxel_thick_at_every_level() {
+        // A 16 x 16 sheet in the y = 7 plane of a 16-cube box: each coarse voxel it passes holds
+        // only a sliver (cover 1/2, 1/4, 1/8, 1/16 down the chain), which a share of a half
+        // loses past level 1; the ball rule keeps the voxels whose middle it passes near.
+        let mut cells: Vec<([i32; 3], u16, u8)> = Vec::new();
+        for z in 0..16 {
+            for x in 0..16 {
+                cells.push(([x, 7, z], 1, 0));
+            }
+        }
+        cells.push(([0, 0, 0], 1, 0));
+        cells.push(([15, 15, 15], 1, 0));
+        let finest = Grid::from_cells(cells);
+        let mut g = finest.clone();
+        for level in 1..=4u32 {
+            g = g.downsample();
+            let ball = g.ball(&finest, level);
+            let s = 1 << level;
+            // The coarse row holding y = 7, whose middle is within s/2 of it.
+            let row = 7 / s;
+            for z in 0..16 / s {
+                for x in 0..16 / s {
+                    let i = g.index([x, row, z]).unwrap();
+                    assert!(ball[i], "level {level}: the sheet's voxel ({x}, {row}, {z})");
+                }
+            }
+            if level >= 2 {
+                assert!(g.mask(0.5).iter().zip(&ball).all(|(m, b)| !m || *b), "a half's voxels are the ball's too");
+                assert!(!g.is_set([0, row, 0], 0.5), "level {level}: a half loses the sheet");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ball_rule_leaves_a_voxel_whose_only_set_child_is_in_its_corner() {
+        // Level 2 (4-voxel edge): one finest voxel in the corner (its middle 1.5 * sqrt(3) from
+        // the voxel's, past the radius 2) is not drawn; one by the middle is.
+        let corner = Grid::from_cells([([0, 0, 0], 1, 0)]);
+        let g = corner.downsample().downsample();
+        assert_eq!(g.ball(&corner, 2), vec![false]);
+        let middle = Grid::from_cells([([1, 2, 1], 1, 0)]);
+        let g = middle.downsample().downsample();
+        assert_eq!(g.ball(&middle, 2), vec![true]);
+        // Level 1: every child's middle is within the radius (sqrt(3)/2 < 1).
+        let g = corner.downsample();
+        assert_eq!(g.ball(&corner, 1), vec![true]);
+    }
+
+    #[test]
+    fn a_model_chain_by_the_ball_rule_draws_what_its_rule_names() {
+        let spec = ModelSpec { name: "t".into(), finest: 0.25, anchor: [-0.5, 0.0, -0.5], levels: 3, fill: Fill::Ball, rigged: false };
+        let m = Model::build(&spec, Grid::from_cells([([0, 0, 0], 1, 0)]), vec![Colour::default(); 2]).unwrap();
+        // The lone corner voxel: drawn at level 0 and 1, not at level 2.
+        assert_eq!(m.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), vec![1, 1, 0]);
+        assert_eq!(m.levels[2].faces.len(), 0);
     }
 
     fn look() -> LodLook {

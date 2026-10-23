@@ -93,6 +93,7 @@ pub mod warm;
 #[path = "snapshot.rs"]
 pub mod snapshot;
 mod plants;
+pub use plants::PlantSlot;
 use snapshot::{Hint, Mirror, PackSnapshot};
 
 /// Capacity for the sim driver, the bio leg's coordinator, the pack and presenter.
@@ -640,6 +641,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     pub fn read_raster(&self) -> Result<Vec<u8>> {
         self.renderer.read_raster(&self.gpu)
+    }
+
+    /// FINE-VOXEL trial: the plant pass leaves `species` out from the next pack on (`None`:
+    /// every species drawn, the default). Its cells stay in the volume, so it still shades.
+    pub fn set_hidden_plant_species(&mut self, species: Option<cubarium_voxel_flora::Species>) {
+        if let Some(t) = self.packer.plants.as_mut() {
+            t.set_hidden(species);
+        }
+    }
+
+    /// FINE-VOXEL trial: the plants of the last pack's plant list (empty unless plants are
+    /// drawn as models).
+    pub fn plant_slots(&self) -> Vec<PlantSlot> {
+        self.packer.plants.as_ref().map_or_else(Vec::new, |t| t.slots())
     }
 
     /// The look the next frame draws, and the ground fog's floor (voxels up): what a

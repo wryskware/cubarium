@@ -42,10 +42,13 @@ pub enum FinePlace {
     /// Today's figure with this id (`FigureInstance::id`): its anchor, axes, bones and fade.
     /// The figure is not drawn while a fine instance follows it.
     Figure { id: u64 },
-    /// A plant whose root cell's low corner is `root` (world voxels): it sways with plant
-    /// `plant` of the plant pass's list (its tip; `None` stands still), each voxel by its
-    /// height's share, `(h / top)^exponent` (today's `PlantConfig::weight`).
-    Plant { root: [f32; 3], plant: Option<u32>, exponent: f32 },
+    /// A plant whose root cell's low corner is `root` (world voxels), turned by `quarter`
+    /// quarter turns as today's stamp turns its model (`cubarium::voxel::model::turn`, about the
+    /// root cell's middle): it sways along +x with plant `plant` of the plant pass's list (its
+    /// tip; `None` stands still), each voxel by its height's share, `(h / top)^exponent`,
+    /// `h` the voxel's middle over the root less a half and `top` the plant's highest cell
+    /// over its root (today's `PlantConfig::weight`, which takes a cell at its index).
+    Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
 }
@@ -364,12 +367,20 @@ impl FinePass {
                     };
                     (t.pos, t.axes, t.bones, f.alpha, f.highlight, fi as i32, [0.0; 4])
                 }
-                FinePlace::Plant { root, plant, exponent } => {
+                FinePlace::Plant { root, quarter, plant, exponent, top } => {
                     let sway = match plant {
-                        Some(k) => [k as f32, exponent, 1.0, 0.0],
+                        Some(k) => [k as f32, exponent, 1.0, top],
                         None => [0.0; 4],
                     };
-                    (root, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], None, 1.0, 0.0, -1, sway)
+                    // `turn`'s (dx, dz) -> (dz, -dx) a quarter: the model's x and z in the world.
+                    let (ax, az) = match quarter & 3 {
+                        0 => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                        1 => ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+                        2 => ([-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+                        _ => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+                    };
+                    let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
+                    (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
                 }
                 FinePlace::Free { pos, heading } => {
                     let fwd = [heading.sin(), 0.0, heading.cos()];

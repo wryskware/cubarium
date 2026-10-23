@@ -21,8 +21,9 @@
 //
 // **Shade.** Each face flat in its palette colour, with today's figure light at the fragment:
 // the sun march (`rcSun`, with the figures' sun map), the sky plane, the canopy and the glow
-// (`rcore_figure.wgsl`'s `rcFigLit`), the model crease of its open plane over a 4 x 4 grid a
-// face, the haze. An emitting entry draws its glow, as a figure's emitter does.
+// (`rcore_figure.wgsl`'s `rcFigLit`, asked one world voxel out: `FINE_LIFT`), the model crease
+// of its open plane over a 4 x 4 grid a face, the haze. An emitting entry draws its glow, as a
+// figure's emitter does.
 
 struct FinePush {
     k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones, -, -
@@ -35,7 +36,8 @@ struct FineEntry {
     ay: vec4<f32>,
     az: vec4<f32>,
     origin: vec4<f32>,  // the level's box origin in the model frame; w: the model's top
-    sway: vec4<f32>,    // x: the plant's index in `fineTips`, y: the sway's exponent, z: 1 sways
+    sway: vec4<f32>,    // x: the plant's index in `fineTips`, y: the sway's exponent, z: 1 sways,
+                        // w: the plant's highest cell over its root
     k: vec4<i32>,       // x: its first bone in `fineBones` (-1: none), y: its figure (local), z: its
                         // first palette entry, -
 }
@@ -109,9 +111,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     let size = e.pos.w;
     var shift = vec3(0.0);
     if (e.sway.z > 0.5) {
-        // Its share of the plant's tip at the voxel's middle height over the root.
-        let h = e.origin.y + (c.y + 0.5) * size;
-        let share = pow(clamp(h / max(e.origin.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
+        // Its share of the plant's tip (along the world's +x) at the voxel's middle height
+        // over the root, a cell's middle counted at its index as today's weight counts it.
+        let h = e.origin.y + (c.y + 0.5) * size - 0.5;
+        let share = pow(clamp(h / max(e.sway.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
         shift.x = fineTips[u32(e.sway.x)] * share;
     }
     let bone = i32((w.y >> 12u) & 63u);
@@ -119,11 +122,11 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     var n = FV_N[face];
     if (row >= 0) { n = fineTurn(row, n); }
     let nw = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
-    let base = e.origin.xyz + shift;
-    let mid = finePlace(e, row, base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size);
+    let base = e.origin.xyz;
+    let mid = finePlace(e, row, base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size) + shift;
     if (!lifeFacing(nw, mid)) { return fineCull(); }
     let ab = FV_CORNER[vertexIndex % 6u];
-    let q = finePlace(e, row, base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size);
+    let q = finePlace(e, row, base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size) + shift;
     var out: FineV;
     out.position = life.viewProj * vec4(q, 1.0);
     out.vWorld = q;
@@ -133,13 +136,18 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     return out;
 }
 
-// `rcFigLit`: the light a face with normal n gets at world point p.
+// How far out along its normal (world voxels) a fine face asks the world's light: past the
+// world-voxel cells its own model still holds in the volume (a plant's) and its figure's
+// sun-map footprint (an animal's), so a fine face is not shaded by its own coarse self.
+const FINE_LIFT = 1.0;
+
+// `rcFigLit`: the light a face with normal n gets at world point p, asked `FINE_LIFT` out.
 fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
-    let c = vec3<i32>(floor(p + n * 0.5));
+    let c = vec3<i32>(floor(p + n * FINE_LIFT));
     let ndl = max(dot(n, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
-        sun = rcSun(p + n * 0.01, c);
+        sun = rcSun(p + n * FINE_LIFT, c);
     }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
