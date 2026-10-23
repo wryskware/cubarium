@@ -52,6 +52,12 @@ const LAPS: i32 = 16;
 /// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
 use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+// Torus slots need more than eight bits at full zoom. Keep the ring's attachment exactly
+// as before; only torus visibility uses wide components (the shader still receives u32).
+fn visibility_format(wrap_z: bool) -> wgpu::TextureFormat {
+    if wrap_z { wgpu::TextureFormat::Rgba32Uint } else { VIS }
+}
+
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
@@ -764,9 +770,12 @@ pub(crate) fn lap_table(wrap_z: bool) -> Vec<u8> {
     bytes
 }
 
-/// WRAP-RENDER: the laps a torus draws either side of the first, in x and in z alike: 16 in
-/// each, so a pair's slot ([`Laps::slot`]) fits the byte the rastered layers carry it in.
-pub const TORUS_LAPS: i32 = 8;
+/// Torus table reach on each axis: 32 laps either side, 64 x 64 slots. At 512 voxels
+/// this reaches 16384 voxels; at 256 it reaches 8192. Both cover the full camera frustum
+/// at ZOOM_MAX (including its corners) at the app's 4K 16:9 framing. Smaller worlds or
+/// unusually wide custom FOVs can still reach the table's limit.
+/// The matching decoder is `rcLapsOf`; wide torus visibility preserves all twelve slot bits.
+pub const TORUS_LAPS: i32 = 32;
 
 /// **The copies of the world a view meets** (WRAP-RENDER, §3.1): lap `(kx, kz)` is the world
 /// moved by `kx` widths in x and `kz` depths in z. On a ring `z` is `0..1` (the strip has one
@@ -824,7 +833,7 @@ impl Laps {
     }
 
     /// The torus's slot of pair `(kx, kz)` (both in `-TORUS_LAPS .. TORUS_LAPS`): its entry in
-    /// the laps' uniform table, and the byte a rastered layer's texel names it by
+    /// the laps' uniform table, and the slot a rastered layer's texel names it by
     /// (`rcore.wgsl`'s `rcLapsOf` is the inverse).
     pub fn slot(kx: i32, kz: i32) -> u32 {
         debug_assert!((-TORUS_LAPS..TORUS_LAPS).contains(&kx) && (-TORUS_LAPS..TORUS_LAPS).contains(&kz));
@@ -1192,7 +1201,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: VIS,
+                    format: visibility_format(self.wrap_z),
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1928,7 +1937,7 @@ impl MeshCore {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
@@ -2337,6 +2346,10 @@ impl MeshCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
+        if self.pipes.wrap_z && samples > 1 {
+            ensure!(gpu.adapter.get_texture_format_features(visibility_format(true)).flags.sample_count_supported(samples),
+                "torus visibility does not support {samples}x multisampling");
+        }
         self.ensure_targets(gpu, size, samples);
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
@@ -2496,7 +2509,7 @@ impl MeshCore {
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let (list, keys) = self.lists(gpu, size);
         let ms = usize::from(samples > 1);

@@ -1427,3 +1427,5 @@ mod far_split;
 
 // MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
 mod built;
+
+mod weather_periodic;

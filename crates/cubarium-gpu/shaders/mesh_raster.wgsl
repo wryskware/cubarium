@@ -3,12 +3,12 @@
 // sample (multisampled, 1, 4 or 8) stores which face texel it met, and `mesh_shade.wgsl`
 // shades those texels with the core's own functions.
 //
-// The visibility texel (rgba16uint, a sample):
+// The visibility texel (rgba16uint on rings, rgba32uint on a torus, a sample):
 //   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
 //   w:    1 (met terrain; 0 is sky) | k << 1 (the core's face numbering) | 16 (a stamped
-//         cell's face, MESH-GLYPHS) | (lap + 128) << 8; on a torus (WRAP_Z) the high byte is
+//         cell's face, MESH-GLYPHS) | (lap + 128) << 8; on a torus (WRAP_Z) the high bits hold
 //         the laps' slot in x and z instead (`rcLapsOf`), z on its lap too
 // Depth is reversed (1 near, 0 far) for float precision over the long perspective rays.
 //
