@@ -389,19 +389,9 @@ mod tests {
 /// every (shader, spec) asked for is written there first as naga's SPIR-V with the overrides
 /// resolved and no runtime checks: the input for that optimiser. `None` builds from WGSL.
 pub fn spirv_override(shader: Shader, spec: Specialization) -> Option<Vec<u32>> {
-    let bits: String = spec.0.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    let name = format!("{}-{bits}.spv", shader.name());
+    let name = spirv_name(shader, spec);
     if let Some(dir) = std::env::var_os("CUBARIUM_WALK_SPV_DUMP") {
-        let path = std::path::Path::new(&dir).join(&name);
-        match unchecked_spirv(shader, spec) {
-            Ok(words) => {
-                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-                if let Err(error) = std::fs::write(&path, bytes) {
-                    eprintln!("walk-spv: dump {}: {error}", path.display());
-                }
-            }
-            Err(error) => eprintln!("walk-spv: dump {name}: {error:#}"),
-        }
+        dump_spirv(shader, spec, std::path::Path::new(&dir));
     }
     let dir = std::env::var_os("CUBARIUM_WALK_SPV")?;
     let path = std::path::Path::new(&dir).join(&name);
@@ -417,6 +407,27 @@ pub fn spirv_override(shader: Shader, spec: Specialization) -> Option<Vec<u32>> 
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
     )
+}
+
+fn spirv_name(shader: Shader, spec: Specialization) -> String {
+    let bits: String = spec.0.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!("{}-{bits}.spv", shader.name())
+}
+
+/// Write `shader` under `spec` into `dir` as `spirv_override` reads it (`<name>-<bits>.spv`):
+/// naga's SPIR-V with the overrides resolved, no runtime checks, and its names (`OpName`).
+pub fn dump_spirv(shader: Shader, spec: Specialization, dir: &std::path::Path) {
+    let name = spirv_name(shader, spec);
+    let path = dir.join(&name);
+    match unchecked_spirv(shader, spec) {
+        Ok(words) => {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if let Err(error) = std::fs::write(&path, bytes) {
+                eprintln!("walk-spv: dump {}: {error}", path.display());
+            }
+        }
+        Err(error) => eprintln!("walk-spv: dump {name}: {error:#}"),
+    }
 }
 
 fn unchecked_spirv(shader: Shader, spec: Specialization) -> Result<Vec<u32>> {
@@ -444,6 +455,8 @@ fn unchecked_spirv(shader: Shader, spec: Specialization) -> Result<Vec<u32>> {
         },
         force_loop_bounding: false,
         emit_int_div_checks: false,
+        // Function names (OpName), so an offline pass can pick functions by name.
+        flags: naga::back::spv::Options::default().flags | naga::back::spv::WriterFlags::DEBUG,
         ..naga::back::spv::Options::default()
     };
     let pipeline = naga::back::spv::PipelineOptions {

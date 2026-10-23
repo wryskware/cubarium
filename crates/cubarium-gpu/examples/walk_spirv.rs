@@ -6,6 +6,7 @@
 //!
 //!   cargo run -p cubarium-gpu --example walk_spirv -- <out dir> [spec bits, e.g. 111011000011] [shader] [composed.wgsl]
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --roundtrip <in.spv> <out.spv>
+//!   cargo run -p cubarium-gpu --example walk_spirv -- --dump <dir> <spec bits> <shader>...
 //!
 //! `--roundtrip` does what `wgpu::ShaderSource::SpirV` does to a module (naga's SPIR-V front
 //! end with wgpu's options, validation) and writes it back out under wgpu-hal's options, so a
@@ -25,6 +26,26 @@ fn main() -> Result<()> {
         let input = args.next().context("input .spv")?;
         let output = args.next().context("output .spv")?;
         return roundtrip(&input, &output);
+    }
+    if args.peek().map(String::as_str) == Some("--dump") {
+        // `--dump <dir> <spec bits> <shader>...`: the app's `CUBARIUM_WALK_SPV_DUMP` files
+        // (naga's SPIR-V, overrides resolved, no checks, with names), written without a GPU.
+        args.next();
+        let dir = args.next().context("dump dir")?;
+        let bits = args.next().context("spec bits")?;
+        let mut spec = Specialization([false; 12]);
+        for (i, c) in bits.chars().enumerate().take(12) {
+            spec.0[i] = c == '1';
+        }
+        std::fs::create_dir_all(&dir)?;
+        for which in args {
+            let shader = shader::ALL
+                .into_iter()
+                .find(|s| s.name() == format!("{which}.frag") || s.name() == which)
+                .ok_or_else(|| anyhow!("no shader {which}"))?;
+            shader::dump_spirv(shader, spec, std::path::Path::new(&dir));
+        }
+        return Ok(());
     }
     let out = std::path::PathBuf::from(args.next().context("out dir")?);
     let bits = args.next().unwrap_or_else(|| "111011000011".into());
