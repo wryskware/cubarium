@@ -10,11 +10,19 @@
 //!   included: the callee's loads and stores go through the caller's pointer);
 //! - gets its own copies of the callee's locals (inside a loop of the caller they are
 //!   re-initialised at each call, as a real call would);
-//! - turns `return v` into a store to a result local, read where the call's `CallResult` was.
-//!   A return that is not the last thing the body does sets a `returned` flag: inside a loop
-//!   or switch of the body it also breaks out, an `if returned { break; }` follows each such
-//!   loop or switch nested in another, and the statements after it at the body's top level
-//!   run under `if returned {} else { ... }`.
+//! - uses the value of a body's only `return`, when it is the body's last statement, where
+//!   the call's `CallResult` was (no local); else turns `return v` into a store to a result
+//!   local, read there.
+//! - moves what follows an `if` whose one branch returns on every path (and whose other has
+//!   no return) into the end of that other branch: `if c { return a; } rest` becomes
+//!   `if c { result = a; } else { rest }`, no flag. Any other return that is not the last
+//!   thing the body does sets a `returned` flag: inside a loop or switch of the body it also
+//!   breaks out, an `if returned { break; }` follows each such loop or switch nested in
+//!   another, and the statements after it run under `if returned {} else { ... }`.
+//!
+//! The renderer specialises a module first ([`specialize`]: overrides set, `if`s on constants
+//! replaced by the branch they take), so only the specialisation's live code is inlined, and
+//! checks naga's SPIR-V writer accepts the result ([`write_spirv`]) before wgpu sees it.
 //!
 //! Expression evaluation order is the source's: each copied expression is emitted where its
 //! source was. Anything it does not handle (atomics, barriers, ray queries, subgroup and
@@ -29,7 +37,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use naga::{Arena, Block, Expression, Function, Handle, LocalVariable, Module, Span, Statement};
 
 /// Bumped whenever the inliner's output changes, so the disk pipeline cache's key does.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// What [`inline_calls`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +52,9 @@ pub struct Report {
 
 /// `module` with every call inlined except calls to the functions named in `keep`; the
 /// functions left unused are dropped and the result is validated (all validation flags).
+/// Set a module's overrides first ([`specialize`]), as the renderer does: naga's override
+/// pass run on an inlined module can fold a constant across an inlined call's boundary into
+/// an expression emitted already (`ExpressionAlreadyInScope` when it revalidates).
 pub fn inline_calls(
     module: &Module,
     keep: &[&str],
@@ -120,6 +131,230 @@ pub fn inline_calls(
     .validate(&out)
     .map_err(|e| anyhow!("the inlined module does not validate: {e:?}"))?;
     Ok((out, info, report))
+}
+
+/// naga's SPIR-V options as wgpu 30's Vulkan backend sets them for a Vulkan 1.3 device
+/// (`wgpu-hal` `vulkan/adapter.rs`), runtime checks on; `robust` is the device having
+/// robust buffer and image access (the 5090 does: those bounds checks are then left out).
+pub fn spirv_options(robust: bool) -> naga::back::spv::Options<'static> {
+    use naga::back::spv::WriterFlags;
+    use naga::proc::BoundsCheckPolicy::{Restrict, Unchecked};
+    let device = if robust { Unchecked } else { Restrict };
+    naga::back::spv::Options {
+        lang_version: (1, 6),
+        flags: WriterFlags::LABEL_VARYINGS | WriterFlags::FORCE_POINT_SIZE,
+        capabilities: None,
+        bounds_check_policies: naga::proc::BoundsCheckPolicies {
+            index: Restrict,
+            buffer: device,
+            image_load: device,
+            binding_array: Unchecked,
+        },
+        force_loop_bounding: true,
+        ray_query_initialization_tracking: true,
+        emit_int_div_checks: true,
+        use_storage_input_output_16: false,
+        zero_initialize_workgroup_memory: naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Native,
+        // wgpu passes the pipeline layout's binding map; without one, bindings stand as written.
+        fake_missing_bindings: true,
+        ..naga::back::spv::Options::default()
+    }
+}
+
+/// naga's SPIR-V for `module`, the way wgpu's Vulkan backend writes it (`wgpu-hal`
+/// `vulkan/device.rs`): a module without overrides as it stands, all entry points at once;
+/// one with overrides per entry point, after `process_overrides` sets them from `constants`
+/// (which also drops what that entry point does not reach). A backend error is an error, and
+/// so is a backend panic (caught here: naga's validator passes modules its SPIR-V writer
+/// cannot write), so a caller can fall back before wgpu ever sees the module.
+pub fn write_spirv(
+    module: &Module,
+    info: &naga::valid::ModuleInfo,
+    constants: &naga::back::PipelineConstants,
+    options: &naga::back::spv::Options,
+) -> Result<Vec<Vec<u32>>> {
+    let run = || -> Result<Vec<Vec<u32>>> {
+        if module.overrides.is_empty() {
+            return Ok(vec![
+                naga::back::spv::write_vec(module, info, options, None)
+                    .map_err(|e| anyhow!("write SPIR-V: {e}"))?,
+            ]);
+        }
+        module
+            .entry_points
+            .iter()
+            .map(|entry| {
+                let (module, info) = naga::back::pipeline_constants::process_overrides(
+                    module,
+                    info,
+                    Some((entry.stage, &entry.name)),
+                    constants,
+                )
+                .map_err(|e| anyhow!("{}: resolve overrides: {e:?}", entry.name))?;
+                let pipeline = naga::back::spv::PipelineOptions {
+                    shader_stage: entry.stage,
+                    entry_point: entry.name.clone(),
+                };
+                naga::back::spv::write_vec(&module, &info, options, Some(&pipeline))
+                    .map_err(|e| anyhow!("{}: write SPIR-V: {e}", entry.name))
+            })
+            .collect()
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result,
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("(no message)");
+            bail!("naga's SPIR-V writer panicked: {message}")
+        }
+    }
+}
+
+/// `module` with its overrides set from `constants` (naga's `process_overrides`, as wgpu does
+/// at pipeline creation) and every `if` whose condition is then a constant replaced by the
+/// branch it takes: the specialisation's dead code goes before it is inlined (spirv-opt's
+/// `--eliminate-dead-branches` before `--inline-entry-points-exhaustive`). The result has no
+/// overrides, so a pipeline built from it sets no constants.
+pub fn specialize(module: &Module, constants: &naga::back::PipelineConstants) -> Result<Module> {
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(module)
+    .map_err(|e| anyhow!("the module does not validate: {e:?}"))?;
+    let (resolved, _) =
+        naga::back::pipeline_constants::process_overrides(module, &info, None, constants)
+            .map_err(|e| anyhow!("resolve overrides: {e}"))?;
+    // naga keeps the override declarations it did not compact away (for reflection), but
+    // no expression refers to them any more: they go, and a pipeline built from the result
+    // sets no constants (naga's validator checks no reference was left).
+    let mut out = resolved.into_owned();
+    out.overrides = Arena::new();
+    let (constants, globals) = (&out.constants, &out.global_expressions);
+    let prune_function = |f: &mut Function| {
+        let body = std::mem::take(&mut f.body);
+        f.body = prune(body, &|h| const_bool(&f.expressions, constants, globals, h));
+    };
+    for (_, f) in out.functions.iter_mut() {
+        prune_function(f);
+    }
+    for e in &mut out.entry_points {
+        prune_function(&mut e.function);
+    }
+    Ok(out)
+}
+
+/// The value of a boolean expression made of literals and constants, if it is one.
+fn const_bool(
+    exprs: &Arena<Expression>,
+    constants: &Arena<naga::Constant>,
+    globals: &Arena<Expression>,
+    h: Handle<Expression>,
+) -> Option<bool> {
+    fn eval(
+        arena: &Arena<Expression>,
+        constants: &Arena<naga::Constant>,
+        globals: &Arena<Expression>,
+        h: Handle<Expression>,
+    ) -> Option<bool> {
+        use naga::{BinaryOperator as B, UnaryOperator as U};
+        let ev = |h| eval(arena, constants, globals, h);
+        match arena[h] {
+            Expression::Literal(naga::Literal::Bool(b)) => Some(b),
+            Expression::Constant(c) => eval(globals, constants, globals, constants[c].init),
+            Expression::Unary {
+                op: U::LogicalNot,
+                expr,
+            } => ev(expr).map(|b| !b),
+            Expression::Binary { op, left, right } => match (op, ev(left), ev(right)) {
+                (B::LogicalAnd, Some(false), _) | (B::LogicalAnd, _, Some(false)) => Some(false),
+                (B::LogicalAnd, Some(true), Some(true)) => Some(true),
+                (B::LogicalOr, Some(true), _) | (B::LogicalOr, _, Some(true)) => Some(true),
+                (B::LogicalOr, Some(false), Some(false)) => Some(false),
+                (B::Equal, Some(a), Some(b)) => Some(a == b),
+                (B::NotEqual, Some(a), Some(b)) => Some(a != b),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    eval(exprs, constants, globals, h)
+}
+
+/// `block` with each `if` on a constant condition replaced by the branch it takes.
+fn prune(block: Block, cond: &dyn Fn(Handle<Expression>) -> Option<bool>) -> Block {
+    let mut out = Block::with_capacity(block.len());
+    for (s, span) in block.span_into_iter() {
+        match s {
+            Statement::If {
+                condition,
+                accept,
+                reject,
+            } => match cond(condition) {
+                Some(taken) => {
+                    // The branch taken, in place (its expressions stay in scope after it,
+                    // which validates as well); what follows a branch that cannot fall
+                    // through is unreachable, and goes.
+                    let b = prune(if taken { accept } else { reject }, cond);
+                    let ends = ends(&b);
+                    out.extend_block(b);
+                    if ends {
+                        return out;
+                    }
+                }
+                None => out.push(
+                    Statement::If {
+                        condition,
+                        accept: prune(accept, cond),
+                        reject: prune(reject, cond),
+                    },
+                    span,
+                ),
+            },
+            Statement::Block(b) => out.push(Statement::Block(prune(b, cond)), span),
+            Statement::Switch { selector, cases } => out.push(
+                Statement::Switch {
+                    selector,
+                    cases: cases
+                        .into_iter()
+                        .map(|c| naga::SwitchCase {
+                            body: prune(c.body, cond),
+                            ..c
+                        })
+                        .collect(),
+                },
+                span,
+            ),
+            Statement::Loop {
+                body,
+                continuing,
+                break_if,
+            } => out.push(
+                Statement::Loop {
+                    body: prune(body, cond),
+                    continuing: prune(continuing, cond),
+                    break_if,
+                },
+                span,
+            ),
+            s => out.push(s, span),
+        }
+    }
+    out
+}
+
+/// `block` cannot fall through to the statement after it.
+fn ends(block: &Block) -> bool {
+    match block.last() {
+        // (Not `discard`: what runs after one is not assumed here.)
+        Some(Statement::Return { .. } | Statement::Break | Statement::Continue) => true,
+        Some(Statement::Block(b)) => ends(b),
+        Some(Statement::If { accept, reject, .. }) => ends(accept) && ends(reject),
+        _ => false,
+    }
 }
 
 fn callees(block: &Block, out: &mut Vec<Handle<Function>>) {
@@ -277,9 +512,21 @@ struct Frame<'f> {
     ret: Option<Returns>,
 }
 struct Returns {
+    /// The result local the returns store to; `None` for a void callee, and for one whose
+    /// only return ends its body (its value is then used directly: `direct`).
     value: Option<Handle<LocalVariable>>,
+    direct: Option<Handle<Expression>>,
     flag: Option<Handle<LocalVariable>>,
     name: String,
+}
+
+/// What an inlined call's `CallResult` becomes.
+enum Inlined {
+    Void,
+    /// Loaded from this local after the body (several returns store to it).
+    Local(Handle<LocalVariable>),
+    /// The value of the body's one, final `return`, evaluated at the same block level.
+    Value(Handle<Expression>),
 }
 impl<'f> Frame<'f> {
     fn new(src: &'f Function, args: Option<Vec<Handle<Expression>>>) -> Self {
@@ -457,6 +704,13 @@ impl Target<'_> {
                     // something after it could run; out of the body's loops and switches.
                     if let Some(v) = value {
                         let v = self.expr(fr, v)?;
+                        let direct = fr.ret.as_ref().is_some_and(|r| r.value.is_none());
+                        if direct {
+                            // The body's only return, last at its top level: the value as is.
+                            ensure!(ctx.tail && ctx.breakable == 0, "a direct result not at the end");
+                            fr.ret.as_mut().expect("returns").direct = Some(v);
+                            return Ok(());
+                        }
                         let slot = fr
                             .ret
                             .as_ref()
@@ -479,6 +733,18 @@ impl Target<'_> {
                         self.push(out, Statement::Break, span);
                     }
                     return Ok(()); // the rest of this block is unreachable
+                }
+            }
+            if inlined && ctx.breakable == 0 && !last {
+                if let Statement::If {
+                    condition,
+                    ref accept,
+                    ref reject,
+                } = *s
+                {
+                    if self.if_with_rest(fr, (condition, accept, reject), span, &list[i + 1..], ctx, out)? {
+                        return Ok(());
+                    }
                 }
             }
             let returns = inlined && contains_return(s);
@@ -531,6 +797,58 @@ impl Target<'_> {
             }
         }
         Ok(())
+    }
+
+    /// An `if` of an inlined body, not in a loop or switch of it, with statements `rest`
+    /// after it, when one branch cannot fall through (it returns on every path)
+    /// and the other has no return: `rest` moves into the end of the other branch, so the
+    /// returns need no flag (`if c { return a; } rest` is `if c { result = a; } else { rest }`).
+    /// When neither branch falls through, `rest` is unreachable and goes. Else `false`: the
+    /// caller uses the return flag.
+    fn if_with_rest(
+        &mut self,
+        fr: &mut Frame,
+        (condition, accept, reject): (Handle<Expression>, &Block, &Block),
+        span: Span,
+        rest: &[(&Statement, &Span)],
+        ctx: &Ctx,
+        out: &mut Block,
+    ) -> Result<bool> {
+        let (a_ends, r_ends) = (ends_returning(accept), ends_returning(reject));
+        let (a_has, r_has) = (contains_return_block(accept), contains_return_block(reject));
+        // Which branch, if any, gets `rest`.
+        let gets_rest = match (a_ends, r_ends) {
+            (true, true) => None,
+            (true, false) if !r_has => Some(false),
+            (false, true) if !a_has => Some(true),
+            _ => return Ok(false),
+        };
+        let condition = self.expr(fr, condition)?;
+        self.flush(out);
+        let tail = Ctx { tail: true, ..*ctx };
+        let mut branch = |this: &mut Self, src: &Block, with_rest: bool| -> Result<Block> {
+            let mut b = Block::new();
+            if with_rest {
+                this.statements(fr, src, &Ctx { tail: false, ..*ctx }, &mut b)?;
+                this.statement_list(fr, rest, ctx, &mut b)?;
+            } else {
+                this.statements(fr, src, &tail, &mut b)?;
+            }
+            this.flush(&mut b);
+            Ok(b)
+        };
+        let accept = branch(self, accept, gets_rest == Some(true))?;
+        let reject = branch(self, reject, gets_rest == Some(false))?;
+        self.push(
+            out,
+            Statement::If {
+                condition,
+                accept,
+                reject,
+            },
+            span,
+        );
+        Ok(true)
     }
 
     fn flag(&mut self, fr: &mut Frame) -> Result<Handle<LocalVariable>> {
@@ -747,8 +1065,11 @@ impl Target<'_> {
                 } else {
                     let value = self.inline(function, args, ctx, out)?;
                     if let Some(r) = result {
-                        let slot = value.context("a void call with a result")?;
-                        let n = self.load(out, slot);
+                        let n = match value {
+                            Inlined::Void => bail!("a void call with a result"),
+                            Inlined::Local(slot) => self.load(out, slot),
+                            Inlined::Value(v) => v,
+                        };
                         fr.exprs[r.index()] = Some(n);
                     }
                 }
@@ -765,7 +1086,7 @@ impl Target<'_> {
         args: Vec<Handle<Expression>>,
         ctx: &Ctx,
         out: &mut Block,
-    ) -> Result<Option<Handle<LocalVariable>>> {
+    ) -> Result<Inlined> {
         ensure!(self.depth < 64, "calls nested too deep");
         let callee = &self.module.functions[function];
         ensure!(args.len() == callee.arguments.len(), "argument count");
@@ -807,12 +1128,16 @@ impl Target<'_> {
                 );
             }
         }
-        let value = callee
-            .result
-            .as_ref()
-            .map(|r| self.new_local(format!("{name}_result"), r.ty));
+        // A body whose only return is its last statement needs no result local.
+        let direct = matches!(callee.body.last(), Some(Statement::Return { value: Some(_) }))
+            && callee.body.iter().filter(|s| contains_return(s)).count() == 1;
+        let value = match &callee.result {
+            Some(r) if !direct => Some(self.new_local(format!("{name}_result"), r.ty)),
+            _ => None,
+        };
         fr.ret = Some(Returns {
             value,
+            direct: None,
             flag: None,
             name,
         });
@@ -848,7 +1173,23 @@ impl Target<'_> {
         out.extend_block(init);
         out.extend_block(body);
         self.report.inlined += 1;
-        Ok(value)
+        Ok(match (value, fr.ret.and_then(|r| r.direct)) {
+            (Some(slot), _) => Inlined::Local(slot),
+            (None, Some(v)) => Inlined::Value(v),
+            (None, None) if callee.result.is_none() => Inlined::Void,
+            (None, None) => bail!("a direct result never returned"),
+        })
+    }
+}
+
+/// Every path through `block` ends in a `return` (it never falls through, and never leaves
+/// by a `break` or `continue`).
+fn ends_returning(block: &Block) -> bool {
+    match block.last() {
+        Some(Statement::Return { .. }) => true,
+        Some(Statement::Block(b)) => ends_returning(b),
+        Some(Statement::If { accept, reject, .. }) => ends_returning(accept) && ends_returning(reject),
+        _ => false,
     }
 }
 

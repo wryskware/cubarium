@@ -2,6 +2,9 @@
 //! can call the real pub(crate) disk_key without changing production visibility or the
 //! implementer's test files. Run only this target with the shader_inline_ filter.
 #![deny(unsafe_code)]
+// The crate root compiled as a module here cannot reach `crate::rtx_token` (the one approved
+// `unsafe`, compiled only with `rtx`): these CPU tests build without that feature.
+#![cfg(not(feature = "rtx"))]
 #[path = "../src/lib.rs"]
 mod subject;
 pub use subject::*;

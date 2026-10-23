@@ -111,12 +111,38 @@ fn inlined_compute_shaders_write_what_the_wgsl_does() {
         let module = naga::front::wgsl::parse_str(&source).unwrap();
         let (inlined, _, _) =
             inline_calls(&module, keep).unwrap_or_else(|e| panic!("{name}: {e:#}"));
-        let want = results(&gpu, wgpu::ShaderSource::Wgsl(source.as_str().into()));
         let got = results(
             &gpu,
             wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(inlined)),
         );
-        assert_eq!(got, want, "{name}");
+        // What the original computes, on the interpreter: every fixture has it.
+        let want: Vec<u8> = (0..N as i32)
+            .flat_map(|id| cases::run_i32(&cases::module_with(body), id - 40).to_le_bytes())
+            .collect();
+        assert_eq!(got, want, "{name}: inlined on the device vs the original interpreted");
+        // And the WGSL as written on the device, where naga can write it: naga 30's SPIR-V
+        // writer panics on a pointer to an array element passed as a call argument (the
+        // pointer-argument fixture's `bump(&a[i], 2)`; `Expression [17] is not cached!`), so
+        // that fixture's WGSL never reaches the device. Its inlined module has no such call.
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let writable = super::inline::write_spirv(
+            &module,
+            &info,
+            &Default::default(),
+            &super::inline::spirv_options(true),
+        );
+        match writable {
+            Ok(_) => {
+                let wgsl = results(&gpu, wgpu::ShaderSource::Wgsl(source.as_str().into()));
+                assert_eq!(got, wgsl, "{name}: inlined vs the WGSL, both on the device");
+            }
+            Err(e) => eprintln!("{name}: the WGSL as written is not built ({e:#})"),
+        }
         assert!(
             gpu.take_errors().is_empty(),
             "{name}: {:?}",

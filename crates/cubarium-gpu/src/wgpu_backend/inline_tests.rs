@@ -388,6 +388,14 @@ fn index_into(base: V, i: usize) -> V {
     }
 }
 
+/// `run(n)` of `module` on the interpreter, for a `run` returning `i32`.
+pub(super) fn run_i32(module: &Module, n: i32) -> i32 {
+    match run(module, n) {
+        Some(V::I(v)) => v,
+        other => panic!("run({n}) gave {other:?}"),
+    }
+}
+
 fn run(module: &Module, n: i32) -> Option<V> {
     let (_, f) = module
         .functions
@@ -592,4 +600,68 @@ fn bump() -> u32 { return atomicAdd(&w, 1u); }
 @compute @workgroup_size(1) fn main() { let x = bump(); }";
     let module = naga::front::wgsl::parse_str(source).unwrap();
     assert!(inline_calls(&module, &[]).is_err());
+}
+
+pub(super) const SPECIALISED: &str = "
+@id(0) override A: bool = false;
+@id(1) override B: bool = true;
+fn pick(n: i32) -> i32 {
+    if A { if n > 3 { return n * 2; } }
+    if !B { return -n; }
+    var s = 0;
+    for (var i = 0; i < 4; i++) {
+        if A && i == n { return 100 + i; }
+        s += i;
+    }
+    return s + n;
+}
+fn run(n: i32) -> i32 { return pick(n) + pick(n + 1); }";
+
+/// Every `if` left in `block` (nested ones too) has a condition that is not a literal.
+fn no_constant_ifs(block: &Block, f: &Function) -> bool {
+    block.iter().all(|s| match s {
+        Statement::If { condition, accept, reject } => {
+            !matches!(f.expressions[*condition], Expression::Literal(_) | Expression::Constant(_))
+                && no_constant_ifs(accept, f)
+                && no_constant_ifs(reject, f)
+        }
+        Statement::Block(b) => no_constant_ifs(b, f),
+        Statement::Loop { body, continuing, .. } => no_constant_ifs(body, f) && no_constant_ifs(continuing, f),
+        Statement::Switch { cases, .. } => cases.iter().all(|c| no_constant_ifs(&c.body, f)),
+        _ => true,
+    })
+}
+
+#[test]
+fn a_specialised_module_takes_the_branches_its_constants_choose() {
+    let pick = |n: i32, a: bool, b: bool| {
+        if a && n > 3 {
+            return n * 2;
+        }
+        if !b {
+            return -n;
+        }
+        if a && (0..4).contains(&n) {
+            return 100 + n;
+        }
+        6 + n
+    };
+    let module = module_with(SPECIALISED);
+    for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+        let constants: naga::back::PipelineConstants =
+            [("0".to_owned(), f64::from(u8::from(a))), ("1".to_owned(), f64::from(u8::from(b)))]
+                .into_iter()
+                .collect();
+        let specialised = super::inline::specialize(&module, &constants).unwrap();
+        assert!(specialised.overrides.is_empty());
+        let (inlined, _, _) = inline_calls(&specialised, &["run"]).unwrap();
+        for m in [&specialised, &inlined] {
+            for (_, f) in m.functions.iter() {
+                assert!(no_constant_ifs(&f.body, f), "A={a} B={b}: an if on a constant is left");
+            }
+            for n in -2..8 {
+                assert_eq!(run_i32(m, n), pick(n, a, b) + pick(n + 1, a, b), "A={a} B={b} run({n})");
+            }
+        }
+    }
 }

@@ -15,6 +15,8 @@ pub mod inline;
 mod inline_tests;
 #[cfg(test)]
 mod inline_gpu_tests;
+#[cfg(test)]
+mod inline_spirv_tests;
 pub mod shader;
 pub mod sky_bake;
 pub mod sunvis;
@@ -467,22 +469,34 @@ impl Gpu {
     ) -> wgpu::ShaderModule {
         self.resident.shader(&self.device, d)
     }
-    /// The fragment module for `shader`: its inlined naga module when inlining is on and
-    /// succeeded (SHADER-INLINE), else its WGSL; both cached for the device's life.
-    pub(crate) fn fragment_module(&self, shader: crate::wgpu_backend::shader::Shader) -> wgpu::ShaderModule {
-        match shader.inlined() {
-            Some(module) => self.resident.shader_keyed(
-                &self.device,
-                shader.inlined_key(),
-                wgpu::ShaderModuleDescriptor {
-                    label: Some(shader.name()),
-                    source: wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(module)),
-                },
+    /// The fragment module for `shader` under `spec`, and whether a pipeline sets its
+    /// override constants: its specialised, inlined naga module when inlining is on and
+    /// succeeded (SHADER-INLINE; no overrides left, so no constants), else its WGSL (whose
+    /// overrides the pipeline sets); both cached for the device's life.
+    pub(crate) fn fragment_module(
+        &self,
+        shader: crate::wgpu_backend::shader::Shader,
+        spec: crate::wgpu_backend::shader::Specialization,
+    ) -> (wgpu::ShaderModule, bool) {
+        match shader.inlined(spec) {
+            Some(module) => (
+                self.resident.shader_keyed(
+                    &self.device,
+                    format!("{}-{}", shader.inlined_key(), crate::wgpu_backend::shader::spec_bits(spec)),
+                    wgpu::ShaderModuleDescriptor {
+                        label: Some(shader.name()),
+                        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(module)),
+                    },
+                ),
+                false,
             ),
-            None => self.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(shader.name()),
-                source: wgpu::ShaderSource::Wgsl(shader.runtime_source().into()),
-            }),
+            None => (
+                self.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(shader.name()),
+                    source: wgpu::ShaderSource::Wgsl(shader.runtime_source().into()),
+                }),
+                true,
+            ),
         }
     }
     pub(crate) fn cached_bind_group_layout(

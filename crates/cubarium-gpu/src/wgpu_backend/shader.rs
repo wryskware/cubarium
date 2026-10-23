@@ -216,15 +216,48 @@ impl Shader {
 /// SHADER-INLINE: the function names left as calls when the walk's fragment modules are
 /// inlined in naga IR (`super::inline`), or `None` when they are built from the WGSL as
 /// written. `CUBARIUM_SHADER_INLINE` sets it once per process: `off`; `all` (inline every
-/// call); or a comma list of function names and of the groups below (`glyph,shade`).
-/// Unset: [`DEFAULT_INLINE`].
+/// call); or a comma list of function names and of the groups below (`glyph,shade`); then
+/// optionally `@` and the `[light]` effects that must all be on for a pipeline to be
+/// inlined (`glyph@shadows+ao`: [`inline_when`]). Unset: [`DEFAULT_INLINE`].
 pub fn inline_keep() -> Option<&'static [String]> {
     static KEEP: OnceLock<Option<Vec<String>>> = OnceLock::new();
-    KEEP.get_or_init(|| {
-        let setting = std::env::var("CUBARIUM_SHADER_INLINE").ok();
-        parse_inline(setting.as_deref().unwrap_or(DEFAULT_INLINE))
+    KEEP.get_or_init(|| parse_inline(&inline_setting())).as_deref()
+}
+
+fn inline_setting() -> String {
+    std::env::var("CUBARIUM_SHADER_INLINE").unwrap_or_else(|_| DEFAULT_INLINE.to_owned())
+}
+
+/// The specialisation switches (`@id`s) that must all be on for a pipeline's fragment
+/// module to be inlined: the setting's part after `@` (empty: every pipeline).
+pub fn inline_when() -> &'static [usize] {
+    static WHEN: OnceLock<Vec<usize>> = OnceLock::new();
+    WHEN.get_or_init(|| match parse_inline_when(&inline_setting()) {
+        Ok(ids) => ids,
+        Err(error) => {
+            eprintln!("shader-inline: {error:#}; inlining every pipeline");
+            Vec::new()
+        }
     })
-    .as_deref()
+}
+
+/// The `[light]` effects after a setting's `@`, as `world.wgsl`'s switch `@id`s:
+/// `shadows` 1, `reflections` 2, `glow` (or `emission`) 4, `ao` 5.
+pub fn parse_inline_when(setting: &str) -> Result<Vec<usize>> {
+    let Some((_, when)) = setting.split_once('@') else { return Ok(Vec::new()) };
+    let mut ids = Vec::new();
+    for item in when.split([',', '+']).map(str::trim).filter(|s| !s.is_empty()) {
+        ids.push(match item {
+            "shadows" => 1,
+            "reflections" => 2,
+            "glow" | "emission" => 4,
+            "ao" => 5,
+            other => bail!("no [light] effect {other:?} in {setting:?}"),
+        });
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// The setting used when `CUBARIUM_SHADER_INLINE` is unset.
@@ -238,9 +271,10 @@ pub const INLINE_GROUPS: &[(&str, &[&str])] = &[
     ("sun", &["sunReaches"]),
 ];
 
-/// `off` is `None`; `all` (or empty) keeps nothing; otherwise the names, groups expanded.
+/// `off` is `None`; `all` (or empty) keeps nothing; otherwise the names, groups expanded
+/// (an `@` condition is [`parse_inline_when`]'s).
 pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
-    let setting = setting.trim();
+    let setting = setting.split_once('@').map_or(setting, |(keep, _)| keep).trim();
     if matches!(setting, "off" | "0" | "false" | "no") {
         return None;
     }
@@ -263,47 +297,83 @@ pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
 pub fn inline_cache_suffix() -> String {
     match inline_keep() {
         None => String::new(),
-        Some(keep) => format!("-inline{}-{}", super::inline::VERSION, if keep.is_empty() { "all".to_owned() } else { keep.join("+") }),
+        Some(keep) => {
+            let when: Vec<String> = inline_when().iter().map(usize::to_string).collect();
+            format!(
+                "-inline{}-{}{}",
+                super::inline::VERSION,
+                if keep.is_empty() { "all".to_owned() } else { keep.join("+") },
+                if when.is_empty() { String::new() } else { format!("@{}", when.join("+")) }
+            )
+        }
     }
 }
 
 impl Shader {
-    /// The shader's module with its calls inlined under [`inline_keep`], built once per
-    /// process; `None` when inlining is off or failed (logged once: the WGSL is used).
-    pub fn inlined(self) -> Option<&'static naga::Module> {
-        static MODULES: [OnceLock<Option<naga::Module>>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
+    /// The shader's module for `spec`, specialised and then inlined under [`inline_keep`]
+    /// (`super::inline::specialize`, then `inline_calls`), built once per process and
+    /// specialisation; `None` when inlining is off or failed, logged once: the WGSL is used.
+    /// Before it is handed out, naga's SPIR-V writer (wgpu's Vulkan path) is run on it once
+    /// here, and a writer error or panic is a failure too, so wgpu never sees a module that
+    /// passed naga's validator but that its backend cannot write.
+    pub fn inlined(self, spec: Specialization) -> Option<&'static naga::Module> {
+        type Slot = std::sync::Arc<OnceLock<Option<&'static naga::Module>>>;
+        type Built = std::sync::Mutex<std::collections::HashMap<(Shader, Specialization), Slot>>;
+        static BUILT: OnceLock<Built> = OnceLock::new();
         let keep = inline_keep()?;
-        MODULES[self as usize]
-            .get_or_init(|| {
-                let source = self.runtime_source();
-                let module = match naga::front::wgsl::parse_str(source) {
-                    Ok(module) => module,
-                    Err(error) => {
-                        eprintln!("shader-inline: {}: {}", self.name(), error.emit_to_string(source));
-                        return None;
-                    }
-                };
-                let names: Vec<&str> = keep.iter().map(String::as_str).collect();
-                let start = std::time::Instant::now();
-                match super::inline::inline_calls(&module, &names) {
-                    Ok((module, _, report)) => {
-                        eprintln!(
-                            "shader-inline: {} inlined {} calls, kept {} ({} functions left) in {} ms",
-                            self.name(),
-                            report.inlined,
-                            report.kept_calls,
-                            report.functions,
-                            start.elapsed().as_millis()
-                        );
-                        Some(module)
-                    }
-                    Err(error) => {
-                        eprintln!("shader-inline: {} left as written: {error:#}", self.name());
-                        None
-                    }
+        if !inline_when().iter().all(|&id| spec.0[id]) {
+            return None;
+        }
+        // The map's lock only finds the slot: different modules build on different threads
+        // at once, and a module asked for twice builds once.
+        let slot = BUILT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry((self, spec))
+            .or_default()
+            .clone();
+        *slot.get_or_init(|| {
+            let name = format!("{}-{}", self.name(), spec_bits(spec));
+            match self.build_inlined(spec, keep) {
+                Ok((module, line)) => {
+                    eprintln!("shader-inline: {name} inlined {line}");
+                    // One module per (shader, specialisation) used, for the process's life
+                    // (wgpu takes `ShaderSource::Naga` by `'static` reference here).
+                    Some(&*Box::leak(Box::new(module)))
                 }
-            })
-            .as_ref()
+                Err(error) => {
+                    eprintln!("shader-inline: {name} left as written: {error:#}");
+                    None
+                }
+            }
+        })
+    }
+
+    fn build_inlined(self, spec: Specialization, keep: &[String]) -> Result<(naga::Module, String)> {
+        let source = self.runtime_source();
+        let module = naga::front::wgsl::parse_str(source)
+            .map_err(|error| anyhow::anyhow!("{}", error.emit_to_string(source)))?;
+        let constants: naga::back::PipelineConstants = constants(&module, spec).into_iter().collect();
+        let names: Vec<&str> = keep.iter().map(String::as_str).collect();
+        let start = std::time::Instant::now();
+        let specialized = crate::wgpu_backend::inline::specialize(&module, &constants)?;
+        let (module, info, report) = super::inline::inline_calls(&specialized, &names)?;
+        let inlined = start.elapsed();
+        let start = std::time::Instant::now();
+        use crate::wgpu_backend::inline::{spirv_options, write_spirv};
+        write_spirv(&module, &info, &constants, &spirv_options(true))?;
+        Ok((
+            module,
+            format!(
+                "{} calls, kept {} ({} functions left) in {} ms; SPIR-V checked in {} ms",
+                report.inlined,
+                report.kept_calls,
+                report.functions,
+                inlined.as_millis(),
+                start.elapsed().as_millis()
+            ),
+        ))
     }
 
     /// The resident shader-module cache's key for [`Self::inlined`]'s module.
@@ -479,6 +549,12 @@ mod tests {
         );
         let glyph = INLINE_GROUPS.iter().find(|(g, _)| *g == "glyph").unwrap().1;
         assert_eq!(parse_inline("glyph").unwrap().len(), glyph.len());
+        // The condition after `@` names [light] effects, not keep groups.
+        assert_eq!(parse_inline("glyph@shadows+ao"), parse_inline("glyph"));
+        assert_eq!(parse_inline("all@ao"), Some(vec![]));
+        assert_eq!(parse_inline_when("glyph@ao+shadows").unwrap(), [1, 5]);
+        assert_eq!(parse_inline_when("glyph").unwrap(), Vec::<usize>::new());
+        assert!(parse_inline_when("glyph@fog").is_err());
     }
 
     #[test]
@@ -522,8 +598,12 @@ pub fn spirv_override(shader: Shader, spec: Specialization) -> Option<Vec<u32>> 
 }
 
 fn spirv_name(shader: Shader, spec: Specialization) -> String {
-    let bits: String = spec.0.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    format!("{}-{bits}.spv", shader.name())
+    format!("{}-{}.spv", shader.name(), spec_bits(spec))
+}
+
+/// `spec` as twelve `0`/`1` characters, `@id(0)` first.
+pub fn spec_bits(spec: Specialization) -> String {
+    spec.0.iter().map(|&b| if b { '1' } else { '0' }).collect()
 }
 
 /// Write `shader` under `spec` into `dir` as `spirv_override` reads it (`<name>-<bits>.spv`):

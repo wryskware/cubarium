@@ -8,6 +8,15 @@
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --roundtrip <in.spv> <out.spv>
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --dump <dir> <spec bits> <shader>...
 //!
+//!   cargo run -p cubarium-gpu --example walk_spirv -- --inline <keep> <out.spv> <spec bits> <shader>
+//!   cargo run -p cubarium-gpu --example walk_spirv -- --stats <a.spv>...
+//!
+//! `--inline` writes the shader inlined in naga IR (SHADER-INLINE, `keep` as
+//! `CUBARIUM_SHADER_INLINE` takes it) as wgpu's Vulkan backend writes it for the driver.
+//! `--stats` counts what a driver's compiler sees: function-scope variables (and how many
+//! are stored to once, or never after their initialiser), loads and stores, blocks, loops,
+//! selections, switches, calls and phis.
+//!
 //! `--roundtrip` does what `wgpu::ShaderSource::SpirV` does to a module (naga's SPIR-V front
 //! end with wgpu's options, validation) and writes it back out under wgpu-hal's options, so a
 //! module optimised offline (`spirv-opt`) can be checked to survive the safe SPIR-V path and
@@ -26,6 +35,21 @@ fn main() -> Result<()> {
         let input = args.next().context("input .spv")?;
         let output = args.next().context("output .spv")?;
         return roundtrip(&input, &output);
+    }
+    if args.peek().map(String::as_str) == Some("--stats") {
+        args.next();
+        for path in args {
+            stats(&path)?;
+        }
+        return Ok(());
+    }
+    if args.peek().map(String::as_str) == Some("--inline") {
+        args.next();
+        let keep = args.next().context("keep list")?;
+        let output = args.next().context("output .spv")?;
+        let bits = args.next().context("spec bits")?;
+        let which = args.next().context("shader")?;
+        return inline(&keep, &output, &bits, &which);
     }
     if args.peek().map(String::as_str) == Some("--dump") {
         // `--dump <dir> <spec bits> <shader>...`: the app's `CUBARIUM_WALK_SPV_DUMP` files
@@ -154,6 +178,119 @@ fn roundtrip(input: &str, output: &str) -> Result<()> {
         words.len(),
         module.functions.len() + module.entry_points.len(),
         module.overrides.len()
+    );
+    Ok(())
+}
+
+fn inline(keep: &str, output: &str, bits: &str, which: &str) -> Result<()> {
+    use cubarium_gpu::wgpu_backend::inline;
+    let shader = shader::ALL
+        .into_iter()
+        .find(|s| s.name() == format!("{which}.frag") || s.name() == which)
+        .ok_or_else(|| anyhow!("no shader {which}"))?;
+    let mut spec = Specialization([false; 12]);
+    for (i, c) in bits.chars().enumerate().take(12) {
+        spec.0[i] = c == '1';
+    }
+    let source = shader.runtime_source();
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| anyhow!(e.emit_to_string(source)))?;
+    // `<keep>` or `<keep>@generic`: specialised first (the default), or inlined with its
+    // overrides left for the pipeline to set (SHADER-INLINE's first version).
+    let (keep, generic) = match keep.strip_suffix("@generic") {
+        Some(k) => (k, true),
+        None => (keep, false),
+    };
+    let keep = shader::parse_inline(keep).context("inlining is off")?;
+    let names: Vec<&str> = keep.iter().map(String::as_str).collect();
+    let constants: naga::back::PipelineConstants = shader::constants(&module, spec).into_iter().collect();
+    let start = std::time::Instant::now();
+    let (module, constants) = if generic {
+        (module, constants)
+    } else {
+        (inline::specialize(&module, &constants)?, Default::default())
+    };
+    let (module, info, report) = inline::inline_calls(&module, &names)?;
+    let inlined = start.elapsed();
+    let start = std::time::Instant::now();
+    let words = inline::write_spirv(&module, &info, &constants, &inline::spirv_options(true))?
+        .pop()
+        .context("no entry point")?;
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(output, bytes)?;
+    println!(
+        "{output}: {} words; {report:?}; inlined in {} ms, SPIR-V written in {} ms",
+        words.len(),
+        inlined.as_millis(),
+        start.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+/// Opcode counts of a SPIR-V module, and how its function-scope variables are used.
+fn stats(path: &str) -> Result<()> {
+    use std::collections::HashMap;
+    let bytes = std::fs::read(path)?;
+    let words: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    // Function-scope variables, access chains to their base variable, stores and loads per variable.
+    let mut vars: HashMap<u32, (usize, usize, bool)> = HashMap::new(); // id -> (stores, loads, has init)
+    let mut base: HashMap<u32, u32> = HashMap::new();
+    let mut i = 5;
+    while i < words.len() {
+        let (n, op) = ((words[i] >> 16) as usize, words[i] & 0xffff);
+        anyhow::ensure!(n > 0 && i + n <= words.len(), "{path}: bad instruction at word {i}");
+        let w = &words[i..i + n];
+        *count.entry(op).or_default() += 1;
+        match op {
+            59 if w[3] == 7 => {
+                vars.insert(w[2], (0, 0, n > 4));
+            }
+            65 | 66 => {
+                // OpAccessChain / OpInBoundsAccessChain: result w[2], base w[3]
+                let b = base.get(&w[3]).copied().unwrap_or(w[3]);
+                base.insert(w[2], b);
+            }
+            61 => {
+                let b = base.get(&w[3]).copied().unwrap_or(w[3]);
+                if let Some(v) = vars.get_mut(&b) {
+                    v.1 += 1;
+                }
+            }
+            62 => {
+                let b = base.get(&w[1]).copied().unwrap_or(w[1]);
+                if let Some(v) = vars.get_mut(&b) {
+                    v.0 += 1;
+                }
+            }
+            _ => {}
+        }
+        i += n;
+    }
+    let c = |op: u32| count.get(&op).copied().unwrap_or(0);
+    let once = vars.values().filter(|v| v.0 == 1).count();
+    let never = vars.values().filter(|v| v.0 == 0).count();
+    let unread = vars.values().filter(|v| v.1 == 0).count();
+    let var_stores: usize = vars.values().map(|v| v.0).sum();
+    let var_loads: usize = vars.values().map(|v| v.1).sum();
+    println!(
+        "{path}: {} words; functions {} calls {}; vars {} (stored once {once}, never stored {never}, never loaded {unread}); \
+         loads {} (of vars {var_loads}) stores {} (to vars {var_stores}); labels {} loops {} selections {} switches {} \
+         branches {} conditional {} phis {} returns {} kills {}",
+        words.len(),
+        c(54),
+        c(57),
+        vars.len(),
+        c(61),
+        c(62),
+        c(248),
+        c(246),
+        c(247),
+        c(251),
+        c(249),
+        c(250),
+        c(245),
+        c(253) + c(254),
+        c(252),
     );
     Ok(())
 }
