@@ -164,7 +164,7 @@ impl RtxPipelines {
         let (sun, water, plants) = std::thread::scope(|s| {
             let water = s.spawn(|| mesh.compile_water_rtx(gpu, &layout));
             let plants = s.spawn(|| {
-                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec))
+                crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
             });
             let sun = out.compile(gpu, &[MeshSun::Hardware]);
             (
@@ -303,6 +303,10 @@ fn new_blas(gpu: &Gpu, size: wgpu::BlasTriangleGeometrySizeDescriptor) -> wgpu::
 pub struct MeshRtx {
     width: u32,
     side_laps: u32,
+    /// WRAP-RENDER: the world's depth, and the laps in z the TLAS holds either side of the
+    /// first (0 on a ring; on a torus enough for a SUN_MARCH ray, as in x).
+    depth: u32,
+    side_laps_z: u32,
     chunks: Vec<Option<Chunk>>,
     stops: Vec<Option<Stops>>,
     stop_index: wgpu::Buffer,
@@ -339,8 +343,10 @@ impl MeshRtx {
         );
         let width = mesh.world[0];
         let side_laps = (REACH / width as f32).ceil() as u32;
+        let depth = mesh.world[2];
+        let side_laps_z = if mesh.pipes.wrap_z { (REACH / depth as f32).ceil() as u32 } else { 0 };
         let n = mesh.slots.len();
-        let instances = 2 * n * (1 + 2 * side_laps as usize);
+        let instances = 2 * n * (1 + 2 * side_laps as usize) * (1 + 2 * side_laps_z as usize);
         ensure!(n < 1 << 24, "the chunk index rides in 24 bits of instance data");
         let tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("mesh rtx chunks x laps"),
@@ -357,6 +363,8 @@ impl MeshRtx {
         let mut rtx = Self {
             width,
             side_laps,
+            depth,
+            side_laps_z,
             chunks: (0..n).map(|_| None).collect(),
             stops: (0..n).map(|_| None).collect(),
             stop_index: quad_index(gpu, 1024),
@@ -507,12 +515,14 @@ impl MeshRtx {
         }
         out.built = true;
         // The TLAS: every chunk with faces, on each lap; terrain mask 1, stopping cells 2.
-        let laps = self.side_laps as i32;
+        let (laps, laps_z) = (self.side_laps as i32, self.side_laps_z as i32);
         let n = self.chunks.len();
         let mut instances = 0;
-        for (lap_i, lap) in (-laps..=laps).enumerate() {
-            // Row-major 3x4: the lap's shift in x.
-            let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        // WRAP-RENDER: on a torus each lap in x on each lap in z (a ring's one row of them).
+        let pairs = (-laps_z..=laps_z).flat_map(|lz| (-laps..=laps).map(move |lx| (lx, lz)));
+        for (lap_i, (lap, lap_z)) in pairs.enumerate() {
+            // Row-major 3x4: the lap's shift in x (and z).
+            let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
             for i in 0..n {
                 let terrain = self.chunks[i].as_ref().map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
                 let stops = self.stops[i].as_ref().map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
@@ -766,5 +776,7 @@ mod tests {
     fn mesh_rtx_shaders_validate() {
         validate(&super::source(true).unwrap());
         validate(&super::source(false).unwrap());
+        crate::wgpu_backend::shader::assert_wrap_specialises(&super::source(true).unwrap());
+        crate::wgpu_backend::shader::assert_wrap_specialises(&super::source(false).unwrap());
     }
 }

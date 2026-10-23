@@ -1415,6 +1415,9 @@ mod hw_sun;
 // ASTRA D2: passes rebind to core targets replaced while they sat out.
 mod generations;
 
+// WRAP-RENDER: the free camera on a torus (a rolled copy draws the same; rays cross the z seam).
+mod wrap;
+
 // ASTRA-RENDER-TESTS-1: D1 on the record path, D2 for the water over a switched mesh.
 mod astra_tests;
 

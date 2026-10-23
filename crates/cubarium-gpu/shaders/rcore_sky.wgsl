@@ -136,7 +136,9 @@ fn skStar(sx: f32, sy: f32, t: f32, fp: f32) -> vec4<f32> {
 fn skStrike() -> vec3<f32> {
     var x = u.strikeK.x;
     x += f32(W) * round((sk.eye.x - x) / f32(W));
-    return vec3(x, u.strikeK.y + 1.0, u.strikeK.z);
+    var z = u.strikeK.z;
+    if (WRAP_Z) { z += f32(D) * round((sk.eye.z - z) / f32(D)); }
+    return vec3(x, u.strikeK.y + 1.0, z);
 }
 
 // `litSky` at the pixel: the gradient, the band, the stars, the flash, the clouds. `.a` is the
@@ -212,7 +214,9 @@ fn skSky(q: vec2<f32>) -> vec4<f32> {
 // and last t.
 fn skStrip(o: vec3<f32>, d: vec3<f32>) -> vec2<f32> {
     var r = vec2(0.0, 1e30);
-    if (abs(d.z) < 1e-7) {
+    if (WRAP_Z) {
+        // A torus has no front or back: the ray is in the world's z everywhere.
+    } else if (abs(d.z) < 1e-7) {
         if (o.z < 0.0 || o.z > f32(D)) { return vec2(1.0, 0.0); }
     } else {
         let a = (0.0 - o.z) / d.z;
@@ -296,7 +300,7 @@ fn skSplash(w: vec2<f32>, copy: i32, vpp: f32) -> f32 {
     let slot = floor(tt);
     let phase = tt - slot;
     let c = vec2<i32>(floor(w + 0.5 * f32(copy)));
-    let h = cellHash(wrapI(c.x, W), c.y, i32(slot), 180 + copy);
+    let h = cellHash(wrapI(c.x, W), wrapZ(c.y), i32(slot), 180 + copy);
     let chance = dot(u.rainK.xyz, SPLASH_CHANCE);
     let hv = f32(h & 0xFFFFu) / 65535.0;
     if (hv >= chance) { return 0.0; }
@@ -314,7 +318,7 @@ fn skSplash(w: vec2<f32>, copy: i32, vpp: f32) -> f32 {
 
 // Whether rain falls at world point p: open to the sky straight up, or outside the strip.
 fn skRainOpen(p: vec3<f32>) -> bool {
-    if (p.y >= f32(H) || p.z < 0.0 || p.z >= f32(D)) { return true; }
+    if (p.y >= f32(H) || (!WRAP_Z && (p.z < 0.0 || p.z >= f32(D)))) { return true; }
     if (p.y < 0.0) { return false; }
     let c = vec3<i32>(floor(p));
     return !solidAt(c.x, c.y, c.z) && roofGap(c.x, c.y, c.z) == 0;

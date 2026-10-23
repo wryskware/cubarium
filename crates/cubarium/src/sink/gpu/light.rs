@@ -207,7 +207,12 @@ fn gpu_plane(
 ) -> anyhow::Result<bool> {
     anyhow::ensure!(cfg!(target_endian = "little"), "the solid bits go up as little-endian words");
     let fan = fan_steps(config).ok_or_else(|| anyhow::anyhow!("this world's sky fan has no whole-cell steps"))?;
-    let tables = cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables { steps: &fan.steps, rays: &fan.rays, lut: &fan.lut };
+    let tables = cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables {
+        steps: &fan.steps,
+        rays: &fan.rays,
+        lut: &fan.lut,
+        wrap_z: config.wrap().wrap_z,
+    };
     let words: &[u32] = bytemuck::cast_slice(solid);
     let n = config.cells();
     baker.bake(gpu, (config.width, config.height, config.depth), &words[..n.div_ceil(32)], top_row(config, solid), &tables, out, cancel)
@@ -216,7 +221,7 @@ fn gpu_plane(
 /// [`FanSteps::of`] for this shape, kept for the next plane of it (the tables are a function of
 /// the shape alone; a few tens of milliseconds to build at 512²).
 fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
-    static KEPT: Mutex<Vec<((u32, u32, u32), Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
+    static KEPT: Mutex<Vec<(PlaneShape, Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
     let dims = dims_of(config);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, f)) = kept.iter().find(|(d, _)| *d == dims) {
@@ -375,8 +380,13 @@ impl LocalSky {
                 continue;
             }
             let r = cubarium_voxel::edit_log::sky_reach(b.4 - fy);
-            let (z0, z1) = ((b.2 - r).max(0), (b.3 + r).min(d - 1));
-            if !(z0..=z1).contains(&i64::from(z)) {
+            // WRAP-RENDER: on a torus the cone's rows wrap round the depth (a ring's are clipped).
+            let in_rows = if config.wrap().wrap_z {
+                2 * r + b.3 - b.2 + 1 >= d || (i64::from(z) - (b.2 - r)).rem_euclid(d) <= b.3 - b.2 + 2 * r
+            } else {
+                ((b.2 - r).max(0)..=(b.3 + r).min(d - 1)).contains(&i64::from(z))
+            };
+            if !in_rows {
                 continue;
             }
             let xs = (b.1 - b.0 + 1 + 2 * r).min(w);
@@ -553,7 +563,7 @@ static PLANES: Mutex<VecDeque<KnownPlane>> = Mutex::new(VecDeque::new());
 const PLANE_CACHE_BYTES: usize = 64 << 20;
 
 struct KnownPlane {
-    dims: (u32, u32, u32),
+    dims: PlaneShape,
     solid: Vec<u64>,
     plane: Arc<Vec<u8>>,
 }
@@ -569,12 +579,16 @@ fn solid_bits(material: &[Material]) -> Vec<u64> {
     bits
 }
 
-fn dims_of(c: &Config) -> (u32, u32, u32) {
-    (c.width, c.height, c.depth)
+/// A world's shape as far as its sky plane goes: width, height, depth and, WRAP-RENDER,
+/// whether it wraps in z (a torus's rays wrap round the depth, a ring's leave through it).
+type PlaneShape = (u32, u32, u32, bool);
+
+fn dims_of(c: &Config) -> PlaneShape {
+    (c.width, c.height, c.depth, c.wrap().wrap_z)
 }
 
 /// The sky plane of a terrain computed before, if it is still kept.
-fn known_plane(dims: (u32, u32, u32), solid: &[u64]) -> Option<Arc<Vec<u8>>> {
+fn known_plane(dims: PlaneShape, solid: &[u64]) -> Option<Arc<Vec<u8>>> {
     let mut known = PLANES.lock().unwrap_or_else(|e| e.into_inner());
     let at = known.iter().position(|k| k.dims == dims && k.solid == solid)?;
     // The newest at the back.
@@ -585,7 +599,7 @@ fn known_plane(dims: (u32, u32, u32), solid: &[u64]) -> Option<Arc<Vec<u8>>> {
 }
 
 /// Keep a whole sky plane for its terrain, dropping the oldest past [`PLANE_CACHE_BYTES`].
-fn keep_plane(dims: (u32, u32, u32), solid: Vec<u64>, plane: Arc<Vec<u8>>) {
+fn keep_plane(dims: PlaneShape, solid: Vec<u64>, plane: Arc<Vec<u8>>) {
     let mut known = PLANES.lock().unwrap_or_else(|e| e.into_inner());
     known.retain(|k| !(k.dims == dims && k.solid == solid));
     known.push_back(KnownPlane { dims, solid, plane });
@@ -694,7 +708,7 @@ impl SkyWorker {
                 // ([`LocalSky`]). Jobs are taken one at a time and every plane handed out is
                 // whole for its own terrain, so edits that came while a plane was baking are
                 // the next job's difference from it: a plane never mixes two terrains.
-                let mut last: Option<((u32, u32, u32), Vec<u64>, Vec<u8>)> = None;
+                let mut last: Option<(PlaneShape, Vec<u64>, Vec<u8>)> = None;
                 let mut baker: Option<cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake> = None;
                 while let Ok(mut job) = inbox.recv() {
                     while let Ok(newer) = inbox.try_recv() {
@@ -907,6 +921,8 @@ struct Step {
 pub(crate) struct Canopy {
     width: u32,
     depth: u32,
+    /// WRAP-RENDER: the world wraps in z too (a torus): a disc's rows wrap round the depth.
+    wrap_z: bool,
     steps: Vec<[Step; CANOPY_STEPS + 1]>,
     count: Vec<u8>,
     /// Every stand's foliage discs, by slot, and each stand's slot by its index in
@@ -940,11 +956,18 @@ struct CanopyInc {
 }
 
 impl Canopy {
+    /// WRAP-RENDER: this canopy's discs wrap round the depth (a torus) or are clipped at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> Canopy {
+        self.wrap_z = wrap_z;
+        self
+    }
+
     pub(crate) fn new(width: u32, depth: u32) -> Canopy {
         let n = width as usize * depth as usize;
         Canopy {
             width,
             depth,
+            wrap_z: false,
             steps: vec![[Step::default(); CANOPY_STEPS + 1]; n],
             count: vec![0; n],
             discs: Vec::new(),
@@ -981,11 +1004,13 @@ impl Canopy {
 
     /// Every column a disc reaches, with each `(dx, dz)` that lands on it, in the full
     /// build's order.
-    fn each_column(width: u32, depth: u32, disc: &Disc, mut f: impl FnMut(usize)) {
+    fn each_column(width: u32, depth: u32, wrap_z: bool, disc: &Disc, mut f: impl FnMut(usize)) {
         let (w, d) = (i64::from(width), i64::from(depth));
         for dz in -disc.reach..=disc.reach {
-            let z = disc.z + dz;
-            if z < 0 || z >= d {
+            let mut z = disc.z + dz;
+            if wrap_z {
+                z = z.rem_euclid(d);
+            } else if z < 0 || z >= d {
                 continue;
             }
             for dx in -disc.reach..=disc.reach {
@@ -1029,10 +1054,10 @@ impl Canopy {
         for (k, stand) in flora.stands.iter().enumerate() {
             Canopy::stand_discs(flora, stand, &mut scratch);
             self.slot_of.push(k as u32);
-            let (w, d) = (self.width, self.depth);
+            let (w, d, wz) = (self.width, self.depth, self.wrap_z);
             for disc in &scratch {
                 let (cell, t) = (disc.cell as u8, disc.t);
-                Canopy::each_column(w, d, disc, |col| self.add(col, cell, t));
+                Canopy::each_column(w, d, wz, disc, |col| self.add(col, cell, t));
             }
             self.discs[k].clone_from(&scratch);
         }
@@ -1137,7 +1162,7 @@ impl Canopy {
         }
         let mut foot: Vec<u32> = Vec::new();
         for disc in new {
-            Canopy::each_column(self.width, self.depth, disc, |col| foot.push(col as u32));
+            Canopy::each_column(self.width, self.depth, self.wrap_z, disc, |col| foot.push(col as u32));
         }
         foot.sort_unstable();
         foot.dedup();
@@ -1326,6 +1351,8 @@ impl Canopy {
 /// when either moved, and bumps [`Glow::key`], the key the plane is uploaded under.
 pub(crate) struct Glow {
     dims: (u32, u32, u32),
+    /// WRAP-RENDER: the world wraps in z too (a torus): the light spreads round the depth.
+    wrap_z: bool,
     /// Per glow cell: its voxels inside the world, and how many of them are air. Shared
     /// across a [`GlowSet`]'s grids, which all see the one terrain (R3-PACKER).
     total: Arc<Vec<u16>>,
@@ -1345,6 +1372,12 @@ pub(crate) struct Glow {
 }
 
 impl Glow {
+    /// WRAP-RENDER: this grid's light spreads round the depth (a torus) or stops at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> Glow {
+        self.wrap_z = wrap_z;
+        self
+    }
+
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> Glow {
         let dims = (
             width.div_ceil(GLOW_CELL),
@@ -1354,6 +1387,7 @@ impl Glow {
         let n = dims.0 as usize * dims.1 as usize * dims.2 as usize;
         Glow {
             dims,
+            wrap_z: false,
             total: Arc::new(vec![0; n]),
             air: Arc::new(vec![0; n]),
             terrain: 0,
@@ -1512,6 +1546,7 @@ impl Glow {
                     (x, y, z - 1),
                     (x, y, z + 1),
                 ] {
+                    let nz = if self.wrap_z { nz.rem_euclid(dd) } else { nz };
                     if !(0..dh).contains(&ny) || !(0..dd).contains(&nz) {
                         continue;
                     }
@@ -1590,6 +1625,12 @@ impl GlowSet {
 }
 
 impl GlowSet {
+    /// WRAP-RENDER: every grid's light spreads round the depth (a torus) or stops at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> GlowSet {
+        self.grids = self.grids.into_iter().map(|g| g.wrapping_z(wrap_z)).collect();
+        self
+    }
+
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> GlowSet {
         let n = usize::from(crate::voxel::candle::CLASSES) + 1;
         let grids: Vec<Glow> = (0..n).map(|_| Glow::new(width, height, depth)).collect();
@@ -1874,6 +1915,7 @@ impl GlowSet {
                 (x, y, z - 1),
                 (x, y, z + 1),
             ] {
+                let nz = if g.wrap_z { nz.rem_euclid(dd) } else { nz };
                 if !(0..dh).contains(&ny) || !(0..dd).contains(&nz) {
                     continue;
                 }

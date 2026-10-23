@@ -204,6 +204,7 @@ fn params() -> VoxelParams {
         width: 128,
         height: 48,
         depth: 24,
+        wrap_z: false,
         raster_w: 512,
         raster_h: 240,
         haze: 0.55,

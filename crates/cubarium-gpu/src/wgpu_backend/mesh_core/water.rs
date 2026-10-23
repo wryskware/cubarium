@@ -39,7 +39,7 @@ use anyhow::Result;
 
 use super::super::Gpu;
 use super::super::render_core::CoreView;
-use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
+use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
 
 /// The water layer's kernels, composed after the mesh shade's source.
 pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
@@ -312,7 +312,10 @@ impl MeshPipelines {
 
     pub(crate) fn make_water_raster(&self, gpu: &Gpu, samples: u32, ray: bool) -> wgpu::RenderPipeline {
         let w = &self.water;
-        let constants = [("RAY_DEPTH", if ray { 1.0 } else { 0.0 })];
+        let mut constants = vec![("RAY_DEPTH", if ray { 1.0 } else { 0.0 })];
+        if self.wrap_z {
+            constants.push((super::super::shader::WRAP_Z, 1.0));
+        }
         gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("water raster"),
             layout: Some(&w.raster_pl),
@@ -602,6 +605,8 @@ pub struct WaterCounts {
 /// The water layer of one render core ([`super::super::render_core::RenderCore`]).
 pub struct WaterLayer {
     world: [u32; 3],
+    /// WRAP-RENDER: the world wraps in z too (a torus): laps in z, z edits wrap.
+    wrap_z: bool,
     pool: Pool,
     /// Per chunk: its range of the pool and counts (`MwChunk`), and its draw.
     chunk_meta: wgpu::Buffer,
@@ -668,12 +673,8 @@ impl WaterLayer {
         };
         let raster_cam = uniform_buffer("water raster camera", 80);
         let raster_cam_group = group(gpu, "water raster camera", &pipes.raster_cam_layout, &[(0, raster_cam.as_entire_binding())]);
-        let laps = uniform_buffer("water laps", LAP_STRIDE * (2 * LAPS) as u64);
-        let mut lap_bytes = vec![0u8; (LAP_STRIDE * (2 * LAPS) as u64) as usize];
-        for i in 0..2 * LAPS {
-            let v = (i - LAPS) as f32;
-            lap_bytes[i as usize * LAP_STRIDE as usize..][..4].copy_from_slice(&v.to_le_bytes());
-        }
+        let lap_bytes = super::lap_table(pipes.wrap_z);
+        let laps = uniform_buffer("water laps", lap_bytes.len() as u64);
         gpu.queue.write_buffer(&laps, 0, &lap_bytes);
         let laps_group = group(gpu, "water lap", &pipes.lap_layout, &[(
             0,
@@ -698,6 +699,7 @@ impl WaterLayer {
         });
         Self {
             world,
+            wrap_z: pipes.wrap_z,
             pool,
             chunk_meta,
             chunk_args,
@@ -739,13 +741,14 @@ impl WaterLayer {
 
     /// The runs of consecutive chunks (first, count) whose boxes (their columns, up to the
     /// visible top) lie in view `vp` on lap `lap`.
-    fn chunk_runs(&self, vp: &super::super::render_core::Mat4, lap: i32, top: u32) -> Vec<(u32, u32)> {
+    fn chunk_runs(&self, vp: &super::super::render_core::Mat4, lap: i32, lap_z: i32, top: u32) -> Vec<(u32, u32)> {
         let [w, _, d] = self.world;
         let (nx, nz) = self.chunks;
         let dx = lap as f32 * w as f32;
+        let dz = lap_z as f32 * d as f32;
         let mut runs: Vec<(u32, u32)> = Vec::new();
         for cz in 0..nz {
-            let (z0, z1) = ((cz * CHUNK) as f32, ((cz + 1) * CHUNK).min(d) as f32);
+            let (z0, z1) = (dz + (cz * CHUNK) as f32, dz + ((cz + 1) * CHUNK).min(d) as f32);
             for cx in 0..nx {
                 let (x0, x1) = (dx + (cx * CHUNK) as f32, dx + ((cx + 1) * CHUNK).min(w) as f32);
                 if !in_view(vp, [x0, 0.0, z0], [x1, top as f32, z1]) {
@@ -850,17 +853,29 @@ impl WaterLayer {
             if t.x.is_empty() || t.z.is_empty() {
                 continue;
             }
-            let z0 = t.z.start.saturating_sub(EDIT_REACH).min(d - 1) / CHUNK;
-            let z1 = (t.z.end + EDIT_REACH).min(d).max(1).saturating_sub(1) / CHUNK;
             // x on the ring: every column of the widened span, wrapped.
             let (x0, x1) = (i64::from(t.x.start) - i64::from(EDIT_REACH), i64::from(t.x.end) + i64::from(EDIT_REACH));
             let mut cols = vec![false; nx as usize];
             for x in x0..x1.min(x0 + i64::from(w)) {
                 cols[(x.rem_euclid(i64::from(w)) as u32 / CHUNK) as usize] = true;
             }
-            for (cx, _) in cols.iter().enumerate().filter(|c| *c.1) {
+            // z across the strip, clipped; on a torus (WRAP-RENDER) wrapped as x is.
+            let mut rows = vec![false; nz as usize];
+            if self.wrap_z {
+                let (z0, z1) = (i64::from(t.z.start) - i64::from(EDIT_REACH), i64::from(t.z.end) + i64::from(EDIT_REACH));
+                for z in z0..z1.min(z0 + i64::from(d)) {
+                    rows[(z.rem_euclid(i64::from(d)) as u32 / CHUNK) as usize] = true;
+                }
+            } else {
+                let z0 = t.z.start.saturating_sub(EDIT_REACH).min(d - 1) / CHUNK;
+                let z1 = (t.z.end + EDIT_REACH).min(d).max(1).saturating_sub(1) / CHUNK;
                 for cz in z0..=z1.min(nz - 1) {
-                    self.dirty[(cz * nx) as usize + cx] = true;
+                    rows[cz as usize] = true;
+                }
+            }
+            for (cx, _) in cols.iter().enumerate().filter(|c| *c.1) {
+                for (cz, _) in rows.iter().enumerate().filter(|r| *r.1) {
+                    self.dirty[cz * nx as usize + cx] = true;
                 }
             }
         }
@@ -909,16 +924,31 @@ impl WaterLayer {
         if antialiased && self.msaa { 4 } else { 1 }
     }
 
-    /// The ring laps of the world in `view` up to the visible top.
-    fn laps(&self, view: &CoreView, top: u32) -> Vec<i32> {
+    /// The ring laps of the world in `view` up to the visible top, `(x lap, z lap)`: on a
+    /// torus (WRAP-RENDER) the pairs in reach both ways, within `-TORUS_LAPS .. TORUS_LAPS`.
+    fn laps(&self, view: &CoreView, top: u32) -> Vec<(i32, i32)> {
         let [w, _, d] = self.world;
         let wf = w as f32;
         let centre = (view.rays.origin[0] / wf).floor() as i32;
         let span = (view.rays.reach / wf).ceil() as i32 + 1;
-        ((centre - span).max(-LAPS)..=(centre + span).min(LAPS - 1))
-            .filter(|&lap| {
-                let dx = lap as f32 * wf;
-                in_view(&view.view_proj, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32])
+        if !self.wrap_z {
+            return ((centre - span).max(-LAPS)..=(centre + span).min(LAPS - 1))
+                .filter(|&lap| {
+                    let dx = lap as f32 * wf;
+                    in_view(&view.view_proj, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32])
+                })
+                .map(|lap| (lap, 0))
+                .collect();
+        }
+        let df = d as f32;
+        let centre_z = (view.rays.origin[2] / df).floor() as i32;
+        let span_z = (view.rays.reach / df).ceil() as i32 + 1;
+        let (n, x) = (TORUS_LAPS, (centre - span).max(-TORUS_LAPS)..=(centre + span).min(TORUS_LAPS - 1));
+        let z = (centre_z - span_z).max(-n)..=(centre_z + span_z).min(n - 1);
+        z.flat_map(|lz| x.clone().map(move |lx| (lx, lz)))
+            .filter(|&(lx, lz)| {
+                let (dx, dz) = (lx as f32 * wf, lz as f32 * df);
+                in_view(&view.view_proj, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
             })
             .collect()
     }
@@ -1151,8 +1181,9 @@ impl WaterLayer {
             pass.set_bind_group(2, &t.raster_group, &[]);
             let chunks = self.chunks.0 * self.chunks.1;
             let mut drawn = 0;
-            for &lap in &laps {
-                pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
+            for &(lap, lap_z) in &laps {
+                let entry = super::lap_entry(self.wrap_z, lap, lap_z);
+                pass.set_bind_group(1, &self.laps_group, &[(u64::from(entry) * LAP_STRIDE) as u32]);
                 if !self.cull_chunks {
                     pass.multi_draw_indirect(&self.chunk_args, 0, chunks);
                     drawn += chunks;
@@ -1160,7 +1191,7 @@ impl WaterLayer {
                 }
                 // WATER-FAR: only the chunks in view on this lap, each run of them along x
                 // one multi-draw.
-                for (start, count) in self.chunk_runs(&vp, lap, top) {
+                for (start, count) in self.chunk_runs(&vp, lap, lap_z, top) {
                     pass.multi_draw_indirect(&self.chunk_args, 16 * u64::from(start), count);
                     drawn += count;
                 }
@@ -1364,6 +1395,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            crate::wgpu_backend::shader::assert_wrap_specialises(&source);
         }
     }
 
@@ -1378,6 +1410,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            crate::wgpu_backend::shader::assert_wrap_specialises(&source);
         }
     }
 }

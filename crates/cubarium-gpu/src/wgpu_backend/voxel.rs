@@ -849,6 +849,8 @@ impl VoxelRenderer {
             .create_sampler(&wgpu::SamplerDescriptor::default());
         let linear = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
+            // WRAP-RENDER: a torus's glow volume wraps in z as the ring's does in x.
+            address_mode_w: if p.wrap_z { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge },
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()

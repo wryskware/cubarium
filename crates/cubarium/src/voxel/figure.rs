@@ -1465,6 +1465,12 @@ pub fn specs(
 /// The emitting cells of a tick's figures and their colours (linear): the glow volume's
 /// share of the animals.
 pub fn emitters(models: &FigureModels, specs: &[Spec], width: u32, height: u32, depth: u32) -> Vec<((u32, u32, u32), [f32; 3])> {
+    emitters_in(models, specs, width, height, depth, false)
+}
+
+/// [`emitters`] in a world that wraps in z too (`wrap_z`, a torus, WRAP-RENDER): a cell past
+/// either end of the depth wraps round it.
+pub fn emitters_in(models: &FigureModels, specs: &[Spec], width: u32, height: u32, depth: u32, wrap_z: bool) -> Vec<((u32, u32, u32), [f32; 3])> {
     let mut out = Vec::new();
     for s in specs {
         if s.palette.iter().all(|p| p.emit.is_none()) {
@@ -1477,7 +1483,10 @@ pub fn emitters(models: &FigureModels, specs: &[Spec], width: u32, height: u32, 
             let o = v.offset().map(f64::from);
             let local = [o[0], o[1] + 0.5, o[2]];
             let w = [0, 1, 2].map(|i| s.pos[i] + ax[0][i] * local[0] + ax[1][i] * local[1] + ax[2][i] * local[2]);
-            let (y, z) = (w[1].floor(), w[2].floor());
+            let (y, mut z) = (w[1].floor(), w[2].floor());
+            if wrap_z {
+                z = z.rem_euclid(f64::from(depth.max(1)));
+            }
             if y < 0.0 || z < 0.0 || y >= f64::from(height) || z >= f64::from(depth) {
                 continue;
             }
@@ -1558,8 +1567,15 @@ pub const GLIDE_MIN_VOXELS: f64 = 1.0;
 /// Where a figure is at `u` of the way from its last tick's spec `a` to this tick's `b`:
 /// position along the short way round the ring, orientation along the shorter arc.
 pub fn between(a: &Spec, b: &Spec, u: f64, width: f64) -> ([f64; 3], [[f64; 3]; 3]) {
+    between_in(a, b, u, width, 0.0)
+}
+
+/// [`between`] round a torus too (WRAP-RENDER): `depth` the depth z wraps round, voxels (0:
+/// a ring, z does not wrap). A position past the seam is left there (the passes draw it on
+/// its lap).
+pub fn between_in(a: &Spec, b: &Spec, u: f64, width: f64, depth: f64) -> ([f64; 3], [[f64; 3]; 3]) {
     let dx = ring_delta(a.pos[0], b.pos[0], width);
-    let d = [dx, b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]];
+    let d = [dx, b.pos[1] - a.pos[1], ring_delta(a.pos[2], b.pos[2], depth)];
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > JUMP_VOXELS {
         return (b.pos, b.orient.axes());
     }
@@ -1645,6 +1661,8 @@ struct Snap {
 pub struct FigureTrack {
     cfg: FigureConfig,
     width: f64,
+    /// WRAP-RENDER: the depth a torus wraps round, voxels (0 on a ring: z does not wrap).
+    depth: f64,
     prev: Option<Snap>,
     cur: Option<Snap>,
     live: FxHashMap<(u64, u8), Live>,
@@ -1666,6 +1684,13 @@ pub struct PickFigure {
 impl FigureTrack {
     pub fn new(cfg: FigureConfig, width: u32) -> FigureTrack {
         FigureTrack { cfg, width: f64::from(width), ..FigureTrack::default() }
+    }
+
+    /// WRAP-RENDER: figures glide the short way round the depth too (`torus_depth`, a
+    /// torus's), not across the world, when a move crosses the z seam.
+    pub fn wrapping_z(mut self, torus_depth: Option<u32>) -> FigureTrack {
+        self.depth = torus_depth.map_or(0.0, f64::from);
+        self
     }
 
     /// The live settings it draws with.
@@ -1717,7 +1742,7 @@ impl FigureTrack {
                         l.swap = Some((l.model, l.last.palette.clone(), now_s));
                         l.model = s.model;
                         let (a, b) = (l.last.pos, s.pos);
-                        let d = [ring_delta(a[0], b[0], self.width), b[1] - a[1], b[2] - a[2]];
+                        let d = [ring_delta(a[0], b[0], self.width), b[1] - a[1], ring_delta(a[2], b[2], self.depth)];
                         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > GLIDE_MIN_VOXELS {
                             l.glide = Some((a, now_s));
                         }
@@ -1775,7 +1800,7 @@ impl FigureTrack {
         };
         let td = tp + (tc - tp) * u;
         let cfg = self.cfg.clone();
-        let width = self.width;
+        let (width, depth) = (self.width, self.depth);
         let mut keys: Vec<(u64, u8)> = self.live.keys().copied().collect();
         keys.sort_unstable();
         for key in keys {
@@ -1786,7 +1811,7 @@ impl FigureTrack {
             let (spec, pos, axes, alpha) = match (now, l.gone) {
                 (Some(b), None) => {
                     let (pos, axes) = match before {
-                        Some(a) => between(a, b, u, width),
+                        Some(a) => between_in(a, b, u, width, depth),
                         None => (b.pos, b.orient.axes()),
                     };
                     let alpha = l.born.map_or(1.0, |born| blend_weight(now_s - born, cfg.fade_s));
@@ -1810,7 +1835,7 @@ impl FigureTrack {
                     [
                         from[0] + w * ring_delta(from[0], pos[0], width),
                         from[1] + w * (pos[1] - from[1]),
-                        from[2] + w * (pos[2] - from[2]),
+                        from[2] + w * ring_delta(from[2], pos[2], depth),
                     ]
                 }
                 _ => pos,

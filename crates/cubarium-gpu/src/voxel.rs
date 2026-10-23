@@ -922,6 +922,13 @@ pub struct VoxelParams {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// WRAP-RENDER (`design/wrap-both-ways-plan-2026-10-23.md` §3.1): the world wraps in `z`
+    /// as well as `x` (a torus, the voxel config's `Topology::Torus`); `false` is the ring,
+    /// with a front and a back wall. The free camera's passes are compiled for it (the
+    /// shaders' `WRAP_Z` override; off, they are the ring's). The fixed view ignores it: a
+    /// torus is drawn by the free camera only (his call, 2026-10-23). Fixed for a
+    /// renderer's life.
+    pub wrap_z: bool,
     pub raster_w: u32,
     pub raster_h: u32,
     pub haze: f32,
@@ -2457,6 +2464,7 @@ pub(crate) mod tests {
             width: 128,
             height: 48,
             depth: 24,
+            wrap_z: false,
             raster_w: 512,
             raster_h: 240,
             haze: 0.55,

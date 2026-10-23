@@ -563,7 +563,7 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
                 let style = s.new_style(StyleId::Stand(stand.id), style_of(flora, stand));
                 let claims = match style {
                     Some(style) => collect(s, |s| {
-                        for (cell, part) in parts_of(flora, stand, style) {
+                        for (cell, part) in parts_of_in(flora, stand, style, torus_depth(view)) {
                             s.place(view, cell, part);
                         }
                     }),

@@ -939,7 +939,7 @@ impl Stands {
             let Some(style) = self.new_style(StyleId::Stand(stand.id), style_of(flora, stand)) else {
                 break; // more than 65 535 stands in one strip: refuse to alias styles.
             };
-            for (cell, part) in parts_of(flora, stand, style) {
+            for (cell, part) in parts_of_in(flora, stand, style, torus_depth(view)) {
                 self.place(view, cell, part);
             }
         }
@@ -1532,6 +1532,13 @@ pub struct Cell {
 /// `z` beyond the world are returned as they are and dropped on placement: clipping at
 /// the faces is the grid's job, and a caller reading this wants the stand's shape.
 pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, Part)> {
+    parts_of_in(flora, stand, style, None)
+}
+
+/// [`parts_of`] in a world that wraps in z (`torus_depth`, the depth of a torus, WRAP-RENDER):
+/// a crown's rows past either end wrap round it; on a ring (`None`) rows under 0 are dropped
+/// and those past the depth are left to the caller to drop, as before.
+pub fn parts_of_in(flora: FloraView<'_>, stand: &Stand, style: u16, torus_depth: Option<u32>) -> Vec<(Cell, Part)> {
     let sc = flora.config.species(stand.species);
     let site = stand.site;
     let sx = i64::from(site.x);
@@ -1642,8 +1649,10 @@ pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, P
                 if dist2 > r2 {
                     continue;
                 }
-                let z = i64::from(site.z) + dz;
-                if z < 0 {
+                let mut z = i64::from(site.z) + dz;
+                if let Some(d) = torus_depth {
+                    z = z.rem_euclid(i64::from(d.max(1)));
+                } else if z < 0 {
                     continue;
                 }
                 let mut crown_y = top;
@@ -1715,6 +1724,12 @@ pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, P
         }
     }
     out
+}
+
+/// WRAP-RENDER: the depth parts wrap round in `view`'s world, a torus's; `None` on a ring.
+pub(crate) fn torus_depth(view: &VoxelView<'_>) -> Option<u32> {
+    let w = view.config.wrap();
+    w.wrap_z.then_some(w.depth)
 }
 
 /// Trunk cells for a model crown height in voxels: rounded, and never zero.
