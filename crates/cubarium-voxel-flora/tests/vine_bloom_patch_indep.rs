@@ -262,7 +262,6 @@ fn threshold_and_piece_sizes_follow_the_explicit_target() {
 }
 
 #[test]
-#[ignore = "requirement 2 fails at 9f310910: T=10, one connected 20-face patch yields [1, 7, 12]; minimum is ceil(T/2)=5"]
 fn a_forced_split_keeps_every_piece_at_least_half_target() {
     let w = world(12, 16, false);
     let t: u32 = 10;

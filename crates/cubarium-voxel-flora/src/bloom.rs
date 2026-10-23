@@ -15,7 +15,12 @@
 //!   `c` is at least twice the target `T`, or when the halves are nearer the target than the
 //!   whole, face by face on a log scale: `a·|ln(a/T)| + b·|ln(b/T)| < c·|ln(c/T)|`. A box
 //!   under `T` never splits; a sliver cut off a box of about `T` keeps it whole. A box with
-//!   one half empty passes to the next axis. Every bloom of the patch is a box's share of it.
+//!   one half empty passes to the next axis. Split each box's share into connected parts,
+//!   then repeatedly merge the undersized part with the least face into a touching part.
+//!   Prefer a combined size below `2T`, then the most adjacency edges, then the least face.
+//!   Every result is connected and holds at least `ceil(T/2)` faces. The upper bound is the
+//!   patch size: merging can exceed `2T` when no touching recipient fits below it. This is
+//!   a local preference, not a search for a globally optimal connected partition.
 //! - A bloom is named by its least face (`Face`'s order): a covered face, so names are
 //!   distinct, and an uncovered face, never a member, is a bloom of its own.
 //!
@@ -83,6 +88,99 @@ struct Scratch {
     seen: Vec<bool>,
     queue: Vec<u32>,
     pieces: Vec<(usize, usize)>,
+    /// Cell adjacency, recorded during patch discovery and reused by the repair.
+    neighbors: Vec<[u32; 26]>,
+    box_of: Vec<usize>,
+    owner: Vec<usize>,
+    parts: Vec<Vec<u32>>,
+    part_names: Vec<Face>,
+    votes: Vec<usize>,
+}
+
+impl Scratch {
+    /// Repair the BSP's pieces without crossing a patch boundary. Component identifiers
+    /// are scratch only: every choice uses size, adjacency counts and least faces.
+    fn repair(&mut self, target: f64) {
+        self.box_of.resize(self.faces.len(), usize::MAX);
+        self.owner.clear();
+        self.owner.resize(self.faces.len(), usize::MAX);
+        self.part_names.clear();
+        for (b, &(lo, hi)) in self.pieces.iter().enumerate() {
+            for &i in &self.patch[lo..hi] {
+                self.box_of[i as usize] = b;
+            }
+        }
+        // A box can hold several disconnected parts of the same connected patch.
+        for &start in &self.patch {
+            if self.owner[start as usize] != usize::MAX {
+                continue;
+            }
+            let p = self.part_names.len();
+            self.part_names.push(self.faces[start as usize].1);
+            if p == self.parts.len() {
+                self.parts.push(Vec::new());
+            }
+            self.parts[p].clear();
+            self.queue.clear();
+            self.queue.push(start);
+            self.owner[start as usize] = p;
+            while let Some(i) = self.queue.pop() {
+                self.parts[p].push(i);
+                self.part_names[p] = self.part_names[p].min(self.faces[i as usize].1);
+                for &j in self.neighbors[i as usize]
+                    .iter()
+                    .take_while(|&&j| j != u32::MAX)
+                {
+                    if self.box_of[j as usize] == self.box_of[start as usize]
+                        && self.owner[j as usize] == usize::MAX
+                    {
+                        self.owner[j as usize] = p;
+                        self.queue.push(j);
+                    }
+                }
+            }
+        }
+        let count = self.part_names.len();
+        self.votes.resize(count, 0);
+        let minimum = (target / 2.0).ceil() as usize;
+        loop {
+            let Some(src) = (0..count)
+                .filter(|&p| !self.parts[p].is_empty() && self.parts[p].len() < minimum)
+                .min_by_key(|&p| self.part_names[p])
+            else {
+                break;
+            };
+            self.votes.fill(0);
+            for &i in &self.parts[src] {
+                for &j in self.neighbors[i as usize]
+                    .iter()
+                    .take_while(|&&j| j != u32::MAX)
+                {
+                    let dst = self.owner[j as usize];
+                    if dst != src {
+                        self.votes[dst] += 1;
+                    }
+                }
+            }
+            let dst = (0..count)
+                .filter(|&p| self.votes[p] > 0)
+                .min_by_key(|&p| {
+                    (
+                        (self.parts[src].len() + self.parts[p].len()) as f64 >= 2.0 * target,
+                        std::cmp::Reverse(self.votes[p]),
+                        self.part_names[p],
+                    )
+                })
+                .expect("an undersized part of a cut connected patch has a neighbor");
+            // Only touching connected parts merge. Each merge removes one part, so this
+            // terminates; the whole patch is >= 2T and cannot itself be undersized.
+            self.part_names[dst] = self.part_names[dst].min(self.part_names[src]);
+            while let Some(i) = self.parts[src].pop() {
+                self.owner[i as usize] = dst;
+                self.parts[dst].push(i);
+            }
+        }
+    }
 }
 
 /// The cells' members and each slot's bloom, kept in step with the cover's face records
@@ -197,7 +295,9 @@ impl BloomTree {
     /// Name every face of `cell` afresh: its patches, each one bloom or cut by its own
     /// partition (the module doc).
     fn regroup(&mut self, cell: Cell, face_of: impl Fn(u32) -> Face) {
-        let Some(m) = self.members.get(&cell) else { return };
+        let Some(m) = self.members.get(&cell) else {
+            return;
+        };
         let target = self.shape.target;
         let bits = self.shape.bits();
         let mut sc = std::mem::take(&mut self.scratch);
@@ -208,6 +308,8 @@ impl BloomTree {
             sc.at.insert((f.x, f.y, f.z), i as u32);
         }
         let n = sc.faces.len();
+        sc.neighbors.clear();
+        sc.neighbors.resize(n, [u32::MAX; 26]);
         sc.seen.clear();
         sc.seen.resize(n, false);
         for start in 0..n {
@@ -222,18 +324,28 @@ impl BloomTree {
             while let Some(i) = sc.queue.pop() {
                 sc.patch.push(i);
                 let f = sc.faces[i as usize].1;
+                let mut neighbor_count = 0;
                 for dx in -1i64..=1 {
                     for dy in -1i64..=1 {
                         for dz in -1i64..=1 {
-                            let (x, y, z) = (i64::from(f.x) + dx, i64::from(f.y) + dy, i64::from(f.z) + dz);
+                            if dx == 0 && dy == 0 && dz == 0 {
+                                continue;
+                            }
+                            let (x, y, z) = (
+                                i64::from(f.x) + dx,
+                                i64::from(f.y) + dy,
+                                i64::from(f.z) + dz,
+                            );
                             if x < 0 || y < 0 || z < 0 {
                                 continue;
                             }
-                            if let Some(&j) = sc.at.get(&(x as u32, y as u32, z as u32))
-                                && !sc.seen[j as usize]
-                            {
-                                sc.seen[j as usize] = true;
-                                sc.queue.push(j);
+                            if let Some(&j) = sc.at.get(&(x as u32, y as u32, z as u32)) {
+                                sc.neighbors[i as usize][neighbor_count] = j;
+                                neighbor_count += 1;
+                                if !sc.seen[j as usize] {
+                                    sc.seen[j as usize] = true;
+                                    sc.queue.push(j);
+                                }
                             }
                         }
                     }
@@ -245,6 +357,12 @@ impl BloomTree {
                 sc.pieces.push((0, whole));
             } else {
                 cut(&sc.faces, &mut sc.patch, 0, 0, bits, target, &mut sc.pieces);
+                sc.repair(target);
+                for &i in &sc.patch {
+                    self.names[sc.faces[i as usize].0 as usize] =
+                        sc.part_names[sc.owner[i as usize]];
+                }
+                continue;
             }
             for &(lo, hi) in &sc.pieces {
                 let piece = &sc.patch[lo..hi];
@@ -307,6 +425,105 @@ fn cut(faces: &[(u32, Face)], idx: &mut [u32], base: usize, depth: u32, bits: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disconnected_box_share_is_repaired_into_connected_blooms() {
+        // The bottom half of this U contains two separate five-face arms. The BSP
+        // keeps them together at T=10; they must become separate connected blooms.
+        let mut faces: Vec<_> = (3..10)
+            .flat_map(|y| [3, 11].map(move |z| Face::new(3, y, z, FaceDir::NegX)))
+            .chain((3..=11).map(|z| Face::new(3, 10, z, FaceDir::NegX)))
+            .collect();
+        let connected = |part: &[Face]| {
+            let mut reached = vec![part[0]];
+            let mut k = 0;
+            while k < reached.len() {
+                let f = reached[k];
+                for &g in part {
+                    if f.x.abs_diff(g.x) <= 1
+                        && f.y.abs_diff(g.y) <= 1
+                        && f.z.abs_diff(g.z) <= 1
+                        && !reached.contains(&g)
+                    {
+                        reached.push(g);
+                    }
+                }
+                k += 1;
+            }
+            reached.len() == part.len()
+        };
+        let indexed: Vec<_> = faces
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| (i as u32, f))
+            .collect();
+        let mut idx: Vec<_> = (0..faces.len() as u32).collect();
+        let mut boxes = Vec::new();
+        cut(&indexed, &mut idx, 0, 0, 4, 10.0, &mut boxes);
+        assert!(boxes.iter().any(|&(lo, hi)| {
+            !connected(
+                &idx[lo..hi]
+                    .iter()
+                    .map(|&i| faces[i as usize])
+                    .collect::<Vec<_>>(),
+            )
+        }));
+        for target in [10.0, 10.5] {
+            let shape = BloomShape { target, root: 16 };
+            let mut tree = BloomTree::default();
+            tree.rebuild(shape, &faces);
+            let mut groups: FxHashMap<Face, Vec<Face>> = FxHashMap::default();
+            for (i, &f) in faces.iter().enumerate() {
+                groups.entry(tree.name(i).unwrap()).or_default().push(f);
+            }
+            for (&name, part) in &groups {
+                assert!(connected(part), "disconnected bloom: {part:?}");
+                assert!(part.len() >= (target / 2.0).ceil() as usize);
+                assert_eq!(name, *part.iter().min().unwrap());
+                if target == 10.0 {
+                    assert!((part.len() as f64) < 2.0 * target);
+                }
+            }
+            faces.reverse();
+            tree.rebuild(shape, &faces);
+            for (i, &f) in faces.iter().enumerate() {
+                let name = tree.name(i).unwrap();
+                assert!(
+                    groups[&name].contains(&f),
+                    "reordering changed the partition"
+                );
+            }
+        }
+    }
+
+    /// Time only regrouping after adding/removing one face in a 256-face cell.
+    #[test]
+    #[ignore = "micro-timing: run explicitly with --ignored --nocapture"]
+    fn regroup_change_cost() {
+        let shape = BloomShape {
+            target: 10.0,
+            root: 16,
+        };
+        let mut faces: Vec<_> = (0..16)
+            .flat_map(|y| (0..16).map(move |z| Face::new(3, y, z, FaceDir::NegX)))
+            .collect();
+        let removed = faces.pop().unwrap();
+        let mut tree = BloomTree::default();
+        tree.rebuild(shape, &faces);
+        let changes = 20_000;
+        let start = std::time::Instant::now();
+        for _ in 0..changes / 2 {
+            faces.push(removed);
+            tree.push(removed, |s| faces[s as usize]);
+            tree.swap_remove(255, removed, |s| faces[s as usize]);
+            faces.pop();
+            std::hint::black_box(&tree);
+        }
+        println!(
+            "256-face cell, T=10: {:.3} us/change ({changes} changes)",
+            start.elapsed().as_secs_f64() * 1e6 / f64::from(changes)
+        );
+    }
 
     /// **Kept face by face, the blooms are what a fresh cut gives.** Covering and clearing
     /// faces one at a time (a fixed pseudo-random walk over a few walls and directions, slots
