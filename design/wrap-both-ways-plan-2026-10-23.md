@@ -43,6 +43,12 @@ are main at `2c1f8513`.
   curving into a sphere when zoomed out, C A now and B later: **"i think if we do C, maybe we just have spherical worlds
   when we do part B.."** So distance haze ships now on torus worlds. The curve is not a bend over the torus: when it comes,
   it is spherical worlds (his leaning, "maybe").
+- **The scarp map is test-only (2026-10-23, after the 512² stills).** "honestly i hate the scarf map. the flat backs to
+  the hills is what gets me, along with the linear "lake" perpendicular to it. not shippable. potentially okay to keep
+  using for testing. … what if we just ask astra and sol worker threads to work on the new terrain generator(s). scarf
+  itself isnt a bad idea i think as a map type, but this one doesnt feel at all organic." So today's rolled-profile
+  scarp stays for tests only. New organic generators (an organic scarp among them) are designed by Astra and built by
+  Sol workers: `design/7_Research/astra-terrain-generators-2026-10-23.md`.
 
 ## What's on main today
 
