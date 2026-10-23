@@ -349,6 +349,21 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 4.0)
             .prov("placeholder"),
     ]);
+    // FOUNDING-FAST-B (Wrysk 2026-10-23: "waay too much time spent on water physics"): how a
+    // fresh world's water is founded (`poured::Founding`).
+    rows.extend([
+        p("founding.water_preroll", "mode (direct, simulate)", Range::any(), "how a fresh world's water reaches the state its founders are placed on: direct (poured from the geometry: a short settle, the opening shower poured into the sky-fed perched basins, a static flood map) or simulate (the opening shower, drain, lake rest and stream watch stepped tick for tick)")
+            .prov("decision"),
+        p("founding.settle_ticks", "ticks", nonneg, "the direct founding's settle before the lake gate reads the world (the gate's own settle in the simulated founding)")
+            .grade("N")
+            .prov("numerics"),
+        p("founding.flood_margin_m", "m", nonneg, "direct founding's flood map: head over a basin's resting level (its spill, or the lake's datum) still counted as under water")
+            .search(0.0, 0.3)
+            .prov("placeholder"),
+        p("founding.stream_flood_m", "m", nonneg, "direct founding's flood map: water stood on every face of the stream's traced course from the spring to the lake")
+            .search(0.0, 0.3)
+            .prov("placeholder"),
+    ]);
     for (mat, pore, perm, fc, wp, grade, prov) in [
         ("rock", 0.02, 0.001, 0.5, 0.2, "-", "placeholder ('provisional crevice number')"),
         ("soil", 0.35, 0.2, 0.65, 0.28, "-", "derived: a loam (voxel-plant-viability W)"),

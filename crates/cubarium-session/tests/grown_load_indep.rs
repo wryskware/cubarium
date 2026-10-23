@@ -50,7 +50,8 @@ fn tiny_spec(dir: &Path, seed: u64) -> WorldSpec {
          [world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
          [world.landform]\npreset = \"default\"\n\
          [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
-         [world.climate]\nopening_min_s = 1.0\n",
+         [world.climate]\nopening_min_s = 1.0\n\
+         [world.founding]\nwater_preroll = \"simulate\" # a mechanism fixture, founded as before FOUNDING-FAST-B\n",
     )
     .unwrap();
     WorldSpec { config: Some(path), seed: Some(seed), ..WorldSpec::default() }

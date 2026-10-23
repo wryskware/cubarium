@@ -27,6 +27,10 @@ fn tiny() -> Config {
         depth: 6,
         voxel_m: 0.25,
         landform: Landform::Staged(Recipe::DEFAULT),
+        // A mechanism fixture, founded as before FOUNDING-FAST-B: this ring's hydrated lake
+        // drains away under the stepped pre-roll, and standing at founding it floods the
+        // little land the ring has.
+        founding: cubarium_voxel::Founding { water_preroll: cubarium_voxel::WaterPreroll::Simulate, ..Default::default() },
         ..Config::default()
     })
 }

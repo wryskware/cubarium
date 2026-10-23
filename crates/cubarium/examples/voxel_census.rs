@@ -663,6 +663,42 @@ fn main() {
             seeded.wanted,
             seeded.shortfall,
         );
+        // `water_report` (FOUNDING-FAST-B): the founded water in one line, both founding
+        // modes alike. Reads every pool, which is slow on the large worlds; off by default.
+        if args.iter().any(|a| a == "water_report") {
+            let pr = seeded.pre_roll;
+            let lake = cubarium_voxel::hydrate::lake(&world);
+            let pools = cubarium_voxel::hydrate::pools(&world);
+            let v = world.view();
+            eprintln!(
+                "founding water: mode={:?} founded_s={:.1} preroll_ticks={} tick={} shower_ticks={} lake_rest_ticks={} \
+                 poured_m3={:.5} flood_faces={} stream_faces={} lake_m3={:.4} lake_level_y={} lake_visible_m2={:.2} \
+                 pools={} legible_pools={} tier_pools={} pooled_m3={:.4} pore_m3={:.4} aquifer_m3={:.4} \
+                 atmosphere_m3={:.4} total_m3={:.4} residual={:.3e} land_m2={:.1}",
+                world.config().founding.water_preroll,
+                founding_started.elapsed().as_secs_f64(),
+                pr.ticks,
+                world.tick(),
+                pr.shower_ticks,
+                pr.lake_rest_ticks,
+                pr.poured_m3,
+                pr.flood_faces,
+                pr.stream_faces,
+                lake.volume_m3,
+                lake.level_y,
+                lake.visible_m2,
+                pools.len(),
+                pools.iter().filter(|p| p.legible).count(),
+                cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y),
+                world.pooled_m3(),
+                world.pore_m3(),
+                v.aquifer_m3,
+                world.atmosphere_m3(),
+                v.total_water_m3(),
+                v.total_residual(),
+                seeded.land_m2,
+            );
+        }
         install_founders_with(&mut fauna, &policies).expect("the explicit founder policies validate");
         introduce_into(&world, &flora, &mut fauna);
         let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());

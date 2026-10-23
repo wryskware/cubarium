@@ -673,6 +673,14 @@ impl Registry {
             let value = lookup(&tree, &rel).map(|v| v.to_string()).unwrap_or_default();
             out.push(DumpLine { path, value, row });
         }
+        // A **mode** row (a choice, not a number: `world.founding.water_preroll`) names a
+        // string leaf; it is listed with its value when the config writes one.
+        for row in self.rows.iter().filter(|r| !r.path.contains('*')) {
+            let Ok(rel) = self.relative(&row.path) else { continue };
+            if let Some(v @ Value::String(_)) = lookup(&tree, &rel) {
+                out.push(DumpLine { path: row.path.clone(), value: v.to_string(), row: row.clone() });
+            }
+        }
         Ok(out)
     }
 

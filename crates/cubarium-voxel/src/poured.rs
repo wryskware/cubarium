@@ -1,0 +1,591 @@
+//! **The founding's water, poured** (FOUNDING-FAST-B; Wrysk, 2026-10-23: "waay too much
+//! time spent on water physics. that seems wholely unnecesary").
+//!
+//! The startup pre-roll used to step the water through an opening shower, its drain, the
+//! lake's rest and a stream watch, a few thousand full world ticks, and remember the
+//! deepest water every support face stood under on the way. [`pour`] builds the same two
+//! things from the geometry instead, on a world [`crate::hydrate`] has already charged:
+//!
+//! - **The opening shower, poured.** Every perched basin on rock the sky reaches
+//!   ([`crate::Basin::sky_catchment`]) is topped up by the rain its sky catchment would
+//!   catch in the shower's guaranteed minimum ([`opening_rain_depth_m`]), never past its
+//!   spill. The water comes out of the atmosphere store and is booked as rain, so the
+//!   ledger's residual is what it was. A roofed bowl gets nothing (rain never reaches it);
+//!   the lake keeps the head `hydrate` gave it, and the live world lifts it to its rest
+//!   within minutes as `hydrate`'s soil-floored pools drain (nothing is drained here).
+//! - **The flood map**: per support face, the deepest water it can be expected to stand
+//!   under, which is what the seeder reads in place of the watched maximum. A face in a
+//!   sky-fed perched basin stands under that basin filled to its spill, plus
+//!   [`Founding::flood_margin_m`]; a face under the lake's resting top (through its sill's
+//!   row, or the water table that feeds it) stands under the lake there, plus the margin;
+//!   a face on the stream's course from the spring to the lake under
+//!   [`Founding::stream_flood_m`]; and every face under whatever stands on it now.
+//!
+//! Soil, rock and aquifer moisture are `hydrate`'s static rules (field capacity above the
+//! table, saturated below it, [`crate::hydrate::RockFounding`] for rock), untouched here.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+
+use crate::World;
+use crate::hydrate::{Basin, basins};
+
+/// How a fresh world's water gets to the state its founders are placed on:
+/// `[world.founding] water_preroll`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterPreroll {
+    /// Built from the geometry ([`pour`]): a short settle, the shower poured, the flood map
+    /// derived. Wrysk's direction (2026-10-23), the default for every world.
+    #[default]
+    Direct,
+    /// Stepped, tick for tick as before FOUNDING-FAST-B: the settle, the opening shower, its
+    /// drain, the lake's rest and the stream watch, with the deepest water watched.
+    Simulate,
+}
+
+/// **The founding's water** (`[world.founding]`, FOUNDING-FAST-B).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Founding {
+    /// Direct (poured) or simulated pre-roll.
+    pub water_preroll: WaterPreroll,
+    /// The direct pre-roll's settle, ticks: the hydrated sheet finding its own hollows
+    /// before the lake gate reads it. The same forty the gate's own settle steps
+    /// (`cubarium-voxel-sim`'s `GATE_SETTLE_TICKS`), so both modes gate a seed alike.
+    pub settle_ticks: u32,
+    /// Head over a basin's resting level (its spill, or the lake's datum) that the flood
+    /// map still counts as under water, metres: a full basin passing a shower over its lip.
+    pub flood_margin_m: f64,
+    /// Water the flood map stands on every face of the stream's course, metres.
+    pub stream_flood_m: f64,
+}
+
+impl Default for Founding {
+    fn default() -> Founding {
+        Founding {
+            water_preroll: WaterPreroll::Direct,
+            settle_ticks: 40,
+            flood_margin_m: 0.1,
+            stream_flood_m: 0.1,
+        }
+    }
+}
+
+/// What [`pour`] did, and the flood map it read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Poured {
+    /// Rain poured into the perched basins, cubic metres (booked as rain).
+    pub poured_m3: f64,
+    /// Perched basins the sky reaches, and how many took water.
+    pub sky_basins: usize,
+    pub basins_poured: usize,
+    /// The lake's top: water stands in the cells under this row (`None`: no lake to flood).
+    pub lake_top_y: Option<u32>,
+    /// Per face asked for, the deepest water it is expected to stand under, metres.
+    pub wettest: Vec<f64>,
+    /// Faces the flood map counts as wet at all, and those on the stream's course.
+    pub flood_faces: usize,
+    pub stream_faces: usize,
+}
+
+/// The rain depth the opening shower drops over its guaranteed minimum, metres: its
+/// [`crate::weather::Climate::opening_min_s`] at the shower's rate.
+pub fn opening_rain_depth_m(world: &World) -> f64 {
+    let c = world.config();
+    (c.climate.opening_min_s * c.climate.shower.rate_r0 * c.rain_m_per_s).max(0.0)
+}
+
+/// Pour the founding's water and read its flood map on `faces` (support faces `(x, y, z)`,
+/// `y` the solid cell). `rain` pours the opening shower (a fresh closed world); without it
+/// only the map is read. Geometry is read once ([`basins`]).
+pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured {
+    let c = world.config().clone();
+    let h = c.height;
+    let v = c.voxel_m;
+    let fc = world.config().founding;
+    let list = basins(world);
+    let perched = |b: &Basin| b.spill_y < h;
+
+    // No perched water is drained here, though much of what `hydrate` shares into perched
+    // and roofed basins drains within minutes: measured on `terrarium` seed 1, emptying
+    // every soil-floored basin into the aquifer founded with 0.3 m³ in the roofed basins
+    // against the stepped pre-roll's 8.5 (soil over rock holds a pool once it is wet) and
+    // a lake 26 % over it, while leaving them founded a world that came to the stepped
+    // founding's own rest five live minutes later (pooled 22.0 against 22.4 m³, roofed
+    // 8.54 against 8.54, lake 13.1 against 13.6). The flood map covers the faces that water
+    // stands on meanwhile (it reads what stands now).
+    let connected = !world.lake_drain.is_empty();
+    let level = world.lake_datum_y.or(world.outlet_cell.map(|(_, y, _)| y));
+    let vol = c.voxel_volume();
+    let lakeside = |b: &Basin| connected && level.is_some_and(|l| b.floor_y + 1 < l);
+    let drains = |w: &World, b: &Basin| {
+        let plane = c.width as usize * c.depth as usize;
+        b.cells.iter().any(|&i| i >= plane && w.material[i - plane] == crate::Material::Soil)
+    };
+
+    // The lake's top. At rest it stands **in its sill's row** — the outlet passes only what
+    // tops the sill, so the stream's inflow keeps the row part full (`terrarium` seed 1
+    // founded stepped with its surface in row 17 over a sill at 17, `hydrate` pours it to
+    // 15) — or, for a lake joined to the aquifer, at the row it is named for, the same way.
+    // With neither, the highest standing water in the rimless basins. A lake the aquifer
+    // feeds through its floor (a spring, a floor drain) rises to the water table. A world
+    // with none of these has no lake to flood anything.
+    let min_fill = c.landform.water().map_or(crate::recipe::Water::DRY.pool_min_fill, |w| w.pool_min_fill);
+    let fed_from_below = (world.spring_cell.is_some() && c.spring_k_m2_per_s > 0.0) || connected;
+    let table_top = fed_from_below.then(|| (c.aquifer_head_m(world.aquifer_m3) / v).floor().max(0.0) as u32);
+    let datum_top = level.map(|l| l + 1);
+    let wet_top = || {
+        list.iter()
+            .filter(|b| !perched(b))
+            .filter_map(|b| b.cells.iter().filter(|&&i| world.free[i] >= min_fill).map(|&i| c.coords(i).1 + 1).max())
+            .max()
+    };
+    let lake_top_y = [datum_top.or_else(wet_top), table_top].into_iter().flatten().max();
+
+    // **The opening shower, poured.** Per perched basin the sky reaches and rock holds, the
+    // rain on its sky catchment, up to what it holds below its spill; all of it out of the
+    // sky store, scaled down together when the sky cannot pay. (A basin on soil would
+    // drain what it was given, as above.)
+    let sky_fed: Vec<usize> = (0..list.len())
+        .filter(|&k| perched(&list[k]) && list[k].sky_catchment > 0 && !lakeside(&list[k]))
+        .collect();
+    let mut poured_m3 = 0.0;
+    let mut basins_poured = 0;
+    if rain && c.closed_water_budget {
+        let depth = opening_rain_depth_m(world);
+        let wants: Vec<f64> = sky_fed
+            .iter()
+            .map(|&k| {
+                let b = &list[k];
+                if drains(world, b) {
+                    return 0.0;
+                }
+                let room: f64 = b.cells.iter().map(|&i| (1.0 - world.free[i]).max(0.0)).sum::<f64>() * vol;
+                (b.sky_catchment as f64 * c.cell_area() * depth).min(room)
+            })
+            .collect();
+        let want: f64 = wants.iter().sum();
+        let scale = if want > world.atmosphere_m3 && want > 0.0 { world.atmosphere_m3.max(0.0) / want } else { 1.0 };
+        for (&k, &w) in sky_fed.iter().zip(&wants) {
+            let placed = raise_flat(world, &list[k], w * scale);
+            if placed > 0.0 {
+                basins_poured += 1;
+            }
+            poured_m3 += placed;
+        }
+        if poured_m3 > 0.0 {
+            world.atmosphere_m3 -= poured_m3;
+            world.ledger.rain_in += poured_m3;
+            world.ledger.atmosphere_out += poured_m3;
+        }
+    }
+    if poured_m3 > 0.0 {
+        world.rebuild_active_sets();
+    }
+
+    // **The flood map.** Each sky-fed perched basin's cells, by the head over them at the
+    // spill; roofed perched basins, so the lake's rule leaves them alone.
+    let mut basin_of: FxHashMap<usize, u32> = FxHashMap::default();
+    for (k, b) in list.iter().enumerate() {
+        if perched(b) {
+            for &i in &b.cells {
+                basin_of.insert(i, k as u32);
+            }
+        }
+    }
+    let sky_fed_set: FxHashSet<u32> = sky_fed.iter().map(|&k| k as u32).collect();
+    let stream = stream_course(world, &list, &basin_of, lake_top_y);
+    let view = world.view();
+    let mut flood_faces = 0;
+    let mut stream_faces = 0;
+    let wettest = faces
+        .iter()
+        .map(|&(x, y, z)| {
+            let mut d = view.water_depth_m(i64::from(x), y, z);
+            if y + 1 >= h {
+                return d;
+            }
+            let f = c.index(i64::from(x), y + 1, z);
+            let fy = y + 1;
+            match basin_of.get(&f) {
+                Some(&k) if sky_fed_set.contains(&k) => {
+                    d = d.max(f64::from(list[k as usize].spill_y - fy) * v + fc.flood_margin_m);
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(top) = lake_top_y {
+                        let lake = f64::from(top) * v - f64::from(fy) * v + fc.flood_margin_m;
+                        if lake > 0.0 {
+                            d = d.max(lake);
+                        }
+                    }
+                }
+            }
+            if stream.contains(&f) {
+                d = d.max(fc.stream_flood_m);
+                stream_faces += 1;
+            }
+            if d > 0.0 {
+                flood_faces += 1;
+            }
+            d
+        })
+        .collect();
+    Poured {
+        poured_m3,
+        sky_basins: sky_fed.len(),
+        basins_poured,
+        lake_top_y,
+        wettest,
+        flood_faces,
+        stream_faces,
+    }
+}
+
+/// Raise one basin to a flat head out of `budget`, whole levels from its floor up and the
+/// last part-filled level evenly, never past its spill and never lowering a cell. The
+/// volume placed.
+fn raise_flat(world: &mut World, b: &Basin, budget: f64) -> f64 {
+    if !(budget > 0.0) {
+        return 0.0;
+    }
+    let c = world.config().clone();
+    let vol = c.voxel_volume();
+    let mut cells = b.cells.clone();
+    cells.sort_by_key(|&i| (c.coords(i).1, i));
+    let mut rest = budget;
+    let mut placed = 0.0;
+    let mut k = 0;
+    while k < cells.len() && rest > 0.0 {
+        let y = c.coords(cells[k]).1;
+        let end = cells[k..].iter().position(|&i| c.coords(i).1 != y).map_or(cells.len(), |n| k + n);
+        // What this level still takes, and the head that spends `rest` on it evenly.
+        let room: f64 = cells[k..end].iter().map(|&i| (1.0 - world.free[i]).max(0.0)).sum::<f64>() * vol;
+        if room <= 0.0 {
+            k = end;
+            continue;
+        }
+        let share = (rest / room).min(1.0);
+        for &i in &cells[k..end] {
+            let add = (1.0 - world.free[i]).max(0.0) * share;
+            world.free[i] += add;
+            placed += add * vol;
+        }
+        rest -= room * share;
+        if share < 1.0 {
+            break;
+        }
+        k = end;
+    }
+    placed
+}
+
+/// **The stream's course**: the void cells over the support faces the spring's water runs
+/// across on its way to the lake, traced from the geometry. Water falls until it rests on
+/// solid, then runs along the ground at that level to the **nearest lip** (a breadth-first
+/// walk over the ground cells to the first cell with void under it), and falls again; a
+/// perched basin it lands in fills, and it leaves over the spill the same way, from the
+/// basin's top. It ends in the lake (under its top) or where it finds no lip. The course is
+/// one cell wide, so each of its ground cells' neighbours on the same level is added too:
+/// a creek bed is wider than one voxel.
+fn stream_course(world: &World, list: &[Basin], basin_of: &FxHashMap<usize, u32>, lake_top_y: Option<u32>) -> FxHashSet<usize> {
+    let c = world.config();
+    let plane = c.width as usize * c.depth as usize;
+    let n = c.cells();
+    let solid = |i: usize| world.material[i].is_solid();
+    let mut course: FxHashSet<usize> = FxHashSet::default();
+    let Some((sx, sy, sz)) = world.spring_cell else {
+        return course;
+    };
+    let Some(mut cur) = c.index_at(i64::from(sx), sy, i64::from(sz)) else {
+        return course;
+    };
+    // A spring named inside the rock emerges from its face: start at the first void over it.
+    while cur < n && solid(cur) {
+        cur += plane;
+    }
+    if cur >= n {
+        return course;
+    }
+    let neighbours = |i: usize| {
+        let (x, y, z) = c.coords(i);
+        let mut out = [None; 4];
+        out[0] = Some(c.index(i64::from(x) + 1, y, z));
+        out[1] = Some(c.index(i64::from(x) - 1, y, z));
+        out[2] = c.index_at(i64::from(x), y, i64::from(z) + 1);
+        out[3] = c.index_at(i64::from(x), y, i64::from(z) - 1);
+        out
+    };
+    let mut seen: FxHashSet<usize> = FxHashSet::default();
+    let mut ground: Vec<usize> = Vec::new();
+    let mut pooled: Option<u32> = None;
+    // Every cell is walked at most once, so the walk is bounded by the world.
+    loop {
+        let in_pool = |i: usize| pooled.is_some_and(|k| basin_of.get(&i) == Some(&k));
+        while cur >= plane && !solid(cur - plane) && !in_pool(cur - plane) {
+            cur -= plane;
+        }
+        let y = c.coords(cur).1;
+        let mut seeds: Vec<usize> = Vec::new();
+        match basin_of.get(&cur) {
+            Some(&k) if pooled != Some(k) => {
+                // It fills the basin it landed in and leaves over the spill, from the
+                // cells over its top row.
+                ground.push(cur);
+                let b = &list[k as usize];
+                pooled = Some(k);
+                for &i in &b.cells {
+                    if c.coords(i).1 + 1 == b.spill_y && i + plane < n && !solid(i + plane) {
+                        seeds.push(i + plane);
+                    }
+                }
+            }
+            _ if lake_top_y.is_some_and(|top| y < top) && !basin_of.contains_key(&cur) => {
+                // Into the lake.
+                break;
+            }
+            _ => {
+                ground.push(cur);
+                pooled = None;
+                seeds.push(cur);
+            }
+        }
+        let in_pool = |i: usize| pooled.is_some_and(|k| basin_of.get(&i) == Some(&k));
+        // Breadth first over the level to the nearest lip.
+        let mut parent: FxHashMap<usize, usize> = FxHashMap::default();
+        let mut queue = std::collections::VecDeque::new();
+        for &s in &seeds {
+            if seen.insert(s) {
+                queue.push_back(s);
+            }
+        }
+        let mut lip = None;
+        'walk: while let Some(i) = queue.pop_front() {
+            for j in neighbours(i).into_iter().flatten() {
+                if solid(j) || seen.contains(&j) {
+                    continue;
+                }
+                seen.insert(j);
+                parent.insert(j, i);
+                let under = j >= plane && !solid(j - plane) && !in_pool(j - plane);
+                if under {
+                    lip = Some(j);
+                    break 'walk;
+                }
+                queue.push_back(j);
+            }
+        }
+        let Some(lip) = lip else {
+            break;
+        };
+        let mut back = parent.get(&lip).copied();
+        while let Some(i) = back {
+            if i >= plane && solid(i - plane) {
+                ground.push(i);
+            }
+            back = parent.get(&i).copied();
+        }
+        cur = lip;
+    }
+    for &g in &ground {
+        course.insert(g);
+        for j in neighbours(g).into_iter().flatten() {
+            if !solid(j) && j >= plane && solid(j - plane) {
+                course.insert(j);
+            }
+        }
+    }
+    course
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Config, Material};
+
+    const V: f64 = 0.25;
+
+    /// A closed ring 16 x 12 x 2 at 0.25 m over a rock floor (solid to `y = 1`), its sky
+    /// holding plenty, a shower of 0.6 m over its minute: an **open bowl** at `x = 3..=5`
+    /// (floor `y = 4`, rim `y = 5`: it holds rows 4 and 5, 12 cells, and spills at 6) and the
+    /// same bowl **roofed** at `x = 10..=12` (a roof at `y = 7` over `x = 8..=14`).
+    fn two_bowls() -> World {
+        let mut cfg = Config {
+            width: 16,
+            height: 12,
+            depth: 2,
+            voxel_m: V,
+            closed_water_budget: true,
+            initial_atmosphere_m3: 10.0,
+            rain_m_per_s: 0.01,
+            evaporation_m_per_s: 0.0,
+            ..Config::default()
+        };
+        cfg.climate.opening_min_s = 60.0;
+        cfg.climate.shower.rate_r0 = 1.0;
+        let mut w = World::empty(cfg);
+        let rock = |w: &mut World, x: i64, ys: std::ops::RangeInclusive<u32>| {
+            for z in 0..2 {
+                for y in ys.clone() {
+                    w.apply(Command::SetMaterial { x, y, z, material: Material::Rock });
+                }
+            }
+        };
+        for x in 0..16 {
+            rock(&mut w, x, 1..=1);
+        }
+        for (lo, hi) in [(2, 6), (9, 13)] {
+            rock(&mut w, lo, 2..=5);
+            rock(&mut w, hi, 2..=5);
+            for x in lo + 1..hi {
+                rock(&mut w, x, 2..=3);
+            }
+        }
+        for x in 8..=14 {
+            rock(&mut w, x, 7..=7);
+        }
+        w
+    }
+
+    fn free(w: &World, x: i64, y: u32, z: u32) -> f64 {
+        w.view().free_at(x, y, z)
+    }
+
+    /// **The opening shower, poured**: the open bowl stands full to its spill and no
+    /// higher, the roofed one gets nothing, and every drop came out of the sky, booked as
+    /// rain, so both residuals still close.
+    #[test]
+    fn the_open_bowl_fills_to_its_spill_the_roofed_one_stays_dry_and_the_books_close() {
+        let mut w = two_bowls();
+        let total = w.view().total_water_m3();
+        let sky = w.atmosphere_m3();
+        let got = pour(&mut w, true, &[]);
+        for z in 0..2 {
+            for x in 3..=5 {
+                for y in 4..=5 {
+                    assert!((free(&w, x, y, z) - 1.0).abs() < 1e-12, "open bowl ({x}, {y}, {z}) full");
+                }
+                assert_eq!(free(&w, x, 6, z), 0.0, "nothing over the spill at ({x}, 6, {z})");
+            }
+            for x in 10..=12 {
+                for y in 4..=6 {
+                    assert_eq!(free(&w, x, y, z), 0.0, "the roofed bowl is dry at ({x}, {y}, {z})");
+                }
+            }
+        }
+        let held = 12.0 * V * V * V;
+        assert!((got.poured_m3 - held).abs() < 1e-12, "poured {} into a bowl holding {held}", got.poured_m3);
+        assert_eq!(got.basins_poured, 1);
+        assert!((w.atmosphere_m3() - (sky - held)).abs() < 1e-12, "out of the sky");
+        assert!((w.view().ledger.rain_in - held).abs() < 1e-12, "booked as rain");
+        assert!((w.view().total_water_m3() - total).abs() < 1e-12, "no water made or lost");
+        assert!(w.view().total_residual().abs() < 1e-12, "residual {}", w.view().total_residual());
+        assert!(w.view().water_residual().abs() < 1e-12 && w.view().atmosphere_residual().abs() < 1e-12);
+    }
+
+    /// A sky that cannot pay for the whole shower pours what it holds, and never more.
+    #[test]
+    fn a_thin_sky_pours_only_what_it_holds() {
+        let mut cfg = two_bowls().config().clone();
+        cfg.initial_atmosphere_m3 = 0.05;
+        let mut w = two_bowls();
+        // The same bowls under the thinner sky.
+        let mut thin = World::empty(cfg);
+        for i in 0..w.config().cells() {
+            let (x, y, z) = w.config().coords(i);
+            if w.material[i] == Material::Rock {
+                thin.apply(Command::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
+            }
+        }
+        let got = pour(&mut thin, true, &[]);
+        assert!((got.poured_m3 - 0.05).abs() < 1e-12, "the whole sky, {}", got.poured_m3);
+        assert!(thin.atmosphere_m3().abs() < 1e-12);
+        assert!(thin.view().total_residual().abs() < 1e-12);
+        // And with no rain asked for, nothing is poured at all.
+        let before = w.free.clone();
+        assert_eq!(pour(&mut w, false, &[]).poured_m3, 0.0);
+        assert_eq!(w.free, before);
+    }
+
+    /// **The flood map**: a face in the sky-fed bowl stands under the bowl at its spill plus
+    /// the margin; a roofed bowl's face under what stands on it (nothing); a lake floor
+    /// under the lake at its datum plus the margin; a face higher than that under nothing.
+    #[test]
+    fn the_flood_map_reads_the_spill_the_lake_datum_and_leaves_the_roofed_bowl() {
+        let mut w = two_bowls();
+        // An outlet at row 4: the lake at rest stands through the sill's row, under row 5.
+        w.set_outlet_cell(Some((0, 4, 0)));
+        let margin = w.config().founding.flood_margin_m;
+        // (x, solid y, z): the open bowl's floor, the roofed bowl's floor, the lake floor
+        // beside the bowls, the open bowl's rim top.
+        let faces = [(4, 3, 0), (11, 3, 1), (7, 1, 0), (2, 5, 0)];
+        let got = pour(&mut w, false, &faces);
+        assert_eq!(got.lake_top_y, Some(5));
+        let want = [2.0 * V + margin, 0.0, 3.0 * V + margin, 0.0];
+        for (k, (&d, &e)) in got.wettest.iter().zip(&want).enumerate() {
+            assert!((d - e).abs() < 1e-12, "face {:?}: {d} against {e}", faces[k]);
+        }
+        assert_eq!(got.flood_faces, 2);
+    }
+
+    /// The margin is the lake's: the first dry row over its top is wet on the map only
+    /// while the margin reaches it.
+    #[test]
+    fn the_lake_margin_reaches_only_as_far_as_it_is_set() {
+        for (margin, wet) in [(0.0, false), (0.2, false), (0.3, true)] {
+            let mut cfg = two_bowls().config().clone();
+            cfg.founding.flood_margin_m = margin;
+            let mut w = World::empty(cfg);
+            for x in 0..16 {
+                for z in 0..2 {
+                    w.apply(Command::SetMaterial { x, y: 1, z, material: Material::Rock });
+                }
+            }
+            for z in 0..2 {
+                for y in 2..=5 {
+                    w.apply(Command::SetMaterial { x: 7, y, z, material: Material::Rock });
+                }
+            }
+            w.set_outlet_cell(Some((0, 4, 0)));
+            // The step's face cell is row 6, one over the lake's resting top (row 5): under
+            // water on the map only when the margin is more than one cell, 0.25 m.
+            let got = pour(&mut w, false, &[(7, 5, 0)]);
+            assert_eq!(got.lake_top_y, Some(5));
+            assert_eq!(got.wettest[0] > 0.0, wet, "margin {margin}: {}", got.wettest[0]);
+        }
+    }
+
+    /// **The stream's course**: from a spring on a shelf, the water runs to the nearest lip
+    /// and falls; the faces it runs over (and their neighbours on the level) stand under
+    /// `stream_flood_m`, a face elsewhere on the shelf under nothing.
+    #[test]
+    fn the_stream_runs_from_the_spring_to_the_nearest_lip() {
+        let cfg = Config { width: 16, height: 12, depth: 2, voxel_m: V, ..Config::default() };
+        let mut w = World::empty(cfg);
+        for z in 0..2 {
+            for x in 0..16 {
+                w.apply(Command::SetMaterial { x, y: 1, z, material: Material::Rock });
+            }
+            for x in 4..=11 {
+                for y in 2..=5 {
+                    w.apply(Command::SetMaterial { x, y, z, material: Material::Rock });
+                }
+            }
+        }
+        w.set_spring_cell(Some((6, 6, 0)));
+        let s = w.config().founding.stream_flood_m;
+        // On the course: the spring's face, the run west to the lip at x = 3, a neighbour
+        // across the depth, and the landing on the floor below the lip. Off it: the far
+        // end of the shelf.
+        let on = [(6, 5, 0), (5, 5, 0), (4, 5, 0), (5, 5, 1), (3, 1, 0)];
+        let off = [(10, 5, 0), (11, 5, 1), (13, 1, 0)];
+        let faces: Vec<_> = on.iter().chain(&off).copied().collect();
+        let got = pour(&mut w, false, &faces);
+        for (k, f) in faces.iter().enumerate() {
+            let want = if k < on.len() { s } else { 0.0 };
+            assert_eq!(got.wettest[k], want, "face {f:?}");
+        }
+        assert_eq!(got.stream_faces, on.len());
+    }
+}
