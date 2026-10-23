@@ -79,7 +79,7 @@ class Host:
     gpus: int | None = None          # GPU slots; None: 1 on a local host, 0 elsewhere
 
     gpu_lanes: list | None = None    # named devices; true always requests 5090
-    gpu_share_max: int = 3           # maximum simultaneous shared 5090 tasks
+    gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
 
     @property
@@ -381,8 +381,9 @@ def gpu_waiting(task, host, usage):
     held = [t for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == name]
     if name not in host.gpu_names:
         return True
-    if task.gpu_share and name == "5090":
-        return (host.kind != "local" or len(held) >= host.gpu_share_max
+    if task.gpu_share and name in ("5090", "3070"):
+        return ((host.kind != "local" and not (host.kind == "ssh" and name == "3070"))
+                or len(held) >= host.gpu_share_max
                 or any(not t.gpu_share for t in held))
     return bool(held)
 
@@ -410,7 +411,8 @@ def could_ever_fit(task, host):
     from .core import gpu_lane
     if task.gpu and gpu_lane(task.gpu) not in host.gpu_names:
         return False
-    if task.gpu_share and (host.kind != "local" or host.gpu_share_max < 1):
+    if task.gpu_share and ((host.kind != "local" and not (host.kind == "ssh" and gpu_lane(task.gpu) == "3070"))
+                           or host.gpu_share_max < 1):
         return False
     if task.l3 and host.groups is not None:
         if any(task.threads <= host.group_cap(g) for g in range(len(host.groups))):

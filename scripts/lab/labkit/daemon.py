@@ -699,6 +699,11 @@ class Daemon:
                                                 reason=fault["reason"])
                         continue
                 rc, alive = states.get(row["unit"], (None, True))
+                if rc and rc.get("gpu_failure"):
+                    self.gpu.stop_gpu_tasks(self.gpu.lane_key(name, gpu_lane(json.loads(row["spec"]).get("gpu"))),
+                                            dict(source="watchdog", line=rc["gpu_failure"]),
+                                            reason=rc["gpu_failure"])
+                    continue
                 if (row["reason"] or "").startswith(UNCERTAIN_START):
                     if row["unit"] not in states:
                         continue  # A missing probe answer is not evidence that the start failed.
@@ -1783,9 +1788,11 @@ class Daemon:
                                    if host.kind == "local" and instance_groups(task, group) else None),
                     idle=host.idle, rlimit_as_gb=task.rlimit_as_gb, run_study=run_study,
                     gpu_watch_unit=(unit_name(job.id, task.name)
-                                    if host.kind == "local" and (gpu_lane(task.gpu) == "5080" or task.gpu_share)
+                                    if gpu_lane(task.gpu) == "5080" or task.gpu_share
                                     else None),
                     gpu_watch_lane=gpu_lane(task.gpu),
+                    gpu_watch_launcher=(launcher.name
+                                        if gpu_lane(task.gpu) == "5080" or task.gpu_share else None),
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")
