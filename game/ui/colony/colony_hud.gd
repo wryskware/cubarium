@@ -111,11 +111,16 @@ var _chips := {}   # colonist id -> chip
 var _ring_chips: Array = []
 ## The colony read in flight (−1 none), and edits in flight: ticket -> {"on_ok", "on_refused"}.
 var _colony_ticket := -1
+var _colony_read := 0
 var _edits := {}
 ## ORDERS-UI-LIVE-5: one log line per edit. Order id -> its edit (the first of a landed
 ## stroke's `ids`), and what the log said for each edit (`Log.group`).
 var _edit_of := {}
 var _said := {}
+## The last read sent when each edit's reply landed; only a later read can forget it.
+var _edit_read := {}
+## Unknown mark lines wait for the stroke tickets out when they were first seen.
+var _held_log: Array = []
 
 
 func _ready() -> void:
@@ -159,8 +164,11 @@ func reset() -> void:
 	brush.forget()
 	_edit_of = {}
 	_said = {}
+	_edit_read = {}
+	_held_log = []
 	# Answers still to come belong to the old world; the session forgets them in time.
 	_colony_ticket = -1
+	_colony_read = 0
 	_edits = {}
 	for k in _glyphs.keys():
 		_glyphs[k].queue_free()
@@ -280,6 +288,7 @@ func refresh() -> void:
 	if session == null:
 		return
 	if _colony_ticket < 0:
+		_colony_read += 1
 		_colony_ticket = session.query_send("colony", null)
 	_take_colony()
 
@@ -305,13 +314,8 @@ func _apply_colony(r) -> void:
 	_status_wall = Time.get_ticks_msec() / 1000.0
 	if r.get("orders") is Dictionary:
 		orders_knobs = r["orders"]
-	var new_entries := Log.group(Log.diff(reply, r, cancelled), _edit_of, r, _said)
+	_log_entries(Log.diff(reply, r, cancelled), r)
 	_forget_edits(r)
-	for e in new_entries:
-		_add_entry(e)
-	for e in new_entries:
-		if e["key"] in ["cancelled", "done"]:
-			cancelled.erase(e["designation"])
 	reply = r
 	_sync_marks()
 	_sync_bar()
@@ -324,9 +328,35 @@ func _note_edit(r) -> void:
 	var ids: Array = r["ids"]
 	for id in ids:
 		_edit_of[int(id)] = int(ids[0])
+	_edit_read[int(ids[0])] = _colony_read
 
 
-## Orders gone from the colony leave their edit; an edit with no order left is forgotten.
+## Hold unknown mark lines until their possible stroke replies settle (including lost
+## replies). Newer strokes cannot extend that wait. Other order events pass through.
+func _log_entries(new_entries: Array, curr: Dictionary) -> void:
+	var pending := {}
+	for f in brush.in_flight:
+		pending[int(f["ticket"])] = true
+	for e in new_entries:
+		var unknown: bool = e["key"] in Log.EDIT_KEYS and not _edit_of.has(int(e["designation"]))
+		_held_log.append({"entry": e, "tickets": pending.keys() if unknown else []})
+	var ready := []
+	var keep := []
+	for h in _held_log:
+		var e: Dictionary = h["entry"]
+		if not _edit_of.has(int(e["designation"])) and h["tickets"].any(func(t): return pending.has(t)):
+			keep.append(h)
+		else:
+			ready.append(e)
+	_held_log = keep
+	for e in Log.group(ready, _edit_of, curr, _said):
+		_add_entry(e)
+		if e["key"] in ["cancelled", "done"]:
+			cancelled.erase(e["designation"])
+
+
+## Keep the whole edit while any order lives. A read sent before its reply landed cannot
+## retire it: that snapshot may simply predate the stroke.
 func _forget_edits(r: Dictionary) -> void:
 	var live := {}
 	for d in r.get("designations", []):
@@ -336,10 +366,15 @@ func _forget_edits(r: Dictionary) -> void:
 	for id in _edit_of.keys():
 		if live.has(id):
 			edits[_edit_of[id]] = true
-		else:
+	for id in _edit_of.keys():
+		var edit: int = _edit_of[id]
+		if not edits.has(edit) and _colony_read > int(_edit_read.get(edit, _colony_read)):
 			_edit_of.erase(id)
+	for edit in _edit_read.keys():
+		if not edits.has(edit) and _colony_read > int(_edit_read[edit]):
+			_edit_read.erase(edit)
 	for k in _said.keys():
-		if not edits.has(k[0]):
+		if not _edit_read.has(k[0]):
 			_said.erase(k)
 
 
@@ -632,6 +667,7 @@ func _brush_outcomes(at := Vector2(-1, -1)) -> void:
 				_note_edit(o.get("reply"))
 			"lost":
 				_log_lost("lost_" + str(o["what"]), str(o["why"]), str(o.get("kind", "")))
+	_log_entries([], reply)
 
 
 func _sync_ring() -> void:

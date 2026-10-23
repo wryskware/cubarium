@@ -151,7 +151,8 @@ static func group(entries: Array, edit_of: Dictionary, curr: Dictionary, said: D
 			continue
 		var group_key := [int(edit_of[id]), str(e["key"]), str(e.get("reason", ""))]
 		if folded.has(group_key):
-			folded[group_key]["count"] = int(folded[group_key]["count"]) + int(e.get("count", 0))
+			if e["key"] != "delivered":
+				folded[group_key]["count"] = int(folded[group_key]["count"]) + int(e.get("count", 0))
 			continue
 		if said.has(group_key):
 			continue
