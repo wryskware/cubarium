@@ -112,6 +112,10 @@ var _ring_chips: Array = []
 ## The colony read in flight (−1 none), and edits in flight: ticket -> {"on_ok", "on_refused"}.
 var _colony_ticket := -1
 var _edits := {}
+## ORDERS-UI-LIVE-5: one log line per edit. Order id -> its edit (the first of a landed
+## stroke's `ids`), and what the log said for each edit (`Log.group`).
+var _edit_of := {}
+var _said := {}
 
 
 func _ready() -> void:
@@ -153,6 +157,8 @@ func reset() -> void:
 	cancelled = {}
 	pinned = -1
 	brush.forget()
+	_edit_of = {}
+	_said = {}
 	# Answers still to come belong to the old world; the session forgets them in time.
 	_colony_ticket = -1
 	_edits = {}
@@ -299,7 +305,8 @@ func _apply_colony(r) -> void:
 	_status_wall = Time.get_ticks_msec() / 1000.0
 	if r.get("orders") is Dictionary:
 		orders_knobs = r["orders"]
-	var new_entries := Log.diff(reply, r, cancelled)
+	var new_entries := Log.group(Log.diff(reply, r, cancelled), _edit_of, r, _said)
+	_forget_edits(r)
 	for e in new_entries:
 		_add_entry(e)
 	for e in new_entries:
@@ -310,21 +317,49 @@ func _apply_colony(r) -> void:
 	_sync_bar()
 
 
+## A landed stroke's reply: its orders are one edit for the log (`Log.group`).
+func _note_edit(r) -> void:
+	if not (r is Dictionary) or not (r.get("ids") is Array) or r["ids"].is_empty():
+		return
+	var ids: Array = r["ids"]
+	for id in ids:
+		_edit_of[int(id)] = int(ids[0])
+
+
+## Orders gone from the colony leave their edit; an edit with no order left is forgotten.
+func _forget_edits(r: Dictionary) -> void:
+	var live := {}
+	for d in r.get("designations", []):
+		if d is Dictionary:
+			live[int(d.get("id", -1))] = true
+	var edits := {}
+	for id in _edit_of.keys():
+		if live.has(id):
+			edits[_edit_of[id]] = true
+		else:
+			_edit_of.erase(id)
+	for k in _said.keys():
+		if not edits.has(k[0]):
+			_said.erase(k)
+
+
 # --- frames --------------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
 	if not active:
 		return
 	_since += delta
+	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
+		brush.sample()
+	# The brush's replies before the colony read: a landed stroke's edit is known before the
+	# read that shows its orders (ORDERS-UI-LIVE-5, one log line per edit).
+	brush.poll()
+	_brush_outcomes()
 	if _since >= REFRESH_S:
 		_since = 0.0
 		refresh()
 	else:
 		_take_colony()
-	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
-		brush.sample()
-	brush.poll()
-	_brush_outcomes()
 	_poll_edits()
 	_place_marks()
 	_update_hover()
@@ -594,6 +629,7 @@ func _brush_outcomes(at := Vector2(-1, -1)) -> void:
 				show_hint(str(o["text"]), at if at.x >= 0.0 else pointer)
 			"landed":
 				_since = REFRESH_S
+				_note_edit(o.get("reply"))
 			"lost":
 				_log_lost("lost_" + str(o["what"]), str(o["why"]), str(o.get("kind", "")))
 

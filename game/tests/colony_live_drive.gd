@@ -27,6 +27,12 @@ const Brush := preload("res://ui/colony/colony_brush.gd")
 const Look := preload("res://ui/colony/colony_look.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const TICK_HZ := 20.0
+## Where the display's own cursor waits (`_park_os_mouse`): the picture's bottom-right corner.
+const OS_MOUSE_PARK := Vector2(1916, 1076)
+## Where a stroke's points are centred when the aim left some under a panel (`_aim_clear`),
+## and how far round the panels counts as under them.
+const OPEN_CENTRE := Vector2(800, 560)
+const PANEL_PAD := 60.0
 
 var load_dir := ""
 var plan_path := ""
@@ -147,8 +153,14 @@ func _take(ticket: int, what: String, timeout_s := 10.0) -> Variant:
 
 
 ## The newest stroke's reply once the brush has taken it (bounded), for the drive's log line.
-func _brush_settled(timeout_s := 5.0) -> void:
-	await until(func(): return hud.brush.state != Brush.State.ASKING and hud.brush.in_flight.is_empty(), timeout_s)
+## ORDERS-UI-LIVE-5: capture 4's fell stroke logged a null reply although its orders were made:
+## wait on that stroke's own ticket (the brush's `last_state`), and when no reply is there,
+## log the ticket's state, the brush's state and what is still in flight.
+func _brush_settled(timeout_s := 10.0) -> void:
+	var settled := await until(func(): return hud.brush.state != Brush.State.ASKING and hud.brush.last_state != "pending", timeout_s)
+	if hud.brush.last_reply == null and not hud.brush.last_payload.is_empty():
+		say("NULL REPLY: ticket %d state %s (settled %s), brush state %d, %d in flight" % [hud.brush.last_ticket,
+			hud.brush.last_state, str(settled), hud.brush.state, hud.brush.in_flight.size()])
 
 
 func until(cond: Callable, timeout_s: float) -> bool:
@@ -173,6 +185,7 @@ func run() -> void:
 	view = main.world_view
 	hud = main.colony
 	_add_cursor()
+	await _park_os_mouse()
 	say("loading %s" % load_dir)
 	session.load(load_dir)
 	if not await until(func(): return int(session.status()["generation"]) > 0 and not main.overlay_open(), 300.0):
@@ -324,7 +337,7 @@ func _stroke(st: Dictionary) -> void:
 	var mid := _middle(path)
 	# ORDERS-UI-LIVE-4: a crown stroke looks up the tree (`aim_up_m`: its crown above the roots).
 	mid[1] += float(st.get("find", {}).get("aim_up_m", 0.0))
-	await _aim(mid, _span(path))
+	await _aim_clear(path, mid, _span(path))
 	if not hud.brush.armed:
 		_key(KEY_B)
 	# Press where the pick offers the job: near each target in turn, the pointer searches a few
@@ -387,7 +400,38 @@ func _stroke(st: Dictionary) -> void:
 	_button(MOUSE_BUTTON_LEFT, false, pointer)
 	await frames(2)
 	await _brush_settled()
-	say("stroke sent %s -> %s" % [JSON.stringify(hud.brush.last_payload).left(300), JSON.stringify(hud.brush.last_reply).left(200)])
+	say("stroke sent %s -> %s (ticket %d %s)" % [JSON.stringify(hud.brush.last_payload).left(300), JSON.stringify(hud.brush.last_reply).left(200),
+		hud.brush.last_ticket, hud.brush.last_state])
+	if want_job == "fell":
+		await _fell_evidence(hud.brush.last_payload, hud.brush.last_reply)
+
+
+## ORDERS-UI-LIVE-5 (BRUSH-TARGET): what grew round a fell stroke against what it marked: the
+## plants the session's pick finds within the stroke's reach (its cells' spread plus the brush
+## radius, from their middle), by species, and the stroke's fell orders' count.
+func _fell_evidence(payload: Dictionary, reply) -> void:
+	var op: Dictionary = payload.get("colony", {})
+	var cells: Array = op.get("at", [])
+	if cells.is_empty():
+		return
+	var mid := Vector3.ZERO
+	for c in cells:
+		mid += Vector3(c[0], c[1], c[2])
+	mid /= cells.size()
+	var reach := 0.0
+	for c in cells:
+		reach = maxf(reach, Vector2(c[0] - mid.x, c[2] - mid.z).length())
+	var radius_m := (reach + float(op.get("radius", 0)) + 1.0) * voxel_m
+	var sent = await send_edit({"op": "pick", "x_m": (mid.x + 0.5) * voxel_m, "y_m": (mid.y + 0.5) * voxel_m, "z_m": (mid.z + 0.5) * voxel_m, "radius_m": radius_m})
+	var by_species := {}
+	var picked = sent.get("picked") if sent is Dictionary else null
+	if picked is Dictionary:
+		for p in picked.get("plants", []):
+			var sp := str(p.get("species", "?"))
+			by_species[sp] = int(by_species.get(sp, 0)) + 1
+	var n := int(reply.get("count", 0)) if reply is Dictionary else -1
+	say("fell stroke evidence: %d fell orders; plants within %.1f m of its middle: %s; stands named %s" % [n, radius_m,
+		JSON.stringify(by_species), JSON.stringify(op.get("stands", []))])
 
 
 ## Search a few pixels round `q` for a point whose pick offers `job` (`jobs_at` on the pick, as
@@ -411,6 +455,10 @@ func _seek(q: Vector2, job: String, min_jobs := 1, tm := {}) -> Vector2:
 	var species: Array = tm.get("species", [])
 	for off in offsets:
 		var at: Vector2 = q + off
+		# ORDERS-UI-LIVE-5: never press on a mark (its hover card would cover the stroke's shot).
+		if _on_mark(at):
+			say("seek %s: on a mark, skipped" % JSON.stringify(at.round()))
+			continue
 		_motion(at)
 		# ORDERS-UI-LIVE-4: the pick is a frame or more behind the pointer; capture 3's second vine
 		# press went where a stale pick (983, 515) said gather while the pointer was at (810, 683).
@@ -449,6 +497,61 @@ func _seek(q: Vector2, job: String, min_jobs := 1, tm := {}) -> Vector2:
 		say("seek: %s at %s (pick %s)" % [JSON.stringify(r), JSON.stringify(at), JSON.stringify(pick)])
 		return at
 	return Vector2(-1, -1)
+
+
+## ORDERS-UI-LIVE-5 (capture 4's animal clicks read `pick {}`): up to `max_frames` frames with
+## the pointer held on animal `id` (moved only when its body moves on screen), one line per
+## frame: whether the camera moved since the last frame, the frames since the camera was last
+## seen moving and since the pointer last moved, the pick (fresh: its `at` is the pointer's;
+## empty: {}), the view's own pointer (`_mouse`), the control under the pointer and the order
+## card. Then one outcome line: the frames from the pointer's last move and from the camera's
+## stop to the first fresh reading. Returns the first fresh reading naming `id`, else the
+## last reading read (`{}` included).
+func _pick_trace(label: String, id: int, max_frames := 30) -> Dictionary:
+	var cam_prev := JSON.stringify(view.renderer.free_camera())
+	var since_cam := 0
+	var since_move := 0
+	var first_fresh := -1
+	var first_fresh_cam := -1
+	var first_fresh_move := -1
+	var empties := 0
+	var pick: Dictionary = {}
+	for i in max_frames:
+		var p: Vector2 = view.animal_screen(id)
+		if p.x >= 0.0 and p.distance_to(pointer) >= 0.5:
+			_motion(p)
+			since_move = 0
+		await frame()
+		var cam := JSON.stringify(view.renderer.free_camera())
+		if cam != cam_prev:
+			since_cam = 0
+		cam_prev = cam
+		pick = view.free_pick()
+		var pa = pick.get("at")
+		var fresh: bool = pa != null and Vector2(pa).distance_to(pointer.floor()) <= 1.5
+		if pick.is_empty():
+			empties += 1
+		var under = root.gui_get_hovered_control()
+		say("pick trace %s frame %d: camera %s (still %d frames), pointer %s (still %d frames), pick %s%s, view mouse %s, display cursor %s, under %s, card %s, frames shown %d" % [
+			label, i, "moved" if since_cam == 0 else "still", since_cam, JSON.stringify(pointer.round()), since_move,
+			"fresh " if fresh else ("EMPTY " if pick.is_empty() else "stale "), JSON.stringify(pick),
+			JSON.stringify(view.get("_mouse")), JSON.stringify(root.get_mouse_position().round()),
+			str(under.get_path()) if under != null else "none",
+			("order %d at %s" % [hud.card_id, JSON.stringify(hud.card.get_global_rect())]) if hud.card.visible else "hidden",
+			int(view.get("frames_shown"))])
+		if fresh and first_fresh < 0:
+			first_fresh = i
+			first_fresh_cam = since_cam
+			first_fresh_move = since_move
+		if fresh and int(pick.get("animal", -1)) == id and i >= 1:
+			say("pick trace %s: fresh at frame %d (%d frames after the pointer's last move, %d after the camera's last move), names %d" % [
+				label, i, first_fresh_move, first_fresh_cam, id])
+			return pick
+		since_cam += 1
+		since_move += 1
+	say("pick trace %s: no fresh reading naming %d in %d frames (first fresh at frame %s, %d empty readings); last %s" % [
+		label, id, max_frames, str(first_fresh) if first_fresh >= 0 else "never", empties, JSON.stringify(pick)])
+	return pick if pick.is_empty() or int(pick.get("animal", -1)) != id else {}
 
 
 ## The pick for pointer `at` once it has landed (its `at` within a pixel and a half), bounded;
@@ -554,17 +657,10 @@ func _click_animal(st: Dictionary) -> void:
 		# Keep the pointer on it while the pick lands (it may walk). ORDERS-UI-LIVE-4: only an
 		# animal the pick names is clicked (on screen, unoccluded); what the pick saw instead is
 		# logged with where the animal is (in the den, behind terrain, under a crown).
-		var held := false
-		var pick := {}
-		for i in 20:
-			p = view.animal_screen(id)
-			if p.x >= 0.0:
-				_motion(p)
-			await frame()
-			pick = view.free_pick()
-			if i >= 6 and int(pick.get("animal", -1)) == id:
-				held = true
-				break
+		# ORDERS-UI-LIVE-5: every frame of the wait is logged (`_pick_trace`), and the click goes
+		# only on a fresh reading (the pick's `at` is the pointer's) that names the animal.
+		var pick: Dictionary = await _pick_trace("click %d" % id, id)
+		var held: bool = not pick.is_empty() and int(pick.get("animal", -1)) == id
 		if not held:
 			say("click: animal %d is not under the pointer's pick: animal at %s m (state %s), pointer %s; pick %s" % [id,
 				JSON.stringify(_animal_m(id)), _animal_state(id), JSON.stringify(p), JSON.stringify(pick)])
@@ -874,6 +970,21 @@ func _key(code: Key) -> void:
 		root.push_input(e)
 
 
+## ORDERS-UI-LIVE-5: the drive's pointer is pushed events; the display's own cursor (Xvfb's,
+## at the screen's middle unless moved) is what `get_global_mouse_position` reads, and the
+## HUD keeps an order card open while that cursor is on it (`colony_hud.gd` `_place_card`).
+## Capture 4's "butcher order 2" card opened over the middle at t 30 and stayed there to the
+## end, so every click aimed at the middle (the hound clicks at (960, 531)) landed on the
+## card and the view read no pick (`{}`). The drive parks that cursor in the corner, clear of
+## anything that opens, and never moves it again (a warp per motion would arrive late, as a
+## stale motion event).
+func _park_os_mouse() -> void:
+	say("display cursor reads %s before parking" % JSON.stringify(root.get_mouse_position()))
+	Input.warp_mouse(OS_MOUSE_PARK)
+	await frames(2)
+	say("display cursor parked at %s (reads %s)" % [JSON.stringify(OS_MOUSE_PARK), JSON.stringify(root.get_mouse_position())])
+
+
 func _motion(p: Vector2) -> void:
 	var e := InputEventMouseMotion.new()
 	e.position = p
@@ -947,6 +1058,72 @@ func _aim(m: Array, span_m := 0.0) -> void:
 	await frames(4)
 	say("aim at %s (%s): camera %s, on screen at %s" % [JSON.stringify(m), "centred" if ok else "NOT centred",
 		JSON.stringify(view.renderer.free_camera()), JSON.stringify(_project(m))])
+
+
+## ORDERS-UI-LIVE-5: capture 4's crown stroke ran down behind the AI log panel. After the aim,
+## the stroke's points must sit in open picture, clear of the HUD's panels (`_panel_rects`);
+## when one does not, the camera's focus is shifted so the points' box centres on
+## OPEN_CENTRE (the open middle, left of the log and under the bar), then zoomed out a step,
+## at most three tries. Logs where the points landed.
+func _aim_clear(path: Array, mid: Array, span_m: float) -> void:
+	await _aim(mid, span_m)
+	for attempt in 3:
+		var rects := _panel_rects()
+		var pts: Array = path.map(func(m): return _project(m))
+		var covered := pts.filter(func(q): return q.x < 0.0 or q.y < 0.0 or q.x > 1920.0 or q.y > 1080.0 or _in_rects(q, rects))
+		if covered.is_empty():
+			say("aim clear: stroke points %s are in open picture" % JSON.stringify(pts.map(func(q): return q.round())))
+			return
+		var box := Rect2(pts[0], Vector2.ZERO)
+		for q in pts:
+			box = box.expand(q)
+		var d: Vector2 = OPEN_CENTRE - box.get_center()
+		# The picture moves by −J·w when the focus moves by w (voxels, on the ground plane).
+		var m0 := _project(mid)
+		var jx := (_project([mid[0] + 0.5, mid[1], mid[2]]) - m0) / (0.5 / voxel_m)
+		var jz := (_project([mid[0], mid[1], mid[2] + 0.5]) - m0) / (0.5 / voxel_m)
+		var det := jx.x * jz.y - jx.y * jz.x
+		var cam: Dictionary = view.renderer.free_camera()
+		if absf(det) < 1e-6 or not (cam.get("focus") is Vector3):
+			break
+		var wx := -(d.x * jz.y - d.y * jz.x) / det
+		var wz := -(jx.x * d.y - jx.y * d.x) / det
+		var focus: Vector3 = cam["focus"] + Vector3(wx, 0.0, wz)
+		if attempt > 0:
+			view.renderer.free_zoom(1.25)
+		view.set_focus(focus)
+		await until(func(): return Vector3(view.renderer.free_camera().get("focus", Vector3.ZERO)).distance_to(focus) < 0.5, 4.0)
+		await frames(6)
+		say("aim clear: %d of %d stroke points under a panel or off the picture; focus moved by (%.1f, %.1f) voxels%s" % [
+			covered.size(), pts.size(), wx, wz, ", zoomed out" if attempt > 0 else ""])
+	var left: Array = path.map(func(m): return _project(m)).filter(func(q): return _in_rects(q, _panel_rects()))
+	say("aim clear: %d stroke points still under a panel" % left.size())
+
+
+## The HUD's panels on screen (the AI log, the colonist bar, the tools column, the dev menu
+## and the order card when shown), padded by PANEL_PAD so a crop round the pointer stays clear.
+func _panel_rects() -> Array:
+	var out := []
+	for c in [hud.log_box, hud.bar_scroll, hud.tools, hud.dev_menu, hud.card]:
+		if c != null and c.is_visible_in_tree():
+			out.append(c.get_global_rect().grow(PANEL_PAD))
+	return out
+
+
+func _in_rects(q: Vector2, rects: Array) -> bool:
+	for r in rects:
+		if r.has_point(q):
+			return true
+	return false
+
+
+## Whether `q` is within reach of a visible mark (its hover would open a tip or a card).
+func _on_mark(q: Vector2) -> bool:
+	for k in hud._glyphs:
+		var l: Label = hud._glyphs[k]
+		if l.visible and (hud.get_global_transform() * (l.position + l.size * 0.5)).distance_to(q) < Look.GLYPH_HOVER_PX + 8.0:
+			return true
+	return false
 
 
 func _near_middle(m: Array) -> bool:
