@@ -93,7 +93,8 @@ struct VoxelScene {
     // How much of each rain mode's haze hangs in the air (drizzle, shower, downpour; eased
     // far slower than `rainK`, so the veil gathers and thins rather than switching).
     rainH: vec4<f32>,
-    camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2), -
+    camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2),
+                              // the walk starts past the empty air (WALK-SKIP, 1) or at slab 0 (0)
     // MAT-BUILT (colony P1), WALL-MATERIALS: the built cells' looks, interim until the art pass.
     wallC: vec4<f32>,         // the stone wall's base colour; w: its pattern (0 planks, 1 dressed stone, 2 packed earth)
     doorC: vec4<f32>,         // the door's base colour; w: its pattern (0 boards, 1 neon panel, 2 hide curtain)
