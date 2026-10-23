@@ -68,6 +68,17 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
         }
         None => unreachable!("the key is there"),
     };
+    if name == "terrain-plan" {
+        let mut table = match toml::Value::try_from(crate::terrain_plan::Settings::default()) {
+            Ok(toml::Value::Table(t)) => t,
+            _ => return Err("a terrain plan is a table".into()),
+        };
+        merge_over(&mut table, landform);
+        let mut wrapped = toml::Table::new();
+        wrapped.insert("planned".into(), toml::Value::Table(table));
+        world.insert("landform".into(), toml::Value::Table(wrapped));
+        return Ok(());
+    }
     // A terrarium preset names the other generator: `landform = { terrarium = { .. } }`.
     if let Some(terrarium) = crate::Terrarium::preset(&name) {
         let mut table = match toml::Value::try_from(terrarium) {
@@ -85,6 +96,7 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
             .iter()
             .map(|p| p.name)
             .chain(crate::Terrarium::PRESETS.iter().map(|(n, _)| *n))
+            .chain(std::iter::once("terrain-plan"))
             .collect();
         format!("no landform preset is called {name:?}; the shipped ones are {known:?}")
     })?;

@@ -434,6 +434,7 @@ pub fn generate_with_a_lake(
     let (want, want_tiers) = match &cfg.landform {
         Landform::Staged(r) => (r.water.min_lake_m2, r.water.min_tier_pools as usize),
         Landform::Terrarium(t) => (t.water.min_lake_m2, t.water.min_tier_pools as usize),
+        Landform::Planned(p) => (p.water.min_lake_m2, p.water.min_tier_pools as usize),
         Landform::Ridge => (0.0, 0),
     };
     // What a scenario map needs beyond the lake (2026-10-04): a stream, halls, groves.
@@ -643,6 +644,7 @@ pub fn draw_terrain(
     let (want, want_tiers) = match &cfg.landform {
         Landform::Staged(r) => (r.water.min_lake_m2, r.water.min_tier_pools as usize),
         Landform::Terrarium(t) => (t.water.min_lake_m2, t.water.min_tier_pools as usize),
+        Landform::Planned(p) => (p.water.min_lake_m2, p.water.min_tier_pools as usize),
         Landform::Ridge => (0.0, 0),
     };
     let water = cfg.landform.water().copied();

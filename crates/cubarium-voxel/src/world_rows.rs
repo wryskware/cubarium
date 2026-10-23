@@ -407,5 +407,6 @@ pub(crate) fn rows() -> Vec<Row> {
         ]);
     }
     rows.extend(crate::landform_rows::rows());
+    rows.extend(crate::terrain_plan::rows());
     rows
 }
