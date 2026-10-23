@@ -40,7 +40,7 @@ class CargoTest(Kind):
                   "--", *spec["command"]]
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
                      hosts=spec.get("hosts"), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
-                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=bool(spec.get("gpu", False)),
+                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=spec.get("gpu", False), vram_gb=spec.get("vram_gb"),
                      env={"CARGO_BUILD_JOBS": str(spec["threads"])},
                      meta=dict(meta, kind="cargo-test"))]
 

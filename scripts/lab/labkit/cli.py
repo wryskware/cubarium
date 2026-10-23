@@ -12,7 +12,7 @@ import time
 import tomllib
 
 from . import budget
-from .core import Context, SpecError, Task, load_kinds
+from .core import Context, SpecError, Task, load_kinds, gpu_lane
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec
@@ -152,9 +152,7 @@ def cmd_status(args, paths):
                  + f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
                  f" (ec2 budget left ${left['remaining']:.2f})")
     print(line)
-    for name, hold in store.kv_get(HOLD_KEY, {}).items():
-        print(f"gpu: HELD on {name} since {fmt_clock(hold['at'])} ({hold['source']}: {hold['line'][:100]}); "
-              f"no GPU task starts there until `lab gpu resume {name}`")
+    print_gpu_lanes(store, paths)
     print(budget.status_line(left))
     tail = store.kv_get("ec2-tail", {})
     if tail:
@@ -262,6 +260,8 @@ def cmd_gpu(args, paths):
     store = Store(paths, readonly=True)
     holds = store.kv_get(HOLD_KEY, {})
     if args.action == "resume":
+        if args.host and args.host.endswith("-5090"):
+            args.host = args.host.removesuffix("-5090")
         if args.host and args.host not in holds:
             raise SpecError(f"the GPU lane on {args.host} is not held")
         if not holds:
@@ -279,27 +279,38 @@ def cmd_gpu(args, paths):
     else:
         print(f"gpu watch: kernel log {watch.get('state')}" + (f" ({watch['error']})" if watch.get("error") else "")
               + "; GPU task logs are still watched for device loss")
+    print_gpu_lanes(store, paths)
+
+
+def print_gpu_lanes(store, paths):
+    holds = store.kv_get(HOLD_KEY, {})
+    names = {}
     try:
         inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
-        names = [h.name for h in inventory.hosts.values() if h.gpu_slots > 0]
+        for host in inventory.hosts.values():
+            for lane_name in host.gpu_names:
+                key = host.name if lane_name == "5090" else f"{host.name}-{lane_name}"
+                names[key] = (host.name, lane_name, f"{host.name}-{lane_name}")
     except OSError:
-        names = []
+        pass
     running = [r for r in store.q("SELECT job, name, host, spec FROM tasks WHERE state='running'")
                if json.loads(r["spec"]).get("gpu")]
-    for name in dict.fromkeys(names + list(holds)):
-        hold = holds.get(name)
+    for key in dict.fromkeys(list(names) + list(holds)):
+        host_name, lane_name, label = names.get(key, (key, "5090", key))
+        hold = holds.get(key)
         if hold:
-            print(f"{name}: HELD since {fmt_clock(hold['at'])}: {hold['source']}")
+            print(f"{label}: HELD since {fmt_clock(hold['at'])}: {hold['source']}")
             print(f"  line: {hold['line']}")
             if hold.get("stopped"):
                 print(f"  stopped: {', '.join(hold['stopped'])}")
             if hold.get("repeats"):
                 print(f"  {hold['repeats']} more fault lines since, last {fmt_clock(hold.get('last_at'))}: "
                       f"{hold.get('last_line', '')[:160]}")
-            print(f"  no GPU task starts on {name} until `lab gpu resume {name}`; CPU tasks run on")
+            print(f"  no GPU task starts on {label} until `lab gpu resume {label}`; CPU tasks run on")
         else:
-            mine = [f"{r['job']}/{r['name']}" for r in running if r["host"] == name]
-            print(f"{name}: open" + (f"; running {', '.join(mine)}" if mine else ""))
+            mine = [f"{r['job']}/{r['name']}" for r in running
+                    if r["host"] == host_name and gpu_lane(json.loads(r["spec"])["gpu"]) == lane_name]
+            print(f"{label}: open" + (f"; running {', '.join(mine)}" if mine else ""))
 
 
 def cmd_hosts(args, paths):

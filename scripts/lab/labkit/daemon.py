@@ -28,7 +28,7 @@ import tempfile
 import time
 import traceback
 
-from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds
+from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting,
                     instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
@@ -504,9 +504,15 @@ class Daemon:
             if not task.gpu and job.spec.get("gpu") is not False:
                 signals = task_signals(task, self.ctx)
                 if signals:
-                    task.gpu = True
+                    task.gpu = job.spec.get("gpu") or True
                     task.meta = dict(task.meta, gpu_inferred=signals)
                     self.events.emit("gpu-flagged", job=job.id, task=task.name, signals=signals)
+            if task.gpu:
+                if job.spec.get("gpu"):
+                    task.gpu = job.spec["gpu"]
+                if task.vram_gb is None:
+                    task.vram_gb = job.spec.get("vram_gb")
+                validate_gpu(task.gpu, task.vram_gb, task.env)
             if not self.placeable(task):
                 raise ValueError(f"task {task.name} can never be placed ({task.threads} threads, "
                                  f"{task.mem_gb} GB, l3={task.l3}, arch={task.arch}, hosts={task.hosts}"
@@ -648,6 +654,18 @@ class Daemon:
                 self.log(f"poll {name}: {error}")
                 continue
             for row in items:
+                # The task-local 5080 watcher survives a daemon restart and writes its cause
+                # before killing its entire unit (including itself, so rc.json can be absent).
+                if host.kind == "local" and gpu_lane(json.loads(row["spec"]).get("gpu")) == "5080":
+                    try:
+                        fault = json.loads(Path(self.lab_dir(row), "gpu-failure.json").read_text())
+                    except (OSError, ValueError):
+                        fault = None
+                    if fault:
+                        self.gpu.stop_gpu_tasks(self.gpu.lane_key(name, "5080"),
+                                                dict(source="watchdog", line=fault["reason"]),
+                                                reason=fault["reason"])
+                        continue
                 rc, alive = states.get(row["unit"], (None, True))
                 if (row["reason"] or "").startswith(UNCERTAIN_START):
                     if row["unit"] not in states:
@@ -1200,7 +1218,6 @@ class Daemon:
         states = {}
         reservations = {}
         now = self.clock()
-        held = self.gpu.holds()   # hosts whose GPU lane a GPU fault closed (until `lab gpu resume`)
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
         for row, task in rows:
@@ -1224,11 +1241,16 @@ class Daemon:
             candidates = sorted(self.hosts(), key=lambda h: (
                 local_first and h.kind != "local",
                 -(h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))))
-            if task.gpu and held:
-                closed = [h for h in candidates if h.name in held]
-                candidates = [h for h in candidates if h.name not in held]
-            else:
-                closed = []
+            closed = []
+            guard_reasons = {}
+            if task.gpu:
+                for h in candidates:
+                    if could_ever_fit(task, h):
+                        reason = self.gpu.admission(task, h)
+                        if reason:
+                            closed.append(h)
+                            guard_reasons[h.name] = reason
+                candidates = [h for h in candidates if h not in closed]
             # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
             # a slot). With every slot taken by other commits it waits here, holding no reservation,
             # rather than waiting inside snaprun on threads it was charged for.
@@ -1283,7 +1305,7 @@ class Daemon:
                             and (not task.l3 or h.groups)]
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
-                    self.store.update("tasks", key, reason=self.gpu.reason(host.name))
+                    self.store.update("tasks", key, reason=guard_reasons[host.name])
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
                     self.store.update("tasks", key, reason=f"waiting for the GPU on {eligible[0].name}"
@@ -1506,6 +1528,10 @@ class Daemon:
             except Exception as error:  # noqa: BLE001
                 self.log(f"reconcile start {job_id}/{task.name}: {error}")
             return False
+        reason = self.gpu.admission(task, host) if task.gpu else None
+        if reason:
+            self.store.update("tasks", dict(job=job_id, name=task.name), reason=reason)
+            return False
         self.fence_fetch(dict(job=job_id, name=task.name))
         launcher = self.launchers[host.name]
         unit = unit_name(job_id, task.name)
@@ -1698,6 +1724,9 @@ class Daemon:
             env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME")
                    if k in os.environ}
         env.update({k: subst(v) for k, v in task.env.items()})
+        if task.gpu:
+            validate_gpu(task.gpu, task.vram_gb, env)
+            env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
         if s3 and build_key in task.produces:
@@ -1715,6 +1744,8 @@ class Daemon:
                     instance_cpus=([host.groups[g] for g in instance_groups(task, group)]
                                    if host.kind == "local" and instance_groups(task, group) else None),
                     idle=host.idle, rlimit_as_gb=task.rlimit_as_gb, run_study=run_study,
+                    gpu_watch_unit=(unit_name(job.id, task.name)
+                                    if host.kind == "local" and gpu_lane(task.gpu) == "5080" else None),
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")
