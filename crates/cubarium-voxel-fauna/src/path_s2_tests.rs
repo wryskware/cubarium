@@ -394,7 +394,7 @@ fn lineages_added_one_at_a_time_read_off_the_same_graphs() {
         let mut one = SharedL0::new(&view);
         let mut slot_of = vec![usize::MAX; lins.len()];
         for &k in &order {
-            slot_of[k] = one.annotate(&view, &[lins[k]], 1)[0];
+            slot_of[k] = one.annotate(&view, &[lins[k]], if round == 0 { 1 } else { 4 })[0];
         }
         // Two batches, four threads.
         let mut two = SharedL0::new(&view);
@@ -601,6 +601,8 @@ fn routes_carry_the_asked_set_and_build_each_lineage_once_per_change() {
     // A climber too, so the shared L0 carries climb edges through the cache.
     c.founders[Founder::Browser.index()].climbs_walls = true;
     let mut fauna = Fauna::new(c);
+    // Cold builds and late lineages use the same chunk pool as terrain patches.
+    fauna.pool_threads = 4;
     let bit = |f: Founder| 1u32 << f.index();
     let mut rng = Rng(23);
     // Who asked on the terrain the current L0 was built for (none before the first).

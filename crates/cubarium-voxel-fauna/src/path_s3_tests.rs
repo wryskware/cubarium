@@ -836,7 +836,7 @@ fn a_lineage_added_after_patches_matches_a_fresh_build() {
         if let Some(f) = add {
             let view = world.view();
             let l = lineages(&c, &[f])[0];
-            let slot = p.l0.annotate_one(&view, l);
+            let slot = p.l0.annotate_one(&view, l, 4);
             assert_eq!(slot, p.lins.len(), "the next slot");
             p.lins.push(l);
             p.prev.push(RouteTerrain::from_l0(&view, &p.l0.l0, slot, f64::INFINITY).whole());

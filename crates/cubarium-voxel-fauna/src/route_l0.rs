@@ -966,10 +966,10 @@ impl RouteL0 {
         Self::build(view, &lins, threads)
     }
 
-    /// Annotate one more lineage; its slot.
-    pub(crate) fn annotate_one(&mut self, view: &VoxelView<'_>, lineage: Lineage) -> usize {
+    /// Annotate one more lineage on the pool when `threads > 1`; its slot.
+    pub(crate) fn annotate_one(&mut self, view: &VoxelView<'_>, lineage: Lineage, threads: usize) -> usize {
         debug_assert_eq!(view.solid_cache_key(), self.key, "the L0's terrain");
-        let s = self.l0.annotate(view, &[lineage], 1)[0];
+        let s = self.l0.annotate(view, &[lineage], threads)[0];
         self.changed_at.push(self.key.map_or(0, |k| k.1));
         s
     }
