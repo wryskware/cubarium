@@ -379,3 +379,76 @@ mod tests {
         assert!(compose("no-such.wgsl").is_err());
     }
 }
+
+/// WGPU-WALK-GAP (diagnostic, off unless its environment variables are set): the SPIR-V to
+/// build `shader` from under `spec` instead of its WGSL, taken from
+/// `$CUBARIUM_WALK_SPV/<name>-<spec bits>.spv` when that file exists. The module goes
+/// through `wgpu::ShaderSource::SpirV`, the safe path: wgpu parses it with naga and writes it
+/// out again with its own runtime checks, so this measures what an offline optimiser
+/// (`spirv-opt`) changes for the driver, checks included. With `$CUBARIUM_WALK_SPV_DUMP` set,
+/// every (shader, spec) asked for is written there first as naga's SPIR-V with the overrides
+/// resolved and no runtime checks: the input for that optimiser. `None` builds from WGSL.
+pub fn spirv_override(shader: Shader, spec: Specialization) -> Option<Vec<u32>> {
+    let bits: String = spec.0.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    let name = format!("{}-{bits}.spv", shader.name());
+    if let Some(dir) = std::env::var_os("CUBARIUM_WALK_SPV_DUMP") {
+        let path = std::path::Path::new(&dir).join(&name);
+        match unchecked_spirv(shader, spec) {
+            Ok(words) => {
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                if let Err(error) = std::fs::write(&path, bytes) {
+                    eprintln!("walk-spv: dump {}: {error}", path.display());
+                }
+            }
+            Err(error) => eprintln!("walk-spv: dump {name}: {error:#}"),
+        }
+    }
+    let dir = std::env::var_os("CUBARIUM_WALK_SPV")?;
+    let path = std::path::Path::new(&dir).join(&name);
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() % 4 != 0 {
+        eprintln!("walk-spv: {} is not whole words", path.display());
+        return None;
+    }
+    eprintln!("walk-spv: {name} from {}", path.display());
+    Some(
+        bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect(),
+    )
+}
+
+fn unchecked_spirv(shader: Shader, spec: Specialization) -> Result<Vec<u32>> {
+    use naga::proc::BoundsCheckPolicy::Unchecked;
+    let source = shader.runtime_source();
+    let module = naga::front::wgsl::parse_str(source)
+        .map_err(|error| anyhow::anyhow!("{}", error.emit_to_string(source)))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .context("validate")?;
+    let pipeline_constants = constants(&module, spec).into_iter().collect();
+    let (module, info) =
+        naga::back::pipeline_constants::process_overrides(&module, &info, None, &pipeline_constants)
+            .context("resolve overrides")?;
+    let options = naga::back::spv::Options {
+        lang_version: (1, 6),
+        bounds_check_policies: naga::proc::BoundsCheckPolicies {
+            index: Unchecked,
+            buffer: Unchecked,
+            image_load: Unchecked,
+            binding_array: Unchecked,
+        },
+        force_loop_bounding: false,
+        emit_int_div_checks: false,
+        ..naga::back::spv::Options::default()
+    };
+    let pipeline = naga::back::spv::PipelineOptions {
+        entry_point: "main".into(),
+        shader_stage: shader.stage(),
+    };
+    naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline)).context("write SPIR-V")
+}

@@ -188,9 +188,21 @@ fn pipeline(
             source: wgpu::ShaderSource::Wgsl(s.runtime_source().into()),
         })
     };
-    let (vs, fs) = (module(vertex), module(fragment));
+    // WGPU-WALK-GAP diagnostic: an offline-optimised fragment module in place of the WGSL,
+    // when one is supplied (`shader::spirv_override`); it has no overrides left to set.
+    let spirv = super::shader::spirv_override(fragment, spec);
+    let swapped = spirv.is_some();
+    let fs = match spirv {
+        Some(words) => gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(fragment.name()),
+            source: wgpu::ShaderSource::SpirV(words.into()),
+        }),
+        None => module(fragment),
+    };
+    let vs = module(vertex);
     let constants = |s: Shader| -> Result<Vec<(String, f64)>> { s.runtime_constants(spec) };
-    let (vc_owned, fc_owned) = (constants(vertex)?, constants(fragment)?);
+    let fc_owned = if swapped { Vec::new() } else { constants(fragment)? };
+    let vc_owned = constants(vertex)?;
     let vc: Vec<_> = vc_owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     let fc: Vec<_> = fc_owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     gpu.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
