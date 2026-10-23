@@ -1246,7 +1246,7 @@ fn wall_at(voxel_m: f64) -> (World, Flora, Vec<Face>) {
     // Every face its own flower: contact per face, in metres (POLLINATION's blooms are
     // `a_brush_against_one_face_of_a_bloom_pollinates_the_whole_bloom`).
     let mut fc = FloraConfig::default();
-    fc.latticevine.cluster_m = 0.0;
+    fc.latticevine.faces_per_bloom = 0.0;
     let mut flora = Flora::new(fc);
     let wf = |y: u32, z: u32| Face::new(6 * k, y, z, FaceDir::NegX);
     let first = wf(3 * k, 2 * k);
@@ -1306,7 +1306,7 @@ fn flower_sheet(flowering: impl Fn(Face) -> bool) -> (World, Flora, Vec<Face>) {
     // Every face its own flower: the contact rule per face (the clusters, POLLINATION, have
     // their own test below).
     let mut c = FloraConfig::default();
-    c.latticevine.cluster_m = 0.0;
+    c.latticevine.faces_per_bloom = 0.0;
     flower_sheet_in(c, flowering)
 }
 
@@ -1435,39 +1435,41 @@ fn a_seedporter_resting_against_the_same_flowers_adds_no_visits() {
 }
 
 /// **POLLINATION (Wrysk 2026-10-22: one seedporter brush pollinates the whole cluster).** With
-/// the sheet in 3-face blooms (0.75 m on the 0.25 m grid), all in flower, a body carrying pollen
+/// the sheet in blooms of about 9 faces (`faces_per_bloom`), all in flower, a body carrying pollen
 /// from far along the wall moves onto one face: the brush names that bloom once, and the visit
 /// counts on every face of the bloom and on none outside it, booked once. Its own bloom's pollen
 /// back visits nothing, whichever face of the bloom it touches.
 #[test]
 fn a_brush_against_one_face_of_a_bloom_pollinates_the_whole_bloom() {
     let mut c = FloraConfig::default();
-    c.latticevine.cluster_m = 0.75;
+    c.latticevine.faces_per_bloom = 9.0;
+    c.latticevine.bloom_span_m = 2.0;
     let (world, mut flora, faces) = flower_sheet_in(c, |_| true);
-    let side = flora.view().config.vine_bloom_side();
-    assert_eq!(side, 3, "fixture: 3-face blooms");
+    let bloom = |flora: &Flora, f: Face| flora.view().cover.bloom_of(f);
+    let named: std::collections::BTreeSet<Face> = faces.iter().map(|&f| bloom(&flora, f)).collect();
+    assert!(named.len() * 3 <= faces.len(), "fixture: blooms of several faces ({} for {})", named.len(), faces.len());
     let body = FaunaConfig::default().founder(SP).adult_body();
     let shape = crate::flight::Shape { r: body.footprint_radius(), h: body.height_m };
     let at = |x: f64| Pose { x, z: centre(0, 2).1, heading_rad: EAST, y_m: 4.0 * V + 0.02 };
     let (before, now) = (at(3.0 * V), at(6.0 * V - shape.r - 0.005));
-    let other = crate::Bloom::Vine(Face::new(6, 10, 0, FaceDir::NegX).bloom(side));
+    let other = crate::Bloom::Vine(bloom(&flora, Face::new(6, 10, 0, FaceDir::NegX)));
     let (visited, carries) =
         crate::flight::brushed_flowers(&world.view(), &flora.view(), &before, &now, shape, crate::flight::PRESSED_M, Some(other));
     assert!(!visited.is_empty(), "fixture: the move touches open flowers");
-    let blooms: std::collections::BTreeSet<Face> = visited.iter().map(|f| f.bloom(side)).collect();
+    let blooms: std::collections::BTreeSet<Face> = visited.iter().map(|&f| bloom(&flora, f)).collect();
     assert_eq!(blooms.len(), visited.len(), "one face named per bloom: {visited:?}");
     let Some(crate::Bloom::Vine(carried)) = carries else { panic!("it carries a vine bloom's pollen: {carries:?}") };
-    assert_eq!(carried, carried.bloom(side), "the pollen is a bloom's, named by its corner");
+    assert_eq!(carried, bloom(&flora, carried), "the pollen is a bloom's, named by its corner");
     assert!(blooms.contains(&carried), "it carries pollen of a bloom it touched");
     let own = crate::flight::brushed_flowers(&world.view(), &flora.view(), &before, &now, shape, crate::flight::PRESSED_M, Some(crate::Bloom::Vine(carried)));
-    assert!(own.0.iter().all(|f| f.bloom(side) != carried), "its own bloom's pollen back visits that bloom no more: {:?}", own.0);
+    assert!(own.0.iter().all(|&f| bloom(&flora, f) != carried), "its own bloom's pollen back visits that bloom no more: {:?}", own.0);
     for &f in &visited {
         assert!(flora.visit_face(f));
     }
     assert_eq!(flora.view().ledger.flower_visits[1], blooms.len() as u64, "booked once per bloom");
     for &f in &faces {
         let v = flora.view().cover.face(f).expect("covered").visits;
-        assert_eq!(v > 0, blooms.contains(&f.bloom(side)), "{f:?}: visited exactly when its bloom was brushed ({v})");
+        assert_eq!(v > 0, blooms.contains(&bloom(&flora, f)), "{f:?}: visited exactly when its bloom was brushed ({v})");
     }
 }
 

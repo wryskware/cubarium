@@ -1389,7 +1389,9 @@ fn paint_radius_wraps_the_seam_and_deduplicates_samples_and_sites() {
 }
 
 #[test]
-fn paint_fell_reuses_the_jobs_reachable_store_gate_and_returns_all_ids() {
+/// BRUSH-TARGET (2026-10-22): the brush no longer reads the reachable-store gate; the tree at
+/// x 18, walled off from the store, still offers fell and paints (assignment keeps the gate).
+fn paint_fell_ignores_the_reachable_store_gate_and_returns_all_ids() {
     use cubarium_voxel_flora::{PlantStage, Species};
     let session = colony_session_with(|world, flora, fauna| {
         for x in [5, 18] {
@@ -1420,15 +1422,15 @@ fn paint_fell_reuses_the_jobs_reachable_store_gate_and_returns_all_ids() {
         session
             .query("jobs_at", &json!({"cell":[18,1,4],"animal":-1}))
             .unwrap()["jobs"],
-        json!([])
+        json!(["fell"])
     );
     let reply = colony_edit(
         &session,
         json!({"colony": {"op":"paint","kind":"fell","at":[[4,1,4],[5,1,4],[18,1,4],[4,1,4]],"radius":0.0,"animals":[]}}),
     );
     assert!(reply.ok, "{reply:?}");
-    assert_eq!(reply.count, 2);
-    assert_eq!(reply.ids.len(), 2);
+    assert_eq!(reply.count, 3);
+    assert_eq!(reply.ids.len(), 3);
     assert_eq!(reply.id, reply.ids.first().copied());
     let colony = session.query("colony", &Value::Null).unwrap();
     for (row, id) in colony["designations"]
@@ -1438,7 +1440,8 @@ fn paint_fell_reuses_the_jobs_reachable_store_gate_and_returns_all_ids() {
         .zip(reply.ids)
     {
         assert_eq!(row["id"], id);
-        assert!(row["at"][0].as_f64().unwrap() < 3.0);
+        let x = row["at"][0].as_f64().unwrap();
+        assert!(x < 3.0 || (4.0..5.5).contains(&x), "a tree's column (x 4–5 or 18): {x}");
         let drone = &row["not_delivered"];
         assert_eq!(drone["from"], json!([1.625, 0.5, 1.625]));
         assert!(drone["launched_tick"].is_u64());
@@ -1513,7 +1516,8 @@ fn paint_empty_targets_and_invalid_strokes_apply_nothing() {
     for body in [
         json!({"op":"paint","kind":"gather","at":[],"radius":0.0,"animals":[]}),
         json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":0.0,"animals":[]}),
-        json!({"op":"paint","kind":"fell","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+        // BRUSH-TARGET: the tree at (4, 4) is fellable without colonists now; bare ground is not.
+        json!({"op":"paint","kind":"fell","at":[[20,1,8]],"radius":0.0,"animals":[]}),
         json!({"op":"paint","kind":"hunt","at":[[4,1,4],[32,1,4]],"radius":1.0,"animals":[]}),
         json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":-1.0,"animals":[]}),
         json!({"op":"paint","kind":"dig","at":[[4,1,4]],"radius":0.0,"animals":[]}),

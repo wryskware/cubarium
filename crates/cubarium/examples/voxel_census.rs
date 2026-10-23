@@ -2827,9 +2827,8 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         row.extend(a.ledger.fruit_eaten_by_source.iter().map(|q| format!("{q:.6}")));
         row.extend(a.ledger.sips_by_kind.iter().map(|n| n.to_string()));
         {
-            let side = f.config.vine_bloom_side();
             let open: std::collections::BTreeSet<cubarium_voxel_flora::Face> =
-                faces.iter().filter(|c| c.spur == SpurPhase::Flower).map(|c| c.face.bloom(side)).collect();
+                faces.iter().filter(|c| c.spur == SpurPhase::Flower).map(|c| f.cover.bloom_of(c.face)).collect();
             row.push(open.len().to_string());
         }
         row.push(format!("{:.6}", of(Plant::Vaulttree).map(|s| s.fruit).sum::<f64>()));
@@ -4010,10 +4009,9 @@ impl VineLog {
         self.fruiting = now_fruit;
         // POLLINATION: the blooms (a cluster of faces opening together), and the
         // lanternberry flowerings, each closed with the visits it had.
-        let side = fv.config.vine_bloom_side();
         let mut now_blooms: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)> = Default::default();
         for c in faces.iter().filter(|c| c.spur == SpurPhase::Flower) {
-            let e = now_blooms.entry(c.face.bloom(side)).or_insert((false, 0));
+            let e = now_blooms.entry(fv.cover.bloom_of(c.face)).or_insert((false, 0));
             e.0 |= c.visits > 0;
             e.1 += 1;
         }

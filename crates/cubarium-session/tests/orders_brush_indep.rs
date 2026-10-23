@@ -149,11 +149,12 @@ fn paint_footprint_is_a_wrapped_euclidean_disc_and_gather_keeps_only_stocked_sit
     assert_eq!(c.designations[0].cells, inside.len() as u32);
 }
 
-/// Requirement 2 (fell) + 5 + 6: fell takes a stand only when the fell job's own gate accepts
-/// it now (a store with room for its wood); `jobs_at` offers fell exactly when painting would
-/// make the order, fell before gather; `ids` names each order made.
+/// Requirement 2 (fell) + 5 + 6: fell takes a standing stand whatever the store's room
+/// (BRUSH-TARGET, 2026-10-22: the brush's verb comes from the target; the store gate stays
+/// assignment's); `jobs_at` offers fell exactly when painting would make the order, fell before
+/// gather; `ids` names each order made.
 #[test]
-fn fell_follows_the_jobs_store_room_gate_and_jobs_at_agrees_with_paint() {
+fn fell_is_offered_whatever_the_store_room_and_jobs_at_agrees_with_paint() {
     for room in [100.0, 0.0] {
         let session = session_with(FloraConfig::default(), |world, flora, fauna| {
             for x in [5, 9] {
@@ -166,8 +167,8 @@ fn fell_follows_the_jobs_store_room_gate_and_jobs_at_agrees_with_paint() {
         let offered = jobs_at(&session, [5, 1, 4], -1);
         assert_eq!(serde_json::to_value(offered.target).unwrap(), "stand");
         let painted = edit(&session, json!({"op":"paint","kind":"fell","at":[[5,1,4],[9,1,4],[5,1,4]],"radius":0.0,"animals":[]}));
-        if room > 0.0 {
-            assert_eq!(jobs(&offered), json!(["fell"]), "a stand without fruit offers fell only");
+        {
+            assert_eq!(jobs(&offered), json!(["fell"]), "room {room}: a stand without fruit offers fell only");
             assert!(painted.ok, "{painted:?}");
             assert_eq!(painted.count, 2, "one order per stand, the repeated sample once");
             assert_eq!(painted.ids.len(), 2);
@@ -180,10 +181,6 @@ fn fell_follows_the_jobs_store_room_gate_and_jobs_at_agrees_with_paint() {
             ids.sort_unstable();
             assert_eq!(made, ids, "ids are exactly the designations the edit made");
             assert!(c.designations.iter().all(|d| d.kind == "fell"));
-        } else {
-            assert_eq!(jobs(&offered), json!([]), "a store with no room: the fell gate refuses");
-            assert!(!painted.ok, "fell over gated stands resolves nothing: {painted:?}");
-            assert!(colony_reply(&session).designations.is_empty());
         }
     }
 }

@@ -1115,7 +1115,7 @@ impl PerchKind {
 pub enum SipKind {
     Bloomcrown,
     Lanternberry,
-    /// A latticevine bloom (one face, or a cluster of them: `VineConfig::cluster_m`).
+    /// A latticevine bloom (one face, or a cluster of them: `VineConfig::faces_per_bloom`), named by `Cover::bloom_of`.
     Vine,
     /// A stand of any other species holding nectar.
     OtherStand,

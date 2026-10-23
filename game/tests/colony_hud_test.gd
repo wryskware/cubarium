@@ -94,6 +94,7 @@ func _initialize() -> void:
 	test_ring_segments()
 	test_four_states()
 	test_log_lifecycle()
+	test_pass_reasons()
 	test_dev_box()
 	await test_hud_routing()
 	if failures == 0:
@@ -333,6 +334,32 @@ func test_log_lifecycle() -> void:
 	var gone := {"designations": [], "colonists": base["colonists"]}
 	check(_keys(Log.diff(c, gone)) == ["done"], "log: a vanished order is done")
 	check(_keys(Log.diff(c, gone, {70: true})) == ["cancelled"], "log: one this HUD cancelled is called off")
+
+
+## BRUSH-REASON: each reason the assignment pass sets on an order nobody takes has its own words
+## (not the name fallback); an order that shows one and is then taken reads impossible, then
+## logs taken and reads claimed.
+func test_pass_reasons() -> void:
+	const Words := preload("res://ui/colony/colony_words.gd")
+	for why in ["no_colonist_free", "all_resting", "route_not_ready", "no_store_room", "no_reachable_store",
+			"unreachable", "claimed_by_another", "waiting_to_commit"]:
+		check(Words.REASONS["impossible"].has(why), "words: the pass reason %s has its own words" % why)
+	var open := {"id": 80, "kind": "fell", "status": "open", "by": null, "cells": 1, "blocked": null, "priority": 3,
+		"at": [4.0, 5.0, 6.0], "not_delivered": null, "interrupted": null, "refused": []}
+	var stuck: Dictionary = open.duplicate(true)
+	stuck["blocked"] = "no_store_room"
+	var a := {"designations": [open], "colonists": []}
+	var b := {"designations": [stuck], "colonists": []}
+	var e: Array = Log.diff(a, b)
+	check(_keys(e) == ["impossible"] and Words.line(e[0]).contains(Words.REASONS["impossible"]["no_store_room"]),
+		"log: a full store reads impossible with its words (%s)" % str(_keys(e)))
+	check(Log.order_state(stuck) == Log.IMPOSSIBLE, "mark: the stuck order is impossible")
+	var taken: Dictionary = open.duplicate(true)
+	taken["by"] = 9001
+	taken["status"] = "claimed"
+	var c := {"designations": [taken], "colonists": []}
+	check(_keys(Log.diff(b, c)) == ["taken"], "log: the reason clears when it is taken (%s)" % str(_keys(Log.diff(b, c))))
+	check(Log.order_state(taken) == "claimed", "mark: then claimed")
 
 
 func test_dev_box() -> void:

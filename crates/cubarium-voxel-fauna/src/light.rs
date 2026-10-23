@@ -415,7 +415,7 @@ enum Source {
     /// The stand at `at` in the view's stands, as it was built: its site, species and
     /// wood (its geometry's key).
     Stand { at: u32, site: cubarium_voxel_flora::Site, species: Species, wood_bits: u64 },
-    /// A latticevine bloom (POLLINATION, `VineConfig::cluster_m`): the covered faces
+    /// A latticevine bloom (POLLINATION, `VineConfig::faces_per_bloom`): the covered faces
     /// `members[first..first + len]` of [`Beacons`], in flower when built. Read as one flower
     /// holding their nectar together.
     Bloom { first: u32, len: u32 },
@@ -841,12 +841,11 @@ impl Beacons {
             });
         }
         // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
-        // cluster (`VineConfig::cluster_m`) — is one flower: one beacon holding the nectar of
+        // cluster (`VineConfig::faces_per_bloom`, `Cover::bloom_of`) — is one flower: one beacon holding the nectar of
         // its faces in flower together, at the face in flower nearest their middle; a bloom
         // whose flowers hold none is no beacon. Its place is read from every face in flower,
         // nectar or not, so a withdrawal never moves it. Blooms in the order of their first
         // face in flower.
-        let side = fv.config.vine_bloom_side();
         let mut members: Vec<(u32, cubarium_voxel_flora::Face)> = Vec::new();
         let mut blooms: Vec<(cubarium_voxel_flora::Face, Vec<(u32, cubarium_voxel_flora::Face, f64)>)> = Vec::new();
         let mut at: rustc_hash::FxHashMap<cubarium_voxel_flora::Face, usize> = rustc_hash::FxHashMap::default();
@@ -855,7 +854,7 @@ impl Beacons {
             if f.spur != cubarium_voxel_flora::SpurPhase::Flower {
                 continue;
             }
-            let b = f.face.bloom(side);
+            let b = fv.cover.bloom_of(f.face);
             let k = *at.entry(b).or_insert_with(|| {
                 blooms.push((b, Vec::new()));
                 blooms.len() - 1

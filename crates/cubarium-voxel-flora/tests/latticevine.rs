@@ -895,7 +895,7 @@ fn t09_spurs_cycle_on_their_own_clocks_with_reserve_scattered_and_never_dormant(
         c.latticevine.spur_share = 0.1;
         // Every face its own flower: this is the per-face clock (POLLINATION's blooms, which
         // start their faces together, are `tests/vine_bloom.rs`).
-        c.latticevine.cluster_m = 0.0;
+        c.latticevine.faces_per_bloom = 0.0;
         c
     };
     let build = |config: FloraConfig, avail: f64| {

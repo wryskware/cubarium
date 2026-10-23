@@ -2150,6 +2150,8 @@ fn colony_paint(
     let mut orders = Vec::new();
     match kind {
         BrushKind::Fell => {
+            // BRUSH-TARGET: the verb comes from the target only (a standing stand that is not a
+            // ground cover); who can take the order is assignment's business.
             let mut stands: Vec<_> = sim
                 .flora()
                 .view()
@@ -2157,17 +2159,10 @@ fn colony_paint(
                 .iter()
                 .filter(|s| sites.binary_search(&s.site).is_ok() || picked_stands.contains(&s.id))
                 .map(|s| (s.id, s.site))
+                .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
                 .collect();
             stands.sort_unstable_by_key(|s| s.0);
-            let allowed = sim.with_layers_mut(|world, flora, fauna| {
-                colony::jobs::fell::available(world, flora, fauna, &stands)
-            });
-            orders.extend(
-                stands
-                    .into_iter()
-                    .filter(|s| allowed.contains(&s.0))
-                    .map(|(stand, site)| K::Fell { stand, site }),
-            );
+            orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
         }
         BrushKind::Gather => {
             // PICK-STAND: the picked stands' own sites (a crown pick names its tree, whose
@@ -2295,15 +2290,11 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
         .and_then(|id| flora.stands.iter().find(|s| s.id == id))
         .or_else(|| flora.stand_at(site).filter(|_| on_top));
     if let Some(st) = picked {
-        let (stand, site) = ((st.id, st.site), st.site);
+        let (id, site) = (st.id, st.site);
         reply.target = T::Stand;
         reply.species = Some(shown_species(st.species.name()));
-        if !sim
-            .with_layers_mut(|world, flora, fauna| {
-                colony::jobs::fell::available(world, flora, fauna, &[stand])
-            })
-            .is_empty()
-        {
+        // BRUSH-TARGET: target-only, as `paint` filters it.
+        if colony::jobs::fell::target(sim.flora(), id, site) {
             reply.jobs.push(J::Fell);
         }
         if colony::jobs::gather::available(sim.flora(), site) {
@@ -2350,18 +2341,19 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                 DesignateKind::Dump => orders.push(K::Dump { cells }),
                 DesignateKind::Gather => orders.push(K::Gather { sites }),
                 DesignateKind::Fell => {
+                    // BRUSH-REASON: the brush's fell rule (`fell::target`: a standing stand that
+                    // is not a ground cover), so a box over a forest leaves the turf.
                     let mut stands: Vec<_> = sim
                         .flora()
                         .view()
                         .stands
                         .iter()
                         .filter(|s| sites.binary_search(&s.site).is_ok())
+                        .map(|s| (s.id, s.site))
+                        .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
                         .collect();
-                    stands.sort_by_key(|s| s.id);
-                    orders.extend(stands.into_iter().map(|s| K::Fell {
-                        stand: s.id,
-                        site: s.site,
-                    }));
+                    stands.sort_unstable_by_key(|s| s.0);
+                    orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
                 }
                 DesignateKind::Hunt => {
                     orders.extend(
