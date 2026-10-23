@@ -16,6 +16,17 @@ interaction, information and fiction only.
 - **The rest (1, 2, 5):** pick and choose as they fit.
 - **Astra's set:** "meh".
 - **Study is a job too:** colonists study the ecology to unlock things.
+- **Stations (2026-10-23, after the landing food runs out).** Asked whether he posts food work (with a low-food
+  warning) or sets a standing "keep N meat" rule, he took "A now, B later", then: "something still feels off about it.
+  like maybe it makes more sense to have designations or jobs for colonists. or it could be done via stations - like a
+  hunters rack or whatever and someone will do it (preferably whoever has the most hunting / fighting skills) because
+  its an open job role, rather than directly having to assign roles to a colonist. the rack also can proxy for
+  equipment (and even costume) for the role." On the proposal (you build a hunter's rack; it opens a hunter post while
+  the store is under its "keep this much meat" dial; the best-suited free colonist takes it, picks up gear and outfit
+  there, and returns it when the store is full; the low-food warning and painted hunt orders stay): "probably need an
+  upgrade path so that stations support more than a single worker as we progress, otherwise we'll be overrun with
+  stations everywhere, but i think this sounds workable." So standing needs (idea 5) live on stations in the world,
+  stations have upgrade levels that add posts, and the same pattern carries cooking, study and building later.
 
 ## Combined model (working draft)
 - **Two views.** The world as it looks, and the AI's model (his cyber outline look).
