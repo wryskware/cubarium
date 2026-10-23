@@ -230,7 +230,8 @@ impl ScarpRecipe {
             let mouth = point([centre, retreat + bow - self.front_width_m * 0.5]);
             plan.frames.push(FeatureFrame {
                 origin_m: [mouth[0], self.base_m + self.hall_floor_m, mouth[1]],
-                yaw_rad: self.yaw_rad,
+                // The shared carver rotates world deltas *into* its local frame.
+                yaw_rad: -self.yaw_rad,
                 size_m: self.hall_size_m,
                 opening: Opening::Hall,
             });
@@ -408,6 +409,20 @@ mod tests {
         other.geology ^= 1;
         other.cavities ^= 1;
         assert_eq!(r.layout(&c, &s.streams), r.layout(&c, &other));
+    }
+
+    #[test]
+    fn feature_frames_point_from_the_foot_into_the_upland() {
+        let (c, s) = fixture();
+        let recipe = s.scarp.as_ref().unwrap();
+        let plan = s.layout(&c);
+        let normal = rotate([0.0, 1.0], recipe.yaw_rad);
+        for frame in plan.frames {
+            let (sn, cs) = frame.yaw_rad.sin_cos();
+            let u = cs * normal[0] - sn * normal[1];
+            let t = sn * normal[0] + cs * normal[1];
+            assert!(u.abs() < 1e-12 && (t - 1.0).abs() < 1e-12);
+        }
     }
 
     #[test]

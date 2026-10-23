@@ -154,6 +154,12 @@ fn main() -> Result<()> {
     let total: usize = routes.iter().map(|r| r.faces).sum();
     let largest = routes.first().copied().unwrap_or_default();
     let lake = cubarium_voxel::hydrate::lake(world);
+    let settled_water_gate = c.landform.water().is_none_or(|water| {
+        lake.visible_m2 >= water.min_lake_m2
+            && cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(world), lake.level_y)
+                >= water.min_tier_pools as usize
+    });
+    log.push_str(&format!("settled_water_gate={settled_water_gate}\n"));
     let walk = routes.iter().any(|r| r.round_x && r.seam_x && r.seam_z);
     log.push_str(&format!("walk_gate={walk} largest_coverage={} round_x={} round_z={} lake_m2={} ledger_residual={}\n",
         largest.faces as f64 / total.max(1) as f64, largest.round_x, largest.round_z, lake.visible_m2, world.view().total_residual()));
