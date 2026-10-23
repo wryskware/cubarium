@@ -162,7 +162,7 @@ impl PassReasons {
     /// The single write point: each open, delivered order gets this pass's reason. Not
     /// delivered wins (an undelivered order is left as it is); a refusal clears it; the
     /// watchdog's `NoProgress` and a dig's loose-spoil `NoStoreRoom` keep their owners' rules;
-    /// an order no searcher learned anything about keeps its reason while someone searched.
+    /// an order no searcher learned anything about reads no colonist free.
     fn write(self, f: &Ctx<'_>, state: &mut ColonyState, seats: &[Seat]) {
         let resting = |(k, s): (usize, &Seat)| {
             s.fleeing || s.body.state == cubarium_voxel_fauna::State::Asleep || s.job.kind == JobKind::Sleep || self.tending.contains(&k)
@@ -190,10 +190,10 @@ impl PassReasons {
                 Some(*why)
             } else if self.passed.contains(&id) {
                 Some(Blocked::NoColonistFree)
-            } else if global.is_some() {
-                global
             } else {
-                continue;
+                // Searched by nobody who could reach it: no free colonist has it, whatever
+                // stopped it before (a cause that went must not linger).
+                global.or(Some(Blocked::NoColonistFree))
             };
             state.designations.list[i].blocked = now;
         }

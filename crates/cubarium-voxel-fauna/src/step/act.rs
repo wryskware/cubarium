@@ -958,7 +958,7 @@ pub(super) fn flyer_sip(
     // POLLINATION: a vine bloom is many faces; the pollen came from the bloom, so sips across
     // one bloom's faces are one visit, and the visit is booked once to each bloom brushed.
     let named = match bloom {
-        crate::Bloom::Vine(face) => crate::Bloom::Vine(face.bloom(flora.view().config.vine_bloom_side())),
+        crate::Bloom::Vine(face) => crate::Bloom::Vine(flora.view().cover.bloom_of(face)),
         stand => stand,
     };
     if fauna.animals[i].last_bloom != Some(named) {

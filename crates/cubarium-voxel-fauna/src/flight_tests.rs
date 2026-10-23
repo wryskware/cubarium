@@ -825,7 +825,7 @@ fn flowering_vines() -> FloraConfig {
         sister_cost: 1e12,
         // Every face its own flower: these fixtures test the per-face rules (VINE-C, the
         // sip's books); the clusters (POLLINATION) have their own below.
-        cluster_m: 0.0,
+        faces_per_bloom: 0.0,
         ..c.latticevine
     };
     c
@@ -1804,17 +1804,27 @@ fn one_visit_pollinates_the_open_vine_flowers_within_its_span_and_none_beyond() 
     assert_eq!(flora.view().ledger.flower_visits[1], visited as u64, "each visited flower booked once");
 }
 
-/// [`flowering_vines`] with blooms `cluster_m` a side (POLLINATION): 0.75 m, 3 faces on the
-/// 0.25 m grid.
-fn clustered_vines(cluster_m: f64) -> FloraConfig {
+/// [`flowering_vines`] with blooms of about `faces_per_bloom` faces (POLLINATION), cut from
+/// 2 m root cubes (8 voxels on the 0.25 m grid); 0: every face its own.
+fn clustered_vines(faces_per_bloom: f64) -> FloraConfig {
     let mut c = flowering_vines();
-    c.latticevine.cluster_m = cluster_m;
+    c.latticevine.faces_per_bloom = faces_per_bloom;
+    c.latticevine.bloom_span_m = 2.0;
     c
+}
+
+/// The faces of `faces` by bloom ([`cubarium_voxel_flora::Cover::bloom_of`]).
+fn blooms_of(flora: &Flora, faces: &[Face]) -> std::collections::BTreeMap<Face, Vec<Face>> {
+    let mut out: std::collections::BTreeMap<Face, Vec<Face>> = std::collections::BTreeMap::new();
+    for &f in faces {
+        out.entry(flora.view().cover.bloom_of(f)).or_default().push(f);
+    }
+    out
 }
 
 /// **POLLINATION (Wrysk 2026-10-22: one bloom spans many faces; one sip pollinates the cluster):
 /// a sip draws on the whole pool of the bloom it reaches and visits every face of it.** A sheet
-/// of vine in flower in 3-face blooms, every face holding the same nectar; a hungry bellwing
+/// of vine in flower in blooms of about 9 faces, every face holding the same nectar; a hungry bellwing
 /// hovers sipping at it. After its first sip:
 /// - every bloom is visited whole or not at all, and the far end of the sheet is not;
 /// - the plant layer books one visit per bloom visited;
@@ -1822,9 +1832,9 @@ fn clustered_vines(cluster_m: f64) -> FloraConfig {
 ///   (the pool drawn in proportion), and what the sheet lost is what the bellwing ate.
 #[test]
 fn a_sip_draws_on_the_whole_bloom_and_visits_every_face_of_it() {
-    let (world, mut flora, faces) = vine_sheet(clustered_vines(0.75));
-    let side = flora.view().config.vine_bloom_side();
-    assert_eq!(side, 3, "fixture: 3-face blooms");
+    let (world, mut flora, faces) = vine_sheet(clustered_vines(9.0));
+    let n_blooms = blooms_of(&flora, &faces).len();
+    assert!(n_blooms * 3 <= faces.len() && n_blooms >= 4, "fixture: several blooms of several faces ({n_blooms} for {})", faces.len());
     let full = 1.0e-3;
     for &f in &faces {
         assert!(flora.set_spur(f, SpurPhase::Flower, full), "fixture: a flower on {f:?}");
@@ -1840,7 +1850,7 @@ fn a_sip_draws_on_the_whole_bloom_and_visits_every_face_of_it() {
     let mut by_bloom: std::collections::BTreeMap<Face, Vec<(bool, f64)>> = std::collections::BTreeMap::new();
     for &f in &faces {
         let c = flora.view().cover.face(f).copied().expect("covered");
-        by_bloom.entry(f.bloom(side)).or_default().push((c.visits > 0, c.nectar));
+        by_bloom.entry(flora.view().cover.bloom_of(f)).or_default().push((c.visits > 0, c.nectar));
     }
     let mut visited_blooms = 0u64;
     let mut drunk: Vec<f64> = Vec::new();
@@ -1865,7 +1875,7 @@ fn a_sip_draws_on_the_whole_bloom_and_visits_every_face_of_it() {
 }
 
 /// **POLLINATION: a bloom is one flower to the eye and the nose.** The beacons over a sheet in
-/// flower in 3-face blooms: one flower beacon per bloom, its scent share the bloom's nectar
+/// flower in blooms of about 9 faces: one flower beacon per bloom, its scent share the bloom's nectar
 /// together over `nectar_full`, its power that share up to 1, and it stands on one of the
 /// bloom's faces. With the blooms off the same sheet gives one beacon per face.
 #[test]
@@ -1873,28 +1883,27 @@ fn a_vine_bloom_is_one_beacon_holding_its_faces_nectar() {
     let full = 1.0e-3;
     let nectar_full = 0.02;
     let mut counts = Vec::new();
-    for cluster_m in [0.75, 0.0] {
-        let (world, mut flora, faces) = vine_sheet(clustered_vines(cluster_m));
+    for per_bloom in [9.0, 0.0] {
+        let (world, mut flora, faces) = vine_sheet(clustered_vines(per_bloom));
         for (k, &f) in faces.iter().enumerate() {
             // Unequal flowers, so a share is the bloom's sum and not one face's.
             assert!(flora.set_spur(f, SpurPhase::Flower, full * (1.0 + (k % 3) as f64)), "fixture: a flower on {f:?}");
         }
         let fv = flora.view();
-        let side = fv.config.vine_bloom_side();
         let mut pools: std::collections::BTreeMap<Face, f64> = std::collections::BTreeMap::new();
         for &f in &faces {
-            *pools.entry(f.bloom(side)).or_default() += fv.cover.face(f).expect("covered").nectar;
+            *pools.entry(fv.cover.bloom_of(f)).or_default() += fv.cover.face(f).expect("covered").nectar;
         }
         let (list, scent) = crate::light::Beacons::build(&world.view(), &fv, nectar_full);
         let flowers: Vec<(usize, &crate::light::Beacon)> =
             list.iter().enumerate().filter(|(_, b)| b.kind == crate::light::BeaconKind::Flower).collect();
-        assert_eq!(flowers.len(), pools.len(), "cluster_m {cluster_m}: one beacon per bloom");
+        assert_eq!(flowers.len(), pools.len(), "faces_per_bloom {per_bloom}: one beacon per bloom");
         let mut shares: Vec<f64> = flowers.iter().map(|&(i, _)| scent[i]).collect();
         let mut want: Vec<f64> = pools.values().map(|p| p / nectar_full).collect();
         shares.sort_by(f64::total_cmp);
         want.sort_by(f64::total_cmp);
         for (got, w) in shares.iter().zip(&want) {
-            assert!((got - w).abs() <= 1e-12, "cluster_m {cluster_m}: a share is its bloom's nectar over nectar_full: {got} vs {w}");
+            assert!((got - w).abs() <= 1e-12, "faces_per_bloom {per_bloom}: a share is its bloom's nectar over nectar_full: {got} vs {w}");
         }
         for &(i, b) in &flowers {
             assert!((b.power - scent[i].min(1.0)).abs() <= 1e-12, "the power is the share up to 1");

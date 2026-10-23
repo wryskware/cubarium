@@ -468,7 +468,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
 
-**`flora.*`** (1189 rows)
+**`flora.*`** (1208 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -539,18 +539,20 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.bloomcrown.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
-| `flora.bloomcrown.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
-| `flora.bloomcrown.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
-| `flora.bloomcrown.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.bloomcrown.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
-| `flora.bloomcrown.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
-| `flora.bloomcrown.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
-| `flora.bloomcrown.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
-| `flora.bloomcrown.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
+| `flora.bloomcrown.fruit_per_s` | 0.00028 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 4.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
+| `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
+| `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.bloomcrown.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.bloomcrown.pollination_floor` | 0.2 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
+| `flora.bloomcrown.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
+| `flora.bloomcrown.fruit_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
 | `flora.bloomcrown.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.bloomcrown.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.bloomcrown.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.bloomcrown.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.bloomcrown.fruit_fall_seed_share` | 0.1 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.bloomcrown.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.bloomcrown.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.bloomcrown.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -664,7 +666,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.umbrellafrond.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.umbrellafrond.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.umbrellafrond.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.umbrellafrond.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.umbrellafrond.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.umbrellafrond.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.umbrellafrond.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -672,6 +674,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.umbrellafrond.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.umbrellafrond.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.umbrellafrond.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.umbrellafrond.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.umbrellafrond.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.umbrellafrond.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.umbrellafrond.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -785,7 +789,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.springturf.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.springturf.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.springturf.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.springturf.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.springturf.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.springturf.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.springturf.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -793,6 +797,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.springturf.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.springturf.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.springturf.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.springturf.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.springturf.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.springturf.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.springturf.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -906,7 +912,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.stonecushion.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.stonecushion.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.stonecushion.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.stonecushion.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.stonecushion.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.stonecushion.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.stonecushion.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -914,6 +920,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.stonecushion.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.stonecushion.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.stonecushion.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.stonecushion.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.stonecushion.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.stonecushion.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.stonecushion.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1027,7 +1035,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.velvetpad.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.velvetpad.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.velvetpad.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.velvetpad.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.velvetpad.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.velvetpad.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.velvetpad.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -1035,6 +1043,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.velvetpad.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.velvetpad.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.velvetpad.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.velvetpad.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.velvetpad.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.velvetpad.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.velvetpad.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1148,7 +1158,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.glowcap.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.glowcap.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.glowcap.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.glowcap.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.glowcap.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.glowcap.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.glowcap.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -1156,6 +1166,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.glowcap.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.glowcap.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.glowcap.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.glowcap.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.glowcap.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.glowcap.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.glowcap.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1269,7 +1281,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.vaulttree.fruit_drop_s` | 14400.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.vaulttree.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.vaulttree.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.vaulttree.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -1277,6 +1289,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.vaulttree.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.vaulttree.fruit_sight_m` | 2.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.vaulttree.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.vaulttree.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.vaulttree.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.vaulttree.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.vaulttree.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1390,7 +1404,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.lanternberry.fruit_drop_s` | 1800.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.lanternberry.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.lanternberry.pollination_floor` | 0.1 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.lanternberry.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -1398,6 +1412,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.lanternberry.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.lanternberry.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.lanternberry.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.lanternberry.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.lanternberry.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.lanternberry.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.lanternberry.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1511,7 +1527,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.siphonreed.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.siphonreed.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
-| `flora.siphonreed.flower_s` | 0.0 | s | [0, inf) | 0–3600 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
+| `flora.siphonreed.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.siphonreed.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.siphonreed.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.siphonreed.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
@@ -1519,6 +1535,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.siphonreed.fruit_seeds_in_gut` | (absent) | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.siphonreed.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
+| `flora.siphonreed.nectar_between_share` | 0.0 | fraction of the rate and the cap | [0, 1] | 0–0.5 | N | decision | BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none |
+| `flora.siphonreed.fruit_fall_seed_share` | 0.0 | fraction of fallen fruit organic | [0, 1] | 0–0.3 | N | decision | BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter |
 | `flora.siphonreed.night_bloom_scale` | 0.3 | fraction of the day rate | [0, 1] | 0–1 | N | decision | nectar and fruit made at night out of the night budget |
 | `flora.siphonreed.night_floor` | 0.2 | fraction of reserve cap | [0, 1] | 0–0.8 | N | decision | the reserve a stand keeps for dawn; the night budget spends only above it |
 | `flora.siphonreed.night_min_s` | 600.0 | s | [1, inf) | 60–3600 log | N | numerics | the night budget is spread over at least this long, so it stays bounded near dawn |
@@ -1592,7 +1610,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.fruit_s` | 240.0 | s | [0, inf) | yes | C | placeholder | fruit phase |
 | `flora.latticevine.spent_s` | 60.0 | s | [0, inf) | yes | C | placeholder | spent phase |
 | `flora.latticevine.nectar_per_face_s` | 0.0000005555555555555555 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
-| `flora.latticevine.cluster_m` | 0.75 | m (a bloom's side) | [0, inf) | 0–1.5 | - | decision | POLLINATION: the covered faces of one direction in one cube this wide are one bloom: they start together, pool their nectar, read as one flower and one visit pollinates them all; at or below one voxel every face flowers alone |
+| `flora.latticevine.faces_per_bloom` | 30.0 | covered faces | [0, inf) |  | - | decision | POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage: they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone |
+| `flora.latticevine.bloom_span_m` | 2.0 | m (a bloom's widest side) | [0, inf) | 1–4 | - | placeholder | POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone |
 | `flora.latticevine.fruit_per_face_s` | 0.000001388888888888889 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |

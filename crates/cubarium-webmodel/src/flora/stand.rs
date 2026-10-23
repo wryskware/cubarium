@@ -110,6 +110,17 @@ pub struct Flows {
     pub dead_wood: f64,
     /// Seep organic matter in (a fungus in the dark).
     pub seep: f64,
+    /// Fruit hung (`FloraLedger::fruit_made`, BLOOMCROWN-FRUIT).
+    pub fruit_made: f64,
+    /// Fruit fallen uneaten, all of it (`FloraLedger::fruit_fell`); its litter share is in
+    /// `litter`, its seed share in `sown`.
+    pub fruit_fell: f64,
+    /// The fallen crop's seed (`SpeciesConfig::fruit_fall_seed_share`, `FloraLedger::fruit_sown`):
+    /// to the stand's own zone's bank, not the litter.
+    pub sown: f64,
+    /// Crops set (a count) and the visits they set with (BLOOMCROWN-FRUIT budget lines).
+    pub crops_set: f64,
+    pub set_visits: f64,
 }
 
 /// Why a stand died in a step (the sim's `DeathCause`).
@@ -200,6 +211,11 @@ pub fn grow(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (F
         out.litter += f.litter;
         out.dead_wood += f.dead_wood;
         out.seep += f.seep;
+        out.fruit_made += f.fruit_made;
+        out.fruit_fell += f.fruit_fell;
+        out.sown += f.sown;
+        out.crops_set += f.crops_set;
+        out.set_visits += f.set_visits;
         if d.is_some() {
             // The substrate the step drew for the sub-steps it did not live through is still
             // gone from the pools: respired, as the step's unkept substrate is.
@@ -346,13 +362,16 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
             st.flower_left_s = sc.flower_s;
             st.visits = 0.0;
         } else {
+            out.crops_set += 1.0;
             set_crop(st, sc.fruit_cap.max(0.0));
         }
     }
+    // BLOOMCROWN-FRUIT: the trickle between flowerings (step.rs 4.4c, `nectar_between_share`).
     let open = sc.flower_s <= 0.0 || st.crop_phase == CropPhase::Flower;
-    if open && sc.nectar_per_s > 0.0 && (c.daylight > 0.0 || night_left.is_some()) && adult {
-        let room = (sc.nectar_cap - st.nectar).max(0.0);
-        let rate = if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
+    let nectar_share = if open { 1.0 } else { sc.nectar_between_share.clamp(0.0, 1.0) };
+    if nectar_share > 0.0 && sc.nectar_per_s > 0.0 && (c.daylight > 0.0 || night_left.is_some()) && adult {
+        let room = (nectar_share * sc.nectar_cap - st.nectar).max(0.0);
+        let rate = nectar_share * if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
         let make = (rate * dt).min(room).min(st.reserve.max(0.0)).min(night_left.unwrap_or(f64::INFINITY));
         if make > 0.0 {
             st.reserve -= make;
@@ -367,6 +386,8 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
         if st.flower_left_s <= 0.0 {
             st.reserve += std::mem::replace(&mut st.nectar, 0.0);
             let share = pollinated_share(sc.pollination_floor, sc.pollination_visits, st.visits);
+            out.crops_set += 1.0;
+            out.set_visits += st.visits;
             set_crop(st, share * sc.fruit_cap.max(0.0));
         }
     }
@@ -378,6 +399,7 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
             if make > 0.0 {
                 st.reserve -= cost * make;
                 st.fruit += make;
+                out.fruit_made += make;
                 st.to_make -= make;
                 if st.to_make <= 1e-15 {
                     st.to_make = 0.0;
@@ -387,7 +409,11 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
         }
         st.fruit_age_s += dt;
         let ended = if st.fruit_age_s >= sc.fruit_drop_s {
-            out.litter += std::mem::replace(&mut st.fruit, 0.0);
+            let o = std::mem::replace(&mut st.fruit, 0.0);
+            let seed = sc.fruit_fall_seed_share.clamp(0.0, 1.0) * o;
+            out.fruit_fell += o;
+            out.sown += seed;
+            out.litter += o - seed;
             true
         } else {
             !(st.fruit > 0.0) && !(st.to_make > 0.0)

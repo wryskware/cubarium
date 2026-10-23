@@ -124,7 +124,7 @@ fn colony(tune: impl Fn(&mut FloraConfig)) -> (World, Flora, VineId, Vec<Face>) 
     // Every face its own flower: these are statistics over 480 faces on their own clocks.
     // POLLINATION's blooms (faces flowering together, blooms independent, the same rate per
     // face) are `tests/vine_bloom.rs`.
-    c.latticevine.cluster_m = 0.0;
+    c.latticevine.faces_per_bloom = 0.0;
     tune(&mut c);
     let mut flora = Flora::new(c);
     let wf = |y: u32, z: u32| Face::new(WALL_X, y, z, FaceDir::NegX);
@@ -319,7 +319,11 @@ fn the_books_close_with_flowers_sipped_fruit_eaten_and_the_rest_fallen() {
 fn a_bloomcrown_holds_nectar_through_day_and_night_and_refills_at_night() {
     let day = DayClock { mode: DayMode::Cycle, length_min: 20.0, start_hour: 12.0, ..DayClock::default() };
     let mut w = world(12, 12, 6, &[], day);
-    let mut flora = Flora::new(FloraConfig::default());
+    // A bloomcrown with no flowering stage (its nectar all the time): BLOOMCROWN-FRUIT gave
+    // the shipped one a crop, so the fixture says so itself.
+    let mut c = FloraConfig::default();
+    c.bloomcrown.flower_s = 0.0;
+    let mut flora = Flora::new(c);
     let wood = flora.config().bloomcrown.wood_max;
     assert!(flora.apply(&w, Command::Seed { x: 5, z: 3, species: Species::Bloomcrown, wood }));
     let site = Site { x: 5, y: 2, z: 3 };

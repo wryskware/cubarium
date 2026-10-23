@@ -839,20 +839,19 @@ pub(crate) fn vine_patch(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64,
 
 /// **The flowers of the blooms `faces` belong to** (POLLINATION, Wrysk 2026-10-22: one bloom
 /// spans many faces and holds one pool): every face in flower holding nectar of each bloom
-/// ([`VineFace::bloom`] at the plant layer's [`cubarium_voxel_flora::FloraConfig::vine_bloom_side`]) any of
+/// ([`cubarium_voxel_flora::Cover::bloom_of`]) any of
 /// `faces` is in, with its nectar; each bloom once, in the order its first face comes in
 /// `faces`. With every face its own bloom, the faces in `faces` that hold nectar.
 pub(crate) fn bloom_flowers(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<(VineFace, f64)> {
-    let side = fv.config.vine_bloom_side();
     let mut seen: Vec<VineFace> = Vec::new();
     let mut out = Vec::new();
     for f in faces {
-        let b = f.bloom(side);
+        let b = fv.cover.bloom_of(f);
         if seen.contains(&b) {
             continue;
         }
         seen.push(b);
-        for slot in fv.cover.bloom_slots(f, side) {
+        for slot in fv.cover.bloom_slots(f) {
             if let Some(cf) = fv.cover.in_slot(slot)
                 && let Some(n) = spur_held(cf, SpurPhase::Flower)
             {
@@ -866,11 +865,10 @@ pub(crate) fn bloom_flowers(fv: &FloraView<'_>, faces: impl IntoIterator<Item = 
 /// The faces of `faces` one to a bloom (POLLINATION): the first of each, so a visit to them
 /// is one visit per bloom ([`cubarium_voxel_flora::Flora::visit_face`] visits the whole bloom).
 pub(crate) fn one_per_bloom(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<VineFace> {
-    let side = fv.config.vine_bloom_side();
     let mut seen: Vec<VineFace> = Vec::new();
     let mut out = Vec::new();
     for f in faces {
-        let b = f.bloom(side);
+        let b = fv.cover.bloom_of(f);
         if !seen.contains(&b) {
             seen.push(b);
             out.push(f);
@@ -1033,21 +1031,20 @@ pub(crate) fn brushed_flowers(
     let touching = vine_faces_touching(view, fv, now, shape, touch, |cf| cf.spur == SpurPhase::Flower);
     // POLLINATION: pollen is carried from a bloom, not a face: faces of the bloom it came
     // from bring nothing new, and a bloom it newly touches is visited once.
-    let side = fv.config.vine_bloom_side();
     let mut visited = Vec::new();
     let mut carries = carried;
     for &f in &touching {
         if body_face_gap(view, before, shape, f).is_some_and(|g| g <= touch) {
             continue;
         }
-        let bloom = Bloom::Vine(f.bloom(side));
+        let bloom = Bloom::Vine(fv.cover.bloom_of(f));
         if carried.is_some_and(|b| b != bloom) {
             visited.push(f);
         }
         carries = Some(bloom);
     }
     if carries.is_none() {
-        carries = touching.first().map(|&f| Bloom::Vine(f.bloom(side)));
+        carries = touching.first().map(|&f| Bloom::Vine(fv.cover.bloom_of(f)));
     }
     (one_per_bloom(fv, visited), carries)
 }
