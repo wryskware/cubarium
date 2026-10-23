@@ -102,6 +102,15 @@ impl Drop for Hook {
     }
 }
 
+/// The free camera put away after a reference was drawn through the same core: its
+/// picture-sized images are freed, so the next pass makes them again inside its fault scope,
+/// as the app's first free frame after today's view does. Without it a pass at the
+/// reference's size allocates nothing (the core keeps targets of an unchanged size) and a
+/// fail hook on them never fires.
+fn put_away(sink: &mut VoxelGpuSink<Offscreen>) {
+    sink.free_release(&mut FreeFlight::<()>::default()).unwrap();
+}
+
 /// One pass as the hosted presenter makes it: the fit's plan for `asked`, a frame of the
 /// planned size submitted and waited for. The plan, what the submit did, and the picture.
 fn pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32)) -> (Option<FitStep>, FreeSubmit, Option<Vec<u8>>) {
@@ -131,6 +140,7 @@ fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawi
     let Some(mut sink) = staged() else { return };
     let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
     assert_eq!(sink.free_plant_supersample(), 2, "the fixture supersamples its plants");
+    put_away(&mut sink);
     let px = u64::from(SIZE.0) * u64::from(SIZE.1);
     let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 16 * px);
     let mut flight = FreeFlight::<(u32, u32)>::default();
@@ -193,6 +203,7 @@ fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_a
     let _queues = preview_queues();
     let Some(mut sink) = staged() else { return };
     let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    put_away(&mut sink);
     let hook = Hook::set(&sink, |_, label, _| label == "core colour");
     let mut flight = FreeFlight::<(u32, u32)>::default();
     let mut faults = 0;
