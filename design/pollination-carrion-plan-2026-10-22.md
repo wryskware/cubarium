@@ -28,6 +28,10 @@ spare meat comes from the founding cohort ageing out together, plus a carrion sc
   (backlog §25).
 - **Bloomcrown fruit look (2026-10-22):** "sheet looks good. pointed plates." Swelling #3 and ripe #5 of
   `art/gen/runs/bloomcrown-fruit-2026-10-22/` (artbook `bloomcrown-fruit-*.png`); round plates out.
+- **The crown gives way (2026-10-23),** on the first in-game sheet (the pink crown stayed whole and hid the fruit):
+  "i think itd basically work and read better if some of the bloomcrown petals shrank or fell off. the crown just stays
+  the same in these and blocks visibility of the fruit". So after set the petals shrink and some fall, the fruit stands
+  clear above a small collar by ripe, and the crown grows back after the fruit falls (FRUIT-LOOK-2).
 - **Lifespans:** "lifespan shouldnt be identical for every individual.. there should be some natural variance."
   LIFESPAN-SPREAD carries this: a senescence-shaped draw, and founders with a steady population's ages.
 

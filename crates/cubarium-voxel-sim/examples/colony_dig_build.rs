@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --example colony_dig_build -- \
 //!   mode=quick|cost [config=FILE.toml] [set=PATH=VALUE ...] [seed=1] [threads=4]
-//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=6] [reps=3] [wall=timber|stone|earth]
+//!   [settle_s=20] [arrive_min=180] [minutes=60] [colonists=N] [reps=3] [wall=timber|stone|earth]
 //!   [min_den_m=0] (quick: the bank stands at least this far from every pack's den)
 //!   [out=DIR] [grown_cache=DIR|off]
 //! ```
@@ -17,7 +17,9 @@
 //!   vine fruit has reached its plateau and the first grown carcasses have made carrion), a **bank**: a shelter's footprint (the shipped
 //!   `fauna.settlement.dig.shelter`) where the ground rises above the doorstep's floor, its
 //!   inside and doorway designated to dig (three designations), a dump patch nearby (room for all its soil), a store in
-//!   front, `colonists` colonists (`Sim::spawn_colonist`) round it. When the digs are done the
+//!   front, `colonists` colonists (`Sim::spawn_colonist`; default the landing party knob
+//!   `fauna.settlement.landing.party`) round it, and the landing's provisions in the store
+//!   (LANDING-PROVISIONS: `Sim::provision_landing`, booked `landed_in`). When the digs are done the
 //!   shelter's blueprint is placed on the dug floor, its walls of `wall` (WALL-MATERIALS; the
 //!   knob `dig.shelter_wall`, stone, by default). The dug rock or spoil it needs beyond what the
 //!   dig brought to the store is **granted** into the store (booked `granted_in`, cells
@@ -159,7 +161,8 @@ fn main() -> Result<(), String> {
                 Some(w) => WallMaterial::from_name(w).ok_or(format!("no wall material {w} (timber, stone, earth)"))?,
                 None => sim.fauna().config().settlement.dig.shelter_wall,
             };
-            quick(&mut sim, &mut out, founded_tick, grow, arrive_min, num("minutes=", 60.0)? as u64, num("colonists=", 6.0)? as u32, wall, num("min_den_m=", 0.0)?)
+            let party = num("colonists=", f64::from(sim.landing_party()))? as u32;
+            quick(&mut sim, &mut out, founded_tick, grow, arrive_min, num("minutes=", 60.0)? as u64, party, wall, num("min_den_m=", 0.0)?)
         }
         "cost" => cost(&mut sim, &mut out, num("reps=", 3.0)? as usize),
         m => Err(format!("no mode {m}")),
@@ -402,6 +405,9 @@ fn quick(
             ids.push(id);
         }
     }
+    // LANDING-PROVISIONS: the party lands with its meals in its store.
+    let landed = sim.provision_landing(store, ids.len() as u32)?;
+    out.line(&format!("colony_dig_build: provisions: {:.1} org of meat for {} colonists (landed_in)", landed.organic, ids.len()));
     out.line(&format!(
         "colony_dig_build: start minute {arrive}: bank at x {} z {} floor {}: {} cells to dig in {:?}, dump {dump} of {} cells, store {store}, colonists {:?}",
         bank.x0,
@@ -576,6 +582,8 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
     let stone: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Rock).map(|(_, n)| n).sum());
     let spoil: u32 = st.stores.get(store).map_or(0, |s| s.lots.iter().filter_map(|h| h.stock.cell_count()).filter(|(m, _)| *m == Material::Soil).map(|(_, n)| n).sum());
     let wood: f64 = st.stores.get(store).and_then(|s| s.lot(LotKey::Bio(cubarium_voxel_colony::BioFood::Wood))).map_or(0.0, |h| h.stock.qty());
+    let meat: f64 = st.stores.get(store).and_then(|s| s.lot(LotKey::Bio(cubarium_voxel_colony::BioFood::Meat))).map_or(0.0, |h| h.stock.qty());
+    let hungry = ids.iter().filter(|id| sim.fauna().view().animal(**id).is_some_and(|a| a.eating)).count();
     let (built, cells) = building.and_then(|b| st.buildings.get(b)).map_or((0, 0), |b| (b.cells.iter().filter(|c| c.built).count(), b.cells.len()));
     // WALL-MATERIALS: its walls' wear (built cells), how many wore out (unbuilt, worn or air
     // again after being built), and whether it is raining.
@@ -619,13 +627,15 @@ fn line(sim: &Sim, store: u64, building: Option<u64>, ids: &[u64], fl: &Flushes)
         })
         .collect();
     format!(
-        "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} wear_mean={wear_mean:.5} wear_max={wear_max:.5} worn_out={worn_out} raining={raining} store_stone={stone} store_spoil={spoil} store_wood={wood:.3} loose_items={} loose_spoil={loose_spoil} backlog={} \
+        "alive={alive}/{} dug_rock={} dug_soil={} to_world={} built={built}/{cells} wear_mean={wear_mean:.5} wear_max={wear_max:.5} worn_out={worn_out} raining={raining} store_stone={stone} store_spoil={spoil} store_wood={wood:.3} store_meat={meat:.3} hungry={hungry} landed={:.1} eaten={:.1} loose_items={} loose_spoil={loose_spoil} backlog={} \
          flushes={} flushed_cells={} max_flush_cells={} max_flush_chunks={} max_flush_tick_ms={:.1} colony_res={:.2e} from_flora={:.2e} to_flora={:.2e} cells_off={} \
          colonist_deaths={colonist_deaths:?} jobs={jobs:?} blocked={blocked:?} open_reasons={open_reasons:?} idle_gates(id,state,eating,fear)={idle_gates:?} assignment={:?} routes={:?}",
         ids.len(),
         l.cells_from_world[Material::Rock as usize],
         l.cells_from_world[Material::Soil as usize],
         l.cells_to_world.iter().sum::<u64>(),
+        l.landed_in.organic,
+        l.eaten_out.organic,
         st.items.0.len(),
         st.pending.queue.len(),
         fl.n,

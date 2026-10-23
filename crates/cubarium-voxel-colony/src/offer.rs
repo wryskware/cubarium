@@ -10,6 +10,8 @@
 //! threat tracks, the flight's own rule: 1 on the work, 0 at `danger_radius_m`); **hunger** — its
 //! gut and reserve's reading (`crate::needs`, at least ½ with its eating latch on); **tiredness** —
 //! 1 while its lineage's rhythm says its hour to rest is near (the sleep job's own test), else 0.
+//! Hunger never weighs against **food work** (LANDING-PROVISIONS: a hunt, a butcher, a fruit
+//! gather, a haul of food), the way the hungry eat: it refuses other work only.
 //! Each is held against an allowance the order's dots buy: the knob's value at normal dots, plus
 //! `allow_per_dot` for each dot above normal (less for each below). Danger's allowance is scaled
 //! by the colonist's **bold** score through its lineage's temperament amplitude (`Mul`, the
@@ -117,7 +119,11 @@ pub(crate) fn reweigh(f: &crate::boundary::Frozen<'_>, me: &Seat) -> Option<Refu
     let d = f.state.designations.get(me.job.designation?)?;
     let goal = crate::assign::designation_goal(f.cx, f.state, &d.kind)?;
     let orders = f.knobs.orders;
-    let b = Weigher::of(f.cx, me).at(goal.at, orders.danger_radius_m, f.ring_m, quarry(f.cx, &me.body, &d.kind));
+    let mut b = Weigher::of(f.cx, me).at(goal.at, orders.danger_radius_m, f.ring_m, quarry(f.cx, &me.body, &d.kind));
+    // LANDING-PROVISIONS: hunger never refuses food work.
+    if crate::assign::feeds(f.cx, f.state, f.routes, &d.kind, me) {
+        b.hunger = 0.0;
+    }
     weigh(&orders, f.config, &me.body, d.priority, b)
 }
 

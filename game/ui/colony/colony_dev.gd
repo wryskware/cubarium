@@ -31,8 +31,11 @@ static func blueprint_payload(kind: String, at: Array, face: Array) -> Dictionar
 	return {"colony": {"op": "blueprint", "kind": kind, "at": at, "face": face}}
 
 
-## `n` colonists near `at`, metres.
-static func spawn_payload(at: Array, n: int) -> Dictionary:
+## A landing near `at`, metres: `n` colonists, or (`n` 0) the sim's landing party knob
+## (`fauna.settlement.landing.party`, LANDING-PROVISIONS), with their store and provisions.
+static func spawn_payload(at: Array, n: int = 0) -> Dictionary:
+	if n <= 0:
+		return {"colony": {"op": "spawn", "at": at}}
 	return {"colony": {"op": "spawn", "at": at, "n": n}}
 
 

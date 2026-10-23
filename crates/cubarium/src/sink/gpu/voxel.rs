@@ -1384,6 +1384,14 @@ impl VoxelGpuSink<GpuTarget> {
                 "a column walk in the shader"
             },
         );
+        if self.walk_plant_ms.2 > 0 {
+            let (walk, plants, frames) = self.walk_plant_ms;
+            eprintln!(
+                "cubarium voxel --sink gpu: walk {:.3} + plant pass {:.3} GPU ms/frame over {frames} redrawn frames",
+                walk / frames as f64,
+                plants / frames as f64,
+            );
+        }
         if self.figure_track.is_some() {
             let (ms, n) = self.figure_gpu();
             eprintln!(

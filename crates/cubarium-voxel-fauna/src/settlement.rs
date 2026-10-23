@@ -92,6 +92,31 @@ pub struct SettlementConfig {
     /// ORDERS-SIM-A: orders are offers (priority dots, take or refuse) and the drones that
     /// deliver them ([`OrderKnobs`]).
     pub orders: OrderKnobs,
+    /// LANDING-PROVISIONS: the landing party and the meals it brings ([`LandingKnobs`]).
+    pub landing: LandingKnobs,
+}
+
+/// **The landing** (LANDING-PROVISIONS; Wrysk, 2026-10-22: "shouldnt colonists land with enough
+/// provisions to get them through the first day or so? and id start with 3 tbh, but that can vary
+/// and depend on map size or adjust later"). Colonists arrive as a party with their store, and
+/// the store holds meals for the party: meat, the colony's staple (FOOD-STAPLE), sized from the
+/// colonist's own upkeep (`cubarium_voxel_colony::provisions`). The meat is an import, booked
+/// `landed_in` in the colony's books.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LandingKnobs {
+    /// Colonists a landing brings unless told otherwise. 3 (his pick). Scaling it with the map's
+    /// size would go here ("can vary and depend on map size"); not built.
+    pub party: u32,
+    /// World days (`DayClock::day_s`) of meals the landing's store holds for its party. 1.5
+    /// ("the first day or so"). 0: none.
+    pub provisions_days: f64,
+}
+
+impl Default for LandingKnobs {
+    fn default() -> LandingKnobs {
+        LandingKnobs { party: 3, provisions_days: 1.5 }
+    }
 }
 
 /// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
@@ -149,6 +174,7 @@ impl Default for SettlementConfig {
             dig: DigBuildConfig::default(),
             wood_meat: WoodMeatConfig::default(),
             orders: OrderKnobs::default(),
+            landing: LandingKnobs::default(),
         }
     }
 }

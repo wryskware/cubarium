@@ -658,6 +658,51 @@ pub fn place_store(fauna: &mut Fauna, at: [f64; 3], voxel_m: f64, capacity: f64)
     Ok(sid)
 }
 
+/// **LANDING-PROVISIONS: meat one colonist eats in a world day** of `day_s` seconds, organic
+/// units: its awake upkeep (`maintenance_per_s × body_max`) over the day, at its gut's yield of
+/// meat (`yield_by_food[Carrion]`). The awake-at-rest rate is the food budget's planning mean
+/// (`design/7_Research/colonist-food-2026-10-21/budget.md` §2: ~16 raw an hour): sleep's saving
+/// pays for the walking. Zero for a yield of zero.
+pub fn provisions_per_colonist(config: &cubarium_voxel_fauna::FaunaConfig, day_s: f64) -> f64 {
+    let phys = config.founder(cubarium_voxel_fauna::Founder::Colonist);
+    let y = phys.yield_by_food[cubarium_voxel_fauna::Food::Carrion.index()];
+    if !(y > 0.0) || !(day_s > 0.0) {
+        return 0.0;
+    }
+    (phys.core.maintenance_per_s * phys.core.body_max * day_s / y).max(0.0)
+}
+
+/// **LANDING-PROVISIONS: a landing's meals into store `store`** for a party of `party`
+/// colonists: `landing.provisions_days` world days of `day_s` seconds of
+/// [`provisions_per_colonist`], as meat (the colony's staple, FOOD-STAPLE) with the mineral and
+/// energy of the colonist lineage's own tissue (`n_tissue`, `energy_density`), at most the
+/// store's free organic room. It comes from off the world: booked `landed_in` (an import, apart
+/// from the dev grants). What it put in (zero for none). Between ticks only.
+pub fn provision(fauna: &mut Fauna, store: u64, party: u32, day_s: f64) -> Result<cubarium_voxel_flora::Taken, String> {
+    let config = fauna.config();
+    let days = config.settlement.landing.provisions_days.max(0.0);
+    let core = config.founder(cubarium_voxel_fauna::Founder::Colonist).core;
+    let want = provisions_per_colonist(config, day_s) * days * f64::from(party);
+    let mut state = state_mut(fauna)?;
+    if state.stores.get(store).is_none() {
+        return Err(format!("no store {store}"));
+    }
+    let organic = want.min(assign::store_room(&state, store, None, stock::Measure::Organic).max(0.0));
+    if !(organic > 0.0) {
+        return Ok(cubarium_voxel_flora::Taken::default());
+    }
+    let taken = cubarium_voxel_flora::Taken { organic, mineral: core.n_tissue.max(0.0) * organic, energy: core.energy_density.max(0.0) * organic };
+    let id = state.ids.take();
+    state.ledger.landed(taken);
+    let meat = Stock::bio(BioFood::Meat, taken);
+    let s = state.stores.get_mut(store).expect("checked");
+    match s.lots.binary_search_by_key(&meat.key(), |h| h.stock.key()) {
+        Ok(k) => s.lots[k].stock.merge(meat).expect("one key"),
+        Err(k) => s.lots.insert(k, Held { id, stock: meat }),
+    }
+    Ok(taken)
+}
+
 /// **Dev op: a generic cell op with no job** (tests, the quick): `cell` (x wrapped) from
 /// `expect` to `to`, queued for the next flush. A solid `to` is filled from loose item `supply`
 /// (moved into the op; it must be cells of `to`). Its op id (a `CellBusy` is refused at once,

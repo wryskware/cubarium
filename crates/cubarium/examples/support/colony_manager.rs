@@ -633,6 +633,7 @@ impl Driver {
         for (name, t) in [
             ("held", held.taken),
             ("granted_in", ledger.granted_in),
+            ("landed_in", ledger.landed_in),
             ("from_flora", ledger.from_flora),
             ("to_flora", ledger.to_flora),
             ("eaten_out", ledger.eaten_out),

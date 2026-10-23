@@ -1420,16 +1420,25 @@ fn fullscreen(
         label: Some("fullscreen"),
         source: wgpu::ShaderSource::Wgsl(Shader::Fullscreen.runtime_source().into()),
     });
-    let source = shader.runtime_source();
-    let owned_constants = shader.runtime_constants(spec)?;
+    // WGPU-WALK-GAP diagnostic: an offline-optimised module in place of the WGSL, when one
+    // is supplied (`shader::spirv_override`); it has no overrides left to set.
+    // SHADER-INLINE: an inlined module is specialised already and sets no constants either.
+    let spirv = super::shader::spirv_override(shader, spec);
+    let (fragment, set_constants) = match spirv {
+        Some(words) => (
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(shader.name()),
+                source: wgpu::ShaderSource::SpirV(words.into()),
+            }),
+            false,
+        ),
+        None => gpu.fragment_module(shader, spec),
+    };
+    let owned_constants = if set_constants { shader.runtime_constants(spec)? } else { Vec::new() };
     let constants: Vec<_> = owned_constants
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
-    let fragment = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(shader.name()),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     let targets: Vec<_> = formats
         .iter()
         .map(|&format| {

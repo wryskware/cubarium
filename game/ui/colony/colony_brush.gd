@@ -47,6 +47,10 @@ var target := {}
 ## The last stroke's outcome: the payload sent ({} when none), the reply, a hint ("" none).
 var last_payload := {}
 var last_reply = null
+## ORDERS-UI-LIVE-5: the last stroke's ticket (−1 none) and what its take said: "pending" until
+## it is taken, then "ready" or "lost: <why>" ("" before any stroke).
+var last_ticket := -1
+var last_state := ""
 var hint := ""
 ## Strokes sent and not yet answered: {"ticket", "payload", "cells", "radius"}. The HUD draws
 ## their footprints as the stroke's pending intent until each reply lands.
@@ -144,12 +148,16 @@ func poll() -> void:
 			"ready":
 				var reply = r["reply"]
 				last_reply = reply
+				if int(f["ticket"]) == last_ticket:
+					last_state = "ready"
 				if reply is Dictionary and reply.has("ok") and not bool(reply["ok"]):
 					_say(Words.hint("refused", {"why": str(reply.get("error", "?"))}))
 					_outcomes.append({"key": "refused", "payload": f["payload"], "reply": reply})
 				else:
 					_outcomes.append({"key": "landed", "payload": f["payload"], "reply": reply})
 			_:
+				if int(f["ticket"]) == last_ticket:
+					last_state = "lost: %s" % str(r.get("why", "unknown"))
 				_outcomes.append({"key": "lost", "what": "stroke", "why": str(r.get("why", "unknown")),
 					"kind": str(f["payload"]["colony"].get("kind", ""))})
 	in_flight = keep
@@ -165,6 +173,8 @@ func take_outcomes() -> Array:
 ## Forget everything in flight (a new world: its answers belong to the old one).
 func forget() -> void:
 	cancel()
+	if last_state == "pending":
+		last_state = "forgotten"
 	in_flight = []
 	_outcomes = []
 
@@ -233,7 +243,9 @@ func _commit() -> Dictionary:
 	var sent := payload()
 	last_payload = sent
 	last_reply = null
-	in_flight.append({"ticket": session.edit_send(sent), "payload": sent, "cells": cells.duplicate(true), "radius": radius})
+	last_ticket = session.edit_send(sent)
+	last_state = "pending"
+	in_flight.append({"ticket": last_ticket, "payload": sent, "cells": cells.duplicate(true), "radius": radius})
 	cancel()
 	return sent
 

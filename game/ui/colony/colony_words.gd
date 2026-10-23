@@ -29,6 +29,7 @@ const LINES := {
 	# An open order with nothing wrong (its mark's hover line).
 	"open": "The {kind} order is open. Nobody has taken it yet.",
 	"claimed": "{who} is on the {kind} order.",
+	"waiting": "The {kind} order is waiting: {why}.",
 	# A colonist's own mark, when its job (not an order) is stuck.
 	"colonist_impossible": "{who} is stuck: {why}.",
 	# A reply from the sim that will never come (not a refusal: the edit may have applied, and
@@ -188,4 +189,4 @@ static func hint(key: String, fields := {}) -> String:
 static func _reason_table(key: String) -> String:
 	if key.begins_with("lost_"):
 		return "lost"
-	return "impossible" if key == "colonist_impossible" else key
+	return "impossible" if key in ["colonist_impossible", "waiting"] else key

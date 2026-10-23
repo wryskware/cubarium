@@ -187,6 +187,8 @@ fn species_rows() -> Vec<Row> {
         r("clonal_share", "fraction of packages", fraction, "runner/rhizome share").search(0.0, 1.0).grade("C").prov("tuned"),
         r("spore_tries", "tries", Range::at_least(1.0), "a spore package's landing attempts").evolve().grade("C").prov("tuned"),
         r("seed_mass", "minimum packages", Range::at_least(1.0), "seed size and lottery weight").evolve().grade("D"),
+        r("fellable", "role (true / false)", finite, "standing stands may receive colony fell orders")
+            .optional().grade("N").prov("decision: FELLABLE-FLAG, HUD owner's interim role call, 2026-10-22"),
         r("overtop_per_check", "probability per check", fraction, "a seedling comes up through a ground cover overtop_covers allows")
             .evolve().grade("C").prov("tuned"),
         // A list of species names, not a number: the row documents it, and no numeric
@@ -361,7 +363,7 @@ fn vine_rows() -> Vec<Row> {
         r("spent_s", "s", nonneg, "spent phase").evolve().grade("C"),
         r("nectar_per_face_s", "org-units/s per reference face", nonneg, "long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle)")
             .scale(area).evolve().log().grade("C"),
-        r("faces_per_bloom", "covered faces", nonneg, "POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage: they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone")
+        r("faces_per_bloom", "covered faces", nonneg, "POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone")
             .prov("decision"),
         r("bloom_span_m", "m (a bloom's widest side)", nonneg, "POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone")
             .search(1.0, 4.0),

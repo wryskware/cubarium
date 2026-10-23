@@ -257,6 +257,17 @@ impl Resident {
         slot.get_or_init(|| device.create_shader_module(descriptor))
             .clone()
     }
+    /// A module the WGSL key cannot name (an inlined naga module): cached under `key`.
+    pub fn shader_keyed(
+        &self,
+        device: &wgpu::Device,
+        key: String,
+        descriptor: wgpu::ShaderModuleDescriptor<'_>,
+    ) -> wgpu::ShaderModule {
+        let slot = entry(&self.shaders, format!("\0{key}"));
+        slot.get_or_init(|| device.create_shader_module(descriptor))
+            .clone()
+    }
     pub fn group(
         &self,
         device: &wgpu::Device,
@@ -412,6 +423,13 @@ fn payload<'a>(key: &str, bytes: &'a [u8]) -> Option<&'a [u8]> {
     (bytes.get(20..52)? == Sha256::digest(blob).as_slice()).then_some(blob)
 }
 
+/// The disk cache's file name and envelope key: wgpu's adapter key, extended with the
+/// shader inlining setting when it is on (SHADER-INLINE), so pipelines built from inlined
+/// modules never share a file with ones built from the WGSL as written.
+pub(crate) fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
+    Some(wgpu::util::pipeline_cache_key(info)? + &crate::wgpu_backend::shader::inline_cache_suffix())
+}
+
 pub(crate) struct Disk {
     pub cache: wgpu::PipelineCache,
     path: Option<PathBuf>,
@@ -433,7 +451,7 @@ impl Disk {
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
-        let key = wgpu::util::pipeline_cache_key(info)?;
+        let key = disk_key(info)?;
         if let Some(directory) = &directory {
             remove_stale_temps(directory, std::time::SystemTime::now());
         }
@@ -635,7 +653,7 @@ mod tests {
             saved.written && saved.bytes > 0,
             "acceptance requires a disk-cache adapter"
         );
-        let key = wgpu::util::pipeline_cache_key(&gpu.adapter.get_info()).unwrap();
+        let key = disk_key(&gpu.adapter.get_info()).unwrap();
         let path = directory.path.join(&key);
         drop(gpu);
         let valid = std::fs::read(&path).unwrap();
@@ -736,7 +754,7 @@ mod tests {
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
         let expected = render(&gpu);
         assert!(save(&gpu).unwrap().written);
-        let key = wgpu::util::pipeline_cache_key(&gpu.adapter.get_info()).unwrap();
+        let key = disk_key(&gpu.adapter.get_info()).unwrap();
         let path = directory.path.join(&key);
         drop(gpu);
         let previous = std::fs::read(&path).unwrap();

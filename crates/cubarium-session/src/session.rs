@@ -2150,8 +2150,8 @@ fn colony_paint(
     let mut orders = Vec::new();
     match kind {
         BrushKind::Fell => {
-            // BRUSH-TARGET: the verb comes from the target only (a standing stand that is not a
-            // ground cover); who can take the order is assignment's business.
+            // BRUSH-TARGET: the verb comes from a standing stand carrying the fellable role;
+            // who can take the order is assignment's business.
             let mut stands: Vec<_> = sim
                 .flora()
                 .view()
@@ -2288,7 +2288,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
     let on_top = face.is_none_or(|f| f == 1);
     let picked = stand
         .and_then(|id| flora.stands.iter().find(|s| s.id == id))
-        .or_else(|| flora.stand_at(site).filter(|_| on_top));
+        .or_else(|| flora.stand_at(site).or_else(|| flora.fungus_at(site)).filter(|_| on_top));
     if let Some(st) = picked {
         let (id, site) = (st.id, st.site);
         reply.target = T::Stand;
@@ -2342,7 +2342,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                 DesignateKind::Gather => orders.push(K::Gather { sites }),
                 DesignateKind::Fell => {
                     // BRUSH-REASON: the brush's fell rule (`fell::target`: a standing stand that
-                    // is not a ground cover), so a box over a forest leaves the turf.
+                    // carries the fellable role), shared with paint and jobs_at.
                     let mut stands: Vec<_> = sim
                         .flora()
                         .view()
@@ -2389,6 +2389,8 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Spawn { at, n } => {
+            // LANDING-PROVISIONS: the landing party knob unless told otherwise.
+            let n = n.unwrap_or_else(|| sim.landing_party());
             let c = sim.world().config();
             if !at.iter().all(|v| v.is_finite())
                 || at[0] < 0.0
@@ -2426,12 +2428,18 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             // ORDERS-UI-LIVE: colonists arrive with their store, as the quicks place it (at the
             // first colonist, `settlement.store_organic`): without one no drone can fly an
             // order out (`Undelivered::NoDroneOrigin`) and the app has no other way to make one.
-            if let Some(id) = first.filter(|_| colony::designate::drone_origin(&colony::state(sim.fauna())).is_none()) {
+            let mut store = colony::state(sim.fauna()).stores.0.iter().map(|s| s.id).min();
+            if let Some(id) = first.filter(|_| store.is_none()) {
                 let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied();
                 if let Some(a) = a {
                     let (v, cap) = (sim.world().config().voxel_m, sim.fauna().config().settlement.store_organic);
-                    colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?;
+                    store = Some(colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
                 }
+            }
+            // LANDING-PROVISIONS: the landing brings its party's meals, into the store it made
+            // (or the colony's first store, the drones' origin, when one stands already).
+            if let Some(store) = store.filter(|_| count > 0) {
+                sim.provision_landing(store, count)?;
             }
             Ok((first, count, Vec::new()))
         }
