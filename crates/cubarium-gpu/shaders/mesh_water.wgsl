@@ -10,12 +10,13 @@
 // image depth-tested against the terrain: the mesh primary's own depth buffer, or (the ray
 // primary) a fresh one with each fragment behind the core's view depth dropped.
 //
-// The visibility texel (rgba16uint, a sample), as the terrain's:
+// The visibility texel (rgba16uint on rings, rgba32uint on a torus, a sample), as the terrain's:
 //   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
 //   w:    1 (met water; 0 none) | k << 1 (the core's face numbering) | (rows - 1) << 4 (a top
-//         face's height in its cell, rows of S) | (lap + 128) << 8
+//         face's height in its cell, rows of S) | (lap + 128) << 8; on a torus the high
+//         bits hold the laps' slot in x and z (`rcLapsOf`), as the terrain's
 // Depth is reversed (1 near, 0 far).
 
 struct RasterCam {
@@ -25,7 +26,8 @@ struct RasterCam {
 @group(0) @binding(0) var<uniform> rc: RasterCam;
 
 struct Lap {
-    lap: vec4<f32>,      // x: which copy of the ring, whole laps of x
+    lap: vec4<f32>,      // x: which copy of the ring, whole laps of x; on a torus y: whole laps
+                         // of z, z: the pair's slot (`mesh_core::Laps::slot`)
 }
 @group(1) @binding(0) var<uniform> lapU: Lap;
 
@@ -43,6 +45,8 @@ struct WaterK {
 
 // The ray primary: test each fragment against the core's view depth.
 override RAY_DEPTH: bool = false;
+// WRAP-RENDER: the world wraps in z (a torus; `world.wgsl`'s, which this module does not import).
+override WRAP_Z: bool = false;
 
 struct WOut {
     @builtin(position) pos: vec4<f32>,
@@ -68,7 +72,8 @@ fn vs(@builtin(vertex_index) vi: u32) -> WOut {
     let q = wq[qi];
     var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
     let uv = corners[vi % 6u];
-    let c = mwCellOf(q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    var c = mwCellOf(q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    if (WRAP_Z) { c.z += lapU.lap.y * rc.info.w; }
     let s = wk.k.x;
     let lo = f32((q.y >> 3u) & 31u) / s;
     let hi = f32((q.y >> 8u) & 31u) / s;
@@ -113,11 +118,15 @@ fn fs(i: WOut) -> @location(0) vec4<u32> {
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
     let lap = i32(lapU.lap.x);
-    let local = i.p - (mwCellOf(i.q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0));
+    var origin = mwCellOf(i.q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
+    if (WRAP_Z) { origin.z += lapU.lap.y * rc.info.w; }
+    let local = i.p - origin;
     let fu = clamp(local[ua], 0.0, 0.999);
     let fv = clamp(local[va], 0.0, 0.999);
     let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
     let rows = (i.q.y >> 8u) & 31u;
     let plane = select(0u, (max(rows, 1u) - 1u) & 15u, k == 1u);
-    return vec4(i.q.x & 0xFFFFu, i.q.x >> 16u, at, 1u | (k << 1u) | (plane << 4u) | (u32(lap + 128) << 8u));
+    var lapBits = u32(lap + 128) << 8u;
+    if (WRAP_Z) { lapBits = u32(lapU.lap.z) << 8u; }
+    return vec4(i.q.x & 0xFFFFu, i.q.x >> 16u, at, 1u | (k << 1u) | (plane << 4u) | lapBits);
 }

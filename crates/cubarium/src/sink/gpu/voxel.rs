@@ -388,6 +388,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let textures_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms;
         let species = SpeciesFaces::of(&textures);
         let mut renderer = VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?;
+        renderer.set_walk_skip(cfg.render.walk_skip);
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -434,7 +435,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             l.worker = SkyWorker::spawn_on(gpu.clone(), cfg.light.sky_bake_cell_steps);
         }
         Ok(VoxelGpuSink {
-            figure_track: models_on.then(|| FigureTrack::new(cfg.figures.clone(), params.width)),
+            figure_track: models_on.then(|| {
+                FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
+            }),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
@@ -508,6 +511,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut next = VoxelRenderer::with_pipelines(&self.gpu, p, &textures, self.renderer.pipelines())?;
         next.inherit_atmosphere(&self.renderer);
         next.set_sky_lift(self.renderer.sky_lift());
+        next.set_walk_skip(self.renderer.walk_skip());
         self.packer.glyphs = vec![0; p.glyph_bytes()];
         let used = appearance::atlas_len(p.s, p.rise);
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
@@ -2164,11 +2168,11 @@ impl Packer {
                 current: false,
                 bake: true,
                 worker: SkyWorker::spawn(),
-                canopy: Canopy::new(p.width, p.depth),
+                canopy: Canopy::new(p.width, p.depth).wrapping_z(p.wrap_z),
                 canopy_plane: vec![0; p.canopy_bytes()],
                 canopy_key: 0,
-                glow: Glow::new(p.width, p.height, p.depth),
-                glow_set: GlowSet::new(p.width, p.height, p.depth),
+                glow: Glow::new(p.width, p.height, p.depth).wrapping_z(p.wrap_z),
+                glow_set: GlowSet::new(p.width, p.height, p.depth).wrapping_z(p.wrap_z),
                 emission,
                 emitters: Vec::new(),
                 stand_emitters: Vec::new(),
@@ -2391,7 +2395,7 @@ impl Packer {
             if self.light.as_ref().is_some_and(|l| l.emission.on) {
                 let c = view.config;
                 self.figure_emitters =
-                    figure::emitters(&self.figure_models, &self.figure_specs, c.width, c.height, c.depth);
+                    figure::emitters_in(&self.figure_models, &self.figure_specs, c.width, c.height, c.depth, c.wrap().wrap_z);
             }
             lap!("figures");
         }
@@ -2664,12 +2668,14 @@ impl Packer {
             let full = flora.config.latticevine.nectar_per_flower();
             for f in flora.cover.flowers() {
                 let (ox, oy, oz) = f.face.dir.offset();
-                let (y, z) = (i64::from(f.face.y) + oy, i64::from(f.face.z) + oz);
-                if y < 0 || y >= i64::from(h) || z < 0 || z >= i64::from(c.depth) {
+                let y = i64::from(f.face.y) + oy;
+                // WRAP-RENDER: z wraps on a torus (`Wrap::z`), ends on a ring.
+                let Some(z) = c.wrap().z(i64::from(f.face.z) + oz) else { continue };
+                if y < 0 || y >= i64::from(h) {
                     continue;
                 }
                 let x = (i64::from(f.face.x) + ox).rem_euclid(i64::from(w)) as u32;
-                let cell = VoxelStaging::index(w, h, x, y as u32, z as u32) as u32;
+                let cell = VoxelStaging::index(w, h, x, y as u32, z) as u32;
                 let fill = if full > 0.0 { (f.nectar / full).clamp(0.0, 1.0) } else { 1.0 };
                 let e = self.ease_fill.entry(cell).or_insert(0.0);
                 *e = e.max(fill);
@@ -3836,6 +3842,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         width: proj.width,
         height: proj.height,
         depth: proj.depth,
+        wrap_z: cfg.sim.world.wrap().wrap_z,
         raster_w: u32::from(proj.raster_w),
         raster_h: u32::from(proj.raster_h),
         haze: cfg.haze,
@@ -3874,6 +3881,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         trunk_shade: cpu::TRUNK_SHADE,
         trunk_light_at: cpu::TRUNK_LIGHT_AT,
         lit: cfg.lighting == Lighting::Lit,
+        torus_haze_full_worlds: cfg.light.torus_haze_full_worlds,
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),
         light_levels: cfg.light.levels,

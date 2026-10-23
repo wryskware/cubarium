@@ -350,6 +350,8 @@ pub struct FreeFlight<M> {
     delivered: Option<u64>,
     probe_serial: u64,
     pick_floor: u64,
+    /// FREE-CAM-OOM: how its frames fit the device's memory.
+    pub fit: FreeFit,
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -366,6 +368,7 @@ impl<M> Default for FreeFlight<M> {
             delivered: None,
             probe_serial: 0,
             pick_floor: 0,
+            fit: FreeFit::default(),
         }
     }
 }
@@ -400,6 +403,127 @@ impl<M> FreeFlight<M> {
     }
 }
 
+/// FREE-CAM-OOM: the picture scales tried after an allocation failure, largest first (each
+/// side times this; the app stretches the picture over the view).
+pub const FIT_SCALES: [f32; 4] = [0.75, 0.5, 1.0 / 3.0, 0.25];
+
+/// The steps of [`FreeFit`]: full settings, the plants without supersampling, each of
+/// [`FIT_SCALES`] (plants without supersampling too), then nothing.
+const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
+
+/// **FREE-CAM-OOM: how the free camera fits the device's memory.** A frame whose allocations
+/// fail (out of memory, or anything else its recording raised) is not submitted: the
+/// core's targets made for it are dropped, the step is marked as failing at that many
+/// pixels, and the next frame tries the next step:
+///
+/// 1. the configured settings at the asked size (the normal case: the picture unchanged);
+/// 2. the plants' visibility without supersampling (their edges stepped at the picture's
+///    pixels instead of antialiased 2x2);
+/// 3. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 2 (softer:
+///    the app stretches it over the view);
+/// 4. nothing: no frame is drawn and the last one shown stays.
+///
+/// A step that draws is kept for that size. A new size starts again at step 1, skipping the
+/// steps already known to fail at as many pixels or fewer, so a window dragged through
+/// sizes that do not fit does not try them each again. [`FreeFit::reset`] (the free
+/// camera put away) forgets what failed.
+#[derive(Clone, Debug, Default)]
+pub struct FreeFit {
+    asked: Option<(u32, u32)>,
+    step: usize,
+    /// Per step, the fewest pixels it failed to draw at.
+    failed_at: [Option<u64>; FIT_STEPS],
+    /// Allocation faults so far, and the steps whose first use was logged.
+    faults: u64,
+    logged: u32,
+}
+
+/// What a [`FreeFit`] step draws: the picture's size and the plants' supersample cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FitStep {
+    pub size: (u32, u32),
+    pub plant_cap: Option<u32>,
+}
+
+impl FreeFit {
+    fn scale_of(step: usize) -> f32 {
+        if step < 2 { 1.0 } else { FIT_SCALES[step - 2] }
+    }
+
+    fn step_size(asked: (u32, u32), step: usize) -> (u32, u32) {
+        let k = Self::scale_of(step);
+        (((asked.0 as f32 * k).round() as u32).max(1), ((asked.1 as f32 * k).round() as u32).max(1))
+    }
+
+    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32) -> bool {
+        // Step 2 is step 1 again when the plants are not supersampled.
+        if step == 1 && plants_full <= 1 {
+            return true;
+        }
+        let (w, h) = Self::step_size(asked, step);
+        self.failed_at[step].is_some_and(|px| u64::from(w) * u64::from(h) >= px)
+    }
+
+    /// What to draw `asked` with (`None`: nothing fits), the plants supersampled
+    /// `plants_full` as configured (0: not known yet).
+    pub fn plan(&mut self, asked: (u32, u32), plants_full: u32) -> Option<FitStep> {
+        if self.asked != Some(asked) {
+            self.asked = Some(asked);
+            self.step = 0;
+        }
+        while self.step < FIT_STEPS - 1 && self.known_failing(asked, self.step, plants_full) {
+            self.step += 1;
+        }
+        (self.step < FIT_STEPS - 1).then(|| FitStep {
+            size: Self::step_size(asked, self.step),
+            plant_cap: (self.step > 0).then_some(1),
+        })
+    }
+
+    /// The plan's step failed to draw `drawn` (its size): the next one is tried. Returns the
+    /// line to log, once for each step a run first falls back to.
+    pub fn failed(&mut self, drawn: (u32, u32), fault: &cubarium_gpu::wgpu_backend::memory::GpuFault) -> Option<String> {
+        self.faults += 1;
+        let px = u64::from(drawn.0) * u64::from(drawn.1);
+        let at = &mut self.failed_at[self.step.min(FIT_STEPS - 1)];
+        *at = Some(at.map_or(px, |p| p.min(px)));
+        let failed = self.step;
+        self.step = (self.step + 1).min(FIT_STEPS - 1);
+        let next = match self.step {
+            1 => "the plants without supersampling".to_string(),
+            s if s < FIT_STEPS - 1 => {
+                let (w, h) = self.asked.map_or(drawn, |a| Self::step_size(a, s));
+                format!("the picture at {w}x{h}, stretched over the view")
+            }
+            _ => "no frames (the last one stays) until the view is resized or the free camera turned off and on".to_string(),
+        };
+        let first = self.logged & (1 << failed) == 0;
+        self.logged |= 1 << failed;
+        first.then(|| format!("cubarium free camera: {fault} at {}x{} (step {}); drawing {next} from now on", drawn.0, drawn.1, failed + 1))
+    }
+
+    /// Forget what failed (the free camera put away: memory may have been freed since).
+    pub fn reset(&mut self) {
+        let (faults, logged) = (self.faults, self.logged);
+        *self = Self { faults, logged, ..Self::default() };
+    }
+
+    /// The plants' supersample cap of the step in use (`None`: as configured).
+    pub fn plant_cap(&self) -> Option<u32> {
+        (self.step > 0).then_some(1)
+    }
+
+    /// Allocation faults so far.
+    pub fn faults(&self) -> u64 {
+        self.faults
+    }
+
+    /// The step in use (0: full settings, the last: nothing drawn).
+    pub fn step(&self) -> usize {
+        self.step
+    }
+}
+
 /// What [`VoxelGpuSink::free_submit`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeSubmit {
@@ -422,6 +546,11 @@ pub struct FreeSubmit {
     pub probed: bool,
     /// The submitted frame's tag (FIGURE-PICK: its picks are handed back with it).
     pub tag: u64,
+    /// FREE-CAM-OOM: the frame's allocations failed (or something else it raised): nothing
+    /// was submitted, the core's targets were dropped and [`FreeFlight::fit`] stepped down;
+    /// and whether it was out of memory.
+    pub faulted: bool,
+    pub out_of_memory: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
 }
@@ -499,7 +628,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             flight.flight.clear();
         }
         if flight.ring.is_none() {
-            flight.ring = Some((cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING)?, size));
+            // FREE-CAM-OOM: its buffers made in a fault scope too (a refused one is never mapped).
+            let (ring, fault) = self.gpu.scoped(|| cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING));
+            if let Some(fault) = fault {
+                return Ok(self.free_fault(flight, size, fault, at));
+            }
+            flight.ring = Some((ring?, size));
         }
         if !flight.ring.as_ref().unwrap().0.can_submit() {
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
@@ -566,6 +700,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let (core, _) = self.core.as_mut().unwrap();
+        // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
+        core.cap_plant_supersample(flight.fit.plant_cap());
+        // FREE-CAM-OOM: the frame is recorded in a fault scope, closed before anything is
+        // submitted: a failed allocation (or anything else it raised) leaves the frame
+        // unsubmitted instead of handing invalid objects on (`free_fault`).
+        let scope = self.gpu.fault_scope();
         let mut encoder = self.gpu.encoder("free camera");
         if let Some(tiles) = &patch {
             use cubarium_gpu::wgpu_backend::render_core::TerrainChange;
@@ -592,22 +732,49 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the async frame reads nothing back (the core's own bring-up would read the volume
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
-        out.remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
-        core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
-        let texture = core.resolved().context("the render core resolved nothing")?;
+        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look);
+        let recorded = remesh.and_then(|r| {
+            out.remesh = r;
+            core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
+        });
+        // Its timing slot is taken once recorded whole (given back if it is not submitted).
+        let timed = recorded.is_ok();
         let tag = flight.next;
-        // ASTRA D4: the pick under the cursor read in this frame's own submission.
-        let probed = match flight.probe {
-            Some(p) if p.size == size => {
-                let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
-                flight.probe_serial += 1;
-                core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+        let mut scope = Some(scope);
+        let mut fault = None;
+        let mut probed = false;
+        let sent = match recorded.and_then(|()| core.resolved().context("the render core resolved nothing")) {
+            Err(e) => Err(e),
+            Ok(texture) => {
+                // ASTRA D4: the pick under the cursor read in this frame's own submission.
+                probed = match flight.probe {
+                    Some(p) if p.size == size => {
+                        let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
+                        flight.probe_serial += 1;
+                        core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+                    }
+                    _ => false,
+                };
+                flight.ring.as_mut().unwrap().0.submit_checked(&self.gpu, encoder, texture, tag, || {
+                    fault = scope.take().and_then(|s| s.end());
+                    match &fault {
+                        Some(f) => Err(anyhow::anyhow!("{f}")),
+                        None => Ok(()),
+                    }
+                })
             }
-            _ => false,
         };
-        let sent = flight.ring.as_mut().unwrap().0.submit(&self.gpu, encoder, texture, tag);
+        if let Some(s) = scope.take() {
+            fault = fault.or(s.end());
+        }
         if let Some(probes) = &mut flight.probes {
             if matches!(sent, Ok(true)) { probes.arm() } else { probes.discard_recorded() }
+        }
+        if let Some(fault) = fault {
+            if timed {
+                core.timed_discarded();
+            }
+            return Ok(self.free_fault(flight, size, fault, at));
         }
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
@@ -650,6 +817,40 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         };
         let n = if wait { ring.drain_rows(&gpu, &mut each)? } else { ring.poll_rows(&gpu, &mut each)? };
         Ok(n)
+    }
+
+    /// FREE-CAM-OOM: a free frame at `size` raised `fault` while it was made: nothing of it
+    /// was submitted. Everything the core sized by the picture is dropped (nothing made then
+    /// is drawn with), the bricks are rebuilt whole with the next upload (a patch recorded
+    /// into the frame was lost with it), and the flight's fit steps down
+    /// ([`FreeFit::failed`]; its first fall to each step is logged).
+    fn free_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        flight.bricks_at = None;
+        if let Some(line) = flight.fit.failed(size, &fault) {
+            eprintln!("{line}");
+        }
+        FreeSubmit { faulted: true, out_of_memory: fault.out_of_memory(), wall_ms: at.elapsed().as_secs_f64() * 1e3, ..FreeSubmit::default() }
+    }
+
+    /// The render core's plants' supersample as configured (0: no core yet).
+    pub fn free_plant_supersample(&self) -> u32 {
+        self.core.as_ref().map_or(0, |(c, _)| c.plant_supersample().1)
+    }
+
+    /// FREE-CAM-OOM: the free camera put away: its frames in flight dropped (as
+    /// [`Self::free_drop`]), and everything the core sized by the picture freed, so today's
+    /// view does not keep it; what its fit learned is forgotten. The next free frame makes
+    /// them again.
+    pub fn free_release<M>(&mut self, flight: &mut FreeFlight<M>) -> Result<()> {
+        self.free_drop(flight)?;
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        flight.fit.reset();
+        Ok(())
     }
 
     /// Drop every free frame in flight (waiting for the GPU to finish them), and the ring.
@@ -727,6 +928,69 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn oom() -> cubarium_gpu::wgpu_backend::memory::GpuFault {
+        cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory".into())
+    }
+
+    /// FREE-CAM-OOM: each failure steps down once, in order (plants without supersampling,
+    /// then each smaller picture, aspect kept), and the last step draws nothing.
+    #[test]
+    fn the_fit_steps_down_once_a_failure_and_ends_drawing_nothing() {
+        let mut fit = FreeFit::default();
+        let asked = (1000, 600);
+        let full = FitStep { size: asked, plant_cap: None };
+        assert_eq!(fit.plan(asked, 2), Some(full), "nothing failed: as configured");
+        assert_eq!(fit.plan(asked, 2), Some(full), "a step that draws is kept");
+        let mut seen = vec![];
+        let mut drawn = asked;
+        while let Some(step) = fit.plan(asked, 2) {
+            seen.push(step);
+            fit.failed(drawn, &oom());
+            drawn = fit.plan(asked, 2).map_or(drawn, |s| s.size);
+        }
+        let want: Vec<FitStep> = std::iter::once(full)
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1) }))
+            .chain(FIT_SCALES.iter().map(|k| FitStep {
+                size: (((1000.0 * k) as f32).round() as u32, ((600.0 * k) as f32).round() as u32),
+                plant_cap: Some(1),
+            }))
+            .collect();
+        assert_eq!(seen, want);
+        assert_eq!(fit.plan(asked, 2), None, "past the smallest picture nothing is drawn");
+        assert_eq!(fit.faults(), want.len() as u64);
+    }
+
+    /// A new size starts from full settings again, but skips a step already failing at as
+    /// many pixels or fewer; a reset forgets that; unsupersampled plants skip their step.
+    #[test]
+    fn a_new_size_retries_what_may_fit_and_a_reset_forgets() {
+        let mut fit = FreeFit::default();
+        fit.plan((1000, 1000), 2);
+        fit.failed((1000, 1000), &oom());
+        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_cap), Some(Some(1)));
+        let bigger = fit.plan((1200, 1000), 2).unwrap();
+        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: Some(1) }, "full failed at fewer pixels: skipped");
+        let smaller = fit.plan((800, 600), 2).unwrap();
+        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None }, "full may fit a smaller picture");
+        fit.plan((1000, 1000), 2);
+        fit.reset();
+        assert_eq!(fit.plan((1000, 1000), 2).unwrap().plant_cap, None, "a reset forgets what failed");
+        fit.failed((1000, 1000), &oom());
+        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1) }, "no supersampled plants: their step is skipped");
+    }
+
+    /// The first fall to each step is logged, later ones are not.
+    #[test]
+    fn each_step_logs_its_first_fall_only() {
+        let mut fit = FreeFit::default();
+        fit.plan((100, 100), 2);
+        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("without supersampling")));
+        fit.reset();
+        fit.plan((100, 100), 2);
+        assert!(fit.failed((100, 100), &oom()).is_none(), "step 1's fall was logged already");
+        assert!(fit.failed((100, 100), &oom()).is_some(), "step 2's first fall is logged");
+    }
 
     fn rig() -> FreeRig {
         FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 30.0, FOV_Y_DEG, 80.0))

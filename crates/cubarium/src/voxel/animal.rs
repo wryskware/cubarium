@@ -1828,8 +1828,12 @@ impl Animals {
         let (fx, fz) = animal.pose.forward();
         let back = 0.5 * body.length_m;
         let x = ((animal.pose.x - back * fx) / voxel_m).floor() as i64;
-        let z = ((animal.pose.z - back * fz) / voxel_m).floor();
-        if z < 0.0 {
+        let mut z = ((animal.pose.z - back * fz) / voxel_m).floor();
+        // WRAP-RENDER: on a torus the tail tip's row wraps round the depth.
+        let wrap = view.config.wrap();
+        if wrap.wrap_z {
+            z = z.rem_euclid(f64::from(wrap.depth.max(1)));
+        } else if z < 0.0 {
             return;
         }
         let rows = ((body.height_m / voxel_m).ceil() as u32).max(1);
@@ -1905,8 +1909,11 @@ impl Animals {
                 for across in 0..width {
                     let a = along - length / 2;
                     let c = across - width / 2;
-                    let z = cz + a * step_z + c * side_z;
-                    if z < 0 {
+                    let mut z = cz + a * step_z + c * side_z;
+                    // WRAP-RENDER: on a torus the body's rows wrap round the depth.
+                    if let Some(d) = super::stand::torus_depth(view) {
+                        z = z.rem_euclid(i64::from(d));
+                    } else if z < 0 {
                         continue;
                     }
                     // Each cell lies on its own column's ground near the body's site, so

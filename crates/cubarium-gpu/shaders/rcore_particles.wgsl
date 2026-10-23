@@ -154,7 +154,11 @@ fn rpFrag(v: PVary) -> POut {
             bloom *= tr;
         }
     }
-    out.lit = vec4(rgb, a);
-    out.bloom = vec4(bloom, a);
+    // Particles follow atmos: optical coverage fades their premultiplied colour,
+    // coverage and emission together, revealing that pixel's already composed sky and
+    // foreground weather without laying a second sky-colour veil over the rain.
+    let keep = 1.0 - rcFullHaze(z);
+    out.lit = vec4(rgb * keep, a * keep);
+    out.bloom = vec4(bloom * keep, a * keep);
     return out;
 }

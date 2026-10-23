@@ -7826,3 +7826,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `mode_scenes.host_fullness` | 0.2 | fraction | [0, 1] | BRAIN-FIX mode scenes: the groom scene's host's reserve and stomach (hungry: held still eating a carcass at its mouth) |
 | `mode_scenes.carcass_organic` | 0.5 | kg | (0, inf) | BRAIN-NEXT mode scenes: the carcass's organic matter (feed, give way; the groom scene's host's meal) |
 | `mode_scenes.big_distance_m` | 1.0 | m | [0, inf) | BRAIN-NEXT mode scenes: carcass to the Veilhound standing by it (give way) |
+
+**`light.*`** (presentation distance haze; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.torus_haze_full_worlds` | 1.0 | larger world-widths | [0, inf) | torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged |

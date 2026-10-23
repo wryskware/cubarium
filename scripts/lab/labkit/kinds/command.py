@@ -29,7 +29,7 @@ from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
-          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "vram_gb", "files")
+          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "gpu_share", "vram_gb", "files")
 WINDOWED = ("window",)
 
 
@@ -139,7 +139,7 @@ class Command(Kind):
         if binary:
             key = ctx.binary(binary["tree"], binary["commit"], binary["name"], arch=binary.get("arch"),
                              package=binary.get("package"), example=binary.get("example"), bin=binary.get("bin"),
-                             dirty=binary.get("dirty", False))
+                             features=binary.get("features"), dirty=binary.get("dirty", False))
             argv = [a.replace("{bin}", "{input:" + key + "}") for a in argv]
             fields["inputs"] = list(fields.get("inputs", [])) + [key]
         cwd = spec.get("cwd")

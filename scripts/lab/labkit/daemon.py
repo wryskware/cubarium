@@ -347,6 +347,8 @@ class Daemon:
                     self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
                 elif command["op"] in ("pause", "resume"):
                     self.pause_control(command["op"], command["target"])
+                elif command["op"] == "share":
+                    self.share_job(command["job"], command["vram_gb"])
                 elif command["op"] == "gpu-resume":
                     self.gpu.resume(command.get("host"))
                 elif command["op"] == "approve" and command.get("what") == "ec2":
@@ -357,6 +359,33 @@ class Daemon:
             except Exception as error:  # noqa: BLE001
                 self.events.emit("control-error", file=file.name, reason=str(error))
             file.unlink(missing_ok=True)
+
+    def share_job(self, job_id, vram_gb):
+        """Update pending 5090 tasks only; running and already-staged launches keep their contract."""
+        validate_gpu(True, vram_gb, gpu_share=True)
+        row = self.store.one("SELECT state, spec FROM jobs WHERE id=?", job_id)
+        if row is None or row["state"] in TERMINAL:
+            raise ValueError(f"no active job {job_id}")
+        spec = json.loads(row["spec"])
+        pending = self.store.q("SELECT name, spec, reason FROM tasks WHERE job=? AND state='pending'", job_id)
+        updates = []
+        for item in pending:
+            task = Task.from_dict(json.loads(item["spec"]))
+            if not task.gpu:
+                continue
+            if (job_id, task.name) in self.staging or (item["reason"] or "").startswith(UNCERTAIN_START):
+                raise ValueError(f"{job_id}/{task.name} already launching; try again after it starts")
+            validate_gpu(task.gpu, vram_gb, task.env, gpu_share=True)
+            task.gpu_share, task.vram_gb = True, vram_gb
+            updates.append(task)
+        # Unplanned tasks inherit the job defaults. Refuse CPU/display-only jobs.
+        if not updates and gpu_lane(spec.get("gpu")) != "5090":
+            raise ValueError(f"job {job_id} has no queued 5090 tasks")
+        spec.update(gpu_share=True, vram_gb=vram_gb)
+        self.store.update("jobs", dict(id=job_id), spec=json.dumps(spec))
+        for task in updates:
+            self.store.update("tasks", dict(job=job_id, name=task.name), spec=json.dumps(task.to_dict()), reason=None)
+        self.events.emit("gpu-sharing-changed", job=job_id, tasks=[t.name for t in updates], vram_gb=vram_gb)
 
     def set_priority(self, job_id, priority, preempt=None):
         """`lab priority JOB N [--preempt|--no-preempt]`: a queued or running job's priority, and
@@ -512,7 +541,8 @@ class Daemon:
                     task.gpu = job.spec["gpu"]
                 if task.vram_gb is None:
                     task.vram_gb = job.spec.get("vram_gb")
-                validate_gpu(task.gpu, task.vram_gb, task.env)
+                task.gpu_share = task.gpu_share or job.spec.get("gpu_share", False)
+                validate_gpu(task.gpu, task.vram_gb, task.env, task.gpu_share)
             if not self.placeable(task):
                 raise ValueError(f"task {task.name} can never be placed ({task.threads} threads, "
                                  f"{task.mem_gb} GB, l3={task.l3}, arch={task.arch}, hosts={task.hosts}"
@@ -654,19 +684,26 @@ class Daemon:
                 self.log(f"poll {name}: {error}")
                 continue
             for row in items:
-                # The task-local 5080 watcher survives a daemon restart and writes its cause
+                # The task-local GPU watcher survives a daemon restart and writes its cause
                 # before killing its entire unit (including itself, so rc.json can be absent).
-                if host.kind == "local" and gpu_lane(json.loads(row["spec"]).get("gpu")) == "5080":
+                task_spec = json.loads(row["spec"]) if host.kind == "local" else {}
+                if host.kind == "local" and (gpu_lane(task_spec.get("gpu")) == "5080"
+                                             or task_spec.get("gpu_share", False)):
                     try:
                         fault = json.loads(Path(self.lab_dir(row), "gpu-failure.json").read_text())
                     except (OSError, ValueError):
                         fault = None
                     if fault:
-                        self.gpu.stop_gpu_tasks(self.gpu.lane_key(name, "5080"),
+                        self.gpu.stop_gpu_tasks(self.gpu.lane_key(name, gpu_lane(task_spec.get("gpu"))),
                                                 dict(source="watchdog", line=fault["reason"]),
                                                 reason=fault["reason"])
                         continue
                 rc, alive = states.get(row["unit"], (None, True))
+                if rc and rc.get("gpu_failure"):
+                    self.gpu.stop_gpu_tasks(self.gpu.lane_key(name, gpu_lane(json.loads(row["spec"]).get("gpu"))),
+                                            dict(source="watchdog", line=rc["gpu_failure"]),
+                                            reason=rc["gpu_failure"])
+                    continue
                 if (row["reason"] or "").startswith(UNCERTAIN_START):
                     if row["unit"] not in states:
                         continue  # A missing probe answer is not evidence that the start failed.
@@ -1217,6 +1254,7 @@ class Daemon:
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
         states = {}
         reservations = {}
+        exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
         now = self.clock()
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
@@ -1246,7 +1284,12 @@ class Daemon:
             if task.gpu:
                 for h in candidates:
                     if could_ever_fit(task, h):
-                        reason = self.gpu.admission(task, h)
+                        lane_key = (h.name, gpu_lane(task.gpu))
+                        reason = (f"waiting for an earlier exclusive GPU task on {h.name}"
+                                  if task.gpu_share and lane_key in exclusive_waiters
+                                  else self.gpu.admission(task, h, usage[h.name]))
+                        if not task.gpu_share:
+                            exclusive_waiters.add(lane_key)
                         if reason:
                             closed.append(h)
                             guard_reasons[h.name] = reason
@@ -1725,7 +1768,7 @@ class Daemon:
                    if k in os.environ}
         env.update({k: subst(v) for k, v in task.env.items()})
         if task.gpu:
-            validate_gpu(task.gpu, task.vram_gb, env)
+            validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
@@ -1745,7 +1788,11 @@ class Daemon:
                                    if host.kind == "local" and instance_groups(task, group) else None),
                     idle=host.idle, rlimit_as_gb=task.rlimit_as_gb, run_study=run_study,
                     gpu_watch_unit=(unit_name(job.id, task.name)
-                                    if host.kind == "local" and gpu_lane(task.gpu) == "5080" else None),
+                                    if gpu_lane(task.gpu) == "5080" or task.gpu_share
+                                    else None),
+                    gpu_watch_lane=gpu_lane(task.gpu),
+                    gpu_watch_launcher=(launcher.name
+                                        if gpu_lane(task.gpu) == "5080" or task.gpu_share else None),
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")
