@@ -1387,7 +1387,8 @@ impl MeshCore {
                 let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
                 Solid::from_volume(world, &bytes, row)
             }
-        };
+        }
+        .with_wrap_z(p.wrap_z);
 
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
@@ -1676,7 +1677,7 @@ impl MeshCore {
     /// The chunks a change to `cell` can alter ([`mesher::touching`]).
     pub fn chunks_touching(&self, cell: [u32; 3]) -> Vec<usize> {
         let mut out = Vec::new();
-        mesher::touching(self.world, cell, |c| {
+        mesher::touching(self.world, self.solid.wrap_z(), cell, |c| {
             let i = self.chunk_index(c);
             if !out.contains(&i) {
                 out.push(i);
@@ -1711,7 +1712,7 @@ impl MeshCore {
     /// known), until the remesh comes from the CPU-side cells (MESH-GLYPHS).
     pub fn refresh(&mut self, gpu: &Gpu) -> Result<Remesh> {
         let (bytes, row) = read_volume(gpu, &self.volume, [0, 0, 0], self.world)?;
-        let fresh = Solid::from_volume(self.world, &bytes, row);
+        let fresh = Solid::from_volume(self.world, &bytes, row).with_wrap_z(self.solid.wrap_z());
         drop(bytes);
         let changed = self.solid.changed_chunks(&fresh);
         self.solid = fresh;
@@ -1720,7 +1721,11 @@ impl MeshCore {
         for [x, y, z] in changed {
             let (x, y, z) = (x as i32, y as i32, z as i32);
             for [dx, dy, dz] in [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
-                let (ny, nz) = (y + dy, z + dz);
+                let (ny, mut nz) = (y + dy, z + dz);
+                // z round the world on a torus, as x.
+                if self.solid.wrap_z() {
+                    nz = nz.rem_euclid(c[2] as i32);
+                }
                 if ny < 0 || ny >= c[1] as i32 || nz < 0 || nz >= c[2] as i32 {
                     continue;
                 }
@@ -1848,7 +1853,7 @@ impl MeshCore {
 
     /// Whether this core's CPU-side classes equal those of `cells` (a check).
     pub fn classes_match(&self, cells: &[[u8; 4]]) -> bool {
-        self.solid == Solid::from_cells(self.world, cells)
+        self.solid == Solid::from_cells(self.world, cells).with_wrap_z(self.solid.wrap_z())
     }
 
     /// [`Self::update_tiles`] from the volume this was built from.
@@ -1872,7 +1877,12 @@ impl MeshCore {
                 // One cell past each side: a neighbour's face may now show or hide.
                 let cd = self.solid.chunk_dims();
                 let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
-                let zs: Vec<u32> = (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect();
+                // z one past each side too: clipped to the strip, round the world on a torus.
+                let zs: Vec<u32> = if self.solid.wrap_z() {
+                    (i64::from(z0) - 1..=i64::from(z1)).map(|z| z.rem_euclid(i64::from(d)) as u32 / CHUNK).collect()
+                } else {
+                    (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect()
+                };
                 for &x in &xs {
                     for &z in &zs {
                         for y in 0..cd[1] {
