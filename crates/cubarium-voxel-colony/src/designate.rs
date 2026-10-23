@@ -284,7 +284,9 @@ pub struct Designation {
     pub status: Status,
     /// The tick it was made.
     pub since: u64,
-    /// The most common reason nobody took it, once nobody has for `blocked_after_s`.
+    /// Why nobody takes it now (BRUSH-REASON: the latest assignment pass's reason, set while it
+    /// is open and delivered, cleared when taken or the cause goes), or its owner's mark (the
+    /// watchdog's `NoProgress`, a dig's loose spoil, a target gone).
     pub blocked: Option<Blocked>,
     /// Each reason's count since it opened (for "the most common"), by [`Blocked::ALL`] order;
     /// saved as a map by reason name, so a reason added is not a new layout.

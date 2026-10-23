@@ -129,6 +129,78 @@ pub struct Assigned {
 /// job is written into `seats` (the boundary writes it to the component). The claims and
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
+    let mut why = PassReasons::default();
+    let out = pass(f, state, routes, seats, &mut why);
+    why.write(f, state, seats);
+    out
+}
+
+/// BRUSH-REASON: what this pass learned about each offered order it did not hand out, read from
+/// the pass's own view and written once, after it ([`PassReasons::write`]): the order's
+/// **current** reason (`Designation::blocked`), not the cumulative `reasons` counts.
+#[derive(Default)]
+struct PassReasons {
+    /// A colonist searched for work (an idle one, free, its route ready, its needs met).
+    searched: bool,
+    /// A searching colonist found no route graph ready.
+    route_not_ready: bool,
+    /// Idle seats left to their body's needs this pass (index into the seats).
+    tending: rustc_hash::FxHashSet<usize>,
+    /// Orders some searcher could have worked but took another (nobody left free for them).
+    passed: rustc_hash::FxHashSet<u64>,
+    /// Orders some searcher weighed and declined (`refused`, its own state, never `blocked`).
+    refused: rustc_hash::FxHashSet<u64>,
+    /// The first specific reason a searcher found an order closed to it.
+    each: rustc_hash::FxHashMap<u64, Blocked>,
+}
+
+impl PassReasons {
+    fn found(&mut self, id: u64, why: Blocked) {
+        self.each.entry(id).or_insert(why);
+    }
+
+    /// The single write point: each open, delivered order gets this pass's reason. Not
+    /// delivered wins (an undelivered order is left as it is); a refusal clears it; the
+    /// watchdog's `NoProgress` and a dig's loose-spoil `NoStoreRoom` keep their owners' rules;
+    /// an order no searcher learned anything about reads no colonist free.
+    fn write(self, f: &Ctx<'_>, state: &mut ColonyState, seats: &[Seat]) {
+        let resting = |(k, s): (usize, &Seat)| {
+            s.fleeing || s.body.state == cubarium_voxel_fauna::State::Asleep || s.job.kind == JobKind::Sleep || self.tending.contains(&k)
+        };
+        let global = if self.searched {
+            None
+        } else if !seats.is_empty() && seats.iter().enumerate().all(resting) {
+            Some(Blocked::AllResting)
+        } else if self.route_not_ready {
+            Some(Blocked::RouteNotReady)
+        } else {
+            Some(Blocked::NoColonistFree)
+        };
+        let (voxel_m, tick) = (f.voxel_m, f.tick);
+        let loose = |state: &ColonyState, kind: &DesignationKind| matches!(kind, DesignationKind::Dig { cells } if crate::jobs::dig::loose_cells(state, cells, voxel_m) > 0);
+        for i in 0..state.designations.list.len() {
+            let d = &state.designations.list[i];
+            if !d.offered(tick) || d.blocked == Some(Blocked::NoProgress) || matches!(d.kind, DesignationKind::Dump { .. }) || loose(state, &d.kind) {
+                continue;
+            }
+            let id = d.id;
+            let now = if self.refused.contains(&id) {
+                None
+            } else if let Some(why) = self.each.get(&id) {
+                Some(*why)
+            } else if self.passed.contains(&id) {
+                Some(Blocked::NoColonistFree)
+            } else {
+                // Searched by nobody who could reach it: no free colonist has it, whatever
+                // stopped it before (a cause that went must not linger).
+                global.or(Some(Blocked::NoColonistFree))
+            };
+            state.designations.list[i].blocked = now;
+        }
+    }
+}
+
+fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat], why: &mut PassReasons) -> Assigned {
     crate::jobs::dig::refresh_loose(f, state);
     // Validate before the idle/route gates: missing targets cannot supply an assignment goal.
     for designation in &mut state.designations.list {
@@ -187,6 +259,7 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         }
         let Some(founder) = seat.body.founder else { continue };
         let Some(epoch) = routes.epoch(founder).cloned() else {
+            why.route_not_ready = true;
             note(state, Blocked::RouteNotReady, f.tick);
             out.idle += 1;
             continue;
@@ -259,20 +332,27 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         // so its own rules feed or rest it).
         match crate::jobs::eat::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
             crate::jobs::eat::Need::Job(job) => {
+                why.tending.insert(k);
                 let generation = seats[k].job.generation.wrapping_add(1);
                 seats[k].job = Job { generation, since: f.tick, ..job };
                 out.jobs += 1;
                 continue;
             }
             crate::jobs::eat::Need::Body => {
+                why.tending.insert(k);
                 out.idle += 1;
                 continue;
             }
             crate::jobs::eat::Need::Free => {}
         }
-        let mut cands = candidates(f, state, routes, &field, seat, w, d);
+        why.searched = true;
+        let mut cands = candidates(f, state, routes, &field, seat, w, d, why);
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
         for why in failures { note(state, why, f.tick); }
+        // BRUSH-REASON: an order another colonist's job names is not free for this one.
+        for c in cands.iter().filter(|c| busy.contains(&c.claim)) {
+            if let Some(dg) = c.job.designation { why.found(dg, Blocked::ClaimedByAnother); }
+        }
         cands.retain(|c| !busy.contains(&c.claim) && !state.shunned.contains_key(&(seat.id, c.claim)));
         cands.sort_by_key(|c| c.id);
         let mut ranked: Vec<(u32, u64, usize)> = Vec::new();
@@ -280,11 +360,13 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
         for (ci, c) in cands.iter().enumerate() {
             let Some(site) = routes.resolve(founder, &c.goal, f.ring_m) else {
                 unreachable += 1;
+                if let Some(dg) = c.job.designation { why.found(dg, Blocked::Unreachable); }
                 continue;
             };
             let Some(node) = epoch.graph.face(site) else { continue };
             let Some(&steps) = field.get(&node) else {
                 unreachable += 1;
+                if let Some(dg) = c.job.designation { why.found(dg, Blocked::Unreachable); }
                 continue;
             };
             ranked.push((steps, c.id, ci));
@@ -312,9 +394,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
                     chosen = Some(ci);
                     break;
                 }
-                Some(why) => {
+                Some(no) => {
+                    why.refused.insert(dg);
                     if let Some(d) = state.designations.get_mut(dg) {
-                        d.refuse(seats[k].id, why, f.tick);
+                        d.refuse(seats[k].id, no, f.tick);
                     }
                 }
             }
@@ -323,6 +406,10 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             out.idle += 1;
             continue;
         };
+        // BRUSH-REASON: the reachable orders it passed over for this one have nobody free now.
+        for &(_, _, cj) in &ranked {
+            if cj != ci && let Some(dg) = cands[cj].job.designation { why.passed.insert(dg); }
+        }
         let seat = &seats[k];
         let c = cands.swap_remove(ci);
         let by = seat.id;
@@ -336,8 +423,9 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
             des.status = Status::Claimed(by);
             // ORDERS-SIM-A: taken (again): its refusal by this colonist and any interruption end.
             des.taken(by);
-            // Taken again: the watchdog's mark is over (other reasons are their owners').
-            if des.blocked == Some(Blocked::NoProgress) {
+            // Taken again: the watchdog's mark is over (other reasons are their owners'), and
+            // so is this pass's (BRUSH-REASON: taken, nothing blocks it).
+            if des.blocked == Some(Blocked::NoProgress) || des.blocked.is_some_and(assignment_reason) {
                 des.blocked = None;
             }
         }
@@ -363,7 +451,16 @@ fn note(state: &mut ColonyState, why: Blocked, tick: u64) {
 
 /// The work seat `seat` could take now: hauls of unclaimed loose items to a store with room,
 /// and the open designations near it whose kind is ready.
-fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, w: u32, d: u32) -> Vec<Candidate> {
+/// BRUSH-REASON: the reasons the assignment pass sets on an order nobody took (cleared when taken).
+fn assignment_reason(why: Blocked) -> bool {
+    matches!(
+        why,
+        Blocked::NoColonistFree | Blocked::AllResting | Blocked::RouteNotReady | Blocked::NoStoreRoom | Blocked::NoReachableStore | Blocked::Unreachable | Blocked::ClaimedByAnother | Blocked::WaitingToCommit
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, w: u32, d: u32, why: &mut PassReasons) -> Vec<Candidate> {
     let mut out = Vec::new();
     let reach = f.knobs.reach_m;
     if JobKind::Haul.ready() && seat.carry.load.is_none() {
@@ -431,8 +528,11 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         if matches!(des.kind, DesignationKind::Dump { .. }) { continue; }
         if let DesignationKind::Dig { cells } = &des.kind {
             let frozen = crate::boundary::Frozen { cx: f, state, routes };
-            if crate::jobs::dig::backlog_full(&frozen, cells)
-                || (crate::jobs::dig::loose_cells(state, cells, f.voxel_m) > 0 && crate::jobs::dig::next_cell(&frozen, &seat.body, cells).is_none()) { continue; }
+            if crate::jobs::dig::backlog_full(&frozen, cells) {
+                why.found(id, Blocked::WaitingToCommit);
+                continue;
+            }
+            if crate::jobs::dig::loose_cells(state, cells, f.voxel_m) > 0 && crate::jobs::dig::next_cell(&frozen, &seat.body, cells).is_none() { continue; }
         }
         // ORDERS-SIM-A: an order is offered only once its drone has delivered it.
         if !des.delivery.delivered(f.tick) || !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
@@ -445,6 +545,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             let frozen = crate::boundary::Frozen { cx: f, state, routes };
             let Some((_, stand)) = crate::jobs::dig::next_cell(&frozen, &seat.body, cells) else {
                 no_stand = true;
+                why.found(id, Blocked::Unreachable);
                 continue;
             };
             crate::jobs::dig::stand_goal(stand, f.voxel_m, f.knobs.reach_m)
@@ -453,8 +554,9 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             goal
         };
         let frozen = Frozen { cx: f, state, routes };
-        if !output_open(&frozen, &des.kind, seat, &goal) {
+        if let Err(no) = output_gate(&frozen, &des.kind, seat, &goal) {
             no_store.push(id);
+            why.found(id, no);
             continue;
         }
         out.push(Candidate {
@@ -487,6 +589,17 @@ pub(crate) fn output_open(
     seat: &Seat,
     goal: &Goal,
 ) -> bool {
+    output_gate(f, kind, seat, goal).is_ok()
+}
+
+/// [`output_open`] with its reason (BRUSH-REASON): `NoStoreRoom` when no store holds room for
+/// one load, `NoReachableStore` when one does but not on the job's walking component.
+fn output_gate(
+    f: &Frozen<'_>,
+    kind: &DesignationKind,
+    seat: &Seat,
+    goal: &Goal,
+) -> Result<(), Blocked> {
     // COLONY-REACH-GATES: a butcher or fell job is taken only when a store with room for one
     // load of its output lies on the job site's walking component (the site's approach face's);
     // otherwise the cuts would be set down loose and the job taken again. A site with no
@@ -544,11 +657,14 @@ pub(crate) fn output_open(
             )
             .is_none()
             {
-                return false;
+                let room = f.state.stores.0.iter().any(|s| {
+                    store_room(f.state, s.id, Some(seat.id), crate::stock::Measure::Organic) + 1e-12 >= items
+                });
+                return Err(if room { Blocked::NoReachableStore } else { Blocked::NoStoreRoom });
             }
         }
     }
-    true
+    Ok(())
 }
 
 /// The job kind that works a designation of `kind`.
