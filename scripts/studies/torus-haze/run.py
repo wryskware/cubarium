@@ -149,7 +149,7 @@ def main(stage, out, sha):
         submit("gpu", sha, True)
     elif stage == "gpu":
         # Each touched crate once; these include shader, haze-curve and lap-distance tests.
-        snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium", "-p", "cubarium-gpu", "-p", "cubarium-voxel", "-p", "cubarium-voxel-sim", "--features", "cubarium/rtx"], [])
+        snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium", "-p", "cubarium-gpu", "-p", "cubarium-voxel", "-p", "cubarium-voxel-sim", "--features", "cubarium/rtx", "--no-fail-fast"], [])
         captured(tip / "haze_capture", RUN / "smoke", CONFIG, SAVE, "160", "90", "smoke")
         submit("stills", sha, True, 8)
     elif stage == "stills":
