@@ -16,6 +16,7 @@ mod channel;
 pub mod fields;
 pub mod finish;
 mod rows;
+pub mod ridge;
 
 use crate::{Config, Erosion, Water};
 pub use finish::{PreparedTerrain, prepare};
@@ -168,6 +169,8 @@ impl Default for Streams {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub plan: MacroPlan,
+    /// Optional P3 graph author; lengths are in metres.
+    pub ridge: Option<ridge::RidgeRecipe>,
     pub fields: fields::Settings,
     pub erosion: Erosion,
     pub water: Water,
@@ -205,6 +208,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plan: MacroPlan::default(),
+            ridge: None,
             fields: fields::Settings::default(),
             erosion: Erosion {
                 iterations: 8,
@@ -238,7 +242,8 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = self.plan.clone();
+        let mut p = self.ridge.as_ref().map_or_else(|| self.plan.clone(), |r| r.layout(c, &self.streams));
+        if self.ridge.is_some() { p.origin_m = self.plan.origin_m; }
         if self.random_translation {
             for (axis, n) in [c.width, c.depth].into_iter().enumerate() {
                 let u = crate::mix(c.seed ^ self.streams.layout ^ axis as u64);
@@ -259,6 +264,7 @@ impl Settings {
         crate::registry::world()
             .check(&table)
             .map_err(anyhow::Error::msg)?;
+        if let Some(r) = &self.ridge { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
         ensure!(
             self.fields.hardness[0] <= self.fields.hardness[1],

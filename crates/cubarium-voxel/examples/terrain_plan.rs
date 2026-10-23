@@ -17,7 +17,16 @@ fn main() -> anyhow::Result<()> {
         topology: Topology::Torus,
         ..Config::default()
     };
-    let settings = Settings::default();
+    let c = if let Some(path) = std::env::args().nth(2) {
+        let mut loaded = cubarium_voxel::world_config_from_file(std::path::Path::new(&path))
+            .map_err(anyhow::Error::msg)?;
+        loaded.seed = seed;
+        loaded
+    } else { c };
+    let settings = match &c.landform {
+        cubarium_voxel::Landform::Planned(s) => s.clone(),
+        _ => Settings::default(),
+    };
     let plan = settings.layout(&c);
     let clock = std::time::Instant::now();
     let made = prepare(&c, &settings, &plan)?;
