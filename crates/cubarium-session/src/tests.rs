@@ -1597,6 +1597,26 @@ fn colony_dev_spawn_brings_a_store_once_so_drones_have_an_origin() {
     assert_ne!(row["not_delivered"]["reason"], json!("no_drone_origin"), "{row}");
 }
 
+/// LANDING-PROVISIONS: a dev spawn with no count lands the party knob's colonists (set to 2
+/// here), and their store holds meat (the landing's provisions, knob set to one day).
+#[test]
+fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
+    let session = colony_session_with(|_, _, fauna| {
+        let k = &mut fauna.config_mut().settlement.landing;
+        k.party = 2;
+        k.provisions_days = 1.0;
+    });
+    let landed = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [2.0, 0.5, 2.0]}}));
+    assert!(landed.ok, "{landed:?}");
+    assert_eq!(landed.count, 2, "the party knob's count");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    assert_eq!(reply["colonists"].as_array().unwrap().len(), 2);
+    let stores = reply["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 1, "with its store");
+    let lots = stores[0]["lots"].as_array().unwrap();
+    assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
+}
+
 // --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------
 
 /// A hook that holds the loop at its install until the test lets it go (bounded): a busy loop

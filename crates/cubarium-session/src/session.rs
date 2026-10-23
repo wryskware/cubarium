@@ -2389,6 +2389,8 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Spawn { at, n } => {
+            // LANDING-PROVISIONS: the landing party knob unless told otherwise.
+            let n = n.unwrap_or_else(|| sim.landing_party());
             let c = sim.world().config();
             if !at.iter().all(|v| v.is_finite())
                 || at[0] < 0.0
@@ -2426,12 +2428,18 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             // ORDERS-UI-LIVE: colonists arrive with their store, as the quicks place it (at the
             // first colonist, `settlement.store_organic`): without one no drone can fly an
             // order out (`Undelivered::NoDroneOrigin`) and the app has no other way to make one.
-            if let Some(id) = first.filter(|_| colony::designate::drone_origin(&colony::state(sim.fauna())).is_none()) {
+            let mut store = colony::state(sim.fauna()).stores.0.iter().map(|s| s.id).min();
+            if let Some(id) = first.filter(|_| store.is_none()) {
                 let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied();
                 if let Some(a) = a {
                     let (v, cap) = (sim.world().config().voxel_m, sim.fauna().config().settlement.store_organic);
-                    colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?;
+                    store = Some(colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
                 }
+            }
+            // LANDING-PROVISIONS: the landing brings its party's meals, into the store it made
+            // (or the colony's first store, the drones' origin, when one stands already).
+            if let Some(store) = store.filter(|_| count > 0) {
+                sim.provision_landing(store, count)?;
             }
             Ok((first, count, Vec::new()))
         }

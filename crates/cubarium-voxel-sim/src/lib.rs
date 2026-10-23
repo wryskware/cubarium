@@ -831,6 +831,20 @@ impl Sim {
         self.spawn_colonist_arriving(at, heading_rad, 1.0, 1.0)
     }
 
+    /// **LANDING-PROVISIONS: the landing party's size** unless told otherwise
+    /// (`fauna.settlement.landing.party`).
+    pub fn landing_party(&self) -> u32 {
+        self.fauna.config().settlement.landing.party
+    }
+
+    /// **LANDING-PROVISIONS: a landing's meals** for `party` colonists into colony store `store`
+    /// ([`cubarium_voxel_colony::provision`]), a world day this world's `DayClock::day_s`.
+    /// Booked `landed_in` in the colony's books. What it put in. Between ticks only.
+    pub fn provision_landing(&mut self, store: u64, party: u32) -> Result<cubarium_voxel_flora::Taken, String> {
+        let day_s = self.world().config().day.day_s();
+        cubarium_voxel_colony::provision(&mut self.fauna, store, party, day_s)
+    }
+
     /// **Dev op (COLONY-QUICKS): [`Sim::spawn_colonist`] with its arrival set** — its reserve
     /// as a fraction of what its body carries and its stomach as a fraction of its capacity,
     /// each `0..=1` (`1.0, 1.0` is `spawn_colonist`). A quick's fixture (a hungry arrival

@@ -748,7 +748,7 @@ func _dev_spawn() -> void:
 	if not (focus is Vector3):
 		show_hint(Words.hint("no_pick"), pointer)
 		return
-	_send(Dev.spawn_payload([focus.x * voxel_m, focus.y * voxel_m, focus.z * voxel_m], 6))
+	_send(Dev.spawn_payload([focus.x * voxel_m, focus.y * voxel_m, focus.z * voxel_m]))
 
 
 ## Send an edit; its reply is taken on a later frame (`_poll_edits`): `on_ok(reply)` when
