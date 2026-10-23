@@ -133,7 +133,7 @@ fn an_open_visit_it_flew_away_from_closes_as_failed() {
     assert!(!p.visit.active, "the left visit is closed");
     assert_eq!(fauna.ledger.left_visits[BW.index()][glowcap], 1);
     assert_eq!(fauna.ledger.failed_visits[BW.index()][glowcap], failed0 + 1);
-    assert!(p.marked(2.0 + 0.8, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, 1e9), "its place is marked");
+    assert!(p.marked(2.0 + 0.8, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, cubarium_voxel::WrapM::ring(1e9, f64::INFINITY)), "its place is marked");
     let cyan1 = expect(&fauna, bw, BeaconKind::Glowcap);
     assert!(cyan1 < cyan0, "cyan taught toward 0: {cyan0} -> {cyan1}");
     // The next sip is a flower's.
@@ -250,7 +250,7 @@ fn a_stalled_visit_marks_the_place_and_leaves_the_expectation_alone() {
     assert_eq!(fauna.ledger.stalled_visits[BW.index()], 1, "the stall is counted");
     let p = *fauna.percept(bw).unwrap();
     let ring = 48.0 * VOXEL_M;
-    assert!(p.marked(4.5, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, ring), "the place is marked");
+    assert!(p.marked(4.5, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)), "the place is marked");
     assert_eq!((expect(&fauna, bw, BeaconKind::Flower), expect(&fauna, bw, BeaconKind::Glowcap)), (nir0, cyan0));
 }
 
@@ -263,15 +263,15 @@ fn a_mark_decays_on_its_until_tick_and_a_new_mark_takes_the_soonest_slot() {
     let ring = 12.0;
     let mut p = Percept::default();
     p.mark(1.0, 1.0, 50);
-    assert!(p.marked(1.0, 1.0, 49, 0.1, ring));
-    assert!(!p.marked(1.0, 1.0, 50, 0.1, ring));
+    assert!(p.marked(1.0, 1.0, 49, 0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)));
+    assert!(!p.marked(1.0, 1.0, 50, 0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)));
     let mut p = Percept::default();
     for k in 0..perception::MAX_MARKS {
         p.mark(k as f64, 0.0, 100 + 10 * k as u64);
     }
     p.mark(9.5, 0.0, 1000);
-    assert!(!p.marked(0.0, 0.0, 1, 0.1, ring), "the soonest mark was replaced");
-    assert!(p.marked(9.5, 0.0, 1, 0.1, ring) && p.marked(1.0, 0.0, 1, 0.1, ring));
+    assert!(!p.marked(0.0, 0.0, 1, 0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)), "the soonest mark was replaced");
+    assert!(p.marked(9.5, 0.0, 1, 0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) && p.marked(1.0, 0.0, 1, 0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)));
     assert_eq!(p.marks.iter().filter(|m: &&Mark| m.until_tick > 0).count(), perception::MAX_MARKS);
 }
 
@@ -300,7 +300,7 @@ fn a_capgnawers_failed_visit_marks_without_learning() {
     assert!(glow(&mut fauna).is_none(), "the inspection fails");
     assert_eq!(fauna.ledger.failed_visits[CAP.index()][BeaconKind::Glowcap.index()], 1);
     let p = *fauna.percept(cap).unwrap();
-    assert!(p.marked(3.0, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, 12.0));
+    assert!(p.marked(3.0, LANE_Z, fauna.tick, fauna.config.light.mark_radius_m, cubarium_voxel::WrapM::ring(12.0, f64::INFINITY)));
     assert_eq!(p.expect, [0.0; light::CLASSES], "no learning");
 }
 

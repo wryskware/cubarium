@@ -127,9 +127,6 @@ fn hunker(f: &mut Fauna, id: u64) {
     });
 }
 
-fn ring(w: &World) -> f64 {
-    f64::from(w.view().config.width) * w.view().config.voxel_m
-}
 
 const GX: f64 = 3.0;
 
@@ -351,8 +348,8 @@ fn with_the_herd_switch_off_a_closed_adult_gives_a_calf_no_cover() {
         c.founders[GRAZER.index()].hunker.herd_enabled = on;
         let (w, f, calf, striker) = cover(c);
         let p = animal(&f, calf);
-        assert_eq!(crate::vigil::sheltered(&f, &p, ring(&w), VOXEL_M), on);
-        let e = crate::vigil::shelter_exposure(&f, &p, &animal(&f, striker), ring(&w), VOXEL_M);
+        assert_eq!(crate::vigil::sheltered(&f, &p, w.config().wrap_m(), VOXEL_M), on);
+        let e = crate::vigil::shelter_exposure(&f, &p, &animal(&f, striker), w.config().wrap_m(), VOXEL_M);
         let want = if on { f.config.founder(GRAZER).hunker.shelter_exposure } else { 1.0 };
         assert_eq!(e, want, "herd on={on}: the Veilhound's strike meets exposure {want}");
     }
@@ -383,7 +380,7 @@ fn a_calf_tucked_against_its_shield_does_not_begin_a_new_flight_every_sample() {
         hunker(&mut f, adult);
         flees.push(f.ledger.vigil.flees[k]);
     }
-    assert!(crate::vigil::sheltered(&f, &animal(&f, calf), ring(&w), VOXEL_M), "fixture: sheltered");
+    assert!(crate::vigil::sheltered(&f, &animal(&f, calf), w.config().wrap_m(), VOXEL_M), "fixture: sheltered");
     assert!(flees[5] <= 1, "a calf standing in shelter is not a flight begun each sample: {flees:?}");
 }
 
@@ -413,7 +410,7 @@ fn pry_once(herd: bool, hungry: usize, sated: usize, emergency: usize, pups: usi
         }
     }
     f.tick += 1;
-    f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+    f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
     vigil(&f, g).pry
 }
 

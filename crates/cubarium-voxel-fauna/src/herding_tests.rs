@@ -77,7 +77,7 @@ fn index(f: &Fauna, id: u64) -> usize {
 fn steer(f: &mut Fauna, w: &World, id: u64, asked: Actions, seek: Seek) -> Option<Actions> {
     sense(f, w);
     let i = index(f, id);
-    f.lane(|cx| crate::herding::steer(cx, i, asked, seek, ring(w)))
+    f.lane(|cx| crate::herding::steer(cx, i, asked, seek, w.config().wrap_m()))
 }
 
 /// A scene: the subject of `kind` at x = 3 m facing north, kin at the given x (z on the lane).
@@ -155,7 +155,7 @@ fn walk_with(pull: f64, start_m: f64, secs: u32) -> (f64, u64) {
     for _ in 0..ticks {
         f.step_with(&w, &mut flora, 1);
         let (a, b) = (animal(&f, g).pose, animal(&f, k).pose);
-        let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         sum += dx.hypot(dz);
     }
     (sum / f64::from(ticks), f.herd_tally()[GRAZER.index()].pulled_samples)
@@ -178,7 +178,7 @@ fn a_grazer_within_its_comfort_forages_freely() {
         assert_eq!(steer(&mut f, &w, g, WALK, seek), None, "{seek:?}: its nearest kin within comfort: no pull");
     }
     let i = index(&f, g);
-    assert_eq!(crate::herding::stay_with_group(&f, i, ring(&w)), None, "the skill too: it is with its group");
+    assert_eq!(crate::herding::stay_with_group(&f, i, w.config().wrap_m()), None, "the skill too: it is with its group");
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn a_big_herd_draws_less_than_a_small_one() {
         let (w, mut f, g, _) = scene(c, GRAZER, 1.0, &far);
         sense(&mut f, &w);
         let i = index(&f, g);
-        let p = crate::herding::group_pull(&f, i, ring(&w), COMFORT).expect("pulled");
+        let p = crate::herding::group_pull(&f, i, w.config().wrap_m(), COMFORT).expect("pulled");
         assert_eq!(p.kin, far.len(), "fixture: it knows the whole herd");
         p.weight
     };
@@ -325,14 +325,14 @@ fn the_skill_walks_to_the_group_outside_the_heuristics_trigger() {
     place(&mut f, g, 3.0, LANE_Z, EAST);
     assert_eq!(steer(&mut f, &w, g, CROP, Seek::Taste), None, "fixture: the trigger leaves cropping alone");
     let i = index(&f, g);
-    let go = crate::herding::stay_with_group(&f, i, ring(&w)).expect("beyond comfort: the skill walks");
+    let go = crate::herding::stay_with_group(&f, i, w.config().wrap_m()).expect("beyond comfort: the skill walks");
     assert_eq!((go.forward, go.feed), (1.0, 0.0));
     assert!(go.turn.abs() < 1e-6, "facing them, straight on: {go:?}");
     // Facing away: it turns to them.
     place(&mut f, g, 3.0, LANE_Z, WEST);
     sense(&mut f, &w);
     let i = index(&f, g);
-    let go = crate::herding::stay_with_group(&f, i, ring(&w)).expect("beyond comfort");
+    let go = crate::herding::stay_with_group(&f, i, w.config().wrap_m()).expect("beyond comfort");
     assert_eq!(go.forward, 0.0, "behind it: it turns before it walks");
     assert!(go.turn.abs() > 0.0);
 }

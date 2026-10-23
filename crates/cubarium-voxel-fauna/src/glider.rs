@@ -923,9 +923,10 @@ fn settle(view: &VoxelView<'_>, a: &mut Animal, phys: &crate::FounderPhysiology)
         for j in 0..8 {
             let t = f64::from(j) * std::f64::consts::FRAC_PI_4;
             let (x, z) = ((a.pose.x + d * t.sin()).rem_euclid(ring.x_m), a.pose.z + d * t.cos());
-            if !(z > r && z < f64::from(c.depth) * v - r) {
+            if !c.topology.wraps_z() && !(z > r && z < f64::from(c.depth) * v - r) {
                 continue;
             }
+            let (x, z) = if c.topology.wraps_z() { ring.canon(x, z).unwrap() } else { (x, z) };
             let Some((top, site)) = floor_at(view, x, z, a.pose.y_m) else {
                 continue;
             };

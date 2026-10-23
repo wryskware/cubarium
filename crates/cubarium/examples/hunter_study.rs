@@ -666,7 +666,7 @@ impl HerdTime {
             self.hunker += u64::from(a.hunkered);
             if a.body < phys.core.birth_body && adult_hunker {
                 self.young_hunker += 1;
-                self.sheltered += u64::from(cubarium_voxel_fauna::vigil::sheltered(fauna, a, ring, vm));
+                self.sheltered += u64::from(cubarium_voxel_fauna::vigil::sheltered(fauna, a, sim.world().config().wrap_m(), vm));
                 self.eligible += u64::from(animals.iter().any(|o| {
                     let (dx, dz) = wdelta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
                     o.founder == Some(GRAZER) && o.body >= phys.core.birth_body && o.hunkered &&
@@ -3329,7 +3329,7 @@ fn trace_probe(args: &[String]) {
         for g in fv.animals.iter().filter(|g| g.founder == Some(GRAZER)) {
             let birth = params.fauna.founder(GRAZER).core.birth_body;
             let p = fa.percept(g.id).copied().unwrap_or_default();
-            let known = cubarium_voxel_fauna::vigil::threat_readout(&params.fauna, g, &p, fv.tick, ring, v);
+            let known = cubarium_voxel_fauna::vigil::threat_readout(&params.fauna, g, &p, fv.tick, sim.world().config().wrap_m(), v);
             let near = fv.animals.iter().filter(|o| o.id != g.id && o.founder == Some(GRAZER) && o.body >= birth)
                 .map(|o| { let (dx, dz) = wdelta(g.pose.x, g.pose.z, o.pose.x, o.pose.z, ring); ((dx * dx + dz * dz).sqrt(), o.id, o.hunkered) })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -4441,7 +4441,7 @@ fn fear2_probe(args: &[String]) {
                 _ => 4,
             };
             mode[m] += 1;
-            let th = cubarium_voxel_fauna::vigil::threat_readout(&params.fauna, a, p, now, ring, vm);
+            let th = cubarium_voxel_fauna::vigil::threat_readout(&params.fauna, a, p, now, sim.world().config().wrap_m(), vm);
             let h = if now == vi.flee_tick {
                 "start"
             } else if let Some(t) = th.iter().find(|t| !t.3 && t.1 <= stop) {

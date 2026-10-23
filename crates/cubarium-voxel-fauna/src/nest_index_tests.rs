@@ -88,7 +88,7 @@ fn geometry(view: &VoxelView<'_>) -> (f64, f64, f64) {
 
 fn near_of(px: f64, pz: f64, r: f64, ring: f64) -> impl Fn(f64, f64) -> bool {
     move |x, z| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         dx * dx + dz * dz <= r * r
     }
 }

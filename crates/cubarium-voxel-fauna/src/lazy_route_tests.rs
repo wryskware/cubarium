@@ -21,7 +21,6 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
     let light_m = fauna.config.founder(Founder::Bellwing).senses.light_m;
     let mut flowers: Vec<_> = fauna
         .beacons
@@ -29,7 +28,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         .iter()
         .filter(|b| b.kind == crate::light::BeaconKind::Flower)
         .filter_map(|b| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.x, b.z, ring);
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.x, b.z, view.config.wrap_m());
             let d = dx.hypot(dz);
             (d <= fauna.config.hunt.cue_scan_m).then_some((d, *b))
         })
@@ -63,7 +62,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
                 .filter_map(|j| {
                     let site = r.graph.faces[j];
                     let (x, z) = r.graph.centre(j);
-                    let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, ring);
+                    let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, view.config.wrap_m());
                     let d = dx.hypot(dz);
                     (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
                         .then_some((d, r.field[&j], j))
@@ -87,7 +86,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             m.patch = patch;
             m.samples = 0;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, view.config.wrap_m());
         fauna.ledger_mut().hunt_travel_samples += 1;
         return Some(head(
             a.pose.heading_rad,

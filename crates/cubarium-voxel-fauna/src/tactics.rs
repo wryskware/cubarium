@@ -894,7 +894,7 @@ pub(crate) fn choose(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, exclu
         if exclude.contains(&t.id) || mem.shuns(t.id, fauna.tick) || !takes(fauna, i, &h, t, window) {
             continue;
         }
-        if own.is_some_and(|own| trespass(fauna, own, t.x, t.z, &pk, v, ring.x_m)) {
+        if own.is_some_and(|own| trespass(fauna, own, t.x, t.z, &pk, v, ring)) {
             continue;
         }
         let s = assess(&fauna.config, &tac, &pk, &me, &mem, t, &prey, &mates, fauna.tick, ring);
@@ -1669,7 +1669,7 @@ fn walk_to(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate
     let cruise = fauna.config.manifest(founder).cruise_m_per_s;
     let field = graph.distances(to, reach_steps(pk, cruise, v));
     match route_point(fauna, founder, &graph, &field, from, a) {
-        Some(p) => route_go(fauna, view, a, founder, p, ring.x_m, feed),
+        Some(p) => route_go(fauna, view, a, founder, p, ring, feed),
         None => straight(a),
     }
 }
@@ -1727,7 +1727,7 @@ pub(crate) fn tactic(
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let (dcx, dcz) = centre(den, v);
-    let d_den = distance(&a, dcx, dcz, ring.x_m);
+    let d_den = distance(&a, dcx, dcz, ring);
     let geometry = phys.body_at(a.body);
     let now = fauna.tick;
     let id = a.id;
@@ -1752,7 +1752,7 @@ pub(crate) fn tactic(
             let near = fauna.percept(id).and_then(|p| p.carcass_sites().filter(|&s| in_den(s) && feast_left(s)).min_by(|p, q| {
                 let (px, pz) = centre(*p, v);
                 let (qx, qz) = centre(*q, v);
-                distance(&a, px, pz, ring.x_m).total_cmp(&distance(&a, qx, qz, ring.x_m)).then(p.cmp(q))
+                distance(&a, px, pz, ring).total_cmp(&distance(&a, qx, qz, ring)).then(p.cmp(q))
             }));
             if let Some(fs) = near {
                 label(fauna, id, "feed", Subject::None);
@@ -1760,12 +1760,12 @@ pub(crate) fn tactic(
                     return Some(eat);
                 }
                 let (fx, fz) = centre(fs, v);
-                return Some(go_to(&a, fx, fz, ring.x_m, 0.0, 1.0));
+                return Some(go_to(&a, fx, fz, ring, 0.0, 1.0));
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
-            return Some(if routed { route_go(fauna, view, &a, founder, to, ring.x_m, 0.0) } else { go_to(&a, to.0, to.1, ring.x_m, 0.0, 0.0) });
+            return Some(if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) });
         }
         return Some(Actions { forward: 0.0, turn: held.turn, feed: held.feed });
     }
@@ -1773,7 +1773,7 @@ pub(crate) fn tactic(
     crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
-    let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &pk, guard, v, ring.x_m);
+    let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &pk, guard, v, ring);
     let lost_s = phys.intent.subject_lost_s;
     observe_kicks(fauna, id);
     // A regroup howl it hears is remembered with where it came from.
@@ -1807,7 +1807,7 @@ pub(crate) fn tactic(
                     .filter(|&s| feast_left(s) && !shuns_carcass(&a, &mem, s, now))
                     .map(|s| {
                         let (x, z) = centre(s, v);
-                        (distance(&a, x, z, ring.x_m), s)
+                        (distance(&a, x, z, ring), s)
                     })
                     .filter(|&(d, _)| d <= scan)
                     .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
@@ -1836,7 +1836,7 @@ pub(crate) fn tactic(
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
             if routed {
                 label(fauna, id, "den", Subject::None);
-                return Some(clamp(fauna, route_go(fauna, view, &a, founder, to, ring.x_m, 0.0)));
+                return Some(clamp(fauna, route_go(fauna, view, &a, founder, to, ring, 0.0)));
             }
         }
         label(fauna, id, "rest", Subject::None);
@@ -1862,7 +1862,7 @@ pub(crate) fn tactic(
                 .filter(|&s| in_den(s) && feast_left(s) && !shuns_carcass(&a, &mem, s, now))
                 .map(|s| {
                     let (x, z) = centre(s, v);
-                    (distance(&a, x, z, ring.x_m), s)
+                    (distance(&a, x, z, ring), s)
                 })
                 .collect();
             sites.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
@@ -1890,13 +1890,13 @@ pub(crate) fn tactic(
                     }
                 } else {
                     let (x, z) = centre(s, v);
-                    return Some(clamp(fauna, go_to(&a, x, z, ring.x_m, 0.0, 1.0)));
+                    return Some(clamp(fauna, go_to(&a, x, z, ring, 0.0, 1.0)));
                 }
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
-            let go = if routed { route_go(fauna, view, &a, founder, to, ring.x_m, 0.0) } else { go_to(&a, to.0, to.1, ring.x_m, 0.0, 0.0) };
+            let go = if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
             return Some(clamp(fauna, go));
         }
         return Some(Actions::REST);
@@ -1937,7 +1937,7 @@ pub(crate) fn tactic(
             // Progress and the velocity estimate, from its own sightings: closing by
             // `progress_m` past its nearest so far (a breakaway out of contact restarts the
             // measure), or the target newly limping.
-            let d = distance(&a, k.x, k.z, ring.x_m);
+            let d = distance(&a, k.x, k.z, ring);
             if mem.best_m <= pk.close_in_m && d > pk.close_in_m {
                 mem.best_m = d;
             }
@@ -2011,7 +2011,7 @@ pub(crate) fn tactic(
             }
             if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, fv, s) } else {
                 let (x, z) = centre(s, v);
-                Some(go_to(&a, x, z, ring.x_m, 0.0, 1.0))
+                Some(go_to(&a, x, z, ring, 0.0, 1.0))
             } {
                 label(fauna, id, "feed", Subject::None);
                 return Some(clamp(fauna, go));
@@ -2029,7 +2029,7 @@ pub(crate) fn tactic(
                         .filter(|&s| feast_left(s))
                         .map(|s| {
                             let (x, z) = centre(s, v);
-                            (distance(&a, x, z, ring.x_m), s)
+                            (distance(&a, x, z, ring), s)
                         })
                         .filter(|&(d, _)| d <= scan)
                         .collect()
@@ -2064,7 +2064,7 @@ pub(crate) fn tactic(
             // SCENT-CARRION: none in its scan, none it shuns there: the carrion it smells,
             // which it walks up as to a carcass it knows (a carcass before a new hunt).
             let step = if step.is_none() && sensed.is_empty() && !shunned {
-                carrion_trail(fauna, i, ring).map(|(x, z)| go_to(&a, x, z, ring.x_m, 0.0, 0.0))
+                carrion_trail(fauna, i, ring).map(|(x, z)| go_to(&a, x, z, ring, 0.0, 0.0))
             } else {
                 step
             };
@@ -2131,7 +2131,7 @@ pub(crate) fn tactic(
                 mm.test = TestPhase::Approach;
                 mm.phase_tick = now;
                 mm.since_tick = now;
-                mm.best_m = distance(&a, p.track.x, p.track.z, ring.x_m);
+                mm.best_m = distance(&a, p.track.x, p.track.z, ring);
                 mm.progress_tick = now;
                 mm.last = [p.track.x, p.track.z];
                 mm.last_tick = p.track.tick;
@@ -2341,9 +2341,9 @@ fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac
     if must_walk_home(fauna, i, view) {
         let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
         if routed {
-            return route_go(fauna, view, &a, founder, to, ring.x_m, 0.0);
+            return route_go(fauna, view, &a, founder, to, ring, 0.0);
         }
-        return go_to(&a, to.0, to.1, ring.x_m, 0.0, 0.0);
+        return go_to(&a, to.0, to.1, ring, 0.0, 0.0);
     }
     off(mem.gave_up_at).unwrap_or(Actions::REST)
 }
@@ -2705,8 +2705,8 @@ fn drive_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, o
     }
     let cruise = fauna.config.manifest(founder).cruise_m_per_s;
     let act = match route_step(fauna, view, founder, own, pk, cruise, &a, t, geometry, h, (t.x, t.z)) {
-        Some(p) => route_go(fauna, view, &a, founder, p, ring.x_m, 1.0),
-        None => go_to(&a, t.x, t.z, ring.x_m, 0.5 * geometry.length_m, 1.0),
+        Some(p) => route_go(fauna, view, &a, founder, p, ring, 1.0),
+        None => go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 1.0),
     };
     let d = gap(a.pose.x, a.pose.z, t.x, t.z, ring).2;
     match crate::vigil::stalk(fauna, &a, t, d, act.forward) {
@@ -2746,7 +2746,7 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     label(fauna, a.id, "search", Subject::None);
     // At its den, hungry: the regroup howl now and then.
     let (dcx, dcz) = centre(den, v);
-    if tac.den_howl_s > 0.0 && distance(&a, dcx, dcz, ring.x_m) <= pk.den_radius_m && (mem.den_howl_tick == 0 || now.saturating_sub(mem.den_howl_tick) as f64 * DT >= tac.den_howl_s) {
+    if tac.den_howl_s > 0.0 && distance(&a, dcx, dcz, ring) <= pk.den_radius_m && (mem.den_howl_tick == 0 || now.saturating_sub(mem.den_howl_tick) as f64 * DT >= tac.den_howl_s) {
         let call = call_kind(fauna, i, REGROUP_HOWL);
         if call > 0 {
             fauna.side.hounds.entry(a.id).or_default().den_howl_tick = now;
@@ -2764,7 +2764,7 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
         return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
     }
     if let Some((x, z)) = scent_step(fauna, i, founder) {
-        return go_to(&a, x, z, ring.x_m, 0.0, 1.0);
+        return go_to(&a, x, z, ring, 0.0, 1.0);
     }
     // Together: the nearest packmate it sees, when farther than the follow radius.
     let mates = mates_of(fauna, a.id, tac, lost);
@@ -2832,7 +2832,7 @@ pub(crate) fn strike_rule(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) 
 #[allow(clippy::too_many_arguments)]
 fn close_in(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, t: &Track, geometry: &crate::Body, h: &crate::Hunter, pk: &Pack, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
     let ring = ring.into();
-    let act = super::close_in(fauna, view, founder, a, t, geometry, h, pk, ring.x_m)?;
+    let act = super::close_in(fauna, view, founder, a, t, geometry, h, pk, ring)?;
     if !pk.tactics.lead_close || !t.moving || act.forward <= 0.0 {
         return Some(act);
     }

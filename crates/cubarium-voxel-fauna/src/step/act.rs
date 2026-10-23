@@ -574,7 +574,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
             // SNAIL-STUCK: a face that turns it round is in its search leg's way.
             Attach::TurnedBack => {
                 let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-                rove::turned_back_own(o, period_s, f64::from(view.config.width) * view.config.voxel_m);
+                rove::turned_back_own(o, period_s, view.config.wrap_m());
             }
             Attach::Nothing => {}
         }
@@ -1137,7 +1137,7 @@ pub(crate) fn prey_in_capsule(
         jaw.1 + reach * a.pose.heading_rad.cos(),
     );
     // The pack seam (R3): a pack member's window is its nearby adult packmates' body.
-    let window = crate::pack::window_body(fauna, i, ring.x_m);
+    let window = crate::pack::window_body(fauna, i, ring);
     // D2b: a patroller strikes only a prey its attack choice accepts this window.
     let choosy = fauna.config.hunt.patrol && (a.founder == Some(crate::Founder::Lanternjaw) && fauna.controllers.layer(a.id) == crate::Layer::Heuristic);
     // VH-TACTICS (§11.4): a tactics hound strikes its target, or a young body it substitutes.
@@ -1352,7 +1352,7 @@ pub(super) fn strike_tick(
             match first_in_sweep(&fauna.config, view, fauna, &a, &geometry, &h, jaw_from, jaw_to, &p) {
                 Some(b) => {
                     let ring = view.config.wrap_m();
-                    let window = crate::pack::window_body(fauna, i, ring.x_m);
+                    let window = crate::pack::window_body(fauna, i, ring);
                     fauna.ledger_mut().lunges_blocked += 1;
                     if crate::predation::is_prey_in_window(&fauna.config, &a, &b, window) {
                         Some(b)
@@ -1372,7 +1372,7 @@ pub(super) fn strike_tick(
             && (founder != crate::Founder::Seedporter || crate::is_prey_of(&fauna.config, &a, &p));
         if sp_miss_tap(&a, &p) {
             let pg = crate::body_of(&fauna.config, &p).unwrap();
-            let horizontal = segment_distance(jaw_from, jaw_to, (p.pose.x, p.pose.z), f64::from(view.config.width) * view.config.voxel_m);
+            let horizontal = segment_distance(jaw_from, jaw_to, (p.pose.x, p.pose.z), view.config.wrap_m());
             eprintln!("SPMISS contact tick={} hunter={} prey={} contact={} fled={} lure={} distance={} radius={} band={} takeable={} ax={} az={} ay={} px={} pz={} py={} mode={:?} reach={} length={}", tick, a.id, p.id, contact, crate::flush::fled(fauna, p.id), s.lure, horizontal, geometry.footprint_radius() + pg.footprint_radius(), in_strike_band(view, &a, &geometry, &h, &p, &pg), crate::is_prey_of(&fauna.config, &a, &p), a.pose.x, a.pose.z, a.pose.y_m, p.pose.x, p.pose.z, p.pose.y_m, p.mobility.mode, h.strike_reach_length_fraction * geometry.length_m, geometry.length_m);
         }
         // FLUSH: a jaw that closed on air because its prey had burst away from it.
@@ -1428,7 +1428,7 @@ pub(super) fn strike_tick(
             };
             // HERD: a closed adult between the jaw and its calf obstructs the lunge.
             // Its own keyed draw avoids changing the existing shield/dodge draws.
-            let exposure = crate::vigil::shelter_exposure(fauna, &p, &a, f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m);
+            let exposure = crate::vigil::shelter_exposure(fauna, &p, &a, view.config.wrap_m(), view.config.voxel_m);
             let covered = crate::dodges(1.0 - exposure, seed ^ 0x5348_454C_5445_5200, a.id, p.id, tick);
             if sp_miss_tap(&a, &p) {
                 eprintln!("SPMISS defence tick={} hunter={} prey={} chance={} awareness={} agility={} aspect={} condition={} covered={} glanced={} dodged={}", tick, a.id, p.id, chance, awareness, pp.agility, from_rear, condition, covered, glanced, crate::dodges(chance, seed, a.id, p.id, tick));

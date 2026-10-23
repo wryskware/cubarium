@@ -19,7 +19,7 @@ const FG: Founder = Founder::Browser;
 fn pressing_of(f: &Fauna, me: u64, id: u64) -> bool {
     let a = animal(f, me);
     let p = f.side().percepts.get(&me).expect("a record");
-    crate::vigil::threat_readout(&f.config, &a, p, f.tick, RING, VOXEL_M)
+    crate::vigil::threat_readout(&f.config, &a, p, f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), VOXEL_M)
         .into_iter()
         .find(|t| t.0 == id)
         .expect("the threat is in its record")
@@ -43,7 +43,7 @@ fn pos(f: &Fauna, id: u64) -> (f64, f64) {
 /// The signed angle from body `me`'s heading to the bearing of `(x, z)`, radians in (-π, π].
 fn bearing_off(f: &Fauna, me: u64, (x, z): (f64, f64)) -> f64 {
     let a = animal(f, me);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     let d = (dx.atan2(dz) - a.pose.heading_rad).rem_euclid(std::f64::consts::TAU);
     if d > std::f64::consts::PI { d - std::f64::consts::TAU } else { d }
 }

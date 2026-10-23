@@ -695,7 +695,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         let at_carcass = fauna.controllers.at_carcass(id);
         if at_carcass || fauna.me.yielding {
             let ring = view.config.wrap_m();
-            if let Some(away) = timed!(CarcassYield, crate::pack::carcass_yield(fauna, i, ring.x_m, at_carcass)) {
+            if let Some(away) = timed!(CarcassYield, crate::pack::carcass_yield(fauna, i, ring, at_carcass)) {
                 actions = away;
                 lure = 0.0;
                 src = crate::Steer::Yield;

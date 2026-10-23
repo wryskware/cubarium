@@ -69,7 +69,6 @@ fn place(fauna: &mut Fauna, world: &World, id: u64, (x, z): (f64, f64), heading:
 /// pace allows (no teleport); the pose stays on the world; and it ends across the seam, having
 /// come the short way.
 #[test]
-#[ignore = "needs WRAP-FAUNA-PORT merged"]
 fn a_walker_crosses_the_z_seam_and_the_corner_with_a_continuous_pose() {
     let world = torus_plain();
     let m = wrap_m(&world);
@@ -107,7 +106,6 @@ fn a_walker_crosses_the_z_seam_and_the_corner_with_a_continuous_pose() {
 /// The walking route from a node on row 1 to one on row `N - 2` is three steps through the
 /// seam, not `N - 3` the long way.
 #[test]
-#[ignore = "needs WRAP-FAUNA-PORT merged"]
 fn the_route_takes_the_seam_not_the_long_way() {
     let world = torus_plain();
     let view = world.view();
@@ -159,7 +157,6 @@ fn strike_scene(world: &World, lane_z: f64) -> (u64, u64, bool, (f64, f64), (f64
 /// same strike far from the seam: the same hit and dodge, the prey alive or not alike, and
 /// the two bodies where they were relative to each other (float dust apart).
 #[test]
-#[ignore = "needs WRAP-FAUNA-PORT merged"]
 fn a_strike_and_the_preys_answer_across_the_seam_are_the_strike_far_from_it() {
     let world = torus_plain();
     let side = f64::from(N) * V;
@@ -219,7 +216,6 @@ fn sensed_scene(world: &World, base: f64) -> (Vec<Vec<f64>>, Vec<f64>) {
 /// across the z seam as far from it: each observation equal entry by entry (float dust apart),
 /// the scent at the corresponding faces equal.
 #[test]
-#[ignore = "needs WRAP-FAUNA-PORT merged"]
 fn senses_and_scent_are_the_same_across_the_seam_as_far_from_it() {
     let world = torus_plain();
     let side = f64::from(N) * V;

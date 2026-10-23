@@ -136,7 +136,7 @@ fn nearest_wall_faces_cells(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo
 #[allow(dead_code)] // the oracle under the profile feature; tests may call it
 pub(crate) fn nearest_wall_faces_scan(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo: f64, hi: f64, reach: f64, n: usize) -> Vec<(f64, Face)> {
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let wrap = c.wrap_m();
     let found: Vec<(f64, Face)> = fv
         .cover

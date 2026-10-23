@@ -6144,7 +6144,7 @@ pub enum FeastEnd {
 impl FaunaCore {
     /// Cached world topology, with the legacy geometry cache as the ring fallback.
     pub(crate) fn geometry_wrap(&self) -> cubarium_voxel::WrapM {
-        self.world_wrap.unwrap_or_else(|| cubarium_voxel::WrapM::from(self.world_geometry.map_or(f64::INFINITY, |(r, _)| r)))
+        self.world_wrap.unwrap_or_else(|| cubarium_voxel::WrapM::ring(self.world_geometry.map_or(f64::INFINITY, |(r, _)| r), f64::INFINITY))
     }
 
     /// The layer's read surface ([`Fauna::view`]) over `animals` (ECS-S8b: a stage's frozen

@@ -9,9 +9,8 @@
 //! ring twin where the twin says something. Run in a debug build (§1.3: a missed wrap aliases
 //! into the next row in release).
 //!
-//! The graph cases are ignored until the join with WRAP-FAUNA-PORT: `encounter.rs`'s row-order
-//! check, labelling and A* bound must read the topology (`route_l0::row_key`,
-//! `route_wet::label_on`, `Wrap::dz`); run them with `--run-ignored all` after it.
+//! The joined graph cases exercise topology-aware row order, wet labels and A* bounds at
+//! `route_l0::row_key`, `route_wet::label_on` and `Wrap::dz`.
 
 use std::collections::BTreeSet;
 
@@ -56,7 +55,6 @@ fn has_edge(g: &RouteGraph, a: usize, b: usize) -> bool {
 /// steps through the seam. On the ring twin no edge joins the first and last rows, and the same
 /// field is `d - 3` steps (the long way, the only way).
 #[test]
-#[ignore = "needs the seam lines in encounter.rs (WRAP-FAUNA-PORT join: row_key, label_on, the A* bound)"]
 fn the_terrain_graph_on_a_flat_torus_crosses_both_seams() {
     let (w, d, h) = (40u32, 36u32, 8u32);
     let c = FaunaConfig::default();
@@ -92,7 +90,6 @@ fn the_terrain_graph_on_a_flat_torus_crosses_both_seams() {
 /// node's `-z` neighbour), as one from column 0 reads the chunk of column `w - 1`; a ring's
 /// field from row 0 reads no chunk of the last row.
 #[test]
-#[ignore = "needs the seam lines in encounter.rs (WRAP-FAUNA-PORT join: row_key, label_on, the A* bound)"]
 fn a_field_from_the_first_row_reads_the_chunks_across_the_seam() {
     let (w, d, h) = (70u32, 70u32, 8u32);
     let c = FaunaConfig::default();
@@ -160,7 +157,6 @@ fn top(world: &World, x: u32, z: u32) -> u32 {
 /// the patched L0 dirtied exactly the chunks within its reach of the edit across both seams,
 /// and every lineage's graph read off it equals a whole build of the edited world.
 #[test]
-#[ignore = "needs the seam lines in encounter.rs (WRAP-FAUNA-PORT join: row_key, label_on, the A* bound)"]
 fn patches_on_the_seam_chunks_match_a_whole_build() {
     let (w, d, h) = (96u32, 70u32, 16u32);
     let c = FaunaConfig::default();
@@ -206,7 +202,6 @@ fn patches_on_the_seam_chunks_match_a_whole_build() {
 /// (PATH-EXPORT's splice: the dirty columns re-read, the rest renumbered): each carried graph
 /// equals the graph a fresh `Fauna` builds whole on the edited world, and the splice ran.
 #[test]
-#[ignore = "needs the seam lines in encounter.rs (WRAP-FAUNA-PORT join: row_key, label_on, the A* bound)"]
 fn the_splice_after_seam_chunk_edits_matches_a_whole_build() {
     let (w, d, h) = (96u32, 70u32, 16u32);
     let mut c = FaunaConfig::default();
@@ -252,7 +247,6 @@ fn the_splice_after_seam_chunk_edits_matches_a_whole_build() {
 /// ring's min and max would read); flooding its seam row, then its row 2, and drying them again
 /// keep the labels a fresh labelling's, with the extent shrinking and growing as an arc.
 #[test]
-#[ignore = "needs the seam lines in encounter.rs (WRAP-FAUNA-PORT join: row_key, label_on, the A* bound)"]
 fn a_component_across_the_z_seam_has_an_arc_extent_and_repairs_as_a_fresh_labelling() {
     let (w, d, h) = (40u32, 40u32, 16u32);
     let c = FaunaConfig::default();

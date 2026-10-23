@@ -261,7 +261,7 @@ fn follow_scene(linked: bool) -> Option<Actions> {
     animal_mut(&mut f, y).state = State::Walking;
     sense(&mut f, &w);
     let i = index(&f, y);
-    f.lane(|cx| crate::herding::steer(cx, i, WALK, Seek::Search, ring(&w)))
+    f.lane(|cx| crate::herding::steer(cx, i, WALK, Seek::Search, w.config().wrap_m()))
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn a_dependent_young_away_from_its_mother_moves_toward_her() {
         for _ in 0..ticks {
             f.step_with(&w, &mut flora, 1);
             let (a, b) = (animal(&f, y).pose, animal(&f, m).pose);
-            let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, r);
+            let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, cubarium_voxel::WrapM::ring(r, f64::INFINITY));
             sum += dx.hypot(dz);
         }
         sum / f64::from(ticks)

@@ -19,7 +19,7 @@ const FRESH: f64 = 10.0;
 
 /// A body at (4, 1.5) facing +z (heading 0) at tick 1000.
 fn frame() -> Frame {
-    Frame { x: 4.0, z: 1.5, heading: 0.0, wrap: cubarium_voxel::WrapM::from(RING), tick: 1000 }
+    Frame { x: 4.0, z: 1.5, heading: 0.0, wrap: cubarium_voxel::WrapM::ring(RING, f64::INFINITY), tick: 1000 }
 }
 
 fn track(x: f64, z: f64, tick: u64) -> Track {

@@ -584,7 +584,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             let depth_m = f64::from(view.config.depth) * v;
             (
                 (a.pose.x + r * angle.sin()).rem_euclid(ring.x_m),
-                (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)),
+                if view.config.topology.wraps_z() { ring.canon(a.pose.x, a.pose.z + r * angle.cos()).unwrap().1 } else { (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)) },
             )
         }
     }

@@ -30,7 +30,7 @@ fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &Flora
         for stand in fv.stands.iter().filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
             let sx = (f64::from(stand.site.x) + 0.5) * v;
             let sz = (f64::from(stand.site.z) + 0.5) * v;
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
             let dh = (dx * dx + dz * dz).sqrt();
             let my = crate::surface_m(stand.site.y, v) + 0.5 * fv.config.species(stand.species).crown_height_m_at(stand.wood);
             let d3 = (dh * dh + (my - origin.1).powi(2)).sqrt();
@@ -53,7 +53,7 @@ fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &Flora
             let face = fruit.face;
             let Some((x, y, z)) = face.front(view) else { continue };
             let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
             let dh = dx.hypot(dz);
             let d3 = dh.hypot(my - origin.1);
             if d3 > range || (dh > 0.0 && (dx * fx + dz * fz) / dh < cos_half) { continue; }
@@ -93,7 +93,7 @@ fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &Flora
                     let Some((low, high)) = crate::larva::crown_band(fv, stand) else { continue };
                     let sx = (f64::from(stand.site.x) + 0.5) * v;
                     let sz = (f64::from(stand.site.z) + 0.5) * v;
-                    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+                    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
                     let dh = dx.hypot(dz);
                     let my = 0.5 * (low + high);
                     let d3 = dh.hypot(my - origin.1);
@@ -137,7 +137,6 @@ fn stands_within_linear(
     keep: impl Fn(&cubarium_voxel_flora::Stand) -> bool,
 ) -> Vec<(f64, u64, Site)> {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
     let mut out: Vec<(f64, u64, Site)> = fv
         .stands
         .iter()
@@ -145,7 +144,7 @@ fn stands_within_linear(
         .filter_map(|s| {
             let sx = (f64::from(s.site.x) + 0.5) * v;
             let sz = (f64::from(s.site.z) + 0.5) * v;
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, view.config.wrap_m());
             let d = (dx * dx + dz * dz).sqrt();
             (d <= search_m).then_some((d, s.id, s.site))
         })
