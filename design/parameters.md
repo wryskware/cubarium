@@ -11,7 +11,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.width` | 128 | voxels | [1, inf) |  | - | structural | voxels along the strip (x wraps) |
 | `world.height` | 48 | voxels | [1, inf) |  | - | structural | voxels of vertical extent |
 | `world.depth` | 24 | voxels | [1, inf) |  | - | structural | voxels into the habitat |
-| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (x wraps; front and back walls in z) or torus (x and z wrap); square presets say torus |
+| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (the default, written as no key: x wraps, front and back walls in z) or torus (x and z wrap); square presets say torus |
 | `world.voxel_m` | 0.25 | m | (0, inf) |  | N | decision | edge length of one voxel |
 | `world.seed` | 1 | - | [0, inf) |  | - | structural | seed for every deterministic stream |
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
