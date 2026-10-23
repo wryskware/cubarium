@@ -3893,8 +3893,9 @@ struct VineLog {
     /// POLLINATION: the vine blooms open now (by [`cubarium_voxel_flora::Face::bloom`]):
     /// whether any face was visited and the most faces seen open at once.
     blooms_open: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)>,
-    /// Vine blooms opened, closed, closed visited, and their faces summed at close.
-    blooms: [u64; 4],
+    /// Vine blooms opened, closed, closed visited, their faces summed at close, and the
+    /// squares of those (POLLINATION-3: the bloom the average face flowers in, `Σn²/Σn`).
+    blooms: [u64; 5],
     /// POLLINATION: lanternberries in flower now, by stand id: the visits seen.
     lantern_open: std::collections::HashMap<u64, u32>,
     /// Lanternberry flowerings closed, closed visited, the visits they closed with, and the
@@ -3934,7 +3935,7 @@ impl VineLog {
             bw_s: 0,
             bw_field: 0,
             blooms_open: Default::default(),
-            blooms: [0; 4],
+            blooms: [0; 5],
             lantern_open: Default::default(),
             lantern: [0; 3],
             lantern_set: 0.0,
@@ -4029,6 +4030,7 @@ impl VineLog {
                 self.blooms[1] += 1;
                 self.blooms[2] += u64::from(was.0);
                 self.blooms[3] += u64::from(was.1);
+                self.blooms[4] += u64::from(was.1) * u64::from(was.1);
             }
         }
         self.blooms_open = now_blooms;
@@ -4163,12 +4165,13 @@ impl VineLog {
         let lb = self.lantern[0].max(1) as f64;
         let bl = self.blooms[1].max(1) as f64;
         eprintln!(
-            "blooms: sips bloomcrown/lanternberry/vine/other={}/{}/{}/{} vine_blooms opened/closed={}/{}              visited_share={:.4} faces_per_bloom={:.2} vine_fruit_set={:.6} lantern_flowerings={}              lantern_visited_share={:.4} lantern_visits_per_flowering={:.3} lantern_fruit_set={:.6}",
+            "blooms: sips bloomcrown/lanternberry/vine/other={}/{}/{}/{} vine_blooms opened/closed={}/{}              visited_share={:.4} faces_per_bloom={:.2} faces_per_bloom_by_face={:.2} vine_fruit_set={:.6} lantern_flowerings={}              lantern_visited_share={:.4} lantern_visits_per_flowering={:.3} lantern_fruit_set={:.6}",
             sk[0], sk[1], sk[2], sk[3],
             self.blooms[0],
             self.blooms[1],
             self.blooms[2] as f64 / bl,
             self.blooms[3] as f64 / bl,
+            self.blooms[4] as f64 / self.blooms[3].max(1) as f64,
             self.bunch_fruit[0] + self.bunch_fruit[1],
             self.lantern[0],
             self.lantern[1] as f64 / lb,

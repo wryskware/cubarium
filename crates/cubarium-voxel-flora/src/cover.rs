@@ -611,10 +611,10 @@ impl Cover {
 
     /// **The bloom `face` flowers in** (POLLINATION-2, Wrysk 2026-10-22: "one bloom spans
     /// about 30 faces"): the name every covered face of one bloom shares, a face of the same
-    /// direction ([`crate::bloom`]: a box of covered faces split until it holds about
-    /// [`VineConfig::faces_per_bloom`]). A face not covered is named by the box it would fall
-    /// in. `face` itself with blooms off, and on a layer not yet indexed (after a load, until
-    /// the plants' next step).
+    /// direction ([`crate::bloom`], POLLINATION-3: a touching patch of covered faces, cut
+    /// into pieces of about [`VineConfig::faces_per_bloom`] when it holds twice that or more).
+    /// A face not covered is a bloom of its own, named by itself. `face` itself with blooms
+    /// off, and on a layer not yet indexed (after a load, until the plants' next step).
     pub fn bloom_of(&self, face: Face) -> Face {
         if !self.rt.built {
             return face;
@@ -1040,9 +1040,9 @@ pub struct VineConfig {
     /// **Faces per bloom** (POLLINATION, Wrysk 2026-10-22: vine flowers open in clusters,
     /// "one bloom spans about 30 faces and one sip pollinates the cluster"; POLLINATION-2:
     /// about this many whatever the vines' coverage): the covered faces of one direction are
-    /// cut into blooms of about this many ([`crate::bloom`]: a box split in halves while its
-    /// halves' mean is nearer this on a log scale, no wider than
-    /// [`VineConfig::bloom_span_m`]; a small patch alone in its box is one smaller bloom).
+    /// cut into blooms of about this many ([`crate::bloom`], POLLINATION-3: a touching patch
+    /// of them under twice this is one bloom, a bigger one is cut in halves while its halves
+    /// are nearer this on a log scale; no wider than [`VineConfig::bloom_span_m`]).
     /// The faces of one bloom:
     ///
     /// - start their cycles together: a start drawn for the bloom, memoryless, at the rate a
