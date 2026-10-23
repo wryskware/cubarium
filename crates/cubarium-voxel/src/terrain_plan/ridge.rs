@@ -236,6 +236,7 @@ impl RidgeRecipe {
                                 self.spur_width_m,
                                 phase + sign * u,
                                 c.voxel_m,
+                                true,
                             ),
                             self.spur_width_m,
                             self.spur_relief_m,
@@ -260,6 +261,7 @@ impl RidgeRecipe {
                                 self.tributary_width_m,
                                 phase + sign * u * std::f64::consts::TAU,
                                 c.voxel_m,
+                                false,
                             ),
                             self.tributary_width_m,
                             -self.tributary_depth_m,
@@ -321,22 +323,41 @@ fn shoulders(
 /// Smooth meanders in a local chord frame, pinned at the head and receiving bank.
 /// Curvature is resolved to subvoxel chord error; adding an intermediate point
 /// on a straight spur (or leaving two long tributary chords) cannot do this.
-fn curved_course(a: [f64; 2], b: [f64; 2], width: f64, phase: f64, cell: f64) -> Vec<[f64; 2]> {
+fn curved_course(
+    a: [f64; 2],
+    b: [f64; 2],
+    width: f64,
+    phase: f64,
+    cell: f64,
+    bow_short_spur: bool,
+) -> Vec<[f64; 2]> {
     let delta = [b[0] - a[0], b[1] - a[1]];
     let length = delta[0].hypot(delta[1]);
     if length <= f64::EPSILON {
         return vec![a, b];
     }
-    // A support-radius bend has curvature at the same physical scale as its
-    // cross-profile. The sine envelope seats both ends without a corner.
+    // Bend at the same physical scale as the cross-profile, seated at both ends.
     let bend = width.max(cell).min(length / std::f64::consts::PI);
+    // A short spur cannot fit a full width-scale meander. Give it one bow,
+    // with seeded handedness: a partial oscillation can cancel the seating
+    // envelope and leave a ruled spur. A circular bow also keeps curvature at
+    // the ends, where a sine bow flattens. Long courses retain width-scale turns.
+    let short = bow_short_spur && length / bend <= std::f64::consts::TAU;
+    let radius = length * length / (8.0 * bend) + bend * 0.5;
+    // Keep the mean bend's side from the meander. Tributaries retain their
+    // alternating turns down to the receiving bank.
+    let handedness = (length / (2.0 * bend) + phase).sin().signum();
     let step = (cell * bend).sqrt() * 0.5;
     let steps = (length / step).ceil().clamp(2.0, 256.0) as usize;
     (0..=steps)
         .map(|i| {
             let t = i as f64 / steps as f64;
-            let offset =
-                bend * (std::f64::consts::PI * t).sin() * (length * t / bend + phase).sin();
+            let offset = if short {
+                let along = length * (t - 0.5);
+                handedness * ((radius * radius - along * along).max(0.0).sqrt() - (radius - bend))
+            } else {
+                bend * (std::f64::consts::PI * t).sin() * (length * t / bend + phase).sin()
+            };
             [
                 a[0] + t * delta[0] - offset * delta[1] / length,
                 a[1] + t * delta[1] + offset * delta[0] / length,
@@ -593,7 +614,7 @@ mod tests {
                 .collect();
             let mut longest = 0.0_f64;
             let mut resolved = 0;
-            for curve in &p.curves {
+            for (curve_id, curve) in p.curves.iter().enumerate() {
                 let signal = if curve.relief_m < 0.0 {
                     &incision
                 } else {
@@ -647,7 +668,14 @@ mod tests {
                         trace.clear();
                     }
                 }
-                longest = longest.max(straight_reach(&trace, c.voxel_m));
+                let reach = straight_reach(&trace, c.voxel_m);
+                if reach > limit {
+                    eprintln!(
+                        "seed={seed} curve={curve_id} relief={} reach={reach} authored={:?} trace={trace:?}",
+                        curve.relief_m, curve.points_m
+                    );
+                }
+                longest = longest.max(reach);
             }
             assert!(resolved > 0, "fixture must resolve finished tributary cuts");
             assert!(
@@ -699,11 +727,30 @@ mod tests {
         let p = s.layout(&c);
         let sampler = fields::Sampler::new(&c, &p, &s);
         let height = |q| sampler.sample(q, c.voxel_m).0;
+        let mut no_saddles = p.clone();
+        no_saddles.nodes.retain(|n| n.kind != NodeKind::Saddle);
+        let before = fields::Sampler::new(&c, &no_saddles, &s);
+        let (sin, cos) = s.ridge.as_ref().unwrap().yaw_rad.sin_cos();
         for saddle in p.nodes.iter().filter(|n| n.kind == NodeKind::Saddle) {
             let [x, z] = saddle.position_m;
-            let r = saddle.radius_m;
-            assert!(height([x, z]) < height([x - r, z]));
-            assert!(height([x, z]) < height([x + r, z]));
+            let low = height([x, z]);
+            assert!((low - before.sample([x, z], c.voxel_m).0 - saddle.relief_m).abs() < 1e-12);
+            // Compact shoulders have individual summits, so the support edge
+            // need not be high ground. A pass must sit below adjacent high
+            // ground on BOTH sides within its authored support, along the spine.
+            let steps = (saddle.radius_m / c.voxel_m).ceil() as usize;
+            for sign in [-1.0, 1.0] {
+                let high = (1..=steps)
+                    .map(|i| {
+                        let d = sign * saddle.radius_m * i as f64 / steps as f64;
+                        height([x + d * cos, z + d * sin])
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                assert!(
+                    low < high,
+                    "saddle at {x},{z}: {low} >= adjacent high {high}"
+                );
+            }
         }
         let r = s.ridge.as_ref().unwrap();
         for side in 0..2 {
