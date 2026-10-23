@@ -283,8 +283,12 @@ fn fruit_volume_follows_fill_instead_of_staying_constant_or_shrinking() {
     }
 }
 
+/// Wrysk, 2026-10-23 (replaces the first pass's "the vanes fold into a collar"): the crown
+/// gives way as the fruit grows, "some of the bloomcrown petals shrank or fell off". So an
+/// outer vane above the pod shrinks down or falls, never rises or returns while the fruit
+/// grows, and a full fruit stands clear of every vane above the pod over a collar that stays.
 #[test]
-fn vane_tips_fold_down_monotonically_as_fill_grows() {
+fn vane_tips_shrink_or_fall_monotonically_as_fill_grows() {
     for stage in [CropStage::Swelling, CropStage::Ripe] {
         for [x, z] in [[-2, 0], [2, 0], [0, -2], [0, 2]] {
             let tip = |fill| {
@@ -294,22 +298,29 @@ fn vane_tips_fold_down_monotonically_as_fill_grows() {
                     .filter(|c| c.tag == Tag::Foliage(1) && c.offset[0] == x && c.offset[2] == z)
                     .map(|c| c.offset[1])
                     .max()
-                    .expect("vane still forms a collar")
             };
-            let mut previous = 9;
+            let mut previous = Some(9);
             for fill in FILLS {
                 let now = tip(fill);
-                assert!(
-                    now <= previous,
-                    "{stage:?} fill {fill}: vane rose from {previous} to {now}"
-                );
+                match (previous, now) {
+                    (None, Some(y)) => panic!("{stage:?} fill {fill}: a fallen vane came back at {y}"),
+                    (Some(p), Some(y)) => assert!(y <= p, "{stage:?} fill {fill}: vane rose from {p} to {y}"),
+                    _ => {}
+                }
                 previous = now;
             }
             assert!(
-                tip(1.0) < tip(0.2),
-                "{stage:?}: full fruit must lower the vane tips"
+                tip(1.0).is_none_or(|y| y <= POD[1]),
+                "{stage:?}: a full fruit leaves no vane above the pod at {x},{z}"
             );
         }
+        let full = dressed(stage, 1.0, 1.0, VM);
+        let collar = full
+            .cells
+            .iter()
+            .filter(|c| c.tag == Tag::Foliage(0) && c.offset[1] == POD[1])
+            .count();
+        assert!(collar > 0, "{stage:?}: the collar under the fruit stays");
     }
 }
 

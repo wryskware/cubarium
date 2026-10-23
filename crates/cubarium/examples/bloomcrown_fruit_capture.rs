@@ -56,7 +56,8 @@ enum Look {
     /// Fruit hanging, and the set it is heading for.
     Swelling { fill: f64, set: f64 },
     Ripe { fill: f64 },
-    Spent,
+    /// Resting, with the rest still to go as a share of the species' mean rest.
+    Spent { rest: f64 },
 }
 
 /// `s` (a copy of a live stand) set to draw `look`: full foliage, full moisture.
@@ -88,13 +89,14 @@ fn scripted(mut s: Stand, fc: &FloraConfig, look: Look) -> Stand {
             s.fruit = fill * cap;
             s.crop = Crop { phase: CropPhase::Fruit, flower_left_s: 0.0, visits: 3, to_make: 0.0 };
         }
-        Look::Spent => s.fruit_rest_s = 3_600.0,
+        Look::Spent { rest } => s.fruit_rest_s = (rest * sc.fruit_rest_s).max(1e-6),
     }
     s
 }
 
 /// The meadow cycle's script, capture seconds from the plant's own start: rest 2 s, flower
-/// 3 s, the set and swelling 9 s, ripe 4 s, the fall, spent 4 s, one bare tick, flower.
+/// 3 s, the set and swelling 9 s, ripe 4 s, the fall, spent 4 s (the rest running down, so
+/// the crown grows back), one bare tick, flower.
 fn cycle_look(t: f64, set: f64) -> Look {
     let smooth = |x: f64| x * x * (3.0 - 2.0 * x);
     match t {
@@ -102,7 +104,7 @@ fn cycle_look(t: f64, set: f64) -> Look {
         t if t < 5.0 => Look::Flower,
         t if t < 14.0 => Look::Swelling { fill: set * smooth(((t - 5.0) / 9.0).clamp(0.0, 1.0)), set },
         t if t < 18.0 => Look::Ripe { fill: set },
-        t if t < 22.0 => Look::Spent,
+        t if t < 22.0 => Look::Spent { rest: (1.0 - (t - 18.0) / 4.0).clamp(0.0, 1.0) },
         t if t < 22.0 + 1.0 / HZ => Look::Bare,
         _ => Look::Flower,
     }
@@ -114,7 +116,7 @@ const CYCLE_LABELS: [(f64, f64, &str); 6] = [
     (2.0, 5.0, "flower"),
     (5.0, 14.0, "set, swelling"),
     (14.0, 18.0, "ripe"),
-    (18.0, 22.0, "fall, spent"),
+    (18.0, 22.0, "fall, spent (crown grows back)"),
     (22.0, CYCLE_S, "bare tick, flower"),
 ];
 
@@ -231,7 +233,7 @@ fn still_stages() -> Vec<(&'static str, Look)> {
         ("swelling", Look::Swelling { fill: 0.45, set: 1.0 }),
         ("ripe", Look::Ripe { fill: 1.0 }),
         ("ripe-small", Look::Ripe { fill: 0.2 }),
-        ("spent", Look::Spent),
+        ("spent", Look::Spent { rest: 0.5 }),
     ]
 }
 
@@ -334,7 +336,7 @@ fn stills(out: &Path, fc: &FloraConfig, models: &Arc<ModelLibrary>, px: u32) -> 
     tick += 20_000;
     let t = tick as f64 / HZ;
     g.frame(&w, &flora, &[scripted(live, fc, Look::Ripe { fill: 1.0 })], tick, t, true)?;
-    let spent = [scripted(live, fc, Look::Spent)];
+    let spent = [scripted(live, fc, Look::Spent { rest: 1.0 })];
     g.frame(&w, &flora, &spent, tick + 1, t + 1.0 / HZ, true)?;
     let mut s = t + 1.0 / HZ;
     while s < t + 1.0 {
