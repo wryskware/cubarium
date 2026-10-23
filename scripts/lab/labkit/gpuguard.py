@@ -381,7 +381,7 @@ def task_signals(task, ctx):
 def apply_spec(spec, ctx):
     """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
     Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
-    validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"))
+    validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"), spec.get("gpu_share", False))
     if "_gpu" in spec:
         return None
     declared = spec.get("gpu")
@@ -587,9 +587,9 @@ class GpuGuard:
         return self.lane_key(host_name, gpu_lane(task.gpu))
 
     @staticmethod
-    def free_vram():
+    def free_vram(lane="5080"):
         """MiB from nvidia-smi converted to GiB. Errors close admission."""
-        done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1",
+        done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
                                "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
         if done.returncode:
             raise ValueError(done.stderr.strip() or "nvidia-smi failed")
@@ -607,24 +607,34 @@ class GpuGuard:
             raise ValueError(done.stderr.strip() or "pgrep failed")
         return done.returncode == 0
 
-    def admission(self, task, host):
+    def admission(self, task, host, usage=None):
         if not task.gpu:
             return None
         key = self.task_key(host.name, task)
         if self.held(key):
             return self.reason(key)
-        if gpu_lane(task.gpu) != "5080":
+        lane = gpu_lane(task.gpu)
+        if lane != "5080" and not task.gpu_share:
             return None
         if host.kind != "local":
-            return "waiting: the guarded 5080 lane requires a local host"
+            return f"waiting: the guarded {lane} lane requires a local host"
+        usage = usage if usage is not None else self.d.usage()[host.name]
+        budget = task.vram_gb
+        if task.gpu_share:
+            from .hosts import gpu_waiting
+            if gpu_waiting(task, host, usage):
+                return f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
+            # Reserve full declared peaks, including tasks not yet allocating VRAM. Comparing
+            # against live free space is deliberately conservative when peers already allocate.
+            budget += sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
         try:
-            if self.game_running():
+            if lane == "5080" and self.game_running():
                 return "waiting for the Godot app to exit (5080 display GPU)"
-            free = self.free_vram()
-            if free - task.vram_gb < 3:
-                return f"waiting for 5080 VRAM: {free:.2f} GiB free; {task.vram_gb:g} GiB job + 3 GiB reserve"
+            free = self.free_vram(lane)
+            if free - budget < 3:
+                return f"waiting for {lane} VRAM: {free:.2f} GiB free; {budget:g} GiB budget + 3 GiB reserve"
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            return f"waiting for 5080 guard probes: {error}"
+            return f"waiting for {lane} guard probes: {error}"
         return None
 
     def watchdog(self):
@@ -633,19 +643,19 @@ class GpuGuard:
             return
         self.last_vram = now
         rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running'")
-                if gpu_lane(json.loads(r["spec"]).get("gpu")) == "5080"
+                if (gpu_lane(json.loads(r["spec"]).get("gpu")) == "5080"
+                    or json.loads(r["spec"]).get("gpu_share", False))
                 and getattr(self.d.host(r["host"]), "kind", None) == "local"]
-        if not rows:
-            return
-        try:
-            free = self.free_vram()
-            if free >= 1.5:
-                return
-            reason = f"5080 VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            reason = f"5080 VRAM watchdog: cannot sample free VRAM: {error}"
-        for host_name in {r["host"] for r in rows}:
-            self.stop_gpu_tasks(self.lane_key(host_name, "5080"),
+        lanes = {(r["host"], gpu_lane(json.loads(r["spec"]).get("gpu"))) for r in rows}
+        for host_name, lane in sorted(lanes):
+            try:
+                free = self.free_vram(lane)
+                if free >= 1.5:
+                    continue
+                reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                reason = f"{lane} VRAM watchdog: cannot sample free VRAM: {error}"
+            self.stop_gpu_tasks(self.lane_key(host_name, lane),
                                 dict(source="watchdog", line=reason), reason=reason)
 
     # ---- loop

@@ -37,14 +37,18 @@ def gpu_lane(value):
     return "5090" if value is True else value if isinstance(value, str) else None
 
 
-def validate_gpu(value, vram_gb=None, env=None):
+def validate_gpu(value, vram_gb=None, env=None, gpu_share=False):
     import math
     if value is not None and value is not True and value is not False and value not in GPU_DEVICES:
         raise ValueError('gpu must be true, false, "5090" or "5080"')
     lane = gpu_lane(value)
-    if lane == "5080" and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
+    if not isinstance(gpu_share, bool):
+        raise ValueError('gpu_share must be true or false')
+    if gpu_share and lane != "5090":
+        raise ValueError('gpu_share requires gpu = true or "5090"')
+    if (lane == "5080" or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
                            or not math.isfinite(vram_gb) or vram_gb <= 0):
-        raise ValueError('gpu "5080" requires a positive finite vram_gb')
+        raise ValueError('guarded GPU tasks require a positive finite vram_gb')
     selected = (env or {}).get("MESA_VK_DEVICE_SELECT")
     if lane and selected is not None and str(selected).lower().rstrip("!") != GPU_DEVICES[lane].rstrip("!"):
         raise ValueError(f"gpu {lane} conflicts with MESA_VK_DEVICE_SELECT={selected}; expected {GPU_DEVICES[lane]}")
@@ -72,9 +76,10 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
-    gpu: bool | str = False          # true = 5090; or named 5090/5080, one task per device
+    gpu: bool | str = False          # true = 5090; named 5090/5080; exclusive by default
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
-    vram_gb: float | None = None    # required peak budget for the guarded display-GPU lane
+    gpu_share: bool = False          # 5090 only: may overlap other shared tasks; timing is noisy
+    vram_gb: float | None = None     # peak budget required for shared tasks and the 5080
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log
@@ -93,7 +98,7 @@ class Task:
     meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        validate_gpu(self.gpu, self.vram_gb, self.env)
+        validate_gpu(self.gpu, self.vram_gb, self.env, self.gpu_share)
         if not SAFE.fullmatch(self.name):
             raise ValueError(f"task name {self.name!r} is not a safe identifier")
         if not self.argv or not all(isinstance(a, str) for a in self.argv):
