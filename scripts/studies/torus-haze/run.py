@@ -55,6 +55,9 @@ def submit(stage, sha, gpu, vram=None):
         spec["env"]["MESA_VK_DEVICE_SELECT"] = "10de:2b85!"
     if vram is not None:
         spec["vram_gb"] = vram
+    if gpu is True and stage == "stills":
+        # Stills need no clean timing: they may stack on the 5090 (labd gpu_share, 7750d449).
+        spec.update(gpu_share=True, vram_gb=8)
     path = RUN / f"{stage}.json"
     path.write_text(json.dumps(spec, indent=2) + "\n")
     result = subprocess.run([LAB, "submit", path], check=True, capture_output=True, text=True)
