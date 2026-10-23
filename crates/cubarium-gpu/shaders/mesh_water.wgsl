@@ -43,6 +43,11 @@ struct WaterK {
 
 // The ray primary: test each fragment against the core's view depth.
 override RAY_DEPTH: bool = false;
+// FREE-WATER's W-GREEDY: a quad spans a run of `((q.y >> 13) & 15) + 1` equal cell faces
+// along x (along z for the x sides, k 3 and 4), and each fragment names the cell of the run
+// it lies in, as that cell's own quad would. Off, every quad is one cell face (the build
+// writes a run of 1) and this is the shader it was.
+override GREEDY: bool = false;
 
 struct WOut {
     @builtin(position) pos: vec4<f32>,
@@ -68,6 +73,8 @@ fn vs(@builtin(vertex_index) vi: u32) -> WOut {
     let q = wq[qi];
     var corners = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
     let uv = corners[vi % 6u];
+    var ux = uv.x;
+    if (GREEDY) { ux = uv.x * f32(((q.y >> 13u) & 15u) + 1u); }
     let c = mwCellOf(q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
     let s = wk.k.x;
     let lo = f32((q.y >> 3u) & 31u) / s;
@@ -75,12 +82,12 @@ fn vs(@builtin(vertex_index) vi: u32) -> WOut {
     let y = mix(lo, hi, uv.y);
     var p: vec3<f32>;
     switch (q.y & 7u) {
-        case 0u: { p = c + vec3(uv.x, y, 0.0); }
-        case 1u: { p = c + vec3(uv.x, hi, uv.y); }
-        case 2u: { p = c + vec3(uv.x, y, 1.0); }
-        case 3u: { p = c + vec3(0.0, y, uv.x); }
-        case 4u: { p = c + vec3(1.0, y, uv.x); }
-        default: { p = c + vec3(uv.x, 0.0, uv.y); }
+        case 0u: { p = c + vec3(ux, y, 0.0); }
+        case 1u: { p = c + vec3(ux, hi, uv.y); }
+        case 2u: { p = c + vec3(ux, y, 1.0); }
+        case 3u: { p = c + vec3(0.0, y, ux); }
+        case 4u: { p = c + vec3(1.0, y, ux); }
+        default: { p = c + vec3(ux, 0.0, uv.y); }
     }
     var clip = rc.vp * vec4(p, 1.0);
     clip.z = clip.w - clip.z;
@@ -113,11 +120,25 @@ fn fs(i: WOut) -> @location(0) vec4<u32> {
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
     let lap = i32(lapU.lap.x);
-    let local = i.p - (mwCellOf(i.q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0));
+    var local = i.p - (mwCellOf(i.q.x) + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0));
+    var cell = i.q.x;
+    if (GREEDY) {
+        // The run's cell this fragment lies in, and where in it.
+        let last = f32((i.q.y >> 13u) & 15u);
+        if (k == 3u || k == 4u) {
+            let off = clamp(floor(local.z), 0.0, last);
+            local.z -= off;
+            cell += u32(off) << 21u;
+        } else {
+            let off = clamp(floor(local.x), 0.0, last);
+            local.x -= off;
+            cell += u32(off);
+        }
+    }
     let fu = clamp(local[ua], 0.0, 0.999);
     let fv = clamp(local[va], 0.0, 0.999);
     let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
     let rows = (i.q.y >> 8u) & 31u;
     let plane = select(0u, (max(rows, 1u) - 1u) & 15u, k == 1u);
-    return vec4(i.q.x & 0xFFFFu, i.q.x >> 16u, at, 1u | (k << 1u) | (plane << 4u) | (u32(lap + 128) << 8u));
+    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | (k << 1u) | (plane << 4u) | (u32(lap + 128) << 8u));
 }

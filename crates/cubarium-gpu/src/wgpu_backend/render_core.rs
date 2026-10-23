@@ -1513,6 +1513,12 @@ impl RenderCore {
         self.water_layer.set_tiles(on);
     }
 
+    /// FREE-WATER's W-GREEDY (off by default; `CUBARIUM_WATER_GREEDY=1` on): runs of equal
+    /// water faces built and rastered as one quad. Not byte-identical at edges (a choice).
+    pub fn set_water_greedy(&mut self, on: bool) {
+        self.water_layer.set_greedy(on);
+    }
+
     pub fn set_water_own_terms(&mut self, on: bool) {
         self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
     }

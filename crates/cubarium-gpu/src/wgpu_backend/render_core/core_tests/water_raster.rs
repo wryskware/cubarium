@@ -731,3 +731,7 @@ mod speed;
 // WATER-FAR's lent floors, own terms, chunk culling and counters (WATER-FAR-TESTS).
 #[path = "water_far.rs"]
 mod far;
+
+// FREE-WATER: W-TILES (the shade over the wet tiles alone) and W-GREEDY (merged water quads).
+#[path = "water_free.rs"]
+mod free_water;
