@@ -152,7 +152,7 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
     mark(&mut report, "macro_fields", &mut clock);
     let sampler = fields::Sampler::new(c, p, s);
     let cell = coarse.cell_m;
-    crate::erosion::erode(&mut coarse, &s.erosion, s.fields.hardness[0], |x, z, y| {
+    crate::erosion::erode_sheet(&mut coarse, &s.erosion, s.fields.hardness[0], |x, z, y| {
         sampler
             .strata([(x as f64 + 0.5) * cell, (z as f64 + 0.5) * cell])
             .hardness(y)
@@ -297,6 +297,9 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
                 let (x, z) = (i % c.width as usize, i / c.width as usize);
                 for dz in -reach..=reach {
                     for dx in -reach..=reach {
+                        if (dx as f64).hypot(dz as f64) * c.voxel_m > s.shell_m {
+                            continue;
+                        }
                         let (x, z) = c.wrap().col(x as i64 + dx, z as i64 + dz).unwrap();
                         shell[z as usize * c.width as usize + x as usize] = true;
                     }
