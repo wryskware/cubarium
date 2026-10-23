@@ -74,32 +74,51 @@ func still(name: String) -> void:
 	say("STILL " + path)
 
 
-## The camera settled where it was asked: the same focus for 20 frames.
+## The drawn camera landed where it was asked: the asked focus unchanged and its place in the
+## newest shown frame (`world_screen`, through the drawn camera) still to a quarter pixel, for
+## 20 process frames spanning at least 5 newly shown frames; at most 30 s.
 func settle() -> void:
 	var last = null
+	var last_s := Vector2(-9, -9)
 	var same := 0
+	var shown0 := -1
 	var t0 := Time.get_ticks_msec()
-	while same < 20 and Time.get_ticks_msec() - t0 < 20000:
+	while Time.get_ticks_msec() - t0 < 30000:
 		await process_frame
 		var f = view.free_focus()
-		if f != null and last != null and (f - last).length() < 1e-3:
+		var s: Vector2 = view.world_screen(f) if f != null else Vector2(-1, -1)
+		if f != null and last != null and s.x >= 0.0 and (f - last).length() < 1e-3 and s.distance_to(last_s) < 0.25:
 			same += 1
 		else:
 			same = 0
+			shown0 = view.frames_shown
 		last = f
+		last_s = s
+		if same >= 20 and view.frames_shown - shown0 >= 5:
+			return
+	say("settle: not landed within 30 s")
 
 
-## The newest pick at picture pixel `at` with a cell, within 20 s; {} if none came.
-func pick_at(at: Vector2) -> Dictionary:
-	view.renderer.free_set_pointer(at, 0.0)
+## The pick under screen point `s` (the view's own coordinates), driven as the app drives it:
+## the view hands its `_mouse` to the renderer as the pointer every frame (and clears the
+## pointer when there is none, so a pointer set on the renderer directly is gone a frame
+## later). The newest pick at that picture pixel with a cell, within 20 s; else the last pick
+## at that pixel (a sky pick: no cell), or {} if none came.
+func pick_screen(s: Vector2) -> Dictionary:
+	var at := Vector2i(view._screen_to_picture(s))
+	if at.x < 0:
+		return {}
 	var got := {}
 	var t0 := Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t0 < 20000:
+		view._mouse = s
 		await process_frame
 		var p: Dictionary = view.renderer.free_pick()
-		if p.get("at") == Vector2i(at) and p.has("cell"):
+		if p.get("at") == at:
 			got = p
-			break
+			if p.has("cell"):
+				break
+	view._mouse = Vector2(-1, -1)
 	return got
 
 
@@ -108,7 +127,7 @@ func pick_point(p: Vector3) -> Dictionary:
 	var s: Vector2 = view.world_screen(p)
 	if s.x < 0.0:
 		return {}
-	return await pick_at(view._screen_to_picture(s).floor())
+	return await pick_screen(s)
 
 
 func run() -> void:
@@ -166,9 +185,9 @@ func run() -> void:
 		if px > 0.0:
 			r.free_zoom(px / 8.0)
 		await settle()
-	var centre := Vector2(view.raster_size) * 0.5
-	var top := await pick_at(centre.floor())
-	check(top.has("cell"), "a pick at the picture's centre from straight above (%s)" % str(top))
+	var top := await pick_screen((view.size * 0.5).floor())
+	check(top.has("cell"), "a pick at the picture's centre from straight above (%s; input %s)" % [str(top), str(view.input_enabled)])
+	await still("02-pick-centre")
 	if not top.has("cell"):
 		return finish()
 	var corner: Vector3i = top["cell"]
@@ -181,13 +200,14 @@ func run() -> void:
 		"across z": Vector3(corner.x + 1.5, corner.y + 1.0, 510.5),
 		"across the corner": Vector3(510.5, corner.y + 1.0, 510.5),
 	}
+	var n := 3
 	for name in sides:
 		view.set_focus(sides[name])
 		await settle()
 		var p := await pick_point(head)
 		check(p.get("cell") == corner, "%s: the pick names %s (got %s)" % [name, str(corner), str(p.get("cell"))])
-		if name == "across the corner":
-			await still("02-pick-across-corner")
+		await still("%02d-pick-%s" % [n, name.replace(" ", "-")])
+		n += 1
 
 	# A dig straddling both seams: colonists by the corner, a 4 × 4 top box from (510, 510)
 	# to (1, 1).
@@ -206,7 +226,7 @@ func run() -> void:
 	var reply = main.session.edit(dig)
 	check(reply is Dictionary and reply.get("ok", false), "the dig designated (%s)" % str(reply))
 	var ids: Array = reply.get("ids", []) if reply is Dictionary else []
-	await still("03-dig-designated")
+	await still("07-dig-designated")
 	main.session.set_speed(4.0)
 	main.session.resume()
 	t0 = Time.get_ticks_msec()
@@ -227,13 +247,14 @@ func run() -> void:
 				rows.append({"id": d.get("id"), "status": d.get("status"), "blocked": d.get("blocked"), "cells": d.get("cells")})
 	say("dig rows %s" % JSON.stringify(rows))
 	check(dug, "the dig across both seams completed (%.0f s wall)" % ((Time.get_ticks_msec() - t0) / 1000.0))
-	await still("04-dig-after")
+	await still("08-dig-after")
 	main.session.pause()
 	r.free_orbit(0.0, 45.0)
 	view.set_focus(sides["across the corner"])
 	await settle()
 	var after := await pick_point(Vector3(corner.x + 0.5, corner.y, corner.z + 0.5))
 	say("corner after the dig %s" % str(after.get("cell")))
+	await still("09-pick-after-dig-across-the-corner")
 	if dug:
 		check(after.has("cell") and int(after["cell"].y) < corner.y, "the corner's top is lower after the dig")
 	finish()

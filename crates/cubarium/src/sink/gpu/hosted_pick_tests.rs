@@ -534,6 +534,16 @@ fn indep_host(name: &str, world: World, flora: Flora, fauna: cubarium_voxel_faun
         let f = host.shared.figures.lock().ok()?.clone()?;
         ids.iter().all(|id| f.figures.iter().any(|p| p.id == *id)).then_some(())
     });
+    // The free camera frames only once the render core's pipelines are ready, and a key no
+    // earlier test warmed (the torus's own) compiles cold: 43 s and 89 s on the 5090. Wait on
+    // the store's own state, bounded, then the framing.
+    until(&host, Duration::from_secs(240), "the render core's pipelines ready", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let stage = stage_of(st.sink.renderer.world_layout(), &st.sink.renderer.params());
+        assert_ne!(stage, "failed", "the render core's pipelines failed to build");
+        (stage == "ready").then_some(())
+    });
     until(&host, Duration::from_secs(30), "the free camera framed", || host.free_camera());
     host
 }
