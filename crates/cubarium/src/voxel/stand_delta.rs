@@ -134,6 +134,8 @@ struct ModelSig {
     /// are then [`Band::ANY`] (the state model is drawn whole), and a fade restamps every
     /// rebuild its blend moves.
     state: Option<model::FoliageTrack>,
+    /// The fruit dressed on (BLOOMCROWN-FRUIT), quantised: a restamp per quantum.
+    crop: Option<crate::voxel::fruit::FruitDraw>,
 }
 
 /// A model's identity: the library slice it is.
@@ -180,6 +182,7 @@ impl ModelSig {
             quarter,
             over: over.map(|(c, q)| (model_id(c), q)),
             state: inp.state.map(|s| s.track),
+            crop: inp.crop,
         }
     }
 
@@ -194,6 +197,7 @@ impl ModelSig {
             && self.cured == inp.cured
             && self.ripe_at == (inp.ripe >= model::RIPE_AT)
             && self.state == inp.state.map(|s| s.track)
+            && self.crop == inp.crop
             && self
                 .foliage
                 .iter()

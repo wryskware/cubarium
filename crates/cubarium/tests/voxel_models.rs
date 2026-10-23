@@ -146,6 +146,7 @@ fn tag_key(t: Tag) -> (u8, u8) {
         Tag::Drape(i) => (2, i),
         Tag::Accent => (3, 0),
         Tag::Fallen(i) => (4, i),
+        Tag::Fruit => (5, 0),
     }
 }
 

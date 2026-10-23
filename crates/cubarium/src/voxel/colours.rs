@@ -76,6 +76,12 @@ pub fn plant(species: Species, tag: Tag, material: u8, band: u8, ripe: bool) -> 
     let t = f32::from(band.min(BANDS - 1)) / f32::from(BANDS - 1);
     let r = recipe(species);
     match tag {
+        // A fruit plate: the picks' ramp up the fruit, whatever the parity in `material`.
+        Tag::Fruit => Swatch {
+            shadow: FRUIT_SEAM,
+            body: lerp(FRUIT_PLATE.0, FRUIT_PLATE.1, t),
+            glint: FRUIT_GLINT,
+        },
         Tag::Trunk => {
             let (base, top) = r.part(material).unwrap_or(r.bark);
             let bark = lerp(base, top, t);
@@ -361,6 +367,17 @@ const BLOOMCROWN_CORE_LAYER: u8 = 1;
 /// orange pod tip (sampled 2026-10-01).
 pub const BLOOMCROWN_BLOOM: Rgb = 0xFE_AC42;
 
+/// **The bloomcrown's fruit** (BLOOMCROWN-FRUIT; Wrysk's picks
+/// `art/gen/artbook/bloomcrown-fruit-swelling.png` and `-ripe.png`, sampled 2026-10-22): its
+/// plates' blue-violet, `(base, lit top)` up the fruit, and their highlight.
+pub const FRUIT_PLATE: (Rgb, Rgb) = (0x46_3CC9, 0x7A_6AFA);
+pub const FRUIT_GLINT: Rgb = 0x9E_93FB;
+/// The dark purple between the plates (the picks' seams): the plates' shadow, which a
+/// crown cell's under and edge texels lean toward.
+pub const FRUIT_SEAM: Rgb = 0x47_158F;
+/// The warm light in a ripe fruit's parted seams (the ripe pick's gold).
+pub const FRUIT_SEAM_GLOW: Rgb = 0xF8_C462;
+
 /// One species' colours.
 struct Recipe {
     /// Stem or bark, `(base, top)`.
@@ -634,6 +651,8 @@ pub fn plant_emission(species: Species, tag: Tag, material: u8, ripe: bool, lip:
                 whole: true,
             })
         }
+        // A ripe fruit's plates part along their seams: each plate's seam row glows.
+        (Species::Bloomcrown, Tag::Fruit) if ripe => Some(Glow::marked(FRUIT_SEAM_GLOW)),
         (Species::Bloomcrown, Tag::Accent) if material == model::WARM => Some(Glow {
             rgb: if ripe { BLOOMCROWN_BLOOM } else { BLOOMCROWN_CORE },
             whole: true,

@@ -52,6 +52,7 @@ pub mod hunker;
 pub mod idle;
 pub mod colours;
 pub mod figure;
+pub mod fruit;
 pub mod effects;
 pub mod model;
 pub mod patches;

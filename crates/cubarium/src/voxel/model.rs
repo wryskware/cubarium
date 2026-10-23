@@ -59,6 +59,8 @@
 //!     height_m f64 (a bin's length for an animal), radius_m f64, n_variants u8,
 //!     per variant, per state: n_cells u32, then per cell: dx i8, dy i8, dz i8, material u8, tag u8
 //! tag: 0x00 trunk, 0x10|i foliage i, 0x20|i drape i, 0x30 accent, 0x40|i fallen foliage i
+//!      (a fruit plate, `Tag::Fruit`, is dressed on at the stamp and never baked: a file
+//!      carrying its byte 0x50 is refused)
 //! ```
 //!
 //! An animal file has one state. A founder with a rig (FEED-RIG: its bones and sampled
@@ -91,6 +93,10 @@ pub enum Tag {
     /// with no height shading, so it reads in the crown's own colour and not in the dark
     /// base a ground-level cell would take.
     Fallen(u8),
+    /// A plate of a fruit drawn on the model (BLOOMCROWN-FRUIT, [`super::fruit::dress`]):
+    /// never baked, only dressed on at the stamp. Its material is the plate's parity (0 or
+    /// 1), which the colours ignore.
+    Fruit,
 }
 
 impl Tag {
@@ -114,6 +120,7 @@ impl Tag {
             Tag::Drape(i) => 0x20 | (i & 0x0f),
             Tag::Accent => 0x30,
             Tag::Fallen(i) => 0x40 | (i & 0x0f),
+            Tag::Fruit => 0x50,
         }
     }
 }
