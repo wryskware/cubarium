@@ -1758,3 +1758,68 @@ fn pick_stand_vine_face_pick_resolves_to_the_vine_in_jobs_at_and_paint() {
     assert!(reply.ok, "the stamped vine cell: {reply:?}");
     assert_eq!(reply.count, 1);
 }
+
+/// Every file under `dir` with its bytes, to tell that a load wrote nothing there.
+fn tree_bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(tree_bytes(&p));
+        } else {
+            out.push((p.clone(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_grown_world_cache_loads_as_a_save_and_is_never_written() {
+    use cubarium_voxel_sim::grown::Cache;
+    let scratch = Scratch::new("grown-load");
+    let s = spec(&scratch.0, 5);
+    let p = prepare_new(&s.sim_params().unwrap(), &s).expect("a tiny world founds");
+    let made = store::SaveMeta::of(&p.world, &p.flora, &p.fauna);
+    assert!(made.animals.iter().any(|(_, n)| *n > 0) && made.plants.iter().any(|(_, n)| *n > 0), "{made:?}");
+    // The quicks' writer, under a cache root of this test's own.
+    let minute = p.world.tick() / (60 * u64::from(cubarium_voxel_fauna::TICK_HZ));
+    let cache = Cache::new(scratch.0.join("grown"), b"tiny", 5, minute);
+    let entry = cache.store(&p.world, &p.flora, &p.fauna, false).expect("the cache stores");
+    assert!(store::is_grown_cache(&entry));
+    let before = tree_bytes(&scratch.0.join("grown"));
+
+    let loaded = store::load_save(&entry).expect("a cache entry loads");
+    assert_eq!(loaded.world.tick(), p.world.tick());
+    assert_eq!(cubarium_voxel_sim::saved::load(&entry, &[]).unwrap().minute, minute);
+
+    let session = Session::new(options());
+    // Paused before it lands, so the counts are of the world as it was grown.
+    session.command(Command::Pause);
+    session.load_blocking(&entry, Duration::from_secs(30)).expect("the session loads the cache");
+    let st = wait(&session, "the grown world is installed", |st| st.running && st.generation >= 1);
+    assert_eq!(st.tick, p.world.tick(), "the tick it was grown to");
+    assert_ne!(session.home().as_deref(), Some(entry.as_path()), "a cache is never the world's home");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pops = loop {
+        if let Ok(snap) = session.query("snapshot", &json!({}))
+            && snap["summary"]["tick"].as_u64() == Some(p.world.tick())
+        {
+            break snap["populations"].clone();
+        }
+        assert!(Instant::now() < deadline, "no publication of the loaded world");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let made_json = serde_json::to_value(&made).unwrap();
+    assert_eq!(counts(&pops, "animals"), counts(&made_json, "animals"));
+    assert_eq!(counts(&pops, "plants"), counts(&made_json, "plants"));
+
+    // A normal save of it, beside the cache, still loads as before.
+    let slot = scratch.0.join("slot");
+    let meta = session.save_blocking(&slot, Duration::from_secs(30)).expect("saves");
+    assert!(!store::is_grown_cache(&slot));
+    assert_eq!(store::load_save(&slot).expect("a session save loads").world.tick(), meta.tick);
+    session.load_blocking(&slot, Duration::from_secs(30)).expect("the session loads its save");
+    drop(session);
+    assert_eq!(tree_bytes(&scratch.0.join("grown")), before, "loading wrote nothing into the cache");
+}

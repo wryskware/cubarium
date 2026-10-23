@@ -77,6 +77,44 @@
    "hold": 3
   },
   {
+   "t": 24,
+   "do": "arm"
+  },
+  {
+   "t": 24.5,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "site"
+    },
+    "radius_m": 10,
+    "max": 2,
+    "min_m": 0.0,
+    "crown": true
+   },
+   "dur": 3,
+   "ring": true,
+   "ring_still": "ring-crown",
+   "still": "stroke-crown"
+  },
+  {
+   "t": 27,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "site"
+    },
+    "radius_m": 12,
+    "max": 2,
+    "min_m": 0.0,
+    "vine": true
+   },
+   "dur": 3,
+   "still": "stroke-vine"
+  },
+  {
    "t": 30,
    "do": "arm"
   },
@@ -110,7 +148,8 @@
    "species": [
     "pack"
    ],
-   "near": "colonists"
+   "near": "colonists",
+   "still": "hunt"
   },
   {
    "t": 50,
@@ -154,7 +193,8 @@
    ],
    "near": {
     "near": "pack"
-   }
+   },
+   "still": "hunt-2"
   },
   {
    "t": 210,
@@ -216,5 +256,6 @@
    "name": "log",
    "box": "log"
   }
- ]
+ ],
+ "aim_zoom_m": 9.0
 }

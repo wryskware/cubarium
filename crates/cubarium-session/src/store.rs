@@ -342,9 +342,15 @@ fn newest_world(dir: &Path) -> Option<(u64, PathBuf)> {
 
 /// **A session's load**: the newest whole save in `dir`. A save from another version is
 /// refused with [`LoadError::OtherVersion`]; nothing is discarded, and nothing is migrated.
+///
+/// A grown-world cache entry ([`is_grown_cache`]) loads too, through the colony quicks' own
+/// reader; it is only ever read.
 pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     if !dir.is_dir() {
         return Err(LoadError::Missing(format!("{} is not a save directory", dir.display())));
+    }
+    if loads_as_grown(dir) {
+        return load_grown(dir);
     }
     let now = Schemas::current();
     if let Ok(meta) = read_meta(dir) {
@@ -400,6 +406,39 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     let fauna = cubarium_voxel_sim::saved::decode_fauna(&fauna_bytes)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", fauna_file.display())))?;
     Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file })
+}
+
+/// The grown world's file in a grown-world cache entry (`world.bin`, or an older entry's
+/// `world.voxel`).
+fn grown_world_file(dir: &Path) -> Option<PathBuf> {
+    ["world.bin", "world.voxel"].into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
+/// **A grown-world cache entry** (`cubarium_voxel_sim::grown`, the staged runs' layout:
+/// `world.bin`, `flora.bin`, `fauna.bin`, `minute`), which the colony quicks grow once and
+/// load after: colonists arrive on a live world, so a session can start from one as well.
+pub fn is_grown_cache(dir: &Path) -> bool {
+    grown_world_file(dir).is_some() && ["flora.bin", "fauna.bin", "minute"].iter().all(|n| dir.join(n).is_file())
+}
+
+/// Whether [`load_save`] reads `dir` as a grown-world cache: the cache's files and no save's
+/// `world-N.voxel` (a save that also holds cache files is still that save, and its home).
+pub fn loads_as_grown(dir: &Path) -> bool {
+    newest_world(dir).is_none() && is_grown_cache(dir)
+}
+
+/// Read a grown-world cache entry with the quicks' reader ([`cubarium_voxel_sim::saved::load`],
+/// no lineage on a saved policy, as they load it). Read-only: nothing is written into `dir`.
+/// A load that panics is a damaged save, as the cache's own lookup treats it.
+fn load_grown(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
+    let world_file = grown_world_file(dir)
+        .ok_or_else(|| LoadError::Missing(format!("no world.bin in {}", dir.display())))?;
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cubarium_voxel_sim::saved::load(dir, &[])));
+    match loaded {
+        Ok(Ok(s)) => Ok(LoadedSave { world: s.world, flora: s.flora, fauna: s.fauna, dir: dir.to_path_buf(), world_file }),
+        Ok(Err(why)) => Err(LoadError::Damaged(why)),
+        Err(_) => Err(LoadError::Damaged(format!("{}: the load panicked", dir.display()))),
+    }
 }
 
 /// The plant and animal layers saved with `world-N.voxel`, if both are there and load.
