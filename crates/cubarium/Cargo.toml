@@ -34,6 +34,10 @@ required-features = ["rtx"]
 name = "wrap_capture"
 required-features = ["rtx"]
 
+[[example]]
+name = "haze_capture"
+required-features = ["rtx"]
+
 [features]
 # `examples/pack_profile.rs`'s per-phase pack times. Off, the phase marks compile to
 # nothing (`sink/gpu/pack_timer.rs`).
