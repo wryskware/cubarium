@@ -25,6 +25,18 @@
  "auto_stills": true,
  "steps": [
   {
+   "t": 2,
+   "do": "jobs_at",
+   "stands": [
+    46611,
+    39759,
+    41590,
+    8893,
+    1055,
+    3604
+   ]
+  },
+  {
    "t": 3,
    "do": "arm"
   },
@@ -41,9 +53,14 @@
     "near": {
      "near": "site"
     },
-    "radius_m": 8,
+    "radius_m": 10,
     "max": 4,
-    "min_m": 2.0
+    "min_m": 2.0,
+    "species": [
+     "vaulttree"
+    ],
+    "min_wood": 1.0,
+    "aim_up_m": 2.5
    },
    "dur": 4,
    "ring_still": "ring",
@@ -65,7 +82,12 @@
     },
     "radius_m": 8,
     "max": 4,
-    "min_m": 2.0
+    "min_m": 2.0,
+    "species": [
+     "vaulttree",
+     "lanternberry"
+    ],
+    "min_wood": 0.3
    },
    "dur": 3
   },
@@ -91,7 +113,12 @@
     "radius_m": 10,
     "max": 2,
     "min_m": 0.0,
-    "crown": true
+    "crown": true,
+    "species": [
+     "vaulttree"
+    ],
+    "min_wood": 1.0,
+    "aim_up_m": 3.0
    },
    "dur": 3,
    "ring": true,
@@ -215,7 +242,12 @@
     },
     "radius_m": 8,
     "max": 4,
-    "min_m": 2.0
+    "min_m": 2.0,
+    "species": [
+     "vaulttree",
+     "lanternberry"
+    ],
+    "min_wood": 0.3
    },
    "dur": 4
   },
