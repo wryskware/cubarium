@@ -2861,18 +2861,16 @@ impl RouteGraph {
         for k in 1..=n {
             let t = k as f64 / n as f64;
             let (x, z) = (x0 + dx * t, z0 + dz * t);
-            let cz = (z / v).floor();
-            if !(0.0..f64::from(self.depth)).contains(&cz) {
-                return None;
-            }
+            // A ring's z wall ends the line; a torus carries it over the seam.
+            let cz = self.route_wrap().z((z / v).floor() as i64)?;
             let cx = ((x / v).floor() as i64).rem_euclid(i64::from(self.width)) as u32;
             let f = self.faces[cur];
-            if f.x == cx && f.z == cz as u32 {
+            if f.x == cx && f.z == cz {
                 continue;
             }
             let next = row(cur)
-                .find(|&j| self.faces[j].x == cx && self.faces[j].z == cz as u32)
-                .or_else(|| row(cur).find_map(|k| row(k).find(|&j| self.faces[j].x == cx && self.faces[j].z == cz as u32)));
+                .find(|&j| self.faces[j].x == cx && self.faces[j].z == cz)
+                .or_else(|| row(cur).find_map(|k| row(k).find(|&j| self.faces[j].x == cx && self.faces[j].z == cz)));
             match next {
                 Some(j) => cur = j,
                 None => return None,
