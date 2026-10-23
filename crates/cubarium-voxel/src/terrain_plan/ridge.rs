@@ -45,7 +45,7 @@ pub struct RidgeRecipe {
     pub spur_width_m: f64,
     /// Spur uplift, m.
     pub spur_relief_m: f64,
-    /// Fractional irregularity in feature spacing and spur lengths.
+    /// Fractional irregularity in feature spacing, shoulder supports and spur lengths.
     pub irregularity: f64,
     /// Tributary head distance from crest, support and incision, m.
     pub tributary_head_m: f64,
@@ -155,6 +155,9 @@ impl RidgeRecipe {
                 let spine = |along: f64| {
                     self.wander_m
                         * (std::f64::consts::TAU * along / self.wavelength_m + phase).sin()
+                        + self.control_spacing_m
+                            * self.irregularity
+                            * (std::f64::consts::TAU * along / self.saddle_spacing_m + phase).sin()
                 };
                 let curve = |points_m, width_m, relief_m| Curve {
                     points_m,
@@ -163,23 +166,48 @@ impl RidgeRecipe {
                     relief_m,
                 };
                 let steps = (self.crest_length_m / self.control_spacing_m).ceil() as usize;
-                let controls = |offset| {
+                let controls = |offset: f64| {
                     (0..=steps)
                         .map(|i| {
                             let t = self.crest_length_m * (i as f64 / steps as f64 - 0.5);
-                            place(t, spine(t) + offset)
+                            place(
+                                t,
+                                spine(t)
+                                    + offset
+                                        * (1.0
+                                            + self.irregularity
+                                                * (std::f64::consts::TAU * t
+                                                    / self.saddle_spacing_m
+                                                    + phase
+                                                    + offset.signum())
+                                                .sin()),
+                            )
                         })
-                        .collect()
+                        .collect::<Vec<_>>()
                 };
-                p.curves
-                    .push(curve(controls(0.0), self.crest_width_m, self.relief_m));
+                // A constant-width distance sweep is a generalized cylinder: its
+                // inflection band becomes a flat back along each straight chord.
+                // Overlapping C2 radial shoulders curve in BOTH surface directions.
+                shoulders(
+                    &mut p,
+                    controls(0.0),
+                    NodeKind::Peak,
+                    self.crest_width_m,
+                    self.relief_m,
+                    self.irregularity,
+                    phase,
+                );
                 for side in 0..2 {
                     let sign = if side == 0 { -1.0 } else { 1.0 };
-                    p.curves.push(curve(
+                    shoulders(
+                        &mut p,
                         controls(sign * self.flank_offset_m[side]),
+                        NodeKind::Shoulder,
                         self.flank_width_m[side],
                         self.flank_relief_m[side],
-                    ));
+                        self.irregularity,
+                        phase + sign,
+                    );
                     let bowl = self.basin_offset_m[side];
                     let position_m = place(bowl[0], bowl[1]);
                     p.nodes.push(Node {
@@ -202,11 +230,13 @@ impl RidgeRecipe {
                             self.spur_length_m[side] * (1.0 + (u - 0.5) * self.irregularity);
                         let end = t + (u - 0.5) * self.spur_spacing_m;
                         p.curves.push(curve(
-                            vec![
+                            curved_course(
                                 place(t, spine(t)),
-                                place((t + end) * 0.5, spine(t) + sign * length * 0.5),
                                 place(end, spine(t) + sign * length),
-                            ],
+                                self.spur_width_m,
+                                phase + sign * u,
+                                c.voxel_m,
+                            ),
                             self.spur_width_m,
                             self.spur_relief_m,
                         ));
@@ -224,14 +254,13 @@ impl RidgeRecipe {
                             mouth[1] + delta[1] / distance * reach,
                         ];
                         p.curves.push(curve(
-                            vec![
+                            curved_course(
                                 place(a[0], a[1]),
-                                place(
-                                    (a[0] + b[0]) * 0.5 + (u - 0.5) * self.mouth_spread_m,
-                                    (a[1] + b[1]) * 0.5,
-                                ),
                                 place(b[0], b[1]),
-                            ],
+                                self.tributary_width_m,
+                                phase + sign * u * std::f64::consts::TAU,
+                                c.voxel_m,
+                            ),
                             self.tributary_width_m,
                             -self.tributary_depth_m,
                         ));
@@ -254,6 +283,66 @@ impl RidgeRecipe {
         }
         p
     }
+}
+
+/// Compact masses, normalized for overlap rather than increasing the configured
+/// uplift when controls are made denser. Width variation warps the cross-profile;
+/// there is no extruded straight crest or constant-offset shoulder edge.
+fn shoulders(
+    plan: &mut MacroPlan,
+    points: Vec<[f64; 2]>,
+    kind: NodeKind,
+    width: f64,
+    relief: f64,
+    irregularity: f64,
+    phase: f64,
+) {
+    let radii: Vec<_> = (0..points.len())
+        .map(|i| width * (1.0 + irregularity * (phase + i as f64).sin()).max(f64::EPSILON))
+        .collect();
+    for (i, &position_m) in points.iter().enumerate() {
+        let overlap: f64 = points
+            .iter()
+            .zip(&radii)
+            .map(|(q, radius)| {
+                let r = (q[0] - position_m[0]).hypot(q[1] - position_m[1]) / radius;
+                (1.0 - r).max(0.0).powi(4) * (1.0 + 4.0 * r)
+            })
+            .sum();
+        plan.nodes.push(Node {
+            kind,
+            position_m,
+            radius_m: radii[i],
+            relief_m: relief / overlap,
+        });
+    }
+}
+
+/// Smooth meanders in a local chord frame, pinned at the head and receiving bank.
+/// Curvature is resolved to subvoxel chord error; adding an intermediate point
+/// on a straight spur (or leaving two long tributary chords) cannot do this.
+fn curved_course(a: [f64; 2], b: [f64; 2], width: f64, phase: f64, cell: f64) -> Vec<[f64; 2]> {
+    let delta = [b[0] - a[0], b[1] - a[1]];
+    let length = delta[0].hypot(delta[1]);
+    if length <= f64::EPSILON {
+        return vec![a, b];
+    }
+    // A support-radius bend has curvature at the same physical scale as its
+    // cross-profile. The sine envelope seats both ends without a corner.
+    let bend = width.max(cell).min(length / std::f64::consts::PI);
+    let step = (cell * bend).sqrt() * 0.5;
+    let steps = (length / step).ceil().clamp(2.0, 256.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let offset =
+                bend * (std::f64::consts::PI * t).sin() * (length * t / bend + phase).sin();
+            [
+                a[0] + t * delta[0] - offset * delta[1] / length,
+                a[1] + t * delta[1] + offset * delta[0] / length,
+            ]
+        })
+        .collect()
 }
 fn unit(seed: u64) -> f64 {
     (seed >> 11) as f64 / ((1u64 << 53) as f64)
@@ -385,6 +474,225 @@ mod tests {
         (c, s)
     }
 
+    /// Longest subpath fitting a straight line within the unavoidable half-cell
+    /// diagonal quantization error. Chords have arbitrary bearings, not just D8.
+    fn straight_reach(points: &[[f64; 2]], cell: f64) -> f64 {
+        let mut longest = 0.0_f64;
+        for a in 0..points.len() {
+            for b in a + 1..points.len() {
+                let d = [points[b][0] - points[a][0], points[b][1] - points[a][1]];
+                let length = d[0].hypot(d[1]);
+                if length <= longest {
+                    continue;
+                }
+                let error = points[a..=b]
+                    .iter()
+                    .map(|q| {
+                        ((q[0] - points[a][0]) * d[1] - (q[1] - points[a][1]) * d[0]).abs() / length
+                    })
+                    .fold(0.0_f64, f64::max);
+                if error <= cell * std::f64::consts::FRAC_1_SQRT_2 {
+                    longest = length;
+                }
+            }
+        }
+        longest
+    }
+
+    /// Least-squares local plane, with a maximum (not mean) residual in metres.
+    /// A centred square makes the normal equations diagonal, including on seams.
+    fn plane_residual(c: &Config, height: &[i32], x: i64, z: i64, radius: i64) -> f64 {
+        let at = |dx: i64, dz: i64| {
+            let (cx, cz) = c.wrap().col(x + dx, z + dz).unwrap();
+            height[(cz * c.width + cx) as usize] as f64 * c.voxel_m
+        };
+        let mut sum = [0.0; 4];
+        let mut square = 0.0;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let h = at(dx, dz);
+                sum[0] += h;
+                sum[1] += dx as f64 * h;
+                sum[2] += dz as f64 * h;
+                sum[3] += 1.0;
+                square += (dx * dx) as f64;
+            }
+        }
+        let mean = sum[0] / sum[3];
+        let slope = [sum[1] / square, sum[2] / square];
+        let mut residual = 0.0_f64;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                residual = residual
+                    .max((at(dx, dz) - mean - dx as f64 * slope[0] - dz as f64 * slope[1]).abs());
+            }
+        }
+        residual
+    }
+
+    #[test]
+    fn surface_metrics_detect_ruled_grooves_at_arbitrary_bearings_and_flat_slopes() {
+        let cell = 0.125;
+        for direction in [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [3.0, 2.0]] {
+            let points: Vec<_> = (0..17)
+                .map(|i| direction.map(|d| i as f64 * cell * d))
+                .collect();
+            assert!(straight_reach(&points, cell) >= 16.0 * cell);
+        }
+        let (c, _) = fixture();
+        let plane: Vec<_> = (0..c.depth)
+            .flat_map(|z| (0..c.width).map(move |x| 2 * x as i32 + z as i32))
+            .collect();
+        assert!(plane_residual(&c, &plane, 32, 32, 8) < 1e-12);
+    }
+
+    #[test]
+    fn finished_ridge_has_no_long_straight_crease_or_shoulder_sized_planar_flank() {
+        let (mut c, mut s) = fixture();
+        // Authored relief fixture resolves the incisions by three vertical cells;
+        // the original miniature's half-cell cuts cannot measure a voxel groove.
+        c.height = 64;
+        let r = s.ridge.as_mut().unwrap();
+        r.relief_m = 2.0;
+        r.flank_relief_m = [1.0, 1.25];
+        r.spur_relief_m = 0.375;
+        r.tributary_depth_m = 0.375;
+        r.saddle_depth_m = 0.75;
+        r.wander_m = 0.375;
+        s.channel_smooth_m = 0.5;
+        // Same physical limit as channel::course: two smoothing supports. A
+        // plane may not cover one entire compact shoulder (diameter squared).
+        let limit = 2.0 * s.channel_smooth_m;
+        let r = s.ridge.as_ref().unwrap();
+        let patch_radius = (r.flank_width_m[0].min(r.flank_width_m[1]) / c.voxel_m).ceil() as i64;
+        for (seed, yaw) in [(1, 0.0), (2, 0.3)] {
+            c.seed = seed;
+            s.ridge.as_mut().unwrap().yaw_rad = yaw;
+            let r = s.ridge.as_ref().unwrap();
+            let p = s.layout(&c);
+            let finished = prepare(&c, &s, &p).unwrap();
+            let mut uncut = p.clone();
+            uncut.curves.retain(|curve| curve.relief_m >= 0.0);
+            let before = prepare(&c, &s, &uncut).unwrap();
+            let incision: Vec<_> = before
+                .volume
+                .surface
+                .iter()
+                .zip(&finished.volume.surface)
+                .map(|(a, b)| f64::from(a - b) * c.voxel_m)
+                .collect();
+            let mut no_spurs = p.clone();
+            no_spurs.curves.retain(|curve| curve.relief_m < 0.0);
+            let before = prepare(&c, &s, &no_spurs).unwrap();
+            let uplift: Vec<_> = finished
+                .volume
+                .surface
+                .iter()
+                .zip(&before.volume.surface)
+                .map(|(a, b)| f64::from(a - b) * c.voxel_m)
+                .collect();
+            let mut longest = 0.0_f64;
+            let mut resolved = 0;
+            for curve in &p.curves {
+                let signal = if curve.relief_m < 0.0 {
+                    &incision
+                } else {
+                    &uplift
+                };
+                let mut trace = Vec::new();
+                for (i, &q) in curve.points_m.iter().enumerate() {
+                    let a = curve.points_m[i.saturating_sub(1)];
+                    let b = curve.points_m[(i + 1).min(curve.points_m.len() - 1)];
+                    let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    let normal = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length];
+                    let reach = (curve.width_m / c.voxel_m).ceil() as i64;
+                    let mut best = None;
+                    for offset in -reach..=reach {
+                        let q = [
+                            q[0] + offset as f64 * c.voxel_m * normal[0],
+                            q[1] + offset as f64 * c.voxel_m * normal[1],
+                        ];
+                        let (x, z) = c
+                            .wrap()
+                            .col(
+                                (q[0] / c.voxel_m).floor() as i64,
+                                (q[1] / c.voxel_m).floor() as i64,
+                            )
+                            .unwrap();
+                        let depth = signal[(z * c.width + x) as usize];
+                        // Ties use the nearest resolved column, not a side of
+                        // the quantized trench. The heights decide its location.
+                        if depth >= c.voxel_m
+                            && best.as_ref().is_none_or(|&(h, d, _)| {
+                                depth > h || (depth == h && offset.abs() < d)
+                            })
+                        {
+                            best = Some((
+                                depth,
+                                offset.abs(),
+                                [
+                                    (q[0] / c.voxel_m).floor() * c.voxel_m,
+                                    (q[1] / c.voxel_m).floor() * c.voxel_m,
+                                ],
+                            ));
+                        }
+                    }
+                    if let Some((_, _, point)) = best {
+                        resolved += 1;
+                        if trace.last() != Some(&point) {
+                            trace.push(point);
+                        }
+                    } else {
+                        longest = longest.max(straight_reach(&trace, c.voxel_m));
+                        trace.clear();
+                    }
+                }
+                longest = longest.max(straight_reach(&trace, c.voxel_m));
+            }
+            assert!(resolved > 0, "fixture must resolve finished tributary cuts");
+            assert!(
+                longest <= limit,
+                "seed={seed} straight crease={longest}m limit={limit}m"
+            );
+            let mut patches = 0;
+            let mut minimum_residual = f64::INFINITY;
+            let (sin, cos) = yaw.sin_cos();
+            for z in 0..c.depth {
+                for x in 0..c.width {
+                    let dx = (x as f64 + 0.5 - c.width as f64 * 0.5) * c.voxel_m;
+                    let dz = (z as f64 + 0.5 - c.depth as f64 * 0.5) * c.voxel_m;
+                    let along = dx * cos + dz * sin;
+                    let across = -dx * sin + dz * cos;
+                    let h = finished.volume.surface[(z * c.width + x) as usize] as f64 * c.voxel_m;
+                    if along.abs() < r.crest_length_m * 0.5
+                        && across.abs() > r.crest_width_m
+                        && h > r.base_m + r.flank_relief_m[0].min(r.flank_relief_m[1]) * 0.5
+                    {
+                        patches += 1;
+                        let residual = plane_residual(
+                            &c,
+                            &finished.volume.surface,
+                            x as i64,
+                            z as i64,
+                            patch_radius,
+                        );
+                        minimum_residual = minimum_residual.min(residual);
+                        assert!(
+                            residual >= c.voxel_m,
+                            "seed={seed} planar flank at ({x},{z}): residual={residual}m < cell={}m",
+                            c.voxel_m
+                        );
+                    }
+                }
+            }
+            assert!(patches > 0, "fixture must contain raised flank patches");
+            println!(
+                "seed={seed} finished straight_reach_m={longest} limit_m={limit} flank_patches={patches} min_plane_residual_m={minimum_residual} cell_m={}",
+                c.voxel_m
+            );
+        }
+    }
+
     #[test]
     fn ridge_has_unequal_flanks_lowered_saddles_and_two_sided_tributaries() {
         let (c, mut s) = fixture();
@@ -420,7 +728,8 @@ mod tests {
         s.ridge.as_mut().unwrap().tributary_depth_m = 0.0;
         s.ridge.as_mut().unwrap().saddle_depth_m = 0.0;
         let mut p = s.layout(&c);
-        p.nodes.clear();
+        p.nodes
+            .retain(|n| matches!(n.kind, NodeKind::Peak | NodeKind::Shoulder));
         let a = fields::Sampler::new(&c, &p, &s);
         let reach = r.flank_width_m[0];
         assert!(
