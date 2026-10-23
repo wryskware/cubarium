@@ -187,8 +187,33 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
     // Find the bottom reached from the intent, then route from that terminal.
     let hierarchy = basins::analyze_at(&initial, c.wrap(), c.voxel_m, origin);
     let terminal = hierarchy.basins[hierarchy.labels[target]].minimum;
-    let (_, receiver) = basins::routing_at(&initial, c.wrap(), terminal, origin);
-    let mut route = vec![column(c, p, p.spring_m)];
+    let secondary: Vec<_> = p
+        .basins
+        .iter()
+        .filter(|b| !b.principal)
+        .map(|b| basins::footprint(&initial, c.wrap(), column(c, p, b.position_m), b.level_m))
+        .collect();
+    let cut_floor: Vec<_> = initial
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| {
+            if secondary.iter().any(|mask| mask[i]) {
+                h
+            } else {
+                (h - s.channel_max_cut_m).max(sill_floor[i])
+            }
+        })
+        .collect();
+    let spring_column = column(c, p, p.spring_m);
+    let (minimum_grade, receiver) = basins::incision_routing_at(
+        &initial,
+        &cut_floor,
+        c.wrap(),
+        spring_column,
+        terminal,
+        origin,
+    );
+    let mut route = vec![spring_column];
     for _ in 0..field.samples() {
         let here = *route.last().unwrap();
         if here == terminal {
@@ -197,37 +222,24 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
         let next = receiver[here];
         ensure!(
             next < field.samples(),
-            "principal spring has no basin route"
+            "principal spring has no descending basin route within protected sills and incision budget"
         );
         route.push(next);
     }
     ensure!(route.last() == Some(&terminal), "spring routing cycle");
     // Cut only the descending route; no erosion replay. Secondary bowls/sills are
     // reserved before the cut. Failure is explicit instead of silently breaching one.
-    let secondary: Vec<_> = p
-        .basins
-        .iter()
-        .filter(|b| !b.principal)
-        .map(|b| basins::footprint(&initial, c.wrap(), column(c, p, b.position_m), b.level_m))
-        .collect();
     let mut cuts = vec![f64::INFINITY; field.samples()];
     let mut centre_grade = Vec::with_capacity(route.len());
     let mut grade = initial[route[0]];
     let radius = (s.channel_width_m * 0.5 / c.voxel_m).ceil() as i64;
-    let mut minimum_grade = vec![f64::NEG_INFINITY; route.len()];
-    for k in (0..route.len()).rev() {
-        minimum_grade[k] = sill_floor[route[k]].max(
-            minimum_grade
-                .get(k + 1)
-                .copied()
-                .unwrap_or(f64::NEG_INFINITY),
-        );
-    }
-    for (k, &i) in route.iter().enumerate() {
-        grade = grade.min(initial[i]).max(minimum_grade[k]);
+    for &i in &route {
+        grade = grade.min(initial[i]).max(minimum_grade[i]);
         ensure!(
             grade <= initial[i] + 1e-9,
-            "spring route is trapped below a protected spill"
+            "spring route is trapped below a protected spill at column {i}: terrain={} m, required={grade} m, spring={} m",
+            initial[i],
+            initial[route[0]]
         );
         centre_grade.push(grade);
         let (x, z) = (i % c.width as usize, i / c.width as usize);

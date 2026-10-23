@@ -284,6 +284,181 @@ pub fn routing_at(
     (level, receiver)
 }
 
+/// Prefer the natural spill route when it admits a descending channel. Otherwise
+/// find a feasible alternative without changing terrain or replaying erosion.
+pub(crate) fn incision_routing_at(
+    surface: &[f64],
+    floor: &[f64],
+    wrap: Wrap,
+    spring: usize,
+    terminal: usize,
+    origin: [i64; 2],
+) -> (Vec<f64>, Vec<usize>) {
+    assert_eq!(surface.len(), floor.len());
+    let (_, receiver) = routing_at(surface, wrap, terminal, origin);
+    let mut route = vec![spring];
+    for _ in 1..surface.len() {
+        if *route.last().unwrap() == terminal {
+            break;
+        }
+        route.push(receiver[*route.last().unwrap()]);
+    }
+    assert_eq!(
+        route.last(),
+        Some(&terminal),
+        "spill routing must be acyclic"
+    );
+    let mut minimum = vec![f64::INFINITY; surface.len()];
+    let mut required = f64::NEG_INFINITY;
+    for &i in route.iter().rev() {
+        required = required.max(floor[i]);
+        if required > surface[i] {
+            return constrained_routing_at(surface, floor, wrap, terminal, origin);
+        }
+        minimum[i] = required;
+    }
+    (minimum, receiver)
+}
+
+/// Minimum bed elevation needed to reach `terminal` by incision alone.
+/// `floor` combines protected sills, storage shells and the incision budget.
+/// Unlike a spill-routing surface, a bed cannot rise above the physical terrain:
+/// exclude such pockets while searching, so they cannot hide a feasible detour.
+fn constrained_routing_at(
+    surface: &[f64],
+    floor: &[f64],
+    wrap: Wrap,
+    terminal: usize,
+    origin: [i64; 2],
+) -> (Vec<f64>, Vec<usize>) {
+    let n = surface.len();
+    assert_eq!(floor.len(), n);
+    let rank = ranks(wrap, origin);
+    let mut level = vec![f64::INFINITY; n];
+    let mut receiver = vec![usize::MAX; n];
+    let mut heap = BinaryHeap::new();
+    level[terminal] = floor[terminal];
+    heap.push(Entry {
+        height: level[terminal],
+        index: terminal,
+        rank: rank[terminal],
+    });
+    while let Some(e) = heap.pop() {
+        for j in wrap.neighbours4(e.index) {
+            if j >= n || level[j].is_finite() {
+                continue;
+            }
+            let required = floor[j].max(e.height);
+            if required > surface[j] {
+                continue;
+            }
+            // The heap pops the smallest downstream requirement first. Extending
+            // by max(floor[j], requirement) is monotone, so this first feasible
+            // visit is final; receivers precede children even on flat beds.
+            level[j] = required;
+            receiver[j] = e.index;
+            heap.push(Entry {
+                height: required,
+                index: j,
+                rank: rank[j],
+            });
+        }
+    }
+    (level, receiver)
+}
+
+#[cfg(test)]
+mod incision_tests {
+    use super::*;
+
+    #[test]
+    fn descending_channel_detours_around_a_pocket_below_a_protected_sill() {
+        // Design §2.C/D: carve a descending reach without filling a depression
+        // or lowering its protected spill. A spill-routing flood alone chooses
+        // the shorter low pocket, which requires one of those forbidden edits.
+        let wrap = Wrap::torus(8, 5);
+        for (dx, dz) in [(0, 0), (6, 0), (0, 3), (6, 3)] {
+            let at = |x, z| {
+                let (x, z) = wrap.col(x + dx, z + dz).unwrap();
+                (z * 8 + x) as usize
+            };
+            let (spring, pocket, sill, lake) = (at(2, 2), at(3, 2), at(4, 2), at(5, 2));
+            let mut h = vec![6.0; wrap.columns()];
+            for (i, y) in [(spring, 3.0), (pocket, 1.0), (sill, 2.0), (lake, 0.0)] {
+                h[i] = y;
+            }
+            for x in 2..=4 {
+                h[at(x, 1)] = 3.0;
+            }
+            let origin = [dx, dz];
+            let (_, natural) = routing_at(&h, wrap, lake, origin);
+            assert_eq!(
+                natural[spring], pocket,
+                "fixture exercises the spill-routing trap"
+            );
+            let mut floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
+            floor[sill] = h[sill];
+            let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, origin);
+            let mut i = spring;
+            let mut bed = h[spring];
+            let mut reached_sill = false;
+            for _ in 0..h.len() {
+                assert_ne!(i, pocket);
+                assert!(minimum[i] <= bed);
+                bed = bed.min(h[i]);
+                assert!(bed >= floor[i], "no fill, sill cut or excess incision");
+                reached_sill |= i == sill;
+                if i == lake {
+                    break;
+                }
+                i = receiver[i];
+                assert!(i < h.len(), "a feasible descending detour exists");
+            }
+            assert_eq!(i, lake, "no routing cycle");
+            assert!(reached_sill, "the protected lip is crossed at its height");
+        }
+    }
+
+    #[test]
+    fn an_unavoidable_protected_spill_remains_unreachable() {
+        let wrap = Wrap::torus(7, 3);
+        let mut h = vec![6.0; wrap.columns()];
+        let (spring, pocket, sill, lake) = (8, 9, 10, 11);
+        for (i, y) in [(spring, 3.0), (pocket, 1.0), (sill, 2.0), (lake, 0.0)] {
+            h[i] = y;
+        }
+        let mut floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
+        floor[sill] = h[sill];
+        let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
+        assert!(minimum[spring].is_infinite());
+        assert_eq!(receiver[spring], usize::MAX);
+        // The same reach is feasible when the lip is ordinary erodible terrain.
+        floor[sill] = h[sill] - 1.0;
+        let (_, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
+        assert_eq!(receiver[spring], pocket);
+    }
+
+    #[test]
+    fn a_feasible_natural_route_is_retained_even_if_its_terminal_needs_incision() {
+        let wrap = Wrap::torus(7, 3);
+        let mut h = vec![6.0; wrap.columns()];
+        let (spring, pocket, lake) = (8, 9, 10);
+        h[spring] = 3.0;
+        h[pocket] = 1.0;
+        h[lake] = 1.25;
+        let floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
+        let (_, natural) = routing_at(&h, wrap, lake, [0, 0]);
+        let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
+        assert_eq!(receiver, natural);
+        assert!(minimum[spring] <= h[spring]);
+        assert!(minimum[pocket] <= h[pocket]);
+        assert!(
+            minimum[lake] <= h[pocket],
+            "incision can reach the shallower terminal"
+        );
+    }
+}
+
 /// The connected open footprint below a level, rooted in one bowl. Other low bowls
 /// stay separate unless their actual spill is submerged.
 pub fn footprint(surface: &[f64], wrap: Wrap, start: usize, level: f64) -> Vec<bool> {
