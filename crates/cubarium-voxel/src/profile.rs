@@ -1388,7 +1388,7 @@ pub mod founding {
                 if let Some(parent) = trace.stack.last_mut() { parent.children += ns; }
                 else {
                     for (path, (inclusive, exclusive, calls)) in std::mem::take(&mut trace.rows) {
-                        eprintln!("founding_profile {{\"path\":\"{path}\",\"inclusive_s\":{:.9},\"exclusive_s\":{:.9},\"calls\":{calls}}",
+                        eprintln!("founding_profile {{\"path\":\"{path}\",\"inclusive_s\":{:.9},\"exclusive_s\":{:.9},\"calls\":{calls}}}",
                             inclusive as f64 / 1e9, exclusive as f64 / 1e9);
                     }
                 }
