@@ -32,7 +32,7 @@ printf 'base=%s\ntip=%s\n' "$(git rev-parse "$base")" "$tip" > "$R/commits.txt"
 # Reuse the existing target in place. The baseline sources are a temporary child of
 # this worktree, so the target's ownership guard accepts them. No target is copied.
 stage=baseline-build
-git archive "$base" Cargo.toml Cargo.lock crates vendor | tar -x -C "$scratch/main"
+git archive "$base" Cargo.toml Cargo.lock crates vendor game/data | tar -x -C "$scratch/main"  # game/data: include_str! in cubarium-session
 ln -s "$root/assets" "$scratch/main/assets"
 ln -s "$root/config" "$scratch/main/config"
 cp crates/cubarium/examples/fixed_walk_probe.rs "$scratch/main/crates/cubarium/examples/"
