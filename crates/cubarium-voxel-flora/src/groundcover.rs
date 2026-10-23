@@ -268,16 +268,20 @@ impl GroundCover {
     /// (`x` wrapping at `width`, `z` clipped), each column read at its cell nearest `site.y`
     /// within `r` rows, an empty column counting zero.
     pub fn cover_window(&self, site: Site, r: u32, species: Species, width: u32, depth: u32) -> f64 {
+        self.cover_window_wrapped(site, r, species, cubarium_voxel::Wrap::ring(width, depth))
+    }
+
+    /// [`Self::cover_window`] with the world's topology, including seam-crossing torus windows.
+    pub fn cover_window_wrapped(&self, site: Site, r: u32, species: Species, wrap: cubarium_voxel::Wrap) -> f64 {
         let r = i64::from(r);
         let mut sum = 0.0;
         let mut n = 0usize;
-        for dz in -r..=r {
-            let z = i64::from(site.z) + dz;
-            if z < 0 || z >= i64::from(depth) {
-                continue;
-            }
-            for dx in -r..=r {
-                let x = (i64::from(site.x) + dx).rem_euclid(i64::from(width.max(1))) as u32;
+        // Keep the ring's sampling multiplicity; a torus window visits each column once.
+        let xs = wrap.x_span(site.x, r as u32);
+        let (x0, xn) = if wrap.wrap_z { (i64::from(xs.start), i64::from(xs.len)) } else { (i64::from(site.x) - r, 2 * r + 1) };
+        for z in wrap.z_span(site.z, r as u32).iter() {
+            for raw_x in x0..x0 + xn {
+                let x = wrap.x(raw_x);
                 n += 1;
                 let lo = Site { x, y: site.y.saturating_sub(r as u32), z: 0 };
                 let start = self.cells.partition_point(|c| c.site < lo);
@@ -286,7 +290,7 @@ impl GroundCover {
                     if c.site.x != x || c.site.y > site.y + r as u32 {
                         break;
                     }
-                    if i64::from(c.site.z) != z {
+                    if c.site.z != z {
                         continue;
                     }
                     let d = c.site.y.abs_diff(site.y);
@@ -1189,14 +1193,14 @@ pub fn root_access_into(view: &VoxelView<'_>, site: Site, depth: u32, radius: u3
     }
     let r = i64::from(radius);
     let y_lo = site.y + 1 - span;
-    for dz in -r..=r {
-        let z = i64::from(site.z) + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
-        for dx in -r..=r {
-            let x = (i64::from(site.x) + dx).rem_euclid(i64::from(c.width));
-            let w = if dx == 0 && dz == 0 { 1.0 } else { side };
+    let wrap = c.wrap();
+    let xs = wrap.x_span(site.x, radius);
+    let (x0, xn) = if wrap.wrap_z { (i64::from(xs.start), i64::from(xs.len)) } else { (i64::from(site.x) - r, 2 * r + 1) };
+    for z in wrap.z_span(site.z, radius).iter() {
+        for raw_x in x0..x0 + xn {
+            let x = i64::from(wrap.x(raw_x));
+            let own = if wrap.wrap_z { x == i64::from(site.x) && z == site.z } else { raw_x == i64::from(site.x) && z == site.z };
+            let w = if own { 1.0 } else { side };
             if !(w > 0.0) {
                 continue;
             }
