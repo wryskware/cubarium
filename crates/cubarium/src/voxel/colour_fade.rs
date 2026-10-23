@@ -98,6 +98,8 @@ pub struct StyleFades {
     started: rustc_hash::FxHashSet<u64>,
     room: usize,
     last: Option<f64>,
+    /// Every swap draws its target on the pack whose clock jumped.
+    jumped: bool,
 }
 
 /// A cell waits for room at most this many fades; then (the table full of other styles
@@ -135,7 +137,8 @@ impl StyleFades {
     /// but this pack's blends. A clock that went back or jumped further than [`JUMP_S`]
     /// (a load, a seek) ends every ramp, so each cell draws its colours as they stand.
     pub fn begin(&mut self, now: f64, free: usize) {
-        if self.last.is_some_and(|last| now < last || now - last > JUMP_S) {
+        self.jumped = self.last.is_some_and(|last| now < last || now - last > JUMP_S);
+        if self.jumped {
             self.ramps.clear();
             self.waits.clear();
         }
@@ -171,7 +174,7 @@ impl StyleFades {
     /// keeps its old target and a new one waits, the cell keeping what it showed, until
     /// one fits or [`WAIT_FADES`] fades have passed.
     pub fn draw(&mut self, cell: u32, held: Option<Style>, to: Style, now: f64) -> Style {
-        if !self.on() {
+        if self.jumped || !self.on() {
             return to;
         }
         let fade = f64::from(self.fade_s);

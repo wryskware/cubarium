@@ -322,20 +322,27 @@ fn stills(out: &Path, fc: &FloraConfig, models: &Arc<ModelLibrary>, px: u32) -> 
     let mut g = Gpu::new(&w, px, models)?;
     let live = flora.view().stands[0];
     let mut tick = 1u64;
+    // Repack beyond the configured fade, even if a clock jump did not snap the swap.
+    let settle_ticks = (f64::from(base_cfg(&w, px).light.colour_fade_s).max(0.0) * HZ).ceil() as u64 + 1;
     for (name, look) in still_stages() {
         tick += 20_000;
         let t = tick as f64 / HZ;
         let stands = [scripted(live, fc, look)];
-        g.frame(&w, &flora, &stands, tick, t, true)?;
-        for k in 1..=3 {
-            g.frame(&w, &flora, &stands, tick, t + 0.05 * f64::from(k), false)?;
+        for k in 0..=settle_ticks {
+            g.frame(&w, &flora, &stands, tick + k, t + k as f64 / HZ, true)?;
         }
+        tick += settle_ticks;
         write_png(&out.join(format!("stage-{name}.png")), g.w, g.h, &g.rgb()?, 1)?;
     }
     // The fall: ripe settled, then spent from the next tick, drawn 1 s into the fade.
     tick += 20_000;
     let t = tick as f64 / HZ;
-    g.frame(&w, &flora, &[scripted(live, fc, Look::Ripe { fill: 1.0 })], tick, t, true)?;
+    let ripe = [scripted(live, fc, Look::Ripe { fill: 1.0 })];
+    for k in 0..=settle_ticks {
+        g.frame(&w, &flora, &ripe, tick + k, t + k as f64 / HZ, true)?;
+    }
+    tick += settle_ticks;
+    let t = tick as f64 / HZ;
     let spent = [scripted(live, fc, Look::Spent { rest: 1.0 })];
     g.frame(&w, &flora, &spent, tick + 1, t + 1.0 / HZ, true)?;
     let mut s = t + 1.0 / HZ;
