@@ -31,7 +31,7 @@ use crate::needs;
 use crate::ops::{ColonyRequests, OpId, Request};
 use crate::route::{Goal, RouteCache, RouteEpoch, Travel};
 use crate::stock::StockId;
-use crate::{Carry, Colonist, ColonyPass, ColonyState, Needs, Wary};
+use crate::{Carry, Colonist, ColonyPass, ColonyState, ColonyTimes, Needs, Wary};
 
 /// **The colony boundary's reads and writes**: the colonists' colony components and the colony's
 /// resources. It holds no animal component and no animal resource (the bodies come through the
@@ -43,6 +43,8 @@ pub struct ColonyParam<'w, 's> {
     requests: ResMut<'w, ColonyRequests>,
     routes: ResMut<'w, RouteCache>,
     pass: ResMut<'w, ColonyPass>,
+    /// WRAP-APP-3: the stage times (measurement only; absent on a layer installed before them).
+    times: Option<ResMut<'w, ColonyTimes>>,
 }
 
 /// One colonist's output of its plan, applied in `(colonist id, sequence)` order.
@@ -342,6 +344,8 @@ impl ColonyParam<'_, '_> {
         let tick = world.tick();
         let wc = world.config();
         let (voxel_m, wrap) = (wc.voxel_m, wc.wrap_m());
+        // WRAP-APP-3: the stage clock (measurement only).
+        let mut lap = Lap::new(self.times.as_deref_mut());
         // 1. The seats, id order, and their needs.
         let mut seats: Vec<Seat> = {
             let view = fauna.ext_view();
@@ -370,6 +374,7 @@ impl ColonyParam<'_, '_> {
                 }
             }
         }
+        lap.book(|t| &mut t.seats_ns);
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
         let work = !self.state.items.0.is_empty()
             || self.state.designations.list.iter().any(|d| d.offered(tick))
@@ -383,6 +388,7 @@ impl ColonyParam<'_, '_> {
             let r = fauna.ext_routes(world, founder);
             self.routes.set_epoch(RouteEpoch { founder, key: r.key, graph: r.graph });
         }
+        lap.book(|t| &mut t.routes_ns);
         let view = fauna.ext_view();
         let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
             cubarium_voxel_fauna::Horizon::NOON
@@ -394,7 +400,9 @@ impl ColonyParam<'_, '_> {
         // designations), then the assignment pass.
         let people = seats.iter().find_map(|s| s.body.founder);
         crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);
+        lap.book(|t| &mut t.scavenge_ns);
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
+        lap.book(|t| &mut t.assign_ns);
         pass.assigned = assigned.jobs;
         // 4. Goals prepared, then the plans; then the travel watchdog on each.
         let mut goals: Vec<Option<Goal>> = Vec::with_capacity(seats.len());
@@ -407,6 +415,7 @@ impl ColonyParam<'_, '_> {
             }
             goals.push(goal);
         }
+        lap.book(|t| &mut t.goals_ns);
         let plans: Vec<(Seat, Vec<Out>, Option<jobs::Watch>)> = {
             let f = Frozen { cx: &cx, state: &self.state, routes: &self.routes };
             seats
@@ -427,12 +436,14 @@ impl ColonyParam<'_, '_> {
                 .collect()
         };
         drop(cx);
+        lap.book(|t| &mut t.plans_ns);
         // Assigned jobs are written even when the plan said nothing.
         let any = plans.iter().any(|(seat, out, watch)| !out.is_empty() || *watch != seat.job.watch || (seat.job.designation.is_some() && (seat.body.state == cubarium_voxel_fauna::State::Asleep) != state_asleep(&self.state, &seat))) || assigned.jobs > 0;
         if !any {
             return;
         }
-        // 5. One serial apply.
+        // 5. One serial apply (timed when the lap drops at the end of the boundary).
+        lap.last(|t| &mut t.apply_ns);
         let (state, requests, colonists) = (&mut *self.state, &mut *self.requests, &mut self.colonists);
         let knobs = config.settlement;
         fauna.ext_lane(|lane| {
@@ -633,6 +644,45 @@ impl ColonyParam<'_, '_> {
 
 /// ORDERS-SIM-A: whether colonist `seat`'s order already reads it asleep (so a body that fell
 /// asleep or woke on an order's job still opens the apply).
+/// WRAP-APP-3: **the boundary's stage clock** — each [`Lap::book`] adds the time since the last
+/// to one [`ColonyTimes`] field; the field named by [`Lap::last`] takes the rest when the lap
+/// drops (the apply, whichever way the boundary returns). Nothing without the resource.
+struct Lap<'a> {
+    times: Option<&'a mut ColonyTimes>,
+    at: std::time::Instant,
+    last: Option<fn(&mut ColonyTimes) -> &mut u64>,
+}
+
+impl<'a> Lap<'a> {
+    fn new(times: Option<&'a mut ColonyTimes>) -> Lap<'a> {
+        let mut lap = Lap { times, at: std::time::Instant::now(), last: None };
+        if let Some(t) = lap.times.as_deref_mut() {
+            t.runs += 1;
+        }
+        lap
+    }
+
+    fn book(&mut self, field: fn(&mut ColonyTimes) -> &mut u64) {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.times.as_deref_mut() {
+            *field(t) += now.duration_since(self.at).as_nanos() as u64;
+        }
+        self.at = now;
+    }
+
+    fn last(&mut self, field: fn(&mut ColonyTimes) -> &mut u64) {
+        self.last = Some(field);
+    }
+}
+
+impl Drop for Lap<'_> {
+    fn drop(&mut self) {
+        if let Some(field) = self.last.take() {
+            self.book(field);
+        }
+    }
+}
+
 fn state_asleep(state: &ColonyState, seat: &Seat) -> bool {
     seat.job.designation.and_then(|d| state.designations.get(d)).and_then(|d| d.interrupted).is_some_and(|i| i.by == seat.id && i.cause == Interrupt::Slept)
 }

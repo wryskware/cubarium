@@ -1767,11 +1767,7 @@ impl Loop {
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
                 let out = if cmd.get("colony").is_some() {
-                    colony_reply(
-                        serde_json::from_value::<EditEnvelope>(cmd.clone())
-                            .map_err(|e| format!("invalid colony edit: {e}"))
-                            .and_then(|e| colony_edit(sim, e.colony)),
-                    )
+                    colony_edit_value(sim, cmd)
                 } else {
                     sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
                 };
@@ -2013,6 +2009,17 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 
 // Colony commands are planned and validated before the first write. They run only at the
 // session command point; job/world writes remain the colony Commit phase's responsibility.
+/// **A colony edit applied to `sim` directly**, as the loop applies one at its command point
+/// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
+/// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
+pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
+    colony_reply(
+        serde_json::from_value::<EditEnvelope>(cmd.clone())
+            .map_err(|e| format!("invalid colony edit: {e}"))
+            .and_then(|e| colony_edit(sim, e.colony)),
+    )
+}
+
 fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
     to(&match result {
         Ok((id, count, ids)) => EditReply {

@@ -271,6 +271,30 @@ impl ColonyState {
     }
 }
 
+/// **Where the colony boundary's wall time goes** (WRAP-APP-3), nanoseconds summed over this
+/// session's boundaries, stage by stage: measurement only — no rule reads it, it is never
+/// saved, and it costs eight clock reads a boundary. A probe reads it between ticks
+/// ([`times`]) and differences it tick to tick.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColonyTimes {
+    /// Boundaries timed.
+    pub runs: u64,
+    /// The seats, their needs and their flight memories (step 1).
+    pub seats_ns: u64,
+    /// The lineages' walking graphs fetched from the animal layer and set as epochs (step 2).
+    pub routes_ns: u64,
+    /// The scavenge pass (step 3).
+    pub scavenge_ns: u64,
+    /// The assignment pass (step 3).
+    pub assign_ns: u64,
+    /// The goals resolved and their fields prepared (step 4).
+    pub goals_ns: u64,
+    /// The plans and the travel watchdog (step 4).
+    pub plans_ns: u64,
+    /// The one serial apply (step 5).
+    pub apply_ns: u64,
+}
+
 /// What the colony boundary saw and did, the last time it ran. Session state, not saved.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ColonyPass {
@@ -509,6 +533,7 @@ pub fn install(fauna: &mut Fauna) -> anyhow::Result<()> {
     let world = fauna.ecs_mut();
     world.init_resource::<ColonyState>();
     world.init_resource::<ColonyPass>();
+    world.init_resource::<ColonyTimes>();
     world.init_resource::<ColonyRequests>();
     world.init_resource::<RouteCache>();
     world.init_resource::<CommitPass>();
@@ -872,6 +897,11 @@ pub fn ledger(fauna: &Fauna) -> ColonyLedger {
 /// The last boundary's record.
 pub fn pass(fauna: &Fauna) -> ColonyPass {
     fauna.ecs().get_resource::<ColonyPass>().copied().unwrap_or_default()
+}
+
+/// The colony boundary's stage times so far (zero with no colony layer).
+pub fn times(fauna: &Fauna) -> ColonyTimes {
+    fauna.ecs().get_resource::<ColonyTimes>().copied().unwrap_or_default()
 }
 
 /// The last Commit's record.
