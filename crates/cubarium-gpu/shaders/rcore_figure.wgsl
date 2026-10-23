@@ -106,7 +106,12 @@ fn rcFigVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index)
     }
     // Round the ring: the anchor on the first lap, then this draw's lap.
     let W = life.k.x;
-    let base = t.pos.xyz + vec3(f32(pc.k.z) * W - W * floor(t.pos.x / W), 0.0, 0.0);
+    var base = t.pos.xyz + vec3(f32(pc.k.z) * W - W * floor(t.pos.x / W), 0.0, 0.0);
+    // WRAP-RENDER: on a torus round z too, this draw's lap in z in `k.w`.
+    if (WRAP_Z) {
+        let Dz = f32(u.extent.z);
+        base.z += f32(pc.k.w) * Dz - Dz * floor(t.pos.z / Dz);
+    }
     let o = figPoint(t, row, base, c, y0, y1, face, vec2(0.0, 1.0));
     let pu = figPoint(t, row, base, c, y0, y1, face, vec2(1.0, 1.0)) - o;
     let pv = figPoint(t, row, base, c, y0, y1, face, vec2(0.0, 0.0)) - o;

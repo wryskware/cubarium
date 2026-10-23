@@ -419,9 +419,10 @@ pub(crate) enum CoreWarm {
     Failed,
 }
 
-/// What one build is for: the world layout (shared by entries on a device), the effects, and
-/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE).
-type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool);
+/// What one build is for: the world layout (shared by entries on a device), the effects,
+/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE), and
+/// whether the world wraps in z too (a torus, WRAP-RENDER: `WRAP_Z` set).
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool, bool);
 
 struct CoreStore {
     ready: Vec<CorePipelines>,
@@ -435,7 +436,7 @@ struct CoreStore {
 static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
 
 fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
-    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params))
+    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params), params.wrap_z)
 }
 
 /// Where `renderer`'s render core pipelines stand. Never blocks on a build.
@@ -483,7 +484,7 @@ pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams)
 }
 
 fn core_key_of(p: &CorePipelines) -> CoreKey {
-    (p.world_layout().clone(), p.spec(), p.plant_models())
+    (p.world_layout().clone(), p.spec(), p.plant_models(), p.wrap_z())
 }
 
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).

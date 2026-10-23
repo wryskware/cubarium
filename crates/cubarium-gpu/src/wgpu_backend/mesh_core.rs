@@ -52,6 +52,12 @@ const LAPS: i32 = 16;
 /// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
 use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+// Torus slots need more than eight bits at full zoom. Keep the ring's attachment exactly
+// as before; only torus visibility uses wide components (the shader still receives u32).
+fn visibility_format(wrap_z: bool) -> wgpu::TextureFormat {
+    if wrap_z { wgpu::TextureFormat::Rgba32Uint } else { VIS }
+}
+
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
@@ -288,9 +294,10 @@ pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "ext
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
-    laps: Vec<(i32, u32, u32)>,
+    /// Per lap drawn: its entry in the laps' table ([`lap_entry`]), its first draw, its draws.
+    laps: Vec<(u32, u32, u32)>,
     /// The stamped cells' draws (their first index after the terrain's), when drawn.
-    glyph_laps: Vec<(i32, u32, u32)>,
+    glyph_laps: Vec<(u32, u32, u32)>,
     glyphs: bool,
     draws: u32,
     quads: u64,
@@ -383,8 +390,8 @@ struct Cap {
 
 /// One frame's draws for a view ([`MeshCore::draws`]).
 struct Draws {
-    laps: Vec<(i32, u32, u32)>,
-    glyph_laps: Vec<(i32, u32, u32)>,
+    laps: Vec<(u32, u32, u32)>,
+    glyph_laps: Vec<(u32, u32, u32)>,
     args: Vec<[u32; 5]>,
     quads: u64,
 }
@@ -675,13 +682,25 @@ pub(crate) fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
 /// slab (y in 0..h, z in 0..d), exactly, from the vertices of that convex polytope. The mesh
 /// raster and the life passes both draw these (RC-LOD, §1.4).
 pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Range<i32> {
+    let Some(([lo, hi], _)) = extents(view, h, Some(d), margin) else { return 0..0 };
+    let m = f64::from(margin);
+    let w = f64::from(w);
+    let first = (((lo - m) / w).floor() as i32).max(-LAPS);
+    let last = (((hi + m) / w).floor() as i32).min(LAPS - 1);
+    first..(last + 1).max(first)
+}
+
+/// The x and z extents (`[lo, hi]` each) of the view's frustum cut by the slab `y` in
+/// `-margin .. h + margin` and, given `d`, `z` in `-margin .. d + margin`, from the vertices of
+/// that convex polytope; `None` when they do not meet.
+fn extents(view: &CoreView, h: f32, d: Option<f32>, margin: f32) -> Option<([f64; 2], [f64; 2])> {
     let m = &view.view_proj;
     let row = |r: usize| ([f64::from(m[0][r]), f64::from(m[1][r]), f64::from(m[2][r])], f64::from(m[3][r]));
     let (x, y, z, ww) = (row(0), row(1), row(2), row(3));
     let add = |a: ([f64; 3], f64), b: ([f64; 3], f64), s: f64| ([a.0[0] + s * b.0[0], a.0[1] + s * b.0[1], a.0[2] + s * b.0[2]], a.1 + s * b.1);
-    let (m, hm, dm) = (f64::from(margin), f64::from(h + margin), f64::from(d + margin));
-    // Half-spaces a.p + b >= 0: the frustum's six, then the slab's four.
-    let mut planes = [
+    let (m, hm) = (f64::from(margin), f64::from(h + margin));
+    // Half-spaces a.p + b >= 0: the frustum's six, then the slab's (y, then z on a ring).
+    let mut planes = vec![
         add(ww, x, 1.0),
         add(ww, x, -1.0),
         add(ww, y, 1.0),
@@ -690,9 +709,11 @@ pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Rang
         add(ww, z, -1.0),
         ([0.0, 1.0, 0.0], m),
         ([0.0, -1.0, 0.0], hm),
-        ([0.0, 0.0, 1.0], m),
-        ([0.0, 0.0, -1.0], dm),
     ];
+    if let Some(d) = d {
+        planes.push(([0.0, 0.0, 1.0], m));
+        planes.push(([0.0, 0.0, -1.0], f64::from(d + margin)));
+    }
     for (a, b) in &mut planes {
         let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
         if n > 0.0 {
@@ -701,7 +722,7 @@ pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Rang
         }
     }
     let det = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for i in 0..planes.len() {
         for j in i + 1..planes.len() {
             for k in j + 1..planes.len() {
@@ -717,19 +738,160 @@ pub fn laps(view: &CoreView, [w, h, d]: [f32; 3], margin: f32) -> std::ops::Rang
                 let py = det(col(0), rhs, col(2)) / dt;
                 let pz = det(col(0), col(1), rhs) / dt;
                 if planes.iter().all(|(a, b)| a[0] * px + a[1] * py + a[2] * pz + b >= -1e-3) {
-                    lo = lo.min(px);
-                    hi = hi.max(px);
+                    lo = [lo[0].min(px), lo[1].min(pz)];
+                    hi = [hi[0].max(px), hi[1].max(pz)];
                 }
             }
         }
     }
-    if lo > hi {
-        return 0..0;
+    (lo[0] <= hi[0]).then_some(([lo[0], hi[0]], [lo[1], hi[1]]))
+}
+
+/// A lap's entry in the laps' uniform table ([`lap_table`]): on a ring `lap + LAPS`; on a torus
+/// the pair's [`Laps::slot`].
+pub(crate) fn lap_entry(wrap_z: bool, lap: i32, lap_z: i32) -> u32 {
+    if wrap_z { Laps::slot(lap, lap_z) } else { (lap + LAPS) as u32 }
+}
+
+/// The laps' uniform table (the rastered layers' `Lap`, one a [`LAP_STRIDE`]): on a ring
+/// `-LAPS .. LAPS` in x (`(lap, 0, 0, 0)`); on a torus every pair's slot
+/// (`(kx, kz, slot, 0)`, [`Laps::slot`]'s order).
+pub(crate) fn lap_table(wrap_z: bool) -> Vec<u8> {
+    let entries: Vec<[f32; 4]> = if wrap_z {
+        let n = 2 * TORUS_LAPS;
+        (0..n * n).map(|i| [(i % n - TORUS_LAPS) as f32, (i / n - TORUS_LAPS) as f32, i as f32, 0.0]).collect()
+    } else {
+        (0..2 * LAPS).map(|i| [(i - LAPS) as f32, 0.0, 0.0, 0.0]).collect()
+    };
+    let mut bytes = vec![0u8; entries.len() * LAP_STRIDE as usize];
+    for (i, e) in entries.iter().enumerate() {
+        bytes[i * LAP_STRIDE as usize..][..16].copy_from_slice(bytemuck::cast_slice(e));
     }
-    let w = f64::from(w);
-    let first = (((lo - m) / w).floor() as i32).max(-LAPS);
-    let last = (((hi + m) / w).floor() as i32).min(LAPS - 1);
-    first..(last + 1).max(first)
+    bytes
+}
+
+/// Torus table reach on each axis: 32 laps either side, 64 x 64 slots. At 512 voxels
+/// this reaches 16384 voxels; at 256 it reaches 8192. Both cover the full camera frustum
+/// at ZOOM_MAX (including its corners) at the app's 4K 16:9 framing. Smaller worlds or
+/// unusually wide custom FOVs can still reach the table's limit.
+/// The matching decoder is `rcLapsOf`; wide torus visibility preserves all twelve slot bits.
+pub const TORUS_LAPS: i32 = 32;
+
+/// **The copies of the world a view meets** (WRAP-RENDER, §3.1): lap `(kx, kz)` is the world
+/// moved by `kx` widths in x and `kz` depths in z. On a ring `z` is `0..1` (the strip has one
+/// copy across) and `x` is [`laps`]'; on a torus both are ranges of whole laps, within
+/// `-TORUS_LAPS .. TORUS_LAPS`. The free camera's passes draw these, and the app's picks and
+/// camera follow (WRAP-APP) can ask the same: [`laps_2d`] makes them, [`Laps::in_view`] keeps
+/// the pairs whose copy is in view at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Laps {
+    pub x: std::ops::Range<i32>,
+    pub z: std::ops::Range<i32>,
+}
+
+impl Laps {
+    /// No lap at all.
+    pub fn is_empty(&self) -> bool {
+        self.x.is_empty() || self.z.is_empty()
+    }
+
+    /// How many pairs: the rectangle's area.
+    pub fn len(&self) -> usize {
+        self.x.len() * self.z.len()
+    }
+
+    /// Every pair, x fastest.
+    pub fn iter(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.z.clone().flat_map(move |kz| self.x.clone().map(move |kx| (kx, kz)))
+    }
+
+    /// The pairs whose copy of the world (`dims`, widened by `margin` voxels every way) may be
+    /// in view at all ([`in_view`] of its box), x fastest: a rectangle of laps seen at a slant
+    /// holds pairs the frustum misses whole.
+    pub fn in_view<'a>(&'a self, view: &'a CoreView, [w, h, d]: [f32; 3], margin: f32) -> impl Iterator<Item = (i32, i32)> + 'a {
+        self.iter().filter(move |&(kx, kz)| {
+            let (x0, z0) = (kx as f32 * w, kz as f32 * d);
+            in_view(&view.view_proj, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+                && haze_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+        })
+    }
+
+    /// The pairs the life passes draw (plants, figures, particles) for a world `dims` that wraps
+    /// in z or not, their copies widened by `margin`: on a ring every lap, as before; on a
+    /// torus those in view ([`Self::in_view`]) where a voxel can still span a pixel
+    /// ([`px_reach`], §3.1's ≥ 1 px rule: past that the terrain still repeats, the life does
+    /// not), so zoomed out their cost follows what is seen, not how many laps are.
+    pub fn for_life(&self, view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) -> Vec<(i32, i32)> {
+        if !wrap_z {
+            return self.iter().collect();
+        }
+        self.in_view(view, [w, h, d], margin)
+            .filter(|&(kx, kz)| {
+                let (x0, z0) = (kx as f32 * w, kz as f32 * d);
+                px_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+            })
+            .collect()
+    }
+
+    /// The torus's slot of pair `(kx, kz)` (both in `-TORUS_LAPS .. TORUS_LAPS`): its entry in
+    /// the laps' uniform table, and the slot a rastered layer's texel names it by
+    /// (`rcore.wgsl`'s `rcLapsOf` is the inverse).
+    pub fn slot(kx: i32, kz: i32) -> u32 {
+        debug_assert!((-TORUS_LAPS..TORUS_LAPS).contains(&kx) && (-TORUS_LAPS..TORUS_LAPS).contains(&kz));
+        ((kx + TORUS_LAPS) + 2 * TORUS_LAPS * (kz + TORUS_LAPS)) as u32
+    }
+}
+
+/// Whether a box's nearest view depth is at or before full distance haze. This is the
+/// same linear view distance used by the shaders, including parallel cameras. Zero
+/// disables it; ring views always carry zero. Tangency at the limit is retained.
+pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if view.haze_full <= 0.0 {
+        return true;
+    }
+    let (e, f) = (view.rays.origin, view.forward);
+    let near: f32 = (0..3)
+        .map(|a| f[a] * (if f[a] >= 0.0 { lo[a] } else { hi[a] } - e[a]))
+        .sum();
+    near <= view.haze_full
+}
+
+/// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
+/// least a pixel across in `view`: its nearest view depth is within `1 / |dir_x|` (a
+/// perspective ray's step a pixel, at unit view depth). Parallel rays (`dir_x` zero) draw a
+/// voxel the same size everywhere: always.
+pub fn px_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let s = view.rays.dir_x.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if s == 0.0 {
+        return true;
+    }
+    let (e, f) = (view.rays.origin, view.forward);
+    // The view depth is linear: its least over the box is at the corner the forward axis
+    // points away from.
+    let near: f32 = (0..3).map(|a| f[a] * (if f[a] >= 0.0 { lo[a] } else { hi[a] } - e[a])).sum();
+    near <= 1.0 / s
+}
+
+/// **The laps the view can see** of a world `w x h x d` that wraps in z too (`wrap_z`, a torus)
+/// or not, widened by `margin` voxels every way: on a ring `Laps { x: laps(..), z: 0..1 }`,
+/// exactly; on a torus, the x and z ranges of the view's frustum cut by the slab `y` in
+/// `0..h` (no z bound: the world repeats that way too), from the vertices of that polytope,
+/// each within `-TORUS_LAPS .. TORUS_LAPS` (the camera stays over lap `(0, 0)`, as on the
+/// ring, where the cap is `LAPS`).
+pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) -> Laps {
+    if !wrap_z {
+        return Laps { x: laps(view, [w, h, d], margin), z: 0..1 };
+    }
+    let Some((xs, zs)) = extents(view, h, None, margin) else { return Laps { x: 0..0, z: 0..0 } };
+    let m = f64::from(margin);
+    let axis = |[lo, hi]: [f64; 2], size: f32| -> std::ops::Range<i32> {
+        let size = f64::from(size);
+        let first = ((lo - m) / size).floor().clamp(-1e6, 1e6) as i32;
+        let last = ((hi + m) / size).floor().clamp(-1e6, 1e6) as i32;
+        let first = first.max(-TORUS_LAPS);
+        first..(last + 1).min(TORUS_LAPS).max(first)
+    };
+    Laps { x: axis(xs, w), z: axis(zs, d) }
 }
 
 /// Whether a face wound counter-clockwise seen from outside is counter-clockwise on screen:
@@ -789,6 +951,8 @@ pub struct MeshPipelines {
     /// The effect switches these were built with (FAR-512: the hardware plant shade's).
     #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
     pub(crate) spec: [bool; 12],
+    /// WRAP-RENDER: built for a torus (`WRAP_Z` set in every pass; [`Self::wrap_z`]).
+    wrap_z: bool,
     /// The shade passes' group 1: the render core's camera layout.
     cam_layout: wgpu::BindGroupLayout,
     out_layouts: [wgpu::BindGroupLayout; 2],
@@ -811,9 +975,10 @@ fn glyph_raster_source(core: &str) -> String {
     format!("{core}\n{raster}")
 }
 
-/// The terrain's raster source: [`RASTER`] up to the stamped cells' fragment.
-fn terrain_raster_source() -> &'static str {
-    RASTER.split(GLYPH_PASS).next().unwrap()
+/// The terrain's raster source: [`RASTER`] up to the stamped cells' fragment, after the
+/// `WRAP_Z` override it reads (`world.wgsl` declares it in the stamped cells' module).
+fn terrain_raster_source() -> String {
+    format!("override WRAP_Z: bool = false;\n{}", RASTER.split(GLYPH_PASS).next().unwrap())
 }
 
 impl MeshPipelines {
@@ -823,15 +988,21 @@ impl MeshPipelines {
         self.world_layout == other.world_layout && self.constants == other.constants
     }
 
+    /// WRAP-RENDER: whether these draw a world that wraps in z too (a torus).
+    pub fn wrap_z(&self) -> bool {
+        self.wrap_z
+    }
+
     /// The sample count compiled ahead: the architecture's 4x MSAA (§1.1).
     pub const WARM_SAMPLES: u32 = 4;
 
     /// Compile for worlds of `world_layout`, shading through `cam_layout` (the render core's
-    /// camera group) with the core's effect switches `spec` ([`super::render_core::CorePipelines::spec_of`]).
+    /// camera group) with the core's effect switches `spec` ([`super::render_core::CorePipelines::spec_of`]),
+    /// for a world that wraps in z too (`wrap_z`, a torus: `WRAP_Z` set) or not.
     /// With `warm`, the passes [`Self::WARM_SAMPLES`] draws with are compiled now (the two
     /// shade passes side by side, each on a thread of its own as the core's are); otherwise
     /// they compile on first use.
-    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; 12], warm: bool) -> Result<Self> {
+    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; 12], wrap_z: bool, warm: bool) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;
@@ -867,7 +1038,7 @@ impl MeshPipelines {
         let one_source = one_sample(&ms_source);
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
-        let constants = super::shader::constants(&module, Specialization(spec));
+        let constants = super::shader::constants_for(&module, Specialization(spec), wrap_z);
         let shade_modules = [one_source, ms_source.clone()].map(|s| {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("mesh shade"),
@@ -945,6 +1116,7 @@ impl MeshPipelines {
             shade_modules,
             constants,
             spec,
+            wrap_z,
             cam_layout: cam_layout.clone(),
             out_layouts,
             extra_layouts,
@@ -997,6 +1169,8 @@ impl MeshPipelines {
         let mut constants: Vec<(&str, f64)> = vec![("SLICED", if sliced { 1.0 } else { 0.0 })];
         if glyph {
             constants.extend(self.constants.iter().map(|(k, v)| (k.as_str(), *v)));
+        } else if self.wrap_z {
+            constants.push((super::shader::WRAP_Z, 1.0));
         }
         let (module, layout, label, fs) = if glyph {
             (&self.glyph_module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
@@ -1042,7 +1216,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: VIS,
+                    format: visibility_format(self.wrap_z),
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1124,17 +1298,13 @@ impl MeshPipelines {
             mapped_at_creation: false,
         });
         let raster_group = group(gpu, "mesh raster camera", &self.raster_cam_layout, &[(0, raster_cam.as_entire_binding())]);
+        let lap_bytes = lap_table(self.wrap_z);
         let laps = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh laps"),
-            size: LAP_STRIDE * (2 * LAPS) as u64,
+            size: lap_bytes.len() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut lap_bytes = vec![0u8; (LAP_STRIDE * (2 * LAPS) as u64) as usize];
-        for i in 0..2 * LAPS {
-            let v = (i - LAPS) as f32;
-            lap_bytes[i as usize * LAP_STRIDE as usize..][..4].copy_from_slice(&v.to_le_bytes());
-        }
         gpu.queue.write_buffer(&laps, 0, &lap_bytes);
         let lap = || {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -1172,7 +1342,7 @@ impl MeshCore {
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
         // Its own camera layout, as the core's (`rcore.wgsl`'s group 1), when drawn alone.
         let cam_layout = core_cam_layout(gpu);
-        let pipes = MeshPipelines::build(gpu, renderer.world_layout(), &cam_layout, super::render_core::CorePipelines::spec_of(&p), false)?;
+        let pipes = MeshPipelines::build(gpu, renderer.world_layout(), &cam_layout, super::render_core::CorePipelines::spec_of(&p), p.wrap_z, false)?;
         Self::with_pipelines(gpu, renderer, bricks, sky_cut, pipes)
     }
 
@@ -1217,7 +1387,8 @@ impl MeshCore {
                 let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
                 Solid::from_volume(world, &bytes, row)
             }
-        };
+        }
+        .with_wrap_z(p.wrap_z);
 
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
@@ -1506,7 +1677,7 @@ impl MeshCore {
     /// The chunks a change to `cell` can alter ([`mesher::touching`]).
     pub fn chunks_touching(&self, cell: [u32; 3]) -> Vec<usize> {
         let mut out = Vec::new();
-        mesher::touching(self.world, cell, |c| {
+        mesher::touching(self.world, self.solid.wrap_z(), cell, |c| {
             let i = self.chunk_index(c);
             if !out.contains(&i) {
                 out.push(i);
@@ -1541,7 +1712,7 @@ impl MeshCore {
     /// known), until the remesh comes from the CPU-side cells (MESH-GLYPHS).
     pub fn refresh(&mut self, gpu: &Gpu) -> Result<Remesh> {
         let (bytes, row) = read_volume(gpu, &self.volume, [0, 0, 0], self.world)?;
-        let fresh = Solid::from_volume(self.world, &bytes, row);
+        let fresh = Solid::from_volume(self.world, &bytes, row).with_wrap_z(self.solid.wrap_z());
         drop(bytes);
         let changed = self.solid.changed_chunks(&fresh);
         self.solid = fresh;
@@ -1550,7 +1721,11 @@ impl MeshCore {
         for [x, y, z] in changed {
             let (x, y, z) = (x as i32, y as i32, z as i32);
             for [dx, dy, dz] in [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
-                let (ny, nz) = (y + dy, z + dz);
+                let (ny, mut nz) = (y + dy, z + dz);
+                // z round the world on a torus, as x.
+                if self.solid.wrap_z() {
+                    nz = nz.rem_euclid(c[2] as i32);
+                }
                 if ny < 0 || ny >= c[1] as i32 || nz < 0 || nz >= c[2] as i32 {
                     continue;
                 }
@@ -1678,7 +1853,7 @@ impl MeshCore {
 
     /// Whether this core's CPU-side classes equal those of `cells` (a check).
     pub fn classes_match(&self, cells: &[[u8; 4]]) -> bool {
-        self.solid == Solid::from_cells(self.world, cells)
+        self.solid == Solid::from_cells(self.world, cells).with_wrap_z(self.solid.wrap_z())
     }
 
     /// [`Self::update_tiles`] from the volume this was built from.
@@ -1702,7 +1877,12 @@ impl MeshCore {
                 // One cell past each side: a neighbour's face may now show or hide.
                 let cd = self.solid.chunk_dims();
                 let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
-                let zs: Vec<u32> = (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect();
+                // z one past each side too: clipped to the strip, round the world on a torus.
+                let zs: Vec<u32> = if self.solid.wrap_z() {
+                    (i64::from(z0) - 1..=i64::from(z1)).map(|z| z.rem_euclid(i64::from(d)) as u32 / CHUNK).collect()
+                } else {
+                    (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect()
+                };
                 for &x in &xs {
                     for &z in &zs {
                         for y in 0..cd[1] {
@@ -1782,7 +1962,7 @@ impl MeshCore {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
@@ -1887,12 +2067,18 @@ impl MeshCore {
             quads: 0,
         };
         let mut gargs: Vec<[u32; 5]> = Vec::new();
-        for lap in laps(view, [wf, top as f32, d as f32], 0.0) {
+        let wrap_z = self.pipes.wrap_z;
+        let dims = [wf, top as f32, d as f32];
+        // WRAP-RENDER: each lap pair whose copy is in view at all (a ring's: one row of them).
+        let laps = laps_2d(view, dims, wrap_z, 0.0);
+        for (lap, lz) in laps.in_view(view, dims, 0.0) {
             let dx = lap as f32 * wf;
+            let dz = lz as f32 * d as f32;
+            let entry = lap_entry(wrap_z, lap, lz);
             let (first, gfirst) = (out.args.len(), gargs.len());
             for cz in 0..c[2] {
-                let z0 = (cz * CHUNK) as f32;
-                let z1 = ((cz + 1) * CHUNK).min(d) as f32;
+                let z0 = dz + (cz * CHUNK) as f32;
+                let z1 = dz + ((cz + 1) * CHUNK).min(d) as f32;
                 for cx in 0..c[0] {
                     let x0 = dx + (cx * CHUNK) as f32;
                     let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
@@ -1913,10 +2099,10 @@ impl MeshCore {
                 }
             }
             if out.args.len() > first {
-                out.laps.push((lap, first as u32, (out.args.len() - first) as u32));
+                out.laps.push((entry, first as u32, (out.args.len() - first) as u32));
             }
             if gargs.len() > gfirst {
-                out.glyph_laps.push((lap, gfirst as u32, (gargs.len() - gfirst) as u32));
+                out.glyph_laps.push((entry, gfirst as u32, (gargs.len() - gfirst) as u32));
             }
         }
         let n = out.args.len() as u32;
@@ -2043,13 +2229,13 @@ impl MeshCore {
             pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
             pass.set_vertex_buffer(0, self.positions.slice(..));
             pass.set_vertex_buffer(1, self.faces.slice(..));
-            for &(lap, first, n) in &prep.laps {
-                pass.set_bind_group(1, &self.laps_group, &[((lap + LAPS) as u64 * LAP_STRIDE) as u32]);
+            for &(entry, first, n) in &prep.laps {
+                pass.set_bind_group(1, &self.laps_group, &[(u64::from(entry) * LAP_STRIDE) as u32]);
                 pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
             }
             // The cut tops' quads `from..to` (a group over each lap bound by `bind`).
             let cap = self.cap.as_ref().filter(|_| prep.sliced);
-            let draw_cap = |pass: &mut wgpu::RenderPass<'_>, from: u32, to: u32, bind: &dyn Fn(&mut wgpu::RenderPass<'_>, i32)| {
+            let draw_cap = |pass: &mut wgpu::RenderPass<'_>, from: u32, to: u32, bind: &dyn Fn(&mut wgpu::RenderPass<'_>, u32)| {
                 if let Some(Cap { positions: Some(p), faces: Some(f), .. }) = cap {
                     pass.set_vertex_buffer(0, p.slice(..));
                     pass.set_vertex_buffer(1, f.slice(..));
@@ -2064,7 +2250,7 @@ impl MeshCore {
                     }
                 }
             };
-            let lap_offset = |lap: i32| ((lap + LAPS) as u64 * LAP_STRIDE) as u32;
+            let lap_offset = |entry: u32| (u64::from(entry) * LAP_STRIDE) as u32;
             if let Some(c) = cap {
                 draw_cap(&mut pass, 0, c.quads, &|pass, lap| pass.set_bind_group(1, &self.laps_group, &[lap_offset(lap)]));
             }
@@ -2076,8 +2262,8 @@ impl MeshCore {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_vertex_buffer(0, self.positions.slice(..));
                 pass.set_vertex_buffer(1, self.faces.slice(..));
-                for &(lap, first, n) in &prep.glyph_laps {
-                    pass.set_bind_group(3, &self.glyph_group, &[lap_offset(lap)]);
+                for &(entry, first, n) in &prep.glyph_laps {
+                    pass.set_bind_group(3, &self.glyph_group, &[lap_offset(entry)]);
                     pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
                 }
                 if let Some(c) = cap.filter(|c| c.glyphs > 0) {
@@ -2185,6 +2371,10 @@ impl MeshCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
+        if self.pipes.wrap_z && samples > 1 {
+            ensure!(gpu.adapter.get_texture_format_features(visibility_format(true)).flags.sample_count_supported(samples),
+                "torus visibility does not support {samples}x multisampling");
+        }
         self.ensure_targets(gpu, size, samples);
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
@@ -2351,7 +2541,7 @@ impl MeshCore {
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let (list, keys) = self.lists(gpu, size);
         let ms = usize::from(samples > 1);
@@ -2549,12 +2739,18 @@ mod tests {
 
     #[test]
     fn mesh_shaders_validate() {
-        validate(terrain_raster_source());
+        validate(&terrain_raster_source());
         validate(&glyph_raster_source(&super::super::render_core::source().unwrap()));
         validate(water::RASTER);
         let shade = format!("{}\n{SHADE}\n{}", super::super::render_core::source().unwrap(), water::WATER);
         validate(&shade);
         validate(&one_sample(&shade));
+        // WRAP-RENDER: each module resolves with the torus switch set and unset.
+        use crate::wgpu_backend::shader::assert_wrap_specialises;
+        assert_wrap_specialises(&terrain_raster_source());
+        assert_wrap_specialises(&glyph_raster_source(&super::super::render_core::source().unwrap()));
+        assert_wrap_specialises(water::RASTER);
+        assert_wrap_specialises(&shade);
     }
 
     #[test]
@@ -2589,6 +2785,10 @@ mod class_tests;
 #[cfg(test)]
 mod dig_path_tests;
 
+// WRAP-RENDER: the 2D laps, their tables and the ≥ 1 px rule.
+#[cfg(test)]
+mod laps_tests;
+
 impl MeshCore {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
@@ -2602,5 +2802,43 @@ impl MeshCore {
         }
         #[cfg(feature = "rtx")]
         crate::memory::vec(visit, &format!("{path}.rt_dirty"), &self.rt_dirty);
+    }
+}
+#[cfg(test)]
+mod haze_distance_tests {
+    use super::*;
+    use crate::wgpu_backend::render_core::CoreCamera;
+
+    #[test]
+    fn full_haze_culls_laps_by_the_nearest_hand_worked_view_distance() {
+        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
+        view.rays.origin = [0.0; 3];
+        view.forward = [0.6, 0.0, 0.8];
+        view.haze_full = 14.0;
+        // For 10 x 10 laps the nearest depth is .6*(10*kx) + .8*(10*kz).
+        // (1,1) is exactly 14; (2,1) is 20; (0,2) is 16; (-1,2) is 10.
+        for (lap, expected) in [
+            ((1, 1), true),
+            ((2, 1), false),
+            ((0, 2), false),
+            ((-1, 2), true),
+        ] {
+            let lo = [10.0 * lap.0 as f32, 0.0, 10.0 * lap.1 as f32];
+            assert_eq!(
+                haze_reach(&view, lo, [lo[0] + 10.0, 10.0, lo[2] + 10.0]),
+                expected,
+                "{lap:?}"
+            );
+        }
+        // Reversed axes choose the box's high corner, not its low corner.
+        view.forward = [-0.6, 0.0, -0.8];
+        assert!(haze_reach(&view, [-20.0, 0.0, -20.0], [-10.0, 10.0, -10.0]));
+        assert!(!haze_reach(
+            &view,
+            [-30.0, 0.0, -20.0],
+            [-20.0, 10.0, -10.0]
+        ));
+        view.haze_full = 0.0;
+        assert!(haze_reach(&view, [-300.0; 3], [-200.0; 3]));
     }
 }

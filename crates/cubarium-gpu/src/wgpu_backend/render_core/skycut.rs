@@ -122,6 +122,13 @@ pub fn reach(dy: u32) -> u32 {
 /// their own cones, not the stretch between them); each split where it wraps the ring. Empty
 /// when nothing needs casting.
 pub fn partial_regions(stale: &[CellBox], world: (u32, u32, u32), top: u32) -> Vec<([u32; 3], [u32; 3])> {
+    partial_regions_in(stale, world, false, top)
+}
+
+/// [`partial_regions`] for a world that wraps in z too (`wrap_z`, a torus, WRAP-RENDER): a
+/// cone's rows that pass the depth wrap round it, split at the seam into a cone each side (the
+/// two then merge as any others do; across the seam they stay apart, as cones apart do).
+pub fn partial_regions_in(stale: &[CellBox], world: (u32, u32, u32), wrap_z: bool, top: u32) -> Vec<([u32; 3], [u32; 3])> {
     let (w, _, d) = world;
     let (wi, di) = (i64::from(w), i64::from(d));
     let mut out = Vec::new();
@@ -136,9 +143,20 @@ pub fn partial_regions(stale: &[CellBox], world: (u32, u32, u32), top: u32) -> V
         for b in stale.iter().filter(|b| b.y.start < b.y.end && b.y.end > yb && b.x.start < b.x.end && b.z.start < b.z.end) {
             let r = i64::from(reach(b.y.end - 1 - yb.min(b.y.end - 1)));
             let (x0, x1) = (i64::from(b.x.start) - r, i64::from(b.x.end) + r);
-            let (z0, z1) = ((i64::from(b.z.start) - r).max(0), (i64::from(b.z.end) + r).min(di));
-            if z0 < z1 {
-                cones.push(Cone::new(x0, x1 - x0, z0, z1, ye.min(b.y.end), wi));
+            let (z0, z1) = (i64::from(b.z.start) - r, i64::from(b.z.end) + r);
+            let rows: Vec<(i64, i64)> = if !wrap_z {
+                vec![(z0.max(0), z1.min(di))]
+            } else if z1 - z0 >= di {
+                vec![(0, di)]
+            } else {
+                let a = z0.rem_euclid(di);
+                let b = a + (z1 - z0);
+                if b <= di { vec![(a, b)] } else { vec![(a, di), (0, b - di)] }
+            };
+            for (z0, z1) in rows {
+                if z0 < z1 {
+                    cones.push(Cone::new(x0, x1 - x0, z0, z1, ye.min(b.y.end), wi));
+                }
             }
         }
         // Merge every pair that overlaps or touches until none does (a merge can grow a box
@@ -248,12 +266,13 @@ fn fan() -> [[f64; 3]; 17] {
 /// Ray `r` of the fan from the middle of the floor of a cell at `(y, z)`: how far it goes
 /// before it leaves through the world's top or its depth, and the most loop steps that takes it
 /// a quarter step at a time (plus one, at most [`MAX_STEPS`]).
-fn air_steps(world: (u32, u32, u32), y: u32, z: u32, r: &[f64; 3]) -> (f64, u32) {
+fn air_steps(world: (u32, u32, u32), wrap_z: bool, y: u32, z: u32, r: &[f64; 3]) -> (f64, u32) {
     let (_, h, d) = world;
     let mut t = f64::from(h - y) / r[1];
-    if r[2] > 1e-9 {
+    // WRAP-RENDER: on a torus a ray never leaves through the depth, only the top.
+    if !wrap_z && r[2] > 1e-9 {
         t = t.min((f64::from(d) - (f64::from(z) + 0.5)) / r[2]);
-    } else if r[2] < -1e-9 {
+    } else if !wrap_z && r[2] < -1e-9 {
         t = t.min((f64::from(z) + 0.5) / -r[2]);
     }
     (t, ((4.0 * t).ceil() as u32 + 1).clamp(1, MAX_STEPS))
@@ -269,11 +288,16 @@ fn air_steps(world: (u32, u32, u32), y: u32, z: u32, r: &[f64; 3]) -> (f64, u32)
 /// face crossed in `x` (each 4 cells, and the ring's seam once a lap) on the whole path; a step
 /// of slack a segment for the f32 arithmetic at its ends, one for the step that leaves. Never
 /// more than the ray's [`air_steps`].
-fn skip_steps(world: (u32, u32, u32), lit: &[bool], lit16: &[bool], y: u32, z: u32, r: &[f64; 3]) -> u32 {
+fn skip_steps(world: (u32, u32, u32), wrap_z: bool, lit: &[bool], lit16: &[bool], y: u32, z: u32, r: &[f64; 3]) -> u32 {
     let (w, h, d) = world;
     let (h4, d4) = (i64::from(h.div_ceil(4)), i64::from(d.div_ceil(4)));
     let h16 = i64::from(h.div_ceil(16));
-    let (end, air) = air_steps(world, y, z, r);
+    let (end, air) = air_steps(world, wrap_z, y, z, r);
+    // WRAP-RENDER: on a torus whose depth is whole 16³ bricks the brick rows wrap with the
+    // world (the seam is a brick face); any other torus takes the air bound.
+    if wrap_z && d % 16 != 0 {
+        return air;
+    }
     let (y0, z0) = (f64::from(y), f64::from(z) + 0.5);
     let (mut yb, mut zb) = (i64::from(y / 4), i64::from(z / 4));
     let (step_y, mut next_y) = (4.0 / r[1], (4.0 * (yb + 1) as f64 - y0) / r[1]);
@@ -293,8 +317,9 @@ fn skip_steps(world: (u32, u32, u32), lit: &[bool], lit16: &[bool], y: u32, z: u
     loop {
         let next = next_y.min(next_z).min(end);
         let len = next - t;
-        let inside = (0..d4).contains(&zb) && (0..h4).contains(&yb);
-        let row16 = (yb / 4, zb / 4);
+        let zr = if wrap_z { zb.rem_euclid(d4) } else { zb };
+        let inside = (0..d4).contains(&zr) && (0..h4).contains(&yb);
+        let row16 = (yb / 4, zr / 4);
         if inside && !lit16[(row16.1 * h16 + row16.0) as usize] {
             // Every brick of this 16³ brick row is empty: its 4³ brick rows are one segment.
             if skipped16 != Some(row16) {
@@ -302,7 +327,7 @@ fn skip_steps(world: (u32, u32, u32), lit: &[bool], lit16: &[bool], y: u32, z: u
                 unmarked = 1.0;
                 skipped16 = Some(row16);
             }
-        } else if inside && lit[(zb * h4 + yb) as usize] {
+        } else if inside && lit[(zr * h4 + yb) as usize] {
             steps += 4.0 * len + 2.0;
             skipped16 = None;
         } else {
@@ -335,12 +360,18 @@ fn skip_steps(world: (u32, u32, u32), lit: &[bool], lit16: &[bool], y: u32, z: u
 /// [`MAX_STEPS`]. A solid, or an empty brick jumped, ends a ray or its loop sooner, never later:
 /// an upper bound on every terrain and cut.
 pub fn cell_costs(world: (u32, u32, u32)) -> Vec<u32> {
+    cell_costs_in(world, false)
+}
+
+/// [`cell_costs`] for a world that wraps in z too (`wrap_z`, a torus: a ray leaves only
+/// through the top).
+pub fn cell_costs_in(world: (u32, u32, u32), wrap_z: bool) -> Vec<u32> {
     let (_, h, d) = world;
     let fan = fan();
     let mut out = Vec::with_capacity(h as usize * d as usize);
     for z in 0..d {
         for y in 0..h {
-            out.push(1 + fan.iter().map(|r| air_steps(world, y, z, r).1).sum::<u32>());
+            out.push(1 + fan.iter().map(|r| air_steps(world, wrap_z, y, z, r).1).sum::<u32>());
         }
     }
     out
@@ -350,6 +381,11 @@ pub fn cell_costs(world: (u32, u32, u32)) -> Vec<u32> {
 /// terrain** (`lit`, [`skip_steps`]): an upper bound on every terrain whose terrain bricks lie in
 /// those brick rows, with brick skipping on.
 pub fn open_costs(world: (u32, u32, u32), lit: &[bool]) -> Vec<u32> {
+    open_costs_in(world, false, lit)
+}
+
+/// [`open_costs`] for a world that wraps in z too (`wrap_z`, a torus).
+pub fn open_costs_in(world: (u32, u32, u32), wrap_z: bool, lit: &[bool]) -> Vec<u32> {
     let (_, h, d) = world;
     let (h4, d4) = (h.div_ceil(4), d.div_ceil(4));
     assert_eq!(lit.len(), (h4 * d4) as usize, "a mark a brick row");
@@ -365,7 +401,7 @@ pub fn open_costs(world: (u32, u32, u32), lit: &[bool]) -> Vec<u32> {
     }
     let lit16 = &lit16;
     let fan = fan();
-    let row = |z: u32| (0..h).map(|y| 1 + fan.iter().map(|r| skip_steps(world, lit, lit16, y, z, r)).sum::<u32>()).collect::<Vec<u32>>();
+    let row = |z: u32| (0..h).map(|y| 1 + fan.iter().map(|r| skip_steps(world, wrap_z, lit, lit16, y, z, r)).sum::<u32>()).collect::<Vec<u32>>();
     // Slabs of rows over the cores: a 512x128x512 world is ~10⁸ brick-row segments.
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16) as u32;
     let chunk = d.div_ceil(threads.max(1)).max(1);
@@ -438,8 +474,14 @@ impl Stats {
     /// Bring the open cells' costs up to the marks (lazily: a brick row newly marked is rare,
     /// and a 512x128x512 world's costs take a while).
     pub fn refresh(&mut self, world: (u32, u32, u32)) {
+        self.refresh_in(world, false);
+    }
+
+    /// [`Self::refresh`] for a world that wraps in z too (`wrap_z`, a torus: [`open_costs_in`]).
+    /// One world's stats are always refreshed for the one topology.
+    pub fn refresh_in(&mut self, world: (u32, u32, u32), wrap_z: bool) {
         if self.costed != self.lit || self.open.is_empty() {
-            self.open = Arc::new(open_costs(world, &self.lit));
+            self.open = Arc::new(open_costs_in(world, wrap_z, &self.lit));
             self.costed = self.lit.clone();
         }
     }
@@ -595,6 +637,8 @@ pub struct SkyCut {
     count_layout: wgpu::BindGroupLayout,
     bricks: (wgpu::TextureView, wgpu::TextureView),
     world: (u32, u32, u32),
+    /// WRAP-RENDER: the world wraps in z too (a torus): rays wrap round the depth, cones too.
+    wrap_z: bool,
     /// [`cell_costs`] of this world.
     costs: Arc<Vec<u32>>,
     state: Arc<Mutex<State>>,
@@ -682,7 +726,7 @@ const PARAM_BYTES: u64 = 48;
 const PARAM_STRIDE: u64 = 256;
 
 impl SkyCut {
-    pub(super) fn new(gpu: &Gpu, pipes: &SkyCutPipelines, world: (u32, u32, u32), bricks: (&wgpu::TextureView, &wgpu::TextureView)) -> anyhow::Result<Self> {
+    pub(super) fn new(gpu: &Gpu, pipes: &SkyCutPipelines, world: (u32, u32, u32), wrap_z: bool, bricks: (&wgpu::TextureView, &wgpu::TextureView)) -> anyhow::Result<Self> {
         let bytes = Self::bytes(world);
         ensure!(
             bytes <= u64::from(gpu.device.limits().max_storage_buffer_binding_size),
@@ -701,7 +745,8 @@ impl SkyCut {
             count_layout: pipes.count_layout.clone(),
             bricks,
             world,
-            costs: Arc::new(cell_costs(world)),
+            wrap_z,
+            costs: Arc::new(cell_costs_in(world, wrap_z)),
             state: Arc::new(Mutex::new(State {
                 front: None,
                 dirty: false,
@@ -834,7 +879,7 @@ impl SkyCut {
         let mut s = self.state();
         self.adopt(&mut s);
         if let Some(st) = &mut s.stats {
-            st.refresh(self.world);
+            st.refresh_in(self.world, self.wrap_z);
         }
         let b = self.bound(&s, skip);
         regions.iter().map(|&(o, c)| (o[2]..o[2] + c[2]).flat_map(|z| (o[1]..o[1] + c[1]).map(move |y| (y, z))).map(|(y, z)| b.of(y, z, c[0])).sum::<u64>()).sum()
@@ -852,7 +897,7 @@ impl SkyCut {
             return plan_frames(regions, |_, _, n| u64::from(n), s.cell_steps);
         }
         if let Some(st) = s.stats.as_mut().filter(|_| key.skip) {
-            st.refresh(self.world);
+            st.refresh_in(self.world, self.wrap_z);
         }
         let b = self.bound(s, key.skip);
         plan_frames(regions, |y, z, n| b.of(y, z, n), s.cell_steps)
@@ -1022,7 +1067,7 @@ impl SkyCut {
                 if s.stale.is_empty() {
                     return top;
                 }
-                let r = partial_regions(&s.stale, self.world, top);
+                let r = partial_regions_in(&s.stale, self.world, self.wrap_z, top);
                 s.stale.clear();
                 if r.is_empty() {
                     return top;
@@ -1532,5 +1577,55 @@ mod tests {
             assert_eq!(super::super::camera::visible_top(slice_for(top, h), h), top as i32, "top {top}");
         }
         assert_eq!(slice_for(h, h), None);
+    }
+}
+
+/// WRAP-RENDER: the sky cut's cones and its frame bound on a torus.
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    /// A change at row 0 of a torus casts its cone round the seam: worked by hand, a cell at
+    /// `(10, 2, 0)` under a cut at 3 in a 64 x 16 x 32 world reaches `reach(2) = ⌈3√3 + ½⌉ = 6`
+    /// cells, so x `4..17` and z `-6..7`, which on a torus is rows `26..32` and `0..7` (a ring
+    /// clips it to `0..7`).
+    #[test]
+    fn a_cone_at_the_z_seam_wraps_round_it_on_a_torus_and_is_clipped_on_a_ring() {
+        let world = (64, 16, 32);
+        let change = [CellBox { x: 10..11, y: 2..3, z: 0..1 }];
+        assert_eq!(reach(2), 6);
+        let mut torus = partial_regions_in(&change, world, true, 3);
+        torus.sort();
+        assert_eq!(torus, vec![([4, 0, 0], [13, 3, 7]), ([4, 0, 26], [13, 3, 6])]);
+        assert_eq!(partial_regions_in(&change, world, false, 3), vec![([4, 0, 0], [13, 3, 7])]);
+        assert_eq!(partial_regions(&change, world, 3), partial_regions_in(&change, world, false, 3));
+    }
+
+    /// A cone deeper than the world covers every row once.
+    #[test]
+    fn a_cone_round_the_whole_depth_covers_it_once() {
+        let world = (64, 40, 8);
+        let regions = partial_regions_in(&[CellBox { x: 10..11, y: 30..31, z: 3..4 }], world, true, 40);
+        assert!(!regions.is_empty());
+        assert!(regions.iter().all(|&(o, c)| o[2] == 0 && c[2] == 8), "{regions:?}");
+    }
+
+    /// On a torus a fan ray leaves only through the top: no cell costs less than on a ring, and
+    /// a cell at the front row, whose rays toward -z leave a ring at once, costs more.
+    #[test]
+    fn a_torus_cell_costs_at_least_a_rings_and_more_at_the_edges() {
+        let world = (16, 24, 16);
+        let (ring, torus) = (cell_costs_in(world, false), cell_costs_in(world, true));
+        assert_eq!(ring, cell_costs(world));
+        assert!(ring.iter().zip(&torus).all(|(r, t)| t >= r));
+        let (h, d) = (world.1 as usize, world.2 as usize);
+        for z in [0, d - 1] {
+            assert!(torus[z * h] > ring[z * h], "row z {z}, y 0: torus {} ring {}", torus[z * h], ring[z * h]);
+        }
+        // Brick skipping keeps under the air bound on a torus too, with terrain everywhere
+        // marked and on a depth of whole 16³ bricks.
+        let lit = vec![true; (world.1.div_ceil(4) * world.2.div_ceil(4)) as usize];
+        let open = open_costs_in(world, true, &lit);
+        assert!(open.iter().zip(&torus).all(|(o, t)| o <= t));
     }
 }
