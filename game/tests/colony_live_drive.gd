@@ -53,6 +53,10 @@ var last_colony := {}
 var _seen_events := {}
 var _next_report := 0.0
 var _target_meta: Array = []
+## ORDERS-UI-LIVE-4: the first impossible order's event, shot at the next pause between steps.
+var _impossible := {}
+var _impossible_tries := 0
+var _state_tries := {}
 
 # The video.
 var video_s := 180.0
@@ -284,6 +288,12 @@ func _step(st: Dictionary) -> void:
 			_motion(Vector2(-1, -1))
 		"wait":
 			await wait_sim(float(st.get("s", 1.0)))
+		"jobs_at":
+			# ORDERS-UI-LIVE-4: what `jobs_at` says of named stands (the stand found by its id).
+			var c := _vox(site).floor()
+			for id in st.get("stands", []):
+				var r = await ask("jobs_at", {"cell": [int(c.x), int(c.y), int(c.z)], "animal": -1, "stand": int(id), "face": -1})
+				say("jobs_at {stand %d}: %s" % [int(id), JSON.stringify(r)])
 		_:
 			say("unknown step %s" % what)
 
@@ -311,7 +321,10 @@ func _stroke(st: Dictionary) -> void:
 		return
 	var meta: Array = _target_meta.duplicate() if st.has("find") else []
 	# ORDERS-UI-LIVE-3: the camera on the targets first, near the picture's middle and close in.
-	await _aim(_middle(path), _span(path))
+	var mid := _middle(path)
+	# ORDERS-UI-LIVE-4: a crown stroke looks up the tree (`aim_up_m`: its crown above the roots).
+	mid[1] += float(st.get("find", {}).get("aim_up_m", 0.0))
+	await _aim(mid, _span(path))
 	if not hud.brush.armed:
 		_key(KEY_B)
 	# Press where the pick offers the job: near each target in turn, the pointer searches a few
@@ -391,31 +404,66 @@ func _seek(q: Vector2, job: String, min_jobs := 1, tm := {}) -> Vector2:
 			for k in 6:
 				offsets.append(Vector2.from_angle(TAU * k / 6.0) * r)
 	# Up the screen too: a stand's crown stands above its root cell, a vine climbs its wall.
-	for k in (24 if crown or bool(tm.get("vine", false)) else 4):
+	for k in (24 if crown or bool(tm.get("vine", false)) or not tm.get("species", []).is_empty() else 4):
 		for dx in ([0.0, -14.0, 14.0] if crown else [0.0]):
 			offsets.append(Vector2(dx, -24.0 * (k + 1)))
+	var want_stand := int(tm.get("stand", -1))
+	var species: Array = tm.get("species", [])
 	for off in offsets:
-		_motion(q + off)
-		await frames(3)
-		var pick: Dictionary = view.free_pick()
-		if pick.get("cell") == null and int(pick.get("animal", -1)) < 0:
-			continue
+		var at: Vector2 = q + off
+		_motion(at)
+		# ORDERS-UI-LIVE-4: the pick is a frame or more behind the pointer; capture 3's second vine
+		# press went where a stale pick (983, 515) said gather while the pointer was at (810, 683).
+		var pick: Dictionary = await _fresh_pick(at)
 		var cell = pick.get("cell")
 		var stand := int(pick.get("stand", -1))
-		if tm.has("stand") and stand != int(tm["stand"]):
+		var line := "seek pick %s: stand %d kind %s cell %s animal %d" % [JSON.stringify(at.round()), stand, str(pick.get("kind", "-")),
+			JSON.stringify(Brush._cell(cell)) if cell != null else "sky", int(pick.get("animal", -1))]
+		if pick.is_empty() or pick.get("stale", false):
+			say(line + " -> no fresh pick")
+			continue
+		if cell == null and int(pick.get("animal", -1)) < 0:
+			say(line + " -> sky")
 			continue
 		if crown and (cell == null or int(Brush._cell(cell)[1]) < int(tm.get("root_y", 0)) + 2):
+			say(line + " -> below the crown (root y %d)" % int(tm.get("root_y", 0)))
+			continue
+		var other := want_stand >= 0 and stand != want_stand
+		if other and (stand < 0 or species.is_empty()):
+			say(line + " -> not stand %d" % want_stand)
 			continue
 		var args := {"cell": Brush._cell(cell) if cell != null else [-1, -1, -1], "animal": int(pick.get("animal", -1)),
 			"stand": stand, "face": int(pick.get("face", -1)) if cell != null else -1}
 		var r = await ask("jobs_at", args)
 		if not (r is Dictionary) or not (job in r.get("jobs", [])) or r.get("jobs", []).size() < min_jobs:
+			say(line + " -> jobs_at %s" % JSON.stringify(r))
+			continue
+		# Another stand under the pointer serves when it is one of the stroke's species (a
+		# neighbour's crown in front): the press paints what the player points at.
+		if other and not species.has(str(r.get("species", "")).to_lower()):
+			say(line + " -> not stand %d, and a %s" % [want_stand, r.get("species", "?")])
 			continue
 		if bool(tm.get("vine", false)) and str(r.get("target", "")) != "vine":
+			say(line + " -> jobs_at %s (not the vine)" % JSON.stringify(r))
 			continue
-		say("seek: %s at %s (pick %s)" % [JSON.stringify(r), JSON.stringify(q + off), JSON.stringify(pick)])
-		return q + off
+		say("seek: %s at %s (pick %s)" % [JSON.stringify(r), JSON.stringify(at), JSON.stringify(pick)])
+		return at
 	return Vector2(-1, -1)
+
+
+## The pick for pointer `at` once it has landed (its `at` within a pixel and a half), bounded;
+## the last one read, marked `stale`, when none lands in time.
+func _fresh_pick(at: Vector2, max_frames := 20) -> Dictionary:
+	var pick: Dictionary = {}
+	for i in max_frames:
+		await frame()
+		pick = view.free_pick()
+		var p = pick.get("at")
+		if p != null and Vector2(p).distance_to(at.floor()) <= 1.5 and i >= 1:
+			return pick
+	pick = pick.duplicate()
+	pick["stale"] = true
+	return pick
 
 
 ## Targets for a stroke: the plants the session's pick finds within `radius_m` of `near` whose
@@ -427,8 +475,20 @@ func _find_targets(f: Dictionary, job: String) -> Array:
 	var sent = await send_edit({"op": "pick", "x_m": c[0], "y_m": c[1], "z_m": c[2], "radius_m": float(f.get("radius_m", 6.0))})
 	var picked = sent.get("picked") if sent is Dictionary else null
 	var vines_only := bool(f.get("vine", false))
-	var plants: Array = picked.get("plants", []).duplicate() if picked is Dictionary and not vines_only else []
-	if picked is Dictionary:
+	# ORDERS-UI-LIVE-4: `species` (code names) keeps the stroke on those plants (capture 3's
+	# "tree" strokes landed on velvetpad and springturf mats, a voxel high: no crown to press);
+	# `min_wood` drops saplings. A ring wants two jobs, which a vine (gather only) never offers.
+	var species: Array = f.get("species", [])
+	var min_wood := float(f.get("min_wood", 0.0))
+	var plants: Array = []
+	if picked is Dictionary and not vines_only:
+		for p in picked.get("plants", []):
+			if not species.is_empty() and not species.has(str(p.get("species", ""))):
+				continue
+			if float(p.get("wood", 0.0)) < min_wood:
+				continue
+			plants.append(p)
+	if picked is Dictionary and (vines_only or (species.is_empty() and not bool(f.get("ring", false)))):
 		for v in picked.get("vines", []):
 			plants.append({"site": v["root"], "distance_m": v.get("distance_m", 0.0), "vine": true})
 	plants.sort_custom(func(a, b): return float(a.get("distance_m", 0.0)) < float(b.get("distance_m", 0.0)))
@@ -444,7 +504,9 @@ func _find_targets(f: Dictionary, job: String) -> Array:
 			tm["vine"] = true
 		else:
 			tm["stand"] = int(p.get("id", -1))
+			tm["species"] = species
 			var r = await ask("jobs_at", {"cell": cell, "animal": -1, "stand": int(p.get("id", -1)), "face": -1})
+			say("jobs_at {stand %d} (%s, wood %.2f, root %s): %s" % [int(p.get("id", -1)), p.get("species", "?"), float(p.get("wood", 0.0)), JSON.stringify(cell), JSON.stringify(r)])
 			if not (r is Dictionary) or not (job in r.get("jobs", [])):
 				continue
 			# A ring stroke wants a plant with more than one job (the ring opens on the press).
@@ -476,28 +538,36 @@ func _click_animal(st: Dictionary) -> void:
 		return
 	if not hud.brush.armed:
 		_key(KEY_B)
-	for id in ids.slice(0, 4):
+	var tried := []
+	for id in ids.slice(0, int(st.get("tries", 8))):
 		# ORDERS-UI-LIVE-3: the camera on the animal first, close in, so its body covers many pixels.
 		var at := _animal_m(id)
 		if at.is_empty():
 			continue
+		tried.append(id)
 		await _aim(at)
 		var p: Vector2 = view.animal_screen(id)
-		if p.x < 0.0:
+		if p.x < 0.0 or p.y < 0.0 or p.x > 1920.0 or p.y > 1080.0:
+			say("click: animal %d off screen after the aim (%s)" % [id, JSON.stringify(p)])
 			continue
 		await _move_to(p, 0.6)
-		# Keep the pointer on it while the pick lands (it may walk).
+		# Keep the pointer on it while the pick lands (it may walk). ORDERS-UI-LIVE-4: only an
+		# animal the pick names is clicked (on screen, unoccluded); what the pick saw instead is
+		# logged with where the animal is (in the den, behind terrain, under a crown).
 		var held := false
+		var pick := {}
 		for i in 20:
 			p = view.animal_screen(id)
 			if p.x >= 0.0:
 				_motion(p)
 			await frame()
-			if i >= 6 and int(view.free_pick().get("animal", -1)) == id:
+			pick = view.free_pick()
+			if i >= 6 and int(pick.get("animal", -1)) == id:
 				held = true
 				break
 		if not held:
-			say("click: animal %d is not under the pointer's pick (hidden?)" % id)
+			say("click: animal %d is not under the pointer's pick: animal at %s m (state %s), pointer %s; pick %s" % [id,
+				JSON.stringify(_animal_m(id)), _animal_state(id), JSON.stringify(p), JSON.stringify(pick)])
 			continue
 		if st.has("still"):
 			await still(str(st["still"]), _box_round(pointer, 640, 360))
@@ -508,7 +578,7 @@ func _click_animal(st: Dictionary) -> void:
 		await _brush_settled()
 		say("click on %d sent %s -> %s (hint %s)" % [id, JSON.stringify(hud.brush.last_payload), JSON.stringify(hud.brush.last_reply).left(200), hud.brush.hint])
 		return
-	say("SKIP click: none of %s could be picked" % JSON.stringify(ids.slice(0, 4)))
+	say("SKIP click: none of %s could be picked" % JSON.stringify(tried))
 
 
 ## A place in metres: `[x, y, z]`, or `{"near": "site" | "pack" | "colonists", "d": [dx, dy, dz]}`
@@ -586,28 +656,74 @@ func _animals_by_distance(species: Array, near, on_screen := true) -> Array:
 
 
 ## The glyph (HUD mark) of an order or colonist in `state`, as a HUD-local point, or (−1, −1).
-func _glyph_of(state: String) -> Vector2:
+func _glyph_of(state: String, only := "") -> Vector2:
+	var k := _glyph_key(state, only)
+	return _glyph_at(k) if k != "" else Vector2(-1, -1)
+
+
+## The key of a visible on-screen mark in `state` (`only`: that key alone), or "".
+func _glyph_key(state: String, only := "") -> String:
 	for k in hud._glyphs:
+		if only != "" and k != only:
+			continue
 		var l: Label = hud._glyphs[k]
 		if l.visible and str(l.get_meta("state", "")) == state:
 			var c := l.position + l.size * 0.5
 			if c.x > 40 and c.y > 120 and c.x < 1880 and c.y < 1040:
-				return hud.get_global_transform() * c
-	return Vector2(-1, -1)
+				return k
+	return ""
 
 
-func _hover_state(state: String, hold: float, name: String) -> bool:
-	var p := _glyph_of(state)
-	if p.x < 0.0:
+func _glyph_at(k: String) -> Vector2:
+	var l: Label = hud._glyphs[k]
+	return hud.get_global_transform() * (l.position + l.size * 0.5)
+
+
+## ORDERS-UI-LIVE-4: a card pinned open (by a click on a mark) stays over every later shot;
+## unpin it the player's way: disarm the brush (Esc would disarm first), then Esc.
+func _unpin() -> void:
+	if hud.pinned < 0:
+		return
+	if hud.brush.armed:
+		_key(KEY_B)
+		await frames(2)
+	_key(KEY_ESCAPE)
+	await frames(3)
+	say("unpinned the card (pinned now %d)" % hud.pinned)
+
+
+## ORDERS-UI-LIVE-4: a mark shot is labelled with what it shows, or not taken: the pointer's
+## hover is the mark `key`, the mark is still in `state` and the card, if open, is that order's.
+func _shows(key: String, state: String) -> String:
+	if str(hud.hovered.get("key", "")) != key:
+		return "the hover is on %s, not %s" % [hud.hovered.get("key", "nothing"), key]
+	if not hud._glyphs.has(key) or str(hud._glyphs[key].get_meta("state", "")) != state:
+		return "mark %s is %s now" % [key, hud._glyphs[key].get_meta("state", "gone") if hud._glyphs.has(key) else "gone"]
+	if hud.card.visible and key.begins_with("d") and hud.card_id != int(key.substr(1)):
+		return "the card shows order %d" % hud.card_id
+	return ""
+
+
+func _hover_state(state: String, hold: float, name: String, only := "") -> bool:
+	var key := _glyph_key(state, only)
+	if key == "":
 		say("SKIP hover: no %s mark on screen" % state)
 		return false
 	if hud.brush.armed:
 		_key(KEY_B)
+	await _unpin()
+	var p := _glyph_at(key)
 	await _move_to(p, 0.5)
 	await frames(4)
+	p = _glyph_at(key) if hud._glyphs.has(key) else p
 	if name != "":
+		var why := _shows(key, state)
+		if why != "":
+			say("SKIP shot %s: %s" % [name, why])
+			return false
 		await still(name, _hover_box(p))
 		marks[state] = [p.x, p.y]
+		say("shot %s: mark %s in %s" % [name, key, state])
 	await wait_sim(hold)
 	return true
 
@@ -645,6 +761,7 @@ func _hover_order(st: Dictionary) -> void:
 		return
 	if hud.brush.armed:
 		_key(KEY_B)
+	await _unpin()
 	var l: Label = hud._glyphs[key]
 	var p: Vector2 = hud.get_global_transform() * (l.position + l.size * 0.5)
 	await _move_to(p, 0.5)
@@ -655,9 +772,16 @@ func _hover_order(st: Dictionary) -> void:
 		await wait_sim(0.6)
 	await frames(4)
 	if st.has("still"):
-		var r: Rect2 = hud.card.get_global_rect().merge(Rect2(p - Vector2(30, 30), Vector2(60, 60)))
-		await still(str(st["still"]), _rect_pad(r, 60))
+		var id := int(key.substr(1))
+		if not hud.card.visible or hud.card_id != id:
+			say("SKIP shot %s: hovering order %d, the card shows %s" % [st["still"], id, str(hud.card_id) if hud.card.visible else "nothing"])
+		else:
+			var r: Rect2 = hud.card.get_global_rect().merge(Rect2(p - Vector2(30, 30), Vector2(60, 60)))
+			await still(str(st["still"]), _rect_pad(r, 60))
+			say("shot %s: order %d's card" % [st["still"], id])
 	await wait_sim(float(st.get("hold", 2.0)))
+	# ORDERS-UI-LIVE-4: never leave a card pinned over the shots after this one.
+	await _unpin()
 
 
 func _click_log(index: int) -> void:
@@ -692,18 +816,45 @@ func _click_chip(index: int) -> void:
 
 ## Between steps: the first time an order or colonist shows one of the four states on screen,
 ## hover its mark and save the still (the shell's sheet has one panel per state).
+## The impossible order's mark, shot on its event: the camera to the order's place, then a
+## hover on its own mark while it still says impossible (or a SKIP saying what it says).
+func _shoot_impossible() -> void:
+	var e := _impossible
+	_impossible = {}
+	_impossible_tries += 1
+	var key := "d%d" % int(e["order"])
+	if e.get("at") is Array:
+		await _aim(e["at"])
+	await frames(6)
+	if hud.brush.armed:
+		_key(KEY_B)
+	if await _hover_state(Log.IMPOSSIBLE, 1.5, "mark-impossible", key):
+		shot_states[Log.IMPOSSIBLE] = true
+	else:
+		# Its event key is seen; a later impossible event (another order) tries again.
+		say("impossible: order %d's mark (%s) not shot (try %d of 4)" % [int(e["order"]),
+			hud._glyphs[key].get_meta("state", "?") if hud._glyphs.has(key) else "no mark", _impossible_tries])
+
+
 func _auto_stills() -> void:
 	if busy or not bool(plan.get("auto_stills", true)) or spawn_tick < 0:
+		return
+	if not _impossible.is_empty():
+		busy = true
+		await _shoot_impossible()
+		busy = false
 		return
 	for state in Log.FOUR:
 		if shot_states.has(state):
 			continue
 		if _glyph_of(state).x < 0.0:
 			continue
-		shot_states[state] = true
 		busy = true
 		var keep := pointer
-		await _hover_state(state, 1.5, "mark-" + state)
+		# A shot taken, or three honest refusals (SKIP lines say why), and the state is done.
+		_state_tries[state] = int(_state_tries.get(state, 0)) + 1
+		if await _hover_state(state, 1.5, "mark-" + state) or int(_state_tries[state]) >= 3:
+			shot_states[state] = true
 		if keep.x >= 0.0:
 			await _move_to(keep, 0.4)
 		else:
@@ -820,6 +971,15 @@ func _span(path: Array) -> float:
 
 
 ## Animal `id`'s place (metres) from the session's animal rows; [] when it is gone.
+func _animal_state(id: int) -> String:
+	var rows = session.query("animals", null)
+	if rows is Array:
+		for a in rows:
+			if int(a.get("id", -1)) == id:
+				return "%s, den %s" % [a.get("state", "?"), JSON.stringify(a.get("den"))]
+	return "gone"
+
+
 func _animal_m(id: int) -> Array:
 	var rows = session.query("animals", null)
 	if rows is Array:
@@ -927,6 +1087,8 @@ func _event(kind: String, e: Dictionary) -> void:
 	_seen_events[key] = true
 	e["event"] = kind
 	e["sim_t"] = sim_t()
+	if kind == Log.IMPOSSIBLE and not shot_states.has(kind) and _impossible.is_empty() and _impossible_tries < 4:
+		_impossible = e
 	e["video_s"] = frames_written / float(fps)
 	events.append(e)
 	say("EVENT %s" % JSON.stringify(e))
