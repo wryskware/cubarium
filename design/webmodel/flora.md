@@ -340,7 +340,8 @@ Per world day per zone: **caps built (the most they could regrow if grazed to no
 - `litter`: summed over zones.
 - `carrion`: its own pool, decaying at `carrion_decomposition`.
 - `film`: above `film_graze_refuge · capacity`.
-- `nectar`: bloomcrown stock. `fruit`: lanternberry stock.
+- `nectar`: the flowering stands' stock. `fruit`: every fruiting stand's stock (lanternberry, vaulttree, bloomcrown since
+  BLOOMCROWN-FRUIT; a fallen crop sows `fruit_fall_seed_share` of itself into its zone's bank).
 
 **Takes back:**
 - **`Take`, same fields:**

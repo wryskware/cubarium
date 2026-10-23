@@ -3167,6 +3167,8 @@ fn grow(
         ground,
         ledger,
         death_log,
+        field,
+        tick,
         ..
     } = flora;
     // Every stand's ground slot first — a stand's growth draws on its site's pool and
@@ -3281,9 +3283,38 @@ fn grow(
         if let Some((visited, organic)) = b.crop_set {
             ledger.crops_set[usize::from(visited)] += 1;
             ledger.fruit_set[usize::from(visited)] += organic;
+            ledger.crops_set_by[s.species.index()][usize::from(visited)] += 1;
+            ledger.fruit_set_by[s.species.index()][usize::from(visited)] += organic;
         }
         ledger.fruit_overhead += b.overhead;
         ledger.fruit_fell[s.species.index()] += b.fell;
+        ledger.fruit_made[s.species.index()] += b.made;
+    }
+    // BLOOMCROWN-FRUIT: a fallen crop's seed lands in its own site's bank (the site the
+    // stand grew on, which its growth alone wrote), in stand order; a bank that was empty
+    // joins the check wheel below.
+    let mut sown_sites: Vec<Site> = Vec::new();
+    for (si, (b, s)) in books.iter().zip(stands.iter()).enumerate() {
+        let [so, sm] = b.sown;
+        if !(so > 0.0) {
+            continue;
+        }
+        let k = s.species.index();
+        let sc = config.species(s.species);
+        let g = &mut ground[slots[si]];
+        ledger.fruit_sown[k] += so;
+        if crate::groundcover::in_field(config, s.species) {
+            crate::groundcover_spread::add_seed(field, g.site, s.species, so, sm);
+        } else {
+            if g.seeds.is_empty() {
+                sown_sites.push(g.site);
+            }
+            crate::seeds::add_cohort(g, s.species, so, sm, *tick, sc);
+        }
+        let package = crate::seeds::package_of(sc);
+        if package > 0.0 {
+            ledger.seeds_landed[k] += (so / package).round() as u64;
+        }
     }
     for (b, s) in books.iter().zip(stands.iter()) {
         let k = s.species.index();
@@ -3301,6 +3332,9 @@ fn grow(
     remove_at(stands, &dead);
     // Growth moved the crowns and deaths emptied places: each face's plants by height.
     settle_places(config, stands, ledger);
+    for site in sown_sites {
+        crate::seeds::schedule(flora, site);
+    }
 }
 
 /// One stand's ledger lines from [`grow_stand`], in the order it booked them, so that
@@ -3335,6 +3369,11 @@ pub(crate) struct Booked {
     overhead: f64,
     /// NUTS: the uneaten crop fallen to the litter this tick, organic (`FloraLedger::fruit_fell`).
     fell: f64,
+    /// BLOOMCROWN-FRUIT: the fruit hung this tick (`FloraLedger::fruit_made`), and the fallen
+    /// crop's seed, `[organic, mineral]`, sown into this stand's own site's bank
+    /// ([`SpeciesConfig::fruit_fall_seed_share`], `FloraLedger::fruit_sown`).
+    made: f64,
+    sown: [f64; 2],
 }
 
 impl Booked {
@@ -3708,10 +3747,14 @@ pub(crate) fn grow_stand_cause(
     //
     // At night (1b) it is made at `night_bloom_scale` of the rate out of what the reflush
     // left of the night budget.
+    //
+    // BLOOMCROWN-FRUIT: between flowerings a species with a flowering stage makes a trickle,
+    // `nectar_between_share` of the rate up to that share of the cap (0: none).
     let open = sc.flower_s <= 0.0 || stand.crop.phase == CropPhase::Flower;
-    if open && sc.nectar_per_s > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
-        let room = (sc.nectar_cap - stand.nectar).max(0.0);
-        let rate = if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
+    let nectar_share = if open { 1.0 } else { sc.nectar_between_share.clamp(0.0, 1.0) };
+    if nectar_share > 0.0 && sc.nectar_per_s > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
+        let room = (nectar_share * sc.nectar_cap - stand.nectar).max(0.0);
+        let rate = nectar_share * if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
         let make = (rate * dt).min(room).min(stand.reserve.max(0.0)).min(night_left.unwrap_or(f64::INFINITY));
         if make > 0.0 {
             stand.reserve -= make;
@@ -3762,6 +3805,7 @@ pub(crate) fn grow_stand_cause(
             if make > 0.0 {
                 stand.reserve -= cost * make;
                 stand.fruit += make;
+                book.made += make;
                 stand.crop.to_make -= make;
                 if stand.crop.to_make <= 1e-15 {
                     stand.crop.to_make = 0.0;
@@ -3783,7 +3827,12 @@ pub(crate) fn grow_stand_cause(
             let o = std::mem::replace(&mut stand.fruit, 0.0);
             let m = (sc.fruit_mineral_fraction.max(0.0) * o).min(stand.mineral.max(0.0));
             stand.mineral -= m;
-            fell = (o, m);
+            // BLOOMCROWN-FRUIT: `fruit_fall_seed_share` of the fallen crop is its seed, sown
+            // where it falls (the post-pass banks it); the rest is litter.
+            let seed = sc.fruit_fall_seed_share.clamp(0.0, 1.0);
+            let (so, sm) = (seed * o, seed * m);
+            fell = (o - so, m - sm);
+            book.sown = [so, sm];
             book.fell += o;
             true
         } else {

@@ -28,6 +28,13 @@ fn config() -> FloraConfig {
     sc.fruit_cap = 0.02;
     sc.fruit_drop_s = 1e9;
     sc.fruit_mineral_fraction = 0.01;
+    // No flowering stage (BLOOMCROWN-FRUIT gave the shipped bloomcrown one): nectar all the
+    // time and every crop set in full at once, so the fixture draws all three at any tick.
+    sc.flower_s = 0.0;
+    sc.fruit_rest_s = 0.0;
+    sc.pollination_floor = 1.0;
+    // Fruit at par (the code default the fixture was written on; the shipped bloomcrown's is 2).
+    sc.fruit_cost = 1.0;
     c
 }
 

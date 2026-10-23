@@ -212,7 +212,7 @@ fn species_rows() -> Vec<Row> {
         r("fruit_rest_s", "s", nonneg, "mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none")
             .search(0.0, 14_400.0),
         r("flower_s", "s", nonneg, "FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full")
-            .search(0.0, 3600.0).prov("decision"),
+            .search(0.0, 7200.0).prov("decision"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
         r("pollination_floor", "fraction of a full crop", fraction, "FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets")
@@ -226,6 +226,10 @@ fn species_rows() -> Vec<Row> {
             .optional().grade("N").prov("decision"),
         r("fruit_sight_m", "m (0 = no limit)", nonneg, "NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy)")
             .search(0.0, 6.0).grade("N").prov("decision"),
+        r("nectar_between_share", "fraction of the rate and the cap", fraction, "BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none")
+            .search(0.0, 0.5).grade("N").prov("decision"),
+        r("fruit_fall_seed_share", "fraction of fallen fruit organic", fraction, "BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter")
+            .search(0.0, 0.3).grade("N").prov("decision"),
         r("night_bloom_scale", "fraction of the day rate", fraction, "nectar and fruit made at night out of the night budget")
             .search(0.0, 1.0).grade("N").prov("decision"),
         r("night_floor", "fraction of reserve cap", fraction, "the reserve a stand keeps for dawn; the night budget spends only above it")

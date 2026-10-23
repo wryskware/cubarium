@@ -2555,10 +2555,23 @@ fn print_header() {
     // sky, of it out of the cloud, condensed, cloud burned off, the Core's seep and pump.
     header.push_str(",cloud_m3,reservoir_m3,sky_rh,cloud_cover,season_c,cloud_mode,cloud_rain_m_s");
     header.push_str(",evap_out,transp_out,outlet_out,atm_out,cloud_rain,condensed,cloud_evap,core_seep,core_pumped");
+    // BLOOMCROWN-FRUIT (2026-10-22): the fruit lines per fruiting species (`fruit_set_*` above
+    // lump them): crops set unvisited and visited, the fruit they set at, made, fallen
+    // uneaten and sown from the fall (all cumulative, organic), eaten by animals (cumulative),
+    // hanging now, and stands in flower now.
+    for sp in FRUIT_SPECIES {
+        let n = sp.name();
+        header.push_str(&format!(
+            ",{n}_crops_floor,{n}_crops_visited,{n}_fruit_set,{n}_fruit_made,{n}_fruit_fell,{n}_fruit_sown,{n}_fruit_eaten,{n}_fruit_hanging,{n}_in_flower"
+        ));
+    }
     header.push_str(",seed");
     header.push_str(&colony_manager::Driver::header());
     println!("{header}");
 }
+
+/// BLOOMCROWN-FRUIT: the stand species whose fruit the census lines out one by one.
+const FRUIT_SPECIES: [Plant; 3] = [Plant::Bloomcrown, Plant::Lanternberry, Plant::Vaulttree];
 
 /// One CSV row: `sim_min`, then per plant species the stand count, then per animal
 /// species the animal count and mean body, then per lineage its count, mean body, eggs
@@ -3190,6 +3203,18 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         ] {
             row.push(format!("{x:.4}"));
         }
+    }
+    for sp in FRUIT_SPECIES {
+        let k = sp.index();
+        let l = &f.ledger;
+        row.push(l.crops_set_by[k][0].to_string());
+        row.push(l.crops_set_by[k][1].to_string());
+        for x in [l.fruit_set_by[k][0] + l.fruit_set_by[k][1], l.fruit_made[k], l.fruit_fell[k], l.fruit_sown[k], a.ledger.fruit_eaten_by_plant[k]] {
+            row.push(format!("{x:.6}"));
+        }
+        let of = || f.stands.iter().filter(move |s| s.species == sp);
+        row.push(format!("{:.6}", of().map(|s| s.fruit).sum::<f64>()));
+        row.push(of().filter(|s| s.crop.phase == cubarium_voxel_flora::CropPhase::Flower).count().to_string());
     }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
@@ -3877,6 +3902,10 @@ struct VineLog {
     /// fruit their crops set at (organic).
     lantern: [u64; 3],
     lantern_set: f64,
+    /// BLOOMCROWN-FRUIT: the same for bloomcrowns.
+    crown_open: std::collections::HashMap<u64, u32>,
+    crown: [u64; 3],
+    crown_set: f64,
 }
 
 fn face_key(f: &cubarium_voxel_flora::Face) -> (u32, u32, u32, u8) {
@@ -3910,6 +3939,9 @@ impl VineLog {
             lantern_open: Default::default(),
             lantern: [0; 3],
             lantern_set: 0.0,
+            crown_open: Default::default(),
+            crown: [0; 3],
+            crown_set: 0.0,
         }
     }
 
@@ -4021,6 +4053,25 @@ impl VineLog {
             }
         }
         self.lantern_open = now_lantern;
+        let mut now_crown: std::collections::HashMap<u64, u32> = Default::default();
+        for st in fv.stands.iter().filter(|s| s.species == cubarium_voxel_flora::Species::Bloomcrown) {
+            match st.crop.phase {
+                cubarium_voxel_flora::CropPhase::Flower => {
+                    now_crown.insert(st.id, st.crop.visits);
+                }
+                cubarium_voxel_flora::CropPhase::Fruit => {
+                    if let Some(&v) = self.crown_open.get(&st.id) {
+                        let v = v.max(st.crop.visits);
+                        self.crown[0] += 1;
+                        self.crown[1] += u64::from(v > 0);
+                        self.crown[2] += u64::from(v);
+                        self.crown_set += st.crop.to_make + st.fruit;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.crown_open = now_crown;
         self.standing += faces.iter().map(|c| c.fruit).sum::<f64>();
         self.samples += 1;
 
@@ -4125,6 +4176,26 @@ impl VineLog {
             self.lantern[1] as f64 / lb,
             self.lantern[2] as f64 / lb,
             self.lantern_set,
+        );
+        // BLOOMCROWN-FRUIT: the bloomcrown's flowerings (closed in the session), their visits
+        // and the fruit their crops set at, and its fruit made, fallen, sown and eaten.
+        let k = cubarium_voxel_flora::Species::Bloomcrown.index();
+        let cb = self.crown[0].max(1) as f64;
+        eprintln!(
+            "bloomcrown_fruit: flowerings={} visited_share={:.4} visits_per_flowering={:.3} visits={} set={:.4} \
+             crops_floor/visited={}/{} made={:.4} fell={:.4} sown={:.4} eaten={:.4} sips={}",
+            self.crown[0],
+            self.crown[1] as f64 / cb,
+            self.crown[2] as f64 / cb,
+            self.crown[2],
+            self.crown_set,
+            fl.crops_set_by[k][0],
+            fl.crops_set_by[k][1],
+            fl.fruit_made[k],
+            fl.fruit_fell[k],
+            fl.fruit_sown[k],
+            l.fruit_eaten_by_plant[k],
+            sk[0],
         );
         // SEEDPORTER-POLLEN: the vine visits by contact (a body that carries pollen brushing
         // open flowers as it moves), by lineage, kept apart from the sips (the rest of the

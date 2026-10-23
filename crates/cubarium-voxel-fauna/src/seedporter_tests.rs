@@ -845,6 +845,59 @@ fn gut_seeds_are_voided_after_the_transit_time_at_the_current_face_into_the_seed
     ledgers_close(&fauna, &flora, organic);
 }
 
+/// **BLOOMCROWN-FRUIT: a seedporter eats a bloomcrown's fruit and carries its seed.** A
+/// full-grown bloomcrown hanging fruit (its crop set in full at once here, `flower_s` 0, and
+/// never falling) and a hungry seedporter at its crown top, held feeding: it bites the fruit,
+/// every bite is booked to the bloomcrown, and once the gut's transit time has passed the
+/// seed bank holds bloomcrown seed of exactly `seeds_per_fruit_organic` × the fruit it ate
+/// (the bloomcrown's `fruit_seeds_in_gut` is on); both ledgers close.
+#[test]
+fn a_seedporter_eats_a_bloomcrowns_fruit_and_voids_its_seed() {
+    const TRANSIT_S: f64 = 2.0;
+    const SEEDS: f64 = 0.1;
+    let mut world = noon_plain(24, 20, 8);
+    let mut c = FloraConfig::default();
+    let b = &mut c.bloomcrown;
+    b.fruit_per_s = FRUIT_RATE;
+    b.fruit_cap = FRUIT_CAP;
+    b.fruit_drop_s = 1e9;
+    b.fruit_rest_s = 0.0;
+    b.flower_s = 0.0;
+    b.pollination_floor = 1.0;
+    b.propagule_rate = 0.0;
+    b.fruit_seeds_in_gut = true;
+    let mut flora = Flora::new(c);
+    let source = full_stand(&mut flora, &world, Plant::Bloomcrown, 6, 4);
+    for _ in 0..60 {
+        flora.step(&mut world);
+    }
+    assert!(stand_fruit(&flora, source) > 0.0, "fixture: the bloomcrown hangs fruit");
+    let organic = flora.view().organic();
+    let seeds = |f: &Flora| f.view().ground.iter().map(|g| g.seed_organic(Plant::Bloomcrown)).sum::<f64>();
+    assert_eq!(seeds(&flora), 0.0, "fixture: no bloomcrown seed on the ground");
+    let top = crown_top(&flora, source);
+    let mut config = FaunaConfig::default();
+    config.founders[SP.index()].gut_seeds = Some(GutSeeds { seeds_per_fruit_organic: SEEDS, gut_transit_s: TRANSIT_S });
+    let mut fauna = Fauna::new(config);
+    let (x, z) = centre(6, 4);
+    let id = aloft(&mut fauna, &world, x, z, top, HUNGRY_ADULT);
+    hold(&mut fauna, id, 0.0, 1.0);
+    let bites = |f: &Fauna| f.view().ledger.bites_by_food[Food::Fruit.index()];
+    until(&mut fauna, &world, &mut flora, 20, |f| bites(f) > 0);
+    assert!(bites(&fauna) > 0, "it eats the bloomcrown's fruit");
+    steps(&mut fauna, &world, &mut flora, 10);
+    hold(&mut fauna, id, 0.0, 0.0);
+    steps(&mut fauna, &world, &mut flora, (TRANSIT_S / DT).round() as usize + 4);
+    let l = &fauna.view().ledger;
+    let eaten = l.eaten_by_food[Food::Fruit.index()];
+    assert!(eaten > 0.0);
+    let by_plant = l.fruit_eaten_by_plant[Plant::Bloomcrown.index()];
+    assert!((by_plant - eaten).abs() <= 1e-12, "booked to the bloomcrown: {by_plant} of {eaten}");
+    let voided = seeds(&flora);
+    assert!((voided - SEEDS * eaten).abs() <= 1e-9 * eaten, "bloomcrown seed {voided}, {SEEDS} of the {eaten} eaten");
+    ledgers_close(&fauna, &flora, organic);
+}
+
 // ------------------------------------------------------------------ the cone
 
 /// The class slot of each cone sector (the browser's `foliage` slot, fraction and
