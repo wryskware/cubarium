@@ -2329,16 +2329,22 @@ fn arches(b: &mut Build) {
     let (smin, smax) = (b.v(t.arch_span_m[0]).max(6) as i64, b.v(t.arch_span_m[1]) as i64);
     let (bmin, bmax) = (b.v(t.arch_depth_m[0]).max(3), b.v(t.arch_depth_m[1]));
     let bmax = bmax.max(bmin).min(d / 2);
-    // The skyline along the back wall: each column's highest ground within the deck's reach.
+    // On a torus leave a full deck's reach of massif behind the arch: the old back
+    // wall is now the scarp's face, and must not carry the arch's window.
+    let rear = if b.torus() { d - bmax } else { d };
+    if b.torus() && (bmax < bmin || rear < bmax + (t.arch_widen + t.arch_widen_waver).ceil() as i32) {
+        return; // The complete deck, including its widened abutments, cannot fit inland.
+    }
+    // Each column's highest ground within the deck's reach, in its placement band.
     let back: Vec<i32> = (0..w)
-        .map(|x| (d - bmax..d).map(|z| b.ground_at(x, z)).max().unwrap_or(0))
+        .map(|x| (rear - bmax..rear).map(|z| b.ground_at(x, z)).max().unwrap_or(0))
         .collect();
     let sky = |x: i64| back[x.rem_euclid(w) as usize];
     // No deck over the stream's trough, whose feet would dam it, nor over the lake, which
     // must stand open to the sky.
     let stream: Vec<bool> = (0..w)
         .map(|x| {
-            (d - bmax..d).any(|z| {
+            (rear - bmax..rear).any(|z| {
                 let i = (z as i64 * w + x) as usize;
                 b.stream[i] || b.lake[i]
             })
@@ -2395,11 +2401,11 @@ fn arches(b: &mut Build) {
             let top = top + (hump * (1.0 - v * v) + waver(x, 1)).round() as i32;
             // The deck widens into its abutments.
             let deep = reach + (t.arch_widen * v.abs().powi(4) + t.arch_widen_waver * waver(x, 2)).round() as i32;
-            for z in d - deep..d {
+            for z in rear - deep..rear {
                 let ground = b.ground_at(x, z);
                 let lo = (underside.round() as i32).max(ground + 1);
                 // Its front top edge chamfered.
-                let hi = top - i32::from(z == d - deep);
+                let hi = top - i32::from(z == rear - deep);
                 for y in lo..=hi {
                     if b.g.free(x, y, z) {
                         b.g.put(x, y, z, Tag::Mass);
