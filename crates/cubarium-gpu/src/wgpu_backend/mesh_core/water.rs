@@ -998,7 +998,8 @@ impl WaterLayer {
     }
 
     /// The build (when the water changed), the raster and the shades into `encoder`; stamps
-    /// 0 after the raster, 2 after the every-pixel shade and 1 after the listed pixels'.
+    /// 3 after the build (FREE-WATER), 0 after the raster, 2 after the every-pixel shade and 1
+    /// after the listed pixels'.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
@@ -1091,6 +1092,8 @@ impl WaterLayer {
                 });
             }
         }
+
+        stamp(encoder, 3);
 
         // The raster.
         let vp = f.view.view_proj;

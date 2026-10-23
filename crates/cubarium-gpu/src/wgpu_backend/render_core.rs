@@ -243,9 +243,10 @@ pub struct CoreTimes {
     pub shade: f64,
     /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
     /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
-    /// many).
+    /// many). FREE-WATER: of `water_raster`, the build alone (0 on a frame that built nothing).
     pub water: f64,
     pub water_raster: f64,
+    pub water_build: f64,
     pub water_extra: f64,
     pub water_listed: u32,
     pub flag: f64,
@@ -306,6 +307,7 @@ impl CoreTimes {
             figures: ms(4, 5),
             water: ms(5, 7),
             water_raster: ms(5, 6),
+            water_build: ms(5, 19),
             water_extra: ms(13, 7),
             water_listed,
             atmos: ms(7, 8),
@@ -372,7 +374,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 19;
+pub const STAMPS: u32 = 20;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -1951,11 +1953,12 @@ impl RenderCore {
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
-            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13][i as usize]))?;
+            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
             // Back into the core's own outputs, which the sky passes and the readback read.
             encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
             encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
         } else {
+            stamp(encoder, 19);
             stamp(encoder, 6);
             stamp(encoder, 13);
             if rebuilt || !self.water_none {
