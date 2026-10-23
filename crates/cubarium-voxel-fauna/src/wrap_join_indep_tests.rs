@@ -530,10 +530,6 @@ fn a_wall_across_the_world_leaves_the_seam_through_the_partial_chunk() {
 /// is walkable. A hunter's waypoint (`hunt::waypoint`), the route's look-ahead and its
 /// next-node step all ask this question before falling back on a step along the graph.
 #[test]
-#[ignore = "DEFECT: RouteGraph::line_end (encounter.rs:2864-2867) rejects any line point whose row \
-            (z / v).floor() is outside 0..depth instead of wrapping it on a torus, so every straight \
-            line over the z seam is unwalkable (line(30, 2) = (false, false)); x is wrapped two lines \
-            below. Wrapping z there through the route's Wrap makes this and all 33 wrap tests pass."]
 fn a_straight_line_over_the_z_seam_is_walkable_on_a_flat_torus() {
     let world = plain_on(32, 32, 8, Topology::Torus, |_, _| 0);
     let mut fauna = Fauna::new(all_awake(FaunaConfig::default()));
