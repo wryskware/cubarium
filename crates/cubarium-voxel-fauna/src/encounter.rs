@@ -625,6 +625,9 @@ pub struct RouteGraph {
     climb: u32,
     width: u32,
     depth: u32,
+    /// The world's topology (WRAP-CORE): part of the graph's shape, so a ring's graph is never
+    /// carried onto a torus of the same size.
+    wrap_z: bool,
     voxel_m: f64,
     /// PATH-S5: its versions, when [`crate::Fauna::routes`] handed it out ([`route_ver`]);
     /// `None` for a graph built from the world or derived and not yet stamped.
@@ -769,6 +772,7 @@ struct RawGraph {
     climb: u32,
     width: u32,
     depth: u32,
+    wrap_z: bool,
     voxel_m: f64,
 }
 
@@ -799,6 +803,7 @@ impl RawGraph {
             climb: e.climb,
             width: c.width,
             depth: c.depth,
+            wrap_z: c.topology.wraps_z(),
             voxel_m: c.voxel_m,
         }
     }
@@ -1206,7 +1211,7 @@ impl RouteTerrain {
     /// key order): the caller starts fresh versions.
     pub(crate) fn changes_from(&self, old: &RouteTerrain, old_deep: &[u32], deep: &[u32], dirty: &mut Vec<usize>) -> Result<Option<Vec<u32>>, ()> {
         let (a, b) = (&old.shape, &self.shape);
-        if !(a.sorted && b.sorted) || a.width != b.width || a.depth != b.depth {
+        if !(a.sorted && b.sorted) || a.width != b.width || a.depth != b.depth || a.wrap_z != b.wrap_z {
             return Err(());
         }
         let across = route_ver::chunks_across(b.width);
@@ -1352,7 +1357,7 @@ impl RouteTerrain {
         // Each face's terrain node, then that node's node here.
         let by_face = raw.index.remap.iter().map(|&t| if t == u32::MAX { u32::MAX } else { remap[t as usize] }).collect();
         let index = NodeIndex { cols: raw.index.cols.clone(), remap: by_face };
-        RouteGraph::from_raw(RawGraph { faces, index, adj, lines, climb: raw.climb, width: raw.width, depth: raw.depth, voxel_m: raw.voxel_m })
+        RouteGraph::from_raw(RawGraph { faces, index, adj, lines, climb: raw.climb, width: raw.width, depth: raw.depth, wrap_z: raw.wrap_z, voxel_m: raw.voxel_m })
     }
 }
 
@@ -1522,7 +1527,7 @@ impl RouteGraph {
                 debug_assert_row_order(&faces, lines, &line_band, c.width);
             }
         }
-        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, climb, width: c.width, depth: c.depth, voxel_m: v }
+        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, climb, width: c.width, depth: c.depth, wrap_z: c.topology.wraps_z(), voxel_m: v }
     }
 
     /// The graph on `raw`'s nodes and edges: its index, and its components with their sizes
@@ -1556,7 +1561,7 @@ impl RouteGraph {
     /// [`RouteGraph::unlabelled`], whether its nodes ascend in key order known (PATH-EXPORT:
     /// a splice keeps them in order).
     fn unlabelled_sorted(raw: RawGraph, sorted: bool) -> RouteGraph {
-        let RawGraph { faces, index, adj, lines, climb, width, depth, voxel_m } = raw;
+        let RawGraph { faces, index, adj, lines, climb, width, depth, wrap_z, voxel_m } = raw;
         debug_assert_eq!(sorted, faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "the nodes' order as given");
         let live = faces.len();
         let components = route_wet::label(&[], &Csr { off: vec![0], to: Vec::new() }, None, width).0;
@@ -1572,6 +1577,7 @@ impl RouteGraph {
             climb,
             width,
             depth,
+            wrap_z,
             voxel_m,
             stamp: None,
         }

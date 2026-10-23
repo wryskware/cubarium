@@ -343,25 +343,22 @@ fn release(w: &mut World, volume: f64) {
 
 // ---------------------------------------------------------------- geometry helpers
 
-/// The six face neighbours. `x` wraps; `y` and `z` stop at the walls.
+/// The six face neighbours. `x` wraps, and `z` on a torus; `y` stops at the floor and the
+/// ceiling, and `z` at a ring's walls.
 fn neighbours(c: &Config, i: usize) -> [Option<usize>; 6] {
     let (x, y, z) = c.coords(i);
-    let x = x as i64;
+    let (x, z) = (i64::from(x), i64::from(z));
     let mut out = [None; 6];
-    out[0] = Some(c.index(x - 1, y, z));
-    out[1] = Some(c.index(x + 1, y, z));
+    out[0] = Some(c.index(x - 1, y, z as u32));
+    out[1] = Some(c.index(x + 1, y, z as u32));
     if y > 0 {
-        out[2] = Some(c.index(x, y - 1, z));
+        out[2] = Some(c.index(x, y - 1, z as u32));
     }
     if y + 1 < c.height {
-        out[3] = Some(c.index(x, y + 1, z));
+        out[3] = Some(c.index(x, y + 1, z as u32));
     }
-    if z > 0 {
-        out[4] = Some(c.index(x, y, z - 1));
-    }
-    if z + 1 < c.depth {
-        out[5] = Some(c.index(x, y, z + 1));
-    }
+    out[4] = c.index_at(x, y, z - 1);
+    out[5] = c.index_at(x, y, z + 1);
     out
 }
 
@@ -627,11 +624,7 @@ pub fn evaporate(w: &mut World) {
 /// like any other change and wakes the column once it passes `eps`. `drawn` is per column
 /// `(cells taken off the surface cell, whether that was the whole draw)`.
 fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let words = grid.mask_words();
     let Some(masks) = w.wet.columns() else {
         return;
@@ -844,11 +837,7 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
     let sleeping = sleep_begin(w);
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     let table = grounds(&w.config, dt);
     let voxel = w.config.voxel_volume();
@@ -910,11 +899,7 @@ pub(crate) struct SleepCache {
 /// Wake the sleeping water column of cell `i` and its four neighbours before the next fall: a
 /// terrain change the solidity record does not carry (a solid-to-solid soil edit).
 pub(crate) fn wake_column(w: &mut World, i: usize) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     w.water_sleep.wake_column(grid, i % grid.plane());
 }
 
@@ -965,11 +950,7 @@ fn sleep_begin(w: &mut World) -> bool {
         }
         return false;
     }
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     cache.state.ensure(plane);
     let version = w.solid_log.version();
@@ -1325,10 +1306,10 @@ struct Scratch {
     accept: Vec<f64>,
     delta: Vec<f64>,
     /// Per column: its four horizontal neighbours' columns in the exchange's face order
-    /// — `x - 1`, `x + 1`, `z - 1`, `z + 1` — with `u32::MAX` past a `z` wall. The same
+    /// — `x - 1`, `x + 1`, `z - 1`, `z + 1` — with `u32::MAX` past a ring's `z` wall. The same
     /// row's neighbour cell is `y * plane + nbr[col][k]`: no `coords`, no `rem_euclid`.
     nbr: Vec<[u32; 4]>,
-    nbr_dims: (usize, usize),
+    nbr_wrap: Option<cubarium_rules::wrap::Wrap>,
     /// Measurement only: the substep's stamp on every cell an edge actually moved water
     /// into or out of, for the census's no-edge count.
     #[cfg(feature = "profile")]
@@ -1337,7 +1318,7 @@ struct Scratch {
 
 #[cfg(test)]
 impl Scratch {
-    fn ensure(&mut self, n: usize, plane: usize, width: usize, depth: usize) {
+    fn ensure(&mut self, n: usize, plane: usize, wrap: cubarium_rules::wrap::Wrap) {
         if self.head.len() != n {
             self.head = vec![0.0; n];
             self.drive = vec![0.0; n];
@@ -1359,9 +1340,9 @@ impl Scratch {
             self.col_stamp = vec![0; plane];
             self.stamp = 0;
         }
-        if self.nbr_dims != (width, depth) {
-            self.nbr = neighbour_columns(width, depth);
-            self.nbr_dims = (width, depth);
+        if self.nbr_wrap != Some(wrap) {
+            self.nbr = neighbour_columns(wrap);
+            self.nbr_wrap = Some(wrap);
         }
     }
 
@@ -1490,30 +1471,13 @@ impl std::fmt::Debug for ExchangeScratch {
 }
 
 /// Every column's four horizontal neighbour columns, in the exchange's face order: `x`
-/// wraps, `z` stops at the walls (`u32::MAX`). A column is `z * width + x`.
+/// wraps, `z` wraps on a torus and stops at a ring's walls (`u32::MAX`). A column is
+/// `z * width + x`.
 #[cfg(test)]
-fn neighbour_columns(width: usize, depth: usize) -> Vec<[u32; 4]> {
-    let mut out = Vec::with_capacity(width * depth);
-    for z in 0..depth {
-        for x in 0..width {
-            let row = z * width;
-            out.push([
-                (row + (x + width - 1) % width) as u32,
-                (row + (x + 1) % width) as u32,
-                if z > 0 {
-                    (row - width + x) as u32
-                } else {
-                    u32::MAX
-                },
-                if z + 1 < depth {
-                    (row + width + x) as u32
-                } else {
-                    u32::MAX
-                },
-            ]);
-        }
-    }
-    out
+fn neighbour_columns(wrap: cubarium_rules::wrap::Wrap) -> Vec<[u32; 4]> {
+    (0..wrap.columns())
+        .map(|col| wrap.neighbours4(col).map(|n| if n == cubarium_rules::wrap::NONE { u32::MAX } else { n as u32 }))
+        .collect()
 }
 
 /// The `y` of every cell of an **ascending** index list, by walking the rows alongside it:
@@ -1667,11 +1631,7 @@ fn exchange_run(
         width * depth * height.div_ceil(MASK_ROWS)
     );
     w.ensure_void_runs();
-    let grid = cubarium_rules::water::Grid {
-        width,
-        depth,
-        height,
-    };
+    let grid = w.config.water_grid();
     let p = cubarium_rules::water::Params {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
@@ -1819,11 +1779,7 @@ fn pipes_phase(
     threads: usize,
     sleeping: bool,
 ) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     w.ensure_void_runs();
     w.pipe_flow.ensure(plane);
@@ -1961,7 +1917,7 @@ fn exchange_dense(w: &mut World) {
         let sc = &mut *dense;
         #[cfg(feature = "profile")]
         let mut lap = crate::profile::start(crate::profile::Phase::ExchangeSet);
-        sc.ensure(n, plane, width, depth);
+        sc.ensure(n, plane, w.config.wrap());
         sc.next_stamp();
         let stamp = sc.stamp;
         // ---- the active set: the wet cells, ascending, and the columns they and their
@@ -2899,11 +2855,7 @@ fn emerge_pool(w: &mut World, (x, y, z): (u32, u32, u32), want: f64, cols: &mut 
     }
     w.ensure_void_runs();
     begin(w);
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let (plane, words) = (grid.plane(), grid.mask_words());
     let col = z as usize * grid.width + x as usize;
     let Some(masks) = w.wet.columns() else {
@@ -3197,11 +3149,7 @@ pub fn outlet(w: &mut World) {
                 at(i + plane),
                 at(c.index(x as i64 - 1, y, z)),
                 at(c.index(x as i64 + 1, y, z)),
-                if z + 1 < c.depth {
-                    at(c.index(x as i64, y, z + 1))
-                } else {
-                    0.0
-                },
+                c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
             );
         }
         // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
@@ -3533,15 +3481,11 @@ fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
 #[cfg(any(test, feature = "profile"))]
 pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
     use cubarium_rules::water::{
-        Field, Grid, Params, Stride, column_drive_pass, column_edges, column_heads_words,
+        Field, Params, Stride, column_drive_pass, column_edges, column_heads_words,
     };
     begin(w);
     w.ensure_void_runs();
-    let grid = Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let (n, plane) = (grid.cells(), grid.plane());
     let wet = w.wet.columns().expect("row masks").to_vec();
     let words = grid.mask_words();
@@ -4473,6 +4417,7 @@ mod exchange_geometry_tests {
                 width: 1,
                 depth: 1,
                 height: height as usize,
+                wrap_z: false,
             };
             let mut expected_mask = vec![0u128; grid.mask_words()];
             for y in 0..height as usize {
@@ -4556,6 +4501,7 @@ mod exchange_geometry_tests {
             width: 1,
             depth: 1,
             height: 8,
+            wrap_z: false,
         };
         let found = cubarium_rules::water::column_heads(grid, 0, wet, &w.free, |i, h| {
             masked[i] = h;
@@ -4651,7 +4597,7 @@ mod exchange_geometry_tests {
     fn assert_offer_paths_match(w: &World, y: usize, q: f64) {
         let height = w.config.height as usize;
         let mut reference = Scratch::default();
-        reference.ensure(height, 1, 1, 1);
+        reference.ensure(height, 1, cubarium_rules::wrap::Wrap::ring(1, 1));
         scan_column(
             &w.free,
             1,
@@ -4677,6 +4623,7 @@ mod exchange_geometry_tests {
                 width: 1,
                 depth: 1,
                 height,
+                wrap_z: false,
             },
             layout: cubarium_rules::water::Stride(height.div_ceil(MASK_ROWS)),
             free: &w.free,

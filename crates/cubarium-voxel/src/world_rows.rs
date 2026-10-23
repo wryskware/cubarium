@@ -22,6 +22,11 @@ pub(crate) fn rows() -> Vec<Row> {
         p("width", "voxels", Range::at_least(1.0), "voxels along the strip (x wraps)").prov("structural"),
         p("height", "voxels", Range::at_least(1.0), "voxels of vertical extent").prov("structural"),
         p("depth", "voxels", Range::at_least(1.0), "voxels into the habitat").prov("structural"),
+        // WRAP-CORE (Wrysk 2026-10-23: "yeah wrap both ways, go with A"): a choice, not a
+        // number. A ring writes no key, so the row is optional (no leaf on the default).
+        p("topology", "mode (ring, torus)", Range::any(), "which axes wrap: ring (the default, written as no key: x wraps, front and back walls in z) or torus (x and z wrap); square presets say torus")
+            .optional()
+            .prov("decision"),
         p("voxel_m", "m", positive, "edge length of one voxel").grade("N").prov("decision"),
         p("seed", "-", nonneg, "seed for every deterministic stream").prov("structural"),
         p("noise_seed", "-", nonneg, "seed for the landform's final wobble alone (0: from `seed`)")

@@ -49,6 +49,7 @@ fn one_substep(under: Under, p: &Params) -> (f64, f64, f64) {
         width: 3,
         depth: 1,
         height: 2,
+        wrap_z: false,
     };
     let plane = grid.plane();
     let y = match under {

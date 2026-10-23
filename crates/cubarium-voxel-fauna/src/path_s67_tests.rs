@@ -70,6 +70,7 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, voxel_
         climb: 1,
         width,
         depth,
+        wrap_z: false,
         voxel_m,
     };
     (RouteGraph::from_raw(raw), node)

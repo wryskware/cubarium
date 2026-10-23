@@ -67,6 +67,7 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, climb:
         climb,
         width,
         depth,
+        wrap_z: false,
         voxel_m: V,
     }
 }
@@ -106,6 +107,7 @@ fn renumbered(raw: &RawGraph, perm: &[usize], mut scramble: Option<&mut Rng>) ->
         climb: raw.climb,
         width: raw.width,
         depth: raw.depth,
+        wrap_z: raw.wrap_z,
         voxel_m: raw.voxel_m,
     }
 }

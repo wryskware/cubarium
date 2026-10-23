@@ -70,7 +70,7 @@ use core::sync::atomic::{AtomicU8, AtomicU32};
 
 use super::host::{Exec, F64s};
 use super::sleep::SleepPass;
-use super::{Grid, MASK_ROWS, has_row, is_full};
+use super::{Grid, MASK_ROWS, NONE, has_row, is_full};
 use crate::math;
 
 /// Standard gravity, m/s². A physical constant, not a knob.
@@ -253,7 +253,7 @@ pub fn stack(grid: Grid, col: usize, bed: u32, wet: &[u128], free: &[f64]) -> Op
 /// the wet set's per-column mask words (`grid.mask_words()` each, kept in step), the soil
 /// rows (empty: every floor rock), each column's sky-open floor (`height`: none), and the
 /// faces' discharges, m²/s, per column: `qx` to the `+x` neighbour (wrapping), `qz` to the
-/// `+z` one (zero at the last row).
+/// `+z` one (zero at a ring's last row; on a torus the last row's is the seam face to row 0).
 pub struct Surface<'a> {
     pub grid: Grid,
     pub free: &'a mut [f64],
@@ -436,9 +436,9 @@ fn scan(
             };
             let m = u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1));
             let depth = e - b as f64;
-            let z = c / width;
             let (_, w) = east_west(width, c);
-            let live = depth > 0.0 || qx[c] != 0.0 || qx[w] != 0.0 || qz[c] != 0.0 || (z > 0 && qz[c - width] != 0.0);
+            let s = grid.south(c);
+            let live = depth > 0.0 || qx[c] != 0.0 || qx[w] != 0.0 || qz[c] != 0.0 || (s != NONE && qz[s] != 0.0);
             let allowed = sleep.is_none_or(|sp| sp.asleep[c] == 0 || sp.heads[c] != 0);
             let active = live && allowed;
             eta.store(c, e);
@@ -469,7 +469,7 @@ fn faces(
     dt: f64,
     stir: bool,
 ) -> f64 {
-    let (plane, width, depth, height) = (grid.plane(), grid.width, grid.depth, grid.height as u32);
+    let (plane, width, height) = (grid.plane(), grid.width, grid.height as u32);
     let PipeScratch {
         eta, mat, on, nx, nz, sx, sz, ..
     } = sc;
@@ -497,7 +497,6 @@ fn faces(
     let parts = exec.columns(plane, |cols| {
         let mut fastest = 0.0f64;
         for c in cols {
-            let z = c / width;
             let (e, w) = east_west(width, c);
             let (mut q, mut st) = (0.0, 0u8);
             if width > 1 && takes_part(on[c], on[e]) && sky[c] < height && sky[e] < height {
@@ -509,11 +508,15 @@ fn faces(
             nx.store(c, q);
             sx[c].store(st, Relaxed);
             let (mut q, mut st) = (0.0, 0u8);
-            if z + 1 < depth {
-                let n = c + width;
+            // The +z face, to the next row: on a torus the last row's is the seam face to row 0,
+            // and its in-line faces (the second-order fit) are read across the seam too, so the
+            // seam face is a face like any other.
+            let n = grid.north(c);
+            if n != NONE {
                 if takes_part(on[c], on[n]) && sky[c] < height && sky[n] < height {
-                    let before = if z > 0 { qz[c - width] } else { qz[c] };
-                    let after = if z + 2 < depth { qz[n] } else { qz[c] };
+                    let s = grid.south(c);
+                    let before = if s != NONE { qz[s] } else { qz[c] };
+                    let after = if grid.north(n) != NONE { qz[n] } else { qz[c] };
                     let (qn, h) = face(qz[c], line(qz[c], before, after), side(c), side(n), dt, p);
                     q = qn;
                     st = if stir && qn != 0.0 { stirs(c, n, qn, h) } else { 0 };
@@ -552,7 +555,7 @@ fn line(own: f64, before: f64, after: f64) -> f64 {
 /// **Limiter**: per column, the factor its outflows are scaled by so that one step never
 /// takes more than its water over retention.
 fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: f64) {
-    let (plane, width, depth) = (grid.plane(), grid.width, grid.depth);
+    let (plane, width) = (grid.plane(), grid.width);
     let k = dt / (p.voxel_m * p.voxel_m);
     let PipeScratch {
         avail, nx, nz, lam, ..
@@ -561,7 +564,6 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
     let lam = F64s::new(lam);
     exec.columns(plane, |cols| {
         for c in cols {
-            let z = c / width;
             let (_, w) = east_west(width, c);
             let mut out = 0.0;
             if nx[c] > 0.0 {
@@ -570,11 +572,12 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
             if nx[w] < 0.0 {
                 out -= nx[w];
             }
-            if z + 1 < depth && nz[c] > 0.0 {
+            if grid.north(c) != NONE && nz[c] > 0.0 {
                 out += nz[c];
             }
-            if z > 0 && nz[c - width] < 0.0 {
-                out -= nz[c - width];
+            let s = grid.south(c);
+            if s != NONE && nz[s] < 0.0 {
+                out -= nz[s];
             }
             let vol = out * k;
             let l = if vol > avail[c] { avail[c] / vol } else { 1.0 };
@@ -665,7 +668,7 @@ fn apply(
     sleep: Option<&mut SleepPass<'_>>,
     rep: &mut PipeReport,
 ) {
-    let (plane, width, depth, words, height) = (grid.plane(), grid.width, grid.depth, grid.mask_words(), grid.height);
+    let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
     let (eta, top, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
     let (sx, sz) = (&sc.sx[..], &sc.sz[..]);
@@ -685,7 +688,6 @@ fn apply(
         let mut moved = 0.0;
         let mut unplaced = Vec::new();
         for (j, c) in cols.enumerate() {
-            let z = c / width;
             let (e, w) = east_west(width, c);
             let mut out = 0.0;
             let mut surf = 0.0;
@@ -720,9 +722,9 @@ fn apply(
                 inflow(-lim * k, e, &mut lips, &mut nl, &mut surf);
                 stir_in |= sx[c] & bit != 0;
             }
-            // The +z face, owned.
-            if z + 1 < depth {
-                let n = c + width;
+            // The +z face, owned (a torus's last row owns the seam face).
+            let n = grid.north(c);
+            if n != NONE {
                 let q = nz[c];
                 let lim = if q > 0.0 { q * lam[c] } else if q < 0.0 { q * lam[n] } else { 0.0 };
                 if qz.load(c) != lim {
@@ -746,9 +748,9 @@ fn apply(
                 out -= lim * k;
                 stir_out |= sx[w] & bit != 0;
             }
-            // The -z face, the southern neighbour's.
-            if z > 0 {
-                let s = c - width;
+            // The -z face, the southern neighbour's (across the seam from row 0 on a torus).
+            let s = grid.south(c);
+            if s != NONE {
                 let q = nz[s];
                 let lim = if q > 0.0 { q * lam[s] } else if q < 0.0 { q * lam[c] } else { 0.0 };
                 if lim > 0.0 {

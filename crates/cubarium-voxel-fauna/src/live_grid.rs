@@ -270,7 +270,7 @@ impl PoolIndex {
 #[derive(Default)]
 pub(crate) struct LiveGrid {
     built: bool,
-    shape: (u64, u32, u32, u32, u64, u64),
+    shape: (u64, u32, u32, u32, bool, u64, u64),
     cells: Vec<u8>,
     stands: Vec<Laid>,
     discs: Vec<LayerDisc>,
@@ -440,6 +440,8 @@ impl LiveGrid {
             c.width,
             c.height,
             c.depth,
+            // The topology (WRAP-CORE): a ring's grid is never patched onto a torus.
+            c.topology.wraps_z(),
             c.voxel_m.to_bits(),
             density.to_bits(),
         );

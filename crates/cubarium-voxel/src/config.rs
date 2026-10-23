@@ -3,6 +3,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::recipe::Landform;
 
+/// **Which of a world's axes wrap** (WRAP-CORE, Wrysk 2026-10-23: "yeah wrap both ways, go
+/// with A"; `design/wrap-both-ways-plan-2026-10-23.md` §1.1). `[world] topology`.
+///
+/// Set explicitly by the preset (a square preset says `torus`, the strips say nothing), never
+/// inferred from `width == depth`. A save made before this field existed has none and loads
+/// as [`Topology::Ring`], which is what it was; a ring writes no `topology` key at all, so a
+/// ring's config, its save and its `params.toml` are byte for byte what they were before.
+/// An enum rather than a bool so that a bounded world would be one more variant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topology {
+    /// `x` wraps; `z` has a front (`z = 0`) and a back (`z = depth - 1`) no-flow wall: the
+    /// strip, every world before WRAP-CORE.
+    #[default]
+    Ring,
+    /// `x` and `z` wrap: a square world with no edge anywhere.
+    Torus,
+}
+
+impl Topology {
+    /// Whether this is the ring (serde skips it: a ring's config writes no key).
+    pub fn is_ring(&self) -> bool {
+        *self == Topology::Ring
+    }
+
+    /// Whether `z` wraps.
+    pub fn wraps_z(self) -> bool {
+        self == Topology::Torus
+    }
+}
+
+/// The fields of [`Config`] that a config writes only when they are not their default
+/// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
+/// default config's own document lacks them, so they are named to be kept.
+pub const SKIPPED_FIELDS: &[&str] = &["topology"];
+
+/// The shallowest torus [`Config::validate`] accepts, in voxels of depth. Every `z` walk in
+/// the world goes through [`cubarium_rules::wrap::Wrap`], whose spans are the whole axis once
+/// when a neighbourhood is as wide as the world, so nothing laps itself at any depth; the
+/// floor is so that each column's four neighbours are four different columns (a depth of 2
+/// makes the `-z` and `+z` neighbour one column) and matches the ring's own floor for its
+/// route splice (`cubarium-voxel-fauna`'s `route_splice.rs`, a ring under 4 columns).
+/// A structural bound, not a knob.
+pub const TORUS_MIN_DEPTH: u32 = 4;
+
 /// Everything a world is generated and stepped from. Physical units: metres and
 /// seconds; volumes in cubic metres. Depth is a free choice; the full world is deep.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,8 +57,14 @@ pub struct Config {
     pub width: u32,
     /// Voxels of vertical extent. `y = 0` sits on the impermeable foundation.
     pub height: u32,
-    /// Voxels into the habitat. Front (`z = 0`) and back are no-flow walls.
+    /// Voxels into the habitat. On a ring ([`Topology::Ring`]) front (`z = 0`) and back are
+    /// no-flow walls; on a torus `z` wraps like `x` (`z = depth` is `z = 0`).
     pub depth: u32,
+    /// **Which axes wrap**: [`Topology`], `[world] topology = "ring" | "torus"`. Ring, the
+    /// default, is written by no config or save (`skip_serializing_if`), so every ring reads
+    /// and writes exactly as before the field existed.
+    #[serde(skip_serializing_if = "Topology::is_ring")]
+    pub topology: Topology,
     /// Edge length of one voxel in metres.
     pub voxel_m: f64,
     /// Seed for every deterministic stream (landform, soil, water events).
@@ -384,6 +435,7 @@ impl Default for Config {
             width: 128,
             height: 48,
             depth: 24,
+            topology: Topology::Ring,
             voxel_m: 0.25,
             seed: 1,
             noise_seed: 0,
@@ -454,6 +506,13 @@ impl Config {
                     self.width, self.height, self.depth
                 )
             })?;
+        if self.topology == Topology::Torus {
+            ensure!(
+                self.depth >= TORUS_MIN_DEPTH,
+                "world.topology = \"torus\" needs a depth of at least {TORUS_MIN_DEPTH} voxels, not {}",
+                self.depth
+            );
+        }
         for (name, m) in [
             ("rock", &self.materials.rock),
             ("soil", &self.materials.soil),
@@ -502,12 +561,54 @@ impl Config {
         self.width as usize * self.height as usize * self.depth as usize
     }
 
-    /// Flat index of a voxel. `x` is wrapped; `y` and `z` must be in range.
+    /// The world's topology in columns ([`cubarium_rules::wrap::Wrap`]): what every layer
+    /// steps, measures and spans with.
+    #[inline]
+    pub fn wrap(&self) -> cubarium_rules::wrap::Wrap {
+        cubarium_rules::wrap::Wrap {
+            width: self.width,
+            depth: self.depth,
+            wrap_z: self.topology.wraps_z(),
+        }
+    }
+
+    /// The same in metres ([`cubarium_rules::wrap::WrapM`]): the `x` circumference
+    /// `width · voxel_m` (what a `ring_m` is), and the `z` one on a torus.
+    #[inline]
+    pub fn wrap_m(&self) -> cubarium_rules::wrap::WrapM {
+        self.wrap().metres(self.voxel_m)
+    }
+
+    /// The water rules' grid ([`cubarium_rules::water::Grid`]), with the topology.
+    #[inline]
+    pub fn water_grid(&self) -> cubarium_rules::water::Grid {
+        cubarium_rules::water::Grid {
+            width: self.width as usize,
+            depth: self.depth as usize,
+            height: self.height as usize,
+            wrap_z: self.topology.wraps_z(),
+        }
+    }
+
+    /// Flat index of a voxel. `x` is wrapped; `y` and `z` must be in range. `z` stays a `u32`
+    /// so that no caller wraps it by accident: a neighbour step goes through
+    /// [`Config::index_at`].
     #[inline]
     pub fn index(&self, x: i64, y: u32, z: u32) -> usize {
         debug_assert!(y < self.height && z < self.depth);
         let x = x.rem_euclid(self.width as i64) as usize;
         (y as usize * self.depth as usize + z as usize) * self.width as usize + x
+    }
+
+    /// Flat index of the voxel a step lands on: `x` wrapped, `z` wrapped on a torus, and
+    /// `None` past a ring's `z` wall or outside `0..height` in `y`.
+    #[inline]
+    pub fn index_at(&self, x: i64, y: u32, z: i64) -> Option<usize> {
+        if y >= self.height {
+            return None;
+        }
+        let z = self.wrap().z(z)?;
+        Some(self.index(x, y, z))
     }
 
     /// Inverse of [`Config::index`]: `(x, y, z)`.

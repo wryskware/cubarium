@@ -106,6 +106,7 @@ impl Hand {
             climb: 0,
             width: self.width,
             depth: self.depth,
+            wrap_z: false,
             voxel_m: V,
         }
     }

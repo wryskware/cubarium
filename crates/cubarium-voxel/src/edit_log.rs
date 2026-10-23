@@ -35,6 +35,7 @@
 use std::collections::VecDeque;
 
 use crate::{Config, Material};
+use cubarium_rules::wrap::{Span, Wrap};
 
 /// The most edits the ring keeps (a cache size). A reader further behind than this rebuilds
 /// globally. 24 bytes an entry, so 768 KiB when full; a dig order of more cells than this is
@@ -87,16 +88,23 @@ pub fn sky_reach(dy: u32) -> i64 {
 
 /// **The faces whose sky visibility a batch of edits can change** (TERRAIN-EDITS): a face's
 /// rays start on its top face and only climb, so an edit at row `ey` reaches the faces of
-/// rows below `ey` within [`sky_reach`]`(ey − y)` columns (wrapped in `x`, clipped in `z`,
-/// where a ray leaves the world). The cone is boxed per [`EDIT_CHUNK`] chunk run of edits
-/// (they come chunk by chunk), so a dig order is one widening box: a superset of the cone,
-/// never a subset.
-#[derive(Clone, Debug, Default)]
+/// rows below `ey` within [`sky_reach`]`(ey − y)` columns (wrapped in `x`; in `z` clipped on
+/// a ring, where a ray leaves the world, and wrapped on a torus, WRAP-CORE). The cone is
+/// boxed per [`EDIT_CHUNK`] chunk run of edits (they come chunk by chunk), so a dig order is
+/// one widening box: a superset of the cone, never a subset. A box's span on a row is a
+/// [`Span`] per axis, so a box across either seam is one box.
+#[derive(Clone, Debug)]
 pub struct SkyCone {
-    /// `(x0, x1, z0, z1, top row)` per chunk run, `x` unwrapped within the run.
+    /// `(x0, x1, z0, z1, top row)` per chunk run, `x` and `z` canonical and `x0 <= x1`,
+    /// `z0 <= z1` (a chunk never crosses a seam).
     boxes: Vec<(i64, i64, i64, i64, u32)>,
-    width: i64,
-    depth: i64,
+    wrap: Wrap,
+}
+
+impl Default for SkyCone {
+    fn default() -> SkyCone {
+        SkyCone { boxes: Vec::new(), wrap: Wrap::ring(1, 1) }
+    }
 }
 
 impl SkyCone {
@@ -114,16 +122,16 @@ impl SkyCone {
             }
             last = Some(chunk);
         }
-        SkyCone { boxes, width: i64::from(config.width), depth: i64::from(config.depth) }
+        SkyCone { boxes, wrap: config.wrap() }
     }
 
-    /// Box `b`'s span on row `y`: its reach, its `x` extent (at most the ring) and its first
-    /// `x`, and its `z` range.
-    fn span(&self, b: &(i64, i64, i64, i64, u32), y: u32) -> (i64, i64, i64, i64) {
+    /// Box `b`'s span on row `y`, `x` then `z`: the box grown by its reach on that row, the
+    /// whole axis once where that is as wide as the world, `z` clipped on a ring.
+    fn span(&self, b: &(i64, i64, i64, i64, u32), y: u32) -> (Span, Span) {
         let r = sky_reach(b.4 - y);
-        let xs = (b.1 - b.0 + 1 + 2 * r).min(self.width);
-        let x0 = if xs == self.width { 0 } else { b.0 - r };
-        (x0, xs, (b.2 - r).max(0), (b.3 + r).min(self.depth - 1))
+        let x = self.wrap.x_interval(b.0 - r, b.1 + r);
+        let z = self.wrap.z_interval(b.2 - r, b.3 + r).expect("a box of edited cells lies in the world");
+        (x, z)
     }
 
     /// How many face slots the cone's boxes cover (a box's overlap with another counted
@@ -132,56 +140,74 @@ impl SkyCone {
         let mut v = 0usize;
         for b in &self.boxes {
             for y in 0..b.4 {
-                let (_, xs, z0, z1) = self.span(b, y);
-                v += (xs * (z1 - z0 + 1).max(0)) as usize;
+                let (x, z) = self.span(b, y);
+                v += x.len as usize * z.len as usize;
             }
         }
         v
     }
 
-    /// Every face `(x, y, z)` in the cone (`x` in `0..width`), box by box; a face two boxes
-    /// share comes twice.
+    /// Every face `(x, y, z)` in the cone (`x` in `0..width`, `z` in `0..depth`), box by box; a
+    /// face two boxes share comes twice.
     pub fn for_each(&self, mut f: impl FnMut(u32, u32, u32)) {
         for b in &self.boxes {
             for y in 0..b.4 {
-                let (x0, xs, z0, z1) = self.span(b, y);
-                for z in z0..=z1 {
-                    for x in x0..x0 + xs {
-                        f(x.rem_euclid(self.width) as u32, y, z as u32);
+                let (xs, zs) = self.span(b, y);
+                for z in zs.iter() {
+                    for x in xs.iter() {
+                        f(x, y, z);
                     }
                 }
             }
         }
     }
 
+    /// Whether row `z` (unwrapped on a torus) is among `b`'s rows `b.2..=b.3`.
+    #[inline]
+    fn rows_hold(&self, b: &(i64, i64, i64, i64, u32), z: i64) -> bool {
+        if self.wrap.wrap_z {
+            (z - b.2).rem_euclid(i64::from(self.wrap.depth)) <= b.3 - b.2
+        } else {
+            (b.2..=b.3).contains(&z)
+        }
+    }
+
     /// Whether column `(x, z)` lies under an edit's box (no reach added): where an edited
     /// cell can be.
     pub fn footprint_holds(&self, x: i64, z: u32) -> bool {
-        let (x, z) = (x.rem_euclid(self.width.max(1)), i64::from(z));
-        self.boxes.iter().any(|b| (b.2..=b.3).contains(&z) && (x - b.0).rem_euclid(self.width.max(1)) <= b.1 - b.0)
+        let w = i64::from(self.wrap.width.max(1));
+        let (x, z) = (x.rem_euclid(w), i64::from(z));
+        self.boxes.iter().any(|b| self.rows_hold(b, z) && (x - b.0).rem_euclid(w) <= b.1 - b.0)
     }
 
-    /// Whether any column of `xa..=xb` (unwrapped, `xa ≤ xb`) × `za..=zb` lies under an
-    /// edit's box.
+    /// Whether any column of `xa..=xb` × `za..=zb` (unwrapped, `xa ≤ xb`, `za ≤ zb`) lies
+    /// under an edit's box.
     pub fn footprint_meets(&self, xa: i64, xb: i64, za: i64, zb: i64) -> bool {
-        let w = self.width.max(1);
+        let w = i64::from(self.wrap.width.max(1));
+        let d = i64::from(self.wrap.depth.max(1));
+        // Whether `lo..=hi` meets `b0..=b1` round a circle of `n`.
+        let round = |lo: i64, hi: i64, b0: i64, b1: i64, n: i64| {
+            let off = (lo - b0).rem_euclid(n);
+            off <= b1 - b0 || off + (hi - lo) >= n
+        };
         self.boxes.iter().any(|b| {
-            za <= b.3 && zb >= b.2 && {
-                let d = (xa - b.0).rem_euclid(w);
-                d <= b.1 - b.0 || d + (xb - xa) >= w
-            }
+            let rows = if self.wrap.wrap_z { round(za, zb, b.2, b.3, d) } else { za <= b.3 && zb >= b.2 };
+            rows && round(xa, xb, b.0, b.1, w)
         })
     }
 
     /// Whether the face `(x, y, z)` is in the cone: its sky may have changed.
     pub fn contains(&self, x: i64, y: u32, z: u32) -> bool {
-        let (x, z) = (x.rem_euclid(self.width.max(1)), i64::from(z));
+        if z >= self.wrap.depth {
+            return false;
+        }
+        let x = self.wrap.x(x);
         self.boxes.iter().any(|b| {
             if y >= b.4 {
                 return false;
             }
-            let (x0, xs, z0, z1) = self.span(b, y);
-            (z0..=z1).contains(&z) && (xs == self.width || (x - x0).rem_euclid(self.width) < xs)
+            let (xs, zs) = self.span(b, y);
+            zs.contains(z) && xs.contains(x)
         })
     }
 }

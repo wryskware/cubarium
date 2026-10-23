@@ -107,6 +107,8 @@ struct ScentGraph {
     width: u32,
     height: u32,
     depth: u32,
+    /// The topology it was built on (WRAP-CORE): part of its shape.
+    wrap_z: bool,
     /// Columns per cell side, and the step in voxels: the knobs the graph was built with.
     block: u32,
     step: u32,
@@ -129,7 +131,7 @@ impl ScentGraph {
     fn current(&self, view: &VoxelView<'_>, block: u32, step: u32) -> bool {
         let c = view.config;
         self.version == view.terrain_version
-            && (self.width, self.height, self.depth) == (c.width, c.height, c.depth)
+            && (self.width, self.height, self.depth, self.wrap_z) == (c.width, c.height, c.depth, c.topology.wraps_z())
             && (self.block, self.step) == (block, step)
             && !self.col_start.is_empty()
     }
@@ -271,6 +273,7 @@ impl ScentGraph {
             width: w,
             height: c.height,
             depth: d,
+            wrap_z: c.topology.wraps_z(),
             block,
             step,
             col_start,

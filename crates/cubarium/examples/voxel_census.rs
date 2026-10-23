@@ -1103,6 +1103,12 @@ fn run(
     } else if let Some(c) = colonists.as_mut() {
         c.adopt(sim, minute0);
     }
+    // The world's shape and topology (WRAP-CORE), founded or loaded: a save made before the
+    // field existed says `Ring`.
+    {
+        let c = sim.layers().0.config();
+        eprintln!("world: {}x{}x{} at {} m, topology {:?}", c.width, c.height, c.depth, c.voxel_m, c.topology);
+    }
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
     // loaded or resumed one, before any tick.
     print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
