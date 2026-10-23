@@ -6,7 +6,8 @@
 //! all four on the panel's natural ring; the terrarium tidies them away before any water
 //! datum is taken.
 //!
-//! The front and back walls count as solid, and `x` wraps. Bedrock is never touched.
+//! On a ring the front and back walls count as solid; on a torus `z` wraps as `x` does
+//! (WRAP-TERRAIN). Bedrock is never touched.
 
 use crate::{Config, Material};
 
@@ -29,16 +30,16 @@ impl Thin {
     }
 }
 
-/// Whether `(x, y, z)` is solid, with the front and back walls solid and above the world
-/// void. Below the floor is solid.
+/// Whether `(x, y, z)` is solid, with a ring's front and back walls solid (a torus has none)
+/// and above the world void. Below the floor is solid.
 fn solid(c: &Config, m: &[Material], x: i64, y: i64, z: i64) -> bool {
-    if z < 0 || z >= c.depth as i64 || y < 0 {
+    if y < 0 {
         return true;
     }
     if y >= c.height as i64 {
         return false;
     }
-    m[c.index(x, y as u32, z as u32)].is_solid()
+    c.index_at(x, y as u32, z).is_none_or(|i| m[i].is_solid())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,10 +125,10 @@ pub fn tidy(c: &Config, m: &mut [Material], fixed: &[bool], passes: usize) -> Th
             let (x, y, z) = c.coords(i);
             let (xi, yi, zi) = (x as i64, y as i64, z as i64);
             let grow = |m: &mut [Material], x: i64, y: i64, z: i64| -> bool {
-                if y <= 0 || y >= c.height as i64 || z < 0 || z >= c.depth as i64 {
+                if y <= 0 || y >= c.height as i64 {
                     return false;
                 }
-                let j = c.index(x, y as u32, z as u32);
+                let Some(j) = c.index_at(x, y as u32, z) else { return false };
                 if fixed[j] || cleared[j] || m[j].is_solid() {
                     return false;
                 }
@@ -196,6 +197,33 @@ fn gap_if_cleared(c: &Config, m: &[Material], x: i64, y: i64, z: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ring's back wall braces a ledge along it; a torus has no wall there, so the same
+    /// ledge, void on both sides in `z`, is a one-voxel fin (WRAP-TERRAIN).
+    #[test]
+    fn a_ledge_on_the_last_row_is_braced_by_a_ring_s_wall_and_not_on_a_torus() {
+        let (w, h, d) = (8u32, 8u32, 8u32);
+        let fins = |topology| {
+            let c = Config { width: w, height: h, depth: d, topology, ..Config::default() };
+            let mut m = vec![Material::Air; c.cells()];
+            for z in 0..d {
+                for x in 0..w as i64 {
+                    for y in 0..2 {
+                        m[c.index(x, y, z)] = Material::Rock;
+                    }
+                }
+            }
+            // The ledge: a row of rock along `x` at the last row, two voxels thick in `y`.
+            for x in 0..w as i64 {
+                for y in 4..6 {
+                    m[c.index(x, y, d - 1)] = Material::Rock;
+                }
+            }
+            count(&c, &m).fins
+        };
+        assert_eq!(fins(crate::Topology::Ring), 0, "the ring's wall braces the ledge");
+        assert_eq!(fins(crate::Topology::Torus), 2 * w as usize, "on a torus row 0 is open air beyond it");
+    }
 
     fn box_config() -> Config {
         Config {
