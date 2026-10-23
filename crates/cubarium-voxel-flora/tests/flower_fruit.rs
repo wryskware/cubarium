@@ -326,7 +326,7 @@ fn vine_wall(tune: impl Fn(&mut FloraConfig)) -> (World, Flora, Vec<Face>) {
 #[test]
 fn an_unvisited_vine_flower_sets_the_floor_and_a_visited_one_a_full_bunch() {
     // Every face its own flower (the blooms, POLLINATION, are `tests/vine_bloom.rs`).
-    let (mut w, mut flora, faces) = vine_wall(|c| c.latticevine.cluster_m = 0.0);
+    let (mut w, mut flora, faces) = vine_wall(|c| c.latticevine.faces_per_bloom = 0.0);
     let vc = flora.config().latticevine.clone();
     assert!(vc.pollination_floor > 0.0 && vc.pollination_floor < 1.0, "the spec: a small floor");
     let in_flower = |f: &Flora| -> Vec<Face> {

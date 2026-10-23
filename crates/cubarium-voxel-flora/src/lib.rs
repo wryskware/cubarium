@@ -45,6 +45,8 @@
 #![forbid(unsafe_code)]
 
 pub mod cover;
+mod bloom;
+pub use bloom::BloomShape;
 mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
@@ -3769,11 +3771,11 @@ impl FloraConfig {
         FloraConfig::default().rescaled_to(voxel_m)
     }
 
-    /// **A latticevine bloom's side in voxels** on this config's grid (POLLINATION,
-    /// [`VineConfig::cluster_m`] over [`FloraConfig::voxel_m`]): what [`Face::bloom`] and
-    /// [`Cover::bloom_slots`] take. 1: every face its own flower.
-    pub fn vine_bloom_side(&self) -> u32 {
-        self.latticevine.cluster_side(self.voxel_m)
+    /// **How latticevine blooms are cut** on this config's grid (POLLINATION-2,
+    /// [`VineConfig::faces_per_bloom`] and [`VineConfig::bloom_span_m`] over
+    /// [`FloraConfig::voxel_m`]): what [`Cover::bloom_of`] groups by.
+    pub fn vine_bloom_shape(&self) -> BloomShape {
+        self.latticevine.bloom_shape(self.voxel_m)
     }
 
     /// This config, authored on the reference 0.25 m voxel, expressed for `voxel_m`: the
