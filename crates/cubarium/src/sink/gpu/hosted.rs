@@ -80,6 +80,10 @@ mod hosted_warm_tests;
 #[cfg(test)]
 #[path = "hosted_frame_tests.rs"]
 mod hosted_frame_tests;
+/// FREE-CAM-OOM: the free camera when its allocations fail; its VRAM study (GPU).
+#[cfg(test)]
+#[path = "free_fit_tests.rs"]
+mod free_fit_tests;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
@@ -662,6 +666,10 @@ pub struct HostedStats {
     pub passes: [f64; PASS_NAMES.len()],
     pub pass_fixed_n: u64,
     pub pass_free_n: u64,
+    /// FREE-CAM-OOM: free frames whose allocations failed (not submitted; the fit stepped
+    /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
+    pub free_faults: u64,
+    pub free_fit_step: u32,
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -802,6 +810,9 @@ struct FreeState {
     collide: Collide,
     /// Read each frame back synchronously instead of through the ring (the fallback).
     sync: bool,
+    /// FREE-CAM-OOM: the picture's size as last drawn (`size`, or smaller while the free
+    /// camera's fit draws it smaller): what the app's picture pixels are.
+    drawn: (u32, u32),
 }
 
 /// What a free frame in flight hands over with its picture.
@@ -831,6 +842,8 @@ struct SinkState {
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
+    /// FREE-CAM-OOM: the free camera has drawn (or tried to) since it was last put away.
+    free_held: bool,
     /// FIGURE-PICK: the figures each free frame drew, by its tag, newest last
     /// ([`FREE_FIGURES`] of them): a pick names the figure its frame drew at the pixel.
     free_figures: VecDeque<(u64, Arc<FigurePick>)>,
@@ -981,6 +994,7 @@ impl Shared {
             free_uploaded: None,
             free_picked: None,
             free_flight: FreeFlight::default(),
+            free_held: false,
             free_figures: VecDeque::new(),
             flight: VecDeque::new(),
             highlight_drawn: None,
@@ -1174,6 +1188,7 @@ impl Shared {
             let mut frames = Vec::new();
             self.free_deliver(st, false, &mut frames)?;
             if due && st.ready {
+                st.free_held = true;
                 self.present_free(st, &mut frames)?;
             }
             let busy = st.free_flight.in_flight() > 0;
@@ -1188,8 +1203,12 @@ impl Shared {
             }
             return Ok(busy);
         }
-        if st.free_flight.in_flight() > 0 {
-            // Off the free camera: its frames still in flight are not shown.
+        if st.free_held {
+            // Off the free camera: its frames still in flight are not shown, and what the core
+            // sized by its picture is freed (FREE-CAM-OOM: today's view does not keep it).
+            st.sink.free_release(&mut st.free_flight)?;
+            st.free_held = false;
+        } else if st.free_flight.in_flight() > 0 {
             st.sink.free_drop(&mut st.free_flight)?;
         }
         if st.free_drawn.take().is_some() {
@@ -1448,6 +1467,20 @@ impl Shared {
             *fs
         };
         let cam = fs.rig.unwrap().camera();
+        // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
+        // allocation failed); nothing when nothing fits (the last frame stays shown).
+        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample());
+        if let Ok(mut s) = self.stats.lock() {
+            s.free_fit_step = st.free_flight.fit.step() as u32;
+        }
+        let Some(plan) = plan else { return Ok(()) };
+        let size = plan.size;
+        if size != fs.drawn
+            && let Ok(mut c) = self.controls.lock()
+            && let Some(f) = c.free.as_mut()
+        {
+            f.drawn = size;
+        }
         let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
         st.sink.set_clock(t.floor() as u64, t.fract());
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
@@ -1459,15 +1492,15 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
-        let key = (cam, fs.size, fs.look, version, st.sink.renderer.particle_revision());
-        let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size: fs.size });
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision());
+        let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         if st.free_drawn != Some(key) {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
                 frame: HostedFrame {
-                    width: fs.size.0,
-                    height: fs.size.1,
+                    width: size.0,
+                    height: size.1,
                     s: st.overview.s,
                     rise: st.overview.rise,
                     base_s: st.overview.s,
@@ -1482,10 +1515,15 @@ impl Shared {
                     ..Default::default()
                 },
                 cam,
-                size: fs.size,
+                size,
             };
             st.free_flight.set_probe(probe);
-            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(fs.size), fs.look, fs.size, upload, meta)?;
+            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            if sub.faulted
+                && let Ok(mut s) = self.stats.lock()
+            {
+                s.free_faults += 1;
+            }
             if sub.submitted {
                 if let Some(d) = drawn_figures {
                     if st.free_figures.len() >= FREE_FIGURES {
@@ -1517,7 +1555,7 @@ impl Shared {
             // Cleared or off the picture: no pick, at once, and none of the picks still in
             // flight for where it was.
             match probe {
-                Some(p) if p.at.0 < fs.size.0 && p.at.1 < fs.size.1 => {
+                Some(p) if p.at.0 < size.0 && p.at.1 < size.1 => {
                     if st.free_drawn == Some(key) && st.sink.free_probe(&mut st.free_flight, p)? {
                         st.free_picked = Some(fs.pointer);
                     }
@@ -1912,6 +1950,7 @@ impl Hosted {
                         last: None,
                         collide: free_cam::COLLIDE,
                         sync: false,
+                        drawn: self.shared.options.screen,
                     });
                 }
                 (false, Some(_)) => c.free = None,
@@ -1937,7 +1976,7 @@ impl Hosted {
 
     fn with_rig(&self, f: impl FnOnce(&mut FreeRig, (u32, u32))) {
         self.with_free(|fs| {
-            let size = fs.size;
+            let size = fs.drawn;
             if let Some(r) = fs.rig.as_mut() {
                 f(r, size);
             }
@@ -1976,7 +2015,7 @@ impl Hosted {
         if dx.is_finite() && dy.is_finite() {
             self.with_free(|fs| {
                 fs.follow = None;
-                let size = fs.size;
+                let size = fs.drawn;
                 if let Some(r) = fs.rig.as_mut() {
                     r.pan_pixels(dx, dy, size);
                 }

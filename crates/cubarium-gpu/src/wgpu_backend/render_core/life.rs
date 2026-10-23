@@ -398,7 +398,7 @@ struct Image {
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: size.0,
@@ -456,6 +456,9 @@ pub(super) struct Life {
     rise: u32,
     base: i32,
     plant_aa: u32,
+    /// FREE-CAM-OOM: the plants' supersample as configured (`plant_aa` is at most this, lower
+    /// only while [`Life::cap_plant_aa`] holds it down).
+    plant_aa_full: u32,
     cord_reach: f32,
     life_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
@@ -841,6 +844,7 @@ impl Life {
             rise: p.rise,
             base: p.base,
             plant_aa,
+            plant_aa_full: plant_aa,
             cord_reach: p.drape_cords.reach(p.s),
             life_buffer,
             cam_group,
@@ -861,6 +865,28 @@ impl Life {
             split_shade: true,
             cull_figure_laps: true,
         })
+    }
+
+    /// FREE-CAM-OOM: drop the images, buffers and groups sized by the picture (made again on
+    /// the next frame).
+    pub(super) fn release_targets(&mut self) {
+        self.targets = None;
+        self.hw_images = None;
+    }
+
+    /// FREE-CAM-OOM: draw the plants' visibility at no more than `cap` samples an axis
+    /// (`None`: as configured); a change drops the targets.
+    pub(super) fn cap_plant_aa(&mut self, cap: Option<u32>) {
+        let aa = cap.map_or(self.plant_aa_full, |c| c.clamp(1, self.plant_aa_full));
+        if aa != self.plant_aa {
+            self.plant_aa = aa;
+            self.release_targets();
+        }
+    }
+
+    /// The plants' supersample drawn and as configured (1 and 1 without a plant pass).
+    pub(super) fn plant_aa(&self) -> (u32, u32) {
+        if self.plant.is_some() { (self.plant_aa, self.plant_aa_full) } else { (1, 1) }
     }
 
     /// Whether the plant pass draws (the core's walk then leaves the dry plant cells out).
