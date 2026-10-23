@@ -204,6 +204,14 @@ pub struct WrapM {
     pub depth_m: f64,
 }
 
+/// Compatibility for callers that only know the x period. Such a value describes
+/// a ring with no known z bound; world-aware callers should use `Config::wrap_m()`.
+impl From<f64> for WrapM {
+    fn from(x_m: f64) -> Self {
+        Self::ring(x_m, f64::INFINITY)
+    }
+}
+
 /// Fold a difference onto a period `p` (0: none) exactly as `fauna/pose.rs`'s `wrapped_delta`
 /// does in `x`, so a ring's distances are its old ones bit for bit.
 #[inline]
