@@ -357,12 +357,21 @@ func stop_follow() -> void:
 		renderer.free_follow(-1)
 
 
-## Draw through the free camera (true) or today's view (false).
+## Draw through the free camera (true) or today's view (false). A torus world is free camera
+## only (WRAP-APP, his 2026-10-23 call): there `false` is refused and the V key does nothing.
 func set_free_camera(on: bool) -> void:
+	if not on and free_only():
+		on = true
 	free_camera = on
 	_orbiting = false
 	if renderer != null:
 		_apply_free()
+
+
+## Whether the world shown has no fixed view (a torus world): the renderer says so once the
+## world is staged.
+func free_only() -> bool:
+	return renderer != null and renderer.has_method("free_only") and renderer.free_only()
 
 
 func _apply_free() -> void:
@@ -505,6 +514,9 @@ func _take_frame() -> void:
 	frame_generation = int(f["generation"])
 	frame_tick = int(f["tick"])
 	frame_free = bool(f.get("free", false))
+	if frame_free and not free_camera and free_only():
+		# A torus world opened in the free camera: the view follows it (its size, follow, keys).
+		set_free_camera(true)
 	material = null if frame_free else _material
 	frames_shown += 1
 	lighting_ready = bool(f.get("lighting_ready", true))

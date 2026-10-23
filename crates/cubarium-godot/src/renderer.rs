@@ -180,6 +180,14 @@ impl WorldRenderer {
         self.hosted.as_ref().is_some_and(|h| h.free_on())
     }
 
+    /// Whether the world shown is drawn through the free camera only (a torus world, WRAP-APP):
+    /// it opens in the free camera, `set_free(false)` does nothing, and the app hides the
+    /// fixed view's toggle.
+    #[func]
+    fn free_only(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_only())
+    }
+
     /// Frame the free camera from today's view again.
     #[func]
     fn free_reset(&self) {

@@ -3293,3 +3293,7 @@ mod watch_session_tests {
 #[cfg(test)]
 #[path = "watch_reset_tests.rs"]
 mod watch_reset_tests;
+
+#[cfg(test)]
+#[path = "wrap_app_tests.rs"]
+mod wrap_app_tests;

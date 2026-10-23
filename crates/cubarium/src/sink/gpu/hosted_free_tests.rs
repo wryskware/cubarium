@@ -379,3 +379,20 @@ fn the_top_solid_level_is_the_highest_of_several_and_0_for_none() {
     }
     assert_eq!(top_solid(&map(10, 5, 9, &full)), 3, "solid through level 3");
 }
+
+/// WRAP-APP: on a torus `ground` reads z round the seam (the camera's collision over it); on a
+/// ring a column past the walls has none.
+#[test]
+fn the_ground_wraps_in_z_on_a_torus_and_ends_at_a_rings_walls() {
+    let (w, h, d) = (6, 5, 4);
+    let solid = [(2, 3, 3), (2, 1, 0)];
+    let ring = map(w, h, d, &solid);
+    assert_eq!(ring.ground(2, 3), Some(4.0));
+    assert_eq!(ring.ground(2, -1), None, "off the ring's front");
+    assert_eq!(ring.ground(2, 4), None, "off the ring's back");
+    let torus = map(w, h, d, &solid).wrapping_z(true);
+    assert_eq!(torus.ground(2, -1), Some(4.0), "z -1 is row 3");
+    assert_eq!(torus.ground(8, 4), Some(2.0), "x 8, z 4 are column (2, 0)");
+    assert_eq!(torus.ground(2 - 6, 3 - 8), torus.ground(2, 3), "whole laps either way");
+    assert_eq!(torus.wraps(), free_cam::Wraps { x: 6, z: 4 });
+}

@@ -805,3 +805,53 @@ fn figure_pick_indep_the_nearer_figure_picks_and_a_small_one_picks_only_near_and
     }
     host.set_free(false);
 }
+
+/// **WRAP-APP: on a torus a pick across the x seam, the z seam and the corner names the same
+/// cell as one from beside it, and the world is free camera only** (the z twin of
+/// `figure_pick_indep_a_pick_names_its_own_frames_figure_at_the_wrapped_cell_it_stands_in`). A
+/// 64 x 32 x 64 torus floor with a rock pillar on column (0, 0) and a browser at (2, 1). The
+/// focus is put beside the pillar's far copies — across x (62, 0.5), across z (0.5, 62), across
+/// the corner (62, 62) — and beside it (1, 1); each time the pointer at the pillar top's centre,
+/// projected at its copy nearest the focus (`free_world_screen`), picks terrain at cell
+/// (0, 6, 0), its top face. Across the corner the pointer at `free_animal_screen` picks the
+/// browser, at the cell it stands in (canonical, z on the first lap) when the figure texel is
+/// hit. `set_free(false)` leaves the free camera on. Rejects picks or screen positions that
+/// take the far lap in z, a figure cell left a lap out in z, and a torus that draws the fixed view.
+#[test]
+fn wrap_app_picks_across_both_seams_of_a_torus_name_the_same_cell() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 64, height: 32, depth: 64, topology: cubarium_voxel::Topology::Torus, ..Config::default() };
+    let world = indep_world(&c, Some((0..=0, 0..=0, 6)));
+    let (flora, mut fauna) = bare();
+    let (a, a_cell, _) = indep_browser(&mut fauna, &world, &flora, &c, 2, 1);
+    let host = indep_host("wrap-app-picks", world, flora, fauna, &[a]);
+    assert!(host.free_only(), "a torus world is free camera only");
+    host.set_free(false);
+    assert!(host.free_on(), "set_free(false) leaves a torus in the free camera");
+    let top = [0.5, 7.0, 0.5];
+    for (name, focus) in [("beside", [1.0, 7.0, 1.0]), ("across x", [62.0, 7.0, 0.5]), ("across z", [0.5, 7.0, 62.0]), ("across the corner", [62.0, 7.0, 62.0])] {
+        let (cam, size, _) = indep_look(&host, focus, 8.0, name);
+        assert!((cam.focus[2] - focus[2]).abs() < 0.05, "{name}: the focus held on its lap in z ({:?})", cam.focus);
+        let s = host.free_world_screen(top).expect("the pillar's top on screen");
+        assert!(s.0 >= 0.0 && s.1 >= 0.0 && s.0 < size.0 as f32 && s.1 < size.1 as f32, "{name}: the near copy on screen {s:?}");
+        let at = (s.0 as u32, s.1 as u32);
+        host.free_set_pointer(Some(at), 0.0);
+        let pick = pick_at(&host, at, Duration::from_secs(30), name, |p| p.hit.is_some());
+        assert_eq!(pick.hit.map(|h| (h.kind, h.cell, h.face)), Some((1, [0, 6, 0], 1)), "{name}: the pillar's top: {pick:?}");
+        if name == "across the corner" {
+            let s = host.free_animal_screen(a).expect("the browser on screen");
+            let at = (s.0 as u32, s.1 as u32);
+            host.free_set_pointer(Some(at), 5.0);
+            let pick = pick_at(&host, at, Duration::from_secs(30), "the browser across the corner", |p| p.animal.is_some());
+            assert_eq!(pick.animal, Some(a), "the browser across the corner: {pick:?}");
+            if let Some(h) = pick.hit.filter(|h| h.kind == 3) {
+                assert_eq!(h.cell, a_cell, "the figure's cell on the first lap: {pick:?}");
+            }
+        }
+    }
+    host.set_free(false);
+}
