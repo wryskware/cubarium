@@ -1079,16 +1079,21 @@ fn colony_session() -> Session {
 }
 
 fn colony_session_with(setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna)) -> Session {
-    use cubarium_voxel::{Config, Material, World};
-    let mut world = World::empty(Config {
-        width: 32,
-        height: 16,
-        depth: 12,
-        voxel_m: 0.25,
-        ..Default::default()
-    });
-    for z in 0..12 {
-        for x in 0..32 {
+    let config = cubarium_voxel::Config { width: 32, height: 16, depth: 12, voxel_m: 0.25, ..Default::default() };
+    colony_session_on(config, setup)
+}
+
+/// [`colony_session_with`] on a world of `config`'s size and topology: soil at `y = 1`, a
+/// mature vaulttree at (4, 1, 4).
+fn colony_session_on(
+    config: cubarium_voxel::Config,
+    setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna),
+) -> Session {
+    use cubarium_voxel::{Material, World};
+    let (width, depth) = (i64::from(config.width), config.depth);
+    let mut world = World::empty(config);
+    for z in 0..depth {
+        for x in 0..width {
             world.apply(cubarium_voxel::Command::SetMaterial {
                 x,
                 y: 1,
@@ -1619,6 +1624,27 @@ fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
     assert_eq!(stores.len(), 1, "with its store");
     let lots = stores[0]["lots"].as_array().unwrap();
     assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
+}
+
+/// WRAP-APP-2: on a torus, colonists land by the corner column and a dig box straddling both
+/// seams designates, each answered at the paused loop's next command point.
+#[test]
+fn colony_spawn_and_a_dig_across_both_seams_answer_on_a_torus() {
+    let config = cubarium_voxel::Config {
+        width: 32,
+        height: 16,
+        depth: 32,
+        voxel_m: 0.25,
+        topology: cubarium_voxel::Topology::Torus,
+        ..Default::default()
+    };
+    let session = colony_session_on(config, |_, _, _| {});
+    let at = Instant::now();
+    let landed = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [0.375, 0.5, 0.375], "n": 2}}));
+    assert!(landed.ok && landed.count >= 1, "{landed:?} after {:?}", at.elapsed());
+    let at = Instant::now();
+    let dig = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [30, 4], "y": [1, 1], "z": [30, 4]}, "layer": "top", "face": [0, 1, 0], "instant": true}}));
+    assert!(dig.ok && dig.count == 16, "{dig:?} after {:?}", at.elapsed());
 }
 
 // --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------

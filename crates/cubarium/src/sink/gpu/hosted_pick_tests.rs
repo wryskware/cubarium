@@ -864,4 +864,47 @@ fn wrap_app_picks_across_both_seams_of_a_torus_name_the_same_cell() {
         }
     }
     host.set_free(false);
+    // WRAP-APP-2: the renderer, then the shared device, before the process ends (this test
+    // once passed and then crashed on the way out, in the driver's SPIR-V compiler).
+    drop(host);
+    crate::sink::gpu::voxel::warm::quiesce();
+}
+
+/// **WRAP-APP-2: a renderer dropped right after its first frame, with its render core's
+/// pipelines being compiled, joins that compile, and the shared device then goes in order**
+/// (`warm::quiesce`), so the process exits cleanly: the test's own process ending without a
+/// signal is the check (nextest reports a SIGSEGV on the way out as a failure). A 48 x 32 x
+/// 48 torus, a size no other test draws. The free camera is asked for at the first frame, so
+/// the presenter claims the core build; the drop comes as soon as the store holds the key
+/// (building, or built when the disk cache makes it quick). After the drop no build of the
+/// key is in flight, and after `quiesce` the store holds nothing of it. Rejects a drop that
+/// leaves the core's build running (the store still `building`) and a quiesce that keeps
+/// the built pipelines (and so the device).
+#[test]
+fn wrap_app_teardown_a_renderer_dropped_while_its_core_compiles_lets_the_process_exit() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 48, height: 32, depth: 48, topology: cubarium_voxel::Topology::Torus, ..Config::default() };
+    let world = indep_world(&c, Some((0..=0, 0..=0, 6)));
+    let (flora, fauna) = bare();
+    let host = host("wrap-app-teardown");
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    let (layout, params) = until(&host, Duration::from_secs(30), "the render core's build claimed", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let (layout, params) = (st.sink.renderer.world_layout().clone(), st.sink.renderer.params());
+        (stage_of(&layout, &params) != "missing").then_some((layout, params))
+    });
+    let at = Instant::now();
+    drop(host);
+    let stage = stage_of(&layout, &params);
+    assert!(stage == "ready" || stage == "failed", "the drop left the core's build {stage} ({:?} to drop)", at.elapsed());
+    crate::sink::gpu::voxel::warm::quiesce();
+    assert_eq!(stage_of(&layout, &params), "missing", "quiesce kept the core's pipelines");
 }

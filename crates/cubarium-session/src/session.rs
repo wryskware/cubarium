@@ -1403,6 +1403,39 @@ struct Loop {
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
 
+/// A loop stage that holds the loop this long is reported on stderr ([`slow`]): edits and
+/// colony reads wait for the loop's next command point, so a stage this long shows as a
+/// reply that comes late (WRAP-APP-2).
+const SLOW_STAGE: Duration = Duration::from_secs(1);
+
+/// Report on stderr a loop stage `what`, begun `at`, that took [`SLOW_STAGE`] or more.
+fn slow(what: &str, at: Instant, tick: Option<u64>) {
+    let took = at.elapsed();
+    if took >= SLOW_STAGE {
+        let tick = tick.map_or(String::new(), |t| format!(" at tick {t}"));
+        eprintln!("cubarium session: {what} held the loop {:.1} s{tick}", took.as_secs_f64());
+    }
+}
+
+impl ToSim {
+    /// What the message is, for [`slow`].
+    fn name(&self) -> &'static str {
+        match self {
+            ToSim::Install(..) => "an install",
+            ToSim::Load(..) => "a load",
+            ToSim::Line(..) => "a console line",
+            ToSim::Save(..) => "a save",
+            ToSim::Snapshot(..) => "a snapshot save",
+            ToSim::Close => "a close",
+            ToSim::Shutdown => "the shutdown",
+            ToSim::Hook(..) => "a hook change",
+            ToSim::Edit(..) => "an edit",
+            ToSim::ColonyQuery(..) => "a colony read",
+            ToSim::JobsAt(..) => "a jobs_at read",
+        }
+    }
+}
+
 impl Loop {
     fn new(options: SessionOptions, out: Sender<ToReader>, shared: Arc<Shared>) -> Loop {
         let speed = options.speed.clamp(MIN_SPEED, MAX_SPEED);
@@ -1462,16 +1495,24 @@ impl Loop {
     /// Drain even when no blocking receive was needed (including while catching up).
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
         if let Some(m) = first {
-            if !self.handle(m) {
+            if !self.timed_handle(m) {
                 return false;
             }
         }
         while let Ok(m) = rx.try_recv() {
-            if !self.handle(m) {
+            if !self.timed_handle(m) {
                 return false;
             }
         }
         true
+    }
+
+    /// [`Loop::handle`], with a [`slow`] line when it held the loop past [`SLOW_STAGE`].
+    fn timed_handle(&mut self, m: ToSim) -> bool {
+        let (what, at) = (m.name(), Instant::now());
+        let go_on = self.handle(m);
+        slow(what, at, self.run.as_ref().map(|r| r.sim.world().tick()));
+        go_on
     }
 
     /// One clock period: the ticks it owes, the feed, a publication if one is due.
@@ -1498,6 +1539,7 @@ impl Loop {
             }
             let at = Instant::now();
             r.sim.step();
+            slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
             r.step_ns += ns;
             r.steps += 1;
@@ -1520,9 +1562,16 @@ impl Loop {
                 hook(r.sim.world().tick());
             }
         }
+        let tick = self.run.as_ref().map(|r| r.sim.world().tick());
+        let at = Instant::now();
         self.feed();
+        slow("the feed", at, tick);
+        let at = Instant::now();
         self.call_hook(stepped);
+        slow("the loop hook", at, tick);
+        let at = Instant::now();
         self.publish(false);
+        slow("a publication", at, tick);
         self.store_status();
         true
     }

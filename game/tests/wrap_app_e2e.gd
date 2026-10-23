@@ -3,14 +3,16 @@ extends SceneTree
 ## never a window on the screen):
 ##
 ##   CUBARIUM_GODOT_GPU=0 scripts/hidden.sh scripts/run-game.sh --resolution 1920x1080 \
-##       --script res://tests/wrap_app_e2e.gd -- --out DIR [--seed N] [--dig-s S]
+##       --script res://tests/wrap_app_e2e.gd -- --out DIR [--seed N] [--dig-s S] [--edit-s S]
 ##
 ## Founds `w512` from the new-world picker (one candidate), checks it opened in the free
 ## camera and that the fixed view is refused there (`free_only`; `set_free_camera(false)` keeps
 ## it free). Then, looking straight down, picks the top of corner column (0, 0) from beside it
 ## and from across the x seam, the z seam and the corner: each pick must name the same cell.
 ## Then lands colonists by the corner and digs the top of a 4 × 4 box straddling both seams
-## (`box_payload` with the torus's z), waits up to `--dig-s` wall seconds for it, and picks the
+## (`box_payload` with the torus's z), each edit sent as the HUD sends it (`edit_send`, its
+## reply within `--edit-s`, logged with how long it took and the loop's state), waits up to
+## `--dig-s` wall seconds for the dig, and picks the
 ## corner again. Stills go to DIR/*.png and every check to DIR/e2e.log. Exits 0 only if every
 ## check passed. The stills are evidence for Wrysk, never a look decision.
 
@@ -20,6 +22,9 @@ const V := 0.125
 var out := ""
 var seed := "7"
 var dig_s := 900.0
+## How long an edit's reply may take: the app's own bound, a reply ticket's life
+## (`cubarium_session::replies::KEEP`, 60 s).
+var edit_s := 60.0
 var main
 var view
 var failures := 0
@@ -44,6 +49,7 @@ func _initialize() -> void:
 			"--out": out = args[i + 1]
 			"--seed": seed = args[i + 1]
 			"--dig-s": dig_s = float(args[i + 1])
+			"--edit-s": edit_s = float(args[i + 1])
 	if out == "":
 		out = OS.get_user_data_dir().path_join("wrap-app-e2e")
 	DirAccess.make_dir_recursive_absolute(out)
@@ -64,6 +70,35 @@ func until(f: Callable, timeout_s: float) -> bool:
 			return false
 		await process_frame
 	return true
+
+
+## The loop's state, as `status()` reads it without waiting on the loop.
+func loop_state() -> String:
+	var st = main.session.status()
+	if not (st is Dictionary):
+		return str(st)
+	return "tick %s, paused %s, stepped %s, step %.1f ms, feed %.1f ms, saving %s" % [str(st.get("tick")), str(st.get("paused")), str(st.get("stepped")), float(st.get("step_ms", 0.0)), float(st.get("feed_ms", 0.0)), str(st.get("saving"))]
+
+
+## An edit as the app's HUD sends it: `edit_send`, its reply taken on a later frame, within
+## `timeout_s`. Says when it went and how long the loop took to answer. The reply, or
+## {"ok": false, "error": why} when none came (lost, or not within the bound).
+func edit_timed(what: String, payload: Dictionary, timeout_s: float) -> Variant:
+	say("%s sent (%s)" % [what, loop_state()])
+	var ticket: int = main.session.edit_send(payload)
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < timeout_s * 1000.0:
+		var r = main.session.take_reply(ticket)
+		var state := str(r.get("state", "")) if r is Dictionary else ""
+		if state == "ready":
+			say("%s answered after %.1f s (%s)" % [what, (Time.get_ticks_msec() - t0) / 1000.0, loop_state()])
+			return r.get("reply")
+		if state == "lost":
+			say("%s lost after %.1f s: %s (%s)" % [what, (Time.get_ticks_msec() - t0) / 1000.0, str(r.get("why")), loop_state()])
+			return {"ok": false, "error": "lost: %s" % str(r.get("why"))}
+		await process_frame
+	say("%s: no answer within %.0f s (%s)" % [what, timeout_s, loop_state()])
+	return {"ok": false, "error": "no answer within %.0f s" % timeout_s}
 
 
 func still(name: String) -> void:
@@ -215,7 +250,7 @@ func run() -> void:
 	r.free_orbit(0.0, -45.0)
 	await settle()
 	var land := [(corner.x + 3.5) * V, (corner.y + 1.0) * V, (corner.z + 3.5) * V]
-	var spawned = main.session.edit(Dev.spawn_payload(land, 3))
+	var spawned = await edit_timed("the landing", Dev.spawn_payload(land, 3), edit_s)
 	check(spawned is Dictionary and spawned.get("ok", false), "colonists landed by the corner (%s)" % str(spawned))
 	var a := [510, corner.y, 510]
 	var b := [1, corner.y, 1]
@@ -223,16 +258,24 @@ func run() -> void:
 	dig["colony"]["instant"] = true
 	say("dig payload %s" % JSON.stringify(dig))
 	check(dig["colony"]["box"]["x"] == [510, 4] and dig["colony"]["box"]["z"] == [510, 4], "the box straddles both seams as one box")
-	var reply = main.session.edit(dig)
+	var reply = await edit_timed("the dig", dig, edit_s)
 	check(reply is Dictionary and reply.get("ok", false), "the dig designated (%s)" % str(reply))
 	var ids: Array = reply.get("ids", []) if reply is Dictionary else []
 	await still("07-dig-designated")
 	main.session.set_speed(4.0)
 	main.session.resume()
 	t0 = Time.get_ticks_msec()
+	# Done only on a colony read that answered (a read that timed out is an `error`) with
+	# every designated id in it done; no ids, nothing to finish.
 	var done_fn := func() -> bool:
 		var c = main.session.query("colony", null)
-		if not (c is Dictionary):
+		if ids.is_empty() or not (c is Dictionary) or c.has("error"):
+			return false
+		var seen := 0
+		for d in c.get("designations", []):
+			if ids.has(int(d.get("id", -1))):
+				seen += 1
+		if seen < ids.size():
 			return false
 		for d in c.get("designations", []):
 			if ids.has(int(d.get("id", -1))) and str(d.get("status", "")) != "done":
