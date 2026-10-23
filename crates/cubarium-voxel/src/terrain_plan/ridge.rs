@@ -13,34 +13,45 @@ pub struct RidgeRecipe {
     pub cell_m: f64,
     /// Finite crest length and control-point spacing, m.
     pub crest_length_m: f64,
+    /// Maximum distance between crest controls, m.
     pub control_spacing_m: f64,
     /// Crest uplift and compact cross-section support, m.
     pub relief_m: f64,
+    /// Compact crest cross-section support, m.
     pub crest_width_m: f64,
     /// Spine orientation, radians in the x/z plane.
     pub yaw_rad: f64,
     /// Transverse crest wander amplitude and wavelength, m.
     pub wander_m: f64,
+    /// Wavelength of the transverse crest wander, m.
     pub wavelength_m: f64,
     /// Compact shoulder widths on the negative and positive flanks, m.
     pub flank_width_m: [f64; 2],
     /// Shoulder offsets from the crest and uplift, m, by flank.
     pub flank_offset_m: [f64; 2],
+    /// Shoulder uplift on each flank, m.
     pub flank_relief_m: [f64; 2],
     /// Saddle spacing, radius and downward relief, m.
     pub saddle_spacing_m: f64,
+    /// Compact support of each lowered saddle, m.
     pub saddle_radius_m: f64,
+    /// Downward saddle relief, m.
     pub saddle_depth_m: f64,
     /// Spur spacing, transverse length by flank, support and uplift, m.
     pub spur_spacing_m: f64,
+    /// Transverse spur length on each flank, m.
     pub spur_length_m: [f64; 2],
+    /// Compact spur support, m.
     pub spur_width_m: f64,
+    /// Spur uplift, m.
     pub spur_relief_m: f64,
     /// Fractional irregularity in feature spacing and spur lengths.
     pub irregularity: f64,
     /// Tributary head distance from crest, support and incision, m.
     pub tributary_head_m: f64,
+    /// Compact tributary cross-section support, m.
     pub tributary_width_m: f64,
+    /// Tributary incision below the uncut slope, m.
     pub tributary_depth_m: f64,
     /// Tributary mouth spread along the basin, m.
     pub mouth_spread_m: f64,
@@ -48,7 +59,9 @@ pub struct RidgeRecipe {
     pub basin_offset_m: [[f64; 2]; 2],
     /// Compact bowl supports, depths and desired water planes, m.
     pub basin_radius_m: [f64; 2],
+    /// Depth of each receiving hollow below lowland, m.
     pub basin_depth_m: [f64; 2],
+    /// Desired finite water surface of each hollow, m above the floor.
     pub basin_level_m: [f64; 2],
     /// Spring position in the along/across spine frame, m.
     pub spring_offset_m: [f64; 2],

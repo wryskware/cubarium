@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# One lab-owned task builds the ridge tools serially in labd's leased snapshot slots.
+# The same first snapshot slot serializes this build behind the submitted verification.
 set -euo pipefail
 tip="$1"; out="$2"; snaprun="$3"; cache="$4"
 W="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$snaprun" --repo "$W" --commit "$tip" --slots "$cache/slots" --slot-count 4 \
+python3 "$snaprun" --repo "$W" --commit "$tip" --slots "$cache/slots" --slot-count 1 \
   --seed "$W/target" --profile release \
   --artifact terrain_plan_stills=release/examples/terrain_plan_stills \
   --artifact terrain_plan=release/examples/terrain_plan \
