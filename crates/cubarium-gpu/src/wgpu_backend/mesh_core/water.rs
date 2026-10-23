@@ -949,6 +949,7 @@ impl WaterLayer {
             .filter(|&(lx, lz)| {
                 let (dx, dz) = (lx as f32 * wf, lz as f32 * df);
                 in_view(&view.view_proj, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
+                    && super::haze_reach(view, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
             })
             .collect()
     }

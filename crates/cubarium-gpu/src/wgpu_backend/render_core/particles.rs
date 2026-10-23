@@ -500,7 +500,11 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
                 }
                 if wrap_z {
                     let r = e.e.bound_vox.max(0.0);
-                    if !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
+                    if !super::super::mesh_core::haze_reach(
+                        view,
+                        ac.map(|v| v - r),
+                        ac.map(|v| v + r),
+                    ) || !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
                         continue;
                     }
                 }

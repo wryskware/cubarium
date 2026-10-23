@@ -812,6 +812,7 @@ impl Laps {
         self.iter().filter(move |&(kx, kz)| {
             let (x0, z0) = (kx as f32 * w, kz as f32 * d);
             in_view(&view.view_proj, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+                && haze_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
         })
     }
 
@@ -839,6 +840,20 @@ impl Laps {
         debug_assert!((-TORUS_LAPS..TORUS_LAPS).contains(&kx) && (-TORUS_LAPS..TORUS_LAPS).contains(&kz));
         ((kx + TORUS_LAPS) + 2 * TORUS_LAPS * (kz + TORUS_LAPS)) as u32
     }
+}
+
+/// Whether a box's nearest view depth is at or before full distance haze. This is the
+/// same linear view distance used by the shaders, including parallel cameras. Zero
+/// disables it; ring views always carry zero. Tangency at the limit is retained.
+pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if view.haze_full <= 0.0 {
+        return true;
+    }
+    let (e, f) = (view.rays.origin, view.forward);
+    let near: f32 = (0..3)
+        .map(|a| f[a] * (if f[a] >= 0.0 { lo[a] } else { hi[a] } - e[a]))
+        .sum();
+    near <= view.haze_full
 }
 
 /// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
@@ -2770,5 +2785,43 @@ impl MeshCore {
         }
         #[cfg(feature = "rtx")]
         crate::memory::vec(visit, &format!("{path}.rt_dirty"), &self.rt_dirty);
+    }
+}
+#[cfg(test)]
+mod haze_distance_tests {
+    use super::*;
+    use crate::wgpu_backend::render_core::CoreCamera;
+
+    #[test]
+    fn full_haze_culls_laps_by_the_nearest_hand_worked_view_distance() {
+        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
+        view.rays.origin = [0.0; 3];
+        view.forward = [0.6, 0.0, 0.8];
+        view.haze_full = 14.0;
+        // For 10 x 10 laps the nearest depth is .6*(10*kx) + .8*(10*kz).
+        // (1,1) is exactly 14; (2,1) is 20; (0,2) is 16; (-1,2) is 10.
+        for (lap, expected) in [
+            ((1, 1), true),
+            ((2, 1), false),
+            ((0, 2), false),
+            ((-1, 2), true),
+        ] {
+            let lo = [10.0 * lap.0 as f32, 0.0, 10.0 * lap.1 as f32];
+            assert_eq!(
+                haze_reach(&view, lo, [lo[0] + 10.0, 10.0, lo[2] + 10.0]),
+                expected,
+                "{lap:?}"
+            );
+        }
+        // Reversed axes choose the box's high corner, not its low corner.
+        view.forward = [-0.6, 0.0, -0.8];
+        assert!(haze_reach(&view, [-20.0, 0.0, -20.0], [-10.0, 10.0, -10.0]));
+        assert!(!haze_reach(
+            &view,
+            [-30.0, 0.0, -20.0],
+            [-20.0, 10.0, -10.0]
+        ));
+        view.haze_full = 0.0;
+        assert!(haze_reach(&view, [-300.0; 3], [-200.0; 3]));
     }
 }

@@ -3879,6 +3879,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         trunk_shade: cpu::TRUNK_SHADE,
         trunk_light_at: cpu::TRUNK_LIGHT_AT,
         lit: cfg.lighting == Lighting::Lit,
+        torus_haze_full_worlds: cfg.light.torus_haze_full_worlds,
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),
         light_levels: cfg.light.levels,

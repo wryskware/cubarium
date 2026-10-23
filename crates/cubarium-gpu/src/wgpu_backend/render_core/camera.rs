@@ -226,6 +226,7 @@ impl CoreCamera {
                     forward: f,
                     view_proj: from_rows(rows, consts),
                     slice: self.slice,
+                    haze_full: 0.0,
                 }
             }
             Projection::Orthographic => {
@@ -288,6 +289,8 @@ pub struct CoreView {
     pub forward: Vec3,
     pub view_proj: Mat4,
     pub slice: Option<i32>,
+    /// Full distance haze along the view axis, voxels; zero leaves lap culling off.
+    pub haze_full: f32,
 }
 
 impl CoreView {
@@ -316,6 +319,7 @@ impl CoreView {
             forward: d,
             view_proj: from_rows(rows, consts),
             slice,
+            haze_full: 0.0,
         }
     }
 

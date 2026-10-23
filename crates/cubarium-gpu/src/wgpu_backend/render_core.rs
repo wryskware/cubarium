@@ -42,7 +42,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use sky::{HazeRule, SkyLook, SkyMap};
+pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -472,6 +472,8 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    torus_haze_full_worlds: f32,
+    cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
@@ -1082,6 +1084,8 @@ impl RenderCore {
             mesh: None,
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
+            torus_haze_full_worlds: p.torus_haze_full_worlds,
+            cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
             floor_room_cap: 0,
             split_extra: true,
@@ -1367,6 +1371,48 @@ impl RenderCore {
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
+    }
+
+    /// Full distance haze on torus worlds, in larger world-widths from the camera.
+    /// Zero disables the extension for a visual comparison; rings ignore this setting.
+    pub fn set_torus_haze(&mut self, full_worlds: f32) {
+        self.torus_haze_full_worlds = if full_worlds.is_finite() {
+            full_worlds.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Study switch: retain the same haze while measuring the cost of unculled laps.
+    pub fn set_cull_haze_laps(&mut self, on: bool) {
+        self.cull_haze_laps = on;
+    }
+
+    fn haze_full(&self) -> f32 {
+        if self.wrap_z {
+            self.torus_haze_full_worlds * self.world_size.0.max(self.world_size.2) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// Terrain lap pairs in view before and after full-haze culling (CPU only).
+    pub fn haze_lap_counts(&self, view: &CoreView) -> (usize, usize) {
+        let (w, h, d) = self.world_size;
+        let dims = [w as f32, h as f32, d as f32];
+        let bare = CoreView {
+            haze_full: 0.0,
+            ..*view
+        };
+        let culled = CoreView {
+            haze_full: self.haze_full(),
+            ..bare
+        };
+        let laps = self.laps(&bare, 0.0);
+        (
+            laps.in_view(&bare, dims, 0.0).count(),
+            laps.in_view(&culled, dims, 0.0).count(),
+        )
     }
 
     /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
@@ -1752,6 +1798,19 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        // Carry one shared cutoff to every raster layer; the ray's colour is completed
+        // by the atmosphere pass with the identical distance curve.
+        let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
+        {
+            self.haze_full()
+        } else {
+            0.0
+        };
+        let haze_view = CoreView {
+            haze_full: if self.cull_haze_laps { full_haze } else { 0.0 },
+            ..*view
+        };
+        let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
@@ -1822,7 +1881,7 @@ impl RenderCore {
         }
         let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
-        for x in [haze_start, by_distance, 0.0, 0.0] {
+        for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
