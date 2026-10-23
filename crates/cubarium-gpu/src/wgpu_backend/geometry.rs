@@ -197,7 +197,7 @@ fn pipeline(
             label: Some(fragment.name()),
             source: wgpu::ShaderSource::SpirV(words.into()),
         }),
-        None => module(fragment),
+        None => gpu.fragment_module(fragment),
     };
     let vs = module(vertex);
     let constants = |s: Shader| -> Result<Vec<(String, f64)>> { s.runtime_constants(spec) };

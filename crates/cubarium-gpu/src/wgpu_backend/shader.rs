@@ -213,6 +213,105 @@ impl Shader {
     }
 }
 
+/// SHADER-INLINE: the function names left as calls when the walk's fragment modules are
+/// inlined in naga IR (`super::inline`), or `None` when they are built from the WGSL as
+/// written. `CUBARIUM_SHADER_INLINE` sets it once per process: `off`; `all` (inline every
+/// call); or a comma list of function names and of the groups below (`glyph,shade`).
+/// Unset: [`DEFAULT_INLINE`].
+pub fn inline_keep() -> Option<&'static [String]> {
+    static KEEP: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    KEEP.get_or_init(|| {
+        let setting = std::env::var("CUBARIUM_SHADER_INLINE").ok();
+        parse_inline(setting.as_deref().unwrap_or(DEFAULT_INLINE))
+    })
+    .as_deref()
+}
+
+/// The setting used when `CUBARIUM_SHADER_INLINE` is unset.
+pub const DEFAULT_INLINE: &str = "off";
+
+/// Named groups of the walk's functions for the keep list.
+pub const INLINE_GROUPS: &[(&str, &[&str])] = &[
+    ("glyph", &["glyphFrontAt", "glyphCapAt", "vineDraw"]),
+    ("shade", &["shadeFront", "shadeTop"]),
+    ("ao", &["aoFront", "aoTop", "occluder", "occluderAt", "creaseOpen", "crease", "creaseBands", "creaseWidth"]),
+    ("sun", &["sunReaches"]),
+];
+
+/// `off` is `None`; `all` (or empty) keeps nothing; otherwise the names, groups expanded.
+pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
+    let setting = setting.trim();
+    if matches!(setting, "off" | "0" | "false" | "no") {
+        return None;
+    }
+    let mut keep = Vec::new();
+    for item in setting.split([',', '+']).map(str::trim).filter(|s| !s.is_empty()) {
+        if matches!(item, "all" | "on") {
+            continue;
+        }
+        match INLINE_GROUPS.iter().find(|(group, _)| *group == item) {
+            Some((_, names)) => keep.extend(names.iter().map(|n| n.to_string())),
+            None => keep.push(item.to_owned()),
+        }
+    }
+    keep.sort();
+    keep.dedup();
+    Some(keep)
+}
+
+/// What the inlining setting adds to the disk pipeline cache's key: nothing when off.
+pub fn inline_cache_suffix() -> String {
+    match inline_keep() {
+        None => String::new(),
+        Some(keep) => format!("-inline{}-{}", super::inline::VERSION, if keep.is_empty() { "all".to_owned() } else { keep.join("+") }),
+    }
+}
+
+impl Shader {
+    /// The shader's module with its calls inlined under [`inline_keep`], built once per
+    /// process; `None` when inlining is off or failed (logged once: the WGSL is used).
+    pub fn inlined(self) -> Option<&'static naga::Module> {
+        static MODULES: [OnceLock<Option<naga::Module>>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
+        let keep = inline_keep()?;
+        MODULES[self as usize]
+            .get_or_init(|| {
+                let source = self.runtime_source();
+                let module = match naga::front::wgsl::parse_str(source) {
+                    Ok(module) => module,
+                    Err(error) => {
+                        eprintln!("shader-inline: {}: {}", self.name(), error.emit_to_string(source));
+                        return None;
+                    }
+                };
+                let names: Vec<&str> = keep.iter().map(String::as_str).collect();
+                let start = std::time::Instant::now();
+                match super::inline::inline_calls(&module, &names) {
+                    Ok((module, _, report)) => {
+                        eprintln!(
+                            "shader-inline: {} inlined {} calls, kept {} ({} functions left) in {} ms",
+                            self.name(),
+                            report.inlined,
+                            report.kept_calls,
+                            report.functions,
+                            start.elapsed().as_millis()
+                        );
+                        Some(module)
+                    }
+                    Err(error) => {
+                        eprintln!("shader-inline: {} left as written: {error:#}", self.name());
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+
+    /// The resident shader-module cache's key for [`Self::inlined`]'s module.
+    pub fn inlined_key(self) -> String {
+        format!("{}{}", self.name(), inline_cache_suffix())
+    }
+}
+
 pub fn constants(module: &naga::Module, specialization: Specialization) -> Vec<(String, f64)> {
     module
         .overrides
@@ -367,6 +466,19 @@ mod tests {
             assert_eq!(entry[0].name, "main", "{}", shader.name());
             assert_eq!(entry[0].stage, shader.stage(), "{}", shader.name());
         }
+    }
+
+    #[test]
+    fn the_inline_setting_names_off_all_or_functions_and_groups() {
+        assert_eq!(parse_inline("off"), None);
+        assert_eq!(parse_inline("all"), Some(vec![]));
+        assert_eq!(parse_inline(""), Some(vec![]));
+        assert_eq!(
+            parse_inline("shade, sunReaches+shadeTop"),
+            Some(vec!["shadeFront".to_owned(), "shadeTop".to_owned(), "sunReaches".to_owned()])
+        );
+        let glyph = INLINE_GROUPS.iter().find(|(g, _)| *g == "glyph").unwrap().1;
+        assert_eq!(parse_inline("glyph").unwrap().len(), glyph.len());
     }
 
     #[test]

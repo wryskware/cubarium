@@ -1420,7 +1420,6 @@ fn fullscreen(
         label: Some("fullscreen"),
         source: wgpu::ShaderSource::Wgsl(Shader::Fullscreen.runtime_source().into()),
     });
-    let source = shader.runtime_source();
     // WGPU-WALK-GAP diagnostic: an offline-optimised module in place of the WGSL, when one
     // is supplied (`shader::spirv_override`); it has no overrides left to set.
     let spirv = super::shader::spirv_override(shader, spec);
@@ -1434,10 +1433,7 @@ fn fullscreen(
             label: Some(shader.name()),
             source: wgpu::ShaderSource::SpirV(words.into()),
         }),
-        None => gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(shader.name()),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        }),
+        None => gpu.fragment_module(shader),
     };
     let targets: Vec<_> = formats
         .iter()
