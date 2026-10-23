@@ -360,6 +360,9 @@ pub struct Beacons {
     built: Vec<Beacon>,
     built_scent: Vec<f64>,
     sources: Vec<Source>,
+    /// POLLINATION: every vine bloom source's faces, `(storage slot, face)`, as
+    /// [`Source::Bloom`] ranges index them.
+    members: Vec<(u32, cubarium_voxel_flora::Face)>,
     live: Vec<u32>,
     /// The beacons now, in a fresh build's order.
     list: Vec<Beacon>,
@@ -412,8 +415,10 @@ enum Source {
     /// The stand at `at` in the view's stands, as it was built: its site, species and
     /// wood (its geometry's key).
     Stand { at: u32, site: cubarium_voxel_flora::Site, species: Species, wood_bits: u64 },
-    /// The covered face in storage slot `slot`.
-    Face { slot: u32, face: cubarium_voxel_flora::Face },
+    /// A latticevine bloom (POLLINATION, `VineConfig::cluster_m`): the covered faces
+    /// `members[first..first + len]` of [`Beacons`], in flower when built. Read as one flower
+    /// holding their nectar together.
+    Bloom { first: u32, len: u32 },
 }
 
 /// A shared spatial tree of the static beacons. Bounds are in metres, at the
@@ -589,7 +594,8 @@ impl Beacons {
             t
         });
         self.key = Some(key);
-        let (list, scent, sources) = Beacons::build_sourced(view, fv, nectar_full);
+        let (list, scent, sources, members) = Beacons::build_sourced(view, fv, nectar_full);
+        self.members = members;
         self.set_built(list, scent, sources);
     }
 
@@ -638,12 +644,19 @@ impl Beacons {
                     }
                     q
                 }
-                Source::Face { slot, face } => {
-                    let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
-                    if cf.face != face {
-                        return false;
+                Source::Bloom { first, len } => {
+                    let mut held = 0.0;
+                    for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
+                        let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
+                        // A face that moved, or left flower (only a plant step does that).
+                        if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                            return false;
+                        }
+                        if cf.in_flower() {
+                            held += cf.nectar;
+                        }
                     }
-                    cf.in_flower().then(|| share(cf.nectar))
+                    (held > 0.0).then(|| share(held))
                 }
             };
             match now {
@@ -783,12 +796,17 @@ impl Beacons {
     /// `nectar_full` (1 when that is not positive), 0 for a glowcap.
     #[cfg(test)]
     pub(crate) fn build(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) -> (Vec<Beacon>, Vec<f64>) {
-        let (list, scent, _) = Beacons::build_sourced(view, fv, nectar_full);
+        let (list, scent, _, _) = Beacons::build_sourced(view, fv, nectar_full);
         (list, scent)
     }
 
-    /// [`Beacons::build`] with each beacon's source.
-    fn build_sourced(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) -> (Vec<Beacon>, Vec<f64>, Vec<Source>) {
+    /// [`Beacons::build`] with each beacon's source, and the vine blooms' faces.
+    #[allow(clippy::type_complexity)]
+    fn build_sourced(
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        nectar_full: f64,
+    ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
         let c = view.config;
         let v = c.voxel_m;
         let mut out = Vec::new();
@@ -822,26 +840,83 @@ impl Beacons {
                 body: 0,
             });
         }
-        for (slot, f) in fv.cover.flowers_in_slots() {
-            let Some((x, y, z)) = f.face.front(view) else { continue };
-            // The flower is on the rock face, not at the centre of the air voxel
-            // in front. Keep the point just outside the plane for terrain sight rays.
-            let (nx, ny, nz) = f.face.dir.offset();
-            let inset = 0.5 * v - crate::flight::EPS;
-            scent.push(share(f.nectar));
-            sources.push(Source::Face { slot: slot as u32, face: f.face });
+        // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
+        // cluster (`VineConfig::cluster_m`) — is one flower: one beacon holding the nectar of
+        // its faces in flower together, at the face in flower nearest their middle; a bloom
+        // whose flowers hold none is no beacon. Its place is read from every face in flower,
+        // nectar or not, so a withdrawal never moves it. Blooms in the order of their first
+        // face in flower.
+        let side = fv.config.vine_bloom_side();
+        let mut members: Vec<(u32, cubarium_voxel_flora::Face)> = Vec::new();
+        let mut blooms: Vec<(cubarium_voxel_flora::Face, Vec<(u32, cubarium_voxel_flora::Face, f64)>)> = Vec::new();
+        let mut at: rustc_hash::FxHashMap<cubarium_voxel_flora::Face, usize> = rustc_hash::FxHashMap::default();
+        for slot in 0..fv.cover.face_count() {
+            let Some(f) = fv.cover.in_slot(slot) else { break };
+            if f.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                continue;
+            }
+            let b = f.face.bloom(side);
+            let k = *at.entry(b).or_insert_with(|| {
+                blooms.push((b, Vec::new()));
+                blooms.len() - 1
+            });
+            blooms[k].1.push((slot as u32, f.face, if f.in_flower() { f.nectar } else { 0.0 }));
+        }
+        let width = f64::from(c.width) * v;
+        for (_, faces) in &blooms {
+            // The faces' points, `x` taken around the ring to the first face's copy.
+            let point = |face: cubarium_voxel_flora::Face| -> Option<(f64, f64, f64, (u32, u32, u32))> {
+                let (x, y, z) = face.front(view)?;
+                // The flower is on the rock face, not at the centre of the air voxel
+                // in front. Keep the point just outside the plane for terrain sight rays.
+                let (nx, ny, nz) = face.dir.offset();
+                let inset = 0.5 * v - crate::flight::EPS;
+                Some((
+                    ((f64::from(x) + 0.5) * v - nx as f64 * inset).rem_euclid(width),
+                    (f64::from(y) + 0.5) * v - ny as f64 * inset,
+                    (f64::from(z) + 0.5) * v - nz as f64 * inset,
+                    (x, y, z),
+                ))
+            };
+            let points: Vec<_> = faces.iter().filter_map(|&(_, face, _)| point(face)).collect();
+            let Some(first) = points.first().copied() else { continue };
+            let unwrap = |px: f64| px + ((first.0 - px) / width).round() * width;
+            let n = points.len() as f64;
+            let mid = (
+                points.iter().map(|p| unwrap(p.0)).sum::<f64>() / n,
+                points.iter().map(|p| p.1).sum::<f64>() / n,
+                points.iter().map(|p| p.2).sum::<f64>() / n,
+            );
+            let d2 = |p: &(f64, f64, f64, (u32, u32, u32))| {
+                let (dx, dy, dz) = (unwrap(p.0) - mid.0, p.1 - mid.1, p.2 - mid.2);
+                dx * dx + dy * dy + dz * dz
+            };
+            let mut best = first;
+            for p in &points[1..] {
+                if d2(p) < d2(&best) {
+                    best = *p;
+                }
+            }
+            let held: f64 = faces.iter().map(|f| f.2).sum();
+            if !(held > 0.0) {
+                continue;
+            }
+            let (x, y, z) = best.3;
+            scent.push(share(held));
+            sources.push(Source::Bloom { first: members.len() as u32, len: faces.len() as u32 });
+            members.extend(faces.iter().map(|&(slot, face, _)| (slot, face)));
             out.push(Beacon {
                 kind: BeaconKind::Flower,
-                x: ((f64::from(x) + 0.5) * v - nx as f64 * inset).rem_euclid(f64::from(c.width) * v),
-                z: (f64::from(z) + 0.5) * v - nz as f64 * inset,
-                y_m: (f64::from(y) + 0.5) * v - ny as f64 * inset,
+                x: best.0,
+                z: best.2,
+                y_m: best.1,
                 sky: view.sky_visibility(i64::from(x), y, z),
-                power: share(f.nectar).min(1.0),
+                power: share(held).min(1.0),
                 moving: false,
                 body: 0,
             });
         }
-        (out, scent, sources)
+        (out, scent, sources, members)
     }
 
     /// The static beacons as last built.

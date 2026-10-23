@@ -837,8 +837,51 @@ pub(crate) fn vine_patch(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64,
     vine_faces_within(view, fv, p, p, reach, |cf| spur_held(cf, phase))
 }
 
+/// **The flowers of the blooms `faces` belong to** (POLLINATION, Wrysk 2026-10-22: one bloom
+/// spans many faces and holds one pool): every face in flower holding nectar of each bloom
+/// ([`VineFace::bloom`] at the plant layer's [`cubarium_voxel_flora::FloraConfig::vine_bloom_side`]) any of
+/// `faces` is in, with its nectar; each bloom once, in the order its first face comes in
+/// `faces`. With every face its own bloom, the faces in `faces` that hold nectar.
+pub(crate) fn bloom_flowers(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<(VineFace, f64)> {
+    let side = fv.config.vine_bloom_side();
+    let mut seen: Vec<VineFace> = Vec::new();
+    let mut out = Vec::new();
+    for f in faces {
+        let b = f.bloom(side);
+        if seen.contains(&b) {
+            continue;
+        }
+        seen.push(b);
+        for slot in fv.cover.bloom_slots(f, side) {
+            if let Some(cf) = fv.cover.in_slot(slot)
+                && let Some(n) = spur_held(cf, SpurPhase::Flower)
+            {
+                out.push((cf.face, n));
+            }
+        }
+    }
+    out
+}
+
+/// The faces of `faces` one to a bloom (POLLINATION): the first of each, so a visit to them
+/// is one visit per bloom ([`cubarium_voxel_flora::Flora::visit_face`] visits the whole bloom).
+pub(crate) fn one_per_bloom(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<VineFace> {
+    let side = fv.config.vine_bloom_side();
+    let mut seen: Vec<VineFace> = Vec::new();
+    let mut out = Vec::new();
+    for f in faces {
+        let b = f.bloom(side);
+        if !seen.contains(&b) {
+            seen.push(b);
+            out.push(f);
+        }
+    }
+    out
+}
+
 /// The mouth's patch at a vine: `(the nearest face, its distance, the patch's whole stock)`.
-/// The first face scanned wins a tie.
+/// The first face scanned wins a tie. In flower the stock is the whole pool of every bloom
+/// the patch touches (POLLINATION, [`bloom_flowers`]).
 fn vine_patch_stock(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, phase: SpurPhase) -> Option<(VineFace, f64, f64)> {
     let patch = vine_patch(view, fv, p, reach, phase);
     let mut nearest: Option<&VineReach> = None;
@@ -848,7 +891,12 @@ fn vine_patch_stock(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
         }
     }
     let n = nearest?;
-    Some((n.face, n.d, patch.iter().map(|r| r.stock).sum()))
+    let total = if phase == SpurPhase::Flower {
+        bloom_flowers(fv, patch.iter().map(|r| r.face)).iter().map(|f| f.1).sum()
+    } else {
+        patch.iter().map(|r| r.stock).sum()
+    };
+    Some((n.face, n.d, total))
 }
 
 /// **The flowers one pollinator visit reaches** (VINE-C, Wrysk 2026-10-09: "one visit
@@ -983,21 +1031,25 @@ pub(crate) fn brushed_flowers(
     carried: Option<Bloom>,
 ) -> (Vec<VineFace>, Option<Bloom>) {
     let touching = vine_faces_touching(view, fv, now, shape, touch, |cf| cf.spur == SpurPhase::Flower);
+    // POLLINATION: pollen is carried from a bloom, not a face: faces of the bloom it came
+    // from bring nothing new, and a bloom it newly touches is visited once.
+    let side = fv.config.vine_bloom_side();
     let mut visited = Vec::new();
     let mut carries = carried;
     for &f in &touching {
         if body_face_gap(view, before, shape, f).is_some_and(|g| g <= touch) {
             continue;
         }
-        if carried.is_some_and(|b| b != Bloom::Vine(f)) {
+        let bloom = Bloom::Vine(f.bloom(side));
+        if carried.is_some_and(|b| b != bloom) {
             visited.push(f);
         }
-        carries = Some(Bloom::Vine(f));
+        carries = Some(bloom);
     }
     if carries.is_none() {
-        carries = touching.first().map(|&f| Bloom::Vine(f));
+        carries = touching.first().map(|&f| Bloom::Vine(f.bloom(side)));
     }
-    (visited, carries)
+    (one_per_bloom(fv, visited), carries)
 }
 
 /// The square of the `dir` face of the cell whose low corner is `(bx, by, bz)`, as

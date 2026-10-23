@@ -1109,6 +1109,49 @@ impl PerchKind {
     }
 }
 
+/// **The kinds of bloom a sip is booked to** (POLLINATION, the per-bloom sip ledger,
+/// [`FaunaLedger::sips_by_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SipKind {
+    Bloomcrown,
+    Lanternberry,
+    /// A latticevine bloom (one face, or a cluster of them: `VineConfig::cluster_m`).
+    Vine,
+    /// A stand of any other species holding nectar.
+    OtherStand,
+}
+
+impl SipKind {
+    pub const COUNT: usize = 4;
+    pub const ALL: [SipKind; SipKind::COUNT] = [SipKind::Bloomcrown, SipKind::Lanternberry, SipKind::Vine, SipKind::OtherStand];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SipKind::Bloomcrown => "bloomcrown",
+            SipKind::Lanternberry => "lanternberry",
+            SipKind::Vine => "vine",
+            SipKind::OtherStand => "other",
+        }
+    }
+}
+
+/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species.
+pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom) -> usize {
+    let kind = match bloom {
+        Bloom::Vine(_) => SipKind::Vine,
+        Bloom::Stand(site) => match fv.stand_at(site).map(|s| s.species) {
+            Some(cubarium_voxel_flora::Species::Bloomcrown) => SipKind::Bloomcrown,
+            Some(cubarium_voxel_flora::Species::Lanternberry) => SipKind::Lanternberry,
+            _ => SipKind::OtherStand,
+        },
+    };
+    kind.index()
+}
+
 /// The last bloom a body sipped from (F1 §3.7's seam, pollen carriage later).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Bloom {
@@ -3763,6 +3806,11 @@ pub struct FaunaLedger {
     /// **Flight** (F1): nectar sips by source, `[bloomcrown stand, latticevine face]`.
     #[serde(default)]
     pub sips_by_bloom: [u64; 2],
+    /// **The per-bloom sip ledger** (POLLINATION, 2026-10-22): nectar sips by the kind of bloom,
+    /// in [`SipKind::ALL`] order — `[bloomcrown, lanternberry, latticevine bloom, any other
+    /// stand]`.
+    #[serde(default)]
+    pub sips_by_kind: [u64; SipKind::COUNT],
     /// Landings by perch kind, in [`PerchKind::ALL`] order.
     #[serde(default)]
     pub landings_by_perch: [u64; 4],

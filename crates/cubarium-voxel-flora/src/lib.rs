@@ -2229,12 +2229,14 @@ impl SpeciesConfig {
             ],
             // F1 (predation-and-flight §3.7): the flower's nectar, paid from the reserve in
             // daylight. 1e-4 a second is about 2 % of a full-grown stand's gross income at
-            // full light (assimilation 0.004/s × foliage 1.2); the cap, 0.02, is 200 s of
-            // it and under a tenth of the reserve cap (0.3), so an unvisited flower costs
-            // the plant a bounded, small store. The mineral share 0.01 is half the
-            // bellwing's tissue mineral (0.02): a sip funds half its organic matter.
+            // full light (assimilation 0.004/s × foliage 1.2). The mineral share 0.01 is
+            // half the bellwing's tissue mineral (0.02): a sip funds half its organic matter.
+            // POLLINATION (Wrysk 2026-10-22, "lets do 2"): the cap is a quarter of the
+            // first 0.02, the lanternberry flower's 0.005 (50 s of the rate), so the
+            // bloomcrown is a rival to the fruiting flowers, not a free buffet
+            // (`design/7_Research/eco-waste-2026-10-22/report.md` §1 P2).
             nectar_per_s: 1e-4,
-            nectar_cap: 0.02,
+            nectar_cap: 0.005,
             nectar_mineral_fraction: 0.01,
             // Foliage states (Wrysk's picks 2026-10-08; the thresholds are start values):
             // browsed below 0.66 of capacity, stripped below 0.25.
@@ -3765,6 +3767,13 @@ impl FloraConfig {
     /// own input boundary).
     pub fn for_voxel_size(voxel_m: f64) -> FloraConfig {
         FloraConfig::default().rescaled_to(voxel_m)
+    }
+
+    /// **A latticevine bloom's side in voxels** on this config's grid (POLLINATION,
+    /// [`VineConfig::cluster_m`] over [`FloraConfig::voxel_m`]): what [`Face::bloom`] and
+    /// [`Cover::bloom_slots`] take. 1: every face its own flower.
+    pub fn vine_bloom_side(&self) -> u32 {
+        self.latticevine.cluster_side(self.voxel_m)
     }
 
     /// This config, authored on the reference 0.25 m voxel, expressed for `voxel_m`: the

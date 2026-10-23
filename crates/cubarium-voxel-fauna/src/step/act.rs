@@ -919,13 +919,18 @@ pub(super) fn flyer_sip(
     }
     // VINE-C (Wrysk 2026-10-09, option C): a sip at a vine draws on every open flower in the
     // mouth's reach, each in proportion to what it holds (the stock read above is their sum).
+    // POLLINATION (Wrysk 2026-10-22): and on the whole pool of each bloom those flowers are in.
     let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
         crate::Bloom::Stand(_) => Vec::new(),
-        crate::Bloom::Vine(_) => crate::flight::vine_patch(view, &flora.view(), p, reach, cubarium_voxel_flora::SpurPhase::Flower)
-            .into_iter()
-            .map(|r| r.face)
-            .collect(),
+        crate::Bloom::Vine(_) => {
+            let fv = flora.view();
+            let patch = crate::flight::vine_patch(view, &fv, p, reach, cubarium_voxel_flora::SpurPhase::Flower);
+            crate::flight::bloom_flowers(&fv, patch.into_iter().map(|r| r.face)).into_iter().map(|f| f.0).collect()
+        }
     };
+    // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
+    // nothing still is the species it was).
+    let kind = crate::sip_kind(&flora.view(), bloom);
     let taken = match bloom {
         crate::Bloom::Stand(site) => flora.take_stand_nectar(site, bite),
         crate::Bloom::Vine(_) => flora.take_nectar_patch(&sipped, bite),
@@ -941,6 +946,7 @@ pub(super) fn flyer_sip(
         crate::Bloom::Stand(_) => 0,
         crate::Bloom::Vine(_) => 1,
     }] += 1;
+    l.sips_by_kind[kind] += 1;
     // FLOWER-FRUIT (Wrysk 2026-10-09): a sip at a bloom other than the last it sipped at is
     // a pollinator's visit — it brings pollen from elsewhere — booked to the flowers it
     // came to, where the visits decide the fruit they set.
@@ -948,19 +954,29 @@ pub(super) fn flyer_sip(
     // VINE-C: at a vine the visit pollinates every open flower the body brushes — within
     // half its span (its wing disc) of where its mouth meets the wall — and every flower it
     // drank from.
-    if fauna.animals[i].last_bloom != Some(bloom) {
+    //
+    // POLLINATION: a vine bloom is many faces; the pollen came from the bloom, so sips across
+    // one bloom's faces are one visit, and the visit is booked once to each bloom brushed.
+    let named = match bloom {
+        crate::Bloom::Vine(face) => crate::Bloom::Vine(face.bloom(flora.view().config.vine_bloom_side())),
+        stand => stand,
+    };
+    if fauna.animals[i].last_bloom != Some(named) {
         match bloom {
             crate::Bloom::Stand(site) => {
                 flora.visit_stand(site);
             }
             crate::Bloom::Vine(face) => {
-                for f in crate::flight::pollinated_faces(view, &flora.view(), p, face, shape.r, &sipped) {
+                let fv = flora.view();
+                let brushed = crate::flight::pollinated_faces(view, &fv, p, face, shape.r, &sipped);
+                let visits = crate::flight::one_per_bloom(&fv, brushed);
+                for f in visits {
                     flora.visit_face(f);
                 }
             }
         }
     }
-    fauna.animals[i].last_bloom = Some(bloom);
+    fauna.animals[i].last_bloom = Some(named);
     swallow(fauna, i, Food::Nectar, taken);
     true
 }
