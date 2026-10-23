@@ -73,6 +73,8 @@ fn draw(
         let (gpu, renderer) = sink.renderer_parts();
         RenderCore::new(gpu, renderer)?
     };
+    // Terrain review judges shapes: no torus distance haze over the far laps.
+    core.set_torus_haze(0.0);
     let mut look = free_cam::app_look();
     look.sun = SunPath::March;
     let (gpu, renderer) = sink.renderer_parts();

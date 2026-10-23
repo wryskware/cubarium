@@ -274,8 +274,8 @@ pub fn open_closed_outlet(sim: &mut Sim) {
 fn report_seeding(world: &World, seeded: &habitat::Seeded, no_egg_bank: bool) {
     let st = seeded.settle;
     let wc = world.config().clone();
-    let lake = cubarium_voxel::hydrate::lake(world);
-    let above = cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(world), lake.level_y);
+    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(world);
+    let above = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
     eprintln!(
         "cubarium voxel: lake {:.2} m³ over {:.1} m², {:.1} m² visible, \
          {above} pool(s) above it, stream {:.4} m³/s",

@@ -147,9 +147,29 @@ pub struct Pool {
 /// on. Empty geometry when no basin has sky over the whole of its floor — a world with
 /// nowhere for open water to be.
 pub fn lake(world: &World) -> Pool {
-    let all = pools(world);
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    let all = pools_visible(world, &visibility);
+    lake_from_pools_visible(world, &all, &visibility)
+}
+
+/// Measure standing bodies and their lake together on one immutable world.
+pub fn lake_and_pools(world: &World) -> (Pool, Vec<Pool>) {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    let all = pools_visible(world, &visibility);
+    let lake = lake_from_pools_visible(world, &all, &visibility);
+    (lake, all)
+}
+
+/// Read the lake from pools already measured on this same, unchanged world.
+/// Keeps the bodies' order, including the original floating-point reduction order.
+pub fn lake_from_pools(world: &World, all: &[Pool]) -> Pool {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    lake_from_pools_visible(world, all, &visibility)
+}
+
+fn lake_from_pools_visible(world: &World, all: &[Pool], visibility: &crate::hollows::FloorVisibility) -> Pool {
     let Some(floor) = all.iter().map(|p| p.floor_y).min() else {
-        return read_pool(world, Vec::new());
+        return read_pool(world, Vec::new(), visibility);
     };
     let band = recipe_water(world).lake_floor_band;
     // **Every body at the cut, not one puddle of it.** A stepped beach holds its sheet in
@@ -159,11 +179,11 @@ pub fn lake(world: &World) -> Pool {
     // anywhere: the ring's pooled volume was unchanged. The lake is what the camera sees
     // down there, bar or no bar between its halves.
     let cells: Vec<usize> = all
-        .into_iter()
+        .iter()
         .filter(|p| p.floor_y <= floor + band)
-        .flat_map(|p| p.cells)
+        .flat_map(|p| p.cells.iter().copied())
         .collect();
-    read_pool(world, cells)
+    read_pool(world, cells, visibility)
 }
 
 /// Every body of **standing** water in the world that the sky can see, lowest floor
@@ -180,6 +200,11 @@ pub fn lake(world: &World) -> Pool {
 ///   makes every pool above it disappear. Standing water splits where the water does:
 ///   at the lip, where it stops resting and starts falling.
 pub fn pools(world: &World) -> Vec<Pool> {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    pools_visible(world, &visibility)
+}
+
+fn pools_visible(world: &World, visibility: &crate::hollows::FloorVisibility) -> Vec<Pool> {
     let c = world.config();
     let plane = c.width as usize * c.depth as usize;
     let n = c.cells();
@@ -212,20 +237,15 @@ pub fn pools(world: &World) -> Vec<Pool> {
             let i = body[k];
             k += 1;
             let (x, y, z) = c.coords(i);
-            let mut around: Vec<usize> = vec![
-                c.index(i64::from(x) + 1, y, z),
-                c.index(i64::from(x) - 1, y, z),
+            let around = [
+                Some(c.index(i64::from(x) + 1, y, z)),
+                Some(c.index(i64::from(x) - 1, y, z)),
+                c.index_at(i64::from(x), y, i64::from(z) + 1),
+                c.index_at(i64::from(x), y, i64::from(z) - 1),
+                i.checked_sub(plane),
+                (i + plane < n).then_some(i + plane),
             ];
-            // `z` wraps on a torus; a ring's walls stop it.
-            around.extend(c.index_at(i64::from(x), y, i64::from(z) + 1));
-            around.extend(c.index_at(i64::from(x), y, i64::from(z) - 1));
-            if i >= plane {
-                around.push(i - plane);
-            }
-            if i + plane < n {
-                around.push(i + plane);
-            }
-            for j in around {
+            for j in around.into_iter().flatten() {
                 if standing[j] && !seen[j] {
                     seen[j] = true;
                     body.push(j);
@@ -233,7 +253,7 @@ pub fn pools(world: &World) -> Vec<Pool> {
             }
         }
         body.sort_unstable();
-        let pool = read_pool(world, body);
+        let pool = read_pool(world, body, visibility);
         // A body with no open surface at all is under rock: drainage, not a pool.
         if !pool.surface_cells.is_empty() {
             out.push(pool);
@@ -245,7 +265,7 @@ pub fn pools(world: &World) -> Vec<Pool> {
 
 /// One body of standing water, read: its surface, what the camera makes of it, and how
 /// much it holds.
-fn read_pool(world: &World, cells: Vec<usize>) -> Pool {
+fn read_pool(world: &World, cells: Vec<usize>, visibility: &crate::hollows::FloorVisibility) -> Pool {
     let c = world.config();
     let plane = c.width as usize * c.depth as usize;
     let volume_m3 = cells.iter().map(|&i| world.free[i]).sum::<f64>() * c.voxel_volume();
@@ -273,7 +293,7 @@ fn read_pool(world: &World, cells: Vec<usize>) -> Pool {
         .iter()
         .filter(|&&i| {
             let (x, y, z) = c.coords(i);
-            crate::hollows::floor_is_visible(world, i64::from(x), y, z)
+            visibility.visible(x, y, z)
         })
         .count();
     let floor_y = cells.iter().map(|&i| c.coords(i).1).min().unwrap_or(0);
@@ -688,11 +708,13 @@ pub fn basins(world: &World) -> Vec<Basin> {
                 let cur = cells[k];
                 k += 1;
                 let (x, z) = (cur % w, cur / w);
-                let mut around = vec![((x + 1) % w, z), ((x + w - 1) % w, z)];
-                // `z` wraps on a torus; a ring's walls stop it.
-                around.extend(wrap.z(z as i64 + 1).map(|nz| (x, nz as usize)));
-                around.extend(wrap.z(z as i64 - 1).map(|nz| (x, nz as usize)));
-                for (nx, nz) in around {
+                let around = [
+                    Some(((x + 1) % w, z)),
+                    Some(((x + w - 1) % w, z)),
+                    wrap.z(z as i64 + 1).map(|nz| (x, nz as usize)),
+                    wrap.z(z as i64 - 1).map(|nz| (x, nz as usize)),
+                ];
+                for (nx, nz) in around.into_iter().flatten() {
                     let nc = nz * w + nx;
                     if comp[nc] == u32::MAX && void(y * plane + nc) {
                         comp[nc] = sid as u32;
@@ -748,6 +770,7 @@ pub fn basins(world: &World) -> Vec<Basin> {
     // has nothing lower anywhere, so it has no rim: it is the ring's own lake, and only
     // the inventory stops it.
     let mut out: Vec<Basin> = Vec::with_capacity(floors.len());
+    let mut above_seen = vec![false; sheet_cells.len()];
     for (b, &sid0) in floors.iter().enumerate() {
         let floor_y = sheet_low[sid0 as usize];
         let mut cells = sheet_cells[sid0 as usize].clone();
@@ -762,10 +785,13 @@ pub fn basins(world: &World) -> Vec<Basin> {
                 let up = i + plane;
                 if void(up) {
                     let sid = sheet_of[up];
-                    if !above.contains(&sid) {
+                    if !std::mem::replace(&mut above_seen[sid as usize], true) {
                         above.push(sid);
                     }
                 }
+            }
+            for &sid in &above {
+                above_seen[sid as usize] = false;
             }
             if above.is_empty() || above.iter().any(|&s| sheet_low[s as usize] < floor_y) {
                 break (y + 1) as u32;
@@ -2569,5 +2595,136 @@ mod tests {
             ((stored_off - stored_on) - (off.pore_m3 - on.pore_m3)).abs() < 1e-12,
             "the ground differs by the pore difference alone"
         );
+    }
+}
+
+#[cfg(test)]
+mod exact_geometry_tests {
+    use super::*;
+    use crate::{Config, Material, Topology};
+    use std::sync::Arc;
+
+    fn rock(topology: Topology) -> World {
+        let mut world = World::empty(Config {
+            width: 8, height: 8, depth: 4, topology,
+            landform: crate::recipe::Landform::Staged(crate::recipe::Recipe {
+                water: Water { lake_floor_band: 1, pool_min_fill: 0.25, min_pool_cells: 1, ..Water::DRY },
+                ..crate::recipe::Recipe::default()
+            }),
+            ..Config::default()
+        });
+        Arc::make_mut(&mut world.material).fill(Material::Rock);
+        for z in 0..4 {
+            for x in 0..8 {
+                carve(&mut world, x, z, 6, 8);
+            }
+        }
+        world
+    }
+
+    fn carve(world: &mut World, x: i64, z: u32, bottom: u32, top: u32) {
+        let c = world.config().clone();
+        for y in bottom..top {
+            Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Air;
+        }
+    }
+
+    fn wet(world: &mut World, x: i64, y: u32, z: u32) -> usize {
+        let i = world.config().index(x, y, z);
+        world.free[i] = 0.5;
+        i
+    }
+
+    #[test]
+    fn two_floors_keep_their_cells_and_spills() {
+        let mut world = rock(Topology::Torus);
+        carve(&mut world, 2, 1, 2, 6);
+        carve(&mut world, 5, 1, 4, 6);
+        let c = world.config().clone();
+        let list = basins(&world);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].floor_y, list[0].spill_y), (2, 8));
+        assert_eq!((list[1].floor_y, list[1].spill_y), (4, 6));
+        assert_eq!(list[1].cells, vec![c.index(5, 4, 1), c.index(5, 5, 1)]);
+        assert_eq!(list[0].cells.len(), 4 + 2 * 8 * 4);
+        let lo = wet(&mut world, 2, 2, 1);
+        let hi = wet(&mut world, 5, 4, 1);
+        let pools = pools(&world);
+        assert_eq!(pools.iter().map(|p| p.cells.clone()).collect::<Vec<_>>(), vec![vec![lo], vec![hi]]);
+        assert_eq!(pools[0].volume_m3, 0.5 * c.voxel_volume());
+        assert_eq!(lake_from_pools(&world, &pools), lake(&world));
+    }
+
+    #[test]
+    fn roofed_bowl_is_a_basin_without_an_open_pool() {
+        let mut world = rock(Topology::Torus);
+        carve(&mut world, 2, 1, 2, 4);
+        wet(&mut world, 2, 2, 1);
+        wet(&mut world, 2, 3, 1);
+        let list = basins(&world);
+        assert_eq!((list[0].floor_y, list[0].spill_y, list[0].cells.len()), (2, 4, 2));
+        assert!(!open_to_sky(&world, &list[0]));
+        assert!(pools(&world).is_empty());
+        assert!(lake(&world).cells.is_empty());
+    }
+
+    #[test]
+    fn a_basin_and_pool_join_across_both_torus_seams() {
+        let mut world = rock(Topology::Torus);
+        let mut expected = Vec::new();
+        for z in [0, 3] {
+            for x in [0, 7] {
+                carve(&mut world, x, z, 2, 6);
+                expected.push(wet(&mut world, x, 2, z));
+            }
+        }
+        expected.sort_unstable();
+        let list = basins(&world);
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].floor_y, list[0].spill_y, list[0].cells.len()), (2, 8, 16 + 64));
+        let pools = pools(&world);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].cells, expected);
+        assert_eq!(pools[0].surface_cells, expected);
+    }
+
+    #[test]
+    fn stepped_beach_collects_every_body_at_the_cut_in_pool_order() {
+        let mut world = rock(Topology::Torus);
+        let band = recipe_water(&world).lake_floor_band;
+        let mut expected = Vec::new();
+        for (x, floor) in [(1, 2), (3, 2), (5, 2 + band)] {
+            carve(&mut world, x, 1, floor, 6);
+            expected.push(wet(&mut world, x, floor, 1));
+        }
+        carve(&mut world, 7, 1, 3 + band, 6);
+        wet(&mut world, 7, 3 + band, 1);
+        let list = pools(&world);
+        assert_eq!(list.len(), 4);
+        let lake = lake_from_pools(&world, &list);
+        assert_eq!(lake.cells, expected);
+        assert_eq!(lake.visible_cells, 3);
+        assert_eq!(lake.volume_m3, 1.5 * world.config().voxel_volume());
+    }
+
+    #[test]
+    fn visibility_recurrence_matches_each_nearer_column_at_every_height() {
+        for topology in [Topology::Ring, Topology::Torus] {
+            let mut world = rock(topology);
+            for z in 0..4 {
+                for x in 0..8 {
+                    let top = 1 + (x as u32 * 3 + z * 5) % 7;
+                    carve(&mut world, x, z, top, 8);
+                }
+            }
+            let visibility = crate::hollows::FloorVisibility::new(&world);
+            for z in 0..4 {
+                for x in 0..8 {
+                    for y in 0..8 {
+                        assert_eq!(visibility.visible(x, y, z), crate::hollows::floor_is_visible(&world, i64::from(x), y, z), "{topology:?} ({x},{y},{z})");
+                    }
+                }
+            }
+        }
     }
 }
