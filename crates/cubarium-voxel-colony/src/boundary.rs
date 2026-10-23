@@ -310,7 +310,7 @@ impl ColonyParam<'_, '_> {
         };
         stands
             .iter()
-            .filter(|(stand, site)| flora.view().stand_at(*site).is_some_and(|s| s.id == *stand))
+            .filter(|(stand, site)| crate::jobs::fell::target(flora, *stand, *site))
             .filter(|(stand, site)| {
                 let kind = crate::DesignationKind::Fell {
                     stand: *stand,

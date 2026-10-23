@@ -3,8 +3,8 @@
 //!
 //! A [`DesignationKind::Fell`] names one stand and the site it is rooted on. The job's machine:
 //! 1. **`Travel`** to the stand's site along the route;
-//! 2. **`Work`** there for `wood_meat.fell_s` (a stand already gone skips the work: the op's
-//!    refusal closes the designation), then a `Fell` op;
+//! 2. **`Work`** there for `wood_meat.fell_s`, then a `Fell` op (an invalid target closes
+//!    the job before travel or work);
 //! 3. **`Await`** its receipt, and it is done.
 //!
 //! At Commit the stand is split **once** (`Flora::fell_stand`): its wood leaves the plants as
@@ -30,15 +30,16 @@ use crate::ColonyState;
 /// Whether this job plans and commits.
 pub const READY: bool = true;
 
-/// **The brush's fell target** (BRUSH-TARGET): `stand` still stands on `site` and is not a
-/// ground cover ([`cubarium_voxel_flora::SpeciesConfig::ground_cover`], the role, never a name).
+/// **The brush's fell target** (BRUSH-TARGET): `stand` still stands on `site` and carries
+/// [`cubarium_voxel_flora::SpeciesConfig::fellable`], the role, never a name.
 /// Target-only: no colonist, store room or route is weighed — assignment's output gate
 /// ([`crate::assign`]'s `output_open`) still decides who can take the order.
 pub fn target(flora: &Flora, stand: u64, site: Site) -> bool {
     flora
         .view()
-        .stand_at(site)
-        .is_some_and(|s| s.id == stand && !flora.config().species(s.species).ground_cover)
+        .stands_on(site)
+        .iter()
+        .any(|s| s.id == stand && flora.config().species(s.species).fellable)
 }
 
 /// The input stands whose fell output gate accepts at least one current colonist.
@@ -91,15 +92,12 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         out.push(Out::Job(next));
         out.push(Out::Request(Request::Fell { stand }));
     };
-    let standing = f.flora.view().stand_at(site).is_some_and(|s| s.id == stand);
+    if job.phase != Phase::Await && !target(f.flora, stand, site) {
+        out.push(Out::Done);
+        return;
+    }
     match job.phase {
         Phase::Travel => {
-            if !standing {
-                // Gone (eaten, died, felled): the op's refusal closes the designation.
-                out.push(Out::Hold(Actions::REST));
-                fell(out);
-                return;
-            }
             let goal = Goal { key: GoalKey::Site(site), at: crate::jobs::butcher::site_at(site, f.voxel_m), reach_m: reach };
             match crate::jobs::arrive(f, body, &goal, reach, crate::jobs::Spot::Point(goal.at)) {
                 Travel::Arrived => {
@@ -122,7 +120,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             out.push(Out::Hold(Actions::REST));
             let mut next = job;
             next.progress += 1.0 / f64::from(TICK_HZ);
-            if !standing || next.progress + 1e-9 >= knobs.wood_meat.fell_s {
+            if next.progress + 1e-9 >= knobs.wood_meat.fell_s {
                 fell(out);
             } else {
                 out.push(Out::Job(next));
@@ -171,6 +169,10 @@ pub(crate) fn commit_fell(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         done(cx.state, stand, true);
         return Outcome::Rejected(Reject::TargetGone);
     };
+    if !target(cx.flora, stand, site) {
+        done(cx.state, stand, true);
+        return Outcome::Rejected(Reject::TargetGone);
+    }
     let v = cx.world.config().voxel_m;
     let at = crate::jobs::butcher::site_at(site, v);
     if !cx.in_reach(op.colonist, at) {

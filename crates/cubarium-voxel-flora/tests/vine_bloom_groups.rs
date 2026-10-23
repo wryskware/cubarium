@@ -180,7 +180,6 @@ fn blooms_hold_about_the_target_whatever_the_cover_density() {
 /// other cover, is one bloom holding none of the block's faces. It sits across the root
 /// cube's middle row (`y` 6..=9 around 8), where a cut fixed in space would part it.
 #[test]
-#[ignore = "fails at 038474d5: the box split at y = 8 parts the isolated 19-face patch into two blooms (POLLINATION-2-TESTS finding)"]
 fn a_small_isolated_patch_is_one_bloom_even_beside_a_big_cover() {
     let world = wall_world(18, 16);
     let mut flora = layer(30.0, 4.0);

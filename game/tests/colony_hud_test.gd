@@ -96,7 +96,10 @@ func _initialize() -> void:
 	test_log_lifecycle()
 	test_pass_reasons()
 	test_dev_box()
+	test_stand_zero_pick()
+	test_one_line_per_edit()
 	await test_hud_routing()
+	await test_hud_one_line_per_edit()
 	if failures == 0:
 		print("colony_hud_test: all passed")
 	else:
@@ -220,6 +223,59 @@ func test_crown_pick_names_its_stand() -> void:
 	check(not plain.get("colony", {}).has("stands"), "no stand picked: no stands key (%s)" % str(plain))
 
 
+## ORDERS-UI-LIVE-5: stand id 0 is a real stand (capture 4 pressed on Vaulttree 0): the press
+## asks `jobs_at` with stand 0, and the stroke names stand 0 in `stands`.
+func test_stand_zero_pick() -> void:
+	var s := FakeSession.new()
+	s.replies["jobs_at"] = {"jobs": ["fell"], "target": "stand", "species": "Vaulttree"}
+	var p := FakePicker.new()
+	var b := make_brush(p, s)
+	p.now = {"cell": Vector3i(108, 38, 30), "animal": -1, "stand": 0, "face": 0, "kind": 2, "sky": false}
+	check(b.press(Vector2(400, 400)) == Brush.State.PAINTING and b.kind == "fell", "stand 0: one job (fell) paints at once")
+	var asked: Array = s.queries[0] if not s.queries.is_empty() else ["", {}]
+	check(asked[0] == "jobs_at" and int(asked[1].get("stand", -1)) == 0, "stand 0: jobs_at asked with stand 0 (%s)" % str(asked))
+	p.now = {"cell": Vector3i(108, 37, 30), "animal": -1, "stand": 0, "face": 0, "kind": 2, "sky": false}
+	b.sample()
+	var sent := b.release(Vector2(420, 400))
+	check(sent.get("colony", {}).get("stands", []) == [0], "stand 0: the stroke names stand 0 (%s)" % str(sent))
+	check(b.last_reply is Dictionary and b.last_state == "ready", "stand 0: the stroke's reply is taken (%s, %s)" % [str(b.last_reply), b.last_state])
+
+
+## ORDERS-UI-LIVE-5: one log line per edit. A fell stroke that made three orders says "Marked 3"
+## once, not "Marked 1" three times; its "mark is down" waits until all three are down and is
+## said once; an order of another edit keeps its own lines.
+func test_one_line_per_edit() -> void:
+	var flying := func(id: int, cells: int) -> Dictionary:
+		return {"id": id, "kind": "fell", "status": "open", "by": null, "cells": cells, "blocked": null, "priority": 3,
+			"at": [float(id), 5.0, 6.0], "not_delivered": {"reason": "en_route", "eta_tick": 100, "eta_s": 2.0,
+			"from": [0.0, 0.0, 0.0], "launched_tick": 60}, "interrupted": null, "refused": []}
+	var down := func(d: Dictionary) -> Dictionary:
+		var x: Dictionary = d.duplicate(true)
+		x["not_delivered"] = null
+		return x
+	var edit_of := {80: 80, 81: 80, 82: 80}
+	var said := {}
+	var base := {"designations": [], "colonists": []}
+	var a := {"designations": [flying.call(80, 1), flying.call(81, 1), flying.call(82, 1), flying.call(90, 4)], "colonists": []}
+	var made: Array = Log.group(Log.diff(base, a), edit_of, a, said)
+	check(_keys(made) == ["made", "made"], "edit: three orders of one edit and one of another make two lines (%s)" % str(_keys(made)))
+	if made.size() == 2:
+		check(int(made[0]["count"]) == 3 and int(made[0]["designation"]) == 80, "edit: the edit's line counts its three orders (%s)" % str(made[0]))
+		check(int(made[1]["count"]) == 4 and int(made[1]["designation"]) == 90, "edit: the other order keeps its own line (%s)" % str(made[1]))
+	# Two of the three land: nothing yet for the edit.
+	var b := {"designations": [down.call(a["designations"][0]), down.call(a["designations"][1]), a["designations"][2], a["designations"][3]], "colonists": []}
+	check(Log.group(Log.diff(a, b), edit_of, b, said).is_empty(), "edit: no line while one of its marks is still en route")
+	# The last lands: one line for the edit.
+	var c := {"designations": [b["designations"][0], b["designations"][1], down.call(a["designations"][2]), a["designations"][3]], "colonists": []}
+	var landed: Array = Log.group(Log.diff(b, c), edit_of, c, said)
+	check(_keys(landed) == ["delivered"] and int(landed[0]["count"]) == 3, "edit: one 'mark is down' line when all three are down (%s)" % str(landed))
+	# Taken is about a colonist and one order: not folded.
+	var t: Dictionary = c["designations"][0].duplicate(true)
+	t["by"] = 9001
+	var e := {"designations": [t, c["designations"][1], c["designations"][2], c["designations"][3]], "colonists": []}
+	check(_keys(Log.group(Log.diff(c, e), edit_of, e, said)) == ["taken"], "edit: a colonist taking one order keeps its line")
+
+
 func test_release_inside_ring() -> void:
 	var s := FakeSession.new()
 	s.replies["jobs_at"] = fixture("reply_jobs_at_tree.json")
@@ -275,7 +331,7 @@ func test_ring_segments() -> void:
 
 # --- the log and the marks -------------------------------------------------------------------
 
-## Orders 57 to 60 are interrupted, impossible, refused and not delivered in the fixture: four
+## Orders 57 to 60 exercise interrupted, impossible, refused and not delivered: four
 ## mark states, and four different log keys when each case arises.
 func test_four_states() -> void:
 	var r: Dictionary = fixture("reply_colony.json")
@@ -283,6 +339,9 @@ func test_four_states() -> void:
 	var states := {}
 	for d in r["designations"]:
 		var id := int(d["id"])
+		if id == 58:
+			# HUD-WAITING: the fixture's waiting reason no longer exercises impossible.
+			d["blocked"] = "unreachable"
 		if want.has(id):
 			states[id] = Log.order_state(d)
 			check(states[id] == want[id], "mark: order %d is %s (%s)" % [id, want[id], states[id]])
@@ -420,6 +479,42 @@ func test_hud_routing() -> void:
 	check(hud.escape() and not hud.brush.armed, "hud: Esc disarms")
 	check(not hud.tool_input(button(MOUSE_BUTTON_LEFT, true, Vector2(900, 900))), "hud: unarmed, a press on nothing is the view's")
 	await check_badge_clear(hud)
+	hud.queue_free()
+
+
+## ORDERS-UI-LIVE-5: through the HUD: a fell stroke whose reply names three orders, then the
+## colony read showing them, puts one "Marked 3" line in the log (capture 4: 5+ identical lines).
+func test_hud_one_line_per_edit() -> void:
+	var s := FakeSession.new()
+	s.replies["jobs_at"] = {"jobs": ["fell"], "target": "stand", "species": "Vaulttree"}
+	s.replies["summary"] = {"voxel_m": 0.125, "width": 512}
+	s.replies["colony"] = {"designations": [], "colonists": []}
+	s.edit_reply = {"ok": true, "id": 80, "count": 3, "error": null, "ids": [80, 81, 82]}
+	var v := FakeView.new()
+	var hud = HudScene.instantiate()
+	root.add_child(hud)
+	await process_frame
+	hud.setup(s, v)
+	hud.set_active(true)
+	hud.refresh()
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_B
+	key.pressed = true
+	hud.tool_key(key)
+	v.picker.now = {"cell": Vector3i(108, 38, 30), "animal": -1, "stand": 0, "face": 0, "kind": 2, "sky": false}
+	hud.tool_input(button(MOUSE_BUTTON_LEFT, true, Vector2(300, 300)))
+	hud.tool_input(button(MOUSE_BUTTON_LEFT, false, Vector2(300, 300)))
+	check(s.edits.size() == 1 and s.edits[0]["colony"]["kind"] == "fell", "hud edit: the fell stroke is sent (%s)" % str(s.edits))
+	var rows := []
+	for id in [80, 81, 82]:
+		rows.append({"id": id, "kind": "fell", "status": "open", "by": null, "cells": 1, "blocked": null, "priority": 3,
+			"at": [float(id), 5.0, 6.0], "not_delivered": {"reason": "en_route", "eta_tick": 100, "eta_s": 2.0,
+			"from": [0.0, 0.0, 0.0], "launched_tick": 60}, "interrupted": null, "refused": []})
+	s.replies["colony"] = {"designations": rows, "colonists": []}
+	var before: int = hud.entries.size()
+	hud.refresh()
+	var made: Array = hud.entries.slice(before).filter(func(e): return e["key"] == "made")
+	check(made.size() == 1 and int(made[0]["count"]) == 3, "hud edit: one 'Marked 3' line for the edit (%s)" % str(hud.entries.slice(before)))
 	hud.queue_free()
 
 

@@ -6,6 +6,8 @@
 //! counted by material; water in m³. No sum mixes units.
 //!
 //! - `granted_in`: dev grants (a god tool's stock, an explicit external source);
+//! - `landed_in`: what a landing brought with it (LANDING-PROVISIONS: the party's meals), an
+//!   import from off the world, kept apart from the dev grants;
 //! - `from_flora`, `to_flora`: the plants' `colony_*_out` and `colony_*_in`;
 //! - `eaten_out`: what colonists ate from colony stock (the animals' `swallowed_colony`);
 //! - `burned_out`: an explicit sink, for fuel (J-CRAFT);
@@ -37,6 +39,9 @@ fn add(a: &mut Taken, b: Taken) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ColonyLedger {
     pub granted_in: Taken,
+    /// LANDING-PROVISIONS: a landing's provisions (module note). A save from before it reads 0.
+    #[serde(default)]
+    pub landed_in: Taken,
     pub from_flora: Taken,
     pub to_flora: Taken,
     pub eaten_out: Taken,
@@ -66,6 +71,10 @@ impl ColonyLedger {
         add(&mut self.granted_in, t);
     }
 
+    pub fn landed(&mut self, t: Taken) {
+        add(&mut self.landed_in, t);
+    }
+
     pub fn from_flora(&mut self, t: Taken) {
         add(&mut self.from_flora, t);
     }
@@ -84,11 +93,11 @@ impl ColonyLedger {
 
     /// What the colony should hold, organic, mineral and energy: in less out.
     pub fn expected(&self) -> Taken {
-        let (g, f, t, e, b) = (self.granted_in, self.from_flora, self.to_flora, self.eaten_out, self.burned_out);
+        let (g, f, t, e, b, l) = (self.granted_in, self.from_flora, self.to_flora, self.eaten_out, self.burned_out, self.landed_in);
         Taken {
-            organic: g.organic + f.organic - t.organic - e.organic - b.organic,
-            mineral: g.mineral + f.mineral - t.mineral - e.mineral - b.mineral,
-            energy: g.energy + f.energy - t.energy - e.energy - b.energy,
+            organic: g.organic + l.organic + f.organic - t.organic - e.organic - b.organic,
+            mineral: g.mineral + l.mineral + f.mineral - t.mineral - e.mineral - b.mineral,
+            energy: g.energy + l.energy + f.energy - t.energy - e.energy - b.energy,
         }
     }
 

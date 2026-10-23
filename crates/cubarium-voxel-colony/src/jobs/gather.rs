@@ -235,6 +235,16 @@ pub(crate) fn open(f: &Ctx<'_>, state: &crate::ColonyState, routes: &crate::rout
     trip(&frozen, sites, [b.pose.x, b.pose.y_m, b.pose.z], b, held(seat), h).is_some()
 }
 
+/// LANDING-PROVISIONS: whether the trip a gather of `kind` offers `seat` now is for fruit (food;
+/// [`open`]'s trip, which tries fruit before dead wood).
+pub(crate) fn fruit_trip(f: &Ctx<'_>, state: &crate::ColonyState, routes: &crate::route::RouteCache, kind: &DesignationKind, seat: &Seat) -> bool {
+    let DesignationKind::Gather { sites } = kind else { return false };
+    let Ok(h) = hands(seat) else { return false };
+    let frozen = Frozen { cx: f, state, routes };
+    let b = &seat.body;
+    trip(&frozen, sites, [b.pose.x, b.pose.y_m, b.pose.z], b, held(seat), h).is_some_and(|(food, _)| food == BioFood::Fruit)
+}
+
 /// The designation's sites, while it is a gather.
 fn sites<'a>(f: &'a Frozen<'_>, me: &Seat) -> Option<&'a [Site]> {
     match f.state.designations.get(me.job.designation?).map(|d| &d.kind) {
