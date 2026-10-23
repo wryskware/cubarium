@@ -72,7 +72,7 @@ def main():
             spec = common | dict(quick=True, mem_gb=12, est_h=.2, timeout_h=.25,
                 out=str(out / 'checks'),
                 argv=['python3', '{lab}/snaprun.py', '--repo', str(tree), '--commit', sha,
-                      '--slots', '{lab}/../slots', '--seed', str(tree / 'target'), '--profile', 'debug',
+                      '--slots', '/build/labd/slots', '--seed', str(tree / 'target'), '--profile', 'debug',
                       '--out', '{out}/verification', '--', 'bash', str(scripts / 'checks.sh'), '{out}/verification'],
                 files={str(scripts / 'checks.sh'): '{job}/inputs/checks.sh'},
                 done_marker='verification/DONE')

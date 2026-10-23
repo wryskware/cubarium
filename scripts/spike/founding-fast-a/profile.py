@@ -25,7 +25,8 @@ def dump(path, data):
 
 def build(a):
     """Share one serialized build/check result across the two independent jobs."""
-    root = a.snaprun.parent.parent
+    # Remote {lab} is <host.root>/tools; retain eidolon's configured staging root.
+    root = a.snaprun.resolve().parent.parent
     build_root = root / "founding-fast-a-profile-build" / a.commit
     build_root.mkdir(parents=True, exist_ok=True)
     with (root / "founding-fast-a-build.lock").open("w") as lock:

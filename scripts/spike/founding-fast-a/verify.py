@@ -20,7 +20,10 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     result = dict(base=a.base, tip=a.tip, complete=False, binaries={}, source_archives={})
     try:
-        root = a.snaprun.parent.parent
+        # This driver is desktop-only; {lab} names repo scripts, not the build cache.
+        root = Path('/build/labd').resolve(strict=True)
+        trees = root / 'founding-fast-a-instrumented-trees' / a.tip[:16]
+        result['build_root'] = str(root)
         with (root / 'founding-fast-a-build.lock').open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for arm, sha, source in (('base', a.base, a.base_source), ('tip', a.tip, a.tip_source)):
@@ -29,7 +32,7 @@ def main():
                 result['source_archives'][arm] = dict(commit=sha, sha256=hashlib.sha256(source.read_bytes()).hexdigest())
                 binary = build_out / 'artifact' / 'voxel_census'
                 command = [sys.executable, str(a.snaprun), '--commit', sha, '--source-tar', str(source),
-                           '--trees', str(a.out / 'instrumented-trees'), '--target-dir', str(root / 'target'),
+                           '--trees', str(trees), '--target-dir', str(root / 'target'),
                            '--profile', 'release', '--artifact', 'voxel_census=release/examples/voxel_census',
                            '--out', str(build_out), '--', 'bash', str(a.build_script), str(build_out)]
                 with (build_out / 'snaprun.log').open('w') as log:
@@ -39,12 +42,12 @@ def main():
             hooks = [json.loads((a.out / 'builds' / arm / 'instrumentation.json').read_text()) for arm in ('base', 'tip')]
             if hooks[0]['hook_sha256'] != hooks[1]['hook_sha256']:
                 raise RuntimeError('measurement instrumentation differs between arms')
-        a.tree = a.out / 'instrumented-trees' / a.tip[:16]
+        a.tree = trees / a.tip[:16]
         config_hashes = {}
         for path in ('config/desktop/terrarium.toml', 'config/desktop/terrarium-d72.toml',
                      'config/desktop/terrarium-d96.toml', 'config/desktop/terrarium-wide.toml',
                      'config/desktop/voxel.toml', 'config/tachyon/voxel.toml', 'config/desktop/terrarium-512.toml'):
-            hashes = [hashlib.sha256((a.out / 'instrumented-trees' / sha[:16] / path).read_bytes()).hexdigest()
+            hashes = [hashlib.sha256((trees / sha[:16] / path).read_bytes()).hexdigest()
                       for sha in (a.base, a.tip)]
             if hashes[0] != hashes[1]:
                 raise RuntimeError(f'base/tip configs differ: {path}')
