@@ -54,6 +54,40 @@ def quick_limit_reason(task, elapsed_s):
 TOOLS = ("taskwrap.py", "snaprun.py", "census_resume.py", "transfer.py")
 
 
+def parse_probe(text):
+    """A remote probe's `word value` lines: `l3` CPU lists become groups, `busy ticks clk secs` the
+    cores busy over the sample, numbers become numbers, anything else stays a string."""
+    info = dict(up=True, groups=[])
+    for line in text.splitlines():
+        word, _, value = line.partition(" ")
+        if word == "l3":
+            cpus = set()
+            for part in value.split(","):
+                a, _, b = part.partition("-")
+                cpus.update(range(int(a), int(b or a) + 1))
+            info["groups"].append(sorted(cpus))
+        elif word in ("nproc", "mem"):
+            info[word] = int(value or 0)
+        elif word == "load":
+            info[word] = float(value or 0)
+        elif word == "busy":
+            try:
+                ticks, clk, secs = (float(x) for x in value.split())
+                info[word] = max(0.0, ticks / clk / secs)
+            except (ValueError, ZeroDivisionError):
+                pass
+        else:
+            info[word] = value
+    return info
+
+
+def outside_threads(info, mine):
+    """Threads busy outside labd: measured busy cores minus labd's declared threads, or loadavg
+    minus them when the probe had no CPU sample."""
+    measured = info["busy"] if "busy" in info else info.get("load", 0)
+    return max(0.0, measured - mine)
+
+
 def unit_name(job, task):
     return re.sub(r"[^A-Za-z0-9_.-]", "-", f"lab-{job}-{task}")[:200]
 
@@ -152,28 +186,20 @@ class Daemon:
     def probe(self, host):
         """Seconds-long: reachability, home, load, L3 groups (this host's own sysfs), linger."""
         transport = self.transports[host.name]
+        # Busy CPU over PROBE_CPU_S (user nice system irq softirq steal, as `external_cpu`): loadavg
+        # also counts threads asleep in the kernel, so a device poller read as 2.5 busy threads and
+        # held every 12-thread task off an idle eidolon for hours (openrgb, 2026-10-23).
+        busy = "awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat"
         script = ('echo "home $HOME"; echo "nproc $(nproc)"; '
                   'echo "load $(cut -d" " -f1 /proc/loadavg)"; '
                   'echo "mem $(awk \'/MemAvailable/ {print $2}\' /proc/meminfo)"; '
+                  f'a=$({busy}); sleep {self.PROBE_CPU_S}; b=$({busy}); '
+                  f'echo "busy $((b - a)) $(getconf CLK_TCK) {self.PROBE_CPU_S}"; '
                   'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
         done = transport.run(script, timeout=20)
         if done.returncode:
             return dict(up=False, error=done.stderr.strip()[-300:])
-        info = dict(up=True, groups=[])
-        for line in done.stdout.splitlines():
-            word, _, value = line.partition(" ")
-            if word == "l3":
-                cpus = set()
-                for part in value.split(","):
-                    a, _, b = part.partition("-")
-                    cpus.update(range(int(a), int(b or a) + 1))
-                info["groups"].append(sorted(cpus))
-            elif word in ("nproc", "mem"):
-                info[word] = int(value or 0)
-            elif word == "load":
-                info[word] = float(value or 0)
-            else:
-                info[word] = value
+        info = parse_probe(done.stdout)
         if host.launcher == "auto":
             works, detail = systemd_user_works(transport)
             info["launcher"] = "systemd" if works else "setsid"
@@ -191,7 +217,7 @@ class Daemon:
                 host.root = info["home"] + host.root[1:]
             mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
                                             host.name), self.clock())
-            host.external_threads = max(0.0, info.get("load", 0) - mine)
+            host.external_threads = outside_threads(info, mine)
             if "launcher" in info:
                 launcher = self.launchers[host.name]
                 if launcher.name != info["launcher"]:
@@ -219,6 +245,7 @@ class Daemon:
             elif not future and (force or self._due(f"probe:{host.name}", self.inv.get("probe_s", 300))):
                 self.probes[host.name] = self.pool.submit(self.probe, host)
 
+    PROBE_CPU_S = 3    # remote probe's busy-CPU sample
     PROC_STAT = "/proc/stat"
     LAB_CGROUPS = "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/lab-*.service/cpu.stat"
 
