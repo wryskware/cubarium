@@ -677,13 +677,15 @@ pub struct HostedStats {
 /// figures) and the weather. `free_*`: the render core's passes (primary, of it raster/shade/
 /// extra on the mesh path, water, flag, refine, plants, figures, atmos, particles, bloom,
 /// resolve) and the particles' CPU preparation and upload. APP-PERF-4K: then the fixed view's
-/// sky and sun, its figures alone and its bloom.
-pub const PASS_NAMES: [&str; 25] = [
+/// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
+/// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
+/// its pass over the listed pixels (their sum is `free_water`).
+pub const PASS_NAMES: [&str; 29] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
-    "fixed_bloom",
+    "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
 ];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
@@ -1408,6 +1410,10 @@ impl Shared {
                         t.atmos, t.particles, t.bloom, t.resolve, t.particle_prep, t.particle_upload,
                     ];
                     for (acc, ms) in s.passes[7..].iter_mut().zip(each) {
+                        *acc += ms;
+                    }
+                    let water = [t.water_build, t.water_raster - t.water_build, t.water - t.water_raster - t.water_extra, t.water_extra];
+                    for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
                         *acc += ms;
                     }
                     s.pass_free_n += 1;
