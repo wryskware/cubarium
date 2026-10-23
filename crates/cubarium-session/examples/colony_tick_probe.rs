@@ -13,8 +13,15 @@
 //! ```text
 //! cargo run --release -p cubarium-session --features profile --example colony_tick_probe -- \
 //!     config=config/desktop/terrarium-512.toml seed=7 [ring=1] [zc=0] [n=3] [ticks=2500] \
-//!     [wall_s=9000] [threads=N] [hold_s=0] [size=W,H,D]
+//!     [wall_s=9000] [threads=N] [hold_s=0] [size=W,H,D] [dump=N]
 //! ```
+//!
+//! `dump=N` (WRAP-APP-4) also designates an `N` × `N` dump by the landing, as slices from two
+//! cells under the landing column's top to three over it (uneven ground: each column takes its
+//! loads in the slice over its own top, and a dump rises a course at a time): dug soil goes to
+//! a dump designation, never a store (`jobs::dig::start_delivery`); with none, the digger sets
+//! each load down and the dig waits `no_store_room` for ever. `dump_valid` in the landing line
+//! counts the slices' cells a load could take now (air over solid ground).
 //!
 //! `hold_s` sleeps that long after the landing line, before the first tick after it, so a
 //! profiler can attach to the process for that tick.
@@ -118,10 +125,32 @@ fn main() -> anyhow::Result<()> {
     let e = Instant::now();
     let dug = colony_edit_value(&mut sim, &dig);
     let dig_ms = e.elapsed().as_secs_f64() * 1e3;
+    let dump_n: i64 = arg(&args, "dump").map_or(0, |s| s.parse().unwrap());
+    let mut dumps = Vec::new();
+    let mut dump_valid = 0u32;
+    if dump_n > 0 {
+        let (x0, dz0) = (7i64, (i64::from(zc) + 7).rem_euclid(d));
+        for y in land_y.saturating_sub(2).max(1)..=land_y + 3 {
+            let cmd = json!({"colony": {"op": "designate", "kind": "dump", "box": {"x": [x0, dump_n], "y": [y, y], "z": [dz0, dump_n]}, "layer": "slice", "face": [0, 1, 0], "instant": true}});
+            let reply = colony_edit_value(&mut sim, &cmd);
+            dumps.push(json!({"cmd": cmd, "reply": reply}));
+        }
+        let view = sim.world().view();
+        for x in x0..x0 + dump_n {
+            for k in 0..dump_n {
+                let z = (dz0 + k).rem_euclid(d) as u32;
+                for y in land_y.saturating_sub(2).max(1)..=land_y + 3 {
+                    if !view.material_at(x, y, z).is_solid() && view.material_at(x, y - 1, z).is_solid() {
+                        dump_valid += 1;
+                    }
+                }
+            }
+        }
+    }
     let ids: Vec<u64> = dug.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     let colonist_ids: Vec<u64> = colony::colonists(sim.fauna()).into_iter().map(|(id, _)| id).collect();
     println!("{}", json!({"event": "landed", "tick": sim.world().tick(), "spawn": spawn, "spawn_reply": landed, "spawn_ms": land_ms,
-                          "dig": dig, "dig_reply": dug, "dig_ms": dig_ms, "colonists": colonist_ids, "pid": std::process::id()}));
+                          "dig": dig, "dig_reply": dug, "dig_ms": dig_ms, "dumps": dumps, "dump_valid": dump_valid, "colonists": colonist_ids, "pid": std::process::id()}));
     if hold_s > 0.0 {
         std::thread::sleep(Duration::from_secs_f64(hold_s));
     }

@@ -9,7 +9,12 @@ extends SceneTree
 ## camera and that the fixed view is refused there (`free_only`; `set_free_camera(false)` keeps
 ## it free). Then, looking straight down, picks the top of corner column (0, 0) from beside it
 ## and from across the x seam, the z seam and the corner: each pick must name the same cell.
-## Then lands colonists by the corner and digs the top of a 4 × 4 box straddling both seams
+## Then lands colonists by the corner (the HUD's Spawn: the party with its store and
+## provisions), designates a 6 × 6 dump by the landing in slices from two cells under the
+## corner's top to three over it (uneven ground: each column takes loads in the slice over its
+## own top; WRAP-APP-4: dug soil goes to a dump designation, never a store; with none the
+## digger sets its loads down and the dig waits `no_store_room` for ever, as a player who digs
+## without a dump would see), and digs the top of a 4 × 4 box straddling both seams
 ## (`box_payload` with the torus's z), each edit sent as the HUD sends it (`edit_send`, its
 ## reply within `--edit-s`, logged with how long it took and the loop's state), waits up to
 ## `--dig-s` wall seconds for the dig, and picks the
@@ -252,6 +257,12 @@ func run() -> void:
 	var land := [(corner.x + 3.5) * V, (corner.y + 1.0) * V, (corner.z + 3.5) * V]
 	var spawned = await edit_timed("the landing", Dev.spawn_payload(land, 3), edit_s)
 	check(spawned is Dictionary and spawned.get("ok", false), "colonists landed by the corner (%s)" % str(spawned))
+	for dy in [-2, -1, 0, 1, 2, 3]:
+		var y: int = corner.y + dy
+		var dump := Dev.box_payload("dump", [corner.x + 7, y, corner.z + 7], [corner.x + 12, y, corner.z + 12], "slice", [0, 1, 0], 512, 512, true)
+		dump["colony"]["instant"] = true
+		var dumped = await edit_timed("the dump at y %d" % y, dump, edit_s)
+		check(dumped is Dictionary and dumped.get("ok", false), "a dump slice at y %d by the landing (%s)" % [y, str(dumped)])
 	var a := [510, corner.y, 510]
 	var b := [1, corner.y, 1]
 	var dig := Dev.box_payload("dig", a, b, "top", [0, 1, 0], 512, 512, true)

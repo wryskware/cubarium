@@ -314,6 +314,8 @@ struct Shared {
     feed_updates: AtomicU64,
     vitals_ns: AtomicU64,
     vitals_peak_ns: AtomicU64,
+    /// [`LoopStages`]: nanoseconds the loop spent in each [`LoopStage`], over the session.
+    stages: [AtomicU64; LoopStage::ALL.len()],
     /// Where the running world was last loaded from or saved into through
     /// [`Session::load`] / [`Session::save`], with the generation it holds for: a world
     /// installed since (founded, loaded from elsewhere, closed) has none.
@@ -522,6 +524,7 @@ impl Session {
             feed_updates: AtomicU64::new(0),
             vitals_ns: AtomicU64::new(0),
             vitals_peak_ns: AtomicU64::new(0),
+            stages: Default::default(),
             home: Mutex::new(None),
         });
         let (to_sim, sim_rx) = mpsc::channel();
@@ -1060,6 +1063,12 @@ impl Session {
         self.shared.status()
     }
 
+    /// **The loop's time by stage** (WRAP-APP-4), over the session, read without waiting on
+    /// the loop: what a probe differences to see where a tick's wall time goes beside the step.
+    pub fn loop_stages(&self) -> LoopStages {
+        LoopStages(std::array::from_fn(|i| self.shared.stages[i].load(Ordering::Relaxed)))
+    }
+
     /// The chunks that changed since the last take — every chunk on the first take after a
     /// world is installed — and the newest frame.
     pub fn take_view(&self) -> View {
@@ -1403,17 +1412,72 @@ struct Loop {
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
 
+/// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
+/// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
+/// vitals recorder, the feed, the loop hook, publications and the status store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStage {
+    Commands,
+    Step,
+    Observer,
+    Vitals,
+    Feed,
+    Hook,
+    Publish,
+    Status,
+}
+
+impl LoopStage {
+    pub const ALL: [LoopStage; 8] = [
+        LoopStage::Commands,
+        LoopStage::Step,
+        LoopStage::Observer,
+        LoopStage::Vitals,
+        LoopStage::Feed,
+        LoopStage::Hook,
+        LoopStage::Publish,
+        LoopStage::Status,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LoopStage::Commands => "commands",
+            LoopStage::Step => "step",
+            LoopStage::Observer => "observer",
+            LoopStage::Vitals => "vitals",
+            LoopStage::Feed => "feed",
+            LoopStage::Hook => "hook",
+            LoopStage::Publish => "publish",
+            LoopStage::Status => "status",
+        }
+    }
+}
+
+/// Nanoseconds the loop spent in each [`LoopStage`] ([`LoopStage::ALL`] order), cumulative.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoopStages(pub [u64; LoopStage::ALL.len()]);
+
+impl LoopStages {
+    pub fn get(&self, stage: LoopStage) -> u64 {
+        self.0[stage as usize]
+    }
+}
+
 /// A loop stage that holds the loop this long is reported on stderr ([`slow`]): edits and
 /// colony reads wait for the loop's next command point, so a stage this long shows as a
 /// reply that comes late (WRAP-APP-2).
 const SLOW_STAGE: Duration = Duration::from_secs(1);
 
-/// Report on stderr a loop stage `what`, begun `at`, that took [`SLOW_STAGE`] or more.
+/// Report on stderr a loop stage `what`, begun `at`, that took [`SLOW_STAGE`] or more. A debug
+/// build says so on the line (WRAP-APP-4): its ticks run the PATH-S7 route oracles beside every
+/// route search (`RouteGraph::distances`, `path`, `reaches`) at opt-level 1, tens of times
+/// slower than a release build on a 512² world, so its slow lines say nothing of the app's.
 fn slow(what: &str, at: Instant, tick: Option<u64>) {
     let took = at.elapsed();
     if took >= SLOW_STAGE {
         let tick = tick.map_or(String::new(), |t| format!(" at tick {t}"));
-        eprintln!("cubarium session: {what} held the loop {:.1} s{tick}", took.as_secs_f64());
+        let build = if cfg!(debug_assertions) { " (a debug build)" } else { "" };
+        eprintln!("cubarium session: {what} held the loop {:.1} s{tick}{build}", took.as_secs_f64());
     }
 }
 
@@ -1512,7 +1576,13 @@ impl Loop {
         let (what, at) = (m.name(), Instant::now());
         let go_on = self.handle(m);
         slow(what, at, self.run.as_ref().map(|r| r.sim.world().tick()));
+        self.stage(LoopStage::Commands, at);
         go_on
+    }
+
+    /// Book the time since `at` to `stage` ([`Session::loop_stages`]).
+    fn stage(&self, stage: LoopStage, at: Instant) {
+        self.shared.stages[stage as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// One clock period: the ticks it owes, the feed, a publication if one is due.
@@ -1541,15 +1611,20 @@ impl Loop {
             r.sim.step();
             slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
+            self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
             r.step_ns += ns;
             r.steps += 1;
+            let at = Instant::now();
             r.observer.after_tick(r.sim.world(), r.sim.fauna(), ns);
             r.events.extend(r.observer.take_events());
+            self.shared.stages[LoopStage::Observer as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let at = Instant::now();
             if let Some(v) = r.vitals.as_mut()
                 && let Some(m) = v.tick(&r.sim)
             {
                 let _ = self.out.send(ToReader::Vitals(Box::new(m)));
             }
+            self.shared.stages[LoopStage::Vitals as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.shared
                 .tick
                 .store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1566,13 +1641,18 @@ impl Loop {
         let at = Instant::now();
         self.feed();
         slow("the feed", at, tick);
+        self.stage(LoopStage::Feed, at);
         let at = Instant::now();
         self.call_hook(stepped);
         slow("the loop hook", at, tick);
+        self.stage(LoopStage::Hook, at);
         let at = Instant::now();
         self.publish(false);
         slow("a publication", at, tick);
+        self.stage(LoopStage::Publish, at);
+        let at = Instant::now();
         self.store_status();
+        self.stage(LoopStage::Status, at);
         true
     }
 
