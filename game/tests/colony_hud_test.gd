@@ -331,7 +331,7 @@ func test_ring_segments() -> void:
 
 # --- the log and the marks -------------------------------------------------------------------
 
-## Orders 57 to 60 are interrupted, impossible, refused and not delivered in the fixture: four
+## Orders 57 to 60 exercise interrupted, impossible, refused and not delivered: four
 ## mark states, and four different log keys when each case arises.
 func test_four_states() -> void:
 	var r: Dictionary = fixture("reply_colony.json")
@@ -339,6 +339,9 @@ func test_four_states() -> void:
 	var states := {}
 	for d in r["designations"]:
 		var id := int(d["id"])
+		if id == 58:
+			# HUD-WAITING: the fixture's waiting reason no longer exercises impossible.
+			d["blocked"] = "unreachable"
 		if want.has(id):
 			states[id] = Log.order_state(d)
 			check(states[id] == want[id], "mark: order %d is %s (%s)" % [id, want[id], states[id]])

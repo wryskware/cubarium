@@ -955,6 +955,9 @@ func _place_card() -> void:
 		card.reset_size()
 		var card_size := card.get_combined_minimum_size()
 		card.position = _off_log(_clamp_box(at, card_size), card_size)
+	else:
+		# The same order's card follows its state (open → waiting → impossible) where it stands.
+		_fill_card(d)
 	card.visible = true
 
 

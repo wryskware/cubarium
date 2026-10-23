@@ -14,6 +14,12 @@ const IMPOSSIBLE := "impossible"
 const INTERRUPTED := "interrupted"
 const REFUSED := "refused"
 const FOUR := [NOT_DELIVERED, IMPOSSIBLE, INTERRUPTED, REFUSED]
+const WAITING_REASONS := ["no_colonist_free", "all_resting", "claimed_by_another", "route_not_ready", "waiting_to_commit", "occupied"]
+
+
+static func _order_impossible(blocked) -> bool:
+	# Unknown future reasons stay impossible conservatively.
+	return blocked != null and not (blocked in WAITING_REASONS)
 
 
 ## An order's mark state: one of FOUR, else "open" or "claimed". When several hold, the
@@ -22,7 +28,7 @@ const FOUR := [NOT_DELIVERED, IMPOSSIBLE, INTERRUPTED, REFUSED]
 static func order_state(d: Dictionary) -> String:
 	if d.get("not_delivered") is Dictionary:
 		return NOT_DELIVERED
-	if d.get("blocked") != null:
+	if _order_impossible(d.get("blocked")):
 		return IMPOSSIBLE
 	if d.get("interrupted") is Dictionary:
 		return INTERRUPTED
@@ -54,6 +60,9 @@ static func mark_entry(d: Dictionary) -> Dictionary:
 			e["colonist"] = int(r.get("by", -1))
 		"claimed":
 			e["colonist"] = int(d["by"])
+	if state in ["open", "claimed"] and d.get("blocked") in WAITING_REASONS:
+		e["key"] = "waiting"
+		e["reason"] = str(d["blocked"])
 	return e
 
 
@@ -200,7 +209,7 @@ static func _changes(p: Dictionary, d: Dictionary, out: Array) -> void:
 		var e := _entry("taken", d)
 		e["colonist"] = int(d["by"])
 		out.append(e)
-	if d.get("blocked") != null and d.get("blocked") != p.get("blocked"):
+	if _order_impossible(d.get("blocked")) and d.get("blocked") != p.get("blocked"):
 		var e := _entry(IMPOSSIBLE, d)
 		e["reason"] = str(d["blocked"])
 		out.append(e)
