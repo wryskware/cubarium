@@ -284,40 +284,116 @@ pub fn routing_at(
     (level, receiver)
 }
 
-/// Prefer the natural spill route when it admits a descending channel. Otherwise
-/// find a feasible alternative without changing terrain or replaying erosion.
+/// Least-cost descending incision on eight neighbours. The feasibility flood
+/// supplies a nonincreasing lower bound; Dijkstra then chooses by physical edge
+/// length, departure from the local fall line, and resistance of the ground.
+/// Positive costs make the predecessor chain simple, including across seams.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn incision_routing_at(
     surface: &[f64],
     floor: &[f64],
+    hardness: &[f64],
     wrap: Wrap,
+    cell_m: f64,
     spring: usize,
     terminal: usize,
     origin: [i64; 2],
+    settings: &super::Settings,
 ) -> (Vec<f64>, Vec<usize>) {
-    assert_eq!(surface.len(), floor.len());
-    let (_, receiver) = routing_at(surface, wrap, terminal, origin);
-    let mut route = vec![spring];
-    for _ in 1..surface.len() {
-        if *route.last().unwrap() == terminal {
+    let n = surface.len();
+    assert_eq!(n, hardness.len());
+    let (minimum, _) = constrained_routing_at(surface, floor, wrap, terminal, origin);
+    let rank = ranks(wrap, origin);
+    let mut cost = vec![f64::INFINITY; n];
+    let mut parent = vec![usize::MAX; n];
+    let mut receiver = vec![usize::MAX; n];
+    if !minimum[spring].is_finite() {
+        return (minimum, receiver);
+    }
+    let mut heap = BinaryHeap::new();
+    cost[spring] = 0.0;
+    heap.push(Entry {
+        height: 0.0,
+        index: spring,
+        rank: rank[spring],
+    });
+    while let Some(e) = heap.pop() {
+        let i = e.index;
+        if e.height > cost[i] {
+            continue;
+        }
+        if i == terminal {
             break;
         }
-        route.push(receiver[*route.last().unwrap()]);
-    }
-    assert_eq!(
-        route.last(),
-        Some(&terminal),
-        "spill routing must be acyclic"
-    );
-    let mut minimum = vec![f64::INFINITY; surface.len()];
-    let mut required = f64::NEG_INFINITY;
-    for &i in route.iter().rev() {
-        required = required.max(floor[i]);
-        if required > surface[i] {
-            return constrained_routing_at(surface, floor, wrap, terminal, origin);
+        let neighbours = neighbours8(wrap, i);
+        let fall = neighbours
+            .iter()
+            .map(|&(j, length)| (surface[i] - surface[j]) / (length * cell_m))
+            .fold(0.0, f64::max);
+        for (j, length) in neighbours {
+            if minimum[j] > minimum[i] {
+                continue;
+            }
+            if diagonal_bridges(wrap, i, j).is_some_and(|bridges| {
+                !bridges
+                    .into_iter()
+                    .any(|k| floor[k] <= minimum[i] && surface[k] >= minimum[j])
+            }) {
+                continue;
+            }
+            let distance = length * cell_m;
+            let slope = (surface[i] - surface[j]) / distance;
+            let resistance = (hardness[i] + hardness[j]) * 0.5;
+            let next = e.height
+                + distance
+                    * (1.0
+                        + settings.channel_slope_cost * (fall - slope).max(0.0)
+                        + settings.channel_hardness_cost * resistance);
+            if next < cost[j] {
+                cost[j] = next;
+                parent[j] = i;
+                heap.push(Entry {
+                    height: next,
+                    index: j,
+                    rank: rank[j],
+                });
+            }
         }
-        minimum[i] = required;
+    }
+    if cost[terminal].is_finite() {
+        let mut i = terminal;
+        while i != spring {
+            let j = parent[i];
+            receiver[j] = i;
+            i = j;
+        }
     }
     (minimum, receiver)
+}
+
+pub(super) fn neighbours8(wrap: Wrap, i: usize) -> Vec<(usize, f64)> {
+    let (x, z) = (i % wrap.width as usize, i / wrap.width as usize);
+    let mut out = Vec::with_capacity(8);
+    for dz in -1i64..=1 {
+        for dx in -1i64..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            if let Some((nx, nz)) = wrap.col(x as i64 + dx, z as i64 + dz) {
+                out.push((
+                    (nz * wrap.width + nx) as usize,
+                    (dx as f64).hypot(dz as f64),
+                ));
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn diagonal_bridges(wrap: Wrap, a: usize, b: usize) -> Option<[usize; 2]> {
+    let w = wrap.width as usize;
+    let (ax, az, bx, bz) = (a % w, a / w, b % w, b / w);
+    (ax != bx && az != bz).then_some([az * w + bx, bz * w + ax])
 }
 
 /// Minimum bed elevation needed to reach `terminal` by incision alone.
@@ -344,17 +420,28 @@ fn constrained_routing_at(
         rank: rank[terminal],
     });
     while let Some(e) = heap.pop() {
-        for j in wrap.neighbours4(e.index) {
-            if j >= n || level[j].is_finite() {
+        if e.height > level[e.index] {
+            continue;
+        }
+        for (j, _) in neighbours8(wrap, e.index) {
+            if j >= n {
                 continue;
             }
-            let required = floor[j].max(e.height);
-            if required > surface[j] {
+            let mut required = floor[j].max(e.height);
+            if let Some(bridges) = diagonal_bridges(wrap, j, e.index) {
+                required = bridges
+                    .into_iter()
+                    .map(|k| {
+                        let h = required.max(floor[k]);
+                        if h <= surface[k] { h } else { f64::INFINITY }
+                    })
+                    .fold(f64::INFINITY, f64::min);
+            }
+            if required > surface[j] || required >= level[j] {
                 continue;
             }
-            // The heap pops the smallest downstream requirement first. Extending
-            // by max(floor[j], requirement) is monotone, so this first feasible
-            // visit is final; receivers precede children even on flat beds.
+            // Monotone minimax relaxation includes diagonal bridge floors.
+            // Equal levels do not replace predecessors, so flats stay acyclic.
             level[j] = required;
             receiver[j] = e.index;
             heap.push(Entry {
@@ -398,7 +485,17 @@ mod incision_tests {
             );
             let mut floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
             floor[sill] = h[sill];
-            let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, origin);
+            let (minimum, receiver) = incision_routing_at(
+                &h,
+                &floor,
+                &vec![1.0; h.len()],
+                wrap,
+                0.125,
+                spring,
+                lake,
+                origin,
+                &super::super::Settings::default(),
+            );
             let mut i = spring;
             let mut bed = h[spring];
             let mut reached_sill = false;
@@ -429,12 +526,32 @@ mod incision_tests {
         }
         let mut floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
         floor[sill] = h[sill];
-        let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
+        let (minimum, receiver) = incision_routing_at(
+            &h,
+            &floor,
+            &vec![1.0; h.len()],
+            wrap,
+            0.125,
+            spring,
+            lake,
+            [0, 0],
+            &super::super::Settings::default(),
+        );
         assert!(minimum[spring].is_infinite());
         assert_eq!(receiver[spring], usize::MAX);
         // The same reach is feasible when the lip is ordinary erodible terrain.
         floor[sill] = h[sill] - 1.0;
-        let (_, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
+        let (_, receiver) = incision_routing_at(
+            &h,
+            &floor,
+            &vec![1.0; h.len()],
+            wrap,
+            0.125,
+            spring,
+            lake,
+            [0, 0],
+            &super::super::Settings::default(),
+        );
         assert_eq!(receiver[spring], pocket);
     }
 
@@ -448,8 +565,19 @@ mod incision_tests {
         h[lake] = 1.25;
         let floor: Vec<_> = h.iter().map(|y| y - 1.0).collect();
         let (_, natural) = routing_at(&h, wrap, lake, [0, 0]);
-        let (minimum, receiver) = incision_routing_at(&h, &floor, wrap, spring, lake, [0, 0]);
-        assert_eq!(receiver, natural);
+        let (minimum, receiver) = incision_routing_at(
+            &h,
+            &floor,
+            &vec![1.0; h.len()],
+            wrap,
+            0.125,
+            spring,
+            lake,
+            [0, 0],
+            &super::super::Settings::default(),
+        );
+        assert_eq!(receiver[spring], natural[spring]);
+        assert_eq!(receiver[pocket], natural[pocket]);
         assert!(minimum[spring] <= h[spring]);
         assert!(minimum[pocket] <= h[pocket]);
         assert!(

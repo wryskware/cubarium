@@ -28,6 +28,43 @@ pub(crate) fn rows() -> Vec<Row> {
             "descending principal channel grade",
         ),
         (
+            "channel_slope_cost",
+            "ratio",
+            n,
+            "cost of leaving the local fall line",
+        ),
+        (
+            "channel_hardness_cost",
+            "ratio",
+            n,
+            "cost of cutting resistant ground",
+        ),
+        (
+            "channel_smooth_m",
+            "m",
+            p,
+            "channel smoothing control chord tolerance",
+        ),
+        ("channel_depth_m", "m", n, "desired extra bed incision"),
+        (
+            "channel_end_scale",
+            "fraction",
+            f,
+            "channel width and depth taper at endpoints",
+        ),
+        (
+            "channel_variation",
+            "fraction",
+            f,
+            "channel width and depth variation amplitude",
+        ),
+        (
+            "channel_variation_m",
+            "m",
+            p,
+            "channel width and depth variation wavelength",
+        ),
+        (
             "tidy_passes",
             "sweeps",
             Range::closed(0.0, 32.0),

@@ -1,5 +1,5 @@
 //! Bounded erosion, local-frame habitat, protected shells, and installation.
-use super::{MacroPlan, Opening, Settings, basins, fields};
+use super::{MacroPlan, Opening, Settings, basins, channel, fields};
 use crate::{
     Config, Material, World,
     generate::{Heightfield, Volume},
@@ -205,13 +205,28 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
         })
         .collect();
     let spring_column = column(c, p, p.spring_m);
-    let (minimum_grade, receiver) = basins::incision_routing_at(
+    let hardness: Vec<_> = initial
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| {
+            sampler
+                .strata([
+                    ((i % c.width as usize) as f64 + 0.5) * c.voxel_m,
+                    ((i / c.width as usize) as f64 + 0.5) * c.voxel_m,
+                ])
+                .hardness(h)
+        })
+        .collect();
+    let (_, receiver) = basins::incision_routing_at(
         &initial,
         &cut_floor,
+        &hardness,
         c.wrap(),
+        c.voxel_m,
         spring_column,
         terminal,
         origin,
+        s,
     );
     let mut route = vec![spring_column];
     for _ in 0..field.samples() {
@@ -227,43 +242,9 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
         route.push(next);
     }
     ensure!(route.last() == Some(&terminal), "spring routing cycle");
-    // Cut only the descending route; no erosion replay. Secondary bowls/sills are
-    // reserved before the cut. Failure is explicit instead of silently breaching one.
-    let mut cuts = vec![f64::INFINITY; field.samples()];
-    let mut centre_grade = Vec::with_capacity(route.len());
-    let mut grade = initial[route[0]];
-    let radius = (s.channel_width_m * 0.5 / c.voxel_m).ceil() as i64;
-    for &i in &route {
-        grade = grade.min(initial[i]).max(minimum_grade[i]);
-        ensure!(
-            grade <= initial[i] + 1e-9,
-            "spring route is trapped below a protected spill at column {i}: terrain={} m, required={grade} m, spring={} m",
-            initial[i],
-            initial[route[0]]
-        );
-        centre_grade.push(grade);
-        let (x, z) = (i % c.width as usize, i / c.width as usize);
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                if (dx as f64).hypot(dz as f64) * c.voxel_m > s.channel_width_m * 0.5 {
-                    continue;
-                }
-                let (nx, nz) = c.wrap().col(x as i64 + dx, z as i64 + dz).unwrap();
-                let j = nz as usize * c.width as usize + nx as usize;
-                // The bank can narrow the channel at a spill lip. It cannot be cut
-                // down to the lower bed just because it lies inside the width brush.
-                if j == i || !sill_floor[j].is_finite() {
-                    cuts[j] = cuts[j].min(grade);
-                }
-            }
-        }
-        grade -= s.channel_grade * c.voxel_m;
-    }
-    // Neighbouring brush discs overlap. Restore the monotone centreline after their
-    // union so a downstream disc cannot dig a low step immediately before a sill.
-    for (&i, &bed) in route.iter().zip(&centre_grade) {
-        cuts[i] = bed;
-    }
+    let course = channel::course(&route, &initial, &cut_floor, c.wrap(), c.voxel_m, s)?;
+    let cuts = channel::incise(&course, &initial, &cut_floor, c.wrap(), c.voxel_m, s)?;
+    let route = course.columns;
     for i in 0..cuts.len() {
         if cuts[i] < initial[i] {
             ensure!(

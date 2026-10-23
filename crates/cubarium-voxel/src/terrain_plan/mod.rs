@@ -12,6 +12,7 @@
 //! the existing water ledger. Report failure on the requested seed; never redraw here.
 
 pub mod basins;
+mod channel;
 pub mod fields;
 pub mod finish;
 mod rows;
@@ -181,6 +182,20 @@ pub struct Settings {
     pub channel_max_cut_m: f64,
     /// Descending channel grade, m/m.
     pub channel_grade: f64,
+    /// Cost per unit slope away from the steepest local descent, dimensionless.
+    pub channel_slope_cost: f64,
+    /// Cost per unit ground hardness, dimensionless.
+    pub channel_hardness_cost: f64,
+    /// Maximum chord deviation when selecting channel smoothing controls, m.
+    pub channel_smooth_m: f64,
+    /// Desired extra bed incision below the descending terrain envelope, m.
+    pub channel_depth_m: f64,
+    /// Width/depth scale at the spring and lake, fraction of mid-course size.
+    pub channel_end_scale: f64,
+    /// Fractional width/depth variation along the course.
+    pub channel_variation: f64,
+    /// Wavelength of width/depth variation along the course, m.
+    pub channel_variation_m: f64,
     /// Bounded tidy sweeps, count.
     pub tidy_passes: u32,
     /// Whether to translate the demonstration graph with the layout stream.
@@ -207,6 +222,13 @@ impl Default for Settings {
             channel_width_m: 0.75,
             channel_max_cut_m: 1.0,
             channel_grade: 0.01,
+            channel_slope_cost: 4.0,
+            channel_hardness_cost: 2.0,
+            channel_smooth_m: 1.0,
+            channel_depth_m: 0.125,
+            channel_end_scale: 0.65,
+            channel_variation: 0.12,
+            channel_variation_m: 3.0,
             tidy_passes: 2,
             random_translation: true,
         }

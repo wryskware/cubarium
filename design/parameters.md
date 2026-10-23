@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (502 rows)
+**`world.*`** (509 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -473,6 +473,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.channel_width_m` | (absent) | m | (0, inf) |  | - | placeholder | principal channel bed width |
 | `world.landform.planned.channel_max_cut_m` | (absent) | m | [0, inf) |  | - | placeholder | maximum deliberate channel incision |
 | `world.landform.planned.channel_grade` | (absent) | m/m | [0, inf) |  | - | placeholder | descending principal channel grade |
+| `world.landform.planned.channel_slope_cost` | (absent) | ratio | [0, inf) |  | - | placeholder | cost of leaving the local fall line |
+| `world.landform.planned.channel_hardness_cost` | (absent) | ratio | [0, inf) |  | - | placeholder | cost of cutting resistant ground |
+| `world.landform.planned.channel_smooth_m` | (absent) | m | (0, inf) |  | - | placeholder | channel smoothing control chord tolerance |
+| `world.landform.planned.channel_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | desired extra bed incision |
+| `world.landform.planned.channel_end_scale` | (absent) | fraction | [0, 1] |  | - | placeholder | channel width and depth taper at endpoints |
+| `world.landform.planned.channel_variation` | (absent) | fraction | [0, 1] |  | - | placeholder | channel width and depth variation amplitude |
+| `world.landform.planned.channel_variation_m` | (absent) | m | (0, inf) |  | - | placeholder | channel width and depth variation wavelength |
 | `world.landform.planned.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 | `world.landform.planned.plan.origin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | translation of graph, fields and geology |
 | `world.landform.planned.plan.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
