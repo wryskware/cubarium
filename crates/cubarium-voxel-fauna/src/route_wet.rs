@@ -145,14 +145,15 @@ static NO_COMPONENT: ComponentId = ComponentId(u64::MAX);
 
 /// One component's record: its node count, the minimal arc of the ring covering its columns
 /// (`x0` and its length `arc`, `width - 1` with `x0 = 0` when it covers every column), and the
-/// rows it spans.
+/// rows it spans (`z0` and its length `zarc`): on a ring the least row and `max - min`; on a
+/// torus (WRAP-FAUNA) the minimal arc of the `z` axis covering its rows, as `x`'s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Comp {
     size: u32,
     x0: u32,
     arc: u32,
     z0: u32,
-    z1: u32,
+    zarc: u32,
 }
 
 /// **Each node's walkable component** (PATH-S4): indexed by node like the `Vec` it replaces
@@ -166,6 +167,9 @@ pub struct Components {
     info: CowVec<Comp>,
     /// Slots in use.
     count: usize,
+    /// WRAP-FAUNA: the depth when `z` wraps (a torus), else 0: what the `z` extents are
+    /// measured on ([`Comp`]).
+    zn: u32,
 }
 
 impl std::ops::Index<usize> for Components {
@@ -221,13 +225,13 @@ impl Components {
     pub(crate) fn extent_of(&self, i: usize, width: u32) -> Option<(u32, u32)> {
         match self.slot.get(i) {
             &NO_SLOT => None,
-            &s => Some(extent(self.info.get(s as usize), width)),
+            &s => Some(extent(self.info.get(s as usize), width, self.zn)),
         }
     }
 
     /// Every component's (size, extent), by id.
     pub(crate) fn table(&self, width: u32) -> FxHashMap<ComponentId, (usize, (u32, u32))> {
-        self.ids.iter().zip(self.info.iter()).filter(|(k, _)| **k != NO_COMPONENT).map(|(&k, c)| (k, (c.size as usize, extent(c, width)))).collect()
+        self.ids.iter().zip(self.info.iter()).filter(|(k, _)| **k != NO_COMPONENT).map(|(&k, c)| (k, (c.size as usize, extent(c, width, self.zn)))).collect()
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -259,7 +263,7 @@ impl Components {
         let s = self.ids.iter().position(|&k| k == id).expect("a component");
         let mut c = *self.info.get(s);
         c.arc = if ex == EXTENT_WIDE { width - 1 } else { ex };
-        c.z1 = c.z0 + ez;
+        c.zarc = if ez == EXTENT_WIDE { self.zn.saturating_sub(1) } else { ez };
         self.info.set(s, c);
     }
 }
@@ -290,22 +294,69 @@ impl<'a> IntoIterator for &'a Components {
 }
 
 /// A component's extent as the graph reads it: the arc, [`EXTENT_WIDE`] at half the ring or
-/// more, and the rows' span.
-fn extent(c: &Comp, width: u32) -> (u32, u32) {
-    let ex = if u64::from(c.arc) * 2 >= u64::from(width) { EXTENT_WIDE } else { c.arc };
-    (ex, c.z1 - c.z0)
+/// more, and the rows' span: `max - min` on a ring; on a torus (`zn` its depth) the rows' arc,
+/// [`EXTENT_WIDE`] at half the depth or more, as `x`'s (WRAP-FAUNA).
+fn extent(c: &Comp, width: u32, zn: u32) -> (u32, u32) {
+    let wide = |arc: u32, n: u32| if u64::from(arc) * 2 >= u64::from(n) { EXTENT_WIDE } else { arc };
+    (wide(c.arc, width), if zn > 0 { wide(c.zarc, zn) } else { c.zarc })
 }
 
-/// **The components of `faces` and `adj` less the nodes `wet` masks**, in one pass: the walk
-/// of the graph build before PATH-S4 (`RouteGraph::from_raw`), each component's id its lowest
-/// face's key and its x extent the minimal arc covering its columns, read off the walk. With
-/// the live node count.
+/// WRAP-FAUNA: row `z0 + d` of a record's rows, round a torus `zn` deep (`zn` 0: a ring).
+#[inline]
+fn row_at(zn: u32, z0: u32, d: u32) -> u32 {
+    if zn > 0 { (z0 + d) % zn } else { z0 + d }
+}
+
+/// **An arc `(start, arc)` on an axis `n` long after values `removed` left it** (the shrink
+/// [`RouteGraph::repair_rest`] makes on each axis): an end shrinks only past a value it lost
+/// and `holds` no longer holds. A wrapping axis's whole arc (`arc >= n - 1`) becomes the arc
+/// after the values gone, which are one run (a connected component's values are one arc); a
+/// bounded axis never wraps.
+fn shrink_arc(start: u32, arc: u32, n: u32, wraps: bool, removed: &FxHashSet<u32>, holds: impl Fn(u32) -> bool) -> (u32, u32) {
+    let at = |d: u32| if wraps { (start + d) % n } else { start + d };
+    if wraps && arc >= n - 1 {
+        let mut gone: Vec<u32> = removed.iter().copied().filter(|&v| !holds(v)).collect();
+        if gone.is_empty() {
+            return (start, arc);
+        }
+        gone.sort_unstable();
+        let set: FxHashSet<u32> = gone.iter().copied().collect();
+        let last = *gone.iter().find(|&&v| !set.contains(&((v + 1) % n))).expect("the values left are one arc");
+        return ((last + 1) % n, n - gone.len() as u32 - 1);
+    }
+    let (mut a, mut b) = (0u32, arc);
+    while a < b && removed.contains(&at(a)) && !holds(at(a)) {
+        a += 1;
+    }
+    while b > a && removed.contains(&at(b)) && !holds(at(b)) {
+        b -= 1;
+    }
+    (at(a), b - a)
+}
+
+/// **The components of `faces` and `adj` less the nodes `wet` masks** on a ring `width` round
+/// ([`label_on`] on a ring; the depth does not enter). For callers that know only the width;
+/// a graph's own labelling is [`label_on`] with its topology.
+#[allow(dead_code)]
 pub(super) fn label(faces: &[Site], adj: &Csr, wet: Option<&CowVec<u64>>, width: u32) -> (Components, usize) {
+    label_on(faces, adj, wet, cubarium_voxel::Wrap::ring(width, u32::MAX))
+}
+
+/// **The components of `faces` and `adj` less the nodes `wet` masks** on the columns `wrap`,
+/// in one pass: the walk of the graph build before PATH-S4 (`RouteGraph::from_raw`), each
+/// component's id its lowest face's key and its x extent the minimal arc covering its columns,
+/// read off the walk; its z extent likewise on a torus (WRAP-FAUNA: z unwrapped along the
+/// walk as x is), and the least row and `max - min` on a ring. With the live node count.
+pub(super) fn label_on(faces: &[Site], adj: &Csr, wet: Option<&CowVec<u64>>, wrap: cubarium_voxel::Wrap) -> (Components, usize) {
+    let width = wrap.width;
     let n = faces.len();
     let masked = |i: usize| wet.is_some_and(|w| bit(w, i));
     let w = i64::from(width);
+    let zn = if wrap.wrap_z { wrap.depth } else { 0 };
     let mut slot = vec![NO_SLOT; n];
     let mut ux: Vec<i64> = vec![0; n];
+    let mut uz: Vec<i64> = vec![0; n];
+    let mut rows: Vec<u32> = Vec::new();
     let (mut ids, mut info) = (Vec::new(), Vec::new());
     let mut stack = Vec::new();
     let mut cols: Vec<u32> = Vec::new();
@@ -317,23 +368,27 @@ pub(super) fn label(faces: &[Site], adj: &Csr, wet: Option<&CowVec<u64>>, width:
         let k = ids.len() as u32;
         slot[s0] = k;
         ux[s0] = i64::from(faces[s0].x);
-        let (mut x0, mut x1, mut z0, mut z1) = (ux[s0], ux[s0], faces[s0].z, faces[s0].z);
+        uz[s0] = i64::from(faces[s0].z);
+        let (mut x0, mut x1, mut z0, mut z1) = (ux[s0], ux[s0], uz[s0], uz[s0]);
         let mut low = site_key(faces[s0]);
         let mut size = 0u32;
         stack.push(s0);
         cols.clear();
+        rows.clear();
         while let Some(i) = stack.pop() {
             size += 1;
             if cfg!(debug_assertions) {
                 cols.push(faces[i].x);
+                rows.push(faces[i].z);
             }
             for &j in &adj[i] {
                 if slot[j] == NO_SLOT && !masked(j) {
                     slot[j] = k;
                     let d = (i64::from(faces[j].x) - i64::from(faces[i].x)).rem_euclid(w);
                     ux[j] = ux[i] + if d > w / 2 { d - w } else { d };
+                    uz[j] = uz[i] + wrap.dz(i64::from(faces[i].z), i64::from(faces[j].z));
                     (x0, x1) = (x0.min(ux[j]), x1.max(ux[j]));
-                    (z0, z1) = (z0.min(faces[j].z), z1.max(faces[j].z));
+                    (z0, z1) = (z0.min(uz[j]), z1.max(uz[j]));
                     low = low.min(site_key(faces[j]));
                     stack.push(j);
                 }
@@ -344,11 +399,32 @@ pub(super) fn label(faces: &[Site], adj: &Csr, wet: Option<&CowVec<u64>>, width:
         let x0 = if arc == width.saturating_sub(1) { 0 } else { x0.rem_euclid(w) as u32 };
         debug_assert_eq!((x0, arc), arc_of(width, &mut cols), "the walk's arc");
         debug_assert!(cols.is_empty() || arc == super::covering_arc(&mut cols, width), "the walk's arc is the covering arc");
+        // On a ring z never folds, so this is the least row and `max - min`.
+        let (z0, zarc) = if zn > 0 {
+            let zarc = u32::try_from(z1 - z0).unwrap_or(u32::MAX).min(zn - 1);
+            (if zarc == zn - 1 { 0 } else { z0.rem_euclid(i64::from(zn)) as u32 }, zarc)
+        } else {
+            (z0 as u32, (z1 - z0) as u32)
+        };
+        debug_assert_eq!((z0, zarc), span_of(zn, &mut rows), "the walk's rows");
         ids.push(ComponentId(low));
-        info.push(Comp { size, x0, arc, z0, z1 });
+        info.push(Comp { size, x0, arc, z0, zarc });
     }
     let count = ids.len();
-    (Components { slot: CowVec::from_vec(slot), ids: CowVec::from_vec(ids), info: CowVec::from_vec(info), count }, live)
+    (Components { slot: CowVec::from_vec(slot), ids: CowVec::from_vec(ids), info: CowVec::from_vec(info), count, zn }, live)
+}
+
+/// WRAP-FAUNA: the rows `rows` (any order; sorted and deduplicated here) as a record's `(z0,
+/// zarc)`: the least row and `max - min` on a ring (`zn` 0), the minimal covering arc of a
+/// torus `zn` deep ([`arc_of`]). `(0, 0)` for none.
+fn span_of(zn: u32, rows: &mut Vec<u32>) -> (u32, u32) {
+    if zn > 0 {
+        return arc_of(zn, rows);
+    }
+    match (rows.iter().min(), rows.iter().max()) {
+        (Some(&a), Some(&b)) => (a, b - a),
+        _ => (0, 0),
+    }
 }
 
 /// The minimal arc of the ring covering `cols` (sorted and deduplicated here): its first
@@ -561,7 +637,7 @@ impl RouteGraph {
         let mut h = shape.clone();
         h.stamp = None;
         h.wet = Some(CowVec::from_vec(words));
-        h.components = Components { slot, ids: g.components.ids, info: g.components.info, count: g.components.count };
+        h.components = Components { slot, ids: g.components.ids, info: g.components.info, count: g.components.count, zn: g.components.zn };
         h.live = g.live;
         for &j in &back {
             h.dry(j, &mut out);
@@ -637,7 +713,7 @@ impl RouteGraph {
 
     /// The components relabelled in one pass over the graph as masked.
     fn relabel_all(&mut self) {
-        let (c, live) = label(&self.faces, &self.adj, self.wet.as_ref(), self.width);
+        let (c, live) = label_on(&self.faces, &self.adj, self.wet.as_ref(), self.route_wrap());
         self.components = c;
         self.live = live;
     }
@@ -783,9 +859,9 @@ impl RouteGraph {
         let mut cols: Vec<u32> = members.iter().map(|&i| self.faces[i].x).collect();
         let (x0, arc) = arc_of(self.width, &mut cols);
         let low = members.iter().map(|&i| site_key(self.faces[i])).min().expect("a member");
-        let z0 = members.iter().map(|&i| self.faces[i].z).min().expect("a member");
-        let z1 = members.iter().map(|&i| self.faces[i].z).max().expect("a member");
-        let s = self.components.alloc(ComponentId(low), Comp { size: members.len() as u32, x0, arc, z0, z1 });
+        let mut rows: Vec<u32> = members.iter().map(|&i| self.faces[i].z).collect();
+        let (z0, zarc) = span_of(self.components.zn, &mut rows);
+        let s = self.components.alloc(ComponentId(low), Comp { size: members.len() as u32, x0, arc, z0, zarc });
         for &i in members {
             self.components.slot.set(i, s);
         }
@@ -822,37 +898,16 @@ impl RouteGraph {
             };
             self.components.ids.set(su, ComponentId(low));
         }
-        let w = self.width;
+        let (w, zn) = (self.width, self.components.zn);
         let rows: FxHashSet<u32> = removed.iter().map(|&i| self.faces[i].z).collect();
         let cols: FxHashSet<u32> = removed.iter().map(|&i| self.faces[i].x).collect();
-        let row_holds = |g: &RouteGraph, c: &Comp, z: u32| (0..=c.arc).any(|d| g.column_holds(s, (c.x0 + d) % w, z));
-        let col_holds = |g: &RouteGraph, c: &Comp, x: u32| (c.z0..=c.z1).any(|z| g.column_holds(s, x, z));
-        while c.z0 < c.z1 && rows.contains(&c.z0) && !row_holds(self, &c, c.z0) {
-            c.z0 += 1;
-        }
-        while c.z1 > c.z0 && rows.contains(&c.z1) && !row_holds(self, &c, c.z1) {
-            c.z1 -= 1;
-        }
-        if c.arc >= w - 1 {
-            let mut gone: Vec<u32> = cols.iter().copied().filter(|&x| !col_holds(self, &c, x)).collect();
-            if !gone.is_empty() {
-                gone.sort_unstable();
-                let set: FxHashSet<u32> = gone.iter().copied().collect();
-                let last = *gone.iter().find(|&&x| !set.contains(&((x + 1) % w))).expect("the columns left are one arc");
-                c.x0 = (last + 1) % w;
-                c.arc = w - gone.len() as u32 - 1;
-            }
-        } else {
-            let (mut a, mut b) = (0u32, c.arc);
-            while a < b && cols.contains(&((c.x0 + a) % w)) && !col_holds(self, &c, (c.x0 + a) % w) {
-                a += 1;
-            }
-            while b > a && cols.contains(&((c.x0 + b) % w)) && !col_holds(self, &c, (c.x0 + b) % w) {
-                b -= 1;
-            }
-            c.x0 = (c.x0 + a) % w;
-            c.arc = b - a;
-        }
+        // The rows first (each read across the columns' arc), then the columns (each read
+        // down the rows' arc as it now is): on a ring the rows are a bounded axis, on a torus
+        // (WRAP-FAUNA) an arc as the columns are.
+        let row_holds = |z: u32| (0..=c.arc).any(|d| self.column_holds(s, (c.x0 + d) % w, z));
+        (c.z0, c.zarc) = shrink_arc(c.z0, c.zarc, if zn > 0 { zn } else { self.depth }, zn > 0, &rows, row_holds);
+        let col_holds = |x: u32| (0..=c.zarc).any(|d| self.column_holds(s, x, row_at(zn, c.z0, d)));
+        (c.x0, c.arc) = shrink_arc(c.x0, c.arc, w, true, &cols, col_holds);
         self.components.info.set(su, c);
     }
 
@@ -899,7 +954,7 @@ impl RouteGraph {
             }
         }
         let Some(&(t, _)) = near.iter().max_by_key(|&&(s, _)| (self.components.info.get(s as usize).size, std::cmp::Reverse(s))) else {
-            let s = self.components.alloc(ComponentId(site_key(f)), Comp { size: 1, x0: f.x, arc: 0, z0: f.z, z1: f.z });
+            let s = self.components.alloc(ComponentId(site_key(f)), Comp { size: 1, x0: f.x, arc: 0, z0: f.z, zarc: 0 });
             self.components.slot.set(u, s);
             return;
         };
@@ -907,11 +962,20 @@ impl RouteGraph {
         let mut low = self.components.ids.get(t as usize).0.min(site_key(f));
         let arcs: Vec<(u32, u32)> = near.iter().map(|&(s, _)| self.components.info.get(s as usize)).map(|i| (i.x0, i.arc)).collect();
         (c.x0, c.arc) = merge_arcs(self.width, f.x, arcs.into_iter());
-        (c.z0, c.z1) = (c.z0.min(f.z), c.z1.max(f.z));
+        // The rows: merged as arcs about the node's row on a torus (WRAP-FAUNA), as least
+        // and greatest on a ring.
+        let zn = self.components.zn;
+        let zarcs: Vec<(u32, u32)> = near.iter().map(|&(s, _)| self.components.info.get(s as usize)).map(|i| (i.z0, i.zarc)).collect();
+        (c.z0, c.zarc) = if zn > 0 {
+            merge_arcs(zn, f.z, zarcs.into_iter())
+        } else {
+            let lo = zarcs.iter().map(|a| a.0).fold(f.z, u32::min);
+            let hi = zarcs.iter().map(|a| a.0 + a.1).fold(f.z, u32::max);
+            (lo, hi - lo)
+        };
         c.size += 1;
         for &(o, at) in near.iter().filter(|&&(o, _)| o != t) {
             let oc = *self.components.info.get(o as usize);
-            (c.z0, c.z1) = (c.z0.min(oc.z0), c.z1.max(oc.z1));
             c.size += oc.size;
             low = low.min(self.components.ids.get(o as usize).0);
             // Relabel the smaller component into the larger.
@@ -944,7 +1008,7 @@ impl RouteGraph {
     /// positions the local repair reads — or `None`. Not for the live path.
     #[doc(hidden)]
     pub fn labels_differ(&self) -> Option<String> {
-        let (fresh, live) = label(&self.faces, &self.adj, self.wet.as_ref(), self.width);
+        let (fresh, live) = label_on(&self.faces, &self.adj, self.wet.as_ref(), self.route_wrap());
         if live != self.live {
             return Some(format!("live nodes {} vs {live}", self.live));
         }

@@ -56,12 +56,38 @@ fn wrap(x: i64, width: u32) -> i64 {
     x.rem_euclid(i64::from(width))
 }
 
-/// The columns (unwrapped `x`, `z`) a disc at `(x, z)` of radius `r` overlaps strictly, or
-/// `None` when it leaves the strip in `z` (the edge is a wall).
+/// **WRAP-FAUNA: the row a `z` (metres) falls in**: wrapped onto the world on a torus; `None`
+/// off a ring's front or back, or for a `z` that is not finite.
+fn row_of(c: &cubarium_voxel::Config, z: f64) -> Option<u32> {
+    let cz = (z / c.voxel_m).floor();
+    if !cz.is_finite() {
+        return None;
+    }
+    c.wrap().z(cz as i64)
+}
+
+/// WRAP-FAUNA: the rows `lo ..= hi` (unwrapped) a reach covers: cut at a ring's walls; on a
+/// torus unwrapped, at most the depth of them (each row once), as the columns' are round the
+/// ring.
+fn rows_reached(c: &cubarium_voxel::Config, lo: i64, hi: i64) -> (i64, i64) {
+    let d = i64::from(c.depth);
+    if c.topology.wraps_z() { (lo, hi.min(lo + d - 1)) } else { (lo.max(0), hi.min(d - 1)) }
+}
+
+/// WRAP-FAUNA: coordinate `b` moved by whole periods to the copy nearest `p` (`period` 0:
+/// as it is), as a face's `x` is taken round the ring to the copy nearest the body.
+fn nearest_copy(b: f64, p: f64, period: f64) -> f64 {
+    if period > 0.0 { b + ((p - b) / period).round() * period } else { b }
+}
+
+/// The columns (unwrapped `x`, `z` on the world) a disc at `(x, z)` of radius `r` overlaps
+/// strictly, or `None` when it leaves a ring's strip in `z` (the edge is a wall). On a torus
+/// it never leaves: the rows it overlaps are wrapped, the overlap tested in its own frame.
 fn disc_columns(view: &VoxelView<'_>, x: f64, z: f64, r: f64) -> Option<Vec<(i64, u32)>> {
     let c = view.config;
     let v = c.voxel_m;
-    if z - r < -EPS || z + r > f64::from(c.depth) * v + EPS {
+    let wrap = c.wrap();
+    if !wrap.wrap_z && (z - r < -EPS || z + r > f64::from(c.depth) * v + EPS) {
         return None;
     }
     let (x0, x1) = (((x - r) / v).floor() as i64, ((x + r) / v).floor() as i64);
@@ -69,14 +95,14 @@ fn disc_columns(view: &VoxelView<'_>, x: f64, z: f64, r: f64) -> Option<Vec<(i64
     let mut out = Vec::with_capacity(4);
     for cx in x0..=x1 {
         for cz in z0..=z1 {
-            if cz < 0 || cz >= i64::from(c.depth) {
+            let Some(zw) = wrap.z(cz) else {
                 continue;
-            }
+            };
             let qx = x.clamp(cx as f64 * v, (cx as f64 + 1.0) * v);
             let qz = z.clamp(cz as f64 * v, (cz as f64 + 1.0) * v);
             let (dx, dz) = (x - qx, z - qz);
             if dx * dx + dz * dz < r * r || (cx as f64 * v <= x && x < (cx as f64 + 1.0) * v && cz as f64 * v <= z && z < (cz as f64 + 1.0) * v) {
-                out.push((cx, cz as u32));
+                out.push((cx, zw));
             }
         }
     }
@@ -93,20 +119,17 @@ pub(crate) fn row_at(y: f64, v: f64) -> i64 {
 pub(crate) fn support_below(view: &VoxelView<'_>, x: f64, z: f64, y_m: f64) -> Option<Site> {
     let c = view.config;
     let v = c.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
-        return None;
-    }
+    let cz = row_of(c, z)?;
     let cx = wrap((x / v).floor() as i64, c.width);
     let top_row = row_at(y_m, v) - 1;
     if top_row < 0 {
         return None;
     }
-    let y = view.highest_support_in(cx, cz as u32, 0, top_row.min(i64::from(u32::MAX)) as u32)?;
+    let y = view.highest_support_in(cx, cz, 0, top_row.min(i64::from(u32::MAX)) as u32)?;
     Some(Site {
         x: cx as u32,
         y,
-        z: cz as u32,
+        z: cz,
     })
 }
 
@@ -220,11 +243,10 @@ pub(crate) fn overhead_clear(view: &VoxelView<'_>, shape: Shape, x: f64, z: f64,
 pub(crate) fn clear_height(view: &VoxelView<'_>, x: f64, z: f64, base: f64, cap: f64) -> f64 {
     let c = view.config;
     let v = c.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
+    let Some(cz) = row_of(c, z) else {
         return 0.0;
-    }
-    let (cx, cz) = (wrap((x / v).floor() as i64, c.width), cz as u32);
+    };
+    let cx = wrap((x / v).floor() as i64, c.width);
     let from = row_at(base, v).max(0);
     let to = (((base + cap) / v).ceil() as i64).min(i64::from(c.height) - 1);
     for y in from..=to {
@@ -282,7 +304,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
         if !(stand.foliage > 0.0) {
             return;
         }
-        let dz = i64::from(cz) - i64::from(stand.site.z);
+        let dz = c.wrap().dz(i64::from(stand.site.z), i64::from(cz));
         let mut dx = wx - i64::from(stand.site.x);
         let w = i64::from(c.width);
         dx = dx.rem_euclid(w);
@@ -332,12 +354,11 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
 /// Whether the cell holding the body's middle is inside a crown's foliage layer.
 pub(crate) fn inside_foliage(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shape, x: f64, z: f64, base: f64) -> bool {
     let v = view.config.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+    let Some(cz) = row_of(view.config, z) else {
         return false;
-    }
+    };
     let row = ((base + 0.5 * shape.h) / v).floor() as i64;
-    crown_layers_at(view, fv, (x / v).floor() as i64, cz as u32)
+    crown_layers_at(view, fv, (x / v).floor() as i64, cz)
         .iter()
         .any(|(_, l)| l.cell == row)
 }
@@ -493,9 +514,14 @@ pub(crate) fn vine_cling(
     // The wall's plane is half a voxel from the cell's centre; the body stands off it.
     let off = 0.5 * v + shape.r + 0.5 * CLING_M;
     let (x, z) = ((cx - ix * off).rem_euclid(f64::from(c.width) * v), cz - iz * off);
-    if !(z >= 0.0 && z < f64::from(c.depth) * v) {
+    // Across a torus's seam in z; off a ring's front or back there is no room.
+    let z = if c.topology.wraps_z() {
+        c.wrap_m().canon(x, z)?.1
+    } else if z >= 0.0 && z < f64::from(c.depth) * v {
+        z
+    } else {
         return None;
-    }
+    };
     let row = f64::from(face.y) * v;
     let heading = ix.atan2(iz);
     for y in [row + 0.5 * (v - shape.h), row, row + v - shape.h] {
@@ -608,6 +634,12 @@ pub(crate) fn move_through_air(
             out.distance_m += (dx * dx + dz * dz).sqrt();
         }
         pose.x = pose.x.rem_euclid(f64::from(c.width) * v);
+        // WRAP-FAUNA: across a torus's z seam as across x (a ring's walls held it inside).
+        let zm = c.wrap_m().z_m;
+        if zm > 0.0 {
+            pose.z = c.wrap_m().canon(pose.x, pose.z).map_or(pose.z, |p| p.1);
+            debug_assert!((0.0..zm).contains(&pose.z), "a flyer's z on the torus");
+        }
     }
 
     let y0 = pose.y_m;
@@ -711,11 +743,11 @@ pub(crate) fn vine_contact(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shap
         (0, -1, FaceDir::PosZ),
     ] {
         let (sx, sz) = (cx + dx, cz + dz);
-        if sz < 0 || sz >= i64::from(c.depth) {
+        let Some(wz) = c.wrap().z(sz) else {
             continue;
-        }
+        };
         let wx = wrap(sx, c.width);
-        if !view.is_solid(wx, row as u32, sz as u32) {
+        if !view.is_solid(wx, row as u32, wz) {
             continue;
         }
         let gap = match dir {
@@ -727,7 +759,7 @@ pub(crate) fn vine_contact(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shap
         if gap > reach || gap < 0.0 {
             continue;
         }
-        let face = VineFace::new(wx as u32, row as u32, sz as u32, dir);
+        let face = VineFace::new(wx as u32, row as u32, wz, dir);
         if fv.cover.face(face).is_some() && best.is_none_or(|(g, _)| gap < g) {
             best = Some((gap, face));
         }
@@ -785,11 +817,15 @@ pub(crate) fn vine_faces_within(
     let lo = |q: f64| ((q - reach) / v).floor() as i64;
     let hi = |q: f64| ((q + reach) / v).floor() as i64;
     let (x0, x1) = (lo(p.0), hi(p.0).min(lo(p.0) + i64::from(c.width) - 1));
+    // The rows: unwrapped and at most the depth of them on a torus, as the columns are;
+    // inside a ring's walls.
+    let (z0, z1) = rows_reached(c, lo(p.2), hi(p.2));
     for sy in lo(p.1).max(0)..=hi(p.1).min(i64::from(c.height) - 1) {
-        for sz in lo(p.2).max(0)..=hi(p.2).min(i64::from(c.depth) - 1) {
+        for sz in z0..=z1 {
+            let wz = c.wrap().z(sz).expect("a row inside the world") as i64;
             for sx in x0..=x1 {
                 let wx = wrap(sx, c.width);
-                if !view.is_solid(wx, sy as u32, sz as u32) {
+                if !view.is_solid(wx, sy as u32, wz as u32) {
                     continue;
                 }
                 let (bx, by, bz) = (sx as f64 * v, sy as f64 * v, sz as f64 * v);
@@ -810,7 +846,7 @@ pub(crate) fn vine_faces_within(
                     if d > reach {
                         continue;
                     }
-                    let face = VineFace::new(wx as u32, sy as u32, sz as u32, dir);
+                    let face = VineFace::new(wx as u32, sy as u32, wz as u32, dir);
                     let Some(stock) = fv.cover.face(face).and_then(&mut read) else {
                         continue;
                     };
@@ -918,7 +954,9 @@ pub(crate) fn pollinated_faces(
     let ring = f64::from(c.width) * v;
     let mut bx = f64::from(at.x) * v;
     bx += ((p.0 - bx) / ring).round() * ring;
-    let (xr, yr, zr) = face_square(at.dir, (bx, f64::from(at.y) * v, f64::from(at.z) * v), v);
+    // Its `z` likewise across a torus's seam.
+    let bz = nearest_copy(f64::from(at.z) * v, p.2, c.wrap_m().z_m);
+    let (xr, yr, zr) = face_square(at.dir, (bx, f64::from(at.y) * v, bz), v);
     let contact = (p.0.clamp(xr.0, xr.1), p.1.clamp(yr.0, yr.1), p.2.clamp(zr.0, zr.1));
     for r in vine_faces_within(view, fv, contact, p, half_span.max(0.0), |cf| (cf.spur == SpurPhase::Flower).then_some(0.0)) {
         if !out.contains(&r.face) {
@@ -941,7 +979,8 @@ pub(crate) fn body_face_gap(view: &VoxelView<'_>, pose: &crate::Pose, shape: Sha
     let ring = f64::from(c.width) * v;
     let mut bx = f64::from(face.x) * v;
     bx += ((pose.x - bx) / ring).round() * ring;
-    let (by, bz) = (f64::from(face.y) * v, f64::from(face.z) * v);
+    // Its `z` likewise across a torus's seam.
+    let (by, bz) = (f64::from(face.y) * v, nearest_copy(f64::from(face.z) * v, pose.z, c.wrap_m().z_m));
     let mid = pose.y_m + 0.5 * shape.h;
     let front = match face.dir {
         FaceDir::NegX => pose.x < bx,
@@ -982,17 +1021,18 @@ pub(crate) fn vine_faces_touching(
     let grow = shape.r + touch;
     let cell = |q: f64| (q / v).floor() as i64;
     let (x0, x1) = (cell(pose.x - grow), cell(pose.x + grow).min(cell(pose.x - grow) + i64::from(c.width) - 1));
-    let (z0, z1) = (cell(pose.z - grow).max(0), cell(pose.z + grow).min(i64::from(c.depth) - 1));
+    let (z0, z1) = rows_reached(c, cell(pose.z - grow), cell(pose.z + grow));
     let (y0, y1) = (cell(pose.y_m - touch).max(0), cell(pose.y_m + shape.h + touch).min(i64::from(c.height) - 1));
     for sy in y0..=y1 {
         for sz in z0..=z1 {
+            let wz = c.wrap().z(sz).expect("a row inside the world");
             for sx in x0..=x1 {
                 let wx = wrap(sx, c.width);
-                if !view.is_solid(wx, sy as u32, sz as u32) {
+                if !view.is_solid(wx, sy as u32, wz) {
                     continue;
                 }
                 for dir in FaceDir::ALL {
-                    let face = VineFace::new(wx as u32, sy as u32, sz as u32, dir);
+                    let face = VineFace::new(wx as u32, sy as u32, wz, dir);
                     if body_face_gap(view, pose, shape, face).is_some_and(|g| g <= touch)
                         && fv.cover.face(face).is_some_and(&mut keep)
                     {
@@ -1089,12 +1129,12 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
     // within reach too. The upper boundary already includes its touching cell.
     let x0 = ((p.0 - reach) / v).ceil() as i64 - 1;
     let x1 = ((p.0 + reach) / v).floor() as i64;
-    let z0 = (((p.2 - reach) / v).ceil() as i64 - 1).max(0);
-    let z1 = ((p.2 + reach) / v).floor() as i64;
+    let (z0, z1) = rows_reached(c, ((p.2 - reach) / v).ceil() as i64 - 1, ((p.2 + reach) / v).floor() as i64);
     let mut near = Vec::new();
-    for z in z0..=z1.min(i64::from(c.depth) - 1) {
+    for z in z0..=z1 {
+        let z = c.wrap().z(z).expect("a row inside the world");
         for x in x0..=x1.min(x0 + i64::from(c.width) - 1) {
-            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z as u32, c.width, c.depth)?);
+            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
         }
     }
     near.sort_unstable();
@@ -1110,12 +1150,12 @@ pub(crate) fn bloom_in_reach_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (
 fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
     for stand in stands.filter(|s| s.nectar > 0.0) {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, sx, sz, ring);
+        let (dx, dz) = wrap_m.delta((p.0, p.2), (sx, sz));
         let Some(layer) = bloom_layer(fv, stand) else {
             continue;
         };
@@ -1129,8 +1169,7 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
                 if ((ddx * ddx + ddz * ddz) as f64) > r2 {
                     continue;
                 }
-                let gz = i64::from(stand.site.z) + ddz;
-                if gz < 0 || gz >= i64::from(c.depth) {
+                if c.wrap().z(i64::from(stand.site.z) + ddz).is_none() {
                     continue;
                 }
                 let bx = ox + ddx as f64 * v;
@@ -1233,7 +1272,7 @@ fn bloom_at_hit(
         if ddx > w / 2 {
             ddx -= w;
         }
-        let face_dir = match (ddx, py - y, pz - i64::from(z)) {
+        let face_dir = match (ddx, py - y, c.wrap().dz(i64::from(z), pz)) {
             (-1, 0, 0) => FaceDir::NegX,
             (1, 0, 0) => FaceDir::PosX,
             (0, 0, -1) => FaceDir::NegZ,
@@ -1256,7 +1295,7 @@ fn bloom_at_hit(
         if dx > w / 2 {
             dx -= w;
         }
-        let dz = i64::from(z) - sz;
+        let dz = c.wrap().dz(sz, i64::from(z));
         ((dx * dx + dz * dz) as f64) <= r2
     })
 }
@@ -1283,7 +1322,7 @@ fn entered_face(
     if ddx > w / 2 {
         ddx -= w;
     }
-    let face_dir = match (ddx, py - y, pz - i64::from(z)) {
+    let face_dir = match (ddx, py - y, c.wrap().dz(i64::from(z), pz)) {
         (-1, 0, 0) => FaceDir::NegX,
         (1, 0, 0) => FaceDir::PosX,
         (0, 0, -1) => FaceDir::NegZ,
@@ -1359,9 +1398,7 @@ fn fruit_segment_clear(view: &VoxelView<'_>, p: (f64, f64, f64), q: [f64; 3]) ->
     loop {
         if cell[1] < 0
             || cell[1] >= i64::from(view.config.height)
-            || cell[2] < 0
-            || cell[2] >= i64::from(view.config.depth)
-            || view.is_solid(cell[0], cell[1] as u32, cell[2] as u32)
+            || view.config.wrap().z(cell[2]).is_none_or(|z| view.is_solid(cell[0], cell[1] as u32, z))
         {
             return false;
         }
@@ -1412,7 +1449,7 @@ pub(crate) fn fruit_in_reach(
 ) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
     for stand in fv
         .stands
@@ -1421,7 +1458,7 @@ pub(crate) fn fruit_in_reach(
     {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, sx, sz, ring);
+        let (dx, dz) = wrap_m.delta((p.0, p.2), (sx, sz));
         if (dx * dx + dz * dz).sqrt() > reach + 3.0 * v + 1.0 {
             continue;
         }
@@ -1438,10 +1475,9 @@ pub(crate) fn fruit_in_reach(
                     if ((ddx * ddx + ddz * ddz) as f64) > r2 {
                         continue;
                     }
-                    let gz = i64::from(stand.site.z) + ddz;
-                    if gz < 0 || gz >= i64::from(c.depth) {
+                    let Some(gz) = c.wrap().z(i64::from(stand.site.z) + ddz) else {
                         continue;
-                    }
+                    };
                     let bx = ox + ddx as f64 * v;
                     let bz = oz + ddz as f64 * v;
                     let d = box_distance(p, (bx, bx + v), y, (bz, bz + v));
@@ -1518,11 +1554,10 @@ pub(crate) fn cover_overhead(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Sh
     if roof_over(view, shape, pose.x, pose.z, top0, highest - top0).is_some_and(|(bottom, _)| bottom <= highest) {
         return true;
     }
-    let cz = (pose.z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
+    let Some(cz) = row_of(c, pose.z) else {
         return false;
-    }
-    crown_layers_at(view, fv, (pose.x / v).floor() as i64, cz as u32).iter().any(|(_, l)| {
+    };
+    crown_layers_at(view, fv, (pose.x / v).floor() as i64, cz).iter().any(|(_, l)| {
         let bottom = l.cell as f64 * v;
         bottom >= top0 - EPS && bottom <= highest
     })
@@ -1537,12 +1572,11 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
     if clear_height(view, a.pose.x, a.pose.z, base, band_max_m) < band_max_m {
         return true;
     }
-    let cz = (a.pose.z / v).floor();
-    if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+    let Some(cz) = row_of(view.config, a.pose.z) else {
         return false;
-    }
+    };
     let head = base + 0.01;
-    crown_layers_at(view, fv, (a.pose.x / v).floor() as i64, cz as u32)
+    crown_layers_at(view, fv, (a.pose.x / v).floor() as i64, cz)
         .iter()
         .any(|(_, l)| l.cell as f64 * v >= head - EPS && l.cell as f64 * v <= base + band_max_m)
 }
@@ -1569,6 +1603,7 @@ impl OpenAir {
         let c = view.config;
         let v = c.voxel_m;
         let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
+        let wrap_z = c.topology.wraps_z();
         let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
         let air = |x: usize, y: usize, z: usize| -> bool {
             if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
@@ -1612,11 +1647,16 @@ impl OpenAir {
                 if y > 0 {
                     visit(x, y - 1, z);
                 }
+                // z's neighbours: across a torus's seam, none past a ring's walls.
                 if z + 1 < d {
                     visit(x, y, z + 1);
+                } else if wrap_z {
+                    visit(x, y, 0);
                 }
                 if z > 0 {
                     visit(x, y, z - 1);
+                } else if wrap_z {
+                    visit(x, y, d - 1);
                 }
             }
             n
@@ -1695,6 +1735,7 @@ mod open_air_bits_tests {
             let c = view.config;
             let v = c.voxel_m;
             let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
+            let wrap_z = c.topology.wraps_z();
             let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
             let air = |x: usize, y: usize, z: usize| -> bool {
                 if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
@@ -1739,9 +1780,13 @@ mod open_air_bits_tests {
                             }
                             if z + 1 < d {
                                 visit(x, y, z + 1, &mut stack);
+                            } else if wrap_z {
+                                visit(x, y, 0, &mut stack);
                             }
                             if z > 0 {
                                 visit(x, y, z - 1, &mut stack);
+                            } else if wrap_z {
+                                visit(x, y, d - 1, &mut stack);
                             }
                         }
                         sizes.push(n);
@@ -1843,3 +1888,7 @@ mod open_air_bits_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wrap_flight_tests.rs"]
+mod wrap_flight_tests;

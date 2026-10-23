@@ -41,12 +41,12 @@ pub fn centre(site: Site, voxel_m: f64) -> (f64, f64) {
 }
 
 /// The ring delta from `a` to the point and its length.
-fn delta(a: &Animal, x: f64, z: f64, ring: f64) -> (f64, f64, f64) {
+fn delta(a: &Animal, x: f64, z: f64, ring: cubarium_voxel::WrapM) -> (f64, f64, f64) {
     let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
     (dx, dz, (dx * dx + dz * dz).sqrt())
 }
 
-fn distance(a: &Animal, x: f64, z: f64, ring: f64) -> f64 {
+fn distance(a: &Animal, x: f64, z: f64, ring: cubarium_voxel::WrapM) -> f64 {
     delta(a, x, z, ring).2
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn call(fauna: &mut crate::live::Cx<'_>, i: usize) {
 /// **The pack seam** (Brief R3): the physical size a striker's window is measured against —
 /// its own, plus every adult (not a pup) of its own pack within `pack_radius_m` of it. A
 /// body outside a pack is measured against its own size alone.
-pub(crate) fn window_body(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> f64 {
+pub(crate) fn window_body(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let size_of = |o: &Animal| o.founder.map_or(o.body, |f| fauna.config.founder(f).size(o.body));
@@ -217,7 +217,7 @@ pub(crate) fn succession(fauna: &mut crate::live::Cx<'_>) {
 /// ample one, once the strong are full, reaches every pup that begs.
 fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     for g in 0..fauna.animals.len() {
         let giver = fauna.animals[g];
         let (Some(m), Some(t)) = (giver.pack, table(fauna, &giver)) else {
@@ -459,7 +459,7 @@ pub(crate) fn den_way(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, vi
         return false;
     };
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (cx, cz) = centre(den, v);
     if a.site.y == den.y && distance(a, cx, cz, ring) <= t.rest_radius_m.min(t.den_radius_m) {
         return true;
@@ -503,7 +503,7 @@ pub(crate) fn must_walk_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &V
         return false;
     };
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (cx, cz) = centre(den, v);
     if a.site.y == den.y && distance(&a, cx, cz, ring) <= t.rest_radius_m.min(t.den_radius_m) {
         fauna.animals[i].homing_ticks = 0;
@@ -584,7 +584,7 @@ pub fn den_reach_census(fauna: &(impl crate::live::AsSee + ?Sized), view: &Voxel
 pub fn den_reach_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<String> {
     let fauna = &fauna.see();
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let mut out = Vec::new();
     for rec in fauna.packs() {
         let Some(t) = fauna.config.founder(rec.lineage).pack else { continue };
@@ -686,7 +686,7 @@ pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), v
 pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig) {
     let records = fauna.packs().to_vec();
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     for rec in records {
         let Some(t) = fauna.config.founder(rec.lineage).pack else { continue };
         let mut adults: Vec<Animal> = fauna.animals.iter()
@@ -776,7 +776,7 @@ fn litter_den(
 ) -> Option<Site> {
     let fauna = &fauna.see();
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let pups: Vec<&Animal> = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && m.pup)).collect();
     let (dx, dz) = centre(rec.den, v);
     if pups.is_empty() || pups.iter().any(|p| distance(p, dx, dz, ring) <= t.den_radius_m) {
@@ -911,7 +911,7 @@ pub(crate) fn wading_field_judged(
 fn line_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, from: usize, (x0, z0): (f64, f64), (x1, z1): (f64, f64), wade_m: f64) -> bool {
     let v = graph.voxel_m();
     let width = view.config.width;
-    let ring = f64::from(width) * v;
+    let ring = view.config.wrap_m();
     let (dx, dz) = crate::pose::wrapped_delta(x0, z0, x1, z1, ring);
     let n = (((dx * dx + dz * dz).sqrt() / (0.5 * v)).ceil() as usize).max(1);
     let mut cur = from;
@@ -919,10 +919,11 @@ fn line_wades(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, from: 
         let t = k as f64 / n as f64;
         let (x, z) = (x0 + dx * t, z0 + dz * t);
         let cz = (z / v).floor();
-        if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+        if !view.config.topology.wraps_z() && !(0.0..f64::from(view.config.depth)).contains(&cz) {
             return false;
         }
-        let (cx, cz) = (((x / v).floor() as i64).rem_euclid(i64::from(width)) as u32, cz as u32);
+        let Some(cz) = view.config.wrap().z(cz as i64) else { return false };
+        let cx = ((x / v).floor() as i64).rem_euclid(i64::from(width)) as u32;
         let f = graph.faces[cur];
         if f.x == cx && f.z == cz {
             continue;
@@ -966,7 +967,7 @@ fn head(a: &Animal, want: f64, forward: f64, feed: f64) -> Actions {
 /// turns onto the route's next leg, no faster than carries it `Pack::route_swing_voxels`
 /// across its line in a period (at the full pace with the turn [`head`] still allows, it
 /// swung a column wide).
-fn route_go(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: f64, feed: f64) -> Actions {
+fn route_go(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: cubarium_voxel::WrapM, feed: f64) -> Actions {
     let fauna = &fauna.see();
     let m = fauna.config.manifest(founder);
     let travel = (m.cruise_m_per_s * m.controller_period_s).max(1e-9);
@@ -1051,7 +1052,7 @@ fn close_in(
     geometry: &crate::Body,
     h: &crate::Hunter,
     t: &Pack,
-    ring: f64,
+    ring: cubarium_voxel::WrapM,
 ) -> Option<Actions> {
     if !(t.close_in_m > 0.0) {
         return None;
@@ -1131,7 +1132,7 @@ fn level_step(
     geometry: &crate::Body,
     h: &crate::Hunter,
     t: &Pack,
-    ring: f64,
+    ring: cubarium_voxel::WrapM,
 ) -> Option<Actions> {
     let v = view.config.voxel_m;
     let (own_r, prey_r) = node_radii(geometry, h, v);
@@ -1172,7 +1173,7 @@ fn level_step(
 /// ended late), a third with three or four ringed, and two juveniles and bellwings between
 /// them, re-taking each as its shun ran out; 12 of 33 re-targets were on the dropped target's
 /// herd. Wolves that cannot break a musk ox ring leave it.
-fn leave_herd(fauna: &mut crate::live::Cx<'_>, own: u64, o: &Animal, t: &Pack, ring: f64) {
+fn leave_herd(fauna: &mut crate::live::Cx<'_>, own: u64, o: &Animal, t: &Pack, ring: cubarium_voxel::WrapM) {
     if !(t.herd_shun_m > 0.0) {
         return;
     }
@@ -1259,7 +1260,7 @@ fn give_up_ticks(fauna: &(impl crate::live::AsSee + ?Sized)) -> u64 {
 /// record, and those of every awake adult packmate standing within its hearing range — the
 /// sighting shared by the pack's calls, not pooled across the whole pack (the branch's
 /// telepathy). One track per body, the freshest; positions are where it was last sensed.
-pub(crate) fn known(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> Vec<Track> {
+pub(crate) fn known(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: cubarium_voxel::WrapM) -> Vec<Track> {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let prey = |p: &crate::Percept| -> Vec<Track> { p.tracks().iter().filter(|t| t.class == class::PREY).copied().collect() };
@@ -1302,7 +1303,7 @@ pub(crate) fn takeable(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, t: 
 
 /// What the member at `i` knows of body `tid` within the pursuit's memory: the freshest of
 /// what it and its packmates in hearing sensed, and of its own focus (the last-known point).
-fn knows_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tid: u64, ring: f64) -> Option<Track> {
+fn knows_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tid: u64, ring: cubarium_voxel::WrapM) -> Option<Track> {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let mut best = known(fauna, i, ring).into_iter().find(|t| t.id == tid);
@@ -1322,14 +1323,14 @@ fn knows_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tid: u64, ring
 /// beside it ([`crate::Hunker::members_to_open`]; it is assumed to clamp down when the pack
 /// comes, as a musk ox stands); else the share of their pry left over its resistance, × the
 /// kin, awareness, wound and flight factors. Every factor reads the body as it is now.
-pub(crate) fn prospect(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: f64) -> f64 {
+pub(crate) fn prospect(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     prospect_of(fauna, i, o, t, n, ring, true)
 }
 
 /// [`prospect`], with the awareness factor only when `awareness` (CHURN's switch leaves it
 /// out on both sides: a hunt alerts its target, and would alert any prey it turned to).
-fn prospect_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: f64, awareness: bool) -> f64 {
+fn prospect_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, t: &Track, n: u32, ring: cubarium_voxel::WrapM, awareness: bool) -> f64 {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let (Some(of), Some(m), Some(pk)) = (o.founder, a.pack, a.founder.and_then(|f| fauna.config.founder(f).pack)) else {
@@ -1384,7 +1385,7 @@ fn prospect_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal,
 
 /// The members of pack `own` at hand at `(x, z)`: awake adults that take part (or are the
 /// member `me`) within `radius`.
-fn at_hand(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, radius: f64, ring: f64) -> u32 {
+fn at_hand(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, radius: f64, ring: cubarium_voxel::WrapM) -> u32 {
     let fauna = &fauna.see();
     fauna
         .animals
@@ -1409,7 +1410,7 @@ fn shun(fauna: &mut FaunaCore, own: u64, id: u64, shun_s: f64) {
 }
 
 /// Whether any awake adult of pack `own` knows of `tid` within the pursuit's memory.
-fn pack_knows(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, tid: u64, ring: f64) -> bool {
+fn pack_knows(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, tid: u64, ring: cubarium_voxel::WrapM) -> bool {
     let fauna = &fauna.see();
     fauna.animals.iter().enumerate().any(|(k, b)| {
         b.pack.is_some_and(|m| m.pack == own && !m.pup) && b.state != crate::State::Asleep && knows_of(fauna, k, tid, ring).is_some()
@@ -1487,7 +1488,7 @@ fn draw_step(
 ) -> Option<(f64, f64)> {
     let a = fauna.animals[i];
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let sensed: Vec<Track> = known(fauna, i, ring).into_iter().filter(|k| takeable(fauna, i, k)).collect();
     let set = |fauna: &mut crate::live::Cx<'_>, drawn: Option<(u64, u8)>, scent: bool| {
         if let Some((id, modes)) = drawn.filter(|d| Some(d.0) != before) {
@@ -1585,7 +1586,7 @@ fn follow_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
 }
 
 /// Walk to a point; stop (turning to face it) within `stop_m`.
-fn go_to(a: &Animal, x: f64, z: f64, ring: f64, stop_m: f64, feed: f64) -> Actions {
+fn go_to(a: &Animal, x: f64, z: f64, ring: cubarium_voxel::WrapM, stop_m: f64, feed: f64) -> Actions {
     let (dx, dz, d) = delta(a, x, z, ring);
     let want = dx.atan2(dz);
     let forward = if d <= stop_m { 0.0 } else { 1.0 };
@@ -1593,7 +1594,7 @@ fn go_to(a: &Animal, x: f64, z: f64, ring: f64, stop_m: f64, feed: f64) -> Actio
 }
 
 /// Whether a point lies inside another live pack's territory.
-fn trespass(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, x: f64, z: f64, t: &Pack, voxel_m: f64, ring: f64) -> bool {
+fn trespass(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, x: f64, z: f64, t: &Pack, voxel_m: f64, ring: cubarium_voxel::WrapM) -> bool {
     let fauna = &fauna.see();
     fauna.packs().iter().filter(|p| p.id != own).any(|p| {
         let (cx, cz) = centre(p.den, voxel_m);
@@ -1606,7 +1607,7 @@ fn trespass(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, x: f64, z: f64
 /// pack's `territory_radius_m`. Within that radius plus what it could cover before its
 /// next sampling and a strike's lunge, a body facing into the territory stands, turns
 /// away and holds no feed (so no lunge carries it in); facing out, it goes as it likes.
-fn keep_out(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, own: u64, act: Actions, t: &Pack, guard_m: f64, voxel_m: f64, ring: f64) -> Actions {
+fn keep_out(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, own: u64, act: Actions, t: &Pack, guard_m: f64, voxel_m: f64, ring: cubarium_voxel::WrapM) -> Actions {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let (fx, fz) = a.pose.forward();
@@ -1641,7 +1642,7 @@ fn work_on(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal) -> f64 {
 }
 
 /// The distance from `(x, z)` to the nearest member of pack `own` taking part (or `me`).
-fn nearest_member(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, ring: f64) -> f64 {
+fn nearest_member(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, x: f64, z: f64, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     fauna
         .animals
@@ -1655,7 +1656,7 @@ fn nearest_member(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64,
 /// members at hand: prospect × size^`select_body_exp` / (1 + distance / `select_judge_m`),
 /// the member's own distance, × the straggler's factor ([`straggler`], HERD-PULL).
 #[allow(clippy::too_many_arguments)]
-fn score(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+fn score(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     let d = distance(a, k.x, k.z, ring);
@@ -1668,7 +1669,7 @@ fn score(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &T
 /// min(d, `select_straggler_m`) / `select_straggler_m`, d the distance from body `o` to the
 /// nearest awake body of its lineage (none: the full gain); 1 with either knob 0. The pack
 /// singles out the body standing apart from its herd.
-fn straggler(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, t: &Pack, ring: f64) -> f64 {
+fn straggler(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, t: &Pack, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     let (m, gain) = (t.select_straggler_m, t.select_straggler_gain);
     if !(m > 0.0) || !(gain > 0.0) || o.founder.is_none() {
@@ -1689,7 +1690,7 @@ fn straggler(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, t: &Pack, r
 /// and no awareness factor (a hunt alerts its target, and would alert any it turned to). No
 /// distance: which prey is nearest a member does not steal a hunt; distance only gates it.
 #[allow(clippy::too_many_arguments)]
-fn worth(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: f64) -> f64 {
+fn worth(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, o: &Animal, k: &Track, n: u32, t: &Pack, ring: cubarium_voxel::WrapM) -> f64 {
     let fauna = &fauna.see();
     let size = o.founder.map_or(o.body, |f| fauna.config.founder(f).size(o.body));
     prospect_of(fauna, i, o, k, n, ring, false) * size.max(0.0).powf(t.select_body_exp)
@@ -1736,7 +1737,7 @@ fn choose(
     h: &crate::Hunter,
     cruise_m_per_s: f64,
     n: u32,
-    ring: f64,
+    ring: cubarium_voxel::WrapM,
     exclude: Option<u64>,
     floor: f64,
     weigh: Weigh,
@@ -1820,7 +1821,7 @@ fn choose(
 /// `was_drawn` or the pack's draw stands), the taker's focus and call, and the event (`prev`
 /// the target it replaces, scored `prev_score`).
 #[allow(clippy::too_many_arguments)]
-fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, c: Choice, was_drawn: bool, n: u32, prev: Option<u64>, prev_score: Option<f64>, ring: f64) {
+fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, c: Choice, was_drawn: bool, n: u32, prev: Option<u64>, prev_score: Option<f64>, ring: cubarium_voxel::WrapM) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let (best_m, work) = match fauna.animal_by_id(c.id).copied() {
@@ -1919,7 +1920,7 @@ fn out_of_pit(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, a
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let own = a.pack?.pack;
     // PIT-2, wedged beside the graph: its motor refused over the last interval (the tactic's
     // own reading, `motor_refused`) on a face that is not a node. Its route reads the node
@@ -2072,7 +2073,7 @@ fn tactic(
     let h = phys.active_hunter()?;
     let rec = *fauna.pack(m.pack)?;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (dcx, dcz) = centre(rec.den, v);
     let d_den = distance(&a, dcx, dcz, ring);
 
@@ -2743,7 +2744,7 @@ fn tactic(
 /// existing reading ([`crate::kind_of`]) — comes within `carcass_yield_radius_m` leaves
 /// it, walking directly away until none is within `threat_clear_m`, then resumes. `None`
 /// when it is not yielding.
-pub(crate) fn carcass_yield<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: f64, at_carcass: bool) -> Option<Actions> {
+pub(crate) fn carcass_yield<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, ring: cubarium_voxel::WrapM, at_carcass: bool) -> Option<Actions> {
     let a = fauna.animal(i);
     let fz = fauna.layer();
     if !a.yielding && !at_carcass {

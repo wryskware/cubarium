@@ -433,17 +433,16 @@ const SIP: Actions = Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
 fn a_bellwing_whose_scent_lead_never_brings_a_sip_gives_it_up() {
     let budget = 3.0;
     let (world, flora, mut fauna, bw, flower) = scent_scene(lead_config(budget));
-    let ring = f64::from(world.view().config.width) * VOXEL_M;
     let r = fauna.config.light.mark_radius_m;
     for k in 0..(budget as usize - 1) {
         let led = steer_asked(&mut fauna, &world, &flora, bw, WANDER);
         assert!(led.is_some(), "sample {k}: within its budget the scent leads it");
     }
-    assert!(!fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, r, ring), "not marked yet");
+    assert!(!fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, r, world.view().config.wrap_m()), "not marked yet");
     let gave_up = steer_asked(&mut fauna, &world, &flora, bw, WANDER);
     assert!(gave_up.is_none(), "its budget spent: its heuristic's answer stands: {gave_up:?}");
     assert_eq!(fauna.lead_give_ups()[BW.index()], 1, "the give-up is counted");
-    assert!(fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, r, ring), "the scent's source is marked");
+    assert!(fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, r, world.view().config.wrap_m()), "the scent's source is marked");
     for _ in 0..3 {
         assert!(steer_asked(&mut fauna, &world, &flora, bw, WANDER).is_none(), "the scent from the marked flower is passed by");
     }
@@ -456,7 +455,6 @@ fn a_bellwing_whose_scent_lead_never_brings_a_sip_gives_it_up() {
 fn a_bellwing_that_sips_keeps_its_lead() {
     let budget = 3.0;
     let (world, flora, mut fauna, bw, flower) = scent_scene(lead_config(budget));
-    let ring = f64::from(world.view().config.width) * VOXEL_M;
     for round in 0..4 {
         for k in 0..(budget as usize - 1) {
             assert!(steer_asked(&mut fauna, &world, &flora, bw, WANDER).is_some(), "round {round} sample {k}: led");
@@ -464,7 +462,7 @@ fn a_bellwing_that_sips_keeps_its_lead() {
         assert!(steer_asked(&mut fauna, &world, &flora, bw, SIP).is_none(), "round {round}: the sip stands");
     }
     assert_eq!(fauna.lead_give_ups()[BW.index()], 0, "never given up");
-    assert!(!fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, fauna.config.light.mark_radius_m, ring), "and nothing marked");
+    assert!(!fauna.percept(bw).unwrap().marked(flower.0, flower.1, fauna.tick, fauna.config.light.mark_radius_m, world.view().config.wrap_m()), "and nothing marked");
 }
 
 /// **An approach that keeps moving cannot hold a light forever** (the S3b stall needs a body
@@ -479,7 +477,6 @@ fn a_moving_approach_to_a_still_light_is_given_up_at_its_budget() {
     let bw = bellwing(&mut fauna, &world, 2.0, LANE_Z, 0.3, NORTH);
     let lj = lanternjaw(&mut fauna, &world, 5.0, LANE_Z, WEST, 1.0, false);
     let (lx, lz, _) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).expect("a lure");
-    let ring = f64::from(world.view().config.width) * VOXEL_M;
     let r = fauna.config.light.mark_radius_m;
     let sample = |fauna: &mut Fauna| {
         animal_mut(fauna, bw).still_ticks = 0;
@@ -489,7 +486,7 @@ fn a_moving_approach_to_a_still_light_is_given_up_at_its_budget() {
         assert!(sample(&mut fauna).is_some(), "sample {k}: it approaches the still light");
     }
     assert!(sample(&mut fauna).is_none(), "its budget spent: the light is given up");
-    assert!(fauna.percept(bw).unwrap().marked(lx, lz, fauna.tick, r, ring), "the lure is marked");
+    assert!(fauna.percept(bw).unwrap().marked(lx, lz, fauna.tick, r, world.view().config.wrap_m()), "the lure is marked");
     assert_eq!(fauna.ledger.stalled_visits[BW.index()], 0, "a give-up, not a stall");
     assert_eq!(fauna.lead_give_ups()[BW.index()], 1);
 }

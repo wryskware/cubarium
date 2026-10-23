@@ -1412,9 +1412,8 @@ struct HerdLog {
 
 impl HerdLog {
     fn minute(&mut self, sim: &Sim) {
-        let ring = f64::from(sim.world().config().width) * sim.world().config().voxel_m;
         for f in cubarium_voxel_fauna::Founder::ALL {
-            let d = sim.fauna().mean_nearest_kin_m(f, ring);
+            let d = sim.fauna().mean_nearest_kin_m(f, sim.world().config().wrap_m());
             let k = f.index();
             if self.rows[k] == 0 && self.first[k].is_none() {
                 self.first[k] = d;

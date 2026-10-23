@@ -60,20 +60,20 @@ pub struct Frame {
     pub x: f64,
     pub z: f64,
     pub heading: f64,
-    pub ring_m: f64,
+    pub wrap: cubarium_voxel::WrapM,
     pub tick: u64,
 }
 
 impl Frame {
-    /// The frame of body `a` in a world `ring_m` round at `tick`.
-    pub fn of(a: &Animal, ring_m: f64, tick: u64) -> Frame {
-        Frame { x: a.pose.x, z: a.pose.z, heading: a.pose.heading_rad, ring_m, tick }
+    /// The frame of body `a` with the world topology at `tick`.
+    pub fn of(a: &Animal, ring_m: impl Into<cubarium_voxel::WrapM>, tick: u64) -> Frame {
+        Frame { x: a.pose.x, z: a.pose.z, heading: a.pose.heading_rad, wrap: ring_m.into(), tick }
     }
 
     /// `(sin b, cos b, d)` of the point `(x, z)`: its bearing from the heading (positive to
     /// the right) and its horizontal distance. A point at the body reads straight ahead.
     pub fn toward(&self, x: f64, z: f64) -> (f64, f64, f64) {
-        let (dx, dz) = crate::pose::wrapped_delta(self.x, self.z, x, z, self.ring_m);
+        let (dx, dz) = self.wrap.delta((self.x, self.z), (x, z));
         let d = (dx * dx + dz * dz).sqrt();
         if !(d > 1e-12) {
             return (0.0, 1.0, 0.0);
@@ -189,7 +189,7 @@ pub(crate) fn encode(
     let Some(founder) = a.founder else { return };
     let phys = fauna.config.founder(founder);
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let frame = Frame::of(a, ring, fauna.tick);
     let p = fresh_record(fauna, i, view, clock);
     let (range, fresh) = (manifest.slot_range_m, manifest.fresh_s);
@@ -240,7 +240,7 @@ pub(crate) fn encode(
             ]),
             "Mode" => out.copy_from_slice(&mode(a, view)),
             "FaceLight" => {
-                out[0] = a.pose.column(v, view.config.depth).map_or(0.0, |(cx, cz)| {
+                out[0] = a.pose.column_in(v, view.config.wrap()).map_or(0.0, |(cx, cz)| {
                     let wx = cx.rem_euclid(i64::from(view.config.width));
                     clamp01(view.sky_visibility(wx, a.sense_layer(v), cz) * clock.daylight())
                 });
@@ -343,7 +343,7 @@ fn glow(fauna: &(impl crate::live::AsSee + ?Sized), p: &Percept, frame: &Frame) 
         let (s, c, _) = frame.toward(r.beacon_x, r.beacon_z);
         out[..4].copy_from_slice(&[1.0, clamp01(r.beacon_level), s, c]);
     }
-    out[4] = f64::from(p.marked(frame.x, frame.z, frame.tick, fauna.config.light.mark_radius_m, frame.ring_m));
+    out[4] = f64::from(p.marked(frame.x, frame.z, frame.tick, fauna.config.light.mark_radius_m, frame.wrap));
     out
 }
 

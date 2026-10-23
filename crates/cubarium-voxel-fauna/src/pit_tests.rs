@@ -131,7 +131,7 @@ fn pack(fauna: &mut Fauna, world: &World, c: &FaunaConfig) -> (Site, u64, u64) {
 fn to_den(fauna: &Fauna, id: u64, den: Site) -> f64 {
     let p = animal(fauna, id).pose;
     let (cx, cz) = ((f64::from(den.x) + 0.5) * V, (f64::from(den.z) + 0.5) * V);
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, cx, cz, f64::from(WIDTH) * V);
+    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, cx, cz, cubarium_voxel::WrapM::ring(f64::from(WIDTH) * V, f64::INFINITY));
     (dx * dx + dz * dz).sqrt()
 }
 

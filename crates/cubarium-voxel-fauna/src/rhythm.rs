@@ -439,7 +439,7 @@ pub(crate) fn wakes_body(fauna: &(impl crate::live::AsSee + ?Sized), view: &cuba
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let threshold = table.hearing_min / keep;
     let pc = fauna.config.perception;
     let near = pc.hearing_near_m.max(1e-9);
@@ -458,7 +458,7 @@ pub(crate) fn wakes_body(fauna: &(impl crate::live::AsSee + ?Sized), view: &cuba
             if !(running || rushing) {
                 return false;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
+            let (dx, dz) = ring.delta((b.pose.x, b.pose.z), (o.pose.x, o.pose.z));
             let dy = if o.pose.y_m.is_finite() && b.pose.y_m.is_finite() { o.pose.y_m - b.pose.y_m } else { 0.0 };
             let d = (dx * dx + dy * dy + dz * dz).sqrt();
             if d > table.hearing_m {

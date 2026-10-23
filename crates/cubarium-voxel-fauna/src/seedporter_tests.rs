@@ -1840,12 +1840,11 @@ fn lineage_give_up_override_can_inherit_enable_and_disable_the_patch_rule() {
         fauna.body_mut(fauna.animals()[k].id).eating = true;
         fauna.body_mut(fauna.animals()[k].id).founder_state.held = still_feeding;
         let phys = *fauna.config().founder(SP);
-        let ring = f64::from(world.config().width) * V;
         let mut left = false;
         for _ in 0..4 {
             // A zero offer is a hand-built exhausted patch, independently of every K.
             fauna.lane(|cx| crate::step::forage::note_bite(cx, k, &phys, Food::Fruit, period as f64 * DT, 0.0, 1.0, None));
-            left |= crate::step::forage::leave(&mut fauna, k, still_feeding, ring).is_some();
+            left |= crate::step::forage::leave(&mut fauna, k, still_feeding, world.config().wrap_m()).is_some();
             fauna.tick += period;
         }
         assert_eq!(left, gives_up, "shared {shared}, lineage {own:?}");

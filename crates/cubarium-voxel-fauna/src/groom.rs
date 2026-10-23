@@ -56,12 +56,14 @@ fn eligible<L: crate::own::Layer + ?Sized>(fauna: &L, a: &Animal) -> Option<Groo
     Some(g)
 }
 
-fn distance(a: &Animal, b: &Animal, ring: f64) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.pose.x, b.pose.z, ring);
+fn distance(a: &Animal, b: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (b.pose.x, b.pose.z));
     dx.hypot(dz).hypot(a.pose.y_m - b.pose.y_m)
 }
 
-fn contact(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, ring: f64, radius: f64) -> Option<(u64, u64)> {
+fn contact(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy, radius: f64) -> Option<(u64, u64)> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     fauna
         .animals
@@ -88,7 +90,7 @@ pub(crate) fn holding(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view
     let Some(g) = eligible(fauna, a) else {
         return false;
     };
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     contact(fauna, a, ring, g.groom_radius_m).is_some()
 }
 
@@ -102,7 +104,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
 ) -> Option<Actions> {
     let a = fauna.animal(i);
     let g = eligible(fauna, &a)?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     if contact(&fauna.layer(), &a, ring, g.groom_radius_m).is_some() {
         return Some(Actions::REST);
     }
@@ -148,7 +150,7 @@ pub(crate) fn steer<L: crate::own::Rules + ?Sized>(
 /// After all hosts have moved and strikes landed, validate contact and book each removal.
 /// Stable groomer id order means two groomers cannot eat the same rider.
 pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let ids: Vec<_> = fauna
         .animals
         .iter()

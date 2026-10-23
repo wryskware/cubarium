@@ -131,7 +131,7 @@ fn prey_at(fauna: &mut Fauna, world: &World, x_m: f64, y: u32) -> u64 {
 }
 
 fn wdx(x0: f64, x1: f64) -> f64 {
-    crate::pose::wrapped_delta(x0, 0.0, x1, 0.0, RING).0
+    crate::pose::wrapped_delta(x0, 0.0, x1, 0.0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).0
 }
 
 fn table(fauna: &Fauna) -> crate::SenseTable {
@@ -154,7 +154,7 @@ fn sense_now(fauna: &mut Fauna, world: &World) {
 fn sensed(fauna: &mut Fauna, world: &World, prey: u64) -> Option<u8> {
     sense_now(fauna, world);
     let members: Vec<usize> = fauna.animals().iter().enumerate().filter(|(_, a)| a.founder == Some(CH)).map(|(i, _)| i).collect();
-    members.into_iter().find_map(|i| crate::pack::known(fauna, i, RING).into_iter().find(|t| t.id == prey).map(|t| t.modes))
+    members.into_iter().find_map(|i| crate::pack::known(fauna, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).into_iter().find(|t| t.id == prey).map(|t| t.modes))
 }
 
 /// Fill `id`'s stomach to its capacity with carrion, booked as introduced, the eating latch
@@ -374,7 +374,7 @@ fn a_packmate_knows_a_sighting_only_within_hearing_range() {
         sense_now(fauna, &world);
         let own = fauna.percept(deaf).is_some_and(|p| p.track(prey).is_some());
         assert!(!own, "it does not sense the prey itself");
-        crate::pack::known(fauna, index(fauna, deaf), RING).iter().any(|t| t.id == prey)
+        crate::pack::known(fauna, index(fauna, deaf), cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).iter().any(|t| t.id == prey)
     };
     assert!(knows(&mut fauna, 2.0 - 0.5 * hearing), "within hearing of the seer: shared");
     assert!(!knows(&mut fauna, 2.0 - 1.5 * hearing), "beyond it: not");

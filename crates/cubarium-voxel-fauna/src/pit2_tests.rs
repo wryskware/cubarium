@@ -173,7 +173,7 @@ fn walk(fauna: &mut Fauna, world: &World, flora: &mut Flora, id: u64, den: Site,
                 first.get_or_insert(a.site);
             }
         }
-        let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, dx, dz, f64::from(WIDTH) * V);
+        let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, dx, dz, cubarium_voxel::WrapM::ring(f64::from(WIDTH) * V, f64::INFINITY));
         if (ex * ex + ez * ez).sqrt() <= radius {
             return (Some(t), samples, off, first, lowest);
         }
@@ -294,6 +294,6 @@ fn a_breeder_carrying_a_litter_whelps_at_its_den() {
     }
     let (dx, dz) = centre(den.x, den.z);
     let a = animal(&fauna, adult);
-    let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, dx, dz, f64::from(WIDTH) * V);
+    let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, dx, dz, cubarium_voxel::WrapM::ring(f64::from(WIDTH) * V, f64::INFINITY));
     assert!((ex * ex + ez * ez).sqrt() <= radius, "the breeder left its den carrying its litter: at ({:.2}, {:.2})", a.pose.x, a.pose.z);
 }

@@ -103,10 +103,9 @@ fn herd(c: FaunaConfig, kin: &[(f64, f64)]) -> (World, Fauna, u64, u64, Vec<u64>
 /// The tactic's drop: the target shunned, then its herd.
 fn drop_target(fauna: &mut Fauna, world: &World, own: u64, target: u64) {
     let t = fauna.config.founder(CH).pack.unwrap();
-    let ring = f64::from(world.config().width) * V;
     shun(fauna, own, target, t.shun_s);
     let o = body(fauna, target);
-    fauna.lane(|cx| leave_herd(cx, own, &o, &t, ring));
+    fauna.lane(|cx| leave_herd(cx, own, &o, &t, world.config().wrap_m()));
 }
 
 fn shunned(fauna: &Fauna, own: u64, id: u64) -> bool {
@@ -200,7 +199,6 @@ fn the_jaw_band_meets_a_body_strictly_inside_it() {
 fn the_swing_cap_holds_a_turn_onto_a_route_and_zero_turns_it_off() {
     let world = ground(64, 24, 8, FLOOR);
     let view = world.view();
-    let ring = f64::from(world.config().width) * V;
     for swing in [0.0, 0.25] {
         let mut c = awake();
         c.founders[CH.index()].pack.as_mut().unwrap().route_swing_voxels = swing;
@@ -213,12 +211,12 @@ fn the_swing_cap_holds_a_turn_onto_a_route_and_zero_turns_it_off() {
         // 45° to its left: headings run from +z toward +x, so left of east is toward +z.
         let want = EAST - FRAC_PI_4;
         let p = (a.pose.x + d * want.sin(), a.pose.z + d * want.cos());
-        let act = route_go(&fauna, &view, &a, CH, p, ring, 0.0);
+        let act = route_go(&fauna, &view, &a, CH, p, world.config().wrap_m(), 0.0);
         let expected = if swing > 0.0 { (swing * V / (FRAC_PI_4.sin() * travel)).min(1.0) } else { 1.0 };
         assert!(expected < 1.0 || swing == 0.0, "fixture: the cap binds at swing {swing}");
         assert!((act.forward - expected).abs() < 1e-9, "swing {swing}: forward {} (expected {expected})", act.forward);
         let ahead = (a.pose.x + d, a.pose.z);
-        let act = route_go(&fauna, &view, &a, CH, ahead, ring, 0.0);
+        let act = route_go(&fauna, &view, &a, CH, ahead, world.config().wrap_m(), 0.0);
         assert!((act.forward - 1.0).abs() < 1e-9, "swing {swing}, straight ahead: forward {}", act.forward);
     }
 }

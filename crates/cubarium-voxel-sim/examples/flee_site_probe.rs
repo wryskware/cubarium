@@ -76,6 +76,7 @@ fn main() -> Result<(), String> {
     }
     let vm = sim.world().config().voxel_m;
     let ring = f64::from(sim.world().config().width) * vm;
+    let wrap = sim.world().config().wrap_m();
     {
         let st = cubarium_voxel_colony::state(sim.fauna());
         writeln!(out, "START tick {} stores {} designations {} colonists {}", sim.fauna().tick(), st.stores.0.len(), st.designations.list.len(), cubarium_voxel_colony::colonists(sim.fauna()).len()).ok();
@@ -193,7 +194,7 @@ fn main() -> Result<(), String> {
                 p.vigil.bolt_until > now
             )
             .ok();
-            let readout = cubarium_voxel_fauna::vigil::threat_readout(f.config(), a, p, now, ring, vm);
+            let readout = cubarium_voxel_fauna::vigil::threat_readout(f.config(), a, p, now, wrap, vm);
             for tr in p.tracks().iter().filter(|t| t.class == class::THREAT) {
                 let r = readout.iter().find(|r| r.0 == tr.id);
                 let body = view.animal(tr.id);

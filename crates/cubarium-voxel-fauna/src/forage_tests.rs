@@ -165,8 +165,7 @@ fn a_big_bite_gives_up_an_almost_empty_patch_but_keeps_a_rich_one() {
             ..Patch::default()
         }); });
         fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period, 1.0, stock, None));
-        let ring = f64::from(world.config().width) * world.config().voxel_m;
-        let leave = leave(&mut fauna, i, stop, ring);
+        let leave = leave(&mut fauna, i, stop, world.config().wrap_m());
         assert_eq!(leave.is_some(), !rich);
         assert_eq!(fauna.forage_tally()[SHREDDER.index()].give_ups, u64::from(!rich));
     }
@@ -256,13 +255,12 @@ fn a_given_up_stand_is_shunned_and_the_walk_off_holds_only_in_its_zone_and_time(
             ..Patch::default()
         },
     ); });
-    let ring = f64::from(world.config().width) * world.config().voxel_m;
     let stop = Actions {
         forward: cfg.teachers.forage_stay_forward,
         turn: 0.0,
         feed: 1.0,
     };
-    let go = leave(&mut fauna, i, stop, ring).expect("a stay of nothing past its least time is given up");
+    let go = leave(&mut fauna, i, stop, world.config().wrap_m()).expect("a stay of nothing past its least time is given up");
     assert_eq!(go.feed, 0.0);
     assert!(go.forward > stop.forward);
     assert!(fauna.press_of(s).2.iter().any(|&(k, _)| k == 77), "the stand is shunned for reflex walks");
@@ -271,26 +269,26 @@ fn a_given_up_stand_is_shunned_and_the_walk_off_holds_only_in_its_zone_and_time(
     // answer that does not feed is its own.
     fauna.tick += 1;
     let back = Actions { forward: 1.0, turn: 0.3, feed: 1.0 };
-    let held = leave(&mut fauna, i, back, ring).expect("the walk off holds");
+    let held = leave(&mut fauna, i, back, world.config().wrap_m()).expect("the walk off holds");
     assert_eq!((held.turn, held.feed), (0.0, 0.0));
     let wander = Actions { forward: 1.0, turn: 0.3, feed: 0.0 };
-    assert_eq!(leave(&mut fauna, i, wander, ring), None);
+    assert_eq!(leave(&mut fauna, i, wander, world.config().wrap_m()), None);
     // An escape's stop turns away from what refused it: never walked on.
     let escape = Actions { forward: 0.0, turn: 1.0, feed: 1.0 };
-    assert_eq!(leave(&mut fauna, i, escape, ring), None, "an escape is its own");
+    assert_eq!(leave(&mut fauna, i, escape, world.config().wrap_m()), None, "an escape is its own");
     // After the walk off, inside the zone while the shun lasts: a stop to feed is walked
     // off, an approach is left alone.
     fauna.tick += ticks(cfg.teachers.give_up_leave_s);
-    assert!(leave(&mut fauna, i, stop, ring).is_some(), "inside the zone it is walked off");
-    assert_eq!(leave(&mut fauna, i, back, ring), None);
+    assert!(leave(&mut fauna, i, stop, world.config().wrap_m()).is_some(), "inside the zone it is walked off");
+    assert_eq!(leave(&mut fauna, i, back, world.config().wrap_m()), None);
     // Outside the zone: a new patch, fed on.
     let length = crate::body_of(&fauna.config, &animal(&fauna, s)).expect("a body").length_m;
     let away = here.0 + 2.0 * cfg.teachers.give_up_zone_bl * length + 0.1;
     animal_mut(&mut fauna, s).pose.x = away;
-    assert_eq!(leave(&mut fauna, i, stop, ring), None, "outside the zone it may feed");
+    assert_eq!(leave(&mut fauna, i, stop, world.config().wrap_m()), None, "outside the zone it may feed");
     // Back inside after the shun lapses: fed on.
     animal_mut(&mut fauna, s).pose.x = here.0;
     fauna.tick += ticks(cfg.teachers.give_up_shun_s) + 1;
-    assert_eq!(leave(&mut fauna, i, stop, ring), None, "the shun has lapsed");
+    assert_eq!(leave(&mut fauna, i, stop, world.config().wrap_m()), None, "the shun has lapsed");
 }
 

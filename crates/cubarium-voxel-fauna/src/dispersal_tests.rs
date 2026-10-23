@@ -168,8 +168,8 @@ fn herd_labels_join_chains_and_wrap_x() {
         member(&mut f, &world, L, x, 1.5, false);
     }
     let refs: Vec<&crate::Animal> = f.animals().iter().collect();
-    assert_eq!(crate::herd_labels(&refs, 0.6, ring), vec![0, 0, 2, 2, 2, 5]);
-    assert_eq!(crate::herd_labels(&refs, 0.3, ring), vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(crate::herd_labels(&refs, 0.6, world.config().wrap_m()), vec![0, 0, 2, 2, 2, 5]);
+    assert_eq!(crate::herd_labels(&refs, 0.3, world.config().wrap_m()), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
