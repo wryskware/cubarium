@@ -260,8 +260,10 @@ pub fn parse_inline_when(setting: &str) -> Result<Vec<usize>> {
     Ok(ids)
 }
 
-/// The setting used when `CUBARIUM_SHADER_INLINE` is unset.
-pub const DEFAULT_INLINE: &str = "off";
+/// The setting used when `CUBARIUM_SHADER_INLINE` is unset: inline everything but the glyph
+/// group (lab 1023-030945 on the 5090, 2016×1158: the lit walk 5.10 → 2.33 ms, 4K 13.85 →
+/// 6.91, cold start 17 → 6 s; no [light] variant slower than +0.13 ms; strips byte-identical).
+pub const DEFAULT_INLINE: &str = "glyph";
 
 /// Named groups of the walk's functions for the keep list.
 pub const INLINE_GROUPS: &[(&str, &[&str])] = &[
