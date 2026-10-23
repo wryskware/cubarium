@@ -42,7 +42,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use sky::{HazeRule, SkyLook, SkyMap};
+pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,7 +213,8 @@ impl Default for CoreLook {
 }
 
 /// A box of dirty cells, every level: x round the ring (`x.end` may pass the width and
-/// wraps), z across the strip.
+/// wraps), z across the strip (clipped to the depth; on a torus, WRAP-RENDER, `z.end` may pass
+/// the depth and wraps as x does).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileBox {
     pub x: std::ops::Range<u32>,
@@ -449,6 +450,8 @@ struct Bricks {
 
 pub struct RenderCore {
     world_size: (u32, u32, u32),
+    /// WRAP-RENDER: the world wraps in z too (a torus; [`Self::wrap_z`]).
+    wrap_z: bool,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
@@ -475,6 +478,8 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    torus_haze_full_worlds: f32,
+    cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
@@ -688,6 +693,8 @@ pub struct CorePipelines {
     device: u64,
     world_layout: wgpu::BindGroupLayout,
     spec: [bool; 12],
+    /// WRAP-RENDER: compiled for a torus ([`Self::wrap_z`]).
+    wrap_z: bool,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
@@ -730,6 +737,11 @@ impl CorePipelines {
     pub fn spec(&self) -> [bool; 12] {
         self.spec
     }
+    /// WRAP-RENDER: whether these were compiled for a world that wraps in z too (a torus,
+    /// [`VoxelParams::wrap_z`]: `WRAP_Z` set in every pass).
+    pub fn wrap_z(&self) -> bool {
+        self.wrap_z
+    }
     /// The mesh primary's pipelines among these (what the hardware sun's are compiled for,
     /// RTX-APP: `mesh_core::rtx::RtxPipelines::build`).
     pub fn mesh(&self) -> &super::mesh_core::MeshPipelines {
@@ -754,6 +766,7 @@ impl CorePipelines {
         self.device == renderer.device_id()
             && self.world_layout == *renderer.world_layout()
             && self.spec == Self::spec_of(&p)
+            && self.wrap_z == p.wrap_z
             && self.plant_models() == Self::plant_models_of(&p)
     }
 
@@ -764,17 +777,17 @@ impl CorePipelines {
         ensure!(p.lit, "the render core draws the lit tier");
         let spec_bits = Self::spec_of(p);
         let made = gpu.validated("the render core's pipelines", || {
-            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits, Self::plant_models_of(p)))
+            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits, p.wrap_z, Self::plant_models_of(p)))
         })?;
         gpu.check_alive()?;
         Ok(made)
     }
 
-    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], plant_models: bool) -> Result<Self> {
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], wrap_z: bool, plant_models: bool) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
-        let constants = super::shader::constants(&module, Specialization(spec_bits));
+        let constants = super::shader::constants_for(&module, Specialization(spec_bits), wrap_z);
         let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render core"),
@@ -832,9 +845,9 @@ impl CorePipelines {
         // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
         // the water layer's).
         let (primary, refine, life, mesh) = std::thread::scope(|s| {
-            let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), plant_models);
+            let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), wrap_z, plant_models);
             let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
-            let mesh_build = || super::mesh_core::MeshPipelines::build(gpu, world_layout, &cam_layout, spec_bits, true);
+            let mesh_build = || super::mesh_core::MeshPipelines::build(gpu, world_layout, &cam_layout, spec_bits, wrap_z, true);
             let mesh = std::thread::Builder::new().name("cubarium-core-mesh".into()).spawn_scoped(s, mesh_build);
             let refine = std::thread::Builder::new()
                 .name("cubarium-core-refine".into())
@@ -913,6 +926,7 @@ impl CorePipelines {
             device: gpu.id(),
             world_layout: world_layout.clone(),
             spec: spec_bits,
+            wrap_z,
             primary,
             refine,
             flag,
@@ -1020,7 +1034,7 @@ impl RenderCore {
                 size: wgpu::BufferSize::new(48),
             }),
         )]);
-        let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, (&l1.view, &l2.view))?;
+        let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
         let cam_group = group(gpu, "core camera", &cam_layout, &[
             (0, cam_buffer.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
@@ -1034,11 +1048,12 @@ impl RenderCore {
             mapped_at_creation: false,
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
-        let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer);
+        let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
             world_size,
+            wrap_z: p.wrap_z,
             primary,
             refine,
             flag,
@@ -1075,6 +1090,8 @@ impl RenderCore {
             mesh: None,
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
+            torus_haze_full_worlds: p.torus_haze_full_worlds,
+            cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
             floor_room_cap: 0,
             split_extra: true,
@@ -1141,24 +1158,34 @@ impl RenderCore {
     /// table holds (rebuild everything).
     fn tile_regions(&self, tiles: &[TileBox]) -> Option<Vec<((u32, u32, u32), (u32, u32, u32))>> {
         let (w, _, d) = self.world_size;
+        // A wrapped range `r` round `n` as one or two plain spans.
+        let round = |r: &std::ops::Range<u32>, n: u32| -> Vec<(u32, u32)> {
+            let (a, b) = (r.start % n, r.start % n + (r.end - r.start).min(n));
+            if b <= n { vec![(a, b)] } else { vec![(a, n), (0, b - n)] }
+        };
         let mut regions = Vec::new();
         for tile in tiles {
-            let (z0, z1) = (tile.z.start.min(d), tile.z.end.min(d));
-            if z0 >= z1 || tile.x.start >= tile.x.end {
+            let zs = if self.wrap_z {
+                if tile.z.start >= tile.z.end {
+                    continue;
+                }
+                round(&tile.z, d)
+            } else {
+                let (z0, z1) = (tile.z.start.min(d), tile.z.end.min(d));
+                if z0 >= z1 {
+                    continue;
+                }
+                vec![(z0, z1)]
+            };
+            if tile.x.start >= tile.x.end {
                 continue;
             }
-            let mut spans = Vec::new();
-            let (x0, x1) = (tile.x.start % w, tile.x.start % w + (tile.x.end - tile.x.start).min(w));
-            if x1 <= w {
-                spans.push((x0, x1));
-            } else {
-                spans.push((x0, w));
-                spans.push((0, x1 - w));
-            }
-            for (a, b) in spans {
-                let lo = (a / 4, 0, z0 / 4);
-                let hi = (b.div_ceil(4), self.bricks.dims1.1, z1.div_ceil(4));
-                regions.push((lo, (hi.0 - lo.0, hi.1 - lo.1, hi.2 - lo.2)));
+            for &(z0, z1) in &zs {
+                for (a, b) in round(&tile.x, w) {
+                    let lo = (a / 4, 0, z0 / 4);
+                    let hi = (b.div_ceil(4), self.bricks.dims1.1, z1.div_ceil(4));
+                    regions.push((lo, (hi.0 - lo.0, hi.1 - lo.1, hi.2 - lo.2)));
+                }
             }
         }
         (regions.len() <= MAX_REGIONS).then_some(regions)
@@ -1333,9 +1360,62 @@ impl RenderCore {
         Ok(Some(remesh))
     }
 
+    /// WRAP-RENDER: whether this world wraps in z too (a torus). The free camera's laps of it
+    /// are [`Self::laps`]'s.
+    pub fn wrap_z(&self) -> bool {
+        self.wrap_z
+    }
+
+    /// WRAP-RENDER: the copies of this world `view` meets ([`super::mesh_core::laps_2d`]: on a
+    /// ring one row in x, on a torus both ways), widened by `margin` voxels: what the passes
+    /// draw, for the app's picks and camera follow (WRAP-APP) to ask the same.
+    pub fn laps(&self, view: &CoreView, margin: f32) -> super::mesh_core::Laps {
+        let (w, h, d) = self.world_size;
+        super::mesh_core::laps_2d(view, [w as f32, h as f32, d as f32], self.wrap_z, margin)
+    }
+
     /// The meshes, once a mesh frame has built them ([`Primary::Mesh`]).
     pub fn meshes(&self) -> Option<&super::mesh_core::MeshCore> {
         self.mesh.as_ref()
+    }
+
+    /// Full distance haze on torus worlds, in larger world-widths past the focus.
+    /// Zero disables the extension for a visual comparison; rings ignore this setting.
+    pub fn set_torus_haze(&mut self, full_worlds: f32) {
+        self.torus_haze_full_worlds = if full_worlds.is_finite() {
+            full_worlds.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Study switch: retain the same haze while measuring the cost of unculled laps.
+    pub fn set_cull_haze_laps(&mut self, on: bool) {
+        self.cull_haze_laps = on;
+    }
+
+    fn haze_full(&self, focus_depth: f32) -> f32 {
+        sky::full_haze_depth(self.wrap_z, self.world_size, self.torus_haze_full_worlds, focus_depth)
+    }
+
+    /// Terrain lap pairs in view before and after full-haze culling (CPU only).
+    pub fn haze_lap_counts(&self, view: &CoreView, size: (u32, u32)) -> (usize, usize) {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        let (w, h, d) = self.world_size;
+        let dims = [w as f32, h as f32, d as f32];
+        let bare = CoreView {
+            haze_full: 0.0,
+            ..*view
+        };
+        let culled = CoreView {
+            haze_full: self.haze_full(sky.focus_depth),
+            ..bare
+        };
+        let laps = self.laps(&bare, 0.0);
+        (
+            laps.in_view(&bare, dims, 0.0).count(),
+            laps.in_view(&culled, dims, 0.0).count(),
+        )
     }
 
     /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
@@ -1765,6 +1845,20 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        // Carry one shared cutoff to every raster layer; the ray's colour is completed
+        // by the atmosphere pass with the identical distance curve.
+        let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
+        {
+            self.haze_full(sky.focus_depth)
+        } else {
+            0.0
+        };
+        let haze_view = CoreView {
+            haze_full: if self.cull_haze_laps { full_haze } else { 0.0 },
+            ..*view
+        };
+        let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
@@ -1829,13 +1923,9 @@ impl RenderCore {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
-        let mut sky = self.sky_look;
-        if sky.focus_depth <= 0.0 {
-            sky.focus_depth = sky::view_focus_depth(view, size, self.world_size.1, self.world_size.2);
-        }
         let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
-        for x in [haze_start, by_distance, 0.0, 0.0] {
+        for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
@@ -2322,6 +2412,11 @@ mod tests {
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
+        // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.
+        use crate::wgpu_backend::shader::assert_wrap_specialises;
+        assert_wrap_specialises(&super::source().unwrap());
+        assert_wrap_specialises(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
+        assert_wrap_specialises(&super::particles::source().unwrap());
     }
 
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a

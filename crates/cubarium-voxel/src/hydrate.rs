@@ -445,7 +445,14 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     // a raised level spreads over more than the one hollow it was graded into.
     let connected = !world.lake_drain.is_empty();
     let level_y = world.lake_datum_y.or(world.outlet_cell.map(|(_, y, _)| y));
-    let lake_at = level_y.and_then(|_| list.iter().position(|b| open_to_sky(world, b)));
+    // Graph maps name the principal basin by its drain, not by global altitude.
+    // A perched bowl is neither attached to this drain nor filled to this head.
+    let planned = matches!(c.landform, crate::Landform::Planned(_));
+    let drain: rustc_hash::FxHashSet<usize> = if planned {
+        world.lake_drain.iter().map(|&(x,y,z)| c.index(x as i64,y,z)).collect()
+    } else { Default::default() };
+    let lake_at = level_y.and_then(|_| list.iter().position(|b| open_to_sky(world, b)
+        && (!planned || b.cells.iter().any(|i| drain.contains(i)))));
     let (mut lake_m3, lake_floor_y) = match (lake_at, level_y) {
         (Some(k), Some(level)) => (
             fill_to_level(world, &list[k], level, available),
@@ -456,7 +463,8 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     let mut flooded: Vec<usize> = lake_at.into_iter().collect();
     if let (true, Some(level)) = (connected, level_y) {
         for (k, b) in list.iter().enumerate() {
-            if flooded.contains(&k) || b.floor_y + 1 >= level || !open_to_sky(world, b) {
+            if flooded.contains(&k) || b.floor_y + 1 >= level || !open_to_sky(world, b)
+                || (planned && !b.cells.iter().any(|i| drain.contains(i))) {
                 continue;
             }
             lake_m3 += fill_to_level(world, b, level, (available - lake_m3).max(0.0));
@@ -516,7 +524,11 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         .filter(|(k, _)| !flooded.contains(k))
         .map(|(_, b)| b.clone())
         .collect();
-    let pooled = fill_basins(world, &others, after_lake - bed - charged - pore);
+    // Secondary graph bowls start dry and receive finite weather/runoff after founding.
+    // Do not pour the unused principal inventory into unrelated bowls.
+    let pooled = if planned { 0.0 } else {
+        fill_basins(world, &others, after_lake - bed - charged - pore)
+    };
 
     // **The surplus is not created** under the closed budget (WX1b): the inventory is a
     // ceiling, as it always was for a lake joined to the aquifer, and what the geometry

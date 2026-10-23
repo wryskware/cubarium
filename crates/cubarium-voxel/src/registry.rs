@@ -829,3 +829,28 @@ pub fn world() -> &'static Registry {
             .with_whole(vec!["world.landform".into()])
     })
 }
+
+/// Presentation distance-haze defaults, shared by the app and the generated registry dump.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorusHazeConfig {
+    /// Distance from the camera in larger world-widths; zero disables full haze.
+    pub torus_haze_full_worlds: f32,
+}
+
+impl Default for TorusHazeConfig {
+    fn default() -> Self {
+        Self {
+            torus_haze_full_worlds: 1.0,
+        }
+    }
+}
+
+/// The presentation knobs in `[light]` added for torus distance haze.
+pub fn torus_haze() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.torus_haze_full_worlds", "larger world-widths", Range::nonneg(),
+            "torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged"),
+    ], Vec::new(), Vec::new()))
+}

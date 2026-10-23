@@ -413,6 +413,22 @@ impl Shader {
     }
 }
 
+/// WRAP-RENDER: the name of `world.wgsl`'s torus switch (`override WRAP_Z`, true where the
+/// world wraps in z too). It has no `@id` and is not one of the [`Specialization`]'s twelve: a
+/// pipeline sets it by name, and only on a torus ([`constants_for`]), so a ring's constants are
+/// exactly what they were before the switch existed.
+pub const WRAP_Z: &str = "WRAP_Z";
+
+/// [`constants`] for a world that wraps in z (`wrap_z`, a torus) or not: on a torus, with
+/// [`WRAP_Z`] set too where `module` declares it (a module without it sets nothing more).
+pub fn constants_for(module: &naga::Module, specialization: Specialization, wrap_z: bool) -> Vec<(String, f64)> {
+    let mut out = constants(module, specialization);
+    if wrap_z && module.overrides.iter().any(|(_, o)| o.name.as_deref() == Some(WRAP_Z)) {
+        out.push((WRAP_Z.to_string(), 1.0));
+    }
+    out
+}
+
 pub fn constants(module: &naga::Module, specialization: Specialization) -> Vec<(String, f64)> {
     module
         .overrides
@@ -543,6 +559,22 @@ pub fn native_translation(
         reflection.entry_point_names
     );
     Ok((metal.len(), directx.len()))
+}
+
+/// Test support (WRAP-RENDER): `source` declares the torus switch and resolves with it set (the
+/// pipeline path: overrides set, then the constant branches taken, `inline::specialize`), with
+/// it unset too; and a ring's constants are exactly the switch-free [`constants`].
+#[cfg(test)]
+pub(crate) fn assert_wrap_specialises(source: &str) {
+    let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let spec = Specialization::default();
+    assert_eq!(constants_for(&module, spec, false), constants(&module, spec), "a ring sets no torus switch");
+    for wrap_z in [false, true] {
+        let set = constants_for(&module, spec, wrap_z);
+        assert_eq!(set.iter().any(|(k, _)| k == WRAP_Z), wrap_z, "the torus switch is set on a torus only");
+        let set: naga::back::PipelineConstants = set.into_iter().collect();
+        crate::wgpu_backend::inline::specialize(&module, &set).unwrap_or_else(|e| panic!("wrap_z {wrap_z}: {e:#}"));
+    }
 }
 
 #[cfg(test)]

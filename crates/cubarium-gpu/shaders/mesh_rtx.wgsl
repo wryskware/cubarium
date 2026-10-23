@@ -35,9 +35,12 @@ struct MrOpts {
 @group(3) @binding(0) var mrTlas: acceleration_structure;
 @group(3) @binding(1) var<uniform> mr: MrOpts;
 
-// A point shifted onto the ring's first lap, where the TLAS's middle instances lie.
+// A point shifted onto the ring's first lap, where the TLAS's middle instances lie (on a
+// torus, onto the first lap in z too: the TLAS holds side laps in z there).
 fn mrLap0(p: vec3<f32>) -> vec3<f32> {
-    return vec3(p.x - f32(W) * floor(p.x / f32(W)), p.y, p.z);
+    var z = p.z;
+    if (WRAP_Z) { z = p.z - f32(D) * floor(p.z / f32(D)); }
+    return vec3(p.x - f32(W) * floor(p.x / f32(W)), p.y, z);
 }
 
 const MR_TERRAIN = 1u;
@@ -74,7 +77,7 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
     var through = 1.0;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (c.y >= TOP || c.z < 0 || c.z >= D || cur.t > tCap) { return through; }
+        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { return through; }
         if (c.y < 0) { return 0.0; }
         let b1 = rcB1(c);
         if (any(b1 != known)) {
@@ -141,7 +144,7 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
     var tMax = rcBounds(o, L, rcp, st, c);
     var through = 1.0;
     for (var i = 0; i < SUN_MARCH; i++) {
-        if (c.y >= TOP || c.y < 0 || c.z < 0 || c.z >= D || t > tCap) { break; }
+        if (c.y >= TOP || c.y < 0 || offZ(c.z) || t > tCap) { break; }
         let v = at(c.x, c.y, c.z);
         if (!mrStopClass(v)) { break; }
         if (mrStops(v, c)) {

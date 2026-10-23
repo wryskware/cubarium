@@ -23,6 +23,14 @@ fn staged() -> Config {
     Config { landform: Landform::Staged(Recipe::SMALL), ..Config::default() }
 }
 
+fn planned() -> Config {
+    let mut p = cubarium_voxel::terrain_plan::Settings::default();
+    p.ridge = Some(Default::default());
+    p.scarp = Some(cubarium_voxel::terrain_plan::scarp::ScarpRecipe::default());
+    p.plan.curves.push(cubarium_voxel::terrain_plan::Curve { points_m: vec![[1.0, 1.0], [2.0, 2.0]], winding: [0, 0], width_m: 1.0, relief_m: 0.0 });
+    Config { landform: Landform::Planned(p), ..Config::default() }
+}
+
 fn terrarium() -> Config {
     Config { landform: Landform::Terrarium(Terrarium::DESK), ..Config::default() }
 }
@@ -31,7 +39,7 @@ fn terrarium() -> Config {
 fn every_world_number_has_a_row_and_every_row_a_number() {
     spec::coverage(
         registry::world(),
-        &[&Config::default(), &populated(), &staged(), &terrarium()],
+        &[&Config::default(), &populated(), &staged(), &terrarium(), &planned()],
     );
 }
 
@@ -42,7 +50,7 @@ fn every_world_number_has_a_row_and_every_row_a_number() {
 fn every_landform_row_matches_a_field_of_a_variant() {
     let reg = registry::world();
     let mut leaves = Vec::new();
-    for cfg in [staged(), terrarium()] {
+    for cfg in [staged(), terrarium(), planned()] {
         let tree = registry::to_value(&cfg).expect("toml");
         leaves.extend(reg.numeric_leaves(&tree).into_iter().map(|(p, _)| p));
     }

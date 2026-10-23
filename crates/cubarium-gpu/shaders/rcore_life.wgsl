@@ -45,5 +45,5 @@ fn lifeFaceN(k: i32) -> vec3<i32> {
 
 // The cell `rcore.wgsl`'s surface output names: x on the ring's first lap, y, z.
 fn lifeCellKey(c: vec3<i32>) -> u32 {
-    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(wrapZ(c.z)) << 21u);
 }

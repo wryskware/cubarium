@@ -315,3 +315,34 @@ fn a_snapshot_without_a_list_since_the_last_pack_packs_in_full() {
         same_terrain_state(&c, &world, &whole.packer, &side.packer, &format!("snapshot list {list:?}"));
     }
 }
+
+/// **WRAP-RENDER: a dig that straddles both seams of a torus is patched, and the volume is a full
+/// pack's** (the z twin of [`a_dig_across_the_seam_is_patched_and_draws_a_full_pack`]). A
+/// 32 x 24 x 16 torus has 4 x 3 x 2 bricks of 8^3 (a quarter is 6); soil dug at the four columns
+/// round the corner where both seams meet, x 31 | 0 by z 15 | 0, touches the four corner bricks of
+/// the bottom layer. Rejects a patch that drops or misplaces a brick across the z seam, a roof or
+/// porous rebuild that does not wrap in z, and core boxes that miss a side of it.
+#[test]
+fn a_dig_across_both_seams_of_a_torus_is_patched_and_draws_a_full_pack() {
+    let c = Config { height: 24, depth: 16, topology: cubarium_voxel::config::Topology::Torus, ..config() };
+    let corner = [(31i64, 15u32), (0, 15), (31, 0), (0, 0)];
+    let batches = vec![corner.iter().map(|&(x, z)| edit(x, 2, z, Material::Air)).collect::<Vec<_>>()];
+    dig_and_check(&c, world(&c), &[], &batches, Want { patched: true, bricks: 4, cells: 4 }, "both seams");
+
+    // The core is told each side: every dug cell in exactly one box, inside the world.
+    let mut world = world(&c);
+    let plants = flora(&world, &[]);
+    let beast = grazer(&world, 20, 1);
+    let mut side = lit_side(&c, true);
+    pack_lit(&mut side, &world.view(), plants.view(), beast.view(), Hint::default());
+    let _ = side.packer.take_core_terrain();
+    world.apply_batch(&batches[0]);
+    pack_lit(&mut side, &world.view(), plants.view(), beast.view(), Hint::default());
+    let CoreTerrain::Boxes(boxes) = side.packer.take_core_terrain() else { panic!("the core was not told boxes for a patched dig") };
+    for &(x, z) in &corner {
+        let (x, z) = (x as u32, z);
+        let held = boxes.iter().filter(|b| b.x.contains(&x) && b.y.contains(&2) && b.z.contains(&z)).count();
+        assert_eq!(held, 1, "the dig at ({x}, 2, {z}) is in {held} boxes of {boxes:?}");
+    }
+    assert!(boxes.iter().all(|b| b.z.end <= c.depth && b.x.end <= c.width), "a box past the world: {boxes:?}");
+}

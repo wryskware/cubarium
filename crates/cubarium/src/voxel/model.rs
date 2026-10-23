@@ -987,13 +987,15 @@ pub(crate) fn each_plant_cell(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let (ay, az) = (i64::from(anchor.y), i64::from(anchor.z));
     for m in cells {
         let (dx, dz) = turn(quarter, m.offset[0], m.offset[2]);
         let y = ay + i64::from(m.offset[1]);
         let z = az + i64::from(dz);
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
         if let Tag::Foliage(i) | Tag::Drape(i) = m.tag {
@@ -1003,7 +1005,7 @@ pub(crate) fn each_plant_cell(
             }
         }
         let x = anchor.x + i64::from(dx);
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }
@@ -1057,17 +1059,19 @@ pub(crate) fn each_animal_cell(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let q = quarter_turns(heading_rad);
     for m in cells {
         let (dx, dz) = turn(q, m.offset[0], m.offset[2]);
         let y = i64::from(anchor.y) + i64::from(m.offset[1]);
         let z = i64::from(anchor.z) + i64::from(dz);
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
         let x = anchor.x + i64::from(dx);
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }
@@ -1093,7 +1097,7 @@ pub(crate) fn each_animal_cell_on_wall(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let fy: i64 = if head_up { 1 } else { -1 };
     // Back: out of the face. Side: forward × back.
     let (ux, uz) = (-i64::from(toward.0), -i64::from(toward.1));
@@ -1107,10 +1111,12 @@ pub(crate) fn each_animal_cell_on_wall(
         let x = anchor.x + oy * ux + oz * sx;
         let y = i64::from(anchor.y) + ox * fy + oz * sy;
         let z = i64::from(anchor.z) + oy * uz + oz * sz;
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }

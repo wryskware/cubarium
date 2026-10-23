@@ -355,6 +355,9 @@ impl WorldSpec {
             world.insert("depth".into(), toml::Value::Integer(i64::from(d)));
         }
         if let Some(name) = &self.terrain {
+            if name == "terrain-plan" {
+                world.insert("topology".into(), toml::Value::String("torus".into()));
+            }
             let mut landform = toml::Table::new();
             landform.insert("preset".into(), toml::Value::String(name.clone()));
             world.insert("landform".into(), toml::Value::Table(landform));
@@ -410,7 +413,11 @@ pub fn preset_table() -> serde_json::Value {
         .into_iter()
         .map(|c| json!({ "name": c.name() }))
         .collect();
-    json!({ "terrain": terrariums.chain(staged).collect::<Vec<_>>(), "climate": climates })
+    let planned = std::iter::once(json!({
+        "name": "terrain-plan", "kind": "planned", "topology": "torus",
+        "written_for": { "size": [512, 128, 512], "voxel_m": 0.125 },
+    }));
+    json!({ "terrain": terrariums.chain(staged).chain(planned).collect::<Vec<_>>(), "climate": climates })
 }
 
 /// A config file's table with its `base` chain merged under it.

@@ -1,0 +1,26 @@
+# P2 organic scarp candidate. Wrysk judges the stills; this does not accept a look.
+# Ordinary selection: --config config/desktop/terrain-scarp-512.toml
+tilt_degrees = 30.0
+px_per_voxel = 1
+raster_height = 0
+lighting = "lit"
+vine_tiles = true
+water_every = 1
+
+[world]
+width = 512
+height = 128
+depth = 512
+voxel_m = 0.125
+topology = "torus"
+
+[world.landform]
+preset = "terrain-scarp"
+
+[world.day]
+mode = "cycle"
+length_min = 120
+start_hour = 8.0
+
+[world.climate]
+preset = "tropical_jungle"
