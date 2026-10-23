@@ -52,12 +52,60 @@ save_bins() {
         objcopy --strip-debug "$root/target/release/examples/$name" "$R/bin/$label-$name"
     done
 }
+# Cargo fingerprints collide between these two source roots in the shared target.
+# Refresh a common GPU source before EVERY switch: changing only BUILD_REV rebuilds
+# the host, which can otherwise link the other tree's GPU crate (no diagnostics).
+stage=counter-smoke-build
+touch crates/cubarium-gpu/src/lib.rs
+CUBARIUM_BUILD_REV="${tip:0:8}" cargo_bounded build-smoke.log build --release -p cubarium --example fixed_walk_probe
+rg -aFq 'CUBARIUM_WALK_DIAG' target/release/examples/fixed_walk_probe
+mkdir -p "$R/smoke"
+python3 - "$R/smoke/present.toml" <<'PY'
+from pathlib import Path
+import re, sys
+top = Path('config/desktop/terrarium.toml').read_text().split('[world]', 1)[0]
+Path(sys.argv[1]).write_text(re.sub(r'^px_per_voxel\s*=.*$', 'px_per_voxel = 7', top, flags=re.M))
+PY
+stage=counter-smoke
+timeout 270 env CUBARIUM_WALK_DIAG=1 XDG_CACHE_HOME="$R/smoke/cache" \
+    CUBARIUM_PIPELINE_CACHE="$R/smoke/pipelines" __GL_SHADER_DISK_CACHE_PATH="$R/smoke/nv" \
+    scripts/run-study.py --slot 0 -- target/release/examples/fixed_walk_probe \
+    --present "$R/smoke/present.toml" --screen 1920x1080 --zoom 1 --seconds 5 \
+    > "$R/smoke/run.log" 2>&1
+python3 - "$R/smoke/run.log" > "$R/smoke/check.txt" <<'PY'
+from pathlib import Path
+import re, sys
+text = Path(sys.argv[1]).read_text()
+projection = re.search(r'^fixed-walk-probe: screen=.*raster=(\d+x\d+) zoom=1 s=(\d+) ', text, re.M)
+if projection is None:
+    raise RuntimeError('smoke: no lit projection')
+raster, scale = projection.groups()
+samples = re.findall(rf'^walk-diag: raster={raster} s={scale} .*pixels=(\d+) steps=(\d+) ', text, re.M)
+if not samples or not all(int(pixels) > 0 and int(steps) > 0 for pixels, steps in samples):
+    raise RuntimeError('smoke: no nonzero walk counters for the lit projection')
+print(f'smoke: PASS raster={raster} s={scale} samples={len(samples)}')
+PY
+rm -rf "$R/smoke/cache" "$R/smoke/pipelines" "$R/smoke/nv"
+
+stage=baseline-build
+touch "$scratch/main/crates/cubarium-gpu/src/lib.rs"
 CUBARIUM_BUILD_REV="$base" CARGO_TARGET_DIR="$root/target" cargo_bounded build-main.log build --manifest-path "$scratch/main/Cargo.toml" \
     --release -p cubarium --example voxel_specimens --example fixed_walk_probe
 save_bins main
 stage=tip-build
+touch crates/cubarium-gpu/src/lib.rs
 CUBARIUM_BUILD_REV="${tip:0:8}" cargo_bounded build-tip.log build --release -p cubarium --example voxel_specimens --example fixed_walk_probe
 save_bins tip
+# Refuse another silent baseline reuse before spending time on pictures/counts.
+for label in main tip; do
+    for name in voxel_specimens fixed_walk_probe; do
+        if rg -aFq 'CUBARIUM_WALK_DIAG' "$R/bin/$label-$name"; then
+            [[ $label == tip ]]
+        else
+            [[ $label == main ]]
+        fi
+    done
+done
 
 stage=checks
 cargo_bounded check.log check --workspace --all-targets
@@ -77,10 +125,7 @@ GI=$(nvidia-smi --query-gpu=index,name --format=csv,noheader | awk -F', ' '/5090
 slot=0
 idle() {
     local path=$1
-    { for sample in 1 2 3; do
-          nvidia-smi -i "$GI" --query-gpu=utilization.gpu,pstate,clocks.sm,temperature.gpu --format=csv,noheader
-          sleep 1
-      done
+    { nvidia-smi -i "$GI" --query-gpu=utilization.gpu,pstate,clocks.sm,temperature.gpu --format=csv,noheader
       nvidia-smi -i "$GI" --query-compute-apps=pid,process_name,used_memory --format=csv,noheader
       nvidia-smi -i "$GI"
     } > "$path"
