@@ -149,7 +149,7 @@ fn rcHaze(z: f32) -> f32 {
 }
 // Additional optical coverage over today's haze. Kept separate from material shade so
 // every primary, MSAA shade, water and life pass is blended to the exact sky raster once.
-// If the camera is farther than full haze, the start meets the end: the full limit wins.
+// The full limit is the focus plus the configured world-widths; the start keeps its clamp.
 fn rcFullHaze(depth: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.y < 0.5 || cam.haze.z <= 0.0) { return 0.0; }
     let start = min(max(cam.haze.x, 0.0), cam.haze.z);

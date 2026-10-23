@@ -255,7 +255,7 @@ fn main() -> Result<()> {
                 .render(gpu, renderer, &camera.view(size), s.look, size)?;
             let counts = s.core.work_counts(gpu)?;
             s.core.set_counting(gpu, false);
-            let (before, after) = s.core.haze_lap_counts(&camera.view(size));
+            let (before, after) = s.core.haze_lap_counts(&camera.view(size), size);
             let line = format!(
                 "{vname} {name}: {}; laps {before} -> {after}; mesh {}, plants {}, figures {}",
                 times(&t),
