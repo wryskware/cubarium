@@ -31,7 +31,8 @@ fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
         }
         if !sink.light_pending() {
             sink.set_clock(sim.world().tick(), 0.0);
-            return Ok(());
+            // One finished frame before the render core reads the renderer's world (as torus_stills does).
+            return sink.render();
         }
         // Blocking worker notification with a deadline, not a sleep/poll loop.
         if !sink.wait_sky(std::time::Duration::from_secs(30)) {
