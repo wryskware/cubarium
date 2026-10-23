@@ -8,7 +8,7 @@ fn main() -> anyhow::Result<()> {
         .nth(1)
         .unwrap_or_else(|| "1".into())
         .parse()?;
-    let c = Config {
+    let mut c = Config {
         seed,
         width: 512,
         depth: 512,
@@ -17,7 +17,15 @@ fn main() -> anyhow::Result<()> {
         topology: Topology::Torus,
         ..Config::default()
     };
-    let settings = Settings::default();
+    if let Some(path) = std::env::args().nth(2) {
+        c = cubarium_voxel::world_config_from_file(std::path::Path::new(&path))
+            .map_err(anyhow::Error::msg)?;
+        c.seed = seed;
+    }
+    let settings = match &c.landform {
+        cubarium_voxel::Landform::Planned(s) => s.clone(),
+        _ => Settings::default(),
+    };
     let plan = settings.layout(&c);
     let clock = std::time::Instant::now();
     let made = prepare(&c, &settings, &plan)?;
