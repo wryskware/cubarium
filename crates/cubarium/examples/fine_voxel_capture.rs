@@ -1049,8 +1049,8 @@ fn main() -> Result<()> {
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
     cfg.figures.plants = PlantDraw::Models;
     cfg.lighting = Lighting::Lit;
-    // The walk's own frame is not looked at: draw it small.
-    cfg.px_per_voxel = 1;
+    // `px_per_voxel` stays the config's: the free camera's life passes take their face texels
+    // from it (today's figures' and plants' look in the app).
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     let mut run = Run { out: a.out.clone(), size, look: free_cam::app_look(), log: String::new(), t0: Instant::now() };
 
