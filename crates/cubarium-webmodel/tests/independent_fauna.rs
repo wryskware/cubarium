@@ -381,7 +381,7 @@ fn an_aged_parents_escrow_goes_as_the_sim_sends_it() {
     let bs = cfg.founder(Founder::Browser).core;
     let (mut c, esc) = gestating(&cfg, 3.0, bs.body_max, 0.9 * bs.reserve_of(bs.body_max));
     // The middle of the lifespan draw (`draw_lifespan_ticks`): the hazard is on.
-    c.age_s = (cfg.life.lifespan_draw_min + 0.5 * cfg.life.lifespan_draw_span) * 300.0;
+    c.age_s = 300.0; // the median
     m.add(Founder::Browser, c);
     let h0 = m.organic_held();
     let (mut t, mut g) = (0.0, 0.0);
@@ -837,8 +837,8 @@ fn config_flow_growth_is_linear_in_its_rate() {
     assert!(close(b, 2.0 * a, 1e-12), "growth {b} vs 2 × {a}");
 }
 
-/// **`lifespan_median_s`** (`draw_lifespan_ticks`, `lib.rs:2210`: the span is a uniform share
-/// of the median): survival is a function of age over the median, so doubling the median
+/// **`lifespan_median_s`** (`draw_lifespan_ticks`: the span is a multiple of the median drawn
+/// on the lifespan law): survival is a function of age over the median, so doubling the median
 /// leaves at twice the age the share the base left at the age.
 #[test]
 fn config_flow_lifespan_scales_survival_in_time() {

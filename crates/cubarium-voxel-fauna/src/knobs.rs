@@ -181,14 +181,21 @@ pub struct LifeConfig {
     pub twilight_hi: f64,
     /// How often an animal voids its gut onto its own face, seconds.
     pub gut_void_s: f64,
-    /// A lifespan draw is uniform on `[lifespan_draw_min, lifespan_draw_min +
-    /// lifespan_draw_span] × median`: the lowest multiple of the median.
+    /// **The lifespan law's shape** (LIFESPAN-SPREAD, [`crate::lifespan_multiple`]): the
+    /// Weibull shape `k` of a newborn's lifespan around its kind's median. Larger is
+    /// tighter: 6 spreads about ±19 % (one standard deviation), with a longer early tail
+    /// than late one, as senescence does.
+    pub lifespan_shape: f64,
+    /// The shortest lifespan a draw takes, in medians (at most 1): no old-age death in
+    /// infancy.
     pub lifespan_draw_min: f64,
-    /// The width of that interval, in medians.
-    pub lifespan_draw_span: f64,
-    /// An **arriving** body (an introduced founder) has lived part of its life: its
-    /// remaining span is a uniform `[arriving_share_min, 1)` share of such a draw.
-    pub arriving_share_min: f64,
+    /// The longest lifespan a draw takes, in medians (at least 1): no immortals.
+    pub lifespan_draw_max: f64,
+    /// An **arriving** body (an introduced founder) arrives at a steady population's age,
+    /// but at least this old, in medians of its kind: the stand-in for its age at
+    /// maturity (maturity itself is reached by mass), so a founder is never a youngster
+    /// by age ([`crate::draw_lifespan_ticks`]).
+    pub arriving_age_min: f64,
     /// **Wall slide** (crag fix 4, 2026-10-02): the share of a walking request's
     /// along-wall component a wall takes away, `[0, 1]`. 0 slides the disc along the wall
     /// at the full tangential share of the request; 1 is the old motor, which stops at
@@ -229,9 +236,10 @@ impl Default for LifeConfig {
             twilight_lo: 0.05,
             twilight_hi: 0.95,
             gut_void_s: 30.0,
-            lifespan_draw_min: 0.8,
-            lifespan_draw_span: 0.4,
-            arriving_share_min: 0.5,
+            lifespan_shape: 6.0,
+            lifespan_draw_min: 0.5,
+            lifespan_draw_max: 1.4,
+            arriving_age_min: 0.1,
             wall_friction: 0.0,
             shallows_search_m: 8.0,
             ecological_day_s: 7200.0,

@@ -1620,7 +1620,7 @@ fn a_colony_buds_only_above_its_split_and_only_toward_an_unguarded_host() {
     assert_eq!(fauna.view().ledger.colony.buds, 1, "counted");
     let core = fauna.config().founder(COL).core;
     let life = fauna.config().life;
-    let (lo, hi) = (life.lifespan_draw_min * core.lifespan_median_s, (life.lifespan_draw_min + life.lifespan_draw_span) * core.lifespan_median_s);
+    let (lo, hi) = { let (a, b) = crate::lifespan_bounds(&life); (a * core.lifespan_median_s, b * core.lifespan_median_s) };
     let span = d.lifespan_ticks as f64 * DT;
     assert!(span >= lo - DT && span <= hi + DT, "a newborn's lifespan draw: {span} s in {lo}..{hi}");
 

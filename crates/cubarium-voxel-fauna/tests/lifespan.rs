@@ -145,37 +145,54 @@ fn founders_ages_at_death_are_spread_out() {
     );
 }
 
-/// The draw: a newborn's lifespan is within ±20 % of the median and differs body to body;
-/// an arriving founder's is a staggered share of one.
+/// The newborn draw (LIFESPAN-SPREAD): within the config's bounds, its median the kind's
+/// median, a real spread that differs body to body, and a longer early tail than late one
+/// (a senescence shape) on an explicit config. Deterministic in `(id, salt)`.
 #[test]
-fn the_draw_is_within_its_spread_and_differs_by_body() {
-    let median = 1000.0 * DT; // 1000 ticks
-    let newborn: Vec<u64> = (0..200)
-        .map(|id| draw_lifespan_ticks(&LifeConfig::default(), median, id, 17, false))
-        .collect();
-    assert!(
-        newborn.iter().all(|&t| (800..=1200).contains(&t)),
-        "{newborn:?}"
-    );
-    let mean = newborn.iter().sum::<u64>() as f64 / newborn.len() as f64;
-    assert!((mean - 1000.0).abs() < 40.0, "mean {mean}");
-    let mut d = newborn.clone();
-    d.sort_unstable();
-    d.dedup();
-    assert!(d.len() > 150, "bodies draw their own");
-    let arriving: Vec<u64> = (0..200)
-        .map(|id| draw_lifespan_ticks(&LifeConfig::default(), median, id, 17, true))
-        .collect();
-    assert!(
-        arriving.iter().all(|&t| (400..=1200).contains(&t)),
-        "{arriving:?}"
-    );
-    assert!(arriving.iter().any(|&t| t < 700) && arriving.iter().any(|&t| t > 900));
-    assert_eq!(
-        draw_lifespan_ticks(&LifeConfig::default(), 0.0, 3, 17, false),
-        0,
-        "no median, no lifespan"
-    );
+fn the_newborn_draw_has_its_median_bounds_and_spread() {
+    let life = LifeConfig { lifespan_shape: 6.0, lifespan_draw_min: 0.5, lifespan_draw_max: 1.4, ..LifeConfig::default() };
+    let median = 100_000.0 * DT; // 100,000 ticks
+    let n = 4000u64;
+    let mut d: Vec<f64> = (0..n).map(|id| draw_lifespan_ticks(&life, median, id, 17, false) as f64 / 100_000.0).collect();
+    assert!(d.iter().all(|&x| (0.5 - 1e-5..=1.4 + 1e-5).contains(&x)), "within [min, max] medians");
+    d.sort_by(f64::total_cmp);
+    let med = d[d.len() / 2];
+    assert!((med - 1.0).abs() < 0.02, "median {med} medians");
+    let mean = d.iter().sum::<f64>() / n as f64;
+    let sd = (d.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n as f64).sqrt();
+    assert!(sd > 0.1 && sd < 0.3, "a natural spread, not a point and not a flat band: sd {sd}");
+    // Senescence: the 5 % quantile sits further below the median than the 95 % above it.
+    let (q05, q95) = (d[(n / 20) as usize], d[(19 * n / 20) as usize]);
+    assert!(1.0 - q05 > q95 - 1.0, "early tail {q05} vs late {q95}");
+    let mut u = d.clone();
+    u.dedup();
+    assert!(u.len() > 3000, "bodies draw their own");
+    assert_eq!(draw_lifespan_ticks(&life, median, 7, 9, false), draw_lifespan_ticks(&life, median, 7, 9, false));
+    assert_ne!(draw_lifespan_ticks(&life, median, 7, 9, false), draw_lifespan_ticks(&life, median, 7, 10, false));
+    assert_eq!(draw_lifespan_ticks(&life, 0.0, 3, 17, false), 0, "no median, no lifespan");
+}
+
+/// The arriving draw: a founder's remaining span is `(L − m)·U` for a steady population's
+/// age, so it runs from almost nothing to almost `max − m` medians, it is never more than
+/// `max − m`, and its mean is the length-biased mean residual `E[(L−m)²] / (2 E[L−m])`
+/// over the newborn draw (sampled through the sim's own newborn draw).
+#[test]
+fn an_arriving_founder_has_a_steady_populations_remaining_life() {
+    let life = LifeConfig { lifespan_shape: 6.0, lifespan_draw_min: 0.5, lifespan_draw_max: 1.4, arriving_age_min: 0.2, ..LifeConfig::default() };
+    let median = 100_000.0 * DT;
+    let n = 4000u64;
+    let r: Vec<f64> = (0..n).map(|id| draw_lifespan_ticks(&life, median, id, 23, true) as f64 / 100_000.0).collect();
+    assert!(r.iter().all(|&x| x <= 1.4 - 0.2 + 1e-5), "never more than max − m");
+    assert!(r.iter().any(|&x| x < 0.05), "some founders are near their end");
+    assert!(r.iter().any(|&x| x > 0.95), "some have nearly all their life ahead");
+    let l: Vec<f64> = (0..n).map(|id| draw_lifespan_ticks(&life, median, id, 99, false) as f64 / 100_000.0 - 0.2).collect();
+    let want = l.iter().map(|x| x * x).sum::<f64>() / (2.0 * l.iter().sum::<f64>());
+    let mean = r.iter().sum::<f64>() / n as f64;
+    assert!((mean - want).abs() < 0.03, "mean remaining {mean} vs length-biased {want}");
+    // Old-age deaths are spread from the start: a tenth of the median in, a few percent are gone.
+    let early = r.iter().filter(|&&x| x < 0.1).count() as f64 / n as f64;
+    assert!(early > 0.03 && early < 0.2, "share gone by 0.1 median: {early}");
+    assert_eq!(draw_lifespan_ticks(&life, median, 7, 9, true), draw_lifespan_ticks(&life, median, 7, 9, true));
 }
 
 /// A newborn gets its own lifespan at birth: hatchlings of one clutch each carry one, in
@@ -209,6 +226,7 @@ fn a_newborn_gets_its_own_lifespan() {
         };
     }
     let median_ticks = (c.founder(Founder::Blind).core.lifespan_median_s / DT).round() as u64;
+    let (lo, hi) = cubarium_voxel_fauna::lifespan_bounds(&c.life);
     let mut fauna = Fauna::new(c);
     let parent = founder(&mut fauna, &world, 1, Founder::Blind);
     for _ in 0..=incubation + 1 {
@@ -225,8 +243,8 @@ fn a_newborn_gets_its_own_lifespan() {
     for a in &young {
         let t = a.lifespan_ticks as f64 / median_ticks as f64;
         assert!(
-            (0.8..=1.2).contains(&t),
-            "newborn lifespan {t} of the median"
+            (lo - 1e-3..=hi + 1e-3).contains(&t),
+            "newborn lifespan {t} of the median, in the newborn draw's bounds"
         );
     }
     assert!(
