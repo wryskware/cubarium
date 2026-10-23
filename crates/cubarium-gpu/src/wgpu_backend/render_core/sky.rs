@@ -72,6 +72,16 @@ pub fn full_haze_coverage(depth: f32, old_start: f32, full: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// View depth of full torus haze: the focus plus the configured world-widths.
+/// Rings and a disabled extension retain the zero sentinel at every focus depth.
+pub(super) fn full_haze_depth(wrap_z: bool, dims: (u32, u32, u32), worlds: f32, focus: f32) -> f32 {
+    if wrap_z && worlds > 0.0 {
+        focus + worlds * dims.0.max(dims.2) as f32
+    } else {
+        0.0
+    }
+}
+
 /// What the sky passes draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyLook {
@@ -100,6 +110,14 @@ impl Default for SkyLook {
 }
 
 impl SkyLook {
+    /// Resolve once before the frame's lap cull and camera block are prepared.
+    pub(super) fn resolved_focus(mut self, view: &CoreView, size: (u32, u32), dims: (u32, u32, u32), wrap_z: bool) -> Self {
+        if self.focus_depth <= 0.0 {
+            self.focus_depth = auto_focus_depth(view, size, dims.1, dims.2, wrap_z);
+        }
+        self
+    }
+
     /// The default look for `camera`'s focus.
     pub fn for_camera(camera: &CoreCamera) -> Self {
         Self {
@@ -519,7 +537,81 @@ mod tests {
 }
 #[cfg(test)]
 mod distance_haze_tests {
-    use super::full_haze_coverage;
+    use super::*;
+    use crate::wgpu_backend::mesh_core::haze_reach;
+    use super::super::camera::{ZOOM_MAX, ZOOM_MIN};
+
+    #[test]
+    fn full_haze_follows_focus_and_preserves_coverage_when_the_eye_recedes() {
+        let dims = (64, 16, 32);
+        let worlds = 0.75;
+        let past = worlds * 64.0;
+        let t = 16.0 / (16.0 + past);
+        let expected = t * t * (3.0 - 2.0 * t);
+        let size = (160, 90);
+        // The focus stays put; only the camera's distance along its axis changes.
+        for distance in [32.0, 128.0, ZOOM_MAX] {
+            let camera = CoreCamera::perspective([32.0, 8.0, 16.0], 0.0, 30.0, 35.0, distance);
+            let view = camera.view(size);
+            let sky = SkyLook::default().resolved_focus(&view, size, dims, true);
+            assert!((sky.focus_depth - distance).abs() < 0.001);
+            let full = full_haze_depth(true, dims, worlds, sky.focus_depth);
+            assert!((full - (distance + past)).abs() < 0.001);
+            let got = full_haze_coverage(sky.focus_depth, sky.focus_depth - 16.0, full);
+            assert!((got - expected).abs() < 0.00001, "distance {distance}: {got} vs {expected}");
+            assert_eq!(full_haze_coverage(full, sky.focus_depth - 16.0, full), 1.0);
+            let explicit = SkyLook { focus_depth: 73.0, ..SkyLook::default() };
+            assert_eq!(explicit.resolved_focus(&view, size, dims, true).focus_depth, 73.0);
+        }
+    }
+
+    #[test]
+    fn full_haze_keeps_the_focus_visible_at_every_zoom_and_rings_zero() {
+        for dims in [(64, 16, 32), (24, 16, 80)] {
+            for worlds in [0.25, 0.75, 2.0] {
+                for step in 0..=32 {
+                    let distance = ZOOM_MIN * (ZOOM_MAX / ZOOM_MIN).powf(step as f32 / 32.0);
+                    for camera in [
+                        CoreCamera::perspective([0.0; 3], 20.0, 35.0, 35.0, distance),
+                        CoreCamera::orthographic([0.0; 3], 20.0, 35.0, distance),
+                    ] {
+                        let focus = focus_depth(&camera);
+                        let full = full_haze_depth(true, dims, worlds, focus);
+                        assert_eq!(full, focus + worlds * dims.0.max(dims.2) as f32);
+                        assert!(focus < full);
+                        assert!(full_haze_coverage(focus, focus - 0.5 * dims.2 as f32, full) < 1.0);
+                        assert_eq!(full_haze_depth(false, dims, worlds, focus), 0.0);
+                        assert_eq!(full_haze_depth(true, dims, 0.0, focus), 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_haze_lap_cull_moves_with_the_eye_and_keeps_exactly_the_visible_depths() {
+        let dims = (64, 16, 32);
+        // Exact axial rays: each lap's near depth is distance + 32*kz.
+        // The law puts full haze 48 past the fixed focus, independently of zoom.
+        for distance in [32.0, 128.0, ZOOM_MAX] {
+            let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 35.0, distance).view((160, 90));
+            view.rays.origin = [0.0, 0.0, -distance];
+            view.forward = [0.0, 0.0, 1.0];
+            view.haze_full = full_haze_depth(true, dims, 0.75, distance);
+            for kx in -4..=4 {
+                for kz in -4..=4 {
+                    let lo = [64.0 * kx as f32, 0.0, 32.0 * kz as f32];
+                    let hi = [lo[0] + 64.0, 16.0, lo[2] + 32.0];
+                    assert_eq!(haze_reach(&view, lo, hi), 32 * kz <= 48, "distance {distance}, lap {kx},{kz}");
+                }
+            }
+            // Tangency is retained; geometry just beyond it is dropped.
+            assert!(haze_reach(&view, [0.0, 0.0, 48.0], [64.0, 16.0, 80.0]));
+            assert!(!haze_reach(&view, [0.0, 0.0, 48.01], [64.0, 16.0, 80.0]));
+            view.haze_full = full_haze_depth(false, dims, 0.75, distance);
+            assert!(haze_reach(&view, [0.0, 0.0, 10000.0], [64.0, 16.0, 10032.0]));
+        }
+    }
 
     #[test]
     fn torus_haze_curve_starts_at_zero_is_monotone_and_finishes_exactly() {

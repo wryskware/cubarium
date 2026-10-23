@@ -1379,7 +1379,7 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
-    /// Full distance haze on torus worlds, in larger world-widths from the camera.
+    /// Full distance haze on torus worlds, in larger world-widths past the focus.
     /// Zero disables the extension for a visual comparison; rings ignore this setting.
     pub fn set_torus_haze(&mut self, full_worlds: f32) {
         self.torus_haze_full_worlds = if full_worlds.is_finite() {
@@ -1394,16 +1394,13 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
-    fn haze_full(&self) -> f32 {
-        if self.wrap_z {
-            self.torus_haze_full_worlds * self.world_size.0.max(self.world_size.2) as f32
-        } else {
-            0.0
-        }
+    fn haze_full(&self, focus_depth: f32) -> f32 {
+        sky::full_haze_depth(self.wrap_z, self.world_size, self.torus_haze_full_worlds, focus_depth)
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
-    pub fn haze_lap_counts(&self, view: &CoreView) -> (usize, usize) {
+    pub fn haze_lap_counts(&self, view: &CoreView, size: (u32, u32)) -> (usize, usize) {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         let (w, h, d) = self.world_size;
         let dims = [w as f32, h as f32, d as f32];
         let bare = CoreView {
@@ -1411,7 +1408,7 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: self.haze_full(),
+            haze_full: self.haze_full(sky.focus_depth),
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -1848,11 +1845,12 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
         let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
         {
-            self.haze_full()
+            self.haze_full(sky.focus_depth)
         } else {
             0.0
         };
@@ -1925,10 +1923,6 @@ impl RenderCore {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
-        let mut sky = self.sky_look;
-        if sky.focus_depth <= 0.0 {
-            sky.focus_depth = sky::auto_focus_depth(view, size, self.world_size.1, self.world_size.2, self.wrap_z);
-        }
         let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
         for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {

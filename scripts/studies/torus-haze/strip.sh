@@ -2,10 +2,10 @@
 # CORE run.sh arm A, adapted to HAZE; serial founders, ABA byte parity.
 set -eu
 base="$1"; tip="$2"; lab_out="$3"
-R=${R_OUT:-/home/wrysk/wryskware/cubarium/runs/wrap-haze-2026-10-23}
-W=/home/wrysk/wryskware/cubarium/.claude/worktrees/wrap-haze
+R=${R_OUT:-/home/wrysk/wryskware/cubarium/runs/haze-relative-2026-10-23}
+W=/home/wrysk/wryskware/cubarium/.claude/worktrees/haze-relative
 STUDY=/home/wrysk/wryskware/cubarium/scripts/run-study.py
-S=/home/wrysk/wryskware/cubarium/.claude/worktrees/wrap-haze/scripts/studies/torus-haze
+S=/home/wrysk/wryskware/cubarium/.claude/worktrees/haze-relative/scripts/studies/torus-haze
 mkdir -p "$R"
 cd /home/wrysk/wryskware/cubarium
 {
