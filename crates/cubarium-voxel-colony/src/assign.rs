@@ -212,7 +212,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         }
         let gone = match designation.kind {
             DesignationKind::Hunt { animal } => f.view.bodies().binary_search_by_key(&animal, |a| a.id).is_err(),
-            DesignationKind::Fell { stand, site } => !f.flora.view().stand_at(site).is_some_and(|s| s.id == stand),
+            DesignationKind::Fell { stand, site } => !crate::jobs::fell::target(f.flora, stand, site),
             DesignationKind::Butcher { site } => !f.flora.view().ground_at(site).is_some_and(|g| g.carrion > crate::jobs::butcher::SPENT),
             _ => false,
         };
@@ -635,11 +635,13 @@ fn output_gate(
         }
         // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
         // whole lot), never more than the stand's wood.
-        DesignationKind::Fell { site, .. } => {
+        DesignationKind::Fell { stand, site } => {
             let wood = f
                 .flora
                 .view()
-                .stand_at(site)
+                .stands_on(site)
+                .iter()
+                .find(|s| s.id == stand)
                 .map_or(f64::INFINITY, |s| s.wood);
             Some(
                 f.knobs

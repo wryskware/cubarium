@@ -1,8 +1,8 @@
 //! BRUSH-TARGET-TESTS: independent tests for "the brush's verb comes from the target only".
 //! Expectations come from the brief's requirements, not from the implementation's output:
 //!
-//! 1. `jobs_at` / `paint` offer **fell** on a standing stand whose species does not carry the
-//!    role flag `SpeciesConfig::ground_cover`, whatever the colony's state (no colonist, full
+//! 1. `jobs_at` / `paint` offer **fell** on a standing stand whose species carries the
+//!    role flag `SpeciesConfig::fellable`, whatever the colony's state (no colonist, full
 //!    store); the flag decides, never the species' name.
 //! 2. **Gather** stays target-only, on a ground cover too.
 //! 3. Assignment keeps its output gate: an order a full store cannot take is never taken while
@@ -123,16 +123,15 @@ fn ticks_until_taken(s: &Session, id: u64, bound: u32) -> Option<u32> {
     None
 }
 
-/// Requirements 1 + 2: **the role flag decides, never the name.** A config that clears
-/// springturf's flag makes springturf fellable; one that sets the flag on the vaulttree (a
-/// tree) makes it a ground cover that offers no fell, yet still offers gather on the dead wood
-/// it holds. No colonist and no store exist, so the colony's state cannot be what decides.
+/// Requirements 1 + 2: **the role flag decides, never the name.** A config that sets
+/// springturf's fellable flag lets it be felled; clearing vaulttree's flag removes fell, yet
+/// still offers gather on the dead wood it holds. No colonist and no store exist, so the colony's state cannot be what decides.
 #[test]
-fn fell_follows_the_ground_cover_flag_not_the_species_name() {
+fn fell_follows_the_fellable_flag_not_the_species_name() {
     let mut cfg = FloraConfig::default();
-    assert!(cfg.species(Species::Springturf).ground_cover && !cfg.species(Species::Vaulttree).ground_cover, "fixture: the default roles");
-    cfg.species_mut(Species::Springturf).ground_cover = false;
-    cfg.species_mut(Species::Vaulttree).ground_cover = true;
+    assert!(!cfg.species(Species::Springturf).fellable && cfg.species(Species::Vaulttree).fellable, "fixture: the default roles");
+    cfg.species_mut(Species::Springturf).fellable = true;
+    cfg.species_mut(Species::Vaulttree).fellable = false;
     let (mut turf, mut tree) = (0, 0);
     let s = session_with(cfg, |world, flora, _| {
         turf = plant(world, flora, Species::Springturf, 6, 4);
@@ -143,21 +142,21 @@ fn fell_follows_the_ground_cover_flag_not_the_species_name() {
     });
     assert!(colony_reply(&s).colonists.is_empty() && colony_reply(&s).stores.is_empty(), "fixture: no colonist, no store");
 
-    assert_eq!(jobs_at(&s, [6, 1, 4]), (json!("stand"), json!(["fell"])), "springturf without the flag: fell");
-    assert_eq!(jobs_at(&s, [12, 1, 4]), (json!("stand"), json!(["gather"])), "a tree carrying the flag: gather only, no fell");
+    assert_eq!(jobs_at(&s, [6, 1, 4]), (json!("stand"), json!(["fell"])), "springturf with the flag: fell");
+    assert_eq!(jobs_at(&s, [12, 1, 4]), (json!("stand"), json!(["gather"])), "a tree without the flag: gather only, no fell");
 
-    // One stroke over both stands: exactly one fell order, the unflagged springturf's.
+    // One stroke over both stands: exactly one fell order, the flagged springturf's.
     let painted = edit(&s, json!({"op":"paint","kind":"fell","at":[[6,1,4],[12,1,4]],"radius":0.0,"animals":[],"instant":true}));
-    assert!(painted.ok && painted.count == 1, "one fell order, for the stand without the flag: {painted:?}");
+    assert!(painted.ok && painted.count == 1, "one fell order, for the stand with the flag: {painted:?}");
     let c = colony_reply(&s);
     assert_eq!(c.designations.len(), 1);
     let at = c.designations[0].at.expect("a fell order has a place");
     assert_eq!(c.designations[0].kind, "fell");
     assert!((at[0] / VOXEL_M - 6.5).abs() < 1.0 && (at[2] / VOXEL_M - 4.5).abs() < 1.0, "the order is at the springturf (6, 4): {at:?}");
 
-    // The flagged tree is gather's target whatever the flag.
+    // The tree is gather's target whatever the fellable flag.
     let gather = edit(&s, json!({"op":"paint","kind":"gather","at":[[12,1,4]],"radius":0.0,"animals":[],"instant":true}));
-    assert!(gather.ok && gather.count == 1, "gather on a ground cover holding wood: {gather:?}");
+    assert!(gather.ok && gather.count == 1, "gather on a non-fellable tree holding wood: {gather:?}");
     s.close();
 }
 

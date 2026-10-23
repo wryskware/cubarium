@@ -1,6 +1,6 @@
 //! BRUSH-REASON: an order nobody can take shows why (`DesignationRow.blocked`, the latest
 //! assignment pass's reason, cleared once it is taken), and the box `designate` fell path
-//! follows the brush's rule (`colony::jobs::fell::target`: never a ground cover). Through the
+//! follows the brush's rule (`colony::jobs::fell::target`: standing and fellable). Through the
 //! public `Session` API on a tiny hand-built world (fixtures as in `brush_target.rs`).
 
 use std::time::{Duration, Instant};

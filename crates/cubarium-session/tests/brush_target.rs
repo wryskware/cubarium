@@ -1,5 +1,5 @@
 //! BRUSH-TARGET: the brush's verb comes from the target only. Fell offers on a standing stand
-//! that is not a ground cover (`SpeciesConfig::ground_cover`, the role), whoever could take it;
+//! carrying `SpeciesConfig::fellable`, whoever could take it;
 //! gather on a site holding something to gather. Who takes an order (colonists, store room,
 //! route) stays assignment's business: an order nobody can take waits open. Through the public
 //! `Session` API on a tiny hand-built world.

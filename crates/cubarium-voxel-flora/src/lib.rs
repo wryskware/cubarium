@@ -1413,6 +1413,9 @@ pub struct SpeciesConfig {
     /// [`SpeciesConfig::overtop_per_check`] can come up through. The role, not a name:
     /// springturf, velvetpad and stonecushion carry it.
     pub ground_cover: bool,
+    /// **Fellable role**: a standing stand can receive a colony fell order.
+    /// FELLABLE-FLAG: the HUD owner's interim role call, independent of ground cover.
+    pub fellable: bool,
     /// **Overtopping**: the chance, per check of its site, that this species' banked seed
     /// comes up through a [`SpeciesConfig::ground_cover`] holding the site — one its
     /// [`SpeciesConfig::overtop_covers`] allows. The site's gates must pass for it as if
@@ -2129,6 +2132,7 @@ impl SpeciesConfig {
             spore_tries: 8,
             seed_mass: 1,
             ground_cover: false,
+            fellable: false,
             overtop_per_check: 0.0,
             overtop_covers: Vec::new(),
             crown_height_m: [0.25, 0.75],
@@ -2212,6 +2216,7 @@ impl SpeciesConfig {
     /// sketch says they must: light need, rooting, water tolerance, crown and hop.
     pub fn bloomcrown() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.25,
             founder_colony: 3,
             founder_cap: 64,
@@ -2347,6 +2352,7 @@ impl SpeciesConfig {
 
     pub fn umbrellafrond() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.15,
             founder_colony: 3,
             founder_cap: 40,
@@ -3051,6 +3057,7 @@ impl SpeciesConfig {
     ///   the profile is anatomy §3's table.
     pub fn vaulttree() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.1,
             founder_colony: 1,
             founder_cap: 12,
@@ -3218,6 +3225,7 @@ impl SpeciesConfig {
     /// crown above it. A young adult is inside the band entirely.
     pub fn lanternberry() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.25,
             founder_colony: 3,
             founder_cap: 40,
