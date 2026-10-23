@@ -392,6 +392,7 @@ const LAKE_REST_CAP: u32 = 12_000;
 /// cancelled founding, whose world is thrown away).
 fn rest_the_lake(world: &mut World, mut watch: impl FnMut(&World, u32) -> bool) -> u32 {
     let _profile = cubarium_voxel::profile::founding::span("lake_rest");
+    #[cfg(feature = "profile")]
     let water_before = cubarium_voxel::profile::founding::enabled().then(||
         cubarium_voxel::profile::Phase::ALL.map(cubarium_voxel::profile::nanos));
     let mut before = {
@@ -419,11 +420,12 @@ fn rest_the_lake(world: &mut World, mut watch: impl FnMut(&World, u32) -> bool) 
         }
         before = now;
     }
+    #[cfg(feature = "profile")]
     if let Some(before) = water_before {
         for (phase, before) in cubarium_voxel::profile::Phase::ALL.into_iter().zip(before) {
             let nanos = cubarium_voxel::profile::nanos(phase).saturating_sub(before);
             if nanos > 0 {
-                eprintln!("founding_water_profile {{\"phase\":\"{phase:?}\",\"nanos\":{nanos},\"ticks\":{ticks},\"nested\":{}}", phase.is_total());
+                eprintln!("founding_water_profile {{\"phase\":\"{phase:?}\",\"nanos\":{nanos},\"ticks\":{ticks},\"nested\":{}}}", phase.is_total());
             }
         }
     }
