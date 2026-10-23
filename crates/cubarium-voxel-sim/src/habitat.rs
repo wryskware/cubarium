@@ -1107,6 +1107,9 @@ pub(crate) fn seed_pre_rolled_watched(
     // Every lineage in [`Founder::ALL`] order, by its physiology's founding mode and
     // site ([`cubarium_voxel_fauna::Founding`], [`cubarium_voxel_fauna::FoundingSite`]);
     // a count of 0 founds nothing.
+    // From here to acceptance only flora/fauna change. The borrow keeps the
+    // material and free-water arrays immutable for every cached geometry label.
+    let mut routes = FoundingRoutes::new(world);
     for founder in Founder::ALL {
         let _lineage = cubarium_voxel::profile::founding::enabled().then(||
             cubarium_voxel::profile::founding::span(&format!("lineage_{}", founder.index())));
@@ -1167,7 +1170,7 @@ pub(crate) fn seed_pre_rolled_watched(
         // and full ([`founder_arrival`]).
         let stores = vec![founder_arrival(&fauna.config().founding); want];
         let births_before = fauna.view().ledger.births;
-        let placed = place_bodies(
+        let placed = place_bodies_cached(
             world,
             flora,
             fauna,
@@ -1177,6 +1180,7 @@ pub(crate) fn seed_pre_rolled_watched(
             wettest,
             &mut taken,
             usize::MAX,
+            &mut routes,
         );
         // CONTRACTS (behaviour-AI §11.6): founders placed together are one family, recorded
         // as sisters of a founding mother.
@@ -1216,7 +1220,7 @@ pub(crate) fn seed_pre_rolled_watched(
         - organic_before;
     watcher.accepting();
     stage.next("acceptance");
-    seeded.acceptance = accept(world, flora, fauna, founder_counts);
+    seeded.acceptance = accept_cached(world, flora, fauna, founder_counts, &mut routes);
     watcher.judged();
     seeded
 }
@@ -1407,6 +1411,22 @@ pub fn place_bodies(
     taken: &mut Vec<Site>,
     max_attempts: usize,
 ) -> BodyPlacement {
+    let mut routes = FoundingRoutes::new(world);
+    place_bodies_cached(world, flora, fauna, founder, stores, sites, wettest, taken, max_attempts, &mut routes)
+}
+
+fn place_bodies_cached(
+    world: &World,
+    flora: &mut Flora,
+    fauna: &mut Fauna,
+    founder: Founder,
+    stores: &[StartingStores],
+    sites: &[Site],
+    wettest: &[f64],
+    taken: &mut Vec<Site>,
+    max_attempts: usize,
+    routes: &mut FoundingRoutes<'_>,
+) -> BodyPlacement {
     let _profile = cubarium_voxel::profile::founding::span("place_bodies");
     let want = stores.len();
     let mut out = BodyPlacement::default();
@@ -1561,7 +1581,8 @@ pub fn place_bodies(
         return out;
     }
     let need = founding.accept_founder_hours * founding_upkeep_per_hour(&phys);
-    let (map, food) = food_on_graph(&world.view(), &flora.view(), &phys, &graph);
+    let map = routes.map(&phys, founding.clearance_margin_m, &graph);
+    let food = food_on(&map, &world.view(), &flora.view(), &phys);
     let nearest = nearest_food_faces(
         &graph,
         &food_faces(&map, &world.view(), &flora.view(), phys.diet),
@@ -1896,6 +1917,47 @@ fn food_on_graph(
 pub fn judged_route_map(view: &VoxelView<'_>, phys: &FounderPhysiology, clearance_margin_m: f64) -> RouteMap {
     let _profile = cubarium_voxel::profile::founding::span("judged_route_map");
     route_map_on_graph(view, phys, &RouteGraph::for_founder(view, phys, clearance_margin_m))
+}
+
+/// Cache only geometry, on a world borrowed immutably for the cache's whole life.
+/// Food and flooded eligibility are always read afresh by their callers.
+#[derive(PartialEq, Eq)]
+struct FoundingRouteKey {
+    body_and_wade: [u64; 9],
+    step: cubarium_voxel_fauna::StepLimits,
+    climbs: bool,
+    margin: u64,
+}
+
+struct FoundingRoutes<'a> {
+    world: &'a World,
+    maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
+}
+
+impl<'a> FoundingRoutes<'a> {
+    fn new(world: &'a World) -> Self {
+        Self { world, maps: Vec::new() }
+    }
+
+    fn map(&mut self, phys: &FounderPhysiology, margin: f64, graph: &RouteGraph) -> Arc<RouteMap> {
+        let body = phys.adult_body();
+        // Exact float bits include signed zero. These are all the inputs used by
+        // RouteMap::for_founder and RouteGraph::for_founder on this fixed world.
+        let key = FoundingRouteKey {
+            body_and_wade: [body.length_m, body.width_m, body.height_m, body.eye_m,
+                body.mouth_floor_m, body.mouth_ceiling_m, body.contact_m, body.mouth_reach_m,
+                phys.wade_depth_m(&body)].map(f64::to_bits),
+            step: phys.step_limits(self.world.config().voxel_m),
+            climbs: phys.climbs_walls,
+            margin: margin.to_bits(),
+        };
+        if let Some((_, map)) = self.maps.iter().find(|(k, _)| *k == key) {
+            return Arc::clone(map);
+        }
+        let map = Arc::new(route_map_on_graph(&self.world.view(), phys, graph));
+        self.maps.push((key, Arc::clone(&map)));
+        map
+    }
 }
 
 fn route_map_on_graph(view: &VoxelView<'_>, phys: &FounderPhysiology, graph: &RouteGraph) -> RouteMap {
@@ -2291,6 +2353,17 @@ pub fn accept(
     fauna: &Fauna,
     wanted: [usize; Founder::COUNT],
 ) -> Acceptance {
+    let mut routes = FoundingRoutes::new(world);
+    accept_cached(world, flora, fauna, wanted, &mut routes)
+}
+
+fn accept_cached(
+    world: &World,
+    flora: &Flora,
+    fauna: &Fauna,
+    wanted: [usize; Founder::COUNT],
+    routes: &mut FoundingRoutes<'_>,
+) -> Acceptance {
     let _profile = cubarium_voxel::profile::founding::span("accept");
     let view = world.view();
     let fv = flora.view();
@@ -2393,7 +2466,8 @@ pub fn accept(
         }
         let graph =
             RouteGraph::for_founder(&view, &phys, fauna.config().founding.clearance_margin_m);
-        let (map, food) = food_on_graph(&view, &fv, &phys, &graph);
+        let map = routes.map(&phys, fauna.config().founding.clearance_margin_m, &graph);
+        let food = food_on(&map, &view, &fv, &phys);
         let u = founding_upkeep_per_hour(&phys);
         // A carnivore arrives from its egg bank, not as a placed body: the seeder places
         // none of it and the verdict asks for none (its count is the bank's clutches).
@@ -3210,6 +3284,31 @@ mod tests {
     }
     use super::*;
     use cubarium_voxel::Config;
+
+    #[test]
+    fn founding_routes_reuse_only_identical_geometry_inputs() {
+        let world = plain(12, 4);
+        let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let phys = *fauna.config().founder(Founder::Browser);
+        let mut routes = FoundingRoutes::new(&world);
+        let graph = RouteGraph::for_founder(&world.view(), &phys, 0.0);
+        let first = routes.map(&phys, 0.0, &graph);
+        let again = routes.map(&phys, 0.0, &graph);
+        assert!(Arc::ptr_eq(&first, &again));
+        let direct = route_map_on_graph(&world.view(), &phys, &graph);
+        assert_eq!(first.faces, direct.faces);
+        assert_eq!(first.components, direct.components);
+        for i in 0..first.faces.len() {
+            assert_eq!(first.mouth_columns(i), direct.mouth_columns(i));
+        }
+        let mut climbing = phys;
+        climbing.climbs_walls = !phys.climbs_walls;
+        let changed = RouteGraph::for_founder(&world.view(), &climbing, 0.0);
+        assert!(!Arc::ptr_eq(&first, &routes.map(&climbing, 0.0, &changed)));
+        let margin = 0.1;
+        let changed = RouteGraph::for_founder(&world.view(), &phys, margin);
+        assert!(!Arc::ptr_eq(&first, &routes.map(&phys, margin, &changed)));
+    }
 
     /// A lineage founded per world keeps its count on a bigger world; every other
     /// lineage's count grows with the land.
