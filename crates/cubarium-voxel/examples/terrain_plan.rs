@@ -45,6 +45,9 @@ fn main() -> anyhow::Result<()> {
         routes.iter().any(|r| r.round_x && r.seam_x && r.seam_z),
         largest.faces as f64 / total.max(1) as f64
     );
+    if settings.massif.is_some() {
+        println!("massif spring_y={} river_columns={} foot_lake_y={}", made.spring.1, made.river.len(), made.lake_datum_y - 1);
+    }
     for site in &made.sites {
         println!(
             "intent={} level_y={} capacity_m3={:.6} columns={} leaf_spill_m={} leaf_spill_edge={:?}",

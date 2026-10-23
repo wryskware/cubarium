@@ -25,6 +25,7 @@ fn staged() -> Config {
 
 fn planned() -> Config {
     let mut p = cubarium_voxel::terrain_plan::Settings::default();
+    p.massif = Some(Default::default());
     p.ridge = Some(Default::default());
     p.crater = Some(Default::default());
     p.scarp = Some(cubarium_voxel::terrain_plan::scarp::ScarpRecipe::default());

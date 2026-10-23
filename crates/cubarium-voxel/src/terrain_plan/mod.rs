@@ -16,6 +16,7 @@ pub mod crater;
 mod channel;
 pub mod fields;
 pub mod finish;
+pub mod massif;
 mod rows;
 pub mod ridge;
 pub mod scarp;
@@ -171,6 +172,8 @@ impl Default for Streams {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub plan: MacroPlan,
+    /// Optional P4 Cartesian uplift cluster; downstream processing is shared.
+    pub massif: Option<massif::MassifRecipe>,
     /// Optional P3 graph author; lengths are in metres.
     pub ridge: Option<ridge::RidgeRecipe>,
     /// Optional P5 enclosing rim and lake author.
@@ -214,6 +217,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plan: MacroPlan::default(),
+            massif: None,
             ridge: None,
             crater: None,
             scarp: None,
@@ -250,13 +254,13 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = match (&self.crater, &self.ridge, &self.scarp) {
-            (Some(crater), _, _) => crater.layout(c, &self.streams),
-            (None, Some(ridge), _) => ridge.layout(c, &self.streams),
-            (None, None, Some(scarp)) => scarp.layout(c, &self.streams),
-            (None, None, None) => self.plan.clone(),
-        };
-        if self.crater.is_some() || self.ridge.is_some() || self.scarp.is_some() {
+        let recipe = self.crater.as_ref().map(|r| r.layout(c, &self.streams))
+            .or_else(|| self.massif.as_ref().map(|r| r.layout(c, &self.streams)))
+            .or_else(|| self.ridge.as_ref().map(|r| r.layout(c, &self.streams)))
+            .or_else(|| self.scarp.as_ref().map(|r| r.layout(c, &self.streams)));
+        let authored = recipe.is_some();
+        let mut p = recipe.unwrap_or_else(|| self.plan.clone());
+        if authored {
             p.origin_m = self.plan.origin_m;
         }
         if self.random_translation {
@@ -279,6 +283,7 @@ impl Settings {
         crate::registry::world()
             .check(&table)
             .map_err(anyhow::Error::msg)?;
+        if let Some(r) = &self.massif { r.validate(c)?; }
         if let Some(r) = &self.ridge { r.validate(c)?; }
         if let Some(r) = &self.crater { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
