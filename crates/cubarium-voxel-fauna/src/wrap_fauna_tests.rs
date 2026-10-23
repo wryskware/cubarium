@@ -91,12 +91,16 @@ fn a_walker_crosses_the_z_seam_and_the_corner_with_a_continuous_pose() {
             travel = (travel.0 + dx, travel.1 + dz);
             prev = p;
         }
+        // Its unwrapped way, summed tick by tick, carried it past the seam (from 0.4 m short).
         assert!(travel.1 > 0.6, "{what}: it walked on in +z across the seam ({travel:?})");
         if heading > 0.0 {
-            assert!(travel.0 > 0.4, "{what}: and in +x across the x seam ({travel:?})");
+            assert!(travel.0 > 0.6, "{what}: and in +x across the x seam ({travel:?})");
         }
+        // Where it ended is where that way, taken round the torus, lands.
         let end = animal(&fauna, id).pose;
-        assert!(end.z < 1.0, "{what}: it ended across the seam, at z {}", end.z);
+        let landed = m.canon(start.0 + travel.0, start.1 + travel.1).expect("on the torus");
+        let (ex, ez) = m.delta(landed, (end.x, end.z));
+        assert!(ex.abs() < 1e-6 && ez.abs() < 1e-6, "{what}: it ended where its steps lead, not elsewhere ({ex}, {ez})");
     }
 }
 
