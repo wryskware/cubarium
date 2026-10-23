@@ -1284,13 +1284,9 @@ fn runner_target(
     let c = view.config;
     let mut free: Vec<Site> = Vec::new();
     let reach = i64::from(sc.runner_reach);
-    for dz in -reach..=reach {
-        let z = home.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
+    for z in c.wrap().z_span(home.z, reach as u32).iter() {
         for dx in -reach..=reach {
-            if dx == 0 && dz == 0 {
+            if dx == 0 && z == home.z {
                 continue;
             }
             let x = home.x as i64 + dx;
@@ -1458,7 +1454,7 @@ pub(crate) fn retention_distance(rng: &mut Rng, mean: f64, k: f64) -> f64 {
 
 /// **WALD wind** ([`Dispersal::Wald`]): a [`wald_distance`] in metres, converted to whole
 /// columns at the world's cell size, capped at the world's larger side, in a uniform
-/// direction; wrapped round the ring and reflected off the walls, onto the column's
+/// direction; wrapped on each periodic axis and reflected off a ring's z walls, onto the column's
 /// highest support face, never the donor's own. Up to `wind_tries` draws.
 #[allow(clippy::too_many_arguments)]
 fn wald_target(
@@ -1477,7 +1473,7 @@ fn wald_target(
     let (mean, shape) = sc.wald_kernel(wood, config.seed_wind_m_per_s, config.seed_eddy_ratio);
     for _ in 0..config.wind_tries {
         let (dx, dz) = wald_offset(&mut rng, mean, shape, c.voxel_m, cap);
-        let z = reflect(home.z as i64 + dz, c.depth);
+        let z = c.wrap().z(home.z as i64 + dz).unwrap_or_else(|| reflect(home.z as i64 + dz, c.depth));
         if let Some(site) = landing_support(view, home.x as i64 + dx, z)
             && site != home
         {
@@ -1515,11 +1511,7 @@ fn drop_target(
 ) -> Option<Site> {
     let mut targets: Vec<Site> = Vec::new();
     let hop = hop as i64;
-    for dz in -hop..=hop {
-        let z = home.z as i64 + dz;
-        if z < 0 || z >= view.config.depth as i64 {
-            continue;
-        }
+    for z in view.config.wrap().z_span(home.z, hop as u32).iter() {
         for dx in -hop..=hop {
             let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
                 continue;
@@ -1570,7 +1562,7 @@ fn reflect(z: i64, depth: u32) -> u32 {
 }
 
 /// **Wind**: a fat-tailed, isotropic distance ([`wind_offset`], capped at the world's
-/// larger side), wrapped round the ring in `x` and reflected off the walls in `z`, onto
+/// larger side), wrapped on the periodic axes and reflected off a ring's z walls, onto
 /// the column's highest support face. No habitat screening, like a drop.
 fn wind_target(
     view: &VoxelView<'_>,
@@ -1586,7 +1578,7 @@ fn wind_target(
     let mut rng = Rng::keyed(DOMAIN_WIND, world_seed, home_index, tick);
     for _ in 0..config.wind_tries {
         let (dx, dz) = wind_offset(&mut rng, config, hop, cap);
-        let z = reflect(home.z as i64 + dz, c.depth);
+        let z = c.wrap().z(home.z as i64 + dz).unwrap_or_else(|| reflect(home.z as i64 + dz, c.depth));
         if let Some(site) = landing_support(view, home.x as i64 + dx, z)
             && site != home
         {
@@ -1645,9 +1637,10 @@ fn spore_target(
         let dx = rng.below(span) as i64 - hop;
         let dz = rng.below(span) as i64 - hop;
         let z = home.z as i64 + dz;
-        if (dx, dz) == (0, 0) || z < 0 || z >= c.depth as i64 {
+        if (dx, dz) == (0, 0) {
             continue;
         }
+        let Some(z) = c.wrap().z(z) else { continue };
         let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
             continue;
         };
@@ -1690,9 +1683,10 @@ fn dark_spore_target(
         let dx = rng.below(span) as i64 - hop;
         let dz = rng.below(span) as i64 - hop;
         let z = home.z as i64 + dz;
-        if (dx, dz) == (0, 0) || z < 0 || z >= c.depth as i64 {
+        if (dx, dz) == (0, 0) {
             continue;
         }
+        let Some(z) = c.wrap().z(z) else { continue };
         let (x, z) = (home.x as i64 + dx, z as u32);
         let Some(top) = landing_support(view, x, z) else {
             continue;
@@ -1756,11 +1750,7 @@ fn water_target(
     let c = view.config;
     let hop = sc.hop as i64;
     let (mut down, mut up): (Vec<Site>, Vec<Site>) = (Vec::new(), Vec::new());
-    for dz in -hop..=hop {
-        let z = home.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
+    for z in c.wrap().z_span(home.z, hop as u32).iter() {
         for dx in -hop..=hop {
             let Some(site) = landing_support(view, home.x as i64 + dx, z as u32) else {
                 continue;
@@ -1784,15 +1774,15 @@ fn water_target(
 
 // ------------------------------------------------------------------- burrs (epizoochory)
 
-/// The horizontal distance between two body positions, metres, `x` wrapped round a ring
-/// `ring_m` long.
-fn walked(a: &CarrierMark, c: &Carrier, ring_m: f64) -> f64 {
+/// The horizontal distance between two body positions, metres, on the world's periodic axes.
+fn walked(a: &CarrierMark, c: &Carrier, wrap: cubarium_voxel::WrapM) -> f64 {
+    let ring_m = wrap.x_m;
     let mut dx = (c.x_m - a.x_m).abs();
     if ring_m > 0.0 {
         dx %= ring_m;
         dx = dx.min(ring_m - dx);
     }
-    let dz = c.z_m - a.z_m;
+    let dz = wrap.delta((a.x_m, a.z_m), (c.x_m, c.z_m)).1;
     (dx * dx + dz * dz).sqrt()
 }
 
@@ -1856,7 +1846,7 @@ fn drop_burr(
 pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]) {
     ensure_wheel(flora);
     let view = world.view();
-    let ring_m = f64::from(view.config.width) * view.config.voxel_m;
+    let wrap = view.config.wrap_m();
     let world_seed = view.config.seed;
     let Flora {
         config,
@@ -1912,7 +1902,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             continue;
         };
         // 2. Retention: the distance walked, and the burrs that have walked theirs.
-        let moved = walked(&last, c, ring_m);
+        let moved = walked(&last, c, wrap);
         let mut carried = 0u32;
         if moved > 0.0 || burrs.iter().any(|b| b.carrier == c.id && b.walked_m >= b.hold_m) {
             let mut kept = Vec::with_capacity(burrs.len());
@@ -3148,3 +3138,54 @@ impl cubarium_voxel::memory::HeapBytes for AttemptTrace {
 }
 
 cubarium_voxel::heap_struct!(Attempts {});
+
+
+#[cfg(test)]
+mod torus_tests {
+    use super::*;
+    use cubarium_voxel::{fixture, Command as WorldCommand, Material};
+
+    // All five dispersal modes use the real propagation path and receipt/stock accounting.
+    #[test]
+    fn torus_seeds_cross_z_and_the_corner_with_closed_mass_ledgers() {
+        for mode in [Dispersal::Drop, Dispersal::Wind, Dispersal::Wald, Dispersal::Spores, Dispersal::Water] {
+            let mut world = fixture::flat(fixture::torus(8, 8, 8), 0);
+            for z in 0..8 {
+                for x in 0..8 {
+                    world.apply(WorldCommand::SetMaterial { x, y: 1, z, material: Material::Soil });
+                    fixture::pour(&mut world, x, z, 0.2);
+                }
+            }
+            let mut config = FloraConfig::for_voxel_size(world.config().voxel_m);
+            let sc = config.species_mut(Species::Bloomcrown);
+            sc.dispersal = mode;
+            sc.hop = 1;
+            sc.propagule_rate = 0.0;
+            sc.clonal_share = 0.0;
+            sc.establish_water_min = 0.0;
+            sc.establish_saturated_max = 1.0;
+            sc.drown_depth_m = 1.0;
+            sc.water_depth_min_m = 0.0;
+            sc.spore_tries = 8;
+            let home = Site { x: 0, y: 1, z: 0 };
+            let mut flora = Flora::new(config);
+            let wood = flora.config.bloomcrown.wood_max;
+            assert!(flora.apply(&world, crate::Command::SeedOnFace { site: home, species: Species::Bloomcrown, wood }));
+            let package = package_of(&flora.config.bloomcrown);
+            let stock = 128.0 * package;
+            flora.stands[0].parcel += stock;
+            flora.ledger.seeded_organic_in += stock;
+            flora.ledger.seeded_energy_in += stock * flora.config.bloomcrown.energy_density;
+            for tick in 0..128 {
+                flora.tick = tick;
+                propagate(&mut flora, &world, 1.0);
+                let v = flora.view();
+                assert!((v.organic() - v.ledger.expected_organic()).abs() < 1e-9, "{mode:?} tick {tick}: organic");
+                assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9, "{mode:?} tick {tick}: mineral");
+                assert!((v.energy() - v.ledger.expected_energy()).abs() < 1e-8, "{mode:?} tick {tick}: energy");
+            }
+            assert!(flora.deliveries.iter().any(|d| d.recipient.z == 7), "{mode:?}: no seed crossed z");
+            assert!(flora.deliveries.iter().any(|d| d.recipient.x == 7 && d.recipient.z == 7), "{mode:?}: no seed crossed the corner");
+        }
+    }
+}
