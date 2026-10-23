@@ -1693,7 +1693,10 @@ impl World {
         }
         let n = config.cells();
         let mut world = World {
-            material: std::sync::Arc::new(vec![Material::Air; n]),
+            // Planned terrain owns its single dense material allocation.
+            material: std::sync::Arc::new(if matches!(config.landform, crate::Landform::Planned(_)) {
+                Vec::new()
+            } else { vec![Material::Air; n] }),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,

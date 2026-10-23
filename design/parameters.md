@@ -4,14 +4,14 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (460 rows)
+**`world.*`** (502 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `world.width` | 128 | voxels | [1, inf) |  | - | structural | voxels along the strip (x wraps) |
 | `world.height` | 48 | voxels | [1, inf) |  | - | structural | voxels of vertical extent |
 | `world.depth` | 24 | voxels | [1, inf) |  | - | structural | voxels into the habitat |
-| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (x wraps; front and back walls in z) or torus (x and z wrap); square presets say torus |
+| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (the default, written as no key: x wraps, front and back walls in z) or torus (x and z wrap); square presets say torus |
 | `world.voxel_m` | 0.25 | m | (0, inf) |  | N | decision | edge length of one voxel |
 | `world.seed` | 1 | - | [0, inf) |  | - | structural | seed for every deterministic stream |
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
@@ -468,6 +468,48 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_climb_weight` | (absent) | score per voxel climbed | [0, inf) | 0–10 | - | placeholder | what a spring's score loses per voxel its course climbs |
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
+| `world.landform.planned.coarse_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | geological grid edge; must divide both world periods |
+| `world.landform.planned.shell_m` | (absent) | m | (0, inf) |  | - | placeholder | minimum roof and basin shell thickness |
+| `world.landform.planned.channel_width_m` | (absent) | m | (0, inf) |  | - | placeholder | principal channel bed width |
+| `world.landform.planned.channel_max_cut_m` | (absent) | m | [0, inf) |  | - | placeholder | maximum deliberate channel incision |
+| `world.landform.planned.channel_grade` | (absent) | m/m | [0, inf) |  | - | placeholder | descending principal channel grade |
+| `world.landform.planned.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
+| `world.landform.planned.plan.origin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | translation of graph, fields and geology |
+| `world.landform.planned.plan.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.plan.spring_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local principal spring location |
+| `world.landform.planned.plan.nodes.*.position_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local feature position |
+| `world.landform.planned.plan.nodes.*.radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact feature support |
+| `world.landform.planned.plan.nodes.*.relief_m` | (absent) | m | (-inf, inf) |  | - | placeholder | signed feature relief |
+| `world.landform.planned.plan.curves.*.points_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | unwrapped curve control points |
+| `world.landform.planned.plan.curves.*.winding.*` | (absent) | laps | (-inf, inf) |  | - | placeholder | curve endpoint winding |
+| `world.landform.planned.plan.curves.*.width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact curve support |
+| `world.landform.planned.plan.curves.*.relief_m` | (absent) | m | (-inf, inf) |  | - | placeholder | signed swept profile relief |
+| `world.landform.planned.plan.basins.*.position_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | point inside intended bowl |
+| `world.landform.planned.plan.basins.*.level_m` | (absent) | m | (0, inf) |  | - | placeholder | desired finite water plane |
+| `world.landform.planned.plan.frames.*.origin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local opening mouth |
+| `world.landform.planned.plan.frames.*.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | opening frame rotation |
+| `world.landform.planned.plan.frames.*.size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | opening width height depth |
+| `world.landform.planned.fields.wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | coarsest periodic relief wavelength |
+| `world.landform.planned.fields.broad_m` | (absent) | m | [0, inf) |  | - | placeholder | broad noise amplitude |
+| `world.landform.planned.fields.ridged_m` | (absent) | m | [0, inf) |  | - | placeholder | ridged noise amplitude |
+| `world.landform.planned.fields.octaves` | (absent) | octaves | [0, 16] |  | - | placeholder | fixed octave work budget |
+| `world.landform.planned.fields.persistence` | (absent) | ratio | [0, 1] |  | - | placeholder | successive octave amplitude |
+| `world.landform.planned.fields.lacunarity` | (absent) | ratio | [1, inf) |  | - | placeholder | successive octave frequency |
+| `world.landform.planned.fields.warp_m` | (absent) | m | [0, inf) |  | - | placeholder | periodic two-component warp amplitude |
+| `world.landform.planned.fields.warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | warp field wavelength |
+| `world.landform.planned.fields.mantle_m` | (absent) | m | [0, inf) |  | - | placeholder | initial loose weathered sediment |
+| `world.landform.planned.fields.hardness.*` | (absent) | fraction | [0, 1] |  | - | placeholder | soft and hard stratum endpoints |
+| `world.landform.planned.fields.bedrock_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | bedrock material threshold |
+| `world.landform.planned.fields.strata_m` | (absent) | m | (0, inf) |  | - | placeholder | vertical band wavelength |
+| `world.landform.planned.fields.strata_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | periodic band displacement |
+| `world.landform.planned.fields.geology_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | regional geology wavelength |
+| `world.landform.planned.fields.band_share` | (absent) | fraction | [0, 1] |  | - | placeholder | hardness contributed by vertical bands |
+| `world.landform.planned.fields.core_m` | (absent) | m | [0, inf) |  | - | placeholder | impermeable core height |
+| `world.landform.planned.fields.core_blend_m` | (absent) | m | (0, inf) |  | - | placeholder | core transition thickness |
+| `world.landform.planned.streams.layout` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent layout stream |
+| `world.landform.planned.streams.detail` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent detail stream |
+| `world.landform.planned.streams.geology` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent geology stream |
+| `world.landform.planned.streams.cavities` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent cavity stream |
 
 **`flora.*`** (1217 rows)
 

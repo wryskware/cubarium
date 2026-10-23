@@ -961,11 +961,6 @@ impl Grid {
         let x = x.rem_euclid(self.w);
         Some(((y as i64 * self.d as i64 + z as i64) * self.w + x) as usize)
     }
-    /// [`Grid::at`], with `z` wrapped on a torus: for what is not designed (support, soil,
-    /// crowns), which runs across the scarp like any cliff.
-    fn at_wrap(&self, x: i64, y: i32, z: i32) -> Option<usize> {
-        self.at(x, y, self.wz(z)?)
-    }
     /// A row of the frame: itself inside `0..d`, wrapped on a torus, `None` past a ring's wall.
     fn wz(&self, z: i32) -> Option<i32> {
         if (0..self.d).contains(&z) {
@@ -1032,7 +1027,7 @@ struct Spire {
 }
 
 /// How far a face recedes at distance `d` from an edge rounded to radius `e`.
-fn round_in(e: f64, d: f64) -> f64 {
+pub(crate) fn round_in(e: f64, d: f64) -> f64 {
     if e <= 0.0 || d >= e {
         return 0.0;
     }
@@ -3451,14 +3446,19 @@ fn finish(b: &mut Build) {
 /// Remove every solid with no face-connected path to the floor. A piece the tidy cut
 /// loose, or a pad whose face was cut away behind it, does not hang in the air.
 fn unsupported(b: &mut Build) -> usize {
-    let c = b.c;
-    let n = b.g.mat.len();
+    let tags = &mut b.g.tag;
+    remove_unsupported(b.c, &mut b.g.mat, |i| tags[i] = Tag::Air)
+}
+
+/// Shared face-connected support removal; does not invent surface soil.
+pub(crate) fn remove_unsupported(c: &Config, material: &mut [Material], mut on_remove: impl FnMut(usize)) -> usize {
+    let n = material.len();
     let mut seen = vec![false; n];
     let mut stack: Vec<usize> = Vec::new();
     for x in 0..c.width as i64 {
         for z in 0..c.depth {
             let i = c.index(x, 0, z);
-            if b.g.mat[i].is_solid() {
+            if material[i].is_solid() {
                 seen[i] = true;
                 stack.push(i);
             }
@@ -3468,9 +3468,10 @@ fn unsupported(b: &mut Build) -> usize {
         let (x, y, z) = c.coords(i);
         let (x, y, z) = (x as i64, y as i32, z as i32);
         for (dx, dy, dz) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
-            if let Some(j) = b.g.at_wrap(x + dx, y + dy, z + dz)
+            if y + dy >= 0 && y + dy < c.height as i32
+                && let Some(j) = c.index_at(x + dx, (y + dy) as u32, i64::from(z + dz))
                 && !seen[j]
-                && b.g.mat[j].is_solid()
+                && material[j].is_solid()
             {
                 seen[j] = true;
                 stack.push(j);
@@ -3479,9 +3480,9 @@ fn unsupported(b: &mut Build) -> usize {
     }
     let mut removed = 0;
     for i in 0..n {
-        if b.g.mat[i].is_solid() && !seen[i] {
-            b.g.mat[i] = Material::Air;
-            b.g.tag[i] = Tag::Air;
+        if material[i].is_solid() && !seen[i] {
+            material[i] = Material::Air;
+            on_remove(i);
             removed += 1;
         }
     }

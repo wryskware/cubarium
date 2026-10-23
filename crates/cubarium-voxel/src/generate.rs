@@ -99,6 +99,7 @@ pub fn landform(world: &mut World) -> Option<crate::terrarium::Report> {
             None
         }
         Landform::Terrarium(t) => Some(crate::terrarium::build(world, &t)),
+        Landform::Planned(p) => { crate::terrain_plan::finish::install(world, &p); None },
     }
 }
 

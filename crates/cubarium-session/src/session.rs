@@ -1286,6 +1286,7 @@ fn spec_info(args: &Value) -> Result<Value, String> {
         cubarium_voxel::Landform::Terrarium(t) => ("terrarium", Some(t.water_level_m)),
         cubarium_voxel::Landform::Staged(_) => ("staged", None),
         cubarium_voxel::Landform::Ridge => ("ridge", None),
+        cubarium_voxel::Landform::Planned(_) => ("planned", None),
     };
     let steps: Vec<Value> = crate::params::WATER_LEVELS
         .iter()
