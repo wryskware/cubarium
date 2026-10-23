@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (572 rows)
+**`world.*`** (598 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -517,6 +517,32 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.streams.detail` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent detail stream |
 | `world.landform.planned.streams.geology` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent geology stream |
 | `world.landform.planned.streams.cavities` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent cavity stream |
+| `world.landform.planned.massif.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.massif.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical cluster placement spacing |
+| `world.landform.planned.massif.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | Cartesian cluster orientation |
+| `world.landform.planned.massif.footprint_m` | (absent) | m | (0, inf) |  | - | placeholder | compact common uplift support |
+| `world.landform.planned.massif.uplift_m` | (absent) | m | [0, inf) |  | - | placeholder | common uplift |
+| `world.landform.planned.massif.summit_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | summit cluster separation and positions |
+| `world.landform.planned.massif.summit_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | compact summit supports |
+| `world.landform.planned.massif.summit_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | summit uplifts |
+| `world.landform.planned.massif.shoulder_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | unequal shoulder positions |
+| `world.landform.planned.massif.shoulder_width_m.*` | (absent) | m | (0, inf) |  | - | placeholder | unequal compact shoulder supports |
+| `world.landform.planned.massif.shoulder_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder uplifts |
+| `world.landform.planned.massif.jitter_m` | (absent) | m | [0, inf) |  | - | placeholder | seeded Cartesian position variation |
+| `world.landform.planned.massif.valley_controls_m.*.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | branching valley controls |
+| `world.landform.planned.massif.valley_width_m` | (absent) | m | (0, inf) |  | - | placeholder | valley head incision radius |
+| `world.landform.planned.massif.incision_m` | (absent) | m | [0, inf) |  | - | placeholder | maximum tapered valley incision |
+| `world.landform.planned.massif.fan_width_m` | (absent) | m | (0, inf) |  | - | placeholder | broad shallow valley mouth support |
+| `world.landform.planned.massif.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | spring shelf position |
+| `world.landform.planned.massif.spring_height_m` | (absent) | m | (0, inf) |  | - | placeholder | target unwarped shelf elevation |
+| `world.landform.planned.massif.shelf_width_m` | (absent) | m | (0, inf) |  | - | placeholder | spring shelf shaping support |
+| `world.landform.planned.massif.lake_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | off-centre lake lobe positions |
+| `world.landform.planned.massif.lake_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | lake lobe supports |
+| `world.landform.planned.massif.lake_depth_m.*` | (absent) | m | (0, inf) |  | - | placeholder | lake depths controlling storage volume |
+| `world.landform.planned.massif.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | principal finite water plane |
+| `world.landform.planned.massif.hall_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | sheltered opening relative to spring |
+| `world.landform.planned.massif.hall_drop_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor below spring shelf |
+| `world.landform.planned.massif.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | hall width height and depth |
 | `world.landform.planned.ridge.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
 | `world.landform.planned.ridge.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical spacing of added spines |
 | `world.landform.planned.ridge.crest_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite crest length |
