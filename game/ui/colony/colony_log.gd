@@ -128,6 +128,64 @@ static func diff(prev: Dictionary, curr: Dictionary, cancelled := {}) -> Array:
 	return out
 
 
+## The keys that speak of an edit's marks (made, delivered, not delivered), which one edit
+## says once however many orders it made (ORDERS-UI-LIVE-5).
+const EDIT_KEYS := ["made", "made_instant", "delivered", NOT_DELIVERED]
+
+
+## **One line per edit** (ORDERS-UI-LIVE-5): `entries` (from `diff(prev, curr)`) with the
+## mark lines of orders one edit made folded into one line per edit, key and reason, as a
+## gather stroke's single order says "Marked 22 for gathering". `edit_of` maps an order id to
+## its edit (the first of the edit reply's `ids`); `said` (kept by the caller across replies)
+## holds what was said for each edit. The folded line's `count` is the sum of its orders'
+## targets, its `designation` and `place` the first's. An edit's "delivered" line waits until
+## none of its orders still in `curr` is en route, so it is said once, when its marks are all
+## down. Orders of no known edit, and every other key, pass through as they are.
+static func group(entries: Array, edit_of: Dictionary, curr: Dictionary, said: Dictionary) -> Array:
+	var out := []
+	var folded := {}
+	for e in entries:
+		var id := int(e.get("designation", -1))
+		if not (e.get("key", "") in EDIT_KEYS) or not edit_of.has(id):
+			out.append(e)
+			continue
+		var group_key := [int(edit_of[id]), str(e["key"]), str(e.get("reason", ""))]
+		if folded.has(group_key):
+			if e["key"] != "delivered":
+				folded[group_key]["count"] = int(folded[group_key]["count"]) + int(e.get("count", 0))
+			continue
+		if said.has(group_key):
+			continue
+		if e["key"] == "delivered" and _edit_en_route(int(edit_of[id]), edit_of, curr):
+			continue
+		var line: Dictionary = e.duplicate()
+		if e["key"] == "delivered":
+			line["count"] = _edit_cells(int(edit_of[id]), edit_of, curr)
+		folded[group_key] = line
+		said[group_key] = true
+		out.append(line)
+	return out
+
+
+## Whether an order of edit `edit` in `curr` still has its drone en route.
+static func _edit_en_route(edit: int, edit_of: Dictionary, curr: Dictionary) -> bool:
+	for d in curr.get("designations", []):
+		if d is Dictionary and edit_of.get(int(d.get("id", -1)), -1) == edit:
+			var nd = d.get("not_delivered")
+			if nd is Dictionary and str(nd.get("reason", "")) == "en_route":
+				return true
+	return false
+
+
+## The targets of edit `edit`'s orders in `curr`.
+static func _edit_cells(edit: int, edit_of: Dictionary, curr: Dictionary) -> int:
+	var n := 0
+	for d in curr.get("designations", []):
+		if d is Dictionary and edit_of.get(int(d.get("id", -1)), -1) == edit:
+			n += int(d.get("cells", 0))
+	return n
+
+
 static func _changes(p: Dictionary, d: Dictionary, out: Array) -> void:
 	var nd = d.get("not_delivered")
 	var pnd = p.get("not_delivered")
