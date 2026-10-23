@@ -247,6 +247,9 @@ pub struct CoreTimes {
     pub water: f64,
     pub water_raster: f64,
     pub water_build: f64,
+    /// W-TILES: the tiles (16 x 8 pixels) the water's shade took (read back with
+    /// `water_listed`; 0 where that is not).
+    pub water_tiles: u32,
     pub water_extra: f64,
     pub water_listed: u32,
     pub flag: f64,
@@ -308,6 +311,7 @@ impl CoreTimes {
             water: ms(5, 7),
             water_raster: ms(5, 6),
             water_build: ms(5, 19),
+            water_tiles: 0,
             water_extra: ms(13, 7),
             water_listed,
             atmos: ms(7, 8),
@@ -1502,6 +1506,13 @@ impl RenderCore {
     /// texels' terms itself where they found no slot (on, the default), rather than listing
     /// the pixel for the extra pass (off, as before). Such a pixel walks each entry's water
     /// itself (WATER-FAR-2), as the extra pass does; its mirrors are the shade's.
+    /// FREE-WATER's W-TILES (on by default; `CUBARIUM_WATER_TILES=0` off): the water's shade
+    /// runs only over the 16 x 8 tiles holding a water sample, the others written dry by a
+    /// light pass. The same picture either way.
+    pub fn set_water_tiles(&mut self, on: bool) {
+        self.water_layer.set_tiles(on);
+    }
+
     pub fn set_water_own_terms(&mut self, on: bool) {
         self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
     }
@@ -2067,10 +2078,10 @@ impl RenderCore {
             self.head_read.unmap();
             n
         };
-        let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
+        let (water_listed, water_tiles) = if self.drew_water { self.water_layer.listed(gpu)? } else { (0, 0) };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let parts = self.particles.stats;
-        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts));
+        let times = self.timing.stamps().map(|t| CoreTimes { water_tiles, ..CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts) });
         let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
         Ok((rgba, times))
     }
