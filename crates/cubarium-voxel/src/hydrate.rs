@@ -2596,7 +2596,7 @@ mod exact_geometry_tests {
         let mut world = World::empty(Config {
             width: 8, height: 8, depth: 4, topology,
             landform: crate::recipe::Landform::Staged(crate::recipe::Recipe {
-                water: Water { lake_floor_band: 1, ..Water::DRY },
+                water: Water { lake_floor_band: 1, pool_min_fill: 0.25, min_pool_cells: 1, ..Water::DRY },
                 ..crate::recipe::Recipe::default()
             }),
             ..Config::default()
