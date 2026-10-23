@@ -76,11 +76,13 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-sim/src/mode_scenes.rs", 1),
     // Input validation only: `SkyCone::contains` refuses a row off the world.
     ("crates/cubarium-voxel/src/edit_log.rs", 1),
-    ("crates/cubarium-voxel/src/generate.rs", 2),
-    ("crates/cubarium-voxel/src/hollows.rs", 5),
-    ("crates/cubarium-voxel/src/terrarium.rs", 7),
-    ("crates/cubarium-voxel/src/tidy.rs", 4),
-    ("crates/cubarium-voxel/src/walk.rs", 1),
+    // The strip generators' own (ridge, staged): their shore and rim stamps.
+    ("crates/cubarium-voxel/src/generate.rs", 1),
+    // The staged generator's front-facing notches (WRAP-TERRAIN: a torus runs the terrarium).
+    ("crates/cubarium-voxel/src/hollows.rs", 4),
+    // The profile frame the designed parts keep to (the scarp on a torus), the fixed view's
+    // own measure, and a test fixture (WRAP-TERRAIN).
+    ("crates/cubarium-voxel/src/terrarium.rs", 6),
     // Input validation only: a command's or a seep's cell checked before it indexes.
     ("crates/cubarium-voxel/src/water.rs", 6),
     // Input validation (column queries, edits) and the ring's own sky march (a torus marches
