@@ -189,14 +189,16 @@ fn dependent_body(config: &crate::FaunaConfig, a: &crate::Animal) -> bool {
 }
 
 /// The 3D distance between bodies `a` and `b`, metres, x wrapping on the ring.
-fn distance_3d(fauna: &(impl crate::live::AsSee + ?Sized), a: usize, b: usize, ring: f64) -> f64 {
+fn distance_3d(fauna: &(impl crate::live::AsSee + ?Sized), a: usize, b: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
     let fauna = &fauna.see();
     pose_distance_3d(fauna.animals[a].pose, fauna.animals[b].pose, ring)
 }
 
 /// [`distance_3d`] between poses `p` and `q`.
-fn pose_distance_3d(p: crate::Pose, q: crate::Pose, ring: f64) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, ring);
+fn pose_distance_3d(p: crate::Pose, q: crate::Pose, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let (dx, dz) = ring.delta((p.x, p.z), (q.x, q.z));
     (dx * dx + dz * dz + (q.y_m - p.y_m).powi(2)).sqrt()
 }
 
@@ -220,7 +222,7 @@ pub(crate) fn nurse(fauna: &mut FaunaCore, bodies: &mut crate::ecs::Bodies<'_, '
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).nursing.on()) {
         return;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     // SP-FOLLOW: the memories of the departed go at the barrier, with their entities (ECS-S7a;
     // a young's own is checked as it reads it).
     let config: &crate::FaunaConfig = &fauna.config;
@@ -349,7 +351,8 @@ struct Nursed {
 /// YOUNG-ROAM: a weaned young (or one of a lineage that does not nurse) under its lineage's
 /// roaming leash ([`crate::roam::leash`]) is pulled the same way, at the leash's comfort for
 /// its age and its weight.
-pub(crate) fn mother_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64) -> Option<Option<Pull>> {
+pub(crate) fn mother_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Option<Pull>> {
+    let ring = ring.into();
     let (comfort, weight) = if dependent(&fauna.layer(), i) {
         let t = table_of(&fauna.layer(), i)?;
         if !(t.follow_m > 0.0) {
@@ -362,7 +365,7 @@ pub(crate) fn mother_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ri
     };
     let a = &fauna.animal(i);
     let track = mother_track(fauna, i)?;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, track.x, track.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (track.x, track.z));
     let d = dx.hypot(dz);
     Some((d > comfort).then(|| Pull { dx, dz, kin: 1, nearest_m: d, weight }))
 }
@@ -412,7 +415,7 @@ pub(crate) enum MotherGoal {
 pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -> Option<MotherGoal> {
     use crate::own::side;
     let i = fauna.i;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let id = fauna.id;
     let t = match table_of(fauna, i) {
         Some(t) if dependent(fauna, i) && t.leash_m > 0.0 => t,
@@ -445,7 +448,7 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
         side!(fauna, mother_seen).delete();
         return None;
     }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, m.x, m.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (m.x, m.z));
     let d = dx.hypot(dz).hypot(m.y_m - a.pose.y_m);
     let hungry = reserve_room(fauna, i) > 0.0;
     if d <= t.nurse_radius_m {
@@ -465,7 +468,8 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
 /// **Touch** (SP-FOLLOW-2): the track of its mother, by id, that the body at `i` feels in
 /// contact with her (within `radius_m`, 3D, as nursing takes it), else `None`. Her centre,
 /// base height, support face and lift, as a sensing records them.
-fn felt(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, mother: u64, ring: f64, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
+fn felt(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, mother: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, radius_m: f64, view: &VoxelView<'_>) -> Option<crate::Track> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let g = fauna.animals.binary_search_by_key(&mother, |b| b.id).ok()?;
     if !(distance_3d(fauna, i, g, ring) <= radius_m) {
@@ -480,7 +484,7 @@ fn felt(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, mother: u64, ring:
     } else {
         crate::flight::support_below(view, o.pose.x, o.pose.z, base).map_or(0.0, |s| (base - crate::surface_m(s.y, v)).max(0.0))
     };
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
     Some(crate::Track {
         known: true,
         id: o.id,

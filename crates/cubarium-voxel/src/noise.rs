@@ -7,9 +7,13 @@
 //! seam for any later pass to see, including a domain warp, which is itself periodic and
 //! so cannot smuggle one in.
 //!
-//! Depth is not periodic: `z = 0` is the viewing plane and `z = depth-1` the back wall,
-//! both no-flow. The z lattice simply continues, at the same cell size as x, so features
-//! are the same size in both directions before the recipe's depth anisotropy.
+//! On a ring, depth is not periodic: `z = 0` is the viewing plane and `z = depth-1` the back
+//! wall, both no-flow. The z lattice simply continues, at the same cell size as x, so
+//! features are the same size in both directions before the recipe's depth anisotropy.
+//! On a torus (WRAP-TERRAIN, `design/wrap-both-ways-plan-2026-10-23.md` §4.1) `z` follows
+//! the same rule as `x` with its own circumference: [`torus_noise`] reduces both coordinates
+//! and wraps the lattice in both axes, and [`Plane`] picks one or the other from the world's
+//! shape, so a generator writes one call and a ring keeps calling [`ring_noise`] unchanged.
 //!
 //! Feature size is in metres and nothing else. An octave asks for a wavelength in metres;
 //! the ring is divided into the nearest whole number of lattice cells, so the realised
@@ -173,6 +177,219 @@ pub fn ring_noise_3d(
         acc += (gx * ox + gy * oy + gz * oz) * wx * wy * wz;
     }
     acc * GAIN
+}
+
+/// Gradient noise, roughly `-1..1`, periodic in **both** axes: exactly `cells_x` lattice
+/// cells around `circumference_x_m` and `cells_z` around `circumference_z_m`. Both metre
+/// coordinates are reduced modulo their circumference before they reach the lattice, so
+/// `f(x, z)`, `f(x + C_x, z)` and `f(x, z + C_z)` are the same float, as [`ring_noise`]'s
+/// `x` is. The cell is `C_x / cells_x` wide and `C_z / cells_z` deep: equal on a square
+/// world, and within half a cell of each other on any other.
+pub fn torus_noise(
+    x_m: f64,
+    z_m: f64,
+    circumference_x_m: f64,
+    cells_x: u32,
+    circumference_z_m: f64,
+    cells_z: u32,
+    seed: u64,
+) -> f64 {
+    let (cells_x, cells_z) = (cells_x.max(1), cells_z.max(1));
+    let (cell_x, cell_z) = (
+        circumference_x_m / cells_x as f64,
+        circumference_z_m / cells_z as f64,
+    );
+    if !(cell_x > 0.0 && cell_x.is_finite() && cell_z > 0.0 && cell_z.is_finite()) {
+        return 0.0;
+    }
+    let fx = x_m.rem_euclid(circumference_x_m) / cell_x;
+    let fz = z_m.rem_euclid(circumference_z_m) / cell_z;
+    let (ix, iz) = (fx.floor(), fz.floor());
+    let (tx, tz) = (fx - ix, fz - iz);
+    let (i0, j0) = (ix as i64, iz as i64);
+    let (ux, uz) = (quintic(tx), quintic(tz));
+    let (nx, nz) = (cells_x as i64, cells_z as i64);
+    let mut acc = 0.0;
+    for (dx, dz) in [(0i64, 0i64), (1, 0), (0, 1), (1, 1)] {
+        let (gx, gz) = gradient((i0 + dx).rem_euclid(nx), (j0 + dz).rem_euclid(nz), seed);
+        let (ox, oz) = (tx - dx as f64, tz - dz as f64);
+        let wx = if dx == 0 { 1.0 - ux } else { ux };
+        let wz = if dz == 0 { 1.0 - uz } else { uz };
+        acc += (gx * ox + gz * oz) * wx * wz;
+    }
+    acc * GAIN
+}
+
+/// [`ring_noise_3d`] periodic in `z` as well: `x` and `z` reduced and their lattices wrapped
+/// as [`torus_noise`]'s, `y` running on (up is up). The cell is the `x` cell in `y`.
+#[allow(clippy::too_many_arguments)]
+pub fn torus_noise_3d(
+    x_m: f64,
+    y_m: f64,
+    z_m: f64,
+    circumference_x_m: f64,
+    cells_x: u32,
+    circumference_z_m: f64,
+    cells_z: u32,
+    seed: u64,
+) -> f64 {
+    let (cells_x, cells_z) = (cells_x.max(1), cells_z.max(1));
+    let (cell_x, cell_z) = (
+        circumference_x_m / cells_x as f64,
+        circumference_z_m / cells_z as f64,
+    );
+    if !(cell_x > 0.0 && cell_x.is_finite() && cell_z > 0.0 && cell_z.is_finite()) {
+        return 0.0;
+    }
+    let fx = x_m.rem_euclid(circumference_x_m) / cell_x;
+    let fy = y_m / cell_x;
+    let fz = z_m.rem_euclid(circumference_z_m) / cell_z;
+    let (ix, iy, iz) = (fx.floor(), fy.floor(), fz.floor());
+    let (tx, ty, tz) = (fx - ix, fy - iy, fz - iz);
+    let (i0, j0, k0) = (ix as i64, iy as i64, iz as i64);
+    let (ux, uy, uz) = (quintic(tx), quintic(ty), quintic(tz));
+    let (nx, nz) = (cells_x as i64, cells_z as i64);
+    let mut acc = 0.0;
+    for (dx, dy, dz) in [
+        (0i64, 0i64, 0i64),
+        (1, 0, 0),
+        (0, 1, 0),
+        (1, 1, 0),
+        (0, 0, 1),
+        (1, 0, 1),
+        (0, 1, 1),
+        (1, 1, 1),
+    ] {
+        let (gx, gy, gz) = gradient3(
+            (i0 + dx).rem_euclid(nx),
+            j0 + dy,
+            (k0 + dz).rem_euclid(nz),
+            seed,
+        );
+        let (ox, oy, oz) = (tx - dx as f64, ty - dy as f64, tz - dz as f64);
+        let wx = if dx == 0 { 1.0 - ux } else { ux };
+        let wy = if dy == 0 { 1.0 - uy } else { uy };
+        let wz = if dz == 0 { 1.0 - uz } else { uz };
+        acc += (gx * ox + gy * oy + gz * oz) * wx * wy * wz;
+    }
+    acc * GAIN
+}
+
+/// **The plane a generator's noise lives on**: the `x` circumference in metres, and the `z`
+/// one on a torus (`z_m = 0` is a ring: `z` runs on and does not wrap). One call site serves
+/// both shapes; on a ring every method is exactly the ring function it names, so a ring's
+/// terrain is the same float for float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plane {
+    /// Circumference around `x`, metres.
+    pub x_m: f64,
+    /// Circumference around `z`, metres; `0` when `z` does not wrap.
+    pub z_m: f64,
+}
+
+impl Plane {
+    /// A ring of circumference `x_m`.
+    pub const fn ring(x_m: f64) -> Plane {
+        Plane { x_m, z_m: 0.0 }
+    }
+
+    /// A torus `x_m` around and `z_m` deep.
+    pub const fn torus(x_m: f64, z_m: f64) -> Plane {
+        Plane { x_m, z_m }
+    }
+
+    /// The plane of a world: its `x` circumference, and its depth in metres on a torus.
+    pub fn of(c: &crate::Config) -> Plane {
+        let m = c.wrap_m();
+        Plane { x_m: m.x_m, z_m: m.z_m }
+    }
+
+    /// Whether `z` wraps.
+    pub fn wraps_z(self) -> bool {
+        self.z_m > 0.0
+    }
+
+    /// Gradient noise of one wavelength: [`ring_noise`] with [`ring_cells`] around `x` on a
+    /// ring; [`torus_noise`] with a whole number of cells around each axis on a torus.
+    pub fn noise(self, x_m: f64, z_m: f64, wavelength_m: f64, seed: u64) -> f64 {
+        self.noise_cells(x_m, z_m, ring_cells(self.x_m, wavelength_m), wavelength_m, seed)
+    }
+
+    /// [`Plane::noise`] with the `x` cell count given (what a caller that hoisted
+    /// `ring_cells(circumference, wavelength)` out of a loop already holds); the `z` count
+    /// is derived from `wavelength_m` on a torus.
+    pub fn noise_cells(self, x_m: f64, z_m: f64, cells_x: u32, wavelength_m: f64, seed: u64) -> f64 {
+        if self.wraps_z() {
+            torus_noise(x_m, z_m, self.x_m, cells_x, self.z_m, self.z_cells(cells_x, wavelength_m), seed)
+        } else {
+            ring_noise(x_m, z_m, self.x_m, cells_x, seed)
+        }
+    }
+
+    /// The three-dimensional field: [`ring_noise_3d`] on a ring, [`torus_noise_3d`] on a
+    /// torus.
+    pub fn noise_3d(self, x_m: f64, y_m: f64, z_m: f64, cells_x: u32, wavelength_m: f64, seed: u64) -> f64 {
+        if self.wraps_z() {
+            let cz = self.z_cells(cells_x, wavelength_m);
+            torus_noise_3d(x_m, y_m, z_m, self.x_m, cells_x, self.z_m, cz, seed)
+        } else {
+            ring_noise_3d(x_m, y_m, z_m, self.x_m, cells_x, seed)
+        }
+    }
+
+    /// Cells around `z` for an octave of `cells_x` cells around `x` that asked for
+    /// `wavelength_m`: the nearest whole number for that wavelength, as `x` has. A
+    /// non-positive wavelength (a caller that passes only the count) takes the `x` cell
+    /// size instead.
+    fn z_cells(self, cells_x: u32, wavelength_m: f64) -> u32 {
+        if wavelength_m > 0.0 {
+            ring_cells(self.z_m, wavelength_m)
+        } else {
+            ring_cells(self.z_m, self.x_m / cells_x.max(1) as f64)
+        }
+    }
+
+    /// Fractal Brownian motion on this plane: [`fbm`] on a ring.
+    pub fn fbm(self, x_m: f64, z_m: f64, ladder: &Ladder, min_wavelength_m: f64, seed: u64) -> f64 {
+        if !self.wraps_z() {
+            return fbm(x_m, z_m, self.x_m, ladder, min_wavelength_m, seed);
+        }
+        let mut acc = 0.0;
+        let norm = self.walk(ladder, min_wavelength_m, |k, cx, cz, amp| {
+            acc += amp * torus_noise(x_m, z_m, self.x_m, cx, self.z_m, cz, octave_seed(seed, k));
+        });
+        if norm > 0.0 { (acc / norm).clamp(-1.0, 1.0) } else { 0.0 }
+    }
+
+    /// Ridged multifractal on this plane: [`ridged`] on a ring.
+    pub fn ridged(self, x_m: f64, z_m: f64, ladder: &Ladder, min_wavelength_m: f64, seed: u64) -> f64 {
+        if !self.wraps_z() {
+            return ridged(x_m, z_m, self.x_m, ladder, min_wavelength_m, seed);
+        }
+        let mut acc = 0.0;
+        let norm = self.walk(ladder, min_wavelength_m, |k, cx, cz, amp| {
+            let n = torus_noise(x_m, z_m, self.x_m, cx, self.z_m, cz, octave_seed(seed, k));
+            acc += amp * (1.0 - 2.0 * n.abs().min(1.0));
+        });
+        if norm > 0.0 { (acc / norm).clamp(-1.0, 1.0) } else { 0.0 }
+    }
+
+    /// [`walk`] with a cell count per axis.
+    fn walk(self, ladder: &Ladder, min_wavelength_m: f64, mut each: impl FnMut(u32, u32, u32, f64)) -> f64 {
+        let mut wl = ladder.wavelength_m;
+        let mut amp = 1.0;
+        let mut norm = 0.0;
+        for k in 0..ladder.octaves {
+            if wl < min_wavelength_m {
+                break;
+            }
+            each(k, ring_cells(self.x_m, wl), ring_cells(self.z_m, wl), amp);
+            norm += amp;
+            wl /= ladder.lacunarity.max(1.000_001);
+            amp *= ladder.persistence;
+        }
+        norm
+    }
 }
 
 /// Walk the resolved octaves of a ladder, handing each one its cell count and amplitude.
@@ -344,6 +561,50 @@ mod tests {
             lo > -1.4 && hi < 1.4,
             "the field left its range: {lo:.3}..{hi:.3}"
         );
+    }
+
+    /// The torus field is the same float one circumference along either axis, and at the
+    /// corner, bit for bit (WRAP-TERRAIN, plan §4.1): the 2D and 3D fields, fbm and ridged.
+    #[test]
+    fn the_torus_field_repeats_bit_exactly_in_both_axes() {
+        let (cx, cz) = (32.0, 24.0);
+        let plane = Plane::torus(cx, cz);
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for i in 0..128 {
+            for j in 0..96 {
+                let (x, z) = (i as f64 * 0.25, j as f64 * 0.25);
+                let here = torus_noise(x, z, cx, 5, cz, 4, 11);
+                lo = lo.min(here);
+                hi = hi.max(here);
+                for (lx, lz) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (-2.0, 3.0)] {
+                    let (xx, zz) = (x + lx * cx, z + lz * cz);
+                    assert_eq!(here.to_bits(), torus_noise(xx, zz, cx, 5, cz, 4, 11).to_bits(), "({x}, {z}) laps ({lx}, {lz})");
+                    if (i + j) % 7 == 0 {
+                        assert_eq!(plane.fbm(x, z, &LADDER, 0.5, 9).to_bits(), plane.fbm(xx, zz, &LADDER, 0.5, 9).to_bits());
+                        assert_eq!(plane.ridged(x, z, &LADDER, 0.5, 9).to_bits(), plane.ridged(xx, zz, &LADDER, 0.5, 9).to_bits());
+                        assert_eq!(plane.noise(x, z, 3.0, 2).to_bits(), plane.noise(xx, zz, 3.0, 2).to_bits());
+                        assert_eq!(
+                            plane.noise_3d(x, 1.5, z, 8, 4.0, 4).to_bits(),
+                            plane.noise_3d(xx, 1.5, zz, 8, 4.0, 4).to_bits()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(hi - lo > 0.8, "the field barely moves: {lo:.3}..{hi:.3}");
+    }
+
+    /// On a ring the plane is the ring functions themselves, float for float.
+    #[test]
+    fn the_ring_plane_is_the_ring_noise() {
+        let plane = Plane::ring(32.0);
+        for i in 0..200 {
+            let (x, z) = (i as f64 * 0.37, (i % 13) as f64 * 0.41);
+            assert_eq!(plane.noise(x, z, 4.0, 3).to_bits(), ring_noise(x, z, 32.0, ring_cells(32.0, 4.0), 3).to_bits());
+            assert_eq!(plane.fbm(x, z, &LADDER, 0.5, 9).to_bits(), fbm(x, z, 32.0, &LADDER, 0.5, 9).to_bits());
+            assert_eq!(plane.ridged(x, z, &LADDER, 0.5, 9).to_bits(), ridged(x, z, 32.0, &LADDER, 0.5, 9).to_bits());
+            assert_eq!(plane.noise_3d(x, 0.7, z, 8, 4.0, 4).to_bits(), ring_noise_3d(x, 0.7, z, 32.0, 8, 4).to_bits());
+        }
     }
 
     /// Bounded and not constant: a field that always returns zero would pass every seam

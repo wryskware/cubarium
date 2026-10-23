@@ -618,7 +618,7 @@ fn places_film_and_shore_egg_point_at_the_reflexes_faces() {
     let am = f.config.founder(SN).amphibious.unwrap();
     let v = w.view();
     let fv = flora.view();
-    let frame = crate::observe_v3::Frame::of(&a, f64::from(v.config.width) * V, f.tick);
+    let frame = crate::observe_v3::Frame::of(&a, v.config.wrap_m(), f.tick);
     let k = fv.config.film_capacity_per_m2 * V * V;
     let film_face = super::film_target(&v, &am, &a, true, k, &|s| fv.edible_film_at(s), &[], |_| true).expect("film to walk to");
     let egg_face = super::shore_target(&f, 0, &v, &sky, am.egg_search_m, |_| true).expect("shore to lay on");

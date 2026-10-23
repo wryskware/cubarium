@@ -658,7 +658,7 @@ fn old_node_near_where(g: &RouteGraph, site: Site, (x, z): (f64, f64), radius: u
                 }
                 let Some(j) = g.face(Site { x: nx, y: ny as u32, z: nz as u32 }).filter(|&j| keep(g.faces[j])) else { continue };
                 let (cx, cz) = g.centre(j);
-                let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, ring);
+                let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
                 let dd = ddx * ddx + ddz * ddz;
                 if best.is_none_or(|(b, bj)| dd < b || (dd == b && j < bj)) {
                     best = Some((dd, j));

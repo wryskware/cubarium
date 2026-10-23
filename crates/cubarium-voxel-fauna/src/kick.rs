@@ -132,19 +132,21 @@ fn table(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<Kick>
 }
 
 /// The bearing of `(x, z)` from `a`'s heading, radians in `[-π, π]`.
-fn bearing(a: &Animal, x: f64, z: f64, ring: f64) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+fn bearing(a: &Animal, x: f64, z: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
     let d = (dx.atan2(dz) - a.pose.heading_rad).rem_euclid(std::f64::consts::TAU);
     if d > std::f64::consts::PI { d - std::f64::consts::TAU } else { d }
 }
 
-fn ring_of(fauna: &(impl crate::live::AsSee + ?Sized)) -> f64 {
+fn ring_of(fauna: &(impl crate::live::AsSee + ?Sized)) -> cubarium_voxel::WrapM {
     let fauna = &fauna.see();
-    fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r)
+    fauna.geometry_wrap()
 }
 
 /// Whether body `t` is in kicker `a`'s front arc.
-pub fn in_arc(k: &Kick, a: &Animal, t: &Animal, ring: f64) -> bool {
+pub fn in_arc(k: &Kick, a: &Animal, t: &Animal, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     bearing(a, t.pose.x, t.pose.z, ring).abs() <= k.arc_deg.to_radians() + 1e-12
 }
 
@@ -184,12 +186,12 @@ pub fn lands(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, k
     let fauna = &fauna.see();
     let (Some(ag), Some(tg)) = (crate::body_of(&fauna.config, a), crate::body_of(&fauna.config, t)) else { return false };
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     if !in_arc(k, a, t, ring) {
         return false;
     }
     let origin = crate::step::jaw_of(a.pose.x, a.pose.z, a.pose.heading_rad, ag.length_m, k.origin_forward_fraction);
-    let (dx, dz) = crate::pose::wrapped_delta(origin.0, origin.1, t.pose.x, t.pose.z, ring);
+    let (dx, dz) = ring.delta((origin.0, origin.1), (t.pose.x, t.pose.z));
     if (dx * dx + dz * dz).sqrt() > k.reach_m + tg.footprint_radius() {
         return false;
     }
@@ -221,7 +223,7 @@ pub(crate) fn advance(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, see
     if !Founder::ALL.iter().any(|&f| fauna.config.founder(f).kick.is_some()) {
         return out;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let tick = fauna.tick;
     for i in 0..fauna.animals.len() {
         let a = fauna.animals[i];
@@ -253,7 +255,7 @@ pub(crate) fn advance(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, see
                         let tf = t.founder;
                         let pp = tf.map(|f| *fauna.config.founder(f));
                         let chance = pp.map_or(0.0, |pp| {
-                            let (dx, dz) = crate::pose::wrapped_delta(t.pose.x, t.pose.z, a.pose.x, a.pose.z, ring);
+                            let (dx, dz) = ring.delta((t.pose.x, t.pose.z), (a.pose.x, a.pose.z));
                             let (fx, fz) = t.pose.forward();
                             let from_rear = dx * fx + dz * fz < 0.0;
                             let cap = pp.core.reserve_of(t.body);

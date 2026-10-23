@@ -149,13 +149,13 @@ fn old_den_pick(fauna: &Fauna, world: &World, glowcap: &cubarium_voxel_flora::Sp
         .filter(|(i, s)| {
             graph.components[*i] == k
                 && !flooded(&view, &phys, &t, **s)
-                && distance(anchor, centre(**s, v).0, centre(**s, v).1, ring) <= t.den_search_m
-                && !trespass(fauna, own, centre(**s, v).0, centre(**s, v).1, &t, v, ring)
+                && distance(anchor, centre(**s, v).0, centre(**s, v).1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) <= t.den_search_m
+                && !trespass(fauna, own, centre(**s, v).0, centre(**s, v).1, &t, v, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))
         })
         .min_by(|(_, a), (_, b)| {
             crate::den_quality(&view, glowcap, **a, &t)
                 .compare(crate::den_quality(&view, glowcap, **b, &t))
-                .then(distance(anchor, centre(**a, v).0, centre(**a, v).1, ring).total_cmp(&distance(anchor, centre(**b, v).0, centre(**b, v).1, ring)))
+                .then(distance(anchor, centre(**a, v).0, centre(**a, v).1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)).total_cmp(&distance(anchor, centre(**b, v).0, centre(**b, v).1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))))
                 .then(a.cmp(b))
         })
         .map(|(_, s)| *s)
@@ -197,7 +197,7 @@ fn renew(fauna: &mut Fauna, world: &World, pack: u64, what: &str) -> Site {
 fn apart(a: (f64, f64), s: Site) -> f64 {
     let ring = f64::from(DW) * DV;
     let (cx, cz) = centre(s, DV);
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, cx, cz, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, cx, cz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     dx.hypot(dz)
 }
 
@@ -300,11 +300,11 @@ fn old_litter_pick(fauna: &Fauna, view: &VoxelView<'_>, glowcap: &cubarium_voxel
     let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
     for s in graph.nodes().map(|i| graph.faces[i]) {
         let (x, z) = centre(s, v);
-        let near = pups.iter().map(|p| distance(p, x, z, ring)).fold(f64::INFINITY, f64::min);
-        if !(near <= t.den_radius_m) || flooded(view, &phys, &t, s) || trespass(fauna, own, x, z, &t, v, ring) {
+        let near = pups.iter().map(|p| distance(p, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))).fold(f64::INFINITY, f64::min);
+        if !(near <= t.den_radius_m) || flooded(view, &phys, &t, s) || trespass(fauna, own, x, z, &t, v, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) {
             continue;
         }
-        let held = pups.iter().filter(|p| distance(p, x, z, ring) <= t.den_radius_m).count();
+        let held = pups.iter().filter(|p| distance(p, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) <= t.den_radius_m).count();
         let q = crate::den_quality(view, glowcap, s, &t);
         let better = best.as_ref().is_none_or(|(bh, bq, bn, bs)| {
             held.cmp(bh).reverse().then(q.compare(*bq)).then(near.total_cmp(bn)).then(s.cmp(bs)) == std::cmp::Ordering::Less
@@ -526,7 +526,7 @@ impl ChoiceCase {
         let from = routes.node_near(a.site, (a.pose.x, a.pose.z), own_r).expect("the member on its graph");
         let field = routes.distances_oracle(from, u32::MAX);
         let ring = self.ring();
-        let known = known(&self.fauna, self.member, ring);
+        let known = known(&self.fauna, self.member, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         let out = self
             .prey
             .iter()
@@ -543,14 +543,14 @@ impl ChoiceCase {
     fn scores(&self, n: u32) -> Vec<f64> {
         let ring = self.ring();
         let t = self.fauna.config.founder(VH).pack.unwrap();
-        let known = known(&self.fauna, self.member, ring);
+        let known = known(&self.fauna, self.member, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         self.prey
             .iter()
             .map(|&id| {
                 let k = known.iter().find(|k| k.id == id).unwrap();
                 let o = *self.fauna.view().animal(id).unwrap();
-                assert!(prospect(&self.fauna, self.member, &o, k, n, ring) > 0.0, "fixture: prey {id} has a prospect");
-                score(&self.fauna, self.member, &o, k, n, &t, ring)
+                assert!(prospect(&self.fauna, self.member, &o, k, n, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) > 0.0, "fixture: prey {id} has a prospect");
+                score(&self.fauna, self.member, &o, k, n, &t, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))
             })
             .collect()
     }
@@ -567,7 +567,7 @@ impl ChoiceCase {
         let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
         let view = self.world.view();
         let ring = self.ring();
-        let (best, _) = self.fauna.lane(|cx| choose(cx, self.member, &view, self.pack, VH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice));
+        let (best, _) = self.fauna.lane(|cx| choose(cx, self.member, &view, self.pack, VH, &t, &geometry, &h, cruise, n, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), None, 0.0, Weigh::Choice));
         best.map(|c| c.id)
     }
 }

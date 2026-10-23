@@ -119,7 +119,7 @@ fn length(f: &Fauna, id: u64) -> f64 {
 /// What a hound `me` sees of body `id` now: a sight track as the senses would write it.
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8) -> Track {
     let (m, o) = (animal(f, me), animal(f, id));
-    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     Track {
         known: true,
         id,
@@ -176,13 +176,13 @@ fn norm((x, z): (f64, f64)) -> f64 {
 }
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     (dx * dx + dz * dz).sqrt()
 }
 
 /// The bearing from `a` to `b`, radians from `+z` toward `+x`.
 fn bearing(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     dx.atan2(dz)
 }
 
@@ -208,7 +208,7 @@ fn encircle_approaches_to_dc_and_repels_only_inside_da() {
     let (t, dc, da, _) = ring_of(&f);
     let target = (10.0, 8.0);
     let v = |me: (f64, f64), others: &[(f64, f64)]| {
-        encircle_velocity(me, target, others, dc, da, &t, 1.0, RING)
+        encircle_velocity(me, target, others, dc, da, &t, 1.0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
     };
     // Far out, with a packmate beside it: the approach alone, at full pace, straight in.
     let far = (target.0 - (da + t.approach_band_m + 3.0), target.1);
@@ -255,7 +255,7 @@ fn settle(f: &Fauna, start: &[(u64, (f64, f64))], target: (f64, f64), guards: &[
         let now = at.clone();
         for (k, &(id, _)) in start.iter().enumerate() {
             let others: Vec<(f64, f64)> = now.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, p)| *p).chain(guards.iter().copied()).collect();
-            let v = encircle_velocity(now[k], target, &others, dc, da, &t, side_of(id), RING);
+            let v = encircle_velocity(now[k], target, &others, dc, da, &t, side_of(id), cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
             let s = norm(v);
             if s >= t.still_pace {
                 let go = s.min(1.0) * step;
@@ -345,7 +345,7 @@ fn a_cut_off_point_lies_between_the_target_and_its_defender_outside_both_reaches
     let t = tac(&f);
     let (t_safe, d_safe) = (1.0, 1.5);
     for (calf, adult) in [((10.0, 8.0), (16.0, 10.0)), ((RING - 1.0, 4.0), (3.0, 5.0))] {
-        let p = cut_off_point(calf, adult, t_safe, d_safe, t.cut_fraction, RING, &mut |_| true).expect("a safe stretch");
+        let p = cut_off_point(calf, adult, t_safe, d_safe, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).expect("a safe stretch");
         let (l, a, b) = (dist(calf, adult), dist(calf, p), dist(p, adult));
         assert!((a + b - l).abs() < 1e-9, "on the line between them: {a} + {b} vs {l}");
         assert!(a >= t_safe - 1e-9 && b >= d_safe - 1e-9, "outside both reaches: {a}, {b}");
@@ -363,17 +363,17 @@ fn a_cut_off_point_that_fails_the_check_is_passed_over_and_none_is_none() {
     let f = Fauna::new(config());
     let t = tac(&f);
     let (calf, adult) = ((10.0, 8.0), (18.0, 8.0));
-    let first = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |_| true).unwrap();
+    let first = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).unwrap();
     let mut tried = Vec::new();
-    let other = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |p| {
+    let other = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |p| {
         tried.push(p);
         dist(p, first) > 1e-6
     })
     .expect("another safe point");
     assert!(dist(other, first) > 1e-6 && tried.len() >= 2);
     assert!(dist(calf, other) >= 1.0 - 1e-9 && dist(other, adult) >= 1.0 - 1e-9);
-    assert_eq!(cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |_| false), None, "none accepted");
-    assert_eq!(cut_off_point(calf, adult, 5.0, 4.0, t.cut_fraction, RING, &mut |_| true), None, "no safe stretch");
+    assert_eq!(cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| false), None, "none accepted");
+    assert_eq!(cut_off_point(calf, adult, 5.0, 4.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None, "no safe stretch");
 }
 
 // ------------------------------------------------------------------ intercept (§4.2, §11.5)
@@ -388,7 +388,7 @@ fn a_feasible_interception_meets_the_target_where_both_arrive_together() {
     let me = (10.0, 8.0);
     let target = (14.0, 4.0);
     let vel = (0.0, 1.0);
-    let (p, lead) = intercept_point(me, target, vel, speed, t.lead_max_s, t.lead_min_s, RING, &mut |_| true).expect("feasible");
+    let (p, lead) = intercept_point(me, target, vel, speed, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).expect("feasible");
     assert!(lead > 0.0 && lead <= t.lead_max_s);
     assert!((dist(p, (target.0 + vel.0 * lead, target.1 + vel.1 * lead))) < 1e-9, "where the target will be");
     assert!((dist(me, p) - speed * lead).abs() < 1e-6, "where the hound gets in the same time");
@@ -404,18 +404,18 @@ fn failed_interceptions_return_none_and_a_blocked_lead_is_replanned_shorter() {
     let t = tac(&f);
     let me = (10.0, 8.0);
     // Faster and moving away.
-    assert_eq!(intercept_point(me, (12.0, 8.0), (3.0, 0.0), 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true), None);
+    assert_eq!(intercept_point(me, (12.0, 8.0), (3.0, 0.0), 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None);
     // Too far ahead for the lead.
     let far = (10.0 + 3.0 * t.lead_max_s * 2.0, 8.0);
-    assert_eq!(intercept_point(me, far, (0.0, 0.5), 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true), None);
+    assert_eq!(intercept_point(me, far, (0.0, 0.5), 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None);
     // A wall across the target's line: the lead halves to a point short of it.
     let target = (14.0, 4.0);
     let vel = (0.0, 1.0);
-    let (open, lead) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true).unwrap();
+    let (open, lead) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).unwrap();
     let wall_z = 0.5 * (target.1 + open.1);
-    let (short, l2) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |p| p.1 < wall_z).expect("replanned");
+    let (short, l2) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |p| p.1 < wall_z).expect("replanned");
     assert!(l2 < lead && short.1 < wall_z, "a shorter lead short of the wall");
-    assert_eq!(intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| false), None, "every lead blocked");
+    assert_eq!(intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| false), None, "every lead blocked");
 }
 
 
@@ -424,7 +424,7 @@ fn failed_interceptions_return_none_and_a_blocked_lead_is_replanned_shorter() {
 /// The hound at `(15, 2)` assesses `t` among `prey` with no packmates at hand.
 fn value_of(f: &Fauna, t: &Track, prey: &[Track]) -> Assess {
     let pk = f.config.founder(CH).pack.unwrap();
-    assess(&f.config, &tac(f), &pk, &hound_me(f, 15.0, 2.0), &Hound::default(), t, prey, &[], 0, RING)
+    assess(&f.config, &tac(f), &pk, &hound_me(f, 15.0, 2.0), &Hound::default(), t, prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
 }
 
 /// **With config weights an isolated calf outscores a guarded one** (§7): two calves the same
@@ -501,8 +501,8 @@ fn the_give_up_rule_reads_its_own_wound_stamina_stall_and_value() {
     let pk = f.config.founder(CH).pack.unwrap();
     let adult = f.config.founder(LS).adult_length_m;
     let target = tr(1, LS, class::PREY, adult, (10.0, 8.0), 0.0);
-    let sound = assess(&f.config, &t, &pk, &ok, &Hound::default(), &target, &[target], &[], 0, RING);
-    let hurt = assess(&f.config, &t, &pk, &Me { wound: 0.5 * t.give_up_wound, ..ok }, &Hound::default(), &target, &[target], &[], 0, RING);
+    let sound = assess(&f.config, &t, &pk, &ok, &Hound::default(), &target, &[target], &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
+    let hurt = assess(&f.config, &t, &pk, &Me { wound: 0.5 * t.give_up_wound, ..ok }, &Hound::default(), &target, &[target], &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     assert!(hurt.risk > sound.risk && hurt.value < sound.value);
 }
 
@@ -534,21 +534,21 @@ fn a_hunt_cue_is_adopted_only_with_the_hearers_own_track_and_the_caller_seen_hea
     let at_q = bearing(caller_at, q);
     // Its own track on the quarry, the caller seen heading at it: adopted.
     let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), Some(60));
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(60));
     // No track of its own on the quarry: nothing (the cue carries no subject; the bystander is
     // not where the caller heads).
     let f = hearer(&[caller(at_q, SIGHT), bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller only heard, not seen: nothing.
     let f = hearer(&[caller(at_q, crate::perception::HEARING), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller seen heading elsewhere: the prey it heads at, if the hearer tracks it.
     let f = hearer(&[caller(bearing(caller_at, other), SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), Some(61));
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(61));
     // No packmate in sight where the cue came from: nothing.
     let far = crate::calls::CallRecord { x: caller_at.0 - 3.0 * t.cue_caller_m - 1.0, ..cue };
     let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &far, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &far, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
 }
 
 // ------------------------------------------------------------------ scenes: the tactic itself
@@ -1037,7 +1037,7 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
     let lunge_pace = reach / (hunter.windup_s + hunter.lunge_s);
     let calf_len = 0.5 * tac(&f).young_length_fraction * f.config.founder(LS).adult_length_m;
     let at = |x: f64| Track { tick: f.tick, ..tr(9, LS, class::PREY, calf_len, (x, MID_Z), EAST) };
-    let lands = |t: &Track, v: f64| lunge_lands(&f.config, &animal(&f, h), &geometry, &hunter, t, (v, 0.0), f.tick, RING);
+    let lands = |t: &Track, v: f64| lunge_lands(&f.config, &animal(&f, h), &geometry, &hunter, t, (v, 0.0), f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     assert_eq!(lands(&at(jaw + 0.9 * reach), 0.0), Some(true), "a standing target in the capsule");
     assert_eq!(lands(&at(jaw + 0.9 * reach), 2.0 * lunge_pace), Some(false), "fleeing faster than the lunge: held");
     assert_eq!(lands(&at(jaw + 0.1 * reach), 0.5 * lunge_pace), Some(true), "fleeing slower, near the jaw: struck");
@@ -1047,9 +1047,9 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
     let run = Actions { forward: 1.0, turn: 0.0, feed: 1.0 };
     let mem = Hound { vel: [2.0 * lunge_pace, 0.0], ..Hound::default() };
     let moving = Track { moving: true, ..at(jaw + 0.9 * reach) };
-    assert_eq!(timed(&f, &t, &animal(&f, h), &geometry, &hunter, &moving, &mem, RING, run).feed, 0.0, "held");
+    assert_eq!(timed(&f, &t, &animal(&f, h), &geometry, &hunter, &moving, &mem, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), run).feed, 0.0, "held");
     let off = Tactics { time_strikes: false, ..t };
-    assert_eq!(timed(&f, &off, &animal(&f, h), &geometry, &hunter, &moving, &mem, RING, run).feed, 1.0, "the switch off strikes at once");
+    assert_eq!(timed(&f, &off, &animal(&f, h), &geometry, &hunter, &moving, &mem, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), run).feed, 1.0, "the switch off strikes at once");
 }
 
 /// **A lone calf in the open within a hound's reach is caught** (VH-FIX step 1, "Checks"): a
@@ -1144,18 +1144,18 @@ fn a_pack_that_cannot_eat_an_adult_values_an_exposed_calf_above_a_guarded_adult(
     let other = tr(3, LS, class::PREY, adult_len, (at.0 + 0.4 * t.guard_m, at.1), bearing(at, hound));
     let prey = [calf, adult, other];
     let mut me = hound_me(&f, hound.0, hound.1);
-    let whole = |x: &Track| assess(&f.config, &t, &pk, &me, &Hound::default(), x, &prey, &[], 0, RING).meat_raw;
+    let whole = |x: &Track| assess(&f.config, &t, &pk, &me, &Hound::default(), x, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).meat_raw;
     assert!(whole(&adult) > whole(&calf), "an adult carries more meat than a calf");
     me.usable = whole(&calf);
     let (c, a) = (
-        assess(&f.config, &t, &pk, &me, &Hound::default(), &calf, &prey, &[], 0, RING),
-        assess(&f.config, &t, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, RING),
+        assess(&f.config, &t, &pk, &me, &Hound::default(), &calf, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)),
+        assess(&f.config, &t, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)),
     );
     assert!(a.meat < a.meat_raw && (a.meat - me.usable).abs() < 1e-12, "the adult counts only what the pack can eat: {a:?}");
     assert!((c.meat - c.meat_raw).abs() < 1e-12, "the calf is eaten whole");
     assert!(c.value > a.value, "the exposed calf {} over the guarded adult {}", c.value, a.value);
     let off = Tactics { usable_meals: false, ..t };
-    assert_eq!(assess(&f.config, &off, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, RING).meat, a.meat_raw, "the switch off counts the whole carcass");
+    assert_eq!(assess(&f.config, &off, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).meat, a.meat_raw, "the switch off counts the whole carcass");
 }
 
 /// **A break-off when the value falls below zero during a test** (VH-FIX step 2, "Checks"):
@@ -1749,11 +1749,11 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     f.tick += 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "sensed out of the stance: not kept clear of");
     f.tick += 1;
     sees(&mut f, h, &[]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "then unsensed: not remembered as guarding");
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
@@ -1774,10 +1774,10 @@ fn keep_clear_skips_kickers_of_the_hunted_lineage() {
     shows_guard(&mut f, h, ls);
     let i = index(&f, h);
     let t = tac(&f);
-    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, RING).expect("hunting nothing: kept clear of");
+    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("hunting nothing: kept clear of");
     assert_eq!(k.id, ls);
-    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
-    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_some(), "hunting another lineage: kept clear of");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "hunting its lineage: the chase meets it");
 }
 
 /// **At the strip's end a hound keeping clear walks along it, away from the kicker**
@@ -1800,7 +1800,7 @@ fn at_the_strips_end_a_hound_keeping_clear_walks_along_it_away_from_the_kicker()
                 place(&mut f, h, 8.0, z, heading);
                 sees(&mut f, h, &[(ls, class::PREY)]);
                 shows_guard(&mut f, h, ls);
-                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).expect("inside its distance of a guard: kept clear of").0
+                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("inside its distance of a guard: kept clear of").0
             };
             let south = facing(SOUTH);
             if z > r {
@@ -2015,14 +2015,14 @@ fn a_starving_hound_risks_a_guarded_carcass_and_a_wounded_one_does_not() {
 fn a_guarded_carcass_is_weighed_by_hunger_and_wound() {
     let weigh = |f: &Fauna, h: u64, site: Site| {
         let i = index(f, h);
-        weigh_carcass(f, i, &tac(f), site, animal(f, h).body, VOXEL_M, RING)
+        weigh_carcass(f, i, &tac(f), site, animal(f, h).body, VOXEL_M, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
     };
     let (_w, _flora, f, h, ls, site, _) = guarded_carcass_scene(0.5);
     let base = weigh(&f, h, site).expect("guarded: weighed");
     assert_eq!(base.over, vec![ls]);
     assert_eq!(base.kicker.id, ls);
     let i = index(&f, h);
-    let less = weigh_carcass(&f, i, &tac(&f), site, 0.01 * animal(&f, h).body, VOXEL_M, RING).expect("weighed");
+    let less = weigh_carcass(&f, i, &tac(&f), site, 0.01 * animal(&f, h).body, VOXEL_M, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("weighed");
     assert!(less.value < base.value, "less left on it: worth less");
 
     let (_w, _flora, f, h, _, site, _) = guarded_carcass_scene(0.9);
@@ -2166,7 +2166,7 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     assert_eq!(f.side().hounds[&h].target, None, "given up");
     let d = |f: &Fauna| {
         let (a, k) = (animal(f, h), animal(f, ls));
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, RING);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
         dx.hypot(dz)
     };
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);

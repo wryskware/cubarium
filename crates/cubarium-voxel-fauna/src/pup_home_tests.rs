@@ -155,7 +155,7 @@ fn step_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f64) 
     let a = body(fauna, id);
     let geometry = phys.body_at(a.body);
     let ((x, z), _) = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &geometry, &h, den));
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     let n = ((dx.hypot(dz) / (0.1 * V)).ceil() as usize).max(1);
     for k in 0..=n {
         let t = k as f64 / n as f64;
@@ -308,7 +308,7 @@ fn an_adults_way_home_is_the_same_with_pups_in_its_pack() {
     let without = lone.lane(|cx| crate::pack::way_home(cx, &view, C, &b, &phys.body_at(b.body), &h, den));
     assert_eq!(with, without, "pups in the pack leave an adult's way home as it was");
     let ring = f64::from(WIDTH) * V;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, with.0.0, with.0.1, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, with.0.0, with.0.1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     assert!(with.1 && dx.hypot(dz) > 0.5 * V, "the adult is sent on, not stood: {with:?}");
     let stood = walk_home(&world, &mut fauna, id, den, adult_wade, 400);
     assert_eq!(stood.last(), Some(&den), "the adult wades home: ended at {:?}", stood.last());
@@ -385,7 +385,7 @@ fn a_cut_off_pup_stands_still_under_the_real_step() {
         for _ in 0..ticks {
             fauna.step(&world, &mut flora);
             let Some(now) = fauna.animals().iter().find(|a| a.id == pup) else { break };
-            let (dx, dz) = crate::pose::wrapped_delta(start.pose.x, start.pose.z, now.pose.x, now.pose.z, ring);
+            let (dx, dz) = crate::pose::wrapped_delta(start.pose.x, start.pose.z, now.pose.x, now.pose.z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
             far = far.max(dx.hypot(dz));
             let d = (now.pose.heading_rad - start.pose.heading_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
             turned = turned.max(d.abs());

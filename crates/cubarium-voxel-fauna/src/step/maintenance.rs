@@ -326,7 +326,7 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
         return;
     }
     let tick = fauna.tick;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let fraction = fauna.config.parasite_detach_body_fraction;
     // In id order (a BTreeMap's before ECS-S7b): a quest's end can reach the state.
     let mut quests: Vec<(u64, u64)> = fauna.side.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
@@ -389,9 +389,9 @@ pub(super) fn host_seek(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, vi
         return None;
     }
     let lineage = a.founder?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let host = bearing_host(fauna, &[], lineage, a.body, (a.pose.x, a.pose.z), fauna.config.parasite_switch_radius_m, ring)?;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, host.pose.x, host.pose.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (host.pose.x, host.pose.z));
     Some(glider::walk_toward(a, dx, dz, 0.0))
 }
 
@@ -738,7 +738,7 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
     // A dark-active body reads the light at its own face (§3.1B): the face's terrain sky,
     // cached per face. So does a leaning that takes shade for night.
     let sky = if c.clock_on && (phys.active.reads_face_light() || shade) {
-        match a.pose.column(v, view.config.depth) {
+        match a.pose.column_in(v, view.config.wrap()) {
             Some((cx, cz)) => {
                 let wx = cx.rem_euclid(i64::from(view.config.width));
                 let y = a.sense_layer(v);
@@ -1437,7 +1437,7 @@ pub(super) fn disperse(
     candidates: &[u64],
     at: crate::DispersalAt,
 ) {
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let mut pack_changed = false;
     for (k, &id) in candidates.iter().enumerate() {
         let pending = &candidates[k + 1..];

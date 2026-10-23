@@ -102,6 +102,7 @@ fn decay_factor(cue: &CueConfig) -> f64 {
 /// fixture's field copies no geometry.
 #[derive(Clone, Debug, Default)]
 struct Connectivity {
+    wrap_z: bool,
     version: u64,
     /// The runtime identity of the world it was built or patched on
     /// ([`VoxelView::terrain_cache_key`]): only that world's change record may patch it.
@@ -133,6 +134,7 @@ impl Connectivity {
             && self.width == c.width
             && self.height == c.height
             && self.depth == c.depth
+            && self.wrap_z == c.topology.wraps_z()
     }
 
     fn build(view: &VoxelView<'_>) -> Connectivity {
@@ -154,6 +156,7 @@ impl Connectivity {
         }
         col_start.push(cell.len() as u32);
         let mut graph = Connectivity {
+            wrap_z: c.topology.wraps_z(),
             version: view.terrain_version,
             world: view.terrain_cache_key().map(|k| k.0),
             width: c.width,
@@ -182,9 +185,8 @@ impl Connectivity {
         let mut nb = [NO_NODE; 4];
         for (k, (dx, dz)) in DIRS.into_iter().enumerate() {
             let nz = i64::from(z) + dz;
-            if nz < 0 || nz >= i64::from(self.depth) {
-                continue;
-            }
+            let wrap = cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z };
+            let Some(nz) = wrap.z(nz) else { continue };
             nb[k] = self.node_at(self.column(x + dx, nz as u32), y).unwrap_or(NO_NODE);
         }
         nb
@@ -198,7 +200,7 @@ impl Connectivity {
     /// what [`Connectivity::build`] gives, node for node. `None`: build whole.
     fn patched(&self, view: &VoxelView<'_>) -> Option<Connectivity> {
         let c = view.config;
-        if (self.width, self.height, self.depth) != (c.width, c.height, c.depth)
+        if (self.width, self.height, self.depth, self.wrap_z) != (c.width, c.height, c.depth, c.topology.wraps_z())
             || self.world.is_none()
             || self.world != view.terrain_cache_key().map(|k| k.0)
         {
@@ -243,8 +245,8 @@ impl Connectivity {
             near.push(col);
             for (dx, dz) in DIRS {
                 let nz = i64::from(z) + dz;
-                if (0..i64::from(c.depth)).contains(&nz) {
-                    near.push(g.column(x + dx, nz as u32));
+                if let Some(nz) = c.wrap().z(nz) {
+                    near.push(g.column(x + dx, nz));
                 }
             }
         }
@@ -455,7 +457,7 @@ impl DetritusField {
     /// is a node (e.g. standing inside a solid — a wall — which is out of medium).
     pub(crate) fn sample(&self, view: &VoxelView<'_>, pose: &Pose, standing_y: u32) -> Option<f64> {
         let c = view.config;
-        let (cx, cz) = pose.column(c.voxel_m, c.depth)?;
+        let (cx, cz) = pose.column_in(c.voxel_m, c.wrap())?;
         let wx = cx.rem_euclid(i64::from(c.width));
         if !view.is_support(wx, standing_y, cz) {
             return None;
@@ -482,9 +484,7 @@ impl DetritusField {
             (1, 1, dx * dz),
         ] {
             let z = z0 + odz;
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(z) = c.wrap().z(z) else { continue };
             let Some(n) = self.graph.node(x0 + odx, standing_y, z as u32) else {
                 continue;
             };
@@ -621,7 +621,8 @@ impl DetritusField {
             let mut total = 0.0;
             for (k, (_, dz)) in DIRS.into_iter().enumerate() {
                 let nz = z as i64 + dz;
-                let nb_value = if nz < 0 || nz >= i64::from(graph.depth) {
+                let wrap = cubarium_voxel::Wrap { width: graph.width, depth: graph.depth, wrap_z: graph.wrap_z };
+                let nb_value = if wrap.z(nz).is_none() {
                     p // the world's non-wrapping z boundary reflects
                 } else {
                     match graph.neighbors[n][k] {
@@ -1096,6 +1097,7 @@ pub(crate) trait CellOccupancy {
 pub(crate) struct FeedingCone<'a, O> {
     occupancy: &'a O,
     flora: &'a FloraView<'a>,
+    wrap: cubarium_voxel::Wrap,
     width: u32,
     depth: u32,
     threshold: f64,
@@ -1113,7 +1115,7 @@ impl<'a, O: CellOccupancy> FeedingCone<'a, O> {
         let reference = phys.taste_reference_on(emit_reference, view.config.voxel_m, flora.config);
         // E/reference / (E/reference + 1) > gate, solved once for this observer.
         let threshold = if gate >= 1.0 { f64::INFINITY } else { reference * gate / (1.0 - gate) };
-        Self { occupancy, flora, width: view.config.width, depth: view.config.depth, threshold }
+        Self { occupancy, flora, wrap: view.config.wrap(), width: view.config.width, depth: view.config.depth, threshold }
     }
 }
 
@@ -1136,9 +1138,9 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
         let (z, y) = ((rest % d) as u32, (rest / d) as i64);
         let at_stand = |stand: &cubarium_voxel_flora::Stand| {
             self.flora.layers(stand).find(|layer| {
-                layer.cell == y && crate::body::disc_covers(
+                layer.cell == y && crate::body::disc_covers_in(
                     i64::from(stand.site.x), i64::from(stand.site.z), layer.radius_v.ceil() as i64,
-                    layer.radius_v * layer.radius_v, i64::from(self.width), i64::from(self.depth), x as i64, z,
+                    layer.radius_v * layer.radius_v, self.wrap, x as i64, z,
                 )
             }).map(|layer| layer_class(&layer, self.threshold))
         };
@@ -1150,11 +1152,11 @@ impl<O: CellOccupancy> CellOccupancy for FeedingCone<'_, O> {
             // The neighbourhood of one column comes by ascending site: the first cell that
             // covers this one is the one the lay let claim it.
             let mut first: Option<Fine> = None;
-            crate::body::each_field_cell_near_column(self.flora, self.width, self.depth, x as i64, z, |c| {
+            crate::body::each_field_cell_near_column_in(self.flora, self.wrap, x as i64, z, |c| {
                 let Some(shown) = cubarium_voxel_flora::GroundCover::shown_of(self.flora.config, c) else {
                     return true;
                 };
-                if !(shown.rows.0 <= y && y <= shown.rows.1) || !field_shows_over_dims(self.width, self.depth, &shown, x as i64, z) {
+                if !(shown.rows.0 <= y && y <= shown.rows.1) || !field_shows_over_in(self.wrap, &shown, x as i64, z) {
                     return true;
                 }
                 let edible: f64 = c
@@ -1436,14 +1438,15 @@ fn field_disc(shown: &cubarium_voxel_flora::Shown) -> LayerDisc {
 
 /// Whether a field cell's showing claims the column `(cx, cz)` of a `width × depth` strip: its disc
 /// ([`field_disc`]) covers it, the stands' disc rule.
-pub(crate) fn field_shows_over_dims(width: u32, depth: u32, shown: &cubarium_voxel_flora::Shown, cx: i64, cz: u32) -> bool {
-    crate::body::disc_covers(
+
+
+pub(crate) fn field_shows_over_in(wrap: cubarium_voxel::Wrap, shown: &cubarium_voxel_flora::Shown, cx: i64, cz: u32) -> bool {
+    crate::body::disc_covers_in(
         i64::from(shown.site.x),
         i64::from(shown.site.z),
         shown.span(),
         f64::from(shown.reach2),
-        i64::from(width),
-        i64::from(depth),
+        wrap,
         cx,
         cz,
     )
@@ -1635,7 +1638,7 @@ impl<'a> Band<'a> {
         let c = view.config;
         let v = c.voxel_m;
         for a in fauna.animals {
-            let Some((ax, az)) = a.pose.column(v, c.depth) else {
+            let Some((ax, az)) = a.pose.column_in(v, c.wrap()) else {
                 continue;
             };
             let first = i64::from(a.sense_layer(v)) + 1;
@@ -1654,9 +1657,7 @@ impl<'a> Band<'a> {
             let span = (radius / v).ceil() as i64;
             for dz in -span..=span {
                 let z = i64::from(az) + dz;
-                if z < 0 || z >= i64::from(c.depth) {
-                    continue;
-                }
+                let Some(wz) = c.wrap().z(z) else { continue };
                 for dx in -span..=span {
                     let x = ax + dx;
                     if dx != 0 || dz != 0 {
@@ -1675,7 +1676,7 @@ impl<'a> Band<'a> {
                         if layer <= 0 || layer >= i64::from(c.height) || !self.owns[layer as usize] {
                             continue;
                         }
-                        let cell = c.index(wx, layer as u32, z as u32);
+                        let cell = c.index(wx, layer as u32, wz);
                         *Band::byte(&mut self.rows, self.plane, cell, layer as u32) |= BODY_BIT;
                         bodies.push((cell as u32, a.id));
                     }
@@ -1742,11 +1743,11 @@ fn for_each_disc_cell(
         if !owned(cell_y) {
             continue;
         }
-        for dz in -d.span..=d.span {
+        for canonical_z in c.wrap().z_span(d.z as u32, d.span as u32).iter() {
+            let dz = c.wrap().dz(d.z, i64::from(canonical_z));
             let z = d.z + dz;
-            if z < 0 || z >= depth {
-                continue;
-            }
+            let Some(z) = c.wrap().z(z) else { continue };
+            let z = i64::from(z);
             // `Config::index` of `(·, cell_y, z)`.
             let row = (cell_y * depth + z) * width;
             for dx in -d.span..=d.span {
@@ -1880,7 +1881,7 @@ pub(crate) fn predation_occupancy(
 /// turns in. Dense, no hashing (hot-path geometry, item 6).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LightMemo {
-    shape: (u64, u32, u32, u32),
+    shape: (u64, u32, u32, u32, bool),
     /// Per column `z * width + x`, its first face in `faces`; `plane + 1` entries, empty
     /// until the index is built for `shape`.
     col_start: Vec<u32>,
@@ -1892,7 +1893,7 @@ impl LightMemo {
     /// Index every support face of the current terrain, none of them computed yet.
     pub(crate) fn ensure_index(&mut self, view: &VoxelView<'_>) {
         let c = view.config;
-        let shape = (view.terrain_version, c.width, c.height, c.depth);
+        let shape = (view.terrain_version, c.width, c.height, c.depth, c.topology.wraps_z());
         let plane = c.width as usize * c.depth as usize;
         if self.shape == shape && self.col_start.len() == plane + 1 {
             return;
@@ -1939,7 +1940,7 @@ impl LightMemo {
         let c = view.config;
         let plane = c.width as usize * c.depth as usize;
         if z >= c.depth
-            || self.shape != (view.terrain_version, c.width, c.height, c.depth)
+            || self.shape != (view.terrain_version, c.width, c.height, c.depth, c.topology.wraps_z())
             || self.col_start.len() != plane + 1
         {
             return None;
@@ -2009,7 +2010,7 @@ impl LightMemo {
 pub(crate) struct HeldCone {
     occ: ConeOccupancy,
     built: bool,
-    shape: (u64, u32, u32, u32, u64),
+    shape: (u64, u32, u32, u32, u64, bool),
     stands: Vec<HeldStand>,
     /// `(site, organic bits)` for every ground entry, in the plant layer's site order.
     ground: Vec<(Site, u64)>,
@@ -2072,6 +2073,7 @@ impl HeldCone {
             c.height,
             c.depth,
             c.voxel_m.to_bits(),
+            c.topology.wraps_z(),
         );
         let stands: Vec<HeldStand> = fv.stands.iter().map(|s| HeldStand::of(s, fv)).collect();
         let geometry_held = self.built
@@ -2164,7 +2166,7 @@ impl HeldCone {
         view: &VoxelView<'_>,
         fv: &FloraView<'_>,
         fauna: &crate::FaunaView<'_>,
-        shape: (u64, u32, u32, u32, u64),
+        shape: (u64, u32, u32, u32, u64, bool),
         stands: Vec<HeldStand>,
     ) {
         let cells = view.config.cells();
@@ -2308,13 +2310,14 @@ fn march<O: CellOccupancy>(
             return None; // escaped upward or below the world: clear
         }
         let (y, wx) = (step.y as u32, step.x.rem_euclid(width));
-        if step.z < 0 || step.z >= depth {
+        let wz = c.wrap().z(step.z);
+        if wz.is_none() {
             // The edge of the world is a wall (D4): the cell reported is the last one
             // inside the strip, at the height the ray reached the edge.
             let edge = step.z.clamp(0, depth - 1) as u32;
             return Some((t, Fine::Terrain, c.index(wx, y, edge)));
         }
-        let cell = c.index(wx, y, step.z as u32);
+        let cell = c.index(wx, y, wz.unwrap());
         if view.material[cell].is_solid() {
             return Some((t, Fine::Terrain, cell));
         }
@@ -2492,7 +2495,7 @@ pub(crate) fn cone_valid(
     manifest: &Manifest,
 ) -> bool {
     let c = view.config;
-    let Some((cx, cz)) = pose.column(c.voxel_m, c.depth) else {
+    let Some((cx, cz)) = pose.column_in(c.voxel_m, c.wrap()) else {
         return false;
     };
     let wx = cx.rem_euclid(i64::from(c.width));

@@ -73,7 +73,7 @@ fn length(f: &Fauna, id: u64) -> f64 {
 /// What body `me` sees of body `id` now: a sight track as the senses write it.
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {
     let (m, o) = (animal(f, me), animal(f, id));
-    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     Track {
         known: true,
         id,
@@ -209,16 +209,16 @@ fn the_leash_grows_with_age_from_follow_m_to_roam_m_and_ends_at_independence() {
         last = comfort;
     }
     set_age(&mut f, calf, 0.0);
-    let pull = crate::nurse::mother_pull(&f, i, RING).expect("it senses its mother");
+    let pull = crate::nurse::mother_pull(&f, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("it senses its mother");
     let pull = pull.expect("past its birth comfort: pulled toward her");
     assert!(pull.dx < 0.0, "toward its mother, west of it");
     assert_eq!(pull.weight, y.follow_pull);
     set_age(&mut f, calf, 0.999 * y.independence_s);
-    assert_eq!(crate::nurse::mother_pull(&f, i, RING), Some(None), "within its grown comfort: no pull");
+    assert_eq!(crate::nurse::mother_pull(&f, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(None), "within its grown comfort: no pull");
     // At independence the leash is gone: the family's pull again.
     set_age(&mut f, calf, y.independence_s);
     assert!(leash(&f, i).is_none());
-    assert!(crate::nurse::mother_pull(&f, i, RING).is_none());
+    assert!(crate::nurse::mother_pull(&f, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none());
     // No recorded mother: no leash.
     set_age(&mut f, calf, 0.0);
     animal_mut(&mut f, calf).mother = None;
@@ -238,7 +238,7 @@ fn a_seedporter_infant_before_weaning_keeps_its_nursing_follow_and_never_strays(
         assert!(crate::nurse::dependent(&f, i));
         assert!(progress(&f, i).is_none(), "an infant has no roam");
         // Its comfort is the nursing leash, whatever the young table says.
-        let pull = crate::nurse::mother_pull(&f, i, RING).expect("it senses its mother");
+        let pull = crate::nurse::mother_pull(&f, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("it senses its mother");
         assert!(pull.is_some_and(|p| p.weight == n.follow_pull.clamp(0.0, 1.0)), "pulled back past the nursing leash");
     }
     // Weaned: the roam starts at `follow_m` and grows.
@@ -288,7 +288,7 @@ fn bleated(f: &Fauna, id: u64) -> bool {
 
 fn run_excursion(f: &mut Fauna, id: u64) -> Option<crate::Actions> {
     let i = index(f, id);
-    excursion(f, i, true, 0.5, 7, RING)
+    excursion(f, i, true, 0.5, 7, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn a_calm_young_sets_off_at_its_chance_and_never_as_an_infant_or_under_threat() 
         // A place goal lies `excursion_m` off, away from its mother (east of her here).
         if e.goal == Goal::Place {
             let a = animal(&f, calf);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, RING);
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, e.x, e.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
             assert!((dx.hypot(dz) - f.config.founder(founder).young.excursion_m).abs() < 1e-6);
             assert!(dx > 0.0, "{name}: away from its mother");
         }
@@ -413,22 +413,22 @@ fn a_mother_hearing_her_own_youngs_bleat_goes_to_it() {
         let i = index(&f, mother);
         // Her own young's voice: she walks toward it (east).
         hears(&mut f, mother, 1, at, 2);
-        let (go, _) = f.lane(|cx| answer(cx, i, RING)).unwrap_or_else(|| panic!("{name}: she answers"));
+        let (go, _) = f.lane(|cx| answer(cx, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))).unwrap_or_else(|| panic!("{name}: she answers"));
         let a = animal(&f, mother);
         let want = (at.0 - a.pose.x).atan2(0.0);
         assert!(crate::vigil::head(&a, want, 1.0, 0.0) == go, "{name}: toward the call");
         // A stranger's bleat: not this answer (the defence layer's, under threat).
         hears(&mut f, mother, 1, at, 0);
-        assert!(f.lane(|cx| answer(cx, i, RING)).is_none(), "{name}");
+        assert!(f.lane(|cx| answer(cx, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))).is_none(), "{name}");
         // Already there: she stops answering.
         let arrive = f.config.founder(founder).calls.arrive_m;
         hears(&mut f, mother, 1, (a.pose.x + 0.5 * arrive, MID_Z), 2);
-        assert!(f.lane(|cx| answer(cx, i, RING)).is_none(), "{name}");
+        assert!(f.lane(|cx| answer(cx, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))).is_none(), "{name}");
         // A call older than the kind's heed time: forgotten.
         let heed = f.config.founder(founder).calls.heed_s[1];
         hears(&mut f, mother, 1, at, 2);
         f.tick += (heed / cubarium_voxel::DT).ceil() as u64 + 1;
-        assert!(f.lane(|cx| answer(cx, i, RING)).is_none(), "{name}");
+        assert!(f.lane(|cx| answer(cx, i, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))).is_none(), "{name}");
     }
 }
 

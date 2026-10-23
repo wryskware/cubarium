@@ -69,9 +69,7 @@ impl Weigher {
     /// Seat `seat`'s state as the pass finds it.
     pub(crate) fn of(f: &Ctx<'_>, seat: &Seat) -> Weigher {
         let needs = crate::needs::of(&seat.body, f.config, seat.fleeing);
-        // WRAP-MERGE: the animal layer's `threats` takes the x period here; once WRAP-FAUNA's
-        // `impl Into<WrapM>` lands, pass `f.wrap` whole so threats across a torus's z seam count.
-        let threats = f.view.threats(f.config, seat.id, f.tick, f.wrap.x_m, f.voxel_m).into_iter().map(|(_, x, z)| (x, z)).collect();
+        let threats = f.view.threats(f.config, seat.id, f.tick, f.wrap, f.voxel_m).into_iter().map(|(_, x, z)| (x, z)).collect();
         let tired = if crate::jobs::sleep::wants(f, &seat.body) { 1.0 } else { 0.0 };
         let memory = f.knobs.orders.fled_memory_s * f64::from(cubarium_voxel_fauna::TICK_HZ);
         let fled = if memory > 0.0 {

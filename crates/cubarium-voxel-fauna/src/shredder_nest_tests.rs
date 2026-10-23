@@ -115,10 +115,9 @@ fn scene(r: Reproduction, free: &[Site], walks: bool) -> (Fauna, World, Flora, u
 
 /// Level distance, metres, between the centres of two faces on the fixture's ring.
 fn apart(world: &World, a: Site, b: Site) -> f64 {
-    let ring = f64::from(world.config().width) * VOXEL_M;
     let c = |s: Site| ((f64::from(s.x) + 0.5) * VOXEL_M, (f64::from(s.z) + 0.5) * VOXEL_M);
     let ((ax, az), (bx, bz)) = (c(a), c(b));
-    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, world.config().wrap_m());
     (dx * dx + dz * dz).sqrt()
 }
 

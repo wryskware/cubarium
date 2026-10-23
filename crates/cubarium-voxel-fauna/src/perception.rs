@@ -332,12 +332,13 @@ impl Percept {
 
     /// Whether `(x, z)` is under a mark that has not decayed at `now` (within `radius` of
     /// its centre on a ring `ring` metres round).
-    pub fn marked(&self, x: f64, z: f64, now: u64, radius: f64, ring: f64) -> bool {
+    pub fn marked(&self, x: f64, z: f64, now: u64, radius: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
         self.marks.iter().any(|m| {
             if m.until_tick <= now {
                 return false;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(m.x, m.z, x, z, ring);
+            let (dx, dz) = ring.delta((m.x, m.z), (x, z));
             dx * dx + dz * dz <= radius * radius
         })
     }
@@ -457,12 +458,12 @@ pub(crate) fn sense_pair(
     noise: f64,
 ) -> Option<Track> {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (geometry, og) = (crate::body_of(config, b)?, crate::body_of(config, o)?);
     let origin = crate::senses::cone_origin(view, &b.pose, b.sense_layer(v), &geometry);
     let base = base_m(o, v);
     let mid = base + 0.5 * og.height_m;
-    let (dx, dz) = crate::pose::wrapped_delta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
+    let (dx, dz) = ring.delta((b.pose.x, b.pose.z), (o.pose.x, o.pose.z));
     let ey = mid - origin.1;
     let dh = (dx * dx + dz * dz).sqrt();
     let d3 = (dh * dh + ey * ey).sqrt();
@@ -555,6 +556,7 @@ pub(crate) fn is_day(config: &FaunaConfig, clock_on: bool, daylight: f64) -> boo
 
 /// Bodies binned by `(x, z)` on the ring ([`crate::PerceptionConfig::bin_m`]).
 struct Bins {
+    wrap_z: bool,
     nx: usize,
     nz: usize,
     bin: f64,
@@ -565,14 +567,14 @@ impl Bins {
     fn build(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Bins {
         let fauna = &fauna.see();
         let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let ring = view.config.wrap_m();
         let depth = f64::from(view.config.depth) * v;
         let bin = if fauna.config.perception.bin_m.is_finite() && fauna.config.perception.bin_m > 0.0 {
             fauna.config.perception.bin_m.max(v)
         } else {
-            ring.max(depth)
+            ring.x_m.max(depth)
         };
-        let nx = ((ring / bin).ceil() as usize).max(1);
+        let nx = ((ring.x_m / bin).ceil() as usize).max(1);
         let nz = ((depth / bin).ceil() as usize).max(1);
         let mut cells = vec![Vec::new(); nx * nz];
         for (k, a) in fauna.animals.iter().enumerate() {
@@ -582,7 +584,7 @@ impl Bins {
             let (ix, iz) = Bins::cell(a.pose.x, a.pose.z, bin, nx, nz);
             cells[iz * nx + ix].push(k as u32);
         }
-        Bins { nx, nz, bin, cells }
+        Bins { wrap_z: view.config.topology.wraps_z(), nx, nz, bin, cells }
     }
 
     fn cell(x: f64, z: f64, bin: f64, nx: usize, nz: usize) -> (usize, usize) {
@@ -600,9 +602,8 @@ impl Bins {
         let x0 = cx as i64 - if span_x == self.nx as i64 { cx as i64 } else { r };
         for ox in 0..span_x {
             let ix = (x0 + ox).rem_euclid(self.nx as i64) as usize;
-            let z0 = (cz as i64 - r).max(0) as usize;
-            let z1 = ((cz as i64 + r) as usize).min(self.nz - 1);
-            for iz in z0..=z1 {
+            let rows = cubarium_voxel::Wrap { width: self.nx as u32, depth: self.nz as u32, wrap_z: self.wrap_z }.z_span(cz as u32, r as u32);
+            for iz in rows.iter().map(|z| z as usize) {
                 out.extend_from_slice(&self.cells[iz * self.nx + ix]);
             }
         }
@@ -625,8 +626,8 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
     if !(reach > 0.0) {
         return Vec::new();
     }
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     bins.around(b.pose.x, b.pose.z, reach, scratch);
     let mut cand: Vec<(f64, u64, usize, u8)> = Vec::new();
     for &k in scratch.iter() {
@@ -635,7 +636,7 @@ fn sense_one(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, b
             continue;
         }
         let Some(c) = class_of(&fauna.config, b, o) else { continue };
-        let (dx, dz) = crate::pose::wrapped_delta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((b.pose.x, b.pose.z), (o.pose.x, o.pose.z));
         let dh = (dx * dx + dz * dz).sqrt();
         if dh > reach {
             continue;
@@ -695,8 +696,8 @@ pub(crate) fn run_noise(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, 
 /// Whether terrain leaves the straight line from `from` to `to` (metres) open (S2's still
 /// fruit seen across the ground): the core's one-ray rule.
 pub(crate) fn line_clear(view: &VoxelView<'_>, id: u64, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (dx, dz) = crate::pose::wrapped_delta(from.0, from.2, to.0, to.2, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((from.0, from.2), (to.0, to.2));
     let dy = to.1 - from.1;
     let d = (dx * dx + dy * dy + dz * dz).sqrt();
     if !(d > 0.0) {
@@ -837,7 +838,7 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
     let Some(founder) = a.founder else { return };
     let table = fauna.layer().core().config.founder(founder).senses;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     if want.carcasses {
         let scan = fauna.layer().config.hunt.carcass_scan_m.max(0.0);
         let mut near: Vec<(f64, (u32, u32, u32))> = fauna
@@ -845,7 +846,7 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
             .iter()
             .filter_map(|s| {
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
-                let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
                 let d = (dx * dx + dz * dz).sqrt();
                 (d <= scan).then_some((d, (s.x, s.y, s.z)))
             })
@@ -895,7 +896,7 @@ pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &
     if !(table.tremor_m > 0.0) {
         return out;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let (fx, fz) = a.pose.forward();
     let (rx, rz) = (fz, -fx);
     let near = fauna.config.predation.tremor_near_m;
@@ -903,7 +904,7 @@ pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &
         if o.id == a.id || !(o.speed_m_s > 0.0) || o.mobility.mode != crate::MobilityMode::Ground || o.attached.is_some() {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > table.tremor_m {
             continue;
@@ -926,8 +927,8 @@ pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &
 fn interim_track(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, o: &Animal, class: u8, modes: u8, felt: f64) -> Track {
     let fauna = &fauna.see();
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
     let bearing = {
         let d = (dx.atan2(dz) - a.pose.heading_rad).rem_euclid(std::f64::consts::TAU);
         if d > std::f64::consts::PI { d - std::f64::consts::TAU } else { d }
@@ -969,7 +970,7 @@ fn interim_threat(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'
     let config = &fauna.config;
     let geometry = crate::body_of(config, a)?;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let origin = crate::senses::cone_origin(view, &a.pose, a.sense_layer(v), &geometry);
     let (fx, fz) = a.pose.forward();
     let mut nearest: Option<(f64, usize)> = None;
@@ -977,7 +978,7 @@ fn interim_threat(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'
         if o.id == a.id {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > config.predation.flee_sight_m || nearest.is_some_and(|(n, _)| d >= n) {
             continue;
@@ -1045,14 +1046,14 @@ fn interim_prey(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>
     let fauna = &fauna.see();
     let cfg = fauna.config.hunt;
     let pc = fauna.config.predation;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let reach = cfg.sight_m.max(pc.tremor_radius_m);
     let mut out: Vec<(f64, Track)> = Vec::new();
     for o in &fauna.animals {
         if o.id == a.id || !crate::is_prey_of(&fauna.config, a, o) {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > reach {
             continue;

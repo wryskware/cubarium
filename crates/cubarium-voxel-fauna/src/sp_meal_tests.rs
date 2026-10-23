@@ -277,8 +277,7 @@ fn a_vines_larvae_are_seen_on_any_leafy_face_of_the_vine_within_larva_sight() {
         let o = crate::senses::cone_origin(&view, &a.pose, a.sense_layer(V), &g);
         let (x, y, z) = f.front(&view).expect("a front");
         let (sx, my, sz) = ((f64::from(x) + 0.5) * V, (f64::from(y) + 0.5) * V, (f64::from(z) + 0.5) * V);
-        let ring = f64::from(view.config.width) * V;
-        let (dx, dz) = crate::pose::wrapped_delta(o.0, o.2, sx, sz, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(o.0, o.2, sx, sz, view.config.wrap_m());
         dx.hypot(dz).hypot(my - o.1)
     };
     assert!(d_eye(anchor) > sight, "fixture: the anchor beyond larva sight ({} m > {sight} m)", d_eye(anchor));

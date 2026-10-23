@@ -49,11 +49,26 @@
 //! never deeper than one and a half times its height, and an arch stands against the back
 //! wall, so floors stay in view by construction rather than by a pass that cuts them down
 //! afterwards.
+//!
+//! **On a torus** (WRAP-TERRAIN, Wrysk 2026-10-23: the scarp, `design/wrap-both-ways-plan-2026-10-23.md`
+//! §4.2 option A) the same plan is laid in its own **profile frame**, `z'` from the old glass
+//! (`z' = 0`) to the old back wall (`z' = depth - 1`), and the profile's back edge is the
+//! **scarp**: the tilt rises to its crest and ends in a cliff whose foot, one row on across
+//! the profile's end, is the next lap's lowland at `z' = 0`. The designed parts — massif,
+//! spires, shelves, halls, arches, the lake's outline, the creek's course — keep to the frame
+//! as they kept to the walls, so nothing designed is laid across the scarp's face. What is not
+//! designed runs across it as across any cliff: the noise is periodic in both axes
+//! ([`Plane`]), erosion's flow, flood and talus wrap (`Heightfield::wrap_z`), and so do the
+//! tidy, the support pass, the soil and the grove count. The finished frame is then rolled by
+//! [`scarp_row`] in `z`, so the scarp stands in the middle of the array and the array's own
+//! `z` seam runs through the lowland, where nothing is discontinuous. The creek may cross both
+//! seams of the array; the camera terms (what the fixed view sees) drop, a torus being free
+//! camera only (Wrysk 2026-10-23).
 
 use serde::{Deserialize, Serialize};
 
 use crate::generate::{Budget, Heightfield, LakeDatum, repair_isolated};
-use crate::noise::{ring_cells, ring_noise, smoothstep};
+use crate::noise::{Plane, ring_cells, ring_noise, smoothstep};
 use crate::recipe::{Erosion, Water};
 use cubarium_rules::water::pipes;
 use crate::{Config, Material, World};
@@ -920,6 +935,9 @@ struct Grid {
     w: i64,
     h: i32,
     d: i32,
+    /// Whether `z` wraps (a torus). [`Grid::at`] keeps to the profile frame either way, as
+    /// the designed parts do; [`Grid::at_wrap`] steps across the frame's end on a torus.
+    wrap_z: bool,
     mat: Vec<Material>,
     tag: Vec<Tag>,
 }
@@ -931,6 +949,7 @@ impl Grid {
             w: c.width as i64,
             h: c.height as i32,
             d: c.depth as i32,
+            wrap_z: c.topology.wraps_z(),
             mat: vec![Material::Air; n],
             tag: vec![Tag::Air; n],
         }
@@ -942,9 +961,25 @@ impl Grid {
         let x = x.rem_euclid(self.w);
         Some(((y as i64 * self.d as i64 + z as i64) * self.w + x) as usize)
     }
+    /// [`Grid::at`], with `z` wrapped on a torus: for what is not designed (support, soil,
+    /// crowns), which runs across the scarp like any cliff.
+    fn at_wrap(&self, x: i64, y: i32, z: i32) -> Option<usize> {
+        self.at(x, y, self.wz(z)?)
+    }
+    /// A row of the frame: itself inside `0..d`, wrapped on a torus, `None` past a ring's wall.
+    fn wz(&self, z: i32) -> Option<i32> {
+        if (0..self.d).contains(&z) {
+            Some(z)
+        } else if self.wrap_z {
+            Some(z.rem_euclid(self.d))
+        } else {
+            None
+        }
+    }
     fn solid(&self, x: i64, y: i32, z: i32) -> bool {
         self.at(x, y, z).is_some_and(|i| self.mat[i].is_solid())
     }
+
     fn tag(&self, x: i64, y: i32, z: i32) -> Tag {
         self.at(x, y, z).map_or(Tag::Air, |i| self.tag[i])
     }
@@ -1010,6 +1045,8 @@ struct Build<'a> {
     c: &'a Config,
     t: &'a Terrarium,
     g: Grid,
+    /// The plane the noise lives on: periodic in `z` too on a torus.
+    plane: Plane,
     rng: Rng,
     /// Height the massif rises from.
     foot_y: f64,
@@ -1064,6 +1101,7 @@ impl<'a> Build<'a> {
             c,
             t,
             g: Grid::new(c),
+            plane: Plane::of(c),
             rng: Rng::new(c.seed ^ STREAM),
             foot_y: 0.0,
             crest: vec![0.0; w],
@@ -1121,6 +1159,10 @@ impl<'a> Build<'a> {
     fn ground_at(&self, x: i64, z: i32) -> i32 {
         let x = x.rem_euclid(self.g.w);
         self.ground[(z.clamp(0, self.g.d - 1) as i64 * self.g.w + x) as usize]
+    }
+    /// Whether the world is a torus: no fixed view, and seams the creek may cross.
+    fn torus(&self) -> bool {
+        self.g.wrap_z
     }
     /// A per-column field at a fractional column, linearly between neighbours.
     fn at(field: &[f64], x: f64) -> f64 {
@@ -1185,11 +1227,11 @@ impl<'a> Build<'a> {
         let around = (x - self.lake_x)
             .rem_euclid(w)
             .min((self.lake_x - x).rem_euclid(w));
-        let relief = ring_noise(
+        let relief = self.plane.noise_cells(
             xm,
             zm,
-            circ,
             ring_cells(circ, self.t.ground_relief_wavelength_m),
+            self.t.ground_relief_wavelength_m,
             self.c.seed ^ STREAM ^ 0x47,
         );
         let ground = self.t.ground_m / vm
@@ -1203,11 +1245,11 @@ impl<'a> Build<'a> {
         let rise = smoothstep(self.t.lowland_plain_share, 1.0, u);
         // A flat front plain, gentle hills behind it, and no hill at the join. The
         // existing fall around the ring still drains this ground toward the lake.
-        let hills = ring_noise(
+        let hills = self.plane.noise_cells(
             xm,
             zm,
-            circ,
             ring_cells(circ, self.t.lowland_wavelength_m),
+            self.t.lowland_wavelength_m,
             self.c.seed ^ STREAM ^ 0x4c,
         );
         ground - self.t.lowland_rise_m / vm * (1.0 - rise)
@@ -1252,6 +1294,14 @@ fn terrain<'a>(c: &'a Config, t: &'a Terrarium) -> (Build<'a>, Option<(u32, u32,
     (b, spring)
 }
 
+/// The array row the profile frame's `z' = 0` lands on, on a torus: the scarp (between the
+/// frame's last row and its first) stands half a world from the array's `z` seam, so that
+/// seam runs through the lowland like any other row. Zero on a ring, whose frame is the array.
+/// A placement, not a knob: on a torus no row is special.
+pub fn scarp_row(c: &Config) -> u32 {
+    if c.topology.wraps_z() { c.depth / 2 } else { 0 }
+}
+
 /// Build the terrarium into `world`: its material, its outlet and its spring.
 pub fn build(world: &mut World, t: &Terrarium) -> Report {
     let c = world.config.clone();
@@ -1274,7 +1324,28 @@ pub fn build(world: &mut World, t: &Terrarium) -> Report {
             Some((x as u32, y as u32, z as u32))
         })
         .collect();
-    world.material = std::sync::Arc::new(b.g.mat);
+    // From the profile frame to the array: a roll in `z` on a torus, nothing on a ring.
+    let shift = scarp_row(&c);
+    let row = |z: u32| (z + shift) % c.depth;
+    let material = if shift == 0 {
+        b.g.mat
+    } else {
+        let plane = c.width as usize * c.depth as usize;
+        let mut out = vec![Material::Air; b.g.mat.len()];
+        for (i, &m) in b.g.mat.iter().enumerate() {
+            let (y, col) = (i / plane, i % plane);
+            let (x, z) = (col % c.width as usize, col / c.width as usize);
+            out[y * plane + row(z as u32) as usize * c.width as usize + x] = m;
+        }
+        out
+    };
+    let drain = drain.into_iter().map(|(x, y, z)| (x, y, row(z))).collect();
+    let spring = spring.map(|(x, y, z)| (x, y, row(z)));
+    for p in b.report.river.iter_mut().chain(b.report.overflow.iter_mut()) {
+        p.1 = row(p.1);
+    }
+    b.report.lake.rim.1 = row(b.report.lake.rim.1 as u32) as usize;
+    world.material = std::sync::Arc::new(material);
     world.lake_drain = drain;
     // No outlet: the lake stands at the water table, joined to the aquifer through a
     // drain in its floor, and the stream at the spring is that aquifer coming up. The
@@ -1380,8 +1451,10 @@ fn layout(b: &mut Build) -> Site {
     }
 
     // Spires: the first on the seam, a second on the tallest stretch of the far half,
-    // each needle standing up out of the crest near the back.
+    // each needle standing up out of the crest near the back. On a torus no seam is a
+    // screen's edge to frame, so the first goes where the others do.
     let count = b.count(t.spires);
+    let on_seam = !b.torus();
     let lake_off = |x: i64| (x - centre).rem_euclid(w).min((centre - x).rem_euclid(w));
     for s in 0..count {
         let r = b.draw(t.spire_radius_m) as f64;
@@ -1393,7 +1466,7 @@ fn layout(b: &mut Build) -> Site {
                     o.min(w as f64 - o) > w as f64 * t.spire_spacing_share / ring
                 })
         };
-        let cx = if s == 0 && far(0) {
+        let cx = if s == 0 && on_seam && far(0) {
             0
         } else {
             let Some(cx) = (0..w).filter(|&x| far(x)).max_by(|&a, &c| b.crest[a as usize].total_cmp(&b.crest[c as usize])) else {
@@ -1835,8 +1908,9 @@ fn heightfield(b: &mut Build) {
             // back and away from the lake.
             let ground = b.base_at(x, z);
             b.base[(z as i64 * w + x) as usize] = ground;
-            let px = x as f64 + 0.5 + warp * ring_noise(xm, zm, circ, warp_cells, seed ^ 1);
-            let pz = z as f64 + 0.5 + warp * ring_noise(xm, zm + 50.0, circ, warp_cells, seed ^ 3);
+            let wwl = b.t.warp_wavelength_m;
+            let px = x as f64 + 0.5 + warp * b.plane.noise_cells(xm, zm, warp_cells, wwl, seed ^ 1);
+            let pz = z as f64 + 0.5 + warp * b.plane.noise_cells(xm, zm + 50.0, warp_cells, wwl, seed ^ 3);
             let mut top = b.massif(px, pz);
             let blend = if added == 0.0 {
                 1.0
@@ -1849,7 +1923,7 @@ fn heightfield(b: &mut Build) {
             // hall opens onto that ground rather than behind a ramp up to its top.
             top = top.max(b.shelf_at(px, pz));
             if top > ground + 1.0 {
-                top += blend * roll * ring_noise(xm, zm, circ, roll_cells, seed ^ 0x52);
+                top += blend * roll * b.plane.noise_cells(xm, zm, roll_cells, b.t.roll_wavelength_m, seed ^ 0x52);
             }
             let i = (z as i64 * w + x) as usize;
             let surface = top.max(ground) * vm;
@@ -1863,6 +1937,7 @@ fn heightfield(b: &mut Build) {
         depth: d as usize,
         cell_m: vm,
         circumference_m: circ,
+        wrap_z: b.torus(),
         spill_m: bedrock.iter().zip(&loose).map(|(r, l)| r + l).collect(),
         bedrock_m: bedrock,
         sediment_m: loose,
@@ -2023,8 +2098,9 @@ fn lake_across(b: &Build, site: &Site, x: i64, z: i32) -> (f64, f64) {
     let zm = (z as f64 + 0.5 - added) * vm;
     let cxm = (site.centre.rem_euclid(w) as f64 + 0.5) * vm;
     let along = ring_cells(circ, t.lake_wavelength_m);
-    let wander = t.lake_meander_m / vm * ring_noise(cxm, zm, circ, along, seed).clamp(-1.0, 1.0);
-    let swell = t.lake_width_waver * ring_noise(cxm, zm, circ, along, seed ^ 1).clamp(-1.0, 1.0);
+    let lwl = t.lake_wavelength_m;
+    let wander = t.lake_meander_m / vm * b.plane.noise_cells(cxm, zm, along, lwl, seed).clamp(-1.0, 1.0);
+    let swell = t.lake_width_waver * b.plane.noise_cells(cxm, zm, along, lwl, seed ^ 1).clamp(-1.0, 1.0);
     let mut hw = site.half * t.lake_width_share * (1.0 + swell);
     if added > 0.0 && (z as f64) < added {
         let s = ((z as f64 + 0.5) / added).clamp(0.0, 1.0);
@@ -2032,7 +2108,9 @@ fn lake_across(b: &Build, site: &Site, x: i64, z: i32) -> (f64, f64) {
     }
     let xm = (x.rem_euclid(w) as f64 + 0.5) * vm;
     let shore = t.lake_shore_m / vm
-        * ring_noise(xm, zm, circ, ring_cells(circ, t.lake_shore_wavelength_m), seed ^ 2).clamp(-1.0, 1.0);
+        * b.plane
+            .noise_cells(xm, zm, ring_cells(circ, t.lake_shore_wavelength_m), t.lake_shore_wavelength_m, seed ^ 2)
+            .clamp(-1.0, 1.0);
     let hw = hw.max(1.0);
     let u = ((x - site.centre) as f64 - wander + shore) / hw;
     // Its back end rounds off short of the massif's foot instead of stopping on a line.
@@ -2251,16 +2329,22 @@ fn arches(b: &mut Build) {
     let (smin, smax) = (b.v(t.arch_span_m[0]).max(6) as i64, b.v(t.arch_span_m[1]) as i64);
     let (bmin, bmax) = (b.v(t.arch_depth_m[0]).max(3), b.v(t.arch_depth_m[1]));
     let bmax = bmax.max(bmin).min(d / 2);
-    // The skyline along the back wall: each column's highest ground within the deck's reach.
+    // On a torus leave a full deck's reach of massif behind the arch: the old back
+    // wall is now the scarp's face, and must not carry the arch's window.
+    let rear = if b.torus() { d - bmax } else { d };
+    if b.torus() && (bmax < bmin || rear < bmax + (t.arch_widen + t.arch_widen_waver).ceil() as i32) {
+        return; // The complete deck, including its widened abutments, cannot fit inland.
+    }
+    // Each column's highest ground within the deck's reach, in its placement band.
     let back: Vec<i32> = (0..w)
-        .map(|x| (d - bmax..d).map(|z| b.ground_at(x, z)).max().unwrap_or(0))
+        .map(|x| (rear - bmax..rear).map(|z| b.ground_at(x, z)).max().unwrap_or(0))
         .collect();
     let sky = |x: i64| back[x.rem_euclid(w) as usize];
     // No deck over the stream's trough, whose feet would dam it, nor over the lake, which
     // must stand open to the sky.
     let stream: Vec<bool> = (0..w)
         .map(|x| {
-            (d - bmax..d).any(|z| {
+            (rear - bmax..rear).any(|z| {
                 let i = (z as i64 * w + x) as usize;
                 b.stream[i] || b.lake[i]
             })
@@ -2317,11 +2401,11 @@ fn arches(b: &mut Build) {
             let top = top + (hump * (1.0 - v * v) + waver(x, 1)).round() as i32;
             // The deck widens into its abutments.
             let deep = reach + (t.arch_widen * v.abs().powi(4) + t.arch_widen_waver * waver(x, 2)).round() as i32;
-            for z in d - deep..d {
+            for z in rear - deep..rear {
                 let ground = b.ground_at(x, z);
                 let lo = (underside.round() as i32).max(ground + 1);
                 // Its front top edge chamfered.
-                let hi = top - i32::from(z == d - deep);
+                let hi = top - i32::from(z == rear - deep);
                 for y in lo..=hi {
                     if b.g.free(x, y, z) {
                         b.g.put(x, y, z, Tag::Mass);
@@ -2355,8 +2439,13 @@ fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
     let n = (w * d as i64) as usize;
     let col = |x: i64, z: i32| (z.clamp(0, d - 1) as i64 * w + x.rem_euclid(w)) as usize;
     let water = |i: usize| b.lake[i];
-    // Seen from the camera: nothing in front rises into the ray from the column's top.
+    // Seen from the camera: nothing in front rises into the ray from the column's top. A
+    // torus has no fixed view, so nothing is scored for it there.
+    let torus = b.torus();
     let seen = |x: i64, z: i32| -> bool {
+        if torus {
+            return false;
+        }
         let (mut ry, mut rz) = (top[col(x, z)] + 1.01, z as f64 + 0.5);
         while rz >= 0.0 && ry < h {
             if top[col(x, rz as i32)] + 1.0 > ry {
@@ -2388,8 +2477,10 @@ fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
         }
         let (x, z) = (i as i64 % w, (i as i64 / w) as i32);
         for &(dx, dz, len) in &steps {
-            let (ax, az) = (x + dx, z + dz);
-            // Not off the back or the glass, and not round the seam.
+            // On a torus the `x` seam is no screen's edge, and the course crosses it.
+            let (ax, az) = (if torus { (x + dx).rem_euclid(w) } else { x + dx }, z + dz);
+            // Not off the back or the glass (the scarp's frame on a torus), and not round the
+            // seam.
             if az < 0 || az >= d || ax < 0 || ax >= w {
                 continue;
             }
@@ -2448,7 +2539,7 @@ fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
         if top[i] < lowest_spring || !cost[i].is_finite() || water(i) || !level(x, z, tol) {
             continue;
         }
-        if x < margin || x >= w - margin {
+        if !torus && (x < margin || x >= w - margin) {
             continue;
         }
         let mut path = vec![(x, z)];
@@ -2912,7 +3003,7 @@ fn overflow_route(b: &Build, top: &[f64], course: &[(i64, i32)], creek: &Section
             for &(dx, dz, len) in &steps {
                 // The way round crosses the ring's seam; the route beside the creek, as it
                 // always has, does not.
-                let (ax, az) = (if other { (x + dx).rem_euclid(w) } else { x + dx }, z + dz);
+                let (ax, az) = (if other || b.torus() { (x + dx).rem_euclid(w) } else { x + dx }, z + dz);
                 if az < 0 || az >= d || ax < 0 || ax >= w {
                     continue;
                 }
@@ -3377,7 +3468,7 @@ fn unsupported(b: &mut Build) -> usize {
         let (x, y, z) = c.coords(i);
         let (x, y, z) = (x as i64, y as i32, z as i32);
         for (dx, dy, dz) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
-            if let Some(j) = b.g.at(x + dx, y + dy, z + dz)
+            if let Some(j) = b.g.at_wrap(x + dx, y + dy, z + dz)
                 && !seen[j]
                 && b.g.mat[j].is_solid()
             {
@@ -3434,10 +3525,8 @@ fn level(g: &Grid, x: i64, y: i32, z: i32, r: i32) -> bool {
     let k = (r / 2).max(1);
     let (mut inside, mut near) = (0, 0);
     for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-        let (nx, nz) = (x + (dx * k) as i64, z + dz * k);
-        if nz < 0 || nz >= g.d {
-            continue;
-        }
+        let nx = x + (dx * k) as i64;
+        let Some(nz) = g.wz(z + dz * k) else { continue };
         inside += 1;
         near += i32::from(floor_near(nx, nz));
     }
@@ -3472,8 +3561,7 @@ fn groves(b: &Build) -> (usize, usize) {
                         if dx * dx + dz * dz > r * r {
                             return true;
                         }
-                        let zz = z + dz;
-                        (0..d).contains(&zz) && (y + head / 2..=y + head).all(|yy| !b.g.solid(x + dx as i64, yy, zz))
+                        b.g.wz(z + dz).is_some_and(|zz| (y + head / 2..=y + head).all(|yy| !b.g.solid(x + dx as i64, yy, zz)))
                     })
                 });
                 if crown {
@@ -3487,7 +3575,8 @@ fn groves(b: &Build) -> (usize, usize) {
         let far = sites.iter().all(|&(sx, sz)| {
             let o = (x - sx).rem_euclid(w);
             let o = o.min(w - o);
-            o * o + ((z - sz) as i64).pow(2) >= (4 * r * r) as i64
+            let dz = if b.torus() { cubarium_rules::wrap::Wrap::torus(w as u32, d as u32).dz(sz as i64, z as i64) } else { (z - sz) as i64 };
+            o * o + dz.pow(2) >= (4 * r * r) as i64
         });
         if far {
             sites.push((x, z));
@@ -3555,6 +3644,147 @@ pub fn floor_visibility(world: &World) -> (usize, usize) {
         }
     }
     (seen, all)
+}
+
+/// **How the terrain steps across the seams and inside them** (WRAP-TERRAIN's seam check,
+/// `design/wrap-both-ways-plan-2026-10-23.md` §5.1). Each column's height is its highest solid
+/// voxel; a step is the absolute difference between two face-neighbouring columns, voxels. A
+/// **line** is every step between two neighbouring columns of rows (along `x`) or of
+/// columns (along `z`): the `x` seam is the line from column `width - 1` to column `0`, the `z`
+/// seam (a torus only) the line from row `depth - 1` to row `0`, and every other line is inside.
+///
+/// - `seam_*` is the 99th percentile of the seam line's steps; `inside_*` the 99th percentile of
+///   every inside step on that axis together. `seam <= inside` is the plan's check.
+/// - `rank_*` is the share of inside lines whose own 99th percentile is at least the seam's:
+///   the seam is a line like the others when this is not near zero. A seam line that a
+///   designed feature (a shelf's sheer side, a spire) happens to run along is rougher than the
+///   pooled figure, which mixes every line, and still ranks among the inside lines; a seam
+///   that is a discontinuity ranks above every one of them (`rank = 0`).
+///
+/// Development diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SeamSteps {
+    pub seam_x: f64,
+    pub inside_x: f64,
+    pub rank_x: f64,
+    pub seam_z: f64,
+    pub inside_z: f64,
+    pub rank_z: f64,
+}
+
+/// The 99th percentile of `v` (nearest rank), zero when empty.
+fn p99(mut v: Vec<i32>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_unstable();
+    let k = ((v.len() as f64 * 0.99).ceil() as usize).clamp(1, v.len()) - 1;
+    f64::from(v[k])
+}
+
+/// [`SeamSteps`] of a world.
+pub fn seam_steps(world: &World) -> SeamSteps {
+    let c = world.config();
+    let (w, d) = (c.width as usize, c.depth as usize);
+    let top: Vec<i32> = (0..d)
+        .flat_map(|z| (0..w).map(move |x| (x, z)))
+        .map(|(x, z)| (0..c.height).rev().find(|&y| world.material[c.index(x as i64, y, z as u32)].is_solid()).map_or(-1, |y| y as i32))
+        .collect();
+    let at = |x: usize, z: usize| top[z * w + x];
+    // Lines along `x`: line `x` is the steps from column `x` to `x + 1`, one per row.
+    let lines_x: Vec<Vec<i32>> = (0..w).map(|x| (0..d).map(|z| (at(x, z) - at((x + 1) % w, z)).abs()).collect()).collect();
+    // Lines along `z`: line `z` is the steps from row `z` to `z + 1`; the last is the seam,
+    // and a ring has none.
+    let rows = if c.topology.wraps_z() { d } else { d - 1 };
+    let lines_z: Vec<Vec<i32>> = (0..rows).map(|z| (0..w).map(|x| (at(x, z) - at(x, (z + 1) % d)).abs()).collect()).collect();
+    let axis = |lines: &[Vec<i32>], seam: Option<usize>| -> (f64, f64, f64) {
+        let Some(k) = seam else {
+            return (0.0, p99(lines.concat()), 0.0);
+        };
+        let seam = p99(lines[k].clone());
+        let inside: Vec<&Vec<i32>> = lines.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, l)| l).collect();
+        let pooled = p99(inside.iter().flat_map(|l| l.iter().copied()).collect());
+        let rougher = inside.iter().filter(|l| p99(l.to_vec()) >= seam).count();
+        (seam, pooled, rougher as f64 / inside.len().max(1) as f64)
+    };
+    let (seam_x, inside_x, rank_x) = axis(&lines_x, Some(w - 1));
+    let (seam_z, inside_z, rank_z) = axis(&lines_z, c.topology.wraps_z().then_some(d - 1));
+    SeamSteps { seam_x, inside_x, rank_x, seam_z, inside_z, rank_z }
+}
+
+/// How high the spring's water must stand to reach the lake, rows over the spring cell:
+/// water poured at the spring cell falls until something holds it, spreads over what holds
+/// it, and fills a hollow it cannot leave until it spills, lowest spill first, stepping to
+/// face neighbours wrapped as the world wraps, until it arrives at a cell of the lake's drain
+/// (the first open cell over the lake's floor). The answer is the highest row it stood at on
+/// the way, less the spring cell's row: `0` when it runs down to the lake, `1` when the
+/// spring's pool must brim a row over the spring cell to leave by its notch. `None` when it
+/// never arrives, or the world has no spring or no lake. Read off the geometry with no
+/// losses and no time: the creek's necessary condition, not the water solver's run.
+/// Development diagnostics.
+pub fn spring_rise_to_lake(world: &World) -> Option<u32> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let c = world.config();
+    let (sx, sy, sz) = world.spring_cell?;
+    if world.lake_drain.is_empty() {
+        return None;
+    }
+    let mut lake = vec![false; c.cells()];
+    for &(x, y, z) in &world.lake_drain {
+        lake[c.index(i64::from(x), y, z)] = true;
+    }
+    let open = |i: usize| !world.material[i].is_solid();
+    let plane = c.width as usize * c.depth as usize;
+    let start = c.index(i64::from(sx), sy, sz);
+    if !open(start) {
+        return None;
+    }
+    // Lowest first: a pool fills its lowest cell before it rises, and a spill (a cell with
+    // open, dry ground under it) lands below and is taken next.
+    let (mut seen, mut wet) = (vec![false; c.cells()], vec![false; c.cells()]);
+    let mut heap = BinaryHeap::new();
+    heap.push(Reverse((sy, start)));
+    seen[start] = true;
+    let mut highest = sy;
+    while let Some(Reverse((y, i))) = heap.pop() {
+        highest = highest.max(y);
+        if lake[i] {
+            return Some(highest - sy);
+        }
+        // A fall: down the open column to what holds it.
+        if y > 0 && open(i - plane) && !wet[i - plane] {
+            let mut j = i - plane;
+            while c.coords(j).1 > 0 && open(j - plane) && !wet[j - plane] && !lake[j] {
+                j -= plane;
+            }
+            if !seen[j] {
+                seen[j] = true;
+                heap.push(Reverse((c.coords(j).1, j)));
+            }
+            continue;
+        }
+        wet[i] = true;
+        let (x, _, z) = c.coords(i);
+        let up = (y + 1 < c.height).then(|| i + plane);
+        let sides = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)]
+            .map(|(dx, dz)| c.index_at(i64::from(x) + dx, y, i64::from(z) + dz));
+        for j in sides.into_iter().chain([up]).flatten() {
+            if !seen[j] && open(j) {
+                seen[j] = true;
+                heap.push(Reverse((c.coords(j).1, j)));
+            }
+        }
+    }
+    None
+}
+
+/// Whether the spring's water reaches the lake with its pool brimming at most a row over the
+/// spring cell ([`spring_rise_to_lake`]): the spring rises in the head of the creek's trough
+/// and leaves its pool a row under the brim, so the stream is fed without the pool flooding
+/// the plateau.
+pub fn spring_reaches_lake(world: &World) -> bool {
+    spring_rise_to_lake(world).is_some_and(|rise| rise <= 1)
 }
 
 /// CREEK-TESTS (2026-10-19): the creek sized from its flow, its section and levee, plunge

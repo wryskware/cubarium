@@ -2045,7 +2045,7 @@ impl VoxelRenderer {
         Some((
             t[4].wrapping_sub(t[8]) as f64 * ns,
             if self.plants.is_some() {
-                (t[6].wrapping_sub(t[4]) + t[7].wrapping_sub(t[9])) as f64 * ns
+                t[6].wrapping_sub(t[4]).wrapping_add(t[7].wrapping_sub(t[9])) as f64 * ns
             } else {
                 0.0
             },

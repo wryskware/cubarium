@@ -4804,6 +4804,7 @@ struct TerrainKey {
     height: u32,
     depth: u32,
     material: u64,
+    wrap_z: bool,
 }
 
 impl SkyCache {
@@ -4839,6 +4840,7 @@ impl SkyCache {
             height: view.config.height,
             depth: view.config.depth,
             material: terrain_fingerprint(view.material),
+            wrap_z: view.config.wrap().wrap_z,
         };
         if self.key != Some(key) {
             self.entries.clear();
@@ -5142,6 +5144,7 @@ impl Crown {
 #[derive(Clone, Debug, Default)]
 pub struct CrownCache {
     crowns: Vec<Crown>,
+    wrap_z: bool,
     /// The index's world, and the stand count it was built for.
     width: u32,
     depth: u32,
@@ -5172,6 +5175,7 @@ impl CrownCache {
     pub fn none() -> &'static CrownCache {
         static NONE: CrownCache = CrownCache {
             crowns: Vec::new(),
+            wrap_z: false,
             width: 0,
             depth: 0,
             indexed: None,
@@ -5187,7 +5191,7 @@ impl CrownCache {
     /// the middle moves no other entry out of reach), and rebuild the reach index for a
     /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
     /// hand; reuse the previously indexed dimensions when known.
-    fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<(u32, u32)>) {
+    fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let voxel_bits = config.voxel_m.to_bits();
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
@@ -5213,19 +5217,20 @@ impl CrownCache {
                 self.crowns.push(crown);
             }
         }
-        let dims = dims.or_else(|| self.indexed.map(|_| (self.width, self.depth)));
+        let dims = dims.or_else(|| self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }));
         match dims {
             None => self.indexed = None,
-            Some((w, d)) => {
-                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth) != (w, d) {
-                    self.build_index(w, d);
+            Some(wrap) => {
+                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth, self.wrap_z) != (wrap.width, wrap.depth, wrap.wrap_z) {
+                    self.build_index(wrap);
                 }
             }
         }
     }
 
     /// Every stand's box of columns, `site ± max_disc_span` in wrapped `x` and in `z`.
-    fn build_index(&mut self, width: u32, depth: u32) {
+    fn build_index(&mut self, wrap: cubarium_voxel::Wrap) {
+        let (width, depth) = (wrap.width, wrap.depth);
         let (w, d) = (i64::from(width), i64::from(depth));
         let plane = width as usize * depth as usize;
         // A column list per stand: its box's distinct columns.
@@ -5234,18 +5239,12 @@ impl CrownCache {
                 return;
             }
             let span = c.max_disc_span.clamp(0, w.max(d));
-            let (sx, sz) = (i64::from(c.site.x), i64::from(c.site.z));
-            // The box's distinct columns, `x` wrapped, in the order they were listed.
-            let (x0, xn) = if 2 * span + 1 >= w {
-                (0, w)
-            } else {
-                (sx - span, 2 * span + 1)
+            let region = cubarium_voxel::Region {
+                x: wrap.x_span(c.site.x, span as u32),
+                y: (0, 0),
+                z: wrap.z_span(c.site.z, span as u32),
             };
-            for z in (sz - span).max(0)..=(sz + span).min(d - 1) {
-                for x in x0..x0 + xn {
-                    f(z as usize * width as usize + x.rem_euclid(w) as usize);
-                }
-            }
+            region.for_each_col(|x, z| f(z as usize * width as usize + x as usize));
         };
         let mut count = vec![0u32; plane + 1];
         for c in &self.crowns {
@@ -5264,6 +5263,7 @@ impl CrownCache {
         }
         self.width = width;
         self.depth = depth;
+        self.wrap_z = wrap.wrap_z;
         self.col_start = count;
         self.near = near;
         self.indexed = Some(self.crowns.len());
@@ -5637,7 +5637,7 @@ impl<'a> FloraView<'a> {
                     let cell_x = i64::from(stand.site.x) + dx;
                     let d = (cell_x - i64::from(from.x)).rem_euclid(width);
                     let wrapped = d.min(width - d);
-                    let dz_abs = (i64::from(stand.site.z) + dz - i64::from(from.z)).abs();
+                    let dz_abs = world.config.wrap().dz(i64::from(from.z), i64::from(stand.site.z) + dz).abs();
                     if wrapped <= horizontal && dz_abs <= horizontal {
                         within = true;
                         break;
@@ -6202,7 +6202,7 @@ impl Flora {
     /// world in hand, reuse its previously indexed dimensions if known; a worldless
     /// decode has none until the next plant step or command.
     pub(crate) fn refresh_crowns(&mut self, world: Option<&World>) {
-        let dims = world.map(|w| (w.config().width, w.config().depth));
+        let dims = world.map(|w| w.config().wrap());
         self.crowns.refresh(&self.config, &self.stands, dims);
     }
 
@@ -6708,7 +6708,7 @@ impl Flora {
             let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
             let dx = dx.min(width - dx);
             let dy = f64::from(ground.site.y) - f64::from(site.y);
-            let dz = f64::from(ground.site.z) - f64::from(site.z);
+            let dz = world.config.wrap().dz(i64::from(site.z), i64::from(ground.site.z)) as f64;
             if dx * dx + dy * dy + dz * dz <= radius * radius {
                 ground.fragmented_s = self.config.litter_fragment_duration_s;
             }

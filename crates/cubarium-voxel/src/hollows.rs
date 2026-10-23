@@ -16,6 +16,11 @@
 //! The camera is a 30° elevated orthographic section through `z = 0`, so a hollow nobody
 //! can see is not kept. [`floor_is_visible`] is the same arithmetic as
 //! [`crate::generate::visibility_pass`], read the other way round.
+//!
+//! **On a torus** there is no fixed view (Wrysk 2026-10-23: square worlds are free camera
+//! only), so there is no camera rule: every floor counts as seen, no shaft is sealed for
+//! hiding what is behind it, and a hollow is kept by the other rule alone — it must reach the
+//! sky ([`connect_or_fill`]). `z` wraps for every walk here, as `x` does (WRAP-TERRAIN).
 
 use crate::generate::{Heightfield, Volume, allowed_drop};
 use crate::noise::{ring_cells, ring_noise, ring_noise_3d};
@@ -72,6 +77,9 @@ pub fn floor_is_visible(world: &World, x: i64, y: u32, z: u32) -> bool {
 }
 
 fn visible_in(c: &Config, material: &[Material], x: i64, y: u32, z: u32) -> bool {
+    if c.topology.wraps_z() {
+        return true;
+    }
     (0..z).all(|near| match skyline(c, material, x, near) {
         Some(top) => top as i32 <= y as i32 + allowed_drop(z - near),
         None => true,
@@ -430,7 +438,8 @@ fn skyline(c: &Config, material: &[Material], x: i64, z: u32) -> Option<u32> {
         .find(|&y| material[c.index(x, y, z)].is_solid())
 }
 
-/// The six face neighbours, `x` wrapped, `y` and `z` clipped to the world.
+/// The six face neighbours, `x` wrapped, `y` clipped to the world, `z` clipped on a ring and
+/// wrapped on a torus.
 fn neighbours(c: &Config, i: usize) -> Vec<usize> {
     let (x, y, z) = c.coords(i);
     let x = x as i64;
@@ -441,11 +450,10 @@ fn neighbours(c: &Config, i: usize) -> Vec<usize> {
     if y + 1 < c.height {
         out.push(c.index(x, y + 1, z));
     }
-    if z > 0 {
-        out.push(c.index(x, y, z - 1));
-    }
-    if z + 1 < c.depth {
-        out.push(c.index(x, y, z + 1));
+    for nz in [i64::from(z) - 1, i64::from(z) + 1] {
+        if let Some(nb) = c.index_at(x, y, nz) {
+            out.push(nb);
+        }
     }
     out
 }
@@ -528,7 +536,7 @@ fn scan(c: &Config, material: &[Material], clearance_m: f64) -> Vec<Hollow> {
         let mut meets_front = false;
         for &i in &body {
             let (x, y, z) = c.coords(i);
-            if z == 0 {
+            if z == 0 && !c.topology.wraps_z() {
                 meets_front = true;
             }
             // A mouth: a face that opens onto the sky's own air.

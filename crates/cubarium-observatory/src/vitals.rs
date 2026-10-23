@@ -622,9 +622,7 @@ impl Recorder {
             })
             .collect();
         drop(kin);
-        // WRAP-MERGE: the animal layer's readout takes the x period here; once WRAP-FAUNA's
-        // `impl Into<WrapM>` lands, pass `self.wrap` whole so a torus's z seam counts.
-        let (now, ring_m, voxel_m) = (fauna.view().tick, self.wrap.x_m, self.voxel_m);
+        let (now, wrap, voxel_m) = (fauna.view().tick, self.wrap, self.voxel_m);
         for (a, kin_m) in fauna.view().animals.iter().zip(kin_m) {
             let row = query::animal_row(fauna, a);
             let t = self.tracks.get_mut(&a.id).expect("observe before sample");
@@ -635,7 +633,7 @@ impl Recorder {
             let fleeing = steer == Some(Steer::Flee) || percept.is_some_and(|p| p.vigil.hunkered);
             if t.fled == Some(false) && fleeing {
                 let threat_m = voxel_m.zip(percept).and_then(|(vm, p)| {
-                    let th = cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), a, p, now, ring_m, vm);
+                    let th = cubarium_voxel_fauna::vigil::threat_readout(fauna.config(), a, p, now, wrap, vm);
                     th.iter().find(|t| t.2).or(th.first()).map(|t| t.1)
                 });
                 t.row.flee_sample(t.fled, fleeing, threat_m);

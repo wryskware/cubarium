@@ -143,12 +143,11 @@ fn pack_window_sums_physical_sizes_after_demand_rescaling() {
     // A mixed fixture makes each participant's own demand scale observable.
     let i = fauna.animals().binary_search_by_key(&hid, |a| a.id).unwrap();
     let view = world.view();
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let before = crate::pack::window_body(&fauna, i, ring);
+    let before = crate::pack::window_body(&fauna, i, view.config.wrap_m());
     close(before, get(&fauna, hid).body + get(&fauna, pid).body);
     for f in [Founder::Chorister, Founder::Browser] {
         rescale(&mut fauna, f, 5.0);
-        close(crate::pack::window_body(&fauna, i, ring), before);
+        close(crate::pack::window_body(&fauna, i, view.config.wrap_m()), before);
     }
 }
 

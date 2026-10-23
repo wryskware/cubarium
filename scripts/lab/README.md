@@ -69,8 +69,7 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
   signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
   refused at submit.
-- **One GPU task at a time** per GPU slot (`gpus` in a host's inventory; 1 on the desktop), with the
-  GPU lane as below.
+- **Exclusive GPU tasks by default**, with opt-in sharing on the 5090 as below.
 - **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
   (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
   `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
@@ -87,3 +86,18 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
   watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
   prints a `gpu: HELD` line. `lab gpu resume [HOST]` reopens the lane (every held host by default).
+
+For work that does not need clean timing, set `gpu = true` (or `"5090"`),
+`gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack
+up to `[hosts.desktop] gpu_share_max` (default 3) if their combined declared peaks plus a
+3 GiB reserve fit current free VRAM (conservatively counting already-allocated peaks too).
+Paused/frozen tasks retain budgets. Old specs remain exclusive; an eligible exclusive task
+at the head of priority/FIFO order blocks later shared starts. CPU/memory limits still apply.
+The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd units.
+`lab status` shows shared tasks and budgets. `lab share JOB --vram N` updates pending 5090
+tasks and future defaults; running tasks retain settings, and already-launching tasks cause
+refusal (see `lab events`).
+
+After merging into the main checkout, run `systemctl --user restart labd.service`:
+the installed daemon runs from that checkout. Running task units survive and are reattached;
+compare `lab status` before and after. Sharing controls need no further restart.

@@ -236,7 +236,7 @@ fn a_kill_is_eaten_until_sated_or_the_carcass_is_gone() {
     let cfg = fauna.config.hunt;
     let ring = 48.0 * VOXEL_M;
     assert!(
-        animal(&fauna, lj).hunt.is_productive(&cfg, kill_xz.0, kill_xz.1, fauna.tick, ring),
+        animal(&fauna, lj).hunt.is_productive(&cfg, kill_xz.0, kill_xz.1, fauna.tick, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)),
         "the kill's place is remembered productive"
     );
 }
@@ -394,14 +394,14 @@ fn a_remembered_kill_makes_its_patch_preferred() {
     let h = hunter(&fauna);
     let ring = 48.0 * VOXEL_M;
     let near = |(x, z): (f64, f64), (tx, tz): (f64, f64)| {
-        let (dx, dz) = crate::pose::wrapped_delta(x, z, tx, tz, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(x, z, tx, tz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         (dx * dx + dz * dz).sqrt() <= 1.0
     };
     let first = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(first, q), "with nothing remembered it takes the nearer patch: {first:?}");
     let until = fauna.tick + 1_000_000;
     let tick = fauna.tick;
-    fauna.body_mut(fauna.animals()[i].id).hunt.remember_productive(&hunt, p.0, p.1, tick, until, ring);
+    fauna.body_mut(fauna.animals()[i].id).hunt.remember_productive(&hunt, p.0, p.1, tick, until, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     let second = fauna.lane(|cx| crate::hunt::choose_patch(cx, i, &world.view(), &flora.view(), &h));
     assert!(near(second, p), "with a kill remembered there it takes P: {second:?}");
 }
@@ -489,7 +489,7 @@ fn a_hungry_veilhound_pack_does_not_wait_on_its_own_members() {
             if a.founder_state.held.feed > 0.0 {
                 fed_holds += 1;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(start[k].0, start[k].1, a.pose.x, a.pose.z, 48.0 * VOXEL_M);
+            let (dx, dz) = crate::pose::wrapped_delta(start[k].0, start[k].1, a.pose.x, a.pose.z, cubarium_voxel::WrapM::ring(48.0 * VOXEL_M, f64::INFINITY));
             walked = walked.max((dx * dx + dz * dz).sqrt());
         }
     }

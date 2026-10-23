@@ -798,7 +798,7 @@ pub(crate) fn seed_pre_rolled_watched(
         .max(1.0) as u32;
     let fractions = founding.founder_wood_fractions;
     let log_organic = founding.founder_log_organic;
-    let width = world.config().width;
+    let wrap = world.config().wrap();
     let voxel_m = world.config().voxel_m;
     let mut taken: Vec<Site> = Vec::new();
     // The lake, read once: a species that needs standing water is offered only its banks.
@@ -844,7 +844,7 @@ pub(crate) fn seed_pre_rolled_watched(
             .min(cap)
             .min(pool.len());
         let wood_max = sc.wood_max;
-        for (i, site) in colonies(&pool, want, patch_size, spacing, width, rise)
+        for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
             .into_iter()
             .enumerate()
         {
@@ -874,7 +874,7 @@ pub(crate) fn seed_pre_rolled_watched(
                     site,
                     &sc,
                     wood,
-                    width,
+                    wrap,
                     voxel_m,
                     founding.founder_canopy_shade,
                 );
@@ -963,7 +963,7 @@ pub(crate) fn seed_pre_rolled_watched(
     let dark_pool: Vec<Site> = dark_pool.into_iter().map(|d| d.0).collect();
     let dark_want = ((sc.dark_founder_share.clamp(0.0, 1.0) * want as f64).round() as usize)
         .min(dark_pool.len());
-    for (i, site) in colonies(&dark_pool, dark_want, patch_size, spacing, width, rise)
+    for (i, site) in colonies(&dark_pool, dark_want, patch_size, spacing, wrap, rise)
         .into_iter()
         .enumerate()
     {
@@ -999,7 +999,7 @@ pub(crate) fn seed_pre_rolled_watched(
     }
     pool.retain(|s| !taken_fungus.contains(s));
     let want = want.saturating_sub(seeded.dark_glowcaps).min(pool.len());
-    for (i, site) in colonies(&pool, want, patch_size, spacing, width, rise)
+    for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
         .into_iter()
         .enumerate()
     {
@@ -1202,8 +1202,10 @@ pub(crate) fn terrain_food_refusal(
         let room = body.headroom_voxels(world.config().voxel_m);
         let body_faces: Vec<usize> = sites.iter().enumerate().filter_map(|(i, s)| {
             let z = (f64::from(s.z) + 0.5) * world.config().voxel_m;
-            (z >= radius && z <= f64::from(world.config().depth) * world.config().voxel_m - radius
-                && has_headroom(&view, i64::from(s.x), s.y, s.z, room)).then_some(i)
+            // Clear of a ring's front and back by the footprint; a torus has neither.
+            let inside = world.config().topology.wraps_z()
+                || (z >= radius && z <= f64::from(world.config().depth) * world.config().voxel_m - radius);
+            (inside && has_headroom(&view, i64::from(s.x), s.y, s.z, room)).then_some(i)
         }).collect();
         let foods: Vec<Species> = PRODUCERS.into_iter().chain([Species::Glowcap]).filter(|&species| {
             let sc = layers.flora.species(species);
@@ -1701,11 +1703,12 @@ fn fruit_sources(view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<(f64, f64)> {
 fn near_nectar(view: &VoxelView<'_>, sources: &[(f64, f64)], site: Site, reach: f64) -> bool {
     let v = view.config.voxel_m;
     let ring = f64::from(view.config.width) * v;
+    let zring = view.config.wrap_m().z_m;
     let (x, z) = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
     sources.iter().any(|&(sx, sz)| {
         let dx = (x - sx).rem_euclid(ring);
         let dx = dx.min(ring - dx);
-        (dx * dx + (z - sz).powi(2)).sqrt() <= reach
+        (dx * dx + axis_gap(z, sz, zring).powi(2)).sqrt() <= reach
     })
 }
 
@@ -1901,13 +1904,14 @@ fn nearest_food_faces(
 fn sort_near_sources(pool: &mut [Site], world: &World, sources: &[(f64, f64)]) {
     let v = world.config().voxel_m;
     let width = f64::from(world.config().width) * v;
+    let zring = world.config().wrap_m().z_m;
     let distance = |s: Site| {
         sources
             .iter()
             .map(|&(x, z)| {
                 let dx = ((f64::from(s.x) + 0.5) * v - x).abs();
                 let dx = dx.min((width - dx).abs());
-                let dz = (f64::from(s.z) + 0.5) * v - z;
+                let dz = axis_gap((f64::from(s.z) + 0.5) * v, z, zring);
                 dx * dx + dz * dz
             })
             .fold(f64::INFINITY, f64::min)
@@ -2612,10 +2616,8 @@ fn found_packs(
         !wet(s)
             && (-reach..=reach).all(|dx| {
                 (-reach..=reach).all(|dz| {
-                    let z = i64::from(s.z) + dz;
-                    z < 0
-                        || z >= i64::from(view.config.depth)
-                        || has_headroom(&view, i64::from(s.x) + dx, s.y, z as u32, room)
+                    // Across a torus's seam; past a ring's walls nothing roofs it.
+                    view.config.wrap().z(i64::from(s.z) + dz).is_none_or(|z| has_headroom(&view, i64::from(s.x) + dx, s.y, z, room))
                 })
             })
     };
@@ -2635,12 +2637,15 @@ fn found_packs(
     if faces.is_empty() {
         return Err("the prey components have no dry face it fits on".to_string());
     }
+    // Den spacing and the den search read a distance (round the ring in x, and across a
+    // torus's seam in z), never an x interval.
+    let zring = view.config.wrap_m().z_m;
     let dist = |a: Site, b: Site| {
         let (ax, az) = cubarium_voxel_fauna::pack_centre(a, v);
         let (bx, bz) = cubarium_voxel_fauna::pack_centre(b, v);
         let dx = (bx - ax).rem_euclid(ring);
         let dx = dx.min(ring - dx);
-        (dx * dx + (bz - az).powi(2)).sqrt()
+        (dx * dx + axis_gap(bz, az, zring).powi(2)).sqrt()
     };
     // A den must itself be on the range's walking component, with a dry footprint.
     // Rank its actual shelter, rather than roof thickness or proximity to an arbitrary
@@ -2969,11 +2974,10 @@ fn lake_margin(view: &VoxelView<'_>, lake: &[bool], site: Site) -> bool {
         return true;
     }
     for (dx, dz) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-        let z = i64::from(site.z) + dz;
-        if z < 0 || z >= i64::from(c.depth) {
+        let Some(nz) = c.wrap().z(i64::from(site.z) + dz) else {
             continue;
-        }
-        let (nx, nz) = (x + dx, z as u32);
+        };
+        let nx = x + dx;
         if let Some(y) = (0..=site.y).rev().find(|&y| view.is_support(nx, y, nz))
             && wet(nx, y, nz)
         {
@@ -3018,7 +3022,7 @@ fn shade_under(
     at: Site,
     sc: &SpeciesConfig,
     wood: f64,
-    width: u32,
+    wrap: cubarium_voxel::Wrap,
     voxel_m: f64,
     shade: f64,
 ) {
@@ -3028,8 +3032,8 @@ fn shade_under(
         if s.y > top {
             continue;
         }
-        let dx = f64::from(wrapped(s.x, at.x, width));
-        let dz = f64::from(s.z.abs_diff(at.z));
+        let dx = f64::from(wrapped(s.x, at.x, wrap.width));
+        let dz = f64::from(z_apart(s.z, at.z, wrap));
         if dx * dx + dz * dz <= radius * radius {
             sky[i] *= 1.0 - shade;
         }
@@ -3047,6 +3051,23 @@ fn index_of(sites: &[Site], site: Site) -> Option<usize> {
 fn wrapped(a: u32, b: u32, width: u32) -> u32 {
     let d = a.abs_diff(b);
     d.min(width.saturating_sub(d))
+}
+
+/// WRAP-FAUNA: how many rows apart `a` and `b` are: the shorter way round a torus, straight
+/// across a ring.
+fn z_apart(a: u32, b: u32, wrap: cubarium_voxel::Wrap) -> u32 {
+    if wrap.wrap_z { wrapped(a, b, wrap.depth) } else { a.abs_diff(b) }
+}
+
+/// WRAP-FAUNA: `|a - b|` in metres the shorter way round an axis `period` metres round
+/// (0: straight across, signed), as the ring's `x` is measured here.
+fn axis_gap(a: f64, b: f64, period: f64) -> f64 {
+    if period > 0.0 {
+        let d = (a - b).rem_euclid(period);
+        d.min(period - d)
+    } else {
+        a - b
+    }
 }
 
 /// A fixed stride sample of `want` items out of `pool`: the whole pool spread over, never
@@ -3069,9 +3090,10 @@ fn colonies(
     want: usize,
     patch_size: usize,
     spacing: u32,
-    width: u32,
+    wrap: cubarium_voxel::Wrap,
     rise: u32,
 ) -> Vec<Site> {
+    let width = wrap.width;
     let count = want.min(pool.len());
     if count == 0 {
         return Vec::new();
@@ -3086,7 +3108,7 @@ fn colonies(
         if taken[i]
             || anchors
                 .iter()
-                .any(|a| wrapped(a.x, anchor.x, width) + a.z.abs_diff(anchor.z) < spacing)
+                .any(|a| wrapped(a.x, anchor.x, width) + z_apart(a.z, anchor.z, wrap) < spacing)
         {
             continue;
         }
@@ -3107,7 +3129,7 @@ fn colonies(
                     continue;
                 }
                 let dx = wrapped(other.x, here.x, width);
-                let dz = other.z.abs_diff(here.z);
+                let dz = z_apart(other.z, here.z, wrap);
                 if dx + dz == 1 && other.y.abs_diff(here.y) <= rise {
                     taken[j] = true;
                     queue.push(j);
@@ -3144,6 +3166,26 @@ mod tests {
         assert!(wider[Founder::Browser.index()] > at_reference[Founder::Browser.index()]);
     }
 
+    /// WRAP-FAUNA: on a torus a colony grows across the z seam as across the x seam, and an
+    /// anchor's spacing is measured the short way across it; on a ring the first and last rows
+    /// are the depth apart.
+    #[test]
+    fn a_colony_grows_across_the_z_seam_on_a_torus_and_not_on_a_ring() {
+        let d = 10u32;
+        let at = |z| Site { x: 3, y: 2, z };
+        let pool = [at(0), at(d - 1), at(d - 2)];
+        // A spacing past the depth: one anchor only, so what is taken is its colony alone.
+        let torus = colonies(&pool, 3, 3, d + 1, cubarium_voxel::Wrap::torus(16, d), 2);
+        assert_eq!(torus.len(), 3, "one colony of three, grown across the z seam: {torus:?}");
+        let ring = colonies(&pool, 3, 3, d + 1, cubarium_voxel::Wrap::ring(16, d), 2);
+        assert_eq!(ring, vec![at(0)], "the ring's rows 0 and d - 1 do not touch");
+        // Spacing: rows 1 and d - 2 are three apart across the seam, under a spacing of 4.
+        let spaced = colonies(&[at(1), at(d - 2)], 2, 1, 4, cubarium_voxel::Wrap::torus(16, d), 2);
+        assert_eq!(spaced.len(), 1, "a second anchor three rows away across the seam is too close: {spaced:?}");
+        let spaced = colonies(&[at(1), at(d - 2)], 2, 1, 4, cubarium_voxel::Wrap::ring(16, d), 2);
+        assert_eq!(spaced.len(), 2, "on a ring they are the depth less three apart: {spaced:?}");
+    }
+
     /// A colony grows over the connected suitable faces around its own anchor, wrapping
     /// the seam, and a second anchor keeps its distance.
     #[test]
@@ -3151,7 +3193,7 @@ mod tests {
         let at = |x, y| Site { x, y, z: 1 };
         // Four faces in a row across the seam (15, 0, 1) plus one far away and high.
         let pool = [at(0, 2), at(1, 2), at(8, 9), at(15, 2)];
-        let patch = colonies(&pool, 3, 3, 4, 16, 2);
+        let patch = colonies(&pool, 3, 3, 4, cubarium_voxel::Wrap::ring(16, 4), 2);
         assert_eq!(
             patch.len(),
             3,
@@ -3166,7 +3208,7 @@ mod tests {
             "it did not jump the gap: {patch:?}"
         );
         // Room for two anchors once the spacing allows it.
-        let two = colonies(&pool, 2, 1, 4, 16, 2);
+        let two = colonies(&pool, 2, 1, 4, cubarium_voxel::Wrap::ring(16, 4), 2);
         assert_eq!(two.len(), 2);
         assert!(two.contains(&at(8, 9)), "the far face is its own patch");
     }
