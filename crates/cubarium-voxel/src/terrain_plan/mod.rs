@@ -16,6 +16,7 @@ mod channel;
 pub mod fields;
 pub mod finish;
 mod rows;
+pub mod ridge;
 pub mod scarp;
 
 use crate::{Config, Erosion, Water};
@@ -169,6 +170,8 @@ impl Default for Streams {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub plan: MacroPlan,
+    /// Optional P3 graph author; lengths are in metres.
+    pub ridge: Option<ridge::RidgeRecipe>,
     /// Optional organic scarp layout; downstream processing is shared.
     pub scarp: Option<scarp::ScarpRecipe>,
     pub fields: fields::Settings,
@@ -208,6 +211,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plan: MacroPlan::default(),
+            ridge: None,
             scarp: None,
             fields: fields::Settings::default(),
             erosion: Erosion {
@@ -242,11 +246,12 @@ impl Settings {
     /// Resolve only the layout stream. Recipe workers can replace this with their own
     /// `layout(config, streams) -> MacroPlan`; downstream stages consume no layout RNG.
     pub fn layout(&self, c: &Config) -> MacroPlan {
-        let mut p = self.scarp.as_ref().map_or_else(
-            || self.plan.clone(),
-            |recipe| recipe.layout(c, &self.streams),
-        );
-        if self.scarp.is_some() {
+        let mut p = match (&self.ridge, &self.scarp) {
+            (Some(ridge), _) => ridge.layout(c, &self.streams),
+            (None, Some(scarp)) => scarp.layout(c, &self.streams),
+            (None, None) => self.plan.clone(),
+        };
+        if self.ridge.is_some() || self.scarp.is_some() {
             p.origin_m = self.plan.origin_m;
         }
         if self.random_translation {
@@ -269,6 +274,7 @@ impl Settings {
         crate::registry::world()
             .check(&table)
             .map_err(anyhow::Error::msg)?;
+        if let Some(r) = &self.ridge { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
         ensure!(
             self.fields.hardness[0] <= self.fields.hardness[1],

@@ -226,6 +226,7 @@ pub(crate) fn rows() -> Vec<Row> {
     .map(|(key, unit, range, what)| {
         Row::new(format!("world.landform.planned.{key}"), unit, range, what).optional()
     })
+    .chain(super::ridge::rows())
     .chain(super::scarp::rows())
     .collect()
 }
