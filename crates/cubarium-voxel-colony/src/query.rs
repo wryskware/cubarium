@@ -71,8 +71,13 @@ pub enum ColonyEdit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>,
     },
-    /// Dev: spawn `n` colonists round `at` (metres).
-    Spawn { at: [f64; 3], n: u32 },
+    /// Dev: land `n` colonists round `at` (metres), with their store and its provisions
+    /// (LANDING-PROVISIONS); none: the landing party knob (`fauna.settlement.landing.party`).
+    Spawn {
+        at: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        n: Option<u32>,
+    },
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
 }

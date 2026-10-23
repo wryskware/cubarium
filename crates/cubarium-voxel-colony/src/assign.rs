@@ -114,6 +114,9 @@ struct Candidate {
     goal: Goal,
     reservation: Reservation,
     claim: Target,
+    /// LANDING-PROVISIONS: food work (a hunt, a butcher, a fruit gather, a haul of food): the
+    /// way a hungry colonist with no food store in reach eats ([`feeds`]).
+    feeds: bool,
 }
 
 /// What the pass did (the boundary's record).
@@ -330,7 +333,11 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         }
         // J-GATHER: the body's needs first (eat from a store, sleep in a shelter, or stay idle
         // so its own rules feed or rest it).
-        match crate::jobs::eat::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
+        // LANDING-PROVISIONS (the trap fix): hungry with no food store in reach, it does not
+        // idle: food work is its way of eating (a hunt, a butcher, a fruit gather, a haul of
+        // food: the food reaches a store, and the need pass then sends it there to eat). Other
+        // work stays closed while the need holds; danger still weighs the food offers.
+        let food_only = match crate::jobs::eat::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
             crate::jobs::eat::Need::Job(job) => {
                 why.tending.insert(k);
                 let generation = seats[k].job.generation.wrapping_add(1);
@@ -338,15 +345,13 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 out.jobs += 1;
                 continue;
             }
-            crate::jobs::eat::Need::Body => {
-                why.tending.insert(k);
-                out.idle += 1;
-                continue;
-            }
-            crate::jobs::eat::Need::Free => {}
+            crate::jobs::eat::Need::Body => true,
+            crate::jobs::eat::Need::Free => false,
+        };
+        if !food_only {
+            why.searched = true;
         }
-        why.searched = true;
-        let mut cands = candidates(f, state, routes, &field, seat, w, d, why);
+        let mut cands = candidates(f, state, routes, &field, seat, w, d, why, food_only);
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
         for why in failures { note(state, why, f.tick); }
         // BRUSH-REASON: an order another colonist's job names is not free for this one.
@@ -388,7 +393,12 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             };
             let Some((dots, quarry)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, &seats[k].body, &d.kind))) else { continue };
             let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
-            let burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m, quarry);
+            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.ring_m, quarry);
+            // LANDING-PROVISIONS: hunger refuses other work, never food work (it is how the
+            // hungry eat); danger and tiredness weigh as ever.
+            if c.feeds {
+                burdens.hunger = 0.0;
+            }
             match crate::offer::weigh(&orders, f.config, &seats[k].body, dots, burdens) {
                 None => {
                     chosen = Some(ci);
@@ -403,6 +413,10 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             }
         }
         let Some(ci) = chosen else {
+            if food_only {
+                // No food work it takes: its body's own rules see to it, as before.
+                why.tending.insert(k);
+            }
             out.idle += 1;
             continue;
         };
@@ -460,12 +474,16 @@ fn assignment_reason(why: Blocked) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, w: u32, d: u32, why: &mut PassReasons) -> Vec<Candidate> {
+fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, w: u32, d: u32, why: &mut PassReasons, food_only: bool) -> Vec<Candidate> {
     let mut out = Vec::new();
     let reach = f.knobs.reach_m;
     if JobKind::Haul.ready() && seat.carry.load.is_none() {
         for item in &state.items.0 {
             if state.claims.holder(crate::assign::Target::Item(item.stock.id)).is_some() {
+                continue;
+            }
+            let food = edible_item(item.stock.stock.item());
+            if food_only && !food {
                 continue;
             }
             let (items, measure) = (item.stock.stock.qty(), item.stock.stock.measure());
@@ -513,6 +531,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 goal: Goal { key: GoalKey::Item(item.stock.id), at: item.at, reach_m: reach },
                 reservation,
                 claim: Target::Item(item.stock.id),
+                feeds: food,
             });
         }
     }
@@ -526,6 +545,8 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         let kind = job_kind(&des.kind);
         // Dump designations are destinations for dig/haul, never empty-handed work.
         if matches!(des.kind, DesignationKind::Dump { .. }) { continue; }
+        let food = feeds(f, state, routes, &des.kind, seat);
+        if food_only && !food { continue; }
         if let DesignationKind::Dig { cells } = &des.kind {
             let frozen = crate::boundary::Frozen { cx: f, state, routes };
             if crate::jobs::dig::backlog_full(&frozen, cells) {
@@ -565,6 +586,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             goal,
             reservation: Reservation::default(),
             claim: Target::Designation(id),
+            feeds: food,
         });
     }
     if no_stand {
@@ -665,6 +687,23 @@ fn output_gate(
         }
     }
     Ok(())
+}
+
+/// Whether an item of `item` is food a gut takes (fruit, meat, a meal).
+fn edible_item(item: crate::stock::Item) -> bool {
+    use crate::stock::Item;
+    matches!(item, Item::Fruit | Item::Meat | Item::Meal)
+}
+
+/// **LANDING-PROVISIONS: whether an order of `kind` is food work** for `seat`: a hunt or a
+/// butcher (meat), or a gather whose trip for it is fruit (`jobs::gather::fruit_trip`; dead wood
+/// is not food).
+pub(crate) fn feeds(f: &Ctx<'_>, state: &ColonyState, routes: &RouteCache, kind: &DesignationKind, seat: &Seat) -> bool {
+    match kind {
+        DesignationKind::Hunt { .. } | DesignationKind::Butcher { .. } => true,
+        DesignationKind::Gather { .. } => crate::jobs::gather::fruit_trip(f, state, routes, kind, seat),
+        _ => false,
+    }
 }
 
 /// The job kind that works a designation of `kind`.

@@ -91,7 +91,7 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_blueprint.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Store, at: [140, 41, 96], face: up, wall: None } })?;
     write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0], wall: None } })?;
     write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
-    write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: 6 } })?;
+    write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: Some(6) } })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
     // ORDERS-SIM-A: a drag with dots set, and the wheel on an order.
     write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 41] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;

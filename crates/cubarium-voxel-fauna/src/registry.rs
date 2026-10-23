@@ -862,6 +862,8 @@ fn knob_rows() -> Vec<Row> {
         s("gather.carry_body_fraction", "x body", pos, "COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body"),
         s("gather.wood_yield", "fraction", nonneg, "COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield)"),
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
+        s("landing.party", "colonists", pos, "LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3)"),
+        s("landing.provisions_days", "world days", nonneg, "LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep"),
     ]);
     // `fauna.settlement.orders.*` (ORDERS-SIM-A): orders are offers, laid by drones. Interim.
     rows.extend([

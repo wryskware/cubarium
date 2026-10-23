@@ -8,8 +8,10 @@
 //!
 //! **Needs come first** ([`need`], called from the serial assignment pass for each idle,
 //! awake, standing colonist): hungry with a reachable store holding food → an eat job; hungry
-//! with none → stay idle ([`Need::Body`]); not hungry → the sleep job's turn
-//! ([`crate::jobs::sleep::need`]), then work.
+//! with none → [`Need::Body`]: LANDING-PROVISIONS, it takes food work (a hunt, a butcher, a
+//! fruit gather, a haul of food; danger still weighs the offer) as its way of eating, and other
+//! work stays closed; with no food work it takes, it stays idle; not hungry → the sleep job's
+//! turn ([`crate::jobs::sleep::need`]), then work.
 //!
 //! The machine:
 //! 1. **`SeekingFood`**: travel to the store along the route, holding the body's actions with
