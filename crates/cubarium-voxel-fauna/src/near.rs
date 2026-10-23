@@ -28,10 +28,26 @@ fn off_band(f: Face, v: f64, lo: f64, hi: f64) -> bool {
     y < lo || y > hi
 }
 
-/// Face `f`'s distance across the plane from `(px, pz)`, metres (`x` wraps on `ring`).
-fn plane_distance(f: Face, v: f64, px: f64, pz: f64, ring: f64) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(px, pz, (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, ring);
-    (dx * dx + dz * dz).sqrt()
+/// Face `f`'s distance across the plane from `(px, pz)`, metres (`x` wraps, and `z` on a
+/// torus: `wrap`).
+fn plane_distance(f: Face, v: f64, px: f64, pz: f64, wrap: cubarium_voxel::WrapM) -> f64 {
+    wrap.dist2((px, pz), ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v)).sqrt()
+}
+
+/// **WRAP-FAUNA: the least distance along one axis from `p` to the middle of any column of
+/// wall cell `k`** (its columns `k · WALL_CELL ..` up to the edge of the map, `n` columns, so
+/// the seam's cell may be partial), metres: round the axis where `period` (metres) wraps it,
+/// straight across where it is 0. An axis under three cells across bounds nothing when it
+/// wraps (an arc of a cell is then no longer shorter than half of it).
+fn cell_bound(k: u32, n: u32, cells: u32, v: f64, p: f64, period: f64) -> f64 {
+    if period > 0.0 && cells < 3 {
+        return 0.0;
+    }
+    let (a, b) = (k * WALL_CELL, ((k + 1) * WALL_CELL).min(n) - 1);
+    let mid = (0.5 * f64::from(a + b) + 0.5) * v;
+    let half = 0.5 * f64::from(b - a) * v;
+    let d = if period > 0.0 { cubarium_voxel::WrapM::ring(period, 0.0).delta((p, 0.0), (mid, 0.0)).0 } else { p - mid };
+    (d.abs() - half).max(0.0)
 }
 
 /// The `n` nearest of `found` by [`by_distance`], nearest first.
@@ -67,28 +83,12 @@ pub(crate) fn nearest_wall_faces(c: &Config, fv: &FloraView<'_>, px: f64, pz: f6
 #[allow(clippy::too_many_arguments)]
 fn nearest_wall_faces_cells(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo: f64, hi: f64, reach: f64, n: usize) -> Vec<(f64, Face)> {
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let wrap = c.wrap_m();
     let (cells_x, cells_z) = (c.width.div_ceil(WALL_CELL), c.depth.div_ceil(WALL_CELL));
     // Per cell along an axis: the least distance from the point to the middle of any column
-    // in it (its columns `k · WALL_CELL ..` up to the edge of the map), metres. Across `x` on
-    // the ring; a map under three cells across bounds nothing in `x` (an arc of a cell is
-    // then no longer shorter than half the ring).
-    let bound_x = |k: u32| -> f64 {
-        if cells_x < 3 {
-            return 0.0;
-        }
-        let (a, b) = (k * WALL_CELL, ((k + 1) * WALL_CELL).min(c.width) - 1);
-        let mid = (0.5 * f64::from(a + b) + 0.5) * v;
-        let half = 0.5 * f64::from(b - a) * v;
-        let (dx, _) = crate::pose::wrapped_delta(px, pz, mid, pz, ring);
-        (dx.abs() - half).max(0.0)
-    };
-    let bound_z = |k: u32| -> f64 {
-        let (a, b) = (k * WALL_CELL, ((k + 1) * WALL_CELL).min(c.depth) - 1);
-        let mid = (0.5 * f64::from(a + b) + 0.5) * v;
-        let half = 0.5 * f64::from(b - a) * v;
-        ((pz - mid).abs() - half).max(0.0)
-    };
+    // in it, metres ([`cell_bound`]): round the ring in `x`, and in `z` on a torus.
+    let bound_x = |k: u32| cell_bound(k, c.width, cells_x, v, px, wrap.x_m);
+    let bound_z = |k: u32| cell_bound(k, c.depth, cells_z, v, pz, wrap.z_m);
     let xs: Vec<(u32, f64)> = (0..cells_x).map(|k| (k, bound_x(k))).filter(|&(_, b)| !(b - BOUND_EPS_M > reach)).collect();
     let zs: Vec<(u32, f64)> = (0..cells_z).map(|k| (k, bound_z(k))).filter(|&(_, b)| !(b - BOUND_EPS_M > reach)).collect();
     let mut cells: Vec<(f64, u32, u32)> = Vec::with_capacity(xs.len() * zs.len());
@@ -114,7 +114,7 @@ fn nearest_wall_faces_cells(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo
             if off_band(f, v, lo, hi) {
                 continue;
             }
-            let d = plane_distance(f, v, px, pz, ring);
+            let d = plane_distance(f, v, px, pz, wrap);
             if d <= reach {
                 found.push((d, f));
             }
@@ -137,6 +137,7 @@ fn nearest_wall_faces_cells(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo
 pub(crate) fn nearest_wall_faces_scan(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo: f64, hi: f64, reach: f64, n: usize) -> Vec<(f64, Face)> {
     let v = c.voxel_m;
     let ring = f64::from(c.width) * v;
+    let wrap = c.wrap_m();
     let found: Vec<(f64, Face)> = fv
         .cover
         .wall_faces_in_columns(move |x| {
@@ -149,7 +150,7 @@ pub(crate) fn nearest_wall_faces_scan(c: &Config, fv: &FloraView<'_>, px: f64, p
             if off_band(f, v, lo, hi) {
                 return None;
             }
-            let d = plane_distance(f, v, px, pz, ring);
+            let d = plane_distance(f, v, px, pz, wrap);
             (d <= reach).then_some((d, f))
         })
         .collect();
