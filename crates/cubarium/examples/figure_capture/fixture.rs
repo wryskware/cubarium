@@ -82,8 +82,7 @@ pub fn draw_angle(
     anyhow::ensure!(paints.len() * 3 <= 255, "fixture palette too large");
     let stamp_glyph = if glyph == 0 { 1 } else { glyph };
     renderer.stage([1; 6], |s| {
-        s.voxels.fill(VoxelTexel::default());
-        s.carried.full = true;
+        let voxels = cubarium_gpu::voxel::whole_volume(s.voxels, params.voxel_count(), s.carried);
         s.roof.fill(0);
         s.sky.fill(255);
         s.canopy.fill(0);
@@ -100,7 +99,7 @@ pub fn draw_angle(
                     anchor[2] + dz,
                 );
                 let at = ((z as u32 * params.height + y as u32) * params.width + x as u32) as usize;
-                s.voxels[at] =
+                voxels[at] =
                     VoxelTexel::pack_glyph(0, 5, stamp_glyph, 0.0, true, 0.0, entries[i] as u8);
             }
         }
