@@ -495,6 +495,34 @@ pub struct Crop {
     pub to_make: f64,
 }
 
+/// **What a stand's crop looks like** ([`Stand::crop_look`], BLOOMCROWN-FRUIT): the stage a
+/// renderer draws, read-only from the crop's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropStage {
+    /// No crop and no rest: a stand that has not cropped yet (or a species that makes none),
+    /// and the one plant tick between a rest's end and the next flowering.
+    Bare,
+    /// The flowers are open ([`CropPhase::Flower`]).
+    Flower,
+    /// The crop has set and is still making fruit ([`Crop::to_make`] > 0).
+    Swelling,
+    /// The set is made and fruit hangs: ripe until it is eaten out or falls.
+    Ripe,
+    /// The crop is over (fallen or eaten out) and the stand rests ([`Stand::fruit_rest_s`]).
+    Spent,
+}
+
+/// [`Stand::crop_look`]: the stage, the fruit hanging and the crop's set size, each a share
+/// of the species' [`SpeciesConfig::fruit_cap`] (0 for a species with no cap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropLook {
+    pub stage: CropStage,
+    /// Fruit hanging ÷ `fruit_cap`.
+    pub fill: f64,
+    /// The crop's set (hanging + still to make) ÷ `fruit_cap`: where `fill` is heading.
+    pub set: f64,
+}
+
 /// A runner daughter's tie to the parent that feeds it ([`Stand::support`]): the parent's
 /// id and site, so the parent is found by the stands' own key and checked by its id, and
 /// the seconds of support left.
@@ -506,6 +534,21 @@ pub struct Support {
 }
 
 impl Stand {
+    /// **The crop as a renderer reads it** (BLOOMCROWN-FRUIT): its [`CropStage`] and the fruit
+    /// hanging and set as shares of `sc.fruit_cap` (`sc` this stand's species' config).
+    pub fn crop_look(&self, sc: &SpeciesConfig) -> CropLook {
+        let stage = match self.crop.phase {
+            CropPhase::Flower => CropStage::Flower,
+            CropPhase::Fruit if self.crop.to_make > 0.0 => CropStage::Swelling,
+            CropPhase::Fruit => CropStage::Ripe,
+            CropPhase::Idle if self.fruit_rest_s > 0.0 => CropStage::Spent,
+            CropPhase::Idle => CropStage::Bare,
+        };
+        let of = |x: f64| if sc.fruit_cap > 0.0 { (x / sc.fruit_cap).max(0.0) } else { 0.0 };
+        let set = if self.crop.phase == CropPhase::Fruit { self.fruit + self.crop.to_make } else { 0.0 };
+        CropLook { stage, fill: of(self.fruit), set: of(set) }
+    }
+
     /// `W + P + Q`: the organic matter this stand's **tissue** holds. Not the parcel: that
     /// is paid-out material in transit, and a stand cannot live on it.
     pub fn organic(&self) -> f64 {
@@ -1437,8 +1480,9 @@ pub struct SpeciesConfig {
     /// **Fruit** (F3, the roster brief's Brief F3; predation-and-flight §3.7): organic
     /// matter an adult stand moves from its reserve into its [`Stand::fruit`] stock per
     /// second, in daylight only, until the stock reaches [`SpeciesConfig::fruit_cap`].
-    /// Zero makes none: every species but lanternberry. "Adult" is past the seedling
-    /// profile (`profile_stage >= 1`); "daylight" is the world's `life_daylight` above zero.
+    /// Zero makes none: every species but lanternberry, vaulttree and bloomcrown. "Adult" is
+    /// past the seedling profile (`profile_stage >= 1`); "daylight" is the world's
+    /// `life_daylight` above zero.
     #[serde(default)]
     pub fruit_per_s: f64,
     /// The most fruit an adult stand holds, organic units.
@@ -1460,7 +1504,8 @@ pub struct SpeciesConfig {
     /// nectar of the bush's flowers), reflect near-IR like any flower, and count the
     /// pollinators' visits; what nectar is left when they close goes back to the reserve.
     /// 0: no flowering stage — every crop sets in full at once, unpollinated (a species
-    /// that makes nectar with no flowering stage, bloomcrown, makes it all the time).
+    /// that makes nectar with no flowering stage makes it all the time; the bloomcrown did
+    /// until BLOOMCROWN-FRUIT gave it a crop).
     #[serde(default)]
     pub flower_s: f64,
     /// **What a unit of edible fruit costs the stand**, units of reserve (Wrysk
@@ -1501,6 +1546,21 @@ pub struct SpeciesConfig {
     /// the eater sees, every species but the vaulttree).
     #[serde(default)]
     pub fruit_sight_m: f64,
+    /// **BLOOMCROWN-FRUIT: nectar between flowerings**, a fraction: a species with a
+    /// flowering stage ([`SpeciesConfig::flower_s`] > 0) makes nectar while its crop is not in
+    /// flower at this share of [`SpeciesConfig::nectar_per_s`], up to this share of
+    /// [`SpeciesConfig::nectar_cap`] — a trickle that keeps nectar feeders fed between crops.
+    /// Sips at it are no pollinator visits (only open flowers count them). 0: nectar only in
+    /// flower. A species with no flowering stage makes its nectar all the time and ignores it.
+    #[serde(default)]
+    pub nectar_between_share: f64,
+    /// **BLOOMCROWN-FRUIT: fallen fruit sows its seeds**, a fraction of the fallen fruit's
+    /// organic matter: when an uneaten crop falls at [`SpeciesConfig::fruit_drop_s`], this
+    /// share of it (with that share of its mineral) lands in the seed bank of the stand's own
+    /// site as the species' seed; the rest is litter. 0: all litter (the seed of a fruit no
+    /// one ate dies in it).
+    #[serde(default)]
+    pub fruit_fall_seed_share: f64,
     /// **The night budget** (`design/ecology-timescales-2026-10-02.md` 1b): while the sun
     /// is down on the ecological clock, a photosynthetic stand's reserve funds the leaf
     /// reflush (below [`SpeciesConfig::reflush_below`]), then nectar, then fruit, out of
@@ -2094,6 +2154,8 @@ impl SpeciesConfig {
             fruit_handling: default_fruit_handling(),
             fruit_seeds_in_gut: default_fruit_seeds_in_gut(),
             fruit_sight_m: 0.0,
+            nectar_between_share: 0.0,
+            fruit_fall_seed_share: 0.0,
             // 1b: the night budget's knobs, plausible defaults (not tuned).
             night_bloom_scale: default_night_bloom_scale(),
             night_floor: default_night_floor(),
@@ -2240,6 +2302,42 @@ impl SpeciesConfig {
             nectar_per_s: 1e-4,
             nectar_cap: 0.005,
             nectar_mineral_fraction: 0.01,
+            // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
+            // swelling heart, one big fruit per plant at pineapple scale; the values are the
+            // pitch's §3, `design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, on the
+            // lanternberry's crop machine, untuned starts):
+            // - rest a mean 2 h after a crop ends (`fruit_rest_s` 7,200), then flower 1.5 h
+            //   (`flower_s` 5,400): nectar only while in flower, so the crown is no longer a
+            //   standing buffet; the cycle rest + flower + 7.5 h of fruit is ~11 h, about one
+            //   crop per 10-h year;
+            // - the set: a full crop after 3 pollinator visits, a fifth of it with none
+            //   (`pollination_visits` 3, `pollination_floor` 0.2: the plan's reading);
+            // - one fruit of 4 org (`fruit_cap`; the leaf map's 0.038 kg dry per org puts it at
+            //   ~150 g dry, ~1 kg fresh, a pineapple on a 1-m plant), swelling at 2.8e-4/s by
+            //   day (and the night scale's 0.3 of it at night): ~4 daylight hours to full;
+            // - it hangs 7.5 h from the set (`fruit_drop_s` 27,000), ripe ~2 h, then falls;
+            // - `fruit_cost` 2.0 (the vaulttree's: plates and stalk respired as overhead),
+            //   `fruit_mineral_fraction` 0.01 (the lanternberry's: energy-rich pulp);
+            // - eaten as plain fruit seen from afar (`fruit_handling` 1, `fruit_sight_m` 0); its
+            //   seeds ride an eater's gut (`fruit_seeds_in_gut`, the default true), and a fallen
+            //   fruit sows a tenth of itself as seed where it lands (`fruit_fall_seed_share`
+            //   0.1, the seedporter gut's `seeds_per_fruit_organic`, the same seed share of a
+            //   fruit). Only seedporters and colonists eat fruit (their diets).
+            fruit_rest_s: 7_200.0,
+            flower_s: 5_400.0,
+            pollination_visits: 3.0,
+            pollination_floor: 0.2,
+            fruit_cap: 4.0,
+            fruit_per_s: 2.8e-4,
+            fruit_drop_s: 27_000.0,
+            fruit_cost: 2.0,
+            fruit_mineral_fraction: 0.01,
+            fruit_handling: 1.0,
+            fruit_sight_m: 0.0,
+            fruit_fall_seed_share: 0.1,
+            // The nectar trickle between flowerings (the plan's fallback for the bellwings): off
+            // until the census A/B says the bellwings need it.
+            nectar_between_share: 0.0,
             // Foliage states (Wrysk's picks 2026-10-08; the thresholds are start values):
             // browsed below 0.66 of capacity, stripped below 0.25.
             foliage_state_below: vec![0.66, 0.25],
@@ -4212,6 +4310,27 @@ pub struct FloraLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_species")]
     pub fruit_fell: [f64; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: crops set per species**, `[unvisited, visited]`, cumulative: the
+    /// stands' share of [`FloraLedger::crops_set`] by species (vine bunches stay in the lump).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub crops_set_by: [[u64; 2]; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fruit set per species**, organic, `[unvisited, visited]`,
+    /// cumulative: the stands' share of [`FloraLedger::fruit_set`] by species.
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_set_by: [[f64; 2]; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fruit made per species**, organic, cumulative: the fruit the
+    /// stands' crops actually hung (a set the reserve could not fund makes less). Diagnostic.
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_made: [f64; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fallen fruit sown as seed per species**, organic, cumulative
+    /// ([`SpeciesConfig::fruit_fall_seed_share`]): the part of `fruit_fell` that went to the
+    /// seed bank instead of the litter (so `fruit_fell − fruit_sown` is the fruit's litter).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_sown: [f64; Species::COUNT],
     /// Organic matter the saprotrophs have withdrawn from dead wood and litter, per
     /// species, indexed by [`Species::index`]: a **diagnostic flux and not a boundary flow**, exactly like
     /// the three `propagule_*` arrays, and therefore in none of the three
