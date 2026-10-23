@@ -479,7 +479,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     out
 }
 
-/// The existing output/store gate, shared by assignment and the fell brush filter.
+/// The existing output/store gate of assignment (and of `jobs::fell::available`; the brush no longer reads it, BRUSH-TARGET).
 /// A missing route epoch or approach remains the assignment reach test's responsibility.
 pub(crate) fn output_open(
     f: &Frozen<'_>,

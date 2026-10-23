@@ -30,7 +30,19 @@ use crate::ColonyState;
 /// Whether this job plans and commits.
 pub const READY: bool = true;
 
+/// **The brush's fell target** (BRUSH-TARGET): `stand` still stands on `site` and is not a
+/// ground cover ([`cubarium_voxel_flora::SpeciesConfig::ground_cover`], the role, never a name).
+/// Target-only: no colonist, store room or route is weighed — assignment's output gate
+/// ([`crate::assign`]'s `output_open`) still decides who can take the order.
+pub fn target(flora: &Flora, stand: u64, site: Site) -> bool {
+    flora
+        .view()
+        .stand_at(site)
+        .is_some_and(|s| s.id == stand && !flora.config().species(s.species).ground_cover)
+}
+
 /// The input stands whose fell output gate accepts at least one current colonist.
+/// Not the brush's filter (that is [`target`]); a read of assignment's gate.
 /// Refreshes only derived body/route views; no orders, claims or jobs are written.
 pub fn available(
     world: &World,

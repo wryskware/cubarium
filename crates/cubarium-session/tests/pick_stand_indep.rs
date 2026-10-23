@@ -3,7 +3,7 @@
 //! hand-built world. Expectations come from the brief's requirements 2–4 (a stand target
 //! resolves by the same filters as today; a root cell's side is its wall; only a covered face
 //! is the vine; `paint` takes `stands` by the same filters) and the world's own rules (a
-//! store's room gates fell, fruit or beads gate gather), not from the implementation's output.
+//! standing non-cover stand offers fell, fruit or beads gate gather), not from the implementation's output.
 //!
 //! A "crown pick" here is what the free camera returns over a tree's drawn crown: an air cell
 //! above and beside the root column, with the stand's id. Which cells a stand draws is the
@@ -105,10 +105,10 @@ fn designations(session: &Session) -> Vec<colony::query::DesignationRow> {
 }
 
 /// Requirements 2 + 3: **the stand param never bypasses today's filters.** A crown pick of a
-/// fruitless tree offers fell only while a store has room for its wood (the fell job's gate),
-/// and never gather (nothing to gather); `paint` with the same stand makes a fell order exactly
-/// when `jobs_at` offered fell, and never a gather order. An id that names no stand names
-/// nothing (no stand target out of thin air).
+/// fruitless tree offers fell whatever the store's room (BRUSH-TARGET, 2026-10-22: the verb comes
+/// from the target only; the store gate stays assignment's), and never gather (nothing to
+/// gather); `paint` with the same stand makes the fell order, never a gather order. An id that
+/// names no stand names nothing (no stand target out of thin air).
 #[test]
 fn a_stand_pick_offers_and_paints_only_what_the_stands_filters_allow() {
     for room in [100.0, 0.0] {
@@ -117,16 +117,10 @@ fn a_stand_pick_offers_and_paints_only_what_the_stands_filters_allow() {
         let fell = paint(&s, json!({"op":"paint","kind":"fell","at":[CROWN_A],"radius":0.0,"animals":[],"stands":[a],"instant":true}));
         let gather = paint(&s, json!({"op":"paint","kind":"gather","at":[CROWN_A],"radius":0.0,"animals":[],"stands":[a],"instant":true}));
         assert!(!gather.ok, "room {room}: a fruitless tree named by id still has nothing to gather: {gather:?}");
-        if room > 0.0 {
-            assert_eq!(said(&crown), (json!("stand"), json!(["fell"])), "room {room}");
-            assert!(fell.ok && fell.count == 1, "room {room}: one fell order for the named stand: {fell:?}");
-        } else {
-            assert_eq!(said(&crown), (json!("stand"), json!([])), "room {room}: the store gate refuses fell");
-            assert!(!fell.ok, "room {room}: the named stand is still gated: {fell:?}");
-        }
+        assert_eq!(said(&crown), (json!("stand"), json!(["fell"])), "room {room}: fell is the target's verb");
+        assert!(fell.ok && fell.count == 1, "room {room}: one fell order for the named stand: {fell:?}");
         let kinds: Vec<String> = designations(&s).into_iter().map(|d| d.kind).collect();
-        let want: Vec<String> = if room > 0.0 { vec!["fell".into()] } else { vec![] };
-        assert_eq!(kinds, want, "room {room}: only the orders the filters allow were made");
+        assert_eq!(kinds, vec!["fell".to_string()], "room {room}: only the orders the filters allow were made");
         let unknown = ask(&s, json!({"cell": CROWN_A, "animal": -1, "stand": 999_999, "face": 4}));
         assert_eq!(said(&unknown), (json!("none"), json!([])), "room {room}: an id with no stand over air");
         s.close();
