@@ -6,6 +6,7 @@
 //! ```text
 //! fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S]
 //! fine_voxel_capture skin-models|skin-smoke|skin OUT --config TOML --save DIR --rig DIR [--n N]
+//! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
 //! ```
 //!
@@ -43,8 +44,9 @@
 //! - `skin OUT` (FINE-RIG trial, Arm SKIN, `cubarium_gpu::fine_skin`): the rig folder's model
 //!   (FRIG1, `--rig`) as bending voxels, 4K, 60 fps, a 4 px target, in the scene's world with
 //!   its plants (no other animals): `walk.mp4` (one at the close framing's focus heading +x,
-//!   walking in place 6 s, the camera on its body's middle at 3 body lengths, pitch 20°, yaw 30°
-//!   to 120°), `graze.mp4` (the graze clip once, 4 s, 2.5 lengths, yaw 60°, pitch 15°),
+//!   walking in place 6 s, the camera on its body's middle at 3 body lengths, pitch 20°, rear-left
+//!   through left profile to front-left), `graze.mp4` (the graze clip once, 4 s, 2.5 lengths,
+//!   left profile 30° toward the front, pitch 12°),
 //!   `herd.mp4` (`N` walking at the walk clip's `speed_mps`, else a body length a second, on
 //!   straight headings from the scene's
 //!   frondgrazers' places, clip phases from [`HERD_SEED`], the normal framing, 6 s), `cost.txt`
@@ -53,6 +55,9 @@
 //!   writes `models.txt` alone (no device).
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
+
+#[path = "fine_rig/framing.rs"]
+mod rig_framing;
 
 use std::collections::HashSet;
 use std::io::Write as _;
@@ -995,6 +1000,15 @@ fn main() -> Result<()> {
         eprintln!("wrote {}: {} triangles, {} bones, clips walk and graze", out.display(), rig.meshes[0].triangles.len(), rig.bones.len());
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("rig-framing") {
+        let path = std::env::args().nth(2).context("rig-framing CONFIG")?;
+        let cfg: VoxelConfig = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let mut scene = build_scene(&cfg, Path::new("fresh"), 0)?;
+        let (foot, note) = rig_framing::hero(&mut scene.world)?;
+        eprintln!("{note}");
+        eprintln!("rig hero foot {foot:?} world voxels; metres {:?}; levelled radius 2 m; solid clearance radius 2.5 m / height 3 m; band edge >= 3.5 m", foot.map(|v| v * cfg.sim.world.voxel_m as f32));
+        return Ok(());
+    }
     let a = args()?;
     let (smoke, models_only) = match a.mode.as_str() {
         "smoke" | "transitions-smoke" | "skin-smoke" => (true, false),
@@ -1300,23 +1314,28 @@ fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<
     scene.fennecs.clear();
     let (hero, clear) = (scene.hero, HERO_CLEAR_M / unit_m);
     scene.stands.retain(|s| (s.site.x as f32 + 0.5 - hero[0]).hypot(s.site.z as f32 + 0.5 - hero[2]) > clear);
-    let mut sink = new_sink(cfg, &scene.world)?;
-    sink.set_hidden_plant_species(None);
-    let mut core = new_core(run, &mut sink, &mut scene, std::slice::from_ref(&model))?;
-    let at = [hero[0], hero[1] - 1.0, hero[2]];
+    let herd_stands = scene.stands.clone();
+    let (at, stage_note) = rig_framing::hero(&mut scene.world)?;
+    run.note(stage_note);
+    scene.stands.retain(|s| (s.site.x as f32 + 0.5 - at[0]).hypot(s.site.z as f32 + 0.5 - at[2]) > clear);
     // Heading +x: the model's x along the world's.
     let east = std::f32::consts::FRAC_PI_2;
     let body = [at[0] + centre[0], at[1] + centre[1], at[2] + centre[2]];
     run.note(format!("skin: hero at {at:?}, body middle {body:?}, body {length:.1} world voxels long; {} herd places", herd0.len()));
 
-    // 1. walk: in place, the camera's yaw from 30 to 120 degrees.
+    rig_framing::check(&scene.world, body, east, length)?;
+    let mut sink = new_sink(cfg, &scene.world)?;
+    sink.set_hidden_plant_species(None);
+    let mut core = new_core(run, &mut sink, &mut scene, std::slice::from_ref(&model))?;
+    // 1. walk: rear-left through left profile to front-left.
     skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "walk", 6.0, smoke,
         |t| vec![Walker { pos: at, heading: east, clip: walk, t }],
-        |t| CoreCamera::perspective(body, 30.0 + 90.0 * (t / 6.0) as f32, 20.0, FOV, 3.0 * length))?;
+        |t| rig_framing::camera(body, east, length, true, t))?;
     // 2. graze: once.
     skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "graze", 4.0, smoke,
         |t| vec![Walker { pos: at, heading: east, clip: graze, t }],
-        |_| CoreCamera::perspective(body, 60.0, 15.0, FOV, 2.5 * length))?;
+        |_| rig_framing::camera(body, east, length, false, 0.0))?;
+    scene.stands = herd_stands;
     // 3. herd: at the walk clip's own ground speed (a body length a second when the rig gives
     // none) along each heading, the ground under each.
     let mut rng = Rng(HERD_SEED);
