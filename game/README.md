@@ -203,7 +203,18 @@ camera there). The Water stage's tool row holds Hose, Drain and Spring, enabled 
 map has water; an armed tool takes the world view's `tool` slot (left button). Hose and
 drain send the volume accrued each poll at `free_pick().cell` plus its face normal; Spring
 places at that cell. A shared Cancel beside the progress bar calls the binding's `cancel()`.
-Brush-size and the Terrain and Life tools stay marked coming.
+
+Checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §6) adds the **Terrain** tools
+(Raise, Lower, Flatten, Smooth, Paint) as held brushes (`ui/map_brush.gd`: one step in flight,
+samples coalesced per column while waiting, `dt_s` since the last send capped at `max_dt_s`,
+`stroke` per press, `end: true` on the release's last step or `stroke_end`), the bar's brush size
+(radius in cells) and **History** (Undo / Redo, Ctrl+Z / Ctrl+Shift+Z, the label, cleared and
+trimmed text, a chunked undo's progress without Cancel), strength, paint material and depth and
+the **top-down view** (relief or heatmap from `map_heightmap()`, refetched only when `t` moves)
+in the Terrain tab. **Life** gains the catalog picker (display names only), Place, Move, Remove,
+Den (designate, pick, move) and the Cover brush, the paged entry list with refused reasons and
+fly-to, and Fill around / Replace. Water shows the faded volume beside a prominent Rebuild and the
+brush-water mode as dev text.
 
 | Binding (GDScript) | Reply / returns |
 |---|---|
@@ -212,6 +223,13 @@ Brush-size and the Terrain and Life tools stay marked coming.
 | `map_populate({replace?, counts?, tries?}) -> int` | `{ok, placed, life}` or `{error, refused?, rejection?}` |
 | `map_life_apply() -> int` | `{ok, applied, refused, approximate}` |
 | `map_checks_run() -> int`, `map_checks_cancel()`, `map_checks()` | `{ok, run}`; —; `{revisions, quick, background, rows}` |
+| `map_edit(cmd) -> int` (checkpoint 3) | `sculpt` `{kind, stroke, samples, radius, strength?, falloff?, dt_s, target_y?, end?}`, `paint` `{material, depth, stroke, samples, radius, end?}`, `stroke_end` `{stroke}`, `undo`, `redo`, `brush_water` `{mode}`, `life_place` `{kind, code, at: {face} \| {aloft}, stage?, heading_rad?, fullness?, pack?}`, `life_remove` `{id}`, `life_move` `{id, at}`, `life_den` `{code, face}` \| `{pack, face}`, `life_cover` `{stroke, samples, radius, code, amount, clear?, end?}` |
+| `map_populate({fill?, replace?, …}) -> int` | with entries and neither flag: `map_populated`; `fill` keeps the entries and fills round them |
+| `map_heightmap()` | `{t, width, depth, height, top}`: `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; never waits |
+| `map_life_catalog()` | `{lineages: [{code, display, stages, pack, flyer}], species: [{code, display, stages}]}` |
+| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}` |
+| `map_life_pick(free_pick())` | `{id, kind, code, display, face}` or `{}` |
+| `map_state()` additions | `sculpt {brush_water, carry_life, stroke, faded_m3, limits}`, `undo {can_undo, can_redo, undo_label, redo_label, depth, redo_depth, bytes, budget_bytes, trimmed, working}`, `heights_t`, `water.stale_why`, `life.{dens, fill_ready, route_cache}` |
 
 The screen uses the real binding only when every method in `METHODS` exists, so a 1a
 build keeps selecting the fake. The editor uses the existing free camera and stays separate from
@@ -226,7 +244,8 @@ uses the real session. Save waits for the installed map's view before capturing 
 `tests/map_editor_test.gd` checks the UI contract headless against the fake, with the Rust
 renderer disabled; without the extension it runs the editor alone and prints SKIP for the
 shell's checks. `tests/map_editor_shots.gd -- --out DIR` captures Terrain, Map, the hidden
-panel and the checkpoint 2 Water, Life and Checks states at 1920×1080 through
+panel, the checkpoint 2 Water, Life and Checks states and the checkpoint 3 brushes, undo, hand
+life, new check rows and top-down view at 1920×1080 through
 `scripts/hidden.sh` (llvmpipe with `--rendering-driver opengl3` when no extension is built). Submit checks and captures through
 labd per `WORKING_POLICY.md`.
 

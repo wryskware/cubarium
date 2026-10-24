@@ -1,7 +1,8 @@
 extends Control
-## Checkpoints 1a and 2, layout D: the existing neon kit, no new drawing language.
-## Session calls follow design/handoffs/map-editor-1a-contract-2026-10-24.md and
-## design/handoffs/map-editor-2-contract-2026-10-24.md (water, life and checks).
+## Checkpoints 1a, 2 and 3, layout D: the existing neon kit, no new drawing language.
+## Session calls follow design/handoffs/map-editor-1a-contract-2026-10-24.md,
+## design/handoffs/map-editor-2-contract-2026-10-24.md (water, life and checks) and
+## design/handoffs/map-editor-3-contract-2026-10-24.md (brushes, undo, hand life, top-down).
 ## The development fake is selected only when the binding lacks any of METHODS.
 ## Every look, wording, glyph and placement inside layout D is an interim pick for Wrysk.
 
@@ -12,16 +13,33 @@ const Arrows := preload("res://ui/neon/neon_arrows.gd")
 const Progress := preload("res://ui/neon/neon_dot_progress.gd")
 const NewWorld := preload("res://ui/new_world.gd")
 const Fake := preload("res://tests/map_session_fake.gd")
+const Brush := preload("res://ui/map_brush.gd")
 const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply",
 	"cancel", "map_add_water", "map_rebuild_water", "map_edit", "map_populate", "map_life_apply", "map_checks_run",
-	"map_checks_cancel", "map_checks"]
+	"map_checks_cancel", "map_checks", "map_heightmap", "map_life_catalog", "map_life_entries", "map_life_pick"]
 const TABS := ["Terrain", "Water", "Life", "Checks", "Map"]
-const TOOLS := {"Terrain": ["Raise / lower", "Smooth", "Paint material"],
-	"Water": ["Hose", "Drain", "Spring"], "Life": ["Place species", "Veilhound den", "Move / remove"]}
+const TOOLS := {"Terrain": ["Raise", "Lower", "Flatten", "Smooth", "Paint"],
+	"Water": ["Hose", "Drain", "Spring"], "Life": ["Place", "Move", "Remove", "Den", "Cover"]}
 ## The tool row's marks: one kit Keycap glyph per tool (interim picks; swappable for icons).
-const TOOL_GLYPHS := {"Hose": "~", "Drain": "v", "Spring": "o"}
-## Tools that act on the map today (checkpoint 2); the others stay marked coming.
-const LIVE_TOOLS := ["Hose", "Drain", "Spring"]
+const TOOL_GLYPHS := {"Hose": "~", "Drain": "v", "Spring": "o", "Raise": "+", "Lower": "-", "Flatten": "_",
+	"Smooth": "=", "Paint": "#", "Place": "*", "Move": ">", "Remove": "x", "Den": "D", "Cover": "%"}
+## Tools that act on the map today (checkpoint 3: all of them).
+const LIVE_TOOLS := ["Hose", "Drain", "Spring", "Raise", "Lower", "Flatten", "Smooth", "Paint", "Place", "Move",
+	"Remove", "Den", "Cover"]
+## Held brush tools (map_brush.gd) and the sculpt kind each sends.
+const BRUSH_TOOLS := {"Raise": "raise", "Lower": "lower", "Flatten": "flatten", "Smooth": "smooth", "Paint": "paint",
+	"Cover": "cover"}
+## Brush sizes offered (cells, sent as the step's radius), capped by sculpt.limits.radius_max.
+const BRUSH_SIZES := [1, 2, 4, 8, 16]
+## Strength multiples of sculpt.limits.strength_cells_s, as the hose offers multiples of hose_m3_s.
+const STRENGTH_SCALES := [0.25, 0.5, 1.0, 2.0, 4.0]
+const MATERIALS := ["soil", "rock"]
+## Cover painted per stroke (life_cover's amount): a placeholder until the session gives a range.
+const COVER_AMOUNT := 1.0
+## The Life tab's entry list: rows per page, and the kind filters (map_life_entries' kind).
+const LIFE_PAGE := 8
+const LIFE_KINDS := [["", "All"], ["plant", "Plants"], ["animal", "Animals"], ["den", "Dens"], ["cover", "Cover"],
+	["extra", "Extras"]]
 ## Water speeds and hose multiples offered (the hose's 1× is the session's hose_m3_s).
 const SPEEDS := [0.25, 0.5, 1.0, 2.0, 4.0]
 const HOSE_SCALES := [0.25, 0.5, 1.0, 2.0, 4.0]
@@ -30,12 +48,49 @@ const MODES := ["none", "automatic", "authored"]
 ## Face index (free_pick().face) → its outward normal, voxels.
 const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1), Vector3i(-1, 0, 0),
 	Vector3i(1, 0, 0), Vector3i(0, -1, 0)]
-## Operations the shared Cancel stops (the binding's cancel()).
-const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "apply_life"]
+## Operations the shared Cancel stops (the binding's cancel()). A chunked undo or redo is
+## committing from its start and has no Cancel (contract §3.5).
+const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "fill", "apply_life"]
 const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
 ## Check and lake rows wrap their text at this width (px) inside the panel.
 const ROW_TEXT_WIDTH := 580
 const THUMB := Vector2i(320, 180)
+## The top-down view's largest picture (px) and its fetch interval floor (contract §6: a few a second).
+const TOPDOWN_BOX := Vector2(820, 640)
+const TOPDOWN_MIN_MS := 250
+## The heatmap's gradient: PLACEHOLDER stops for Wrysk (low → high), the common blue → red ramp.
+const HEATMAP_STOPS := [[0.0, Color("#1a2bd9")], [0.25, Color("#16b5e8")], [0.5, Color("#2fd15a")],
+	[0.75, Color("#f5d327")], [1.0, Color("#e8321f")]]
+## Height bytes (u16 LE in RG8) → relief or heatmap colour; 0xFFFF (no solid) is transparent.
+const TOPDOWN_SHADER := """
+shader_type canvas_item;
+uniform sampler2D heights : filter_nearest, repeat_enable;
+uniform sampler2D heat : filter_linear, repeat_disable;
+uniform float lo = 0.0;
+uniform float hi = 1.0;
+uniform bool heatmap = false;
+float height_at(vec2 uv) {
+	vec4 t = texture(heights, uv);
+	return floor(t.r * 255.0 + 0.5) + 256.0 * floor(t.g * 255.0 + 0.5);
+}
+void fragment() {
+	float h = height_at(UV);
+	if (h >= 65535.0) {
+		COLOR = vec4(0.0);
+	} else {
+		float k = clamp((h - lo) / max(hi - lo, 1.0), 0.0, 1.0);
+		if (heatmap) {
+			COLOR = vec4(texture(heat, vec2(k, 0.5)).rgb, 1.0);
+		} else {
+			vec2 px = 1.0 / vec2(textureSize(heights, 0));
+			float dx = height_at(UV + vec2(px.x, 0.0)) - height_at(UV - vec2(px.x, 0.0));
+			float dz = height_at(UV + vec2(0.0, px.y)) - height_at(UV - vec2(0.0, px.y));
+			float shade = clamp(0.75 - 0.08 * (dx + dz), 0.35, 1.15);
+			COLOR = vec4(vec3(0.18 + 0.62 * k) * shade, 1.0);
+		}
+	}
+}
+"""
 
 var shell
 var session
@@ -126,6 +181,45 @@ var life_stage_label: Label
 var mode_choice: Control
 var populate_button: BaseButton
 var life_label: Label
+# Life tab, checkpoint 3: the catalog picker, the selection, the entry list, Fill around / Replace
+var catalog := {}
+var picker_choice: Control
+## The picker's rows in order: {code, display, kind ("animal" | "plant"), pack, flyer}.
+var picker_rows: Array = []
+var fill_button: BaseButton
+var replace_button: BaseButton
+var cover_clear_box: BaseButton
+var selection_label: Label
+## The entry picked for Move or a den move ({} none): map_life_pick's {id, kind, code, display, face}.
+var selected := {}
+var entry_kind_choice: Control
+var entry_rows: VBoxContainer
+var entry_page_label: Label
+var entry_prev: BaseButton
+var entry_next: BaseButton
+var entry_offset := 0
+var entry_total := 0
+var _entries_key := ""
+# Terrain tab, checkpoint 3: brush strength, paint material and depth, the top-down view
+var strength_choice: Control
+var material_choice: Control
+var depth_choice: Control
+var brush_water_label: Label
+var size_slider: Control
+var brush := Brush.new()
+var topdown_box: BaseButton
+var heatmap_box: BaseButton
+var topdown: PanelContainer
+var topdown_rect: TextureRect
+var topdown_note: Label
+var topdown_image: Image
+var topdown_ms := TOPDOWN_MIN_MS
+var _topdown_t := -1
+var _topdown_next_ms := 0
+# Undo and redo in the bottom bar
+var undo_button: BaseButton
+var redo_button: BaseButton
+var undo_note: Label
 # Checks tab
 var checks_run_button: BaseButton
 var checks_cancel_button: BaseButton
@@ -160,6 +254,9 @@ func setup(p_session, p_view) -> void:
 	preset_choice.options = PackedStringArray(terrains.map(func(t): return t["label"]))
 	preview.visible = using_fake
 	preview_note.visible = using_fake
+	brush.session = session
+	brush.picker = view
+	_load_catalog()
 	_size_note()
 	refresh()
 
@@ -172,6 +269,11 @@ func open() -> void:
 	edit_tickets.clear()
 	_rows_key = ""
 	_lakes_key = ""
+	_entries_key = ""
+	_topdown_t = -1
+	selected = {}
+	if catalog.is_empty():
+		_load_catalog()
 	show_tab("Terrain")
 	_sync_toggle()
 	if view.has_method("set_free_camera"):
@@ -260,7 +362,27 @@ func _process(delta: float) -> void:
 		if using_fake:
 			session.advance(delta)
 		pour(delta)
+		brush_tick(delta)
 		refresh()
+
+
+## Ctrl+Z undoes, Ctrl+Shift+Z redoes (contract §6; default keys, Wrysk's to veto). A focused
+## text field keeps its own undo: it takes the keys before they are unhandled.
+func _unhandled_key_input(event: InputEvent) -> void:
+	if visible and history_key(event):
+		get_viewport().set_input_as_handled()
+
+
+func history_key(event: InputEvent) -> bool:
+	if not (event is InputEventKey and event.pressed and not event.echo):
+		return false
+	if event.keycode != KEY_Z or not event.is_command_or_control_pressed():
+		return false
+	if event.shift_pressed:
+		redo()
+	else:
+		undo()
+	return true
 
 
 func refresh() -> void:
@@ -282,6 +404,8 @@ func refresh() -> void:
 			else:
 				_message = _done_text(operation, reply)
 				if operation in ["blank", "generate", "load"]:
+					selected = {}
+					entry_offset = 0
 					var info: Dictionary = reply.get("map", {})
 					map_name.text = str(info.get("name", ""))
 					if view.has_method("set_free_camera"):
@@ -323,6 +447,9 @@ func refresh() -> void:
 	_refresh_water(working, info.is_empty())
 	_refresh_life(working, info.is_empty())
 	_refresh_checks(info.is_empty())
+	_refresh_brush(working, info.is_empty())
+	_refresh_undo(working, info.is_empty())
+	_refresh_topdown(info.is_empty())
 	_sync_tool_state()
 	_sync_toggle()
 
@@ -343,10 +470,10 @@ func _done_text(op: String, reply: Dictionary) -> String:
 			return "Water added."
 		"rebuild_water":
 			return "Water rebuilt."
-		"populate":
+		"populate", "fill":
 			var placed: Dictionary = reply.get("placed", {})
-			return "Populated: %d plants · %d animals · %d dens." % [placed.get("plants", 0), placed.get("animals", 0),
-				placed.get("dens", 0)]
+			return "%s: %d plants · %d animals · %d dens." % ["Filled around" if op == "fill" else "Populated",
+				placed.get("plants", 0), placed.get("animals", 0), placed.get("dens", 0)]
 		"apply_life":
 			return "Life re-applied: %d placed." % _int(reply.get("applied", 0))
 	return "Dry map ready."
@@ -500,6 +627,43 @@ func _take_edits() -> void:
 			_message = "Water inputs changed · Rebuild to apply them."
 		elif op == "checks_run":
 			checks_run_id = _int(reply.get("run", -1))
+		elif op in ["undo", "redo", "life_place", "life_remove", "life_move", "life_den"]:
+			_message = life_done_text(op, reply)
+			if op in ["life_remove", "life_move", "life_den", "undo", "redo"]:
+				selected = {}
+
+
+## The status line after a hand-life op or an undo (checkpoint 3). Names come from the
+## replies' display fields, never their codes.
+static func life_done_text(op: String, reply: Dictionary) -> String:
+	match op:
+		"undo", "redo":
+			var text := "%s %s." % ["Undid" if op == "undo" else "Redid", str(reply.get("label", ""))]
+			var refused: Array = reply.get("refused", []) if reply.get("refused") is Array else []
+			if not refused.is_empty():
+				text += " %d could not be restored." % refused.size()
+			var removed: Array = reply.get("removed", []) if reply.get("removed") is Array else []
+			if not removed.is_empty():
+				text += " %d removed." % removed.size()
+			return text
+		"life_place":
+			var entry: Dictionary = reply.get("entry", {}) if reply.get("entry") is Dictionary else {}
+			return "Placed #%d %s · mode %s." % [_int(reply.get("id", 0)), str(entry.get("display", "")), str(reply.get("mode", ""))]
+		"life_remove":
+			var gone: Array = reply.get("removed", []) if reply.get("removed") is Array else []
+			return "Removed %s." % (", ".join(gone.map(func(g): return "#%d %s" % [_int(g.get("id", 0)), str(g.get("display", ""))]))
+				if gone.size() <= 3 else "%d entries" % gone.size())
+		"life_move":
+			return "Moved #%d." % _int(reply.get("id", 0))
+		"life_den":
+			var den: Dictionary = reply.get("den", {}) if reply.get("den") is Dictionary else {}
+			var members: Array = reply.get("members", []) if reply.get("members") is Array else []
+			return "Den #%d at %s · %d members." % [_int(den.get("id", 0)), _at_text(den.get("face", [])), members.size()]
+	return ""
+
+
+static func _at_text(at) -> String:
+	return ", ".join(at.map(func(v): return str(v))) if at is Array else ""
 
 
 func add_water() -> void:
@@ -615,22 +779,35 @@ func remove_spring() -> void:
 	edit({"op": "spring", "at": null})
 
 
-## Populate replaces everything when life is already here (contract §6 item 1): ask first.
+## Populate on a lifeless map; with life already here the Life tab offers Fill around (the
+## entries kept, the table filled round them) and Replace, which asks first (contract §4.2).
 func populate(confirmed := false) -> void:
 	if _working() or not _wet():
 		return
-	var entries: Dictionary = _life_state().get("entries", {})
-	var count := 0
-	for key in entries:
-		count += int(entries[key])
+	var count := entry_count()
 	if count > 0 and not confirmed:
 		if shell == null:
 			_message = "Populate replaces the life already here; no dialog is available to confirm it."
 		else:
-			shell.dialog.ask("This map already has life (%d entries). Populate replaces all of it." % count, "Replace",
+			shell.dialog.ask("This map already has life (%d entries). Replace removes all of it." % count, "Replace",
 				func(_text): populate(true); return "")
 		return
 	_begin("map_populate", [{"replace": true} if count > 0 else {}], "populate")
+
+
+func fill_around() -> void:
+	if _working() or not _wet() or entry_count() == 0:
+		return
+	_begin("map_populate", [{"fill": true}], "fill")
+
+
+func entry_count() -> int:
+	var entries = _life_state().get("entries", {})
+	var count := 0
+	if entries is Dictionary:
+		for key in entries:
+			count += _int(entries[key])
+	return count
 
 
 func _mode_changed(index: int) -> void:
@@ -668,18 +845,43 @@ func fly_to(at: Array) -> void:
 
 # --- the bottom bar's tools ----------------------------------------------------------------
 
-## Whether the tool row's water tools act: the Water stage shown and the water not dry.
+## Whether the tool row's tools act, per stage: Terrain needs a map not preparing its water
+## (sculpting a dry map is the main case); Water and Life need water. Nothing acts while an
+## operation or a chunked undo works.
 func tools_enabled() -> bool:
-	return stage == "Water" and _wet() and not _working()
+	return stage_tools_enabled(stage)
+
+
+func stage_tools_enabled(which: String) -> bool:
+	if _working() or _current_map().is_empty() or _undo_state().get("working", false):
+		return false
+	match which:
+		"Terrain":
+			return str(_water_state().get("stage", "dry")) != "preparing"
+		"Water", "Life":
+			return _wet()
+	return false
+
+
+## Why a stage's tools are off, for their tooltips.
+func _tools_off_why(which: String) -> String:
+	if _current_map().is_empty():
+		return "create or load a map first"
+	if _working() or _undo_state().get("working", false):
+		return "the map is busy"
+	return "add water first" if which != "Terrain" else "the water is being prepared"
 
 
 func arm(title: String) -> void:
 	if not title in LIVE_TOOLS or not tools_enabled():
 		disarm()
 		return
+	brush.cancel()
 	armed_tool = title
 	pouring = false
 	_accrued_m3 = 0.0
+	if not title in ["Move", "Den"]:
+		selected = {}
 	if view != null:
 		view.set("tool", self)
 	_sync_tool_state()
@@ -689,6 +891,8 @@ func disarm() -> void:
 	armed_tool = ""
 	pouring = false
 	_accrued_m3 = 0.0
+	brush.cancel()
+	selected = {}
 	if view != null and view.get("tool") == self:
 		view.set("tool", null)
 	_sync_tool_state()
@@ -701,19 +905,268 @@ func tool_input(event: InputEvent) -> bool:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			stroke += 1
-			if armed_tool == "Spring":
-				place_spring()
+			if BRUSH_TOOLS.has(armed_tool):
+				press_brush()
 			else:
-				pouring = true
-				_accrued_m3 = 0.0
+				match armed_tool:
+					"Spring":
+						place_spring()
+					"Place":
+						place_at_pick()
+					"Remove":
+						remove_at_pick()
+					"Move":
+						move_at_pick()
+					"Den":
+						den_at_pick()
+					_:
+						pouring = true
+						_accrued_m3 = 0.0
 		else:
 			pouring = false
+			if BRUSH_TOOLS.has(armed_tool):
+				brush.release()
+				_take_brush()
 		return true
 	return false
 
 
 func tool_key(_event: InputEventKey) -> bool:
 	return false
+
+
+# --- checkpoint 3: the held brush --------------------------------------------------------------
+
+## The stroke's op as the Terrain and Life tabs set it now (map_brush.gd's `spec`).
+func brush_spec(tool: String) -> Dictionary:
+	match BRUSH_TOOLS.get(tool, ""):
+		"paint":
+			return {"op": "paint", "material": MATERIALS[material_choice.index], "depth": depth_choice.index + 1}
+		"cover":
+			var row := picked_row()
+			return {"op": "life_cover", "code": str(row.get("code", "")), "amount": COVER_AMOUNT,
+				"clear": cover_clear_box.button_pressed}
+		"":
+			return {}
+	return {"op": "sculpt", "kind": BRUSH_TOOLS[tool], "strength": brush_strength()}
+
+
+## Cells per second: the session's strength_cells_s times the chosen multiple.
+func brush_strength() -> float:
+	return float(_limits().get("strength_cells_s", 0.0)) * STRENGTH_SCALES[strength_choice.index]
+
+
+func brush_radius() -> int:
+	return int(_sizes_offered()[clampi(size_slider.index, 0, _sizes_offered().size() - 1)])
+
+
+func _sizes_offered() -> Array:
+	var cap := _int(_limits().get("radius_max", BRUSH_SIZES[-1]))
+	var sizes: Array = BRUSH_SIZES.filter(func(r): return r <= cap)
+	return sizes if not sizes.is_empty() else [BRUSH_SIZES[0]]
+
+
+func press_brush() -> void:
+	var spec := brush_spec(armed_tool)
+	if spec.get("op") == "life_cover" and str(spec.get("code", "")) == "":
+		_message = "Choose a plant in the Life tab to paint cover with."
+		return
+	var limits := _limits()
+	brush.radius = brush_radius()
+	if limits.has("max_dt_s"):
+		brush.max_dt_s = float(limits["max_dt_s"])
+	if limits.has("max_samples_per_step"):
+		brush.max_samples = _int(limits["max_samples_per_step"])
+	brush.press(spec, stroke)
+
+
+## Each poll while a brush tool is armed: sample the cursor while held, send the next step
+## when none is in flight, and take what landed (contract §1.3).
+func brush_tick(delta: float) -> void:
+	if not BRUSH_TOOLS.has(armed_tool):
+		return
+	if not tools_enabled():
+		brush.cancel()
+	brush.sample()
+	brush.poll(delta)
+	_take_brush()
+
+
+func _take_brush() -> void:
+	for o in brush.take_outcomes():
+		match o["key"]:
+			"refused":
+				_message = _refusal_text(o["reply"] if o["reply"] is Dictionary else {})
+				add_notice(_message)
+			"lost":
+				_message = "Brush step lost: " + str(o["why"])
+				add_notice(_message, "lost")
+			"landed":
+				var reply: Dictionary = o["reply"]
+				var removed: Array = reply.get("removed", []) if reply.get("removed") is Array else []
+				if not removed.is_empty():
+					_message = "The %s stroke removed %d: %s" % [str(o["cmd"].get("kind", o["cmd"].get("op", ""))),
+						removed.size(), ", ".join(removed.slice(0, 3).map(func(r): return str(r.get("display", ""))))]
+
+
+# --- checkpoint 3: hand life ----------------------------------------------------------------
+
+## The picker's row: {code, display, kind, pack, flyer} ({} without a catalog).
+func picked_row() -> Dictionary:
+	if picker_rows.is_empty():
+		return {}
+	return picker_rows[clampi(picker_choice.index, 0, picker_rows.size() - 1)]
+
+
+func _load_catalog() -> void:
+	catalog = session.map_life_catalog() if session != null and session.has_method("map_life_catalog") else {}
+	picker_rows = []
+	for row in catalog.get("lineages", []):
+		picker_rows.append({"code": str(row.get("code", "")), "display": str(row.get("display", "")), "kind": "animal",
+			"pack": bool(row.get("pack", false)), "flyer": bool(row.get("flyer", false))})
+	for row in catalog.get("species", []):
+		picker_rows.append({"code": str(row.get("code", "")), "display": str(row.get("display", "")), "kind": "plant",
+			"pack": false, "flyer": false})
+	if picker_choice != null:
+		# Display names only: the code identifier never reaches the screen.
+		picker_choice.options = PackedStringArray(picker_rows.map(func(r): return "%s · %s" % [r["display"],
+			"plant" if r["kind"] == "plant" else ("pack" if r["pack"] else "animal")])) if not picker_rows.is_empty() \
+			else PackedStringArray(["No catalog"])
+
+
+## The support face under the cursor ([] at the sky): free_pick().cell.
+func _face_cell() -> Array:
+	if view == null or not view.has_method("free_pick"):
+		return []
+	var pick: Dictionary = view.free_pick()
+	if not pick.has("cell") or pick.get("sky", false):
+		return []
+	var cell: Vector3i = pick["cell"]
+	return [cell.x, cell.y, cell.z]
+
+
+func _picked_entry() -> Dictionary:
+	if view == null or not view.has_method("free_pick") or not session.has_method("map_life_pick"):
+		return {}
+	var found = session.map_life_pick(view.free_pick())
+	return found if found is Dictionary else {}
+
+
+func place_at_pick() -> void:
+	var row := picked_row()
+	var face := _face_cell()
+	if row.is_empty() or face.is_empty():
+		_message = "Choose a species and point at the ground to place it."
+		return
+	edit({"op": "life_place", "kind": row["kind"], "code": row["code"], "at": {"face": face}})
+
+
+func remove_at_pick() -> void:
+	var found := _picked_entry()
+	if found.is_empty():
+		_message = "Nothing placed here to remove."
+		return
+	edit({"op": "life_remove", "id": _int(found.get("id"))})
+
+
+## Move: the first click picks an entry (or the list's selection stands), the next places it.
+func move_at_pick() -> void:
+	if selected.is_empty():
+		var found := _picked_entry()
+		if found.is_empty():
+			_message = "Pick something placed to move it."
+			return
+		select_entry(found)
+		return
+	var face := _face_cell()
+	if face.is_empty():
+		_message = "Point at the ground to move #%d there." % _int(selected.get("id"))
+		return
+	if str(selected.get("kind", "")) == "den":
+		edit({"op": "life_den", "pack": _int(selected.get("id")), "face": face})
+	else:
+		edit({"op": "life_move", "id": _int(selected.get("id")), "at": {"face": face}})
+
+
+## Den: a click on a den picks it to move; with a den picked the next click moves it;
+## otherwise the click designates a new den for the picker's pack lineage (or the catalog's
+## first pack lineage when a non-pack one is chosen).
+func den_at_pick() -> void:
+	var face := _face_cell()
+	if face.is_empty():
+		_message = "Point at the ground to designate a den."
+		return
+	if not selected.is_empty() and str(selected.get("kind", "")) == "den":
+		edit({"op": "life_den", "pack": _int(selected.get("id")), "face": face})
+		return
+	var found := _picked_entry()
+	if str(found.get("kind", "")) == "den":
+		select_entry(found)
+		return
+	var row := picked_row()
+	if not row.get("pack", false):
+		var packs: Array = picker_rows.filter(func(r): return r["pack"])
+		row = packs[0] if not packs.is_empty() else {}
+	if row.is_empty():
+		_message = "The catalog has no pack lineage to found a den for."
+		return
+	edit({"op": "life_den", "code": row["code"], "face": face})
+
+
+func select_entry(entry: Dictionary) -> void:
+	selected = entry.duplicate(true)
+	_message = "Picked #%d %s · click a new spot to move it." % [_int(selected.get("id")), str(selected.get("display", ""))]
+
+
+# --- checkpoint 3: undo and redo ------------------------------------------------------------
+
+func _undo_state() -> Dictionary:
+	var u = state.get("undo")
+	return u if u is Dictionary else {}
+
+
+func _sculpt_state() -> Dictionary:
+	var c = state.get("sculpt")
+	return c if c is Dictionary else {}
+
+
+func _limits() -> Dictionary:
+	var l = _sculpt_state().get("limits")
+	return l if l is Dictionary else {}
+
+
+func undo() -> void:
+	var u := _undo_state()
+	if _working() or u.get("working", false) or not u.get("can_undo", false):
+		return
+	edit({"op": "undo"})
+
+
+func redo() -> void:
+	var u := _undo_state()
+	if _working() or u.get("working", false) or not u.get("can_redo", false):
+		return
+	edit({"op": "redo"})
+
+
+## The history note under Undo and Redo: what Undo would undo, why the history is empty,
+## the trimmed count, or a chunked undo's progress.
+static func undo_text(u: Dictionary, progress: float) -> String:
+	if u.get("working", false):
+		return "Undoing · %d%%" % int(round(progress * 100.0))
+	var parts: Array = []
+	if u.get("can_undo", false):
+		parts.append("Undo %s" % str(u.get("undo_label", "")))
+	elif str(u.get("undo_label", "")) != "":
+		parts.append(str(u["undo_label"]))
+	else:
+		parts.append("Nothing to undo")
+	if u.get("can_redo", false):
+		parts.append("redo %s" % str(u.get("redo_label", "")))
+	var trimmed := _int(u.get("trimmed", 0))
+	if trimmed > 0:
+		parts.append("%d oldest dropped" % trimmed)
+	return " · ".join(parts)
 
 
 ## The hose or drain rate, m³/s: the session's hose_m3_s times the chosen multiple.
@@ -779,6 +1232,7 @@ func _sync_tool_state() -> void:
 	if armed_tool != "" and not enabled:
 		armed_tool = ""
 		pouring = false
+		brush.cancel()
 		if view != null and view.get("tool") == self:
 			view.set("tool", null)
 	for chip in tool_row.get_children():
@@ -786,7 +1240,10 @@ func _sync_tool_state() -> void:
 		if title in LIVE_TOOLS:
 			chip.disabled = not enabled
 			chip.set_pressed_no_signal(title == armed_tool)
-			chip.tooltip_text = title if enabled else "%s · add water first" % title
+			chip.tooltip_text = title if enabled else "%s · %s" % [title, _tools_off_why(stage)]
+	if size_slider != null:
+		# The hose keeps its own rate row; the size is for the brush tools and cover.
+		size_slider.disabled = not enabled or stage == "Water"
 
 
 # --- the tabs' readouts --------------------------------------------------------------------
@@ -849,6 +1306,14 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 		Kit.button_text(rebuild_button).look = &"ButtonLabelMain" if prominent else &"ButtonLabelSecondary"
 		Kit.button_text(rebuild_button).pressed_look = &"ButtonLabelMainPressed" if prominent else &"ButtonLabelSecondary"
 	rebuild_note.visible = prominent
+	var why: Array = water.get("stale_why", []) if water.get("stale_why") is Array else []
+	if "faded" in why:
+		rebuild_note.text = "Brushes faded %s of water · Rebuild to restore it" % _m3(_sculpt_state().get("faded_m3", 0.0))
+		if "inputs" in why:
+			rebuild_note.text += " · inputs changed too"
+	else:
+		rebuild_note.text = "Inputs changed · Rebuild"
+	brush_water_label.text = "Dev · brush water: %s" % str(_sculpt_state().get("brush_water", "unknown"))
 	run_button.disabled = working or not wet
 	Kit.button_text(run_button).text = " Pause " if water.get("running", false) else " Run "
 	speed_choice.disabled = working or not wet
@@ -904,7 +1369,18 @@ func _refresh_life(working: bool, no_map: bool) -> void:
 	if MODES.has(mode):
 		mode_choice.index = MODES.find(mode)
 	mode_choice.disabled = working or no_map
+	var has_life := entry_count() > 0
 	populate_button.disabled = working or not _wet()
+	populate_button.visible = not has_life
+	fill_button.visible = has_life
+	replace_button.visible = has_life
+	fill_button.disabled = working or not _wet()
+	replace_button.disabled = working or not _wet()
+	picker_choice.disabled = picker_rows.is_empty()
+	cover_clear_box.disabled = working or no_map
+	selection_label.text = "Picked · #%d %s at %s" % [_int(selected.get("id")), str(selected.get("display", "")),
+		_at_text(selected.get("face", []))] if not selected.is_empty() else "Picked · nothing (Move and Den pick first)"
+	var route = life.get("route_cache")
 	var e: Dictionary = life.get("entries", {}) if life.get("entries") is Dictionary else {}
 	var lines := ["Plants %d · animals %d · dens %d" % [e.get("plants", 0), e.get("animals", 0), e.get("dens", 0)],
 		"Cover %d · extras %d" % [e.get("cover", 0), e.get("extras", 0)],
@@ -915,7 +1391,172 @@ func _refresh_life(working: bool, no_map: bool) -> void:
 	if total > 0:
 		lines.append("Applied" if life.get("applied", false) else (
 			"Not applied until water is added" if not _wet() else "Not applied"))
+	if route is Dictionary and str(route.get("state", "none")) != "none":
+		lines.append("Route checks %s · as of tick %d" % [str(route.get("state", "")).replace("_", " "),
+			_int(route.get("as_of_tick", 0))])
 	life_label.text = "No map yet." if no_map else "\n".join(lines)
+	_refresh_entries(no_map)
+
+
+## The paged entry list (map_life_entries), refetched when the population revision, the page
+## or the filter changes. Refused entries show their reason; a row flies there and picks it.
+func _refresh_entries(no_map: bool) -> void:
+	var revs = state.get("revisions")
+	var p := _int(revs.get("p", 0)) if revs is Dictionary else 0
+	var kind: String = LIFE_KINDS[entry_kind_choice.index][0]
+	var key := "%s|%d|%d|%s|%s" % [no_map, p, entry_offset, kind, _current_map().get("name", "")]
+	if key == _entries_key:
+		return
+	_entries_key = key
+	for row in entry_rows.get_children():
+		entry_rows.remove_child(row)
+		row.queue_free()
+	var listed := {}
+	if not no_map and session.has_method("map_life_entries"):
+		var got = session.map_life_entries({"kind": kind, "offset": entry_offset, "limit": LIFE_PAGE} if kind != ""
+			else {"offset": entry_offset, "limit": LIFE_PAGE})
+		listed = got if got is Dictionary else {}
+	entry_total = _int(listed.get("total", 0))
+	if entry_offset > 0 and entry_offset >= entry_total:
+		entry_offset = maxi(0, entry_total - LIFE_PAGE)
+		_entries_key = ""
+		return
+	var entries: Array = listed.get("entries", []) if listed.get("entries") is Array else []
+	for e in entries:
+		var row := Kit.button(&"ListRow", entry_text(e))
+		var text := Kit.button_text(row)
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.custom_minimum_size.x = ROW_TEXT_WIDTH
+		row.set_meta("entry_id", _int(e.get("id")))
+		row.set_meta("refused", e.get("refused") != null)
+		var face = e.get("face")
+		row.tooltip_text = "Fly to %s and pick it" % _at_text(face) if face is Array else "No place to fly to"
+		row.pressed.connect(_entry_pressed.bind(e))
+		entry_rows.add_child(row)
+	if entries.is_empty():
+		entry_rows.add_child(Kit.label("No entries" if not no_map else "No map yet.", &"SmallText"))
+	entry_page_label.text = "%d–%d of %d" % [mini(entry_offset + 1, entry_total), mini(entry_offset + LIFE_PAGE, entry_total),
+		entry_total] if entry_total > 0 else "0 of 0"
+	entry_prev.disabled = entry_offset <= 0
+	entry_next.disabled = entry_offset + LIFE_PAGE >= entry_total
+
+
+## One entry row: its editor ID, display name, kind and stage, its face, and why it is
+## refused or not placed.
+static func entry_text(e: Dictionary) -> String:
+	var text := "#%d %s · %s" % [_int(e.get("id")), str(e.get("display", "")), str(e.get("kind", ""))]
+	if str(e.get("stage", "")) != "" and e.get("stage") != null:
+		text += " · " + str(e["stage"])
+	text += " · " + _at_text(e.get("face", []))
+	if e.get("refused") != null:
+		text += " · REFUSED: " + str(e["refused"])
+	elif not e.get("placed", true):
+		text += " · not placed"
+	return text
+
+
+func _entry_pressed(e: Dictionary) -> void:
+	fly_to(e.get("face", []) if e.get("face") is Array else [])
+	select_entry({"id": e.get("id"), "kind": e.get("kind"), "code": e.get("code"), "display": e.get("display"),
+		"face": e.get("face")})
+
+
+func page_entries(steps: int) -> void:
+	entry_offset = clampi(entry_offset + steps * LIFE_PAGE, 0, maxi(0, entry_total - 1))
+	_entries_key = ""
+	refresh()
+
+
+func _refresh_brush(working: bool, no_map: bool) -> void:
+	var limits := _limits()
+	var strength_options := PackedStringArray(STRENGTH_SCALES.map(func(k): return "%s× · %s cells/s" % [_num(k),
+		_num(float(limits.get("strength_cells_s", 0.0)) * k)]))
+	if strength_choice.options != strength_options:
+		strength_choice.options = strength_options
+	var depths := PackedStringArray()
+	for d in range(1, maxi(1, _int(limits.get("paint_depth_max", 1))) + 1):
+		depths.append("%d cell%s" % [d, "" if d == 1 else "s"])
+	if depth_choice.options != depths:
+		depth_choice.options = depths
+	var sizes := PackedStringArray(_sizes_offered().map(func(r): return str(r)))
+	if size_slider.stops != sizes:
+		size_slider.stops = sizes
+	for control in [strength_choice, material_choice, depth_choice]:
+		control.disabled = working or no_map
+
+
+func _refresh_undo(working: bool, no_map: bool) -> void:
+	var u := _undo_state()
+	var busy: bool = working or u.get("working", false)
+	undo_button.disabled = busy or no_map or not u.get("can_undo", false)
+	redo_button.disabled = busy or no_map or not u.get("can_redo", false)
+	undo_button.tooltip_text = "Undo %s (Ctrl+Z)" % str(u.get("undo_label", "")) if u.get("can_undo", false) else "Nothing to undo"
+	redo_button.tooltip_text = "Redo %s (Ctrl+Shift+Z)" % str(u.get("redo_label", "")) if u.get("can_redo", false) else "Nothing to redo"
+	undo_note.text = "" if no_map else undo_text(u, float(state.get("progress", 0.0)))
+
+
+## The top-down picture (contract §6): fetched from map_heightmap() only while shown, only
+## when revisions.t moved, and at most every topdown_ms.
+func _refresh_topdown(no_map: bool) -> void:
+	var shown := topdown_box.button_pressed and not no_map
+	topdown.visible = shown
+	heatmap_box.disabled = not shown
+	if not shown or not session.has_method("map_heightmap"):
+		return
+	var revs = state.get("revisions")
+	var t := _int(revs.get("t", 0)) if revs is Dictionary else 0
+	var now := Time.get_ticks_msec()
+	if t == _topdown_t or now < _topdown_next_ms:
+		return
+	var hm = session.map_heightmap()
+	_topdown_next_ms = now + topdown_ms
+	if not hm is Dictionary or hm.is_empty():
+		return
+	_topdown_t = t
+	var w := _int(hm.get("width", 0))
+	var d := _int(hm.get("depth", 0))
+	var top: PackedByteArray = hm.get("top", PackedByteArray())
+	if w <= 0 or d <= 0 or top.size() != w * d * 2:
+		topdown_note.text = "Top-down · heightmap unavailable"
+		return
+	topdown_image = Image.create_from_data(w, d, false, Image.FORMAT_RG8, top)
+	topdown_rect.texture = ImageTexture.create_from_image(topdown_image)
+	(topdown_rect.material as ShaderMaterial).set_shader_parameter("heights", topdown_rect.texture)
+	var scale := minf(TOPDOWN_BOX.x / float(w), TOPDOWN_BOX.y / float(d))
+	topdown_rect.custom_minimum_size = Vector2(w, d) * scale
+	# The relief and heatmap span the heights present: a strided sample, never every column.
+	var lo := 65535
+	var hi := 0
+	var step := maxi(1, int(sqrt(float(w * d) / 4096.0)))
+	for z in range(0, d, step):
+		for x in range(0, w, step):
+			var h := top.decode_u16(2 * (z * w + x))
+			if h != 0xFFFF:
+				lo = mini(lo, h)
+				hi = maxi(hi, h)
+	if hi < lo:
+		lo = 0
+		hi = maxi(1, _int(hm.get("height", 1)))
+	var mat: ShaderMaterial = topdown_rect.material
+	mat.set_shader_parameter("lo", float(lo))
+	mat.set_shader_parameter("hi", float(maxi(hi, lo + 1)))
+	topdown_note.text = "Top-down · %d × %d columns · heights %d–%d · as of t %d" % [w, d, lo, hi, _int(hm.get("t", t))]
+
+
+func _heatmap_toggled(on: bool) -> void:
+	(topdown_rect.material as ShaderMaterial).set_shader_parameter("heatmap", on)
+
+
+## Optional: turn the free camera to look straight down (the torus zoom clamp still limits
+## how much of the map it shows).
+func look_down() -> void:
+	var r = view.get("renderer") if view != null else null
+	if r == null or not r.has_method("free_camera"):
+		_message = "The free camera is not running."
+		return
+	var camera: Dictionary = r.free_camera()
+	if camera.has("pitch"):
+		r.free_orbit(0.0, 90.0 - float(camera["pitch"]))
 
 
 func _refresh_checks(no_map: bool) -> void:
@@ -1031,9 +1672,9 @@ func _build() -> void:
 		tab_row.add_child(button)
 		tabs[title] = button
 		pages[title] = _column(stack, 12)
-	_build_terrain(pages["Terrain"])
+	_build_terrain(_scroll_page(pages["Terrain"]))
 	_build_water(_scroll_page(pages["Water"]))
-	_build_life(pages["Life"])
+	_build_life(_scroll_page(pages["Life"]))
 	_build_checks(pages["Checks"])
 	_build_map(pages["Map"])
 	_rule(stack)
@@ -1048,6 +1689,7 @@ func _build() -> void:
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stack.add_child(status_label)
 	_build_bar()
+	_build_topdown()
 	show_tab("Terrain")
 	for label in canvas.find_children("*", "Label", true, false):
 		if label.theme_type_variation in [&"FactLabel", &"ChromeLabel", &"TabLabel", &"TabLabelSelected", &"ButtonLabelSecondary"]:
@@ -1069,6 +1711,35 @@ func _build_terrain(parent: Control) -> void:
 	seed = _text_field(parent, "Seed", "Random when empty")
 	generate_button = _button(parent, " Generate ", generate)
 	parent.add_child(Kit.label("Terrain only · water and life paused", &"SmallText"))
+	_rule(parent)
+	# Checkpoint 3: the brush tools' settings (the size is the bottom bar's slider).
+	parent.add_child(Kit.label("Brush", &"FactLabel"))
+	strength_choice = Arrows.new()
+	strength_choice.index = STRENGTH_SCALES.find(1.0)
+	strength_choice.wraps = false
+	_field(parent, "Strength", strength_choice)
+	var paint_row := _row(parent, 16)
+	var material_box := _column(paint_row, 8)
+	material_choice = Arrows.new()
+	material_choice.options = PackedStringArray(MATERIALS.map(func(m): return m.capitalize()))
+	material_choice.custom_minimum_size.x = 300
+	_field(material_box, "Paint material", material_choice)
+	var depth_box := _column(paint_row, 8)
+	depth_choice = Arrows.new()
+	depth_choice.options = PackedStringArray(["1 cell"])
+	depth_choice.wraps = false
+	depth_choice.custom_minimum_size.x = 300
+	_field(depth_box, "Paint depth", depth_choice)
+	_rule(parent)
+	parent.add_child(Kit.label("Top-down view", &"FactLabel"))
+	var view_row := _row(parent, 24)
+	topdown_box = Kit.checkbox("Show top-down")
+	topdown_box.toggled.connect(func(_on): _topdown_t = -1; _topdown_next_ms = 0; refresh())
+	view_row.add_child(topdown_box)
+	heatmap_box = Kit.checkbox("Heatmap")
+	heatmap_box.toggled.connect(_heatmap_toggled)
+	view_row.add_child(heatmap_box)
+	_button(parent, " Look straight down ", look_down)
 
 
 func _build_map(parent: Control) -> void:
@@ -1102,13 +1773,20 @@ func _build_bar() -> void:
 	var tools := _column(row, 8)
 	tools.add_child(Kit.label("Tools", &"FactLabel"))
 	tool_row = _row(tools, 10)
-	var brush := _column(row, 8)
-	brush.custom_minimum_size.x = 260
-	brush.add_child(Kit.label("Brush size", &"FactLabel"))
-	var slider := Kit.dot_slider(PackedStringArray(["1", "2", "4", "8", "16"]), 0)
-	slider.disabled = true
-	slider.tooltip_text = "Brush tools are coming after checkpoint 1a."
-	brush.add_child(slider)
+	var brush_box := _column(row, 8)
+	brush_box.custom_minimum_size.x = 260
+	brush_box.add_child(Kit.label("Brush size", &"FactLabel"))
+	size_slider = Kit.dot_slider(PackedStringArray(BRUSH_SIZES.map(func(r): return str(r))), BRUSH_SIZES.find(4))
+	size_slider.tooltip_text = "Brush radius in cells, for the terrain brushes and cover."
+	brush_box.add_child(size_slider)
+	var history := _column(row, 8)
+	history.add_child(Kit.label("History", &"FactLabel"))
+	var history_row := _row(history, 10)
+	undo_button = _button(history_row, " Undo ", undo)
+	redo_button = _button(history_row, " Redo ", redo)
+	undo_note = Kit.label("", &"SmallText")
+	undo_note.custom_minimum_size.x = 260
+	history.add_child(undo_note)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
@@ -1150,6 +1828,36 @@ func _sync_tools() -> void:
 	_sync_tool_state()
 
 
+## The top-down picture, over the canvas's left side while "Show top-down" is on (its
+## placement and how it opens are Wrysk's).
+func _build_topdown() -> void:
+	topdown = Kit.box(&"InnerBox", Vector4i(16, 12, 16, 12))
+	topdown.position = Vector2(32, 120)
+	topdown.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	topdown.visible = false
+	canvas.add_child(topdown)
+	var column := _column(topdown.get_node("Margin"), 8)
+	topdown_note = Kit.label("Top-down", &"SmallText")
+	column.add_child(topdown_note)
+	topdown_rect = TextureRect.new()
+	topdown_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	topdown_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	topdown_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	topdown_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := Shader.new()
+	shader.code = TOPDOWN_SHADER
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array(HEATMAP_STOPS.map(func(s): return s[0]))
+	gradient.colors = PackedColorArray(HEATMAP_STOPS.map(func(s): return s[1]))
+	var ramp := GradientTexture1D.new()
+	ramp.gradient = gradient
+	mat.set_shader_parameter("heat", ramp)
+	topdown_rect.material = mat
+	column.add_child(topdown_rect)
+
+
 ## A tab page whose content scrolls inside the panel's height.
 func _scroll_page(page: Control, height := 560) -> VBoxContainer:
 	var scroll := ScrollContainer.new()
@@ -1173,6 +1881,8 @@ func _build_water(parent: Control) -> void:
 	rebuild_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rebuild_note.visible = false
 	parent.add_child(rebuild_note)
+	brush_water_label = Kit.label("Dev · brush water: unknown", &"SmallText")
+	parent.add_child(brush_water_label)
 	var run := _row(parent, 16)
 	run_button = _button(run, " Run ", toggle_run)
 	speed_choice = Arrows.new()
@@ -1232,13 +1942,38 @@ func _build_life(parent: Control) -> void:
 	mode_choice.wraps = false
 	mode_choice.changed.connect(_mode_changed)
 	_field(parent, "Mode", mode_choice)
-	populate_button = _button(parent, " Populate ", populate)
-	parent.add_child(Kit.label("Places life by the founding's rules. Asks before replacing life already here.", &"SmallText"))
+	var populate_row := _row(parent, 16)
+	populate_button = _button(populate_row, " Populate ", populate)
+	fill_button = _button(populate_row, " Fill around ", fill_around)
+	replace_button = _button(populate_row, " Replace ", populate)
+	fill_button.visible = false
+	replace_button.visible = false
+	parent.add_child(Kit.label("Places life by the founding's rules. With life here: Fill around keeps it and fills the table round it; Replace asks first.", &"SmallText"))
 	(parent.get_child(-1) as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_rule(parent)
+	picker_choice = Arrows.new()
+	picker_choice.wraps = false
+	_field(parent, "Species · Place, Den and Cover use it", picker_choice)
+	_load_catalog()
+	cover_clear_box = Kit.checkbox("Cover brush clears")
+	parent.add_child(cover_clear_box)
+	selection_label = Kit.label("", &"SmallText")
+	selection_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(selection_label)
 	_rule(parent)
 	parent.add_child(Kit.label("Entries", &"FactLabel"))
 	life_label = Kit.label("No map yet.", &"ListText")
 	parent.add_child(life_label)
+	entry_kind_choice = Arrows.new()
+	entry_kind_choice.options = PackedStringArray(LIFE_KINDS.map(func(k): return k[1]))
+	entry_kind_choice.changed.connect(func(_i): entry_offset = 0; _entries_key = ""; refresh())
+	_field(parent, "List", entry_kind_choice)
+	entry_rows = _column(parent, 8)
+	var pages_row := _row(parent, 16)
+	entry_prev = _button(pages_row, " Previous ", page_entries.bind(-1))
+	entry_page_label = Kit.label("0 of 0", &"SmallText")
+	pages_row.add_child(entry_page_label)
+	entry_next = _button(pages_row, " Next ", page_entries.bind(1))
 
 
 func _build_checks(parent: Control) -> void:
