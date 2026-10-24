@@ -2137,8 +2137,9 @@ fn colony_cells(
     world: &World,
     bounds: colony::query::BoxSel,
     layer: colony::query::Layer,
+    kind: colony::query::DesignateKind,
 ) -> Result<Vec<colony::Cell>, String> {
-    use colony::query::Layer;
+    use colony::query::{DesignateKind, Layer};
     let c = world.config();
     // x and z canonical intervals (z crosses its seam only on a torus), y inside.
     let region = bounds.region(c.wrap(), c.height)?;
@@ -2149,7 +2150,15 @@ fn colony_cells(
     region.for_each_col(|x, z| {
         let y = match layer {
             Layer::Slice => Some(region.y.0),
-            Layer::Top => world.view().surface_y(i64::from(x), z),
+            Layer::Top => world.view().surface_y(i64::from(x), z).and_then(|y| {
+                // Spoil occupies the open cell above the ground; the other tools
+                // target the surface itself. A ceiling column has no dump cell.
+                if kind == DesignateKind::Dump {
+                    y.checked_add(1).filter(|&above| above < c.height)
+                } else {
+                    Some(y)
+                }
+            }),
         };
         if let Some(y) = y {
             cells.push([x, y, z]);
@@ -2470,7 +2479,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             instant,
         } => {
             colony_face(face)?;
-            let cells = colony_cells(sim.world(), bounds, layer)?;
+            let cells = colony_cells(sim.world(), bounds, layer, kind)?;
             let sites: Vec<_> = cells
                 .iter()
                 .map(|&[x, y, z]| cubarium_voxel_flora::Site { x, y, z })
