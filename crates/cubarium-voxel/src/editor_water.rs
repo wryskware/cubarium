@@ -94,6 +94,11 @@ pub struct DeclarationProblem {
 }
 
 impl World {
+    /// Checkpoint 3 seam: column withdrawal is supplied by MAP-SCULPT.
+    pub fn fade_water(&mut self, _columns: &[(u32, u32)]) -> f64 {
+        0.0
+    }
+
     /// **A dry copy**: the same config, material and declarations (outlet cell,
     /// `outlet_open`, spring cell, lake drain, lake datum, raised lakes), with every water
     /// store zero, the ledger the default and the tick 0. What Rebuild prepares water on,

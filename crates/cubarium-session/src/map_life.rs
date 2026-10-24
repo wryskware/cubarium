@@ -480,7 +480,7 @@ fn populate(
     };
     job.progress(0.95, "Freezing the life into the map").map_err(plain)?;
     let mut next = next_id;
-    let mut intent = intent::freeze(&f.world, &f.flora, &f.fauna, &mut next);
+    let mut intent = intent::freeze(&f.world, &f.flora, &f.fauna, &mut next).intent;
     intent.counts = Some(Founder::ALL.iter().filter(|l| counts[l.index()] > 0).map(|l| (l.name().to_string(), counts[l.index()])).collect());
     intent.source = Some(intent::Source {
         placement_seed: f.placement_seed,

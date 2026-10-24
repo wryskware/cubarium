@@ -10,6 +10,10 @@ use cubarium_voxel_sim::found::{LayerConfig, WaterPrepared};
 pub(crate) mod map_checks;
 #[path = "map_life.rs"]
 pub(crate) mod map_life;
+#[path = "map_hand.rs"]
+pub(crate) mod map_hand;
+#[path = "map_undo.rs"]
+pub(crate) mod map_undo;
 
 /// The editor map's document. Its world lives in the loop's run, and is read through an
 /// [`EditorSnapshot`] at a command point (map editor 2 contract §0: the world moves once
@@ -89,6 +93,8 @@ pub(crate) fn take_snapshot(to_sim: &Sender<ToSim>) -> Result<EditorSnapshot, St
 }
 
 pub(crate) struct Editor {
+    #[allow(dead_code)] // Checkpoint 3 seam; the dispatcher does not use undo yet.
+    pub(crate) undo: map_undo::UndoStack,
     pub(crate) id: u64,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) committing: bool,
@@ -115,6 +121,7 @@ pub(crate) struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            undo: Default::default(),
             id: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             committing: false,

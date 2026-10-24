@@ -63,7 +63,7 @@ fn bodies_of(fauna: &Fauna, f: Founder) -> usize {
 fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
     let (world, flora, fauna) = populated();
     let mut next = 0;
-    let mut intent = freeze(&world, &flora, &fauna, &mut next);
+    let mut intent = freeze(&world, &flora, &fauna, &mut next).intent;
     assert_eq!(intent.mode, Mode::Authored);
     assert_eq!(intent.dens.len(), fauna.packs().len());
     assert_eq!(intent.animals.len(), fauna.view().animals.len());
@@ -105,7 +105,7 @@ fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
     assert_eq!(applied.fauna.view().animals.iter().filter(|a| a.pack.map(|m| m.pack) == Some(pack)).count(), 3);
     assert_eq!(applied.fauna.packs()[0].den, fauna.packs()[0].den, "the den is where it was");
     let mut again = 0;
-    let refrozen = freeze(&applied.world, &applied.flora, &applied.fauna, &mut again);
+    let refrozen = freeze(&applied.world, &applied.flora, &applied.fauna, &mut again).intent;
     assert_eq!(refrozen.entries(), before.entries().with_plants(before.plants.len() - 1));
     assert!(applied.approximate >= 1, "the pup is placed at the juvenile stage");
 }
@@ -114,7 +114,7 @@ fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
 fn a_member_whose_den_is_refused_is_refused_too() {
     let (world, flora, fauna) = populated();
     let mut next = 1;
-    let mut intent = freeze(&world, &flora, &fauna, &mut next);
+    let mut intent = freeze(&world, &flora, &fauna, &mut next).intent;
     intent.dens[0].face = [12, H + 4, 12]; // above the world: no face to stand on
     let applied = apply(world, &layers(), &intent, &()).unwrap();
     let den = intent.dens[0].id;
@@ -134,14 +134,14 @@ fn a_stopped_apply_is_cancelled() {
         }
     }
     let (world, flora, fauna) = populated();
-    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    let intent = freeze(&world, &flora, &fauna, &mut 1).intent;
     assert!(apply(world, &layers(), &intent, &Stop).is_err());
 }
 
 #[test]
 fn the_digest_ignores_entry_order_and_sees_every_change() {
     let (world, flora, fauna) = populated();
-    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    let intent = freeze(&world, &flora, &fauna, &mut 1).intent;
     let mut shuffled = intent.clone();
     shuffled.animals.reverse();
     shuffled.plants.reverse();
@@ -160,7 +160,7 @@ fn the_digest_ignores_entry_order_and_sees_every_change() {
 #[test]
 fn parse_round_trips_and_refuses_by_name() {
     let (world, flora, fauna) = populated();
-    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    let intent = freeze(&world, &flora, &fauna, &mut 1).intent;
     let value = serde_json::to_value(&intent).unwrap();
     assert_eq!(parse(&value).unwrap(), intent);
     assert_eq!(value["animals"][0]["at"]["face"].as_array().map(Vec::len), Some(3));

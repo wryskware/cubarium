@@ -17,6 +17,7 @@ use crate::params::Params;
 
 pub mod checks;
 pub mod intent;
+pub mod terrain_life;
 mod stages;
 pub use stages::{
     MapFounding, MapRefusal, Population, WaterInputs, WaterPrepared, WaterRefusal, found_map,

@@ -2304,6 +2304,11 @@ impl World {
     /// one terrain version, and one solid version if any of them turned solid or void — and
     /// the world's own terrain caches brought along locally (the sky memo's cone, the void
     /// runs' columns). A batch that changes nothing moves no version.
+    /// Checkpoint 3 seam: logging is supplied by MAP-SCULPT.
+    pub fn apply_batch_logged(&mut self, edits: &[CellEdit]) -> (Committed, Vec<crate::CellChange>) {
+        (self.apply_batch(edits), Vec::new())
+    }
+
     pub fn apply_batch(&mut self, edits: &[CellEdit]) -> Committed {
         crate::voxel_reader!(Apply);
         let mut touched: Vec<(u32, Material)> = Vec::with_capacity(edits.len());
