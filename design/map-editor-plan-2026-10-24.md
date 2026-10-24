@@ -53,6 +53,9 @@ bar so you can see the whole map better. also instead of "hold right click" for 
 icons for the tools in that area." So: option D's bottom bar and tabbed panel (Terrain / Water / Life / Checks / Map);
 the panel hides or collapses from a button at the right end of the bottom bar, leaving the whole map in view; tools are a
 row of icons in the bottom bar, not a hold-right-click ring.
+Also (Wrysk, same day): "in the editor, make sure show panel also has like an icon next to it or a warning when it has
+notices like checker errors." So the hide/show button carries a badge (an icon and count) whenever the hidden panel holds
+notices: check errors, failed saves or generations.
 
 **More from Wrysk, same night (verbatim):** "also would be cool if editor somewhere showed you a top down view with a toggle
 to see it as like a colored elevation map using the standard heatmap gradient. also worth writing down that i wanna think
