@@ -386,6 +386,8 @@ pub struct Hydrated {
     /// The lake: what went into it, how many cells it fills, and how much of its surface
     /// the camera can read.
     pub lake_m3: f64,
+    /// What filled the declared raised lakes ([`crate::raised`]), in `pooled_m3`.
+    pub raised_m3: f64,
     pub lake_cells: usize,
     pub lake_visible_m2: f64,
     /// The water table the pore rule was run against. Below the recipe's
@@ -476,6 +478,21 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         }
     }
 
+    // **Raised lakes** (RAISED-LAKES, [`crate::raised`]): every lake its generator declares
+    // above the table is filled to its level next, out of the same inventory, before the
+    // table and the pore take theirs: visible water first, as the principal lake is. A world
+    // that declares none is untouched.
+    let raised_m3 = if world.config().raised_lakes.is_empty() {
+        0.0
+    } else {
+        crate::raised::fill(world, (available - lake_m3).max(0.0))
+    };
+    let raised_cells: rustc_hash::FxHashSet<usize> = if raised_m3 > 0.0 || !world.config().raised_lakes.is_empty() {
+        crate::raised::extents(world).into_iter().flatten().flat_map(|e| e.cells).collect()
+    } else {
+        Default::default()
+    };
+
     // **The bed under the lake is saturated**, so the lake does not soak away into dry
     // soil the moment it is poured. Locally, under the lake's own columns — *not* by
     // raising the world's water table to the lake floor, which is what the plan's words
@@ -484,7 +501,7 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     // metres up would want more than the entire inventory and leave nothing for pore or
     // for any other pool (measured: `default` at 48 wide took every drop and came out
     // dry-locked). The lake's own bed is a few square metres and costs almost nothing.
-    let after_lake = (available - lake_m3).max(0.0);
+    let after_lake = (available - lake_m3 - raised_m3).max(0.0);
     let bed = match lake_at {
         Some(k) if lake_m3 > 0.0 => seal_lake_bed(world, &list[k], after_lake),
         _ => 0.0,
@@ -526,6 +543,8 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         .iter()
         .enumerate()
         .filter(|(k, _)| !flooded.contains(k))
+        // A declared raised lake is already full; its basin takes no share.
+        .filter(|(_, b)| raised_cells.is_empty() || !b.cells.iter().any(|i| raised_cells.contains(i)))
         .map(|(_, b)| b.clone())
         .collect();
     // Secondary graph bowls start dry and receive finite weather/runoff after founding.
@@ -577,13 +596,13 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         0.0
     };
     world.atmosphere_m3 += atmosphere;
-    world.ledger.user_in += lake_m3 + bed + pore + pooled + charged + spare;
+    world.ledger.user_in += lake_m3 + raised_m3 + bed + pore + pooled + charged + spare;
     world.ledger.atmosphere_in += atmosphere;
     world.ledger.user_atmosphere_in += atmosphere;
     world.rebuild_active_sets();
     let l = lake(world);
     Hydrated {
-        pooled_m3: pooled + lake_m3,
+        pooled_m3: pooled + lake_m3 + raised_m3,
         pore_m3: pore + bed,
         aquifer_m3: charged + to_aquifer,
         atmosphere_m3: atmosphere,
@@ -594,6 +613,7 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
             .count(),
         spare_m3: spare,
         lake_m3,
+        raised_m3,
         lake_cells: l.cells.len(),
         lake_visible_m2: l.visible_m2,
         aquifer_head_m: c.aquifer_head_m(world.aquifer_m3),

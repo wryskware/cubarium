@@ -1229,6 +1229,10 @@ pub struct World {
     /// ([`crate::water::SeepSites`]).
     #[serde(skip)]
     pub(crate) seep_sites: crate::water::SeepSites,
+    /// **A cache, not state:** the rows sealed raised lakes stand in, per column, for the
+    /// terrain version and declarations they were read at ([`crate::raised::Seal`]).
+    #[serde(skip)]
+    pub(crate) raised_seal: crate::raised::Seal,
     /// **A cache, not state:** the solid version and the ring of recent solidity flips
     /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
     /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
@@ -1729,6 +1733,7 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
         };
@@ -1745,6 +1750,8 @@ impl World {
         } else {
             0.0
         };
+        crate::raised::validate_declarations(&mut world)
+            .expect("World::new needs valid raised lakes on the generated terrain");
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
@@ -1755,6 +1762,8 @@ impl World {
         stage.next("hydrate");
         if let Some(water) = world.config.landform.water().copied() {
             crate::hydrate::hydrate(&mut world, &water);
+            crate::raised::validate_declarations(&mut world)
+                .expect("World::new needs raised lakes above the founded water table");
             world.ledger = Ledger::default();
         }
         stage.next("ledger_and_weather");
@@ -1809,6 +1818,7 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             material: std::sync::Arc::new(material),
             config,
@@ -1824,6 +1834,8 @@ impl World {
         world.ledger.initial_stored = world.view().stored_m3();
         world.ledger.initial_atmosphere = world.atmosphere_m3;
         world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        crate::raised::validate_declarations(&mut world)
+            .expect("World::empty needs valid raised lakes on its bedrock floor");
         world.rebuild_active_sets();
         world
     }
@@ -1883,6 +1895,21 @@ impl World {
     /// Whether the outlet is currently exporting.
     pub fn outlet_open(&self) -> bool {
         self.outlet_open
+    }
+
+    /// **Declare a raised lake** (RAISED-LAKES, [`crate::raised`]): a lake standing above the
+    /// water table at its own level, which the founding fills ([`crate::hydrate::hydrate`]) and
+    /// the live world keeps (its bed sealed, if asked; its own feed, if any). A generator calls
+    /// it once its terrain is installed and before the world is hydrated, as it names its
+    /// spring and its lake's datum. The declared level is cut to the bowl's spill and stored
+    /// so; what the lake covers now is returned. Refused for a cell outside the world or in
+    /// rock, a level at or under the bowl's floor, a lake that would outgrow four layers of the
+    /// world (low ground with no spill under its level, not a raised lake), a floor below
+    /// the shared water table, or a negative or nonfinite feed.
+    pub fn declare_raised_lake(&mut self, lake: crate::raised::RaisedLake) -> anyhow::Result<crate::raised::Extent> {
+        let e = crate::raised::checked_extent(self, &lake)?;
+        self.config.raised_lakes.push(crate::raised::RaisedLake { level_y: e.level_y, ..lake });
+        Ok(e)
     }
 
     /// The cell the aquifer discharges into, if the world has one.
