@@ -127,9 +127,44 @@ def sheet():
     image.save(ART / "comparison-sheet.png")
 
 
+def diagnostic_sheet():
+    """Readable evidence only; original 96x64 samples use nearest-neighbour scaling."""
+    from PIL import Image, ImageDraw, ImageFont
+    folder = ART / "wrap-view8"
+    font = ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSans.ttf", 28)
+    cw, ch, band = 576, 384, 80
+    image = Image.new("RGB", (cw * 3, (ch + band) * 4), "#11151e")
+    draw = ImageDraw.Draw(image)
+    names = {"default": "4x MSAA, haze + cull", "unculled": "4x MSAA, haze, no cull",
+             "single": "1 sample, haze + cull", "clear": "4x MSAA, no haze/cull"}
+    for y, (arm, title) in enumerate(names.items()):
+        for x, label in enumerate(("base", "rolled", "diff")):
+            at = (x * cw, y * (ch + band))
+            draw.text((at[0] + 12, at[1] + 5), title, font=font, fill="white")
+            draw.text((at[0] + 12, at[1] + 42), f"view 8 | {label}", font=font, fill="#cbd8ee")
+            with Image.open(folder / f"{arm}-{label}.png") as panel:
+                image.paste(panel.resize((cw, ch), Image.Resampling.NEAREST).convert("RGB"),
+                            (at[0], at[1] + band))
+    image.save(folder / "comparison-sheet.png")
+
+
 def main(stage, out, sha):
     RUN.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
+    if stage == "diagnose-run":
+        # Serial Cargo commands in one leased snapshot; GPU work runs only under labd.
+        run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "diagnose-check-workspace.log")
+        run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], log=RUN / "diagnose-check-rtx.log")
+        os.environ["CUBARIUM_WRAP_DIAGNOSTIC_OUT"] = str(ART / "wrap-view8")
+        run(["cargo", "test", "-p", "cubarium-gpu", "--features", "rtx", "--lib",
+             "diagnose_torus_roll_view_8", "--", "--ignored", "--nocapture"], log=RUN / "wrap-view8.log")
+        diagnostic_sheet()
+        (out / "DONE").write_text("PASS both checks and wrap view 8 evidence capture; read summary.txt and pixels CSVs\n")
+        return
+    if stage == "diagnose":
+        snapshot(sha, out / "snapshot", [sys.executable, HERE / "run.py", "diagnose-run", str(out), sha],
+                 log=RUN / "wrap-view8-build.log")
+        return
     if stage.startswith("build-"):
         build_side(stage[6:])
         return
