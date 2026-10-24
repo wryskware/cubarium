@@ -4,6 +4,8 @@ extends SceneTree
 class SessionDouble extends RefCounted:
 	var real = ClassDB.instantiate("CubariumSession")
 	var generated := []
+	var status_override := {}
+	var founding_override := {}
 	func query(name, args):
 		return real.query(name, args)
 	func map_list(path):
@@ -11,9 +13,9 @@ class SessionDouble extends RefCounted:
 	func candidates():
 		return []
 	func status():
-		return real.status()
+		return real.status() if status_override.is_empty() else status_override
 	func founding():
-		return real.founding()
+		return real.founding() if founding_override.is_empty() else founding_override
 	func cancel():
 		real.cancel()
 	func generate_candidates(spec, count):
@@ -24,6 +26,7 @@ class ShellDouble extends RefCounted:
 	var session := SessionDouble.new()
 	var picks := []
 	var home := ""
+	var founded_count := 0
 	func founding_estimate_s(_key):
 		return 0.0
 	func record_founding_s(_key, _elapsed):
@@ -31,6 +34,8 @@ class ShellDouble extends RefCounted:
 	func found_candidate(i, dir := "", spec := {}):
 		picks.append({"index": i, "dir": dir})
 		return session.real.found_map_into(dir, spec, home) if dir != "" else ""
+	func on_founded(_info):
+		founded_count += 1
 
 var failures := 0
 var scratch := OS.get_cache_dir().path_join("cubarium-new-world-maps-test")
@@ -103,6 +108,20 @@ func run() -> void:
 	DirAccess.make_dir_recursive_absolute(picker.maps_root.path_join("Broken metadata"))
 	picker.list_maps()
 	check(picker._cards.any(func(c): return not c["ready"] and c["summary"].text.contains("Broken metadata")), "bad map.json is unavailable by name")
+	# The loop publishes the new generation before its final running status. The
+	# shell's initial autosave must not run in that interval.
+	picker._founding = true
+	picker._found_index = 0
+	picker._found_generation = int(real.status()["generation"])
+	shell.session.founding_override = {"state": "done"}
+	shell.session.status_override = {"generation": picker._found_generation + 1, "running": false}
+	picker._follow_founding()
+	check(picker.is_founding() and shell.founded_count == 0, "new generation alone cannot trigger the initial autosave")
+	shell.session.status_override["running"] = true
+	picker._follow_founding()
+	check(not picker.is_founding() and shell.founded_count == 1, "running status completes the handoff exactly once")
+	shell.session.status_override.clear()
+	shell.session.founding_override.clear()
 	picker.select("terrarium", "terrarium")
 	check(not picker.saved_maps() and picker._size.visible and picker._seed_box.visible, "switching back restores generated controls")
 	picker._seed.text = "7"

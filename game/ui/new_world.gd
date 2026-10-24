@@ -855,8 +855,9 @@ func _follow_founding() -> void:
 			_found_detail.text = detail
 		"done":
 			# Founding completes on its worker before the session installs the world.
-			# Wait for that handoff before attaching UI/save actions to the new home.
-			if int(shell.session.status().get("generation", 0)) <= _found_generation:
+			# Generation is published just before running status. Autosave needs both.
+			var status: Dictionary = shell.session.status()
+			if int(status.get("generation", 0)) <= _found_generation or not status.get("running", false):
 				_found_phase.text = "Opening world…"
 				_found_bar.indeterminate = true
 				return
