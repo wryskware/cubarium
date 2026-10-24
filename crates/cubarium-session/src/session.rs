@@ -45,7 +45,9 @@ use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 
 #[path = "map_session.rs"]
 mod map_session;
-use map_session::{Editor, EditorInstall};
+use map_session::{Editor, EditorInstall, EditorSnapshot};
+#[path = "map_water.rs"]
+pub(crate) mod map_water;
 
 /// How a session runs.
 #[derive(Clone, Debug)]
@@ -222,6 +224,13 @@ enum ToSim {
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// Map editor 2: the editor world as it stands at this command point
+    /// ([`map_session::EditorSnapshot`]).
+    EditorSnapshot(Sender<Result<EditorSnapshot, String>>),
+    /// Map editor 2: Add water's or Rebuild's result to commit ([`map_water::WaterInstall`]).
+    MapWater(Box<map_water::WaterInstall>),
+    /// Map editor 2: one `map_edit` op for the dispatcher (`Loop::map_edit`).
+    MapEdit(Value, Sender<Result<Value, String>>),
 }
 
 /// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
@@ -1507,6 +1516,9 @@ struct Loop {
 }
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
+/// The longest one command point drains messages before the clock gets its turn
+/// ([`Loop::commands`]): one clock period, so commands and ticks share a loaded loop.
+const COMMAND_BUDGET: Duration = PERIOD;
 
 /// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
 /// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
@@ -1593,6 +1605,9 @@ impl ToSim {
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::EditorSnapshot(..) => "an editor snapshot",
+            ToSim::MapWater(..) => "a map water install",
+            ToSim::MapEdit(..) => "a map edit",
         }
     }
 }
@@ -1647,20 +1662,29 @@ impl Loop {
         if !self.commands(rx, first) {
             return false;
         }
+        // Map editor 2 (MAP-LIFE): life commits, the automatic re-apply and the check worker,
+        // at this command point.
+        self.map_life_poll();
         if self.run.is_some() && Instant::now() >= self.next {
             return self.period(rx);
         }
         true
     }
 
-    /// Drain even when no blocking receive was needed (including while catching up).
+    /// Drain even when no blocking receive was needed (including while catching up), for at
+    /// most [`COMMAND_BUDGET`] after the first message: what is left waits for the next
+    /// command point. MAP-2-FIX: a client sending faster than the loop answers (the map
+    /// editor's hose, a send each frame at ~30 ms a send on a 512² map) kept the queue from
+    /// ever emptying, so the drain never returned and the world took 28 ticks in 300 s.
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
+        let start = Instant::now();
         if let Some(m) = first {
             if !self.timed_handle(m) {
                 return false;
             }
         }
-        while let Ok(m) = rx.try_recv() {
+        while start.elapsed() < COMMAND_BUDGET {
+            let Ok(m) = rx.try_recv() else { break };
             if !self.timed_handle(m) {
                 return false;
             }
@@ -1694,6 +1718,19 @@ impl Loop {
         let Some(r) = self.run.as_mut() else {
             return true;
         };
+        if r.editor {
+            // Map editor 2: the editor's water runs on its own switch (`water_run`,
+            // `water_step`), never the console's, and only at a stage that steps.
+            let mut e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+            let steps = e.water.steps_now();
+            r.console.paused = !(steps && e.water.running);
+            r.console.speed = e.water.speed;
+            if steps {
+                r.console.pending_steps = r.console.pending_steps.saturating_add(std::mem::take(&mut e.water.pending_steps));
+            } else {
+                r.console.pending_steps = 0;
+            }
+        }
         r.pacer.begin(&mut r.console);
         let mut stepped = 0u64;
         loop {
@@ -1705,7 +1742,11 @@ impl Loop {
                 break;
             }
             let at = Instant::now();
-            r.sim.step();
+            if r.editor {
+                r.sim.step_water();
+            } else {
+                r.sim.step();
+            }
             slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
             self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
@@ -1733,6 +1774,17 @@ impl Loop {
             if let Some(hook) = &mut self.after_tick {
                 hook(r.sim.world().tick());
             }
+        }
+        // Running water refreshes the books at most every `books_refresh_ms`; a step taken
+        // while paused (`water_step`) always refreshes them, so a Step shows its tick.
+        if stepped > 0
+            && self.run.as_ref().is_some_and(|r| r.editor)
+            && {
+                let e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+                !e.water.running || e.water.books_due(Instant::now())
+            }
+        {
+            self.refresh_water(None, false);
         }
         let tick = self.run.as_ref().map(|r| r.sim.world().tick());
         let at = Instant::now();
@@ -1886,6 +1938,14 @@ impl Loop {
                 self.store_status();
             }
             ToSim::Edit(cmd, reply) => self.edit(&cmd, reply),
+            ToSim::EditorSnapshot(reply) => {
+                let _ = reply.send(self.editor_snapshot());
+            }
+            ToSim::MapWater(install) => self.install_water(*install),
+            ToSim::MapEdit(cmd, reply) => {
+                let out = self.map_edit(&cmd);
+                let _ = reply.send(out);
+            }
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run

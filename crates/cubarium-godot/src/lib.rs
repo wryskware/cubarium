@@ -366,12 +366,69 @@ impl CubariumSession {
         to_variant(&serde_json::json!(self.session.map_list(&PathBuf::from(root.to_string())))).to::<Array<Variant>>()
     }
 
+    // --- Map water (map editor 2 contract §1: MAP-WATER) -----------------------------
+
+    /// Add water to the dry editor map (`spec` is `{}`; `water_every` reserved): a ticket,
+    /// replied `{ok, water}` or `map_wet` / `map_none` / `map_busy`.
+    #[func]
+    fn map_add_water(&self, spec: VarDictionary) -> i64 {
+        self.session.map_add_water(&to_json(&spec.to_variant())) as i64
+    }
+
+    /// Rebuild the editor map's water from its inputs and authored water: a ticket, replied
+    /// `{ok, water, applied: {added_m3, withdrawn_m3, short_m3}}`.
+    #[func]
+    fn map_rebuild_water(&self) -> i64 {
+        self.session.map_rebuild_water() as i64
+    }
+
+    /// One `map_edit` op (`hose`, `drain`, `spring`, `outlet`, `water_table`, `lake_level`,
+    /// `raised_lake`, `water_run`, `water_step`, and MAP-LIFE's): a ticket.
+    #[func]
+    fn map_edit(&self, cmd: VarDictionary) -> i64 {
+        self.session.map_edit(&to_json(&cmd.to_variant())) as i64
+    }
+
     /// Found from a saved map; the directory is read only and home belongs to the new world.
     #[func]
     fn found_map_into(&self, dir: GString, spec: Variant, home: GString) -> GString {
         error_string(world_spec(&spec).and_then(|s| self.session.found_map_into(
             &PathBuf::from(dir.to_string()), &s, Some(PathBuf::from(home.to_string())),
         )))
+    }
+
+    // --- Map life and checks ------------------------------------------------------------
+    // Map editor checkpoint 2 (`design/handoffs/map-editor-2-contract-2026-10-24.md` §2).
+
+    /// Populate the editor map's water with the founding table, frozen into authored intent:
+    /// `{replace?, counts?: {lineage: n}, tries?}`. A ticket; op `"populate"`.
+    #[func]
+    fn map_populate(&self, spec: VarDictionary) -> i64 {
+        self.session.map_populate(&to_json(&spec.to_variant())) as i64
+    }
+
+    /// Re-apply the map's population intent through the placement checks. A ticket; op `"apply_life"`.
+    #[func]
+    fn map_life_apply(&self) -> i64 {
+        self.session.map_life_apply() as i64
+    }
+
+    /// Start the background checks now ("Run checks"); `{ok, run}` at once.
+    #[func]
+    fn map_checks_run(&self) -> i64 {
+        self.session.map_checks_run() as i64
+    }
+
+    /// Cancel the background checks in flight; rows already posted stay.
+    #[func]
+    fn map_checks_cancel(&self) {
+        self.session.map_checks_cancel();
+    }
+
+    /// The check rows and both tiers' state; never waits.
+    #[func]
+    fn map_checks(&self) -> VarDictionary {
+        to_variant(&self.session.map_checks()).to::<VarDictionary>()
     }
 
     /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any

@@ -15,6 +15,8 @@ use crate::habitat;
 use crate::habitat::FoundingWatch;
 use crate::params::Params;
 
+pub mod checks;
+pub mod intent;
 mod stages;
 pub use stages::{
     MapFounding, MapRefusal, Population, WaterInputs, WaterPrepared, WaterRefusal, found_map,
@@ -295,6 +297,8 @@ impl TerrainRejection {
 
 /// Structural checks deliberately assume the opening shower can improve moisture and
 /// that plants can supply later shade. They refuse only missing terrain or food potential.
+/// The chain of [`walk_gate`], [`dark_food_gate`] and [`terrain_food_gate`], each callable
+/// on its own (map editor checkpoint 2's background checks, [`checks::background`]).
 fn structural_refusal(
     world: &World,
     layers: &LayerConfig,
@@ -304,16 +308,50 @@ fn structural_refusal(
     let mut stage = cubarium_voxel::profile::founding::span("support_sites");
     let sites = habitat::support_sites(world);
     stage.next("walk_gate");
+    if let Some(why) = walk_gate(world, &sites) {
+        return Some(why);
+    }
+    stage.next("dark_food_gate");
+    if let Some(why) = dark_food_gate(world, &sites, layers, counts) {
+        return Some(why);
+    }
+    stage.next("terrain_food_gate");
+    terrain_food_gate(world, &sites, layers, counts)
+}
+
+/// **The walk gate**: a closed walking route round the world over `sites`
+/// ([`habitat::support_sites`]), steps of [`WALK_STEP_M`].
+pub(crate) fn walk_gate(world: &World, sites: &[cubarium_voxel_flora::Site]) -> Option<TerrainRejection> {
     if sites.is_empty() || !cubarium_voxel::walk::around_the_ring(world, WALK_STEP_M) {
         return Some(TerrainRejection::NoClosedWalkRoute);
     }
-    stage.next("dark_food_gate");
+    None
+}
+
+/// **The dark food gate**: when capgnawers are wanted, some support face dark enough for
+/// their glowcap food.
+pub(crate) fn dark_food_gate(
+    world: &World,
+    sites: &[cubarium_voxel_flora::Site],
+    layers: &LayerConfig,
+    counts: [usize; Founder::COUNT],
+) -> Option<TerrainRejection> {
     if counts[Founder::Capgnawer.index()] > 0
-        && !habitat::dark_food_habitat(world, &sites, layers.flora.glowcap.sun_shade_max) {
+        && !habitat::dark_food_habitat(world, sites, layers.flora.glowcap.sun_shade_max) {
         return Some(TerrainRejection::NoDarkFoodHabitat { plant: Species::Glowcap, lineage: Founder::Capgnawer });
     }
-    stage.next("terrain_food_gate");
-    habitat::terrain_food_refusal(world, layers, counts, &sites)
+    None
+}
+
+/// **The terrain food gate** ([`habitat::terrain_food_refusal`]): the first wanted lineage
+/// with no reachable food potential on the terrain.
+pub(crate) fn terrain_food_gate(
+    world: &World,
+    sites: &[cubarium_voxel_flora::Site],
+    layers: &LayerConfig,
+    counts: [usize; Founder::COUNT],
+) -> Option<TerrainRejection> {
+    habitat::terrain_food_refusal(world, layers, counts, sites)
 }
 
 /// The recipe's lake bar, read on `world` as it stands when `settled`, else on a settled
@@ -330,7 +368,17 @@ fn water_refusal(world: &World, settled: bool) -> Option<TerrainRejection> {
         &probe
     };
     stage.next("lake_and_pools");
-    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(read);
+    lake_gate(read)
+}
+
+/// **The lake gate** on `world` exactly as it stands, nothing settled: the recipe's lake
+/// bar ([`cubarium_voxel::Water::min_lake_m2`], `min_tier_pools`) against the visible lake
+/// and the pools above it. `None` with no bar, or when it is met.
+pub(crate) fn lake_gate(world: &World) -> Option<TerrainRejection> {
+    let water = world.config().landform.water()?;
+    let (want, want_tiers) = (water.min_lake_m2, water.min_tier_pools as usize);
+    if want <= 0.0 && want_tiers == 0 { return None; }
+    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(world);
     let tiers = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
     if lake.visible_m2 < want || tiers < want_tiers {
         Some(TerrainRejection::NoLake { visible_m2: lake.visible_m2, required_m2: want,

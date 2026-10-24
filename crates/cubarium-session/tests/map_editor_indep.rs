@@ -72,7 +72,7 @@ fn blank(s: &Session) -> Value {
 fn damaged_map(dir: &Path) {
     let config = Config { width: 16, height: 8, depth: 6, voxel_m: 0.25, ..Config::default() };
     let world = map::flat_blank(config, Some(1.0)).unwrap();
-    map::save_map(dir, &world, &MapMeta::new("intruder", &world), None).unwrap();
+    map::save_map(dir, &world, &MapMeta::new("intruder", &world), None, None).unwrap();
     std::fs::write(dir.join("terrain.bin"), [0x5A; 97]).unwrap();
 }
 
