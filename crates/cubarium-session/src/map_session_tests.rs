@@ -188,6 +188,7 @@ fn map_list_reads_metadata_even_when_terrain_is_missing() {
     assert!(rows[0]["error"].as_str().unwrap().contains("map_info"));
     assert_eq!(rows[1]["name"], "metadata only");
     assert!(rows[1].get("error").is_none());
+    assert_eq!(rows[1]["dir"], scratch.map().to_string_lossy().as_ref());
 }
 
 #[test]

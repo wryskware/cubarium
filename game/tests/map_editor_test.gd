@@ -142,6 +142,32 @@ func run() -> void:
 		"right end button hides the panel and keeps the bottom bar")
 	editor.panel_toggle.pressed.emit()
 	check(editor.panel.visible and editor.tab == "Map", "panel returns on the same tab")
+	# Notices badge: never without notices; a refusal while hidden shows it with a count;
+	# opening the panel shows the notices and clears it.
+	editor.panel_toggle.pressed.emit()
+	check(not editor.notice_badge.visible and editor.notices.is_empty(), "no badge without notices")
+	backend.fail_next = "map_load: unsupported format"
+	editor._begin("map_load", [editor.maps_root.path_join("Missing")], "load")
+	settle()
+	check(editor.notice_badge.is_visible_in_tree() and editor.notice_count.text.contains("1"),
+		"a refusal while the panel is hidden shows the badge with a count of 1")
+	backend.fail_next = "map_preset: unknown terrain preset"
+	editor.seed.text = "5"
+	editor.generate()
+	settle()
+	check(editor.notice_badge.visible and editor.notice_count.text.contains("2") and not editor.notice_count.text.contains("1"),
+		"a second refusal counts 2")
+	editor.panel_toggle.pressed.emit()
+	check(editor.panel.visible and not editor.notice_badge.visible and editor.unseen_notices() == 0,
+		"opening the panel clears the badge")
+	check(editor.status_label.text.contains("unsupported format") and editor.status_label.text.contains("unknown terrain"),
+		"opening the panel shows the notices it held")
+	editor.panel_toggle.pressed.emit()
+	check(not editor.notice_badge.visible, "seen notices do not bring the badge back")
+	editor.panel_toggle.pressed.emit()
+	editor.add_notice("Check: a sample check error", "check")
+	check(not editor.notice_badge.visible and editor.notices.size() == 3,
+		"a notice while the panel is open is shown, not badged; checks append to the same list")
 	backend.fail_next = "Unsupported map capability"
 	editor.blank()
 	settle()

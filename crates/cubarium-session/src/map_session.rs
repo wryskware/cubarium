@@ -395,6 +395,8 @@ impl Session {
                 if info.get("error").is_some() {
                     info["name"] = json!(dir.file_name().unwrap_or_default().to_string_lossy());
                 }
+                // The browser loads by directory: a map's name need not match it.
+                info["dir"] = json!(dir.to_string_lossy());
                 info
             })
             .collect();

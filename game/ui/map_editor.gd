@@ -54,6 +54,11 @@ var tool_row: HBoxContainer
 var preview: TextureRect
 var preview_note: Control
 var canvas: Control
+## Notices the panel holds, oldest first: {text, kind, seen}. 1a adds refusals of saves,
+## loads and generations; the Checks work appends its errors with add_notice().
+var notices: Array = []
+var notice_badge: PanelContainer
+var notice_count: Label
 
 
 func _ready() -> void:
@@ -89,6 +94,7 @@ func open() -> void:
 	visible = true
 	panel.visible = true
 	_message = ""
+	notices.clear()
 	show_tab("Terrain")
 	_sync_toggle()
 	if view.has_method("set_free_camera"):
@@ -121,6 +127,9 @@ func show_tab(which: String) -> void:
 
 func toggle_panel() -> void:
 	panel.visible = not panel.visible
+	if panel.visible:
+		_show_notices()
+		refresh()
 	_sync_toggle()
 	if panel.visible:
 		tabs[tab].grab_focus()
@@ -130,6 +139,30 @@ func toggle_panel() -> void:
 
 func _sync_toggle() -> void:
 	Kit.button_text(panel_toggle).text = " Hide panel " if panel.visible else " Show panel "
+	var unseen := unseen_notices()
+	notice_badge.visible = unseen > 0
+	notice_count.text = "! %d" % unseen
+	notice_badge.tooltip_text = "%d notice%s in the panel" % [unseen, "" if unseen == 1 else "s"]
+
+
+## Add a notice to the panel's list. Shown at once while the panel is open; otherwise
+## the hide/show button carries a badge until the panel opens.
+func add_notice(text: String, kind := "refusal") -> void:
+	notices.append({"text": text, "kind": kind, "seen": panel.visible})
+	_sync_toggle()
+
+
+func unseen_notices() -> int:
+	return notices.filter(func(n): return not n["seen"]).size()
+
+
+## Opening the panel shows what it held unseen in the status line and clears the badge.
+func _show_notices() -> void:
+	var unseen: Array = notices.filter(func(n): return not n["seen"])
+	if not unseen.is_empty():
+		_message = "\n".join(unseen.map(func(n): return n["text"]))
+	for n in notices:
+		n["seen"] = true
 
 
 func _process(delta: float) -> void:
@@ -150,8 +183,10 @@ func refresh() -> void:
 			var reply: Dictionary = answer.get("reply", {})
 			if answer.get("state") == "lost":
 				_message = "Map request lost: " + str(answer.get("why", "unknown"))
+				add_notice(_message, "lost")
 			elif reply.has("error") or not reply.get("ok", false):
 				_message = str(reply.get("error", "Map request refused."))
+				add_notice(_message)
 			else:
 				_message = "Saved." if operation == "save" else "Dry map ready."
 				if operation in ["blank", "generate", "load"]:
@@ -167,11 +202,12 @@ func refresh() -> void:
 	progress.visible = working
 	progress.value = float(state.get("progress", 0.0))
 	status_label.text = str(state.get("label", "Working…")) if working else _message
-	if state.get("state") == "failed":
-		status_label.text = str(state.get("error", "Map request failed."))
+	if state.get("state") == "failed" and _message == "":
+		var error = state.get("error")
+		status_label.text = str(error) if error is String and error != "" else "Map request failed."
+	var info := _current_map()
 	if status_label.text == "":
-		status_label.text = "Create or load a dry map." if state.get("map", {}).is_empty() else "Dry map · paused"
-	var info: Dictionary = state.get("map", {})
+		status_label.text = "Create or load a dry map." if info.is_empty() else "Dry map · paused"
 	map_report.text = "No map yet."
 	if not info.is_empty():
 		map_report.text = "%d × %d × %d cells · %s\n%s" % [info.get("width", 0), info.get("height", 0),
@@ -187,6 +223,12 @@ func refresh() -> void:
 	map_name.editable = not working
 	for row in load_rows.get_children():
 		row.disabled = working or row.has_meta("error")
+
+
+## The installed map's summary; the session reports none as null.
+func _current_map() -> Dictionary:
+	var info = state.get("map")
+	return info if info is Dictionary else {}
 
 
 func _working() -> bool:
@@ -235,7 +277,7 @@ func generate() -> void:
 
 
 func save_map(confirmed := false) -> void:
-	if _working() or state.get("map", {}).is_empty():
+	if _working() or _current_map().is_empty():
 		return
 	var name_text := map_name.text.strip_edges()
 	var paths := preload("res://ui/saves.gd").new(maps_root)
@@ -411,6 +453,16 @@ func _build_bar() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
+	# The badge is the paused badge's look (NoticeBox, WarningLabel) with the colony
+	# marks' "!" glyph: unseen notices and their count, beside the hide/show button.
+	notice_badge = Kit.box(&"NoticeBox", Vector4i(12, 4, 12, 4))
+	notice_badge.name = "NoticeBadge"
+	notice_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	notice_badge.mouse_filter = Control.MOUSE_FILTER_PASS
+	notice_count = Kit.label("! 0", &"WarningLabel")
+	notice_badge.get_node("Margin").add_child(notice_count)
+	notice_badge.visible = false
+	row.add_child(notice_badge)
 	panel_toggle = _button(row, " Hide panel ", toggle_panel)
 	_sync_tools()
 
