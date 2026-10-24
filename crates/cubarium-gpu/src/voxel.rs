@@ -973,8 +973,12 @@ pub struct VoxelParams {
     /// `flat` tier) the pipeline runs the flat shader code and neither plane exists.
     /// Fixed for a renderer's life.
     pub lit: bool,
-    /// Torus full distance haze, in larger world-widths; zero disables. CPU setting only.
-    pub torus_haze_full_worlds: f32,
+    /// Clear distance past the torus camera focus, in larger world-widths. CPU setting only.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the quadratic fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
     /// The lit tier's ambient: what full light is worth (`ambient_gain`), the darkest
     /// rung as a fraction of it (`ambient_floor`), how many rungs the ladder has
     /// (`light_levels`: 0 or 1 for smooth, continuous light; 2 or more for a ladder), and
@@ -1101,8 +1105,11 @@ pub const CANOPY_STEPS: usize = 4;
 
 impl VoxelParams {
     pub(crate) fn validate(&self) -> Result<()> {
-        if !self.torus_haze_full_worlds.is_finite() || self.torus_haze_full_worlds < 0.0 {
-            bail!("torus_haze_full_worlds must be finite and nonnegative");
+        if !self.torus_haze_start_worlds.is_finite() || self.torus_haze_start_worlds < 0.0 {
+            bail!("torus_haze_start_worlds must be finite and nonnegative");
+        }
+        if !self.torus_haze_ramp_worlds.is_finite() || self.torus_haze_ramp_worlds <= 0.0 {
+            bail!("torus_haze_ramp_worlds must be finite and positive");
         }
         if self.s == 0 || self.rise == 0 || self.rise > self.s {
             bail!(
@@ -2512,7 +2519,9 @@ pub(crate) mod tests {
             ambient_floor: 0.2,
             light_levels: 4,
             ao_strength: 0.5,
-            torus_haze_full_worlds: 1.0,
+            torus_haze_start_worlds: 1.5,
+            torus_haze_ramp_worlds: 0.25,
+            torus_haze_enabled: true,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],
             sun_tint: 0.0,

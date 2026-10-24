@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""A finite labd chain: build/check -> GPU tests/smoke -> stills -> ring ABA.
+"""A finite labd chain: build/check -> GPU tests (5090) -> stills (5080) -> ring ABA.
+
+Mechanism per HAZE-START; art direction: design/art-direction/Cubarium_Art_Direction_v0.1.md.
+Colours stay unchanged; Wrysk judges the four labelled columns.
 
 Each stage submits its successor only after its required binary exists. No polling,
 sleeping, background processes, or dependent keys without registered recipes.
@@ -13,11 +16,11 @@ import subprocess
 import sys
 
 ROOT = Path("/home/wrysk/wryskware/cubarium")
-TREE = ROOT / ".claude/worktrees/haze-relative"
+TREE = ROOT / ".claude/worktrees/haze-start"
 HERE = TREE / "scripts/studies/torus-haze"
-RUN = ROOT / "runs/haze-relative-2026-10-23"
-ART = ROOT / "art/gen/runs/haze-relative-2026-10-23"
-BASE = "b2f9596a"
+RUN = ROOT / "runs/haze-start-2026-10-23"
+ART = ROOT / "art/gen/runs/haze-start-2026-10-23"
+BASE = "d01f7ba6"
 LAB = ROOT / "scripts/lab/lab"
 SNAP = ROOT / "scripts/lab/labkit/snaprun.py"
 SAVE = ROOT / "runs/wrap-core-2026-10-23/torus512/save"
@@ -35,28 +38,25 @@ def run(argv, *, cwd=None, log=None, limit=7200):
         subprocess.run(list(map(str, argv)), cwd=cwd, check=True, timeout=limit)
 
 
-def snapshot(sha, out, command, artifacts=()):
+def snapshot(sha, out, command, artifacts=(), log=None):
     argv = [sys.executable, SNAP, "--repo", TREE, "--commit", sha,
             "--slots", "/build/labd/slots", "--slot-count", "4", "--slot-wait-s", "900",
             "--seed", TREE / "target", "--profile", "debug", "--out", out]
     for name in artifacts:
         argv += ["--artifact", f"{name}=release/examples/{name}"]
-    run(argv + ["--"] + command)
+    run(argv + ["--"] + command, log=log)
 
 
 def submit(stage, sha, gpu, vram=None):
-    spec = dict(kind="command", name=f"haze-relative-{stage}",
+    spec = dict(kind="command", name=f"haze-start-{stage}",
                 argv=[sys.executable, str(HERE / "run.py"), stage, "{out}", sha],
                 hosts=["desktop"], threads=4, mem_gb=24, gpu=gpu,
                 est_h=0.5, timeout_h=3, done_marker="DONE", priority=10,
                 env={"CARGO_BUILD_JOBS": "4"})
-    if gpu is True:
-        spec["env"]["MESA_VK_DEVICE_SELECT"] = "10de:2b85!"
     if vram is not None:
         spec["vram_gb"] = vram
-    if gpu is True:
-        # No timing stage: tests and small captures may share the 5090.
-        spec.update(gpu_share=True, vram_gb=8)
+    if gpu == "5090":
+        spec.update(gpu_share=True, vram_gb=4)
     path = RUN / f"{stage}.json"
     path.write_text(json.dumps(spec, indent=2) + "\n")
     result = subprocess.run([LAB, "submit", path], check=True, capture_output=True, text=True)
@@ -77,6 +77,15 @@ def build_side(which):
         # The identical evidence helper is overlaid only in the disposable base slot.
         shutil.copy2(TREE / "crates/cubarium-gpu/examples/haze_constants.rs", "crates/cubarium-gpu/examples/haze_constants.rs")
     if which == "tip":
+        # Regenerate in the leased snapshot; retain the result and verify the checked-in table.
+        expected = Path("design/parameters.md").read_bytes()
+        run(["cargo", "run", "-p", "cubarium-voxel-sim", "--example", "params", "--", "--write", "design/parameters.md"], log=RUN / "parameters.log")
+        generated = Path("design/parameters.md").read_bytes()
+        (RUN / "parameters.md").write_bytes(generated)
+        assert generated == expected, "generated parameter table differs; read runs/haze-start-2026-10-23/parameters.md"
+        (RUN / "parameters-PASS.txt").write_text("PASS regenerated design/parameters.md matches committed table\n")
+        run(["cargo", "nextest", "run", "-p", "cubarium-voxel", "--no-fail-fast"], log=RUN / "voxel-tests.log")
+        (RUN / "voxel-tests-PASS.txt").write_text("PASS cubarium-voxel nextest, including torus_haze_knobs_round_trip_and_dump_including_off\n")
         run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "check-workspace.log")
         run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], log=RUN / "check-rtx.log")
         (RUN / "checks-PASS.txt").write_text("PASS cargo check --workspace --all-targets\nPASS cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets\n")
@@ -107,10 +116,12 @@ def sheet():
     image = Image.new("RGB", (cw * 4, (ch + band) * 3), "#11151e")
     draw = ImageDraw.Draw(image)
     for y, view in enumerate(("horizon", "mid-far", "full-down")):
-        for x, arm in enumerate(("today", "0.75", "1.0", "1.5")):
+        for x, arm in enumerate(("off", "1.0", "1.5", "slow")):
             at = (x * cw, y * (ch + band))
-            draw.text((at[0] + 16, at[1] + 5), "Today: capped haze" if arm == "today" else f"Focus + {arm} world widths", font=font, fill="white")
-            draw.text((at[0] + 16, at[1] + 49), view, font=small, fill="#cbd8ee")
+            title = {"off": "No haze at all", "1.0": "Starts 1.0", "1.5": "Starts 1.5", "slow": "Starts 1.5, slower ramp"}[arm]
+            draw.text((at[0] + 16, at[1] + 5), title, font=font, fill="white")
+            detail = "disabled" if arm == "off" else f"quadratic; ramp {'0.5' if arm == 'slow' else '0.25'} widths"
+            draw.text((at[0] + 16, at[1] + 49), f"{view} | {detail}", font=small, fill="#cbd8ee")
             with Image.open(ART / "panels" / f"{view}-{arm}.png") as panel:
                 image.paste(panel.resize((cw, ch), Image.Resampling.LANCZOS).convert("RGB"), (at[0], at[1] + band))
     image.save(ART / "comparison-sheet.png")
@@ -135,17 +146,21 @@ def main(stage, out, sha):
         assert (RUN / "constants-base.txt").read_bytes() == (RUN / "constants-tip.txt").read_bytes() == (RUN / "constants-base2.txt").read_bytes(), "ring constants differ"
         (RUN / "constants-ABA.txt").write_text("PASS base=tip=base2; all 4096 ring masks, every composed module\n")
         run(["bash", HERE / "strip.sh", base / "voxel_census", tip / "voxel_census", out], limit=7200)
-        submit("gpu", sha, True)
+        submit("gpu", sha, "5090", 4)
     elif stage == "gpu":
-        captured(tip / "haze_capture", RUN / "smoke", CONFIG, SAVE, "160", "90", "smoke")
         # The touched renderer crate once, including the focus-law and lap-distance tests.
-        snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium-gpu", "--features", "rtx", "--no-fail-fast"], [])
-        (RUN / "tests-PASS.txt").write_text("PASS cubarium-gpu nextest (rtx), including distance_haze_tests\n")
-        submit("stills", sha, True, 8)
+        snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium-gpu", "--features", "rtx", "--no-fail-fast"], [], log=RUN / "gpu-tests.log")
+        (RUN / "tests-PASS.txt").write_text("PASS cubarium-gpu nextest (rtx), including distance_haze_tests and torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero\n")
+        submit("stills", sha, "5080", 4)
     elif stage == "stills":
+        captured(tip / "haze_capture", RUN / "smoke", CONFIG, SAVE, "160", "90", "smoke")
         captured(tip / "haze_capture", ART, CONFIG, SAVE, "1280", "720", "stills")
         sheet()
-        submit("ring", sha, True, 8)
+        logs = RUN / "stills"
+        logs.mkdir(parents=True, exist_ok=True)
+        for name in ("capture.log", "haze.txt", "timing.csv", "labels.tsv", "DONE"):
+            (ART / name).replace(logs / name)
+        submit("ring", sha, "5080", 4)
     elif stage == "ring":
         from PIL import Image, ImageChops
         os.environ["FAR_REF"] = "0"

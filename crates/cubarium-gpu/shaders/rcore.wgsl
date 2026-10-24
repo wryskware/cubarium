@@ -143,19 +143,17 @@ fn rcCell(c: vec3<i32>) -> vec4<u32> {
 // Today's haze by world z, or (RC-SKY, a study choice) by view depth: today's colour and
 // amount per voxel, starting `cam.haze.x` along the view axis (the focus less half the strip).
 fn rcHaze(z: f32) -> f32 {
-    if (!HAZE_ON) { return 0.0; }
+    if (WRAP_Z || !HAZE_ON) { return 0.0; }
     if (cam.haze.y > 0.5) { return hazeAt(RC_DEPTH - cam.haze.x); }
     return hazeAt(z);
 }
-// Additional optical coverage over today's haze. Kept separate from material shade so
-// every primary, MSAA shade, water and life pass is blended to the exact sky raster once.
-// The full limit is the focus plus the configured world-widths; the start keeps its clamp.
+// Torus-only fade to the sky, exactly clear through the configured start.
+// All material base haze is disabled on a torus; the atmosphere blends this once.
 fn rcFullHaze(depth: f32) -> f32 {
-    if (!WRAP_Z || !HAZE_ON || cam.haze.y < 0.5 || cam.haze.z <= 0.0) { return 0.0; }
-    let start = min(max(cam.haze.x, 0.0), cam.haze.z);
+    if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || depth <= cam.haze.x) { return 0.0; }
     if (depth >= cam.haze.z) { return 1.0; }
-    if (depth <= start) { return 0.0; }
-    return smoothstep(start, cam.haze.z, depth);
+    let t = (depth - cam.haze.x) / (cam.haze.z - cam.haze.x);
+    return t * t;
 }
 
 fn rcSrgb(c: vec3<f32>) -> vec3<f32> {

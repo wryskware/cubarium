@@ -218,7 +218,7 @@ fn main() -> Result<()> {
         ),
     ];
     let mut rows = String::from(
-        "view,arm,d_full_worlds,cull,width,height,frame_ms,laps_before,laps_after,mesh_laps,plant_laps,figure_laps\n",
+        "view,arm,enabled,start_worlds,ramp_worlds,cull,width,height,frame_ms,laps_before,laps_after,mesh_laps,plant_laps,figure_laps\n",
     );
     let mut labels = String::new();
     for (vname, camera) in &views {
@@ -229,23 +229,23 @@ fn main() -> Result<()> {
             continue;
         }
         s.core.set_sky(SkyLook::for_camera(camera));
-        let arms: &[(&str, f32, bool)] = match mode {
+        let arms: &[(&str, bool, f32, f32, bool)] = match mode {
             "stills" => &[
-                ("today", 0.0, false),
-                ("0.75", 0.75, true),
-                ("1.0", 1.0, true),
-                ("1.5", 1.5, true),
+                ("off", false, 1.5, 0.25, false),
+                ("1.0", true, 1.0, 0.25, true),
+                ("1.5", true, 1.5, 0.25, true),
+                ("slow", true, 1.5, 0.5, true),
             ],
             "timing" => &[
-                ("unculled", 1.0, false),
-                ("culled", 1.0, true),
-                ("unculled2", 1.0, false),
+                ("unculled", true, 1.5, 0.25, false),
+                ("culled", true, 1.5, 0.25, true),
+                ("unculled2", true, 1.5, 0.25, false),
             ],
-            "smoke" => &[("smoke", 1.0, true)],
+            "smoke" => &[("smoke", true, 1.5, 0.25, true)],
             _ => bail!("unknown mode {mode}"),
         };
-        for &(name, full, cull) in arms {
-            s.core.set_torus_haze(full);
+        for &(name, enabled, start, ramp, cull) in arms {
+            s.core.set_torus_haze(enabled, start, ramp);
             s.core.set_cull_haze_laps(cull);
             let (rgba, t) = steady(&mut s.core, &s.sink, camera, s.look, size)?;
             let (gpu, renderer) = s.sink.renderer_parts();
@@ -267,7 +267,7 @@ fn main() -> Result<()> {
             log.push_str(&line);
             log.push('\n');
             rows.push_str(&format!(
-                "{vname},{name},{full},{cull},{},{},{:.6},{before},{after},{},{},{}\n",
+                "{vname},{name},{enabled},{start},{ramp},{cull},{},{},{:.6},{before},{after},{},{},{}\n",
                 size.0,
                 size.1,
                 t.frame(),
@@ -283,7 +283,7 @@ fn main() -> Result<()> {
                     size.1,
                     &rgba,
                 )?;
-                labels.push_str(&format!("{file}\t{vname}: D_full {name} world-widths\n"));
+                labels.push_str(&format!("{file}\t{vname}: enabled={enabled}, start={start}, ramp={ramp} world-widths\n"));
             }
             std::fs::write(out.join("haze.txt"), &log)?;
             std::fs::write(out.join("timing.csv"), &rows)?;

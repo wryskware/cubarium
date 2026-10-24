@@ -478,7 +478,9 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
-    torus_haze_full_worlds: f32,
+    torus_haze_start_worlds: f32,
+    torus_haze_ramp_worlds: f32,
+    torus_haze_enabled: bool,
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
@@ -1090,7 +1092,9 @@ impl RenderCore {
             mesh: None,
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
-            torus_haze_full_worlds: p.torus_haze_full_worlds,
+            torus_haze_start_worlds: p.torus_haze_start_worlds,
+            torus_haze_ramp_worlds: p.torus_haze_ramp_worlds,
+            torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
             floor_room_cap: 0,
@@ -1379,14 +1383,13 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
-    /// Full distance haze on torus worlds, in larger world-widths past the focus.
-    /// Zero disables the extension for a visual comparison; rings ignore this setting.
-    pub fn set_torus_haze(&mut self, full_worlds: f32) {
-        self.torus_haze_full_worlds = if full_worlds.is_finite() {
-            full_worlds.max(0.0)
-        } else {
-            0.0
-        };
+    /// Torus fade: clear through focus + start * side, then quadratic over ramp * side.
+    /// Off disables all torus haze; rings ignore these settings.
+    pub fn set_torus_haze(&mut self, enabled: bool, start_worlds: f32, ramp_worlds: f32) {
+        self.torus_haze_enabled = enabled && start_worlds.is_finite() && start_worlds >= 0.0
+            && ramp_worlds.is_finite() && ramp_worlds > 0.0;
+        self.torus_haze_start_worlds = start_worlds;
+        self.torus_haze_ramp_worlds = ramp_worlds;
     }
 
     /// Study switch: retain the same haze while measuring the cost of unculled laps.
@@ -1395,7 +1398,8 @@ impl RenderCore {
     }
 
     fn haze_full(&self, focus_depth: f32) -> f32 {
-        sky::full_haze_depth(self.wrap_z, self.world_size, self.torus_haze_full_worlds, focus_depth)
+        sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds, focus_depth).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
@@ -1848,9 +1852,12 @@ impl RenderCore {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
-        let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
-        {
-            self.haze_full(sky.focus_depth)
+        let (torus_start, torus_full) = sky::torus_haze_depths(
+            self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds, sky.focus_depth,
+        );
+        let full_haze = if look.haze && self.sky_look.on {
+            torus_full
         } else {
             0.0
         };
@@ -1922,8 +1929,12 @@ impl RenderCore {
         for x in [edges, look.stamped as u32 | (passed as u32) << 1, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
-        // RC-SKY: the haze by distance starts half the strip's depth before the focus.
-        let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
+        // Rings retain their original base-haze start; tori are clear until the new cutoff.
+        let haze_start = if self.wrap_z {
+            torus_start
+        } else {
+            sky.focus_depth - 0.5 * self.world_size.2 as f32
+        };
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
         for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
             block.extend_from_slice(&x.to_le_bytes());

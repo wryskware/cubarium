@@ -674,10 +674,10 @@ impl Registry {
             out.push(DumpLine { path, value, row });
         }
         // A **mode** row (a choice, not a number: `world.founding.water_preroll`) names a
-        // string leaf; it is listed with its value when the config writes one.
+        // string or boolean leaf; it is listed with its value when the config writes one.
         for row in self.rows.iter().filter(|r| !r.path.contains('*')) {
             let Ok(rel) = self.relative(&row.path) else { continue };
-            if let Some(v @ Value::String(_)) = lookup(&tree, &rel) {
+            if let Some(v @ (Value::String(_) | Value::Boolean(_))) = lookup(&tree, &rel) {
                 out.push(DumpLine { path: row.path.clone(), value: v.to_string(), row: row.clone() });
             }
         }
@@ -842,14 +842,20 @@ pub fn world() -> &'static Registry {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TorusHazeConfig {
-    /// Distance from the camera in larger world-widths; zero disables full haze.
-    pub torus_haze_full_worlds: f32,
+    /// Clear distance past the focus, in larger world-widths; haze starts at zero here.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the quadratic fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
 }
 
 impl Default for TorusHazeConfig {
     fn default() -> Self {
         Self {
-            torus_haze_full_worlds: 1.0,
+            torus_haze_start_worlds: 1.5,
+            torus_haze_ramp_worlds: 0.25,
+            torus_haze_enabled: true,
         }
     }
 }
@@ -858,7 +864,32 @@ impl Default for TorusHazeConfig {
 pub fn torus_haze() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("light", vec![
-        Row::new("light.torus_haze_full_worlds", "larger world-widths", Range::nonneg(),
-            "torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged"),
+        Row::new("light.torus_haze_start_worlds", "larger world-widths", Range::nonneg(),
+            "torus: clear distance past focus before haze starts at zero; rings unchanged"),
+        Row::new("light.torus_haze_ramp_worlds", "larger world-widths", Range::positive(),
+            "torus: quadratic fade reaches full at start plus ramp; lap cull shares this limit"),
+        Row::new("light.torus_haze_enabled", "bool", Range::fraction(),
+            "enable torus distance haze; false disables all torus haze; rings unchanged"),
     ], Vec::new(), Vec::new()))
+}
+
+#[cfg(test)]
+mod torus_haze_tests {
+    use super::*;
+
+    #[test]
+    fn torus_haze_knobs_round_trip_and_dump_including_off() {
+        let cfg = TorusHazeConfig { torus_haze_start_worlds: 0.8, torus_haze_ramp_worlds: 0.4, torus_haze_enabled: false };
+        let value = to_value(&cfg).unwrap();
+        let copy: TorusHazeConfig = from_value(value).unwrap();
+        assert_eq!(copy.torus_haze_start_worlds, cfg.torus_haze_start_worlds);
+        assert_eq!(copy.torus_haze_ramp_worlds, cfg.torus_haze_ramp_worlds);
+        assert!(!copy.torus_haze_enabled);
+        let table = torus_haze();
+        table.check(&copy).unwrap();
+        let dump = table.dump(&copy).unwrap();
+        assert_eq!(dump.len(), 3);
+        assert!(dump.iter().any(|d| d.path == "light.torus_haze_enabled" && d.value == "false"));
+        assert!(table.check(&TorusHazeConfig { torus_haze_ramp_worlds: 0.0, ..copy }).is_err());
+    }
 }

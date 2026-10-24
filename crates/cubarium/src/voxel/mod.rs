@@ -617,9 +617,13 @@ pub enum CordShapeConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LightConfig {
-    /// Free-camera distance at full sky-colour haze on a torus, in larger world-widths
-    /// from the camera. Zero disables full haze; rings keep their existing haze.
-    pub torus_haze_full_worlds: f32,
+    /// Clear distance past the focus on a torus, in larger world-widths.
+    /// Haze is exactly zero through this distance; rings keep their existing haze.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the quadratic fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
     /// snapped to a ladder of this many rungs, the floor and full included, and the sun
@@ -851,7 +855,9 @@ pub enum DaySky {
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
-            torus_haze_full_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_full_worlds,
+            torus_haze_start_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_start_worlds,
+            torus_haze_ramp_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_ramp_worlds,
+            torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             levels: 0,
             ambient_gain: 1.4,
             ambient_floor: 0.2,

@@ -32,7 +32,7 @@ struct SkyCam {
                        // w: perspective (1) or parallel rays (0)
     k: vec4<f32>,      // x: radians a sky raster pixel; y: sky raster pixels round the
                        // horizon; z: the camera's yaw (radians, from +z toward +x); w: weather
-    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y, z, w: -
+    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y: weather anchor; z, w: -
 }
 
 // The colour and the surface (its depth's bits and the emission packed in: the world's
@@ -440,7 +440,7 @@ fn skBolt(o: vec3<f32>, d: vec3<f32>, depth: f32) -> vec3<f32> {
 
 // The haze at today's z `z` (the core's switch on, by world z whatever its rule: the layers
 // and the veil are placed by it already).
-fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON); }
+fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON && !WRAP_Z); }
 
 // `weatherAt` for the pixel's ray o + t d ending at view depth `depth` (SKY_DEPTH: none), over
 // colour `bg`; premultiplied (colour, coverage).
@@ -453,7 +453,7 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
     let strip = skStrip(o, d);
     let endDepth = min(depth, full);
     let tEnd = min(select(depth / along, cam.originY.w, depth >= SKY_DEPTH), full / along);
-    let d0 = cam.haze.x;
+    let d0 = select(cam.haze.x, sk.v.y, WRAP_Z);
 
     if (!VOLUMETRIC && u.fogK.x > 0.0) {
         let ta = strip.x;

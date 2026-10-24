@@ -1429,3 +1429,5 @@ mod far_split;
 mod built;
 
 mod weather_periodic;
+
+mod torus_haze;
