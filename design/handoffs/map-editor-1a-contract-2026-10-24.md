@@ -66,7 +66,7 @@ camera and renderer work on it as on any installed world.
 | `map_load(dir: String) -> int` | validates and installs as editor world | `{ok, map}` or `{error}` |
 | `map_state() -> Dictionary` | never waits | `{state: "none"\|"working"\|"ready"\|"failed", op, progress 0–1, label, error, map, dirty}` |
 | `map_info(dir: String) -> Dictionary` | `map.json` only | `{name, width, height, depth, voxel_m, topology, provenance, format}` or `{error}` |
-| `map_list(root: String) -> Array` | `map_info` for each subdirectory, reads no terrain | array of info dicts (bad ones carry `error`) |
+| `map_list(root: String) -> Array` | `map_info` for each subdirectory, reads no terrain | array of info dicts, each with `dir` (its absolute directory; load by `dir`, never by name); bad ones carry `error` |
 
 `map` in replies: `{name, size, width, height, depth, voxel_m, topology, provenance: {generator, seed}}`. Godot passes
 absolute directories (`ProjectSettings.globalize_path("user://maps/<name>")`). Errors are refusals by name, never a
