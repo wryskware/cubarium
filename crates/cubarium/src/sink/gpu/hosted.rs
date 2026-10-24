@@ -345,6 +345,8 @@ pub struct PickMap {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// Whether z wraps too (a torus world; WRAP-APP): set by [`Self::wrapping_z`].
+    pub wrap_z: bool,
     /// `(z · width + x) · height + y` → animal id.
     cells: FxHashMap<u32, u64>,
     by_animal: FxHashMap<u64, Vec<(u32, u32, u32)>>,
@@ -371,11 +373,23 @@ impl PickMap {
             width: proj.width,
             height: proj.height,
             depth: proj.depth,
+            wrap_z: false,
             cells: map,
             by_animal,
             solid,
             version,
         }
+    }
+
+    /// The same map on a world that wraps in z too when `wrap_z` (a torus).
+    pub fn wrapping_z(mut self, wrap_z: bool) -> PickMap {
+        self.wrap_z = wrap_z;
+        self
+    }
+
+    /// Which ways its world repeats, for the free camera's laps and follow.
+    pub fn wraps(&self) -> free_cam::Wraps {
+        free_cam::Wraps::of(self.width, self.depth, self.wrap_z)
     }
 
     /// The solid bits of a world, in its own order.
@@ -398,12 +412,19 @@ impl PickMap {
         (self.width * self.s) as i32
     }
 
-    /// The top of the highest solid voxel of column `(x, z)` (`x` wraps round the ring),
-    /// voxels up; `None` for an empty column or one off the strip.
+    /// The top of the highest solid voxel of column `(x, z)` (`x` wraps round the ring, and
+    /// `z` on a torus), voxels up; `None` for an empty column or one off a ring's strip.
     pub fn ground(&self, x: i32, z: i32) -> Option<f32> {
-        if self.width == 0 || z < 0 || z >= self.depth as i32 {
+        if self.width == 0 || self.depth == 0 {
             return None;
         }
+        let z = if self.wrap_z {
+            z.rem_euclid(self.depth as i32)
+        } else if (0..self.depth as i32).contains(&z) {
+            z
+        } else {
+            return None;
+        };
         let x = x.rem_euclid(self.width as i32) as u32;
         (0..self.height).rev().find(|&y| self.is_solid(x, y, z as u32)).map(|y| (y + 1) as f32)
     }
@@ -817,6 +838,27 @@ struct FreeState {
     drawn: (u32, u32),
 }
 
+impl FreeState {
+    /// The free camera as it is first asked for, at picture `size`: framed by the presenter
+    /// from today's view.
+    fn fresh(size: (u32, u32)) -> FreeState {
+        FreeState {
+            rig: None,
+            size,
+            // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
+            // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
+            look: free_cam::app_look(),
+            perspective: true,
+            pointer: None,
+            follow: None,
+            last: None,
+            collide: free_cam::COLLIDE,
+            sync: false,
+            drawn: size,
+        }
+    }
+}
+
 /// What a free frame in flight hands over with its picture.
 struct FreeMeta {
     frame: HostedFrame,
@@ -909,6 +951,9 @@ struct Shared {
     quit: AtomicBool,
     /// [`HostedStats::unlit`].
     unlit: AtomicBool,
+    /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
+    /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
+    torus: AtomicBool,
     /// [`StillLighting`] as a number (0 fast, 1 refined), read when a still world stages.
     still_lighting: std::sync::atomic::AtomicU8,
     /// The newest still world asked for: an older stager still opening its renderer
@@ -1055,7 +1100,7 @@ impl Shared {
     /// Publish the pick map of the pack just staged.
     fn publish_pick(&self, sink: &VoxelGpuSink<Offscreen>, proj: &Projection, solid: Arc<Vec<u64>>) {
         let version = self.pick.lock().ok().and_then(|p| p.as_ref().map(|m| m.version)).unwrap_or(0) + 1;
-        let map = PickMap::new(proj, solid, &sink.packer.animals.owned_cells(), version);
+        let map = PickMap::new(proj, solid, &sink.packer.animals.owned_cells(), version).wrapping_z(sink.renderer.params().wrap_z);
         if let Ok(mut p) = self.pick.lock() {
             *p = Some(Arc::new(map));
         }
@@ -1157,6 +1202,16 @@ impl Shared {
                     s.push(buf);
                 }
             })?;
+        }
+        // A torus world is drawn through the free camera only: it opens in it, and the fixed
+        // view is never asked for it (`set_free(false)` is refused while it is staged).
+        let torus = st.ready && st.sink.renderer.params().wrap_z;
+        self.torus.store(torus, Ordering::SeqCst);
+        if torus
+            && let Ok(mut c) = self.controls.lock()
+            && c.free.is_none()
+        {
+            c.free = Some(FreeState::fresh(self.options.screen));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -1365,7 +1420,10 @@ impl Shared {
         // ASTRA D4: the picks read with those frames (or between them), each published with
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
         // picks taken before the pointer was cleared or left the picture are forgotten).
-        let width = st.sink.renderer.params().width;
+        let (width, depth, wrap_z) = {
+            let p = st.sink.renderer.params();
+            (p.width, p.depth, p.wrap_z)
+        };
         let mut picks = Vec::new();
         st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
@@ -1384,7 +1442,10 @@ impl Shared {
                 Some(f) => {
                     let w = i64::from(width.max(1));
                     let x = (f.pos[0].floor() as i64).rem_euclid(w) as u32;
-                    SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, f.pos[2].floor().max(0.0) as u32], ..h }
+                    // z on the first lap on a torus (a figure walking over the z seam), held
+                    // at the front on a ring.
+                    let z = if wrap_z { (f.pos[2].floor() as i64).rem_euclid(i64::from(depth.max(1))) as u32 } else { f.pos[2].floor().max(0.0) as u32 };
+                    SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, z], ..h }
                 }
                 None => h,
             });
@@ -1443,7 +1504,11 @@ impl Shared {
     /// or the picture changed.
     fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
         let now = Instant::now();
-        let width = st.sink.renderer.params().width;
+        // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
+        let wraps = {
+            let p = st.sink.renderer.params();
+            free_cam::Wraps::of(p.width, p.depth, p.wrap_z)
+        };
         let follow = self.controls.lock().ok().and_then(|c| c.free.and_then(|f| f.follow));
         let followed = follow.map(|id| self.animal_world(id));
         let today = self.controls.lock().ok().and_then(|c| c.camera);
@@ -1465,11 +1530,11 @@ impl Shared {
             let collide = fs.collide;
             let rig = fs.rig.as_mut().unwrap();
             match followed {
-                Some(Some(p)) => rig.look_at(p, width),
+                Some(Some(p)) => rig.look_at(p, wraps),
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance_over(dt, width, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)));
+            rig.advance_over(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)));
             *fs
         };
         let cam = fs.rig.unwrap().camera();
@@ -1610,13 +1675,14 @@ impl Shared {
         let map = self.pick.lock().ok().and_then(|p| p.clone())?;
         let cells = map.cells_of(id);
         let first = cells.first()?;
-        let w = map.width.max(1) as f32;
+        let wraps = map.wraps();
         let mut sum = [0.0f32; 3];
         for &(x, y, z) in cells {
-            let dx = x as f32 - first.0 as f32;
-            sum[0] += first.0 as f32 + dx - w * (dx / w).round();
+            // Each cell at its lap nearest the first (x always, z on a torus).
+            let p = wraps.nearest([first.0 as f32, 0.0, first.2 as f32], [x as f32, y as f32, z as f32]);
+            sum[0] += p[0];
             sum[1] += y as f32;
-            sum[2] += z as f32;
+            sum[2] += p[2];
         }
         let n = cells.len() as f32;
         Some([sum[0] / n + 0.5, sum[1] / n, sum[2] / n + 0.5])
@@ -1663,8 +1729,10 @@ impl Shared {
             let px_vox = if perspective { (depth(c) + r).max(0.25) / (k * cam.zoom) } else { 1.0 / k };
             perp - r - 1.0 <= (radius + 1.0) * px_vox + 0.5
         };
-        figures.near_on_screen(
-            cam.focus[0],
+        let z_period = self.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps().z)).unwrap_or(0);
+        figures.near_on_screen_in(
+            cam.focus,
+            z_period,
             q,
             |p| view.project(p, size).map(|s| ([s[0], s[1]], depth(p))),
             |d| radius + 0.5 * voxel_px(d),
@@ -1816,6 +1884,7 @@ impl Hosted {
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
+            torus: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
             light_wait: Mutex::new(STATIC_LIGHT_WAIT),
@@ -1943,22 +2012,9 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => {
-                    c.free = Some(FreeState {
-                        rig: None,
-                        size: self.shared.options.screen,
-                        // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
-                        // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
-                        look: free_cam::app_look(),
-                        perspective: true,
-                        pointer: None,
-                        follow: None,
-                        last: None,
-                        collide: free_cam::COLLIDE,
-                        sync: false,
-                        drawn: self.shared.options.screen,
-                    });
-                }
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen)),
+                // A torus world has no fixed view (WRAP-APP): the free camera stays.
+                (false, Some(_)) if self.shared.torus.load(Ordering::SeqCst) => {}
                 (false, Some(_)) => c.free = None,
                 _ => {}
             }
@@ -1970,6 +2026,13 @@ impl Hosted {
 
     pub fn free_on(&self) -> bool {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some())
+    }
+
+    /// Whether the world staged is drawn through the free camera only (a torus: WRAP-APP, his
+    /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
+    /// does nothing then.
+    pub fn free_only(&self) -> bool {
+        self.shared.torus.load(Ordering::SeqCst)
     }
 
     fn with_free(&self, f: impl FnOnce(&mut FreeState)) {
@@ -2122,23 +2185,24 @@ impl Hosted {
     pub fn free_animal_screen(&self, id: u64) -> Option<(f32, f32)> {
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
         let p = self.shared.animal_world(id)?;
-        let w = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.width)).unwrap_or(1).max(1) as f32;
-        let dx = p[0] - cam.focus[0];
-        let p = [cam.focus[0] + dx - w * (dx / w).round(), p[1] + 0.5, p[2]];
+        let wraps = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps())).unwrap_or(free_cam::Wraps { x: 1, z: 0 });
+        // The animal's lap nearest the focus (x always, z on a torus).
+        let p = wraps.nearest(cam.focus, p);
+        let p = [p[0], p[1] + 0.5, p[2]];
         let s = cam.view(size).project(p, size)?;
         Some((s[0], s[1]))
     }
 
     /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point
-    /// uses the nearest lap of the ring; `None` before a frame or behind the camera.
+    /// uses the nearest lap of the ring (and of the torus in z); `None` before a frame or
+    /// behind the camera.
     pub fn free_world_screen(&self, p: [f32; 3]) -> Option<(f32, f32)> {
         if !p.iter().all(|v| v.is_finite()) {
             return None;
         }
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
-        let w = self.shared.pick.lock().ok()?.as_ref()?.width.max(1) as f32;
-        let dx = p[0] - cam.focus[0];
-        let p = [cam.focus[0] + dx - w * (dx / w).round(), p[1], p[2]];
+        let wraps = self.shared.pick.lock().ok()?.as_ref()?.wraps();
+        let p = wraps.nearest(cam.focus, p);
         let view = cam.view(size);
         let depth: f32 = (0..3).map(|i| (p[i] - view.rays.origin[i]) * view.forward[i]).sum();
         if depth <= 0.0 {
@@ -2153,11 +2217,11 @@ impl Hosted {
         if !p.iter().all(|v| v.is_finite()) {
             return;
         }
-        let Some(width) = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.width)) else { return };
+        let Some(wraps) = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps())) else { return };
         self.with_free(|fs| {
             fs.follow = None;
             if let Some(r) = fs.rig.as_mut() {
-                r.look_at(p, width);
+                r.look_at(p, wraps);
             }
         });
     }

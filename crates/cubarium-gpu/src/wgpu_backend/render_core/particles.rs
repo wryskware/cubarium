@@ -415,6 +415,8 @@ pub struct Instance {
     pub id: EmitterId,
     pub slot: u32,
     pub lap: i32,
+    /// WRAP-RENDER: the copy's lap in z (0 on a ring).
+    pub lap_z: i32,
     /// View depth along the camera's axis from the picture's ray origin, voxels.
     pub depth: f32,
     pub p: Particle,
@@ -453,6 +455,15 @@ fn sphere_in(planes: &[([f32; 3], f32); 6], c: [f32; 3], r: f32) -> bool {
 /// voxels: lap copies in view, at most `look.max` (lowest priority dropped), back to front, ties
 /// by (id, slot, lap). Appends to `out` (cleared first).
 pub fn evaluate(book: &ParticleBook, view: &CoreView, dims: [f32; 3], out: &mut Vec<Instance>) -> Counts {
+    evaluate_in(book, view, dims, false, out)
+}
+
+/// [`evaluate`] for a world that wraps in z too (`wrap_z`, a torus, WRAP-RENDER) or not: on a
+/// torus the lap copies run both ways ([`super::super::mesh_core::laps_2d`], one more each
+/// side as on the ring), each emitter drawn on a lap only while a voxel there is still a pixel
+/// across ([`super::super::mesh_core::px_reach`], §3.1's ≥ 1 px rule); ties by (id, slot, lap,
+/// z lap).
+pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z: bool, out: &mut Vec<Instance>) -> Counts {
     out.clear();
     let mut counts = Counts::default();
     let look = book.look();
@@ -468,19 +479,36 @@ pub fn evaluate(book: &ParticleBook, view: &CoreView, dims: [f32; 3], out: &mut 
     let w = dims[0];
     for e in order {
         counts.base += u32::from(e.e.count);
-        let laps = super::super::mesh_core::laps(view, dims, e.e.bound_vox.max(0.0));
-        let laps = (laps.start - 1)..(laps.end + 1);
+        let laps: Vec<(i32, i32)> = if wrap_z {
+            let l = super::super::mesh_core::laps_2d(view, dims, true, e.e.bound_vox.max(0.0));
+            let (xs, zs) = ((l.x.start - 1)..(l.x.end + 1), (l.z.start - 1)..(l.z.end + 1));
+            zs.flat_map(|kz| xs.clone().map(move |kx| (kx, kz))).collect()
+        } else {
+            let laps = super::super::mesh_core::laps(view, dims, e.e.bound_vox.max(0.0));
+            ((laps.start - 1)..(laps.end + 1)).map(|lap| (lap, 0)).collect()
+        };
+        let d = dims[2];
         let births_end = e.births_end();
         for k in 0..u32::from(e.e.count) {
             let Some(p) = particle(&e.e, k, now, births_end, e.budget) else { continue };
             counts.alive += 1;
-            for lap in laps.clone() {
-                let dx = lap as f32 * w;
-                let ac = [e.e.anchor[0] + dx, e.e.anchor[1], e.e.anchor[2]];
+            for &(lap, lap_z) in &laps {
+                let (dx, dz) = (lap as f32 * w, lap_z as f32 * d);
+                let ac = [e.e.anchor[0] + dx, e.e.anchor[1], e.e.anchor[2] + dz];
                 if !sphere_in(&pl, ac, e.e.bound_vox) {
                     continue;
                 }
-                let c = [p.pos[0] + dx, p.pos[1], p.pos[2]];
+                if wrap_z {
+                    let r = e.e.bound_vox.max(0.0);
+                    if !super::super::mesh_core::haze_reach(
+                        view,
+                        ac.map(|v| v - r),
+                        ac.map(|v| v + r),
+                    ) || !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
+                        continue;
+                    }
+                }
+                let c = [p.pos[0] + dx, p.pos[1], p.pos[2] + dz];
                 if !sphere_in(&pl, c, p.radius) {
                     continue;
                 }
@@ -488,11 +516,11 @@ pub fn evaluate(book: &ParticleBook, view: &CoreView, dims: [f32; 3], out: &mut 
                     counts.capped += 1;
                     continue;
                 }
-                out.push(Instance { id: e.e.id, slot: k, lap, depth: depth(c), p: Particle { pos: c, ..p } });
+                out.push(Instance { id: e.e.id, slot: k, lap, lap_z, depth: depth(c), p: Particle { pos: c, ..p } });
             }
         }
     }
-    out.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.id.cmp(&b.id)).then(a.slot.cmp(&b.slot)).then(a.lap.cmp(&b.lap)));
+    out.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.id.cmp(&b.id)).then(a.slot.cmp(&b.slot)).then(a.lap.cmp(&b.lap)).then(a.lap_z.cmp(&b.lap_z)));
     counts.submitted = out.len() as u32;
     counts
 }
@@ -595,6 +623,8 @@ pub(super) struct CoreParticles {
     scratch: Vec<Instance>,
     bytes: Vec<u8>,
     pub(super) stats: ParticleStats,
+    /// WRAP-RENDER: the world wraps in z too ([`evaluate_in`]).
+    wrap_z: bool,
 }
 
 /// The images the pass reads and draws into, and their allocation ([`super::Targets::generation`]).
@@ -612,7 +642,7 @@ impl CoreParticles {
         self.group = None;
     }
 
-    pub(super) fn new(gpu: &Gpu, pipes: &ParticlePipelines, core_cam: &wgpu::Buffer) -> Self {
+    pub(super) fn new(gpu: &Gpu, pipes: &ParticlePipelines, core_cam: &wgpu::Buffer, wrap_z: bool) -> Self {
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core particle camera"),
             size: CAM_BYTES,
@@ -620,7 +650,7 @@ impl CoreParticles {
             mapped_at_creation: false,
         });
         let cam_group = group(gpu, "core particle camera", &pipes.cam_layout, &[(0, core_cam.as_entire_binding())]);
-        Self { pipes: pipes.clone(), cam_buffer, cam_group, inst: None, group: None, scratch: Vec::new(), bytes: Vec::new(), stats: ParticleStats::default() }
+        Self { pipes: pipes.clone(), cam_buffer, cam_group, inst: None, group: None, scratch: Vec::new(), bytes: Vec::new(), stats: ParticleStats::default(), wrap_z }
     }
 
     /// Work out the book's particles through `view` and draw them over the sky pass's picture.
@@ -639,7 +669,7 @@ impl CoreParticles {
     ) {
         let t0 = std::time::Instant::now();
         let mut scratch = std::mem::take(&mut self.scratch);
-        let counts = evaluate(book, view, dims, &mut scratch);
+        let counts = evaluate_in(book, view, dims, self.wrap_z, &mut scratch);
         let prep_ms = t0.elapsed().as_secs_f64() * 1e3;
         self.stats = ParticleStats { counts, prep_ms, ..ParticleStats::default() };
         if scratch.is_empty() {

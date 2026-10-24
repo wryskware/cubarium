@@ -31,6 +31,14 @@ name = "far512_capture"
 required-features = ["rtx"]
 
 [[example]]
+name = "wrap_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "haze_capture"
+required-features = ["rtx"]
+
+[[example]]
 name = "free_water_capture"
 required-features = ["rtx"]
 

@@ -830,7 +830,15 @@ fn every_listed_preset_is_one_a_spec_can_name() {
         ..WorldSpec::default()
     };
     for t in &terrain {
-        with(Some(t), None).sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
+        let mut spec = with(Some(t), None);
+        // A local graph has a physical footprint. Exercise each map at the extent
+        // its picker metadata declares rather than forcing it into the tiny ring.
+        if let Some(size) = table["terrain"].as_array().unwrap().iter()
+            .find(|p| p["name"].as_str() == Some(t.as_str()))
+            .and_then(|p| p["written_for"]["size"].as_array()) {
+            spec.size = Some(std::array::from_fn(|i| size[i].as_u64().unwrap() as u32));
+        }
+        spec.sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
     }
     for c in &climate {
         with(None, Some(c)).sim_params().unwrap_or_else(|e| panic!("climate {c}: {e:#}"));
@@ -1080,16 +1088,21 @@ fn colony_session() -> Session {
 }
 
 fn colony_session_with(setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna)) -> Session {
-    use cubarium_voxel::{Config, Material, World};
-    let mut world = World::empty(Config {
-        width: 32,
-        height: 16,
-        depth: 12,
-        voxel_m: 0.25,
-        ..Default::default()
-    });
-    for z in 0..12 {
-        for x in 0..32 {
+    let config = cubarium_voxel::Config { width: 32, height: 16, depth: 12, voxel_m: 0.25, ..Default::default() };
+    colony_session_on(config, setup)
+}
+
+/// [`colony_session_with`] on a world of `config`'s size and topology: soil at `y = 1`, a
+/// mature vaulttree at (4, 1, 4).
+fn colony_session_on(
+    config: cubarium_voxel::Config,
+    setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna),
+) -> Session {
+    use cubarium_voxel::{Material, World};
+    let (width, depth) = (i64::from(config.width), config.depth);
+    let mut world = World::empty(config);
+    for z in 0..depth {
+        for x in 0..width {
             world.apply(cubarium_voxel::Command::SetMaterial {
                 x,
                 y: 1,
@@ -1177,13 +1190,17 @@ fn colony_contract_fixtures_parse_and_drags_preserve_the_seam() {
     for drag in colony_fixture("drags.json").as_array().unwrap() {
         let a = serde_json::from_value(drag["a"].clone()).unwrap();
         let b = serde_json::from_value(drag["b"].clone()).unwrap();
-        let width = drag["width"].as_i64().unwrap();
+        let wrap = cubarium_voxel::Wrap {
+            width: drag["width"].as_u64().unwrap() as u32,
+            depth: drag["depth"].as_u64().unwrap() as u32,
+            wrap_z: drag["wrap_z"].as_bool().unwrap(),
+        };
         let edit: EditEnvelope =
             serde_json::from_value(colony_fixture(drag["edit"].as_str().unwrap())).unwrap();
         let ColonyEdit::Designate { bounds, .. } = edit.colony else {
             panic!("designation")
         };
-        assert_eq!(BoxSel::from_corners(a, b, width), bounds);
+        assert_eq!(BoxSel::from_corners(a, b, wrap), bounds);
     }
 }
 
@@ -1200,9 +1217,9 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
         let mut edit = colony_fixture(name);
         let seam = name.contains("seam");
         edit["colony"]["box"] = if seam {
-            json!({"x": [30, 6], "y": [1, 1], "z": [4, 8]})
+            json!({"x": [30, 6], "y": [1, 1], "z": [4, 5]})
         } else {
-            json!({"x": [4, 1], "y": [1, 1], "z": [4, 4]})
+            json!({"x": [4, 1], "y": [1, 1], "z": [4, 1]})
         };
         let reply = colony_edit(&session, edit);
         assert!(reply.ok, "{name}: {reply:?}");
@@ -1264,7 +1281,7 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
 fn colony_malformed_payloads_are_refused_without_applying_anything() {
     let session = colony_session();
     let before = session.query("colony", &Value::Null).unwrap();
-    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}});
+    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}});
     let mut invalid = vec![
         json!({"colony": null}),
         json!({"colony": {"op": "bogus"}}),
@@ -1591,7 +1608,7 @@ fn colony_dev_spawn_brings_a_store_once_so_drones_have_an_origin() {
     assert!(again.ok, "{again:?}");
     assert_eq!(stores(&session), 1, "a colony that has a store gets no second one");
     // An order now flies from that store instead of failing for want of a drone origin.
-    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 6]}, "layer": "slice", "face": [0, 1, 0]}}));
+    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 1]}, "layer": "slice", "face": [0, 1, 0]}}));
     assert!(order.ok, "{order:?}");
     let reply = session.query("colony", &Value::Null).unwrap();
     let row = reply["designations"].as_array().unwrap().iter().find(|d| d["id"].as_u64() == order.id).unwrap().clone();
@@ -1618,6 +1635,27 @@ fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
     assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
 }
 
+/// WRAP-APP-2: on a torus, colonists land by the corner column and a dig box straddling both
+/// seams designates, each answered at the paused loop's next command point.
+#[test]
+fn colony_spawn_and_a_dig_across_both_seams_answer_on_a_torus() {
+    let config = cubarium_voxel::Config {
+        width: 32,
+        height: 16,
+        depth: 32,
+        voxel_m: 0.25,
+        topology: cubarium_voxel::Topology::Torus,
+        ..Default::default()
+    };
+    let session = colony_session_on(config, |_, _, _| {});
+    let at = Instant::now();
+    let landed = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [0.375, 0.5, 0.375], "n": 2}}));
+    assert!(landed.ok && landed.count >= 1, "{landed:?} after {:?}", at.elapsed());
+    let at = Instant::now();
+    let dig = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [30, 4], "y": [1, 1], "z": [30, 4]}, "layer": "top", "face": [0, 1, 0], "instant": true}}));
+    assert!(dig.ok && dig.count == 16, "{dig:?} after {:?}", at.elapsed());
+}
+
 // --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------
 
 /// A hook that holds the loop at its install until the test lets it go (bounded): a busy loop
@@ -1639,7 +1677,7 @@ fn hold_loop(session: &Session) -> std::sync::mpsc::Sender<()> {
 }
 
 fn dig_edit() -> Value {
-    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 4]}, "layer": "slice", "face": [0, 1, 0]}})
+    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}})
 }
 
 #[test]

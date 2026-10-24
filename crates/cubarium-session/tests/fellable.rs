@@ -155,7 +155,7 @@ fn mixed_box_orders_only_fellable_trees() {
     let s = session(FloraConfig::default(), &MIXED, false);
     let reply = edit(
         &s,
-        json!({"op":"designate","kind":"fell","box":{"x":[4,20],"y":[1,1],"z":[4,4]},"layer":"top","face":[0,1,0],"instant":true}),
+        json!({"op":"designate","kind":"fell","box":{"x":[4,20],"y":[1,1],"z":[4,1]},"layer":"top","face":[0,1,0],"instant":true}),
     );
     assert!(reply.ok, "{reply:?}");
     assert_eq!(reply.count, 2);

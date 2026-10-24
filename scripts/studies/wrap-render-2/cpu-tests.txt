@@ -1,0 +1,1 @@
+test(/mesh_core::laps_tests::/) | test(/weather_probe_shader_validates_with_both_topologies/) | test(/_shaders_validate$/) | test(/every_shader_composes_and_validates/)

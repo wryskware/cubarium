@@ -100,12 +100,12 @@ fn a_box_fell_over_trees_in_turf_designates_only_the_trees() {
         plant(world, flora, Species::Velvetpad, 8, 5, true);
         plant(world, flora, Species::Stonecushion, 9, 3, true);
     });
-    let reply = paint(&s, json!({"op":"designate","kind":"fell","box":{"x":[3,11],"y":[1,1],"z":[2,6]},"layer":"slice","face":[0,1,0],"instant":true}));
+    let reply = paint(&s, json!({"op":"designate","kind":"fell","box":{"x":[3,11],"y":[1,1],"z":[2,5]},"layer":"slice","face":[0,1,0],"instant":true}));
     assert!(reply.ok && reply.count == 2, "one order per tree: {reply:?}");
     let c = colony_reply(&s);
     assert_eq!(c.designations.len(), 2);
     assert!(c.designations.iter().all(|d| d.kind == "fell"));
-    let turf = paint(&s, json!({"op":"designate","kind":"fell","box":{"x":[7,3],"y":[1,1],"z":[3,5]},"layer":"slice","face":[0,1,0],"instant":true}));
+    let turf = paint(&s, json!({"op":"designate","kind":"fell","box":{"x":[7,3],"y":[1,1],"z":[3,3]},"layer":"slice","face":[0,1,0],"instant":true}));
     assert!(!turf.ok, "a box over turf alone fells nothing: {turf:?}");
     s.close();
 }

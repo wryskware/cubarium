@@ -76,6 +76,48 @@ pub fn floor_is_visible(world: &World, x: i64, y: u32, z: u32) -> bool {
     visible_in(world.config(), &world.material, x, y, z)
 }
 
+/// Exact fixed-camera visibility for many queries on one immutable material array.
+/// `minimum_y` is max(top(near) - allowed_drop(z - near)), over near < z.
+/// The two newest columns have drop zero; every older column drops one over two
+/// depth steps. This recurrence avoids rescanning every nearer skyline per query.
+pub(crate) struct FloorVisibility {
+    minimum_y: Vec<i32>,
+    width: usize,
+}
+
+impl FloorVisibility {
+    pub(crate) fn new(world: &World) -> Self {
+        let c = world.config();
+        if c.topology.wraps_z() {
+            return Self { minimum_y: Vec::new(), width: c.width as usize };
+        }
+        let w = c.width as usize;
+        let d = c.depth as usize;
+        let mut tops = vec![i32::MIN; w * d];
+        for (col, top) in tops.iter_mut().enumerate() {
+            *top = skyline(c, &world.material, (col % w) as i64, (col / w) as u32)
+                .map_or(i32::MIN, |y| y as i32);
+        }
+        let mut minimum_y = vec![i32::MIN; w * d];
+        for z in 1..d {
+            for x in 0..w {
+                let i = z * w + x;
+                minimum_y[i] = tops[i - w];
+                if z >= 2 {
+                    minimum_y[i] = minimum_y[i]
+                        .max(tops[i - 2 * w])
+                        .max(minimum_y[i - 2 * w].saturating_sub(1));
+                }
+            }
+        }
+        Self { minimum_y, width: w }
+    }
+
+    pub(crate) fn visible(&self, x: u32, y: u32, z: u32) -> bool {
+        self.minimum_y.is_empty() || y as i32 >= self.minimum_y[z as usize * self.width + x as usize]
+    }
+}
+
 fn visible_in(c: &Config, material: &[Material], x: i64, y: u32, z: u32) -> bool {
     if c.topology.wraps_z() {
         return true;
@@ -425,7 +467,7 @@ pub fn section(config: &Config) -> Hollows {
     match &config.landform {
         Landform::Ridge => Hollows::NONE,
         Landform::Staged(r) => r.hollows,
-        Landform::Terrarium(_) => Hollows::NONE,
+        Landform::Terrarium(_) | Landform::Planned(_) => Hollows::NONE,
     }
 }
 

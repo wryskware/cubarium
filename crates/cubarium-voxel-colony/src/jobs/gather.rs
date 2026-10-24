@@ -148,7 +148,7 @@ fn trip(f: &Frozen<'_>, sites: &[Site], at: [f64; 3], body: &Animal, held: f64, 
         return None;
     }
     let dist = |a: [f64; 3], b: [f64; 3]| {
-        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.ring_m);
+        let (dx, dz) = crate::route::wrapped(a[0], a[2], b[0], b[2], f.wrap);
         dx.hypot(dz)
     };
     let home = f
@@ -278,7 +278,7 @@ fn store_for(f: &Frozen<'_>, me: &Seat, load: &Stock) -> Option<u64> {
         .iter()
         .filter(|s| crate::assign::store_room(f.state, s.id, Some(me.id), m) + EPS >= items)
         .map(|s| {
-            let (dx, dz) = crate::route::wrapped(p.x, p.z, s.at[0], s.at[2], f.ring_m);
+            let (dx, dz) = crate::route::wrapped(p.x, p.z, s.at[0], s.at[2], f.wrap);
             (dx.hypot(dz), s.id)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))

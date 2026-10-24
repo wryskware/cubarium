@@ -746,7 +746,7 @@ const FLOW_STEPS: f32 = 3.0;
 // The free surface near level y in column (x, z): the water over it, in it, or the water
 // or ground at most two cells under it.
 fn surfaceNear(x: i32, y: i32, z: i32) -> f32 {
-    if (z < 0 || z >= D || solidAt(x, y, z)) { return WALL; }
+    if (offZ(z) || solidAt(x, y, z)) { return WALL; }
     var ga = 0;
     if (!solidAt(x, y + 1, z)) { ga = freeQ(x, y + 1, z); }
     if (ga > 0) { return f32(y + 1) + f32(ga) / 255.0; }
@@ -819,7 +819,9 @@ const BREEZE_MAX: f32 = 0.3;
 fn rippleLine(w: vec2<f32>, flow: vec2<f32>, phase: f32, cycle: i32, salt: i32) -> vec2<f32> {
     let t = phase * FLOW_CYCLE * FLOW_ADVECT;
     var a = w - flow * t;
-    let row = i32(floor(a.y * f32(RISE)));
+    var row = i32(floor(a.y * f32(RISE)));
+    // A torus: rows round z, so the lines meet themselves at the z seam.
+    if (WRAP_Z) { row = wrapI(row, D * RISE); }
     let hr = cellHash(row, 0, cycle, salt);
     a.x -= mix(BREEZE_MIN, BREEZE_MAX, f32((hr >> 8u) & 0xFFu) / 255.0) * t;
     // Segments across the ring: a whole number, so the pattern meets itself at the seam.
@@ -892,6 +894,29 @@ fn vnoise(w: vec2<f32>, freq: f32, layer: i32, salt: i32) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// `vnoise` over a world plane whose `w.y` is world z times `lapY / D` (`lapY`: one lap of the
+// torus in `w.y`): on a torus a whole number of lattice cells round that lap too, so it meets
+// itself at the z seam (the same frequency wherever `lapY · freq` is whole: 512 voxels deep at
+// today's frequencies); `vnoise` itself on a ring.
+fn vnoiseZ(w: vec2<f32>, freq: f32, layer: i32, salt: i32, lapY: f32) -> f32 {
+    if (!WRAP_Z) { return vnoise(w, freq, layer, salt); }
+    let period = max(1, i32(f32(W) * freq + 0.5));
+    let periodZ = max(1, i32(lapY * freq + 0.5));
+    let q = vec2(w.x * f32(period) / f32(W), w.y * f32(periodZ) / lapY);
+    let i = floor(q);
+    var f = q - i;
+    f = f * f * (3.0 - 2.0 * f);
+    let x0 = wrapI(i32(i.x), period);
+    let x1 = wrapI(i32(i.x) + 1, period);
+    let y0 = wrapI(i32(i.y), periodZ);
+    let y1 = wrapI(i32(i.y) + 1, periodZ);
+    let a = hash01(x0, y0, layer, salt);
+    let b = hash01(x1, y0, layer, salt);
+    let c = hash01(x0, y1, layer, salt);
+    let d = hash01(x1, y1, layer, salt);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 // The same noise evolving in time: `t` layers on from the first, cross-faded (smoothstep)
 // from each layer to the next. Layers wrap at 256, so `t` must too.
 fn vnoiseT(w: vec2<f32>, freq: f32, t: f32, salt: i32) -> f32 {
@@ -901,6 +926,17 @@ fn vnoiseT(w: vec2<f32>, freq: f32, t: f32, salt: i32) -> f32 {
     let l0 = wrapI(i32(lt), 256);
     let l1 = wrapI(i32(lt) + 1, 256);
     return mix(vnoise(w, freq, l0, salt), vnoise(w, freq, l1, salt), ft);
+}
+
+// `vnoiseT` over `vnoiseZ`'s plane.
+fn vnoiseTZ(w: vec2<f32>, freq: f32, t: f32, salt: i32, lapY: f32) -> f32 {
+    if (!WRAP_Z) { return vnoiseT(w, freq, t, salt); }
+    let lt = floor(t);
+    var ft = t - lt;
+    ft = ft * ft * (3.0 - 2.0 * ft);
+    let l0 = wrapI(i32(lt), 256);
+    let l1 = wrapI(i32(lt) + 1, 256);
+    return mix(vnoiseZ(w, freq, l0, salt, lapY), vnoiseZ(w, freq, l1, salt, lapY), ft);
 }
 
 
@@ -985,7 +1021,7 @@ fn cloudFbm(q: vec2<f32>, octaves: i32, salt: i32) -> f32 {
     var norm = 0.0;
     var freq = CLOUD_FREQ;
     for (var i = 0; i < octaves; i++) {
-        sum += amp * vnoise(q, freq, i, salt);
+        sum += amp * vnoiseZ(q, freq, i, salt, f32(D) * CLOUD_FLAT);
         norm += amp;
         amp *= 0.5;
         freq *= 2.0;
@@ -1111,7 +1147,7 @@ fn shoreDist(c: vec3<i32>, p: vec3<f32>, brim: bool) -> f32 {
             if (dx == 0 && dz == 0) { continue; }
             let nx = c.x + dx;
             let nz = c.z + dz;
-            if (nz < 0 || nz >= D) { continue; }
+            if (offZ(nz)) { continue; }
             if (!solidAt(nx, c.y, nz) && !(brim && solidAt(nx, c.y + 1, nz))) { continue; }
             let ex = select(select(0.0, 1.0 - fx, dx > 0), fx, dx < 0);
             let ez = select(select(0.0, 1.0 - fz, dz > 0), fz, dz < 0);
@@ -1131,7 +1167,7 @@ fn plungeDist(c: vec3<i32>, p: vec3<f32>, yp: i32) -> f32 {
         for (var dx = -1; dx <= 1; dx++) {
             let nx = c.x + dx;
             let nz = c.z + dz;
-            if (nz < 0 || nz >= D || freeQ(nx, yp, nz) == 0 || !fallingAt(nx, yp, nz)) {
+            if (offZ(nz) || freeQ(nx, yp, nz) == 0 || !fallingAt(nx, yp, nz)) {
                 continue;
             }
             d = min(d, length(p.xz - vec2(f32(nx) + 0.5, f32(nz) + 0.5)));
@@ -1148,13 +1184,13 @@ fn foamAt(c: vec3<i32>, p: vec3<f32>, fill: i32) -> f32 {
     let ds = shoreDist(c, p, brim);
     if (ds < FOAM_WIDTH * (1.0 + FOAM_BREATHE)) {
         let t = st / FOAM_STEPS;
-        let w = FOAM_WIDTH * (FOAM_BREATHE + vnoiseT(p.xz, 1.0, t, 80));
-        let lace = smoothstep(0.3, 0.7, vnoiseT(p.xz, 3.0, t, 81));
+        let w = FOAM_WIDTH * (FOAM_BREATHE + vnoiseTZ(p.xz, 1.0, t, 80, f32(D)));
+        let lace = smoothstep(0.3, 0.7, vnoiseTZ(p.xz, 3.0, t, 81, f32(D)));
         cover = (1.0 - smoothstep(0.35 * w, w, ds)) * mix(0.45, 1.0, lace);
     }
     let dp = plungeDist(c, p, select(c.y, c.y + 1, brim) + 1);
     if (dp < PLUNGE_RADIUS) {
-        let churn = vnoiseT(p.xz, 3.0, st / PLUNGE_STEPS, 82);
+        let churn = vnoiseTZ(p.xz, 3.0, st / PLUNGE_STEPS, 82, f32(D));
         cover = max(cover, (1.0 - smoothstep(0.25, PLUNGE_RADIUS, dp)) * mix(0.5, 1.0, churn));
     }
     return cover;
@@ -1521,13 +1557,14 @@ fn fogNoise(x: f32, z: f32) -> f32 {
         flow = drift - floor(drift / f32(W)) * f32(W);
     }
     let w = vec2(x - u.cloudK.y - flow, z * 1.6);
-    let n = 0.65 * vnoiseT(w, FOG_FREQ, wxTime() * FOG_EVOLVE, 140)
-          + 0.35 * vnoise(w, FOG_FREQ * 2.3, 7, 141);
+    // (`z * 1.6`: on a torus one lap of z is 1.6 D of the noise's plane.)
+    let n = 0.65 * vnoiseTZ(w, FOG_FREQ, wxTime() * FOG_EVOLVE, 140, 1.6 * f32(D))
+          + 0.35 * vnoiseZ(w, FOG_FREQ * 2.3, 7, 141, 1.6 * f32(D));
     var d = 0.35 + 1.3 * n;
     if (mode >= 1) {
         let wb = vec2(x - flow, z * 1.6);
-        let a = 2.0 * vnoise(wb, FOG_BANK_FREQ, 11, 142) - 1.0;
-        let b = 2.0 * vnoise(wb, FOG_BANK_FREQ, 12, 143) - 1.0;
+        let a = 2.0 * vnoiseZ(wb, FOG_BANK_FREQ, 11, 142, 1.6 * f32(D)) - 1.0;
+        let b = 2.0 * vnoiseZ(wb, FOG_BANK_FREQ, 12, 143, 1.6 * f32(D)) - 1.0;
         // Whole periods in the clock's 3600 s wrap.
         let per = 3600.0 / max(1.0, floor(3600.0 / max(u.fogM.z, 1.0) + 0.5));
         let ph = 6.2831853 * wxTime() / per;

@@ -673,6 +673,11 @@ impl<'a> VoxelView<'a> {
         } else {
             None
         };
+        // A face on the standing row has distance zero: no lower face can beat it.
+        // Flat walking probes need not search below the ground they already found.
+        if above == Some(standing) {
+            return above;
+        }
         let below = if standing > lo {
             self.highest_support_in(x, z, lo, (standing - 1).min(hi))
         } else {
@@ -1695,7 +1700,10 @@ impl World {
         }
         let n = config.cells();
         let mut world = World {
-            material: std::sync::Arc::new(vec![Material::Air; n]),
+            // Planned terrain owns its single dense material allocation.
+            material: std::sync::Arc::new(if matches!(config.landform, crate::Landform::Planned(_)) {
+                Vec::new()
+            } else { vec![Material::Air; n] }),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,

@@ -283,7 +283,7 @@ pub(crate) fn in_reach(f: &Frozen<'_>, body: &Animal, spot: Spot) -> bool {
         Spot::Point(p) => p,
         Spot::Dig(c) | Spot::Fill(c) => dig::cell_point(c, f.voxel_m),
     };
-    if !crate::route::within(body, at, f.knobs.reach_m, f.ring_m) {
+    if !crate::route::within(body, at, f.knobs.reach_m, f.wrap) {
         return false;
     }
     let on_graph = f.routes.epoch(founder).is_some_and(|e| crate::route::node_of(&e.graph, &f.world, f.config, body).is_some_and(|i| e.graph.faces[i] == body.site));
@@ -295,7 +295,7 @@ pub(crate) fn in_reach(f: &Frozen<'_>, body: &Animal, spot: Spot) -> bool {
         Spot::Dig(c) => [body.site.x, body.site.y, body.site.z] != c,
         Spot::Fill(c) => {
             let b = f.config.founder(founder).body_at(body.body);
-            !dig::overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius() + ARRIVE_VOXELS * f.voxel_m, b.height_m)
+            !dig::overlaps(c, f.voxel_m, f.wrap, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius() + ARRIVE_VOXELS * f.voxel_m, b.height_m)
         }
     }
 }

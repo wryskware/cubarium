@@ -617,6 +617,9 @@ pub enum CordShapeConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LightConfig {
+    /// Free-camera distance at full sky-colour haze on a torus, in larger world-widths
+    /// from the camera. Zero disables full haze; rings keep their existing haze.
+    pub torus_haze_full_worlds: f32,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
     /// snapped to a ladder of this many rungs, the floor and full included, and the sun
@@ -848,6 +851,7 @@ pub enum DaySky {
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
+            torus_haze_full_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_full_worlds,
             levels: 0,
             ambient_gain: 1.4,
             ambient_floor: 0.2,

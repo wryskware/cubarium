@@ -45,7 +45,7 @@ fn hold(session: &Session, then_die: bool) -> mpsc::Sender<()> {
 
 /// A dig order on the fixture's soil floor (y = 1): it has targets, so the sim accepts it.
 fn dig() -> Value {
-    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [10, 4], "y": [1, 1], "z": [8, 8]}, "layer": "slice", "face": [0, 1, 0]}})
+    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [10, 4], "y": [1, 1], "z": [8, 1]}, "layer": "slice", "face": [0, 1, 0]}})
 }
 
 /// Cancelling an order that does not exist: the sim refuses it (`ok: false`).

@@ -314,6 +314,8 @@ struct Shared {
     feed_updates: AtomicU64,
     vitals_ns: AtomicU64,
     vitals_peak_ns: AtomicU64,
+    /// [`LoopStages`]: nanoseconds the loop spent in each [`LoopStage`], over the session.
+    stages: [AtomicU64; LoopStage::ALL.len()],
     /// Where the running world was last loaded from or saved into through
     /// [`Session::load`] / [`Session::save`], with the generation it holds for: a world
     /// installed since (founded, loaded from elsewhere, closed) has none.
@@ -522,6 +524,7 @@ impl Session {
             feed_updates: AtomicU64::new(0),
             vitals_ns: AtomicU64::new(0),
             vitals_peak_ns: AtomicU64::new(0),
+            stages: Default::default(),
             home: Mutex::new(None),
         });
         let (to_sim, sim_rx) = mpsc::channel();
@@ -1060,6 +1063,12 @@ impl Session {
         self.shared.status()
     }
 
+    /// **The loop's time by stage** (WRAP-APP-4), over the session, read without waiting on
+    /// the loop: what a probe differences to see where a tick's wall time goes beside the step.
+    pub fn loop_stages(&self) -> LoopStages {
+        LoopStages(std::array::from_fn(|i| self.shared.stages[i].load(Ordering::Relaxed)))
+    }
+
     /// The chunks that changed since the last take — every chunk on the first take after a
     /// world is installed — and the newest frame.
     pub fn take_view(&self) -> View {
@@ -1286,6 +1295,7 @@ fn spec_info(args: &Value) -> Result<Value, String> {
         cubarium_voxel::Landform::Terrarium(t) => ("terrarium", Some(t.water_level_m)),
         cubarium_voxel::Landform::Staged(_) => ("staged", None),
         cubarium_voxel::Landform::Ridge => ("ridge", None),
+        cubarium_voxel::Landform::Planned(_) => ("planned", None),
     };
     let steps: Vec<Value> = crate::params::WATER_LEVELS
         .iter()
@@ -1409,6 +1419,94 @@ struct Loop {
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
 
+/// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
+/// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
+/// vitals recorder, the feed, the loop hook, publications and the status store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStage {
+    Commands,
+    Step,
+    Observer,
+    Vitals,
+    Feed,
+    Hook,
+    Publish,
+    Status,
+}
+
+impl LoopStage {
+    pub const ALL: [LoopStage; 8] = [
+        LoopStage::Commands,
+        LoopStage::Step,
+        LoopStage::Observer,
+        LoopStage::Vitals,
+        LoopStage::Feed,
+        LoopStage::Hook,
+        LoopStage::Publish,
+        LoopStage::Status,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LoopStage::Commands => "commands",
+            LoopStage::Step => "step",
+            LoopStage::Observer => "observer",
+            LoopStage::Vitals => "vitals",
+            LoopStage::Feed => "feed",
+            LoopStage::Hook => "hook",
+            LoopStage::Publish => "publish",
+            LoopStage::Status => "status",
+        }
+    }
+}
+
+/// Nanoseconds the loop spent in each [`LoopStage`] ([`LoopStage::ALL`] order), cumulative.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoopStages(pub [u64; LoopStage::ALL.len()]);
+
+impl LoopStages {
+    pub fn get(&self, stage: LoopStage) -> u64 {
+        self.0[stage as usize]
+    }
+}
+
+/// A loop stage that holds the loop this long is reported on stderr ([`slow`]): edits and
+/// colony reads wait for the loop's next command point, so a stage this long shows as a
+/// reply that comes late (WRAP-APP-2).
+const SLOW_STAGE: Duration = Duration::from_secs(1);
+
+/// Report on stderr a loop stage `what`, begun `at`, that took [`SLOW_STAGE`] or more. A debug
+/// build says so on the line (WRAP-APP-4): its ticks run the PATH-S7 route oracles beside every
+/// route search (`RouteGraph::distances`, `path`, `reaches`) at opt-level 1, tens of times
+/// slower than a release build on a 512² world, so its slow lines say nothing of the app's.
+fn slow(what: &str, at: Instant, tick: Option<u64>) {
+    let took = at.elapsed();
+    if took >= SLOW_STAGE {
+        let tick = tick.map_or(String::new(), |t| format!(" at tick {t}"));
+        let build = if cfg!(debug_assertions) { " (a debug build)" } else { "" };
+        eprintln!("cubarium session: {what} held the loop {:.1} s{tick}{build}", took.as_secs_f64());
+    }
+}
+
+impl ToSim {
+    /// What the message is, for [`slow`].
+    fn name(&self) -> &'static str {
+        match self {
+            ToSim::Install(..) => "an install",
+            ToSim::Load(..) => "a load",
+            ToSim::Line(..) => "a console line",
+            ToSim::Save(..) => "a save",
+            ToSim::Snapshot(..) => "a snapshot save",
+            ToSim::Close => "a close",
+            ToSim::Shutdown => "the shutdown",
+            ToSim::Hook(..) => "a hook change",
+            ToSim::Edit(..) => "an edit",
+            ToSim::ColonyQuery(..) => "a colony read",
+            ToSim::JobsAt(..) => "a jobs_at read",
+        }
+    }
+}
+
 impl Loop {
     fn new(options: SessionOptions, out: Sender<ToReader>, shared: Arc<Shared>) -> Loop {
         let speed = options.speed.clamp(MIN_SPEED, MAX_SPEED);
@@ -1468,16 +1566,30 @@ impl Loop {
     /// Drain even when no blocking receive was needed (including while catching up).
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
         if let Some(m) = first {
-            if !self.handle(m) {
+            if !self.timed_handle(m) {
                 return false;
             }
         }
         while let Ok(m) = rx.try_recv() {
-            if !self.handle(m) {
+            if !self.timed_handle(m) {
                 return false;
             }
         }
         true
+    }
+
+    /// [`Loop::handle`], with a [`slow`] line when it held the loop past [`SLOW_STAGE`].
+    fn timed_handle(&mut self, m: ToSim) -> bool {
+        let (what, at) = (m.name(), Instant::now());
+        let go_on = self.handle(m);
+        slow(what, at, self.run.as_ref().map(|r| r.sim.world().tick()));
+        self.stage(LoopStage::Commands, at);
+        go_on
+    }
+
+    /// Book the time since `at` to `stage` ([`Session::loop_stages`]).
+    fn stage(&self, stage: LoopStage, at: Instant) {
+        self.shared.stages[stage as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// One clock period: the ticks it owes, the feed, a publication if one is due.
@@ -1504,16 +1616,22 @@ impl Loop {
             }
             let at = Instant::now();
             r.sim.step();
+            slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
+            self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
             r.step_ns += ns;
             r.steps += 1;
+            let at = Instant::now();
             r.observer.after_tick(r.sim.world(), r.sim.fauna(), ns);
             r.events.extend(r.observer.take_events());
+            self.shared.stages[LoopStage::Observer as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let at = Instant::now();
             if let Some(v) = r.vitals.as_mut()
                 && let Some(m) = v.tick(&r.sim)
             {
                 let _ = self.out.send(ToReader::Vitals(Box::new(m)));
             }
+            self.shared.stages[LoopStage::Vitals as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.shared
                 .tick
                 .store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1526,10 +1644,22 @@ impl Loop {
                 hook(r.sim.world().tick());
             }
         }
+        let tick = self.run.as_ref().map(|r| r.sim.world().tick());
+        let at = Instant::now();
         self.feed();
+        slow("the feed", at, tick);
+        self.stage(LoopStage::Feed, at);
+        let at = Instant::now();
         self.call_hook(stepped);
+        slow("the loop hook", at, tick);
+        self.stage(LoopStage::Hook, at);
+        let at = Instant::now();
         self.publish(false);
+        slow("a publication", at, tick);
+        self.stage(LoopStage::Publish, at);
+        let at = Instant::now();
         self.store_status();
+        self.stage(LoopStage::Status, at);
         true
     }
 
@@ -1724,11 +1854,7 @@ impl Loop {
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
                 let out = if cmd.get("colony").is_some() {
-                    colony_reply(
-                        serde_json::from_value::<EditEnvelope>(cmd.clone())
-                            .map_err(|e| format!("invalid colony edit: {e}"))
-                            .and_then(|e| colony_edit(sim, e.colony)),
-                    )
+                    colony_edit_value(sim, cmd)
                 } else {
                     sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
                 };
@@ -1970,6 +2096,17 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 
 // Colony commands are planned and validated before the first write. They run only at the
 // session command point; job/world writes remain the colony Commit phase's responsibility.
+/// **A colony edit applied to `sim` directly**, as the loop applies one at its command point
+/// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
+/// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
+pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
+    colony_reply(
+        serde_json::from_value::<EditEnvelope>(cmd.clone())
+            .map_err(|e| format!("invalid colony edit: {e}"))
+            .and_then(|e| colony_edit(sim, e.colony)),
+    )
+}
+
 fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
     to(&match result {
         Ok((id, count, ids)) => EditReply {
@@ -2000,33 +2137,33 @@ fn colony_cells(
     world: &World,
     bounds: colony::query::BoxSel,
     layer: colony::query::Layer,
+    kind: colony::query::DesignateKind,
 ) -> Result<Vec<colony::Cell>, String> {
-    use colony::query::Layer;
-    bounds.validate()?;
+    use colony::query::{DesignateKind, Layer};
     let c = world.config();
-    if bounds.x[0] < 0
-        || bounds.x[0] >= i64::from(c.width)
-        || bounds.x[1] > i64::from(c.width)
-        || bounds.y[0] < 0
-        || bounds.y[1] >= i64::from(c.height)
-        || bounds.z[0] < 0
-        || bounds.z[1] >= i64::from(c.depth)
-    {
-        return Err("box is outside the world or its x interval is not canonical".into());
-    }
+    // x and z canonical intervals (z crosses its seam only on a torus), y inside.
+    let region = bounds.region(c.wrap(), c.height)?;
     if layer == Layer::Slice && bounds.y[0] != bounds.y[1] {
         return Err("a slice needs y0 == y1".into());
     }
     let mut cells = Vec::new();
-    for (x, z) in bounds.columns(c.width) {
+    region.for_each_col(|x, z| {
         let y = match layer {
-            Layer::Slice => Some(bounds.y[0] as u32),
-            Layer::Top => world.view().surface_y(i64::from(x), z),
+            Layer::Slice => Some(region.y.0),
+            Layer::Top => world.view().surface_y(i64::from(x), z).and_then(|y| {
+                // Spoil occupies the open cell above the ground; the other tools
+                // target the surface itself. A ceiling column has no dump cell.
+                if kind == DesignateKind::Dump {
+                    y.checked_add(1).filter(|&above| above < c.height)
+                } else {
+                    Some(y)
+                }
+            }),
         };
         if let Some(y) = y {
             cells.push([x, y, z]);
         }
-    }
+    });
     cells.sort_unstable();
     Ok(cells)
 }
@@ -2054,7 +2191,7 @@ fn colony_orders(
     let knobs = sim.fauna().config().settlement.orders;
     let dots = knobs.dots(priority.unwrap_or(knobs.normal));
     let c = sim.world().config();
-    let (voxel_m, ring_m) = (c.voxel_m, f64::from(c.width) * c.voxel_m);
+    let (voxel_m, wrap) = (c.voxel_m, c.wrap_m());
     let poses: Vec<_> = sim
         .fauna()
         .view()
@@ -2080,7 +2217,7 @@ fn colony_orders(
                 |b| state.buildings.get(b).map(|b| b.origin),
             );
             d.delivery_from = colony::designate::drone_origin(&state);
-            d.delivery = colony::designate::drone(&state, place, &knobs, tick, ring_m);
+            d.delivery = colony::designate::drone(&state, place, &knobs, tick, wrap);
         }
         state.designations.push(d);
     }
@@ -2109,15 +2246,19 @@ fn colony_brush_columns(
         }
     }
     let mut columns = std::collections::BTreeSet::new();
-    // Clip the integer search extent to the world before converting even a huge radius.
+    let wrap = c.wrap();
+    // Clip the integer search extent to the world before converting even a huge radius: half
+    // an axis that wraps (x, and z on a torus), the whole depth of a ring's.
     let rx = radius.ceil().min(f64::from(c.width / 2)) as i64;
-    let rz = radius.ceil().min(f64::from(c.depth)) as i64;
+    let rz = radius.ceil().min(f64::from(if wrap.wrap_z { c.depth / 2 } else { c.depth })) as i64;
     let samples: std::collections::BTreeSet<_> = at.iter().map(|p| (p[0], p[2])).collect();
     for (sx, sz) in samples {
-        for z in (sz - rz).max(0)..=(sz + rz).min(i64::from(c.depth) - 1) {
+        for dz in -rz..=rz {
+            // z wraps on a torus; past a ring's walls there is nothing.
+            let Some(z) = wrap.z(sz + dz) else { continue };
             for dx in -rx..=rx {
-                if (dx as f64).hypot((z - sz) as f64) <= radius {
-                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z as u32));
+                if (dx as f64).hypot(dz as f64) <= radius {
+                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z));
                 }
             }
         }
@@ -2255,11 +2396,13 @@ fn colony_vine_site(
     }
     FaceDir::ALL.iter().find_map(|&d| {
         let (dx, dy, dz) = d.offset();
-        let (wx, wy, wz) = (cell[0] - dx, cell[1] - dy, cell[2] - dz);
-        if wy < 0 || wy >= i64::from(c.height) || wz < 0 || wz >= i64::from(c.depth) {
+        let (wx, wy) = (cell[0] - dx, cell[1] - dy);
+        // The wall voxel behind: z across the seam on a torus, none past a ring's wall.
+        let wz = c.wrap().z(cell[2] - dz)?;
+        if wy < 0 || wy >= i64::from(c.height) {
             return None;
         }
-        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz as u32);
+        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz);
         covered(w, d).then_some(Site { x: w.0, y: w.1, z: w.2 })
     })
 }
@@ -2336,7 +2479,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             instant,
         } => {
             colony_face(face)?;
-            let cells = colony_cells(sim.world(), bounds, layer)?;
+            let cells = colony_cells(sim.world(), bounds, layer, kind)?;
             let sites: Vec<_> = cells
                 .iter()
                 .map(|&[x, y, z]| cubarium_voxel_flora::Site { x, y, z })
@@ -3302,3 +3445,7 @@ mod watch_session_tests {
 #[cfg(test)]
 #[path = "watch_reset_tests.rs"]
 mod watch_reset_tests;
+
+#[cfg(test)]
+#[path = "wrap_app_tests.rs"]
+mod wrap_app_tests;

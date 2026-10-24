@@ -68,7 +68,7 @@ fn mwField(x: i32, y: i32, z: i32, v: vec4<u32>) -> bool {
 // whole cell under A and C; B's field cells their whole cell (the field lies inside them).
 // Cells at or over the slicer's cut hold none.
 fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
-    if (y < 0 || y >= TOP || z < 0 || z >= D) { return 0; }
+    if (y < 0 || y >= TOP || offZ(z)) { return 0; }
     let v = at(x, y, z);
     if (solidV(v)) { return 0; }
     if (look == SL_SMOOTH && mwField(x, y, z, v)) { return S; }
@@ -111,6 +111,7 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
             e[i / 2] = select(-1, 1, i % 2 == 1);
             var q = b + e;
             q.x = (q.x + dims.x) % dims.x;
+            if (WRAP_Z) { q.z = (q.z + dims.z) % dims.z; }
             if (q.y < 0 || q.y >= dims.y || q.z < 0 || q.z >= dims.z) { continue; }
             wet = wet || (textureLoad(brick1, q, 0).r & BIT_WATER) != 0u;
         }
@@ -130,15 +131,15 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
     if (c.y > 0 && !solidAt(c.x, c.y - 1, c.z) && mwBoxRows(c.x, c.y - 1, c.z, look) < S) {
         mwEmit(c, 5u, 0, 0);
     }
-    // The sides: above whatever water stands beside, the whole box at the world's edge in z,
-    // none against terrain. k: 0 -z, 2 +z, 3 -x, 4 +x.
+    // The sides: above whatever water stands beside, the whole box at the world's edge in z
+    // (a ring's; a torus has none), none against terrain. k: 0 -z, 2 +z, 3 -x, 4 +x.
     var ks = array(0u, 2u, 3u, 4u);
     var es = array(vec2(0, -1), vec2(0, 1), vec2(-1, 0), vec2(1, 0));
     for (var i = 0; i < 4; i++) {
         let k = ks[i];
         let e = es[i];
         let nz = c.z + e.y;
-        if (nz < 0 || nz >= D) {
+        if (offZ(nz)) {
             mwEmit(c, k, 0, rows);
             continue;
         }
@@ -311,6 +312,12 @@ fn mwDecode(v: vec4<u32>) -> MwHit {
     var h: MwHit;
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    if (WRAP_Z) {
+        // A torus: the high byte is the laps' slot (`mesh_water.wgsl`).
+        let laps = rcLapsOf(i32(v.w >> 8u));
+        h.c.x = i32(cell & 0xFFFu) + laps.x * W;
+        h.c.z += laps.y * D;
+    }
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
@@ -990,7 +997,7 @@ fn mwShade(gid: vec3<u32>, li: u32) {
             } else {
                 let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
                 let fr = rcFrame(hg.c, hg.n, hg.p);
-                key = vec2(u32(wrapX(hg.c.x)) | (u32(hg.c.y) << 12u) | (u32(hg.c.z) << 21u), u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u));
+                key = vec2(u32(wrapX(hg.c.x)) | (u32(hg.c.y) << 12u) | (u32(wrapZ(hg.c.z)) << 21u), u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u));
             }
             entries[g] = tbAsk(0u, key, li * MW_KEYS + u32(g));
         }

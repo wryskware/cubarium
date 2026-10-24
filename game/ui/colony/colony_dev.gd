@@ -13,18 +13,26 @@ static func face_normal(index: int) -> Array:
 	return FACES[index] if index >= 0 and index < FACES.size() else [0, 1, 0]
 
 
-## `designate` for the box from cell `a` to cell `b` (either order) on a ring `width` cells
-## round: x the short way round as [start, length], y and z as [min, max].
-static func box_payload(kind: String, a: Array, b: Array, layer: String, face: Array, width: int) -> Dictionary:
-	var dx := posmod(int(b[0]) - int(a[0]), width)
-	var start := int(a[0])
-	var length := dx + 1
-	if dx > width / 2:
-		start = int(b[0])
-		length = width - dx + 1
+## `designate` for the box from cell `a` to cell `b` (either order) on a world `width` cells
+## round and `depth` deep: x the short way round as [start, length]; z the same on a torus
+## (`wrap_z`), else [min, length] (WRAP-APP: one format for every world); y as [min, max].
+static func box_payload(kind: String, a: Array, b: Array, layer: String, face: Array, width: int, depth := 0, wrap_z := false) -> Dictionary:
+	var z := _interval(int(a[2]), int(b[2]), depth) if wrap_z else [mini(a[2], b[2]), absi(int(a[2]) - int(b[2])) + 1]
 	return {"colony": {"op": "designate", "kind": kind,
-		"box": {"x": [start, length], "y": [mini(a[1], b[1]), maxi(a[1], b[1])], "z": [mini(a[2], b[2]), maxi(a[2], b[2])]},
+		"box": {"x": _interval(int(a[0]), int(b[0]), width), "y": [mini(a[1], b[1]), maxi(a[1], b[1])], "z": z},
 		"layer": layer, "face": face}}
+
+
+## `[start, length]` from `a` to `b` the short way round an axis `n` cells round (ties forward
+## from `a`), as `BoxSel::from_corners` takes it.
+static func _interval(a: int, b: int, n: int) -> Array:
+	n = maxi(n, 1)
+	a = posmod(a, n)
+	b = posmod(b, n)
+	var fwd := posmod(b - a, n)
+	if fwd <= n - fwd:
+		return [a, mini(fwd + 1, n)]
+	return [b, mini(n - fwd + 1, n)]
 
 
 static func blueprint_payload(kind: String, at: Array, face: Array) -> Dictionary:

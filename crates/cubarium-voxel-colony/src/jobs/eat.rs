@@ -119,7 +119,7 @@ pub(crate) fn nearest(
 ) -> Option<u64> {
     let mut best: Option<(u32, u64)> = None;
     for (id, goal) in goals {
-        let Some(site) = routes.resolve(founder, &goal, f.ring_m) else { continue };
+        let Some(site) = routes.resolve(founder, &goal, f.wrap) else { continue };
         let Some(node) = graph.face(site) else { continue };
         let Some(&steps) = field.get(&node) else { continue };
         if best.is_none_or(|b| (steps, id) < b) {

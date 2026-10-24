@@ -55,6 +55,7 @@ pub mod erosion;
 /// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
 pub mod fixture;
 pub mod generate;
+pub mod terrain_plan;
 pub mod genome;
 /// Roofed void a body can stand inside: undercuts, galleries and shelves.
 pub mod hollows;

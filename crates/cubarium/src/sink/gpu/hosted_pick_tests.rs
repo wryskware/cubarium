@@ -298,11 +298,21 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     host.set_free(false);
 }
 
-/// Draw frames until the free camera's shown frame holds still (the same camera for 300 ms),
-/// bounded; that camera and picture size.
+/// Draw frames until the free camera's shown frame has landed on the asked camera (focus,
+/// yaw and zoom; the drawn tilt may be lifted clear of the ground) and holds still (the same
+/// camera for 300 ms), bounded; that camera and picture size. A quiet gap alone is not
+/// enough: a frame stalled past 300 ms mid-ease (the hardware sun compiling beside a cold
+/// render core) would hand back a camera still on its way.
 fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let (mut last, mut since) = (None, Instant::now());
+    let landed = |c: &CoreCamera| {
+        host.free_camera().is_some_and(|t| {
+            (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 1e-3)
+                && ((t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0).abs() < 1e-3
+                && (t.zoom / c.zoom - 1.0).abs() < 1e-4
+        })
+    };
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -313,6 +323,7 @@ fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
             (last, since) = (shown, Instant::now());
         } else if let Some(s) = shown
             && since.elapsed() > Duration::from_millis(300)
+            && landed(&s.0)
         {
             return s;
         }
@@ -533,6 +544,16 @@ fn indep_host(name: &str, world: World, flora: Flora, fauna: cubarium_voxel_faun
     until(&host, Duration::from_secs(30), "every browser drawn as a figure", || {
         let f = host.shared.figures.lock().ok()?.clone()?;
         ids.iter().all(|id| f.figures.iter().any(|p| p.id == *id)).then_some(())
+    });
+    // The free camera frames only once the render core's pipelines are ready, and a key no
+    // earlier test warmed (the torus's own) compiles cold: 43 s and 89 s on the 5090. Wait on
+    // the store's own state, bounded, then the framing.
+    until(&host, Duration::from_secs(240), "the render core's pipelines ready", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let stage = stage_of(st.sink.renderer.world_layout(), &st.sink.renderer.params());
+        assert_ne!(stage, "failed", "the render core's pipelines failed to build");
+        (stage == "ready").then_some(())
     });
     until(&host, Duration::from_secs(30), "the free camera framed", || host.free_camera());
     host
@@ -804,4 +825,97 @@ fn figure_pick_indep_the_nearer_figure_picks_and_a_small_one_picks_only_near_and
         assert_eq!(pick.animal, None, "picked through the wall at the far zoom: {pick:?}");
     }
     host.set_free(false);
+}
+
+/// **WRAP-APP: on a torus a pick across the x seam, the z seam and the corner names the same
+/// cell as one from beside it, and the world is free camera only** (the z twin of
+/// `figure_pick_indep_a_pick_names_its_own_frames_figure_at_the_wrapped_cell_it_stands_in`). A
+/// 64 x 32 x 64 torus floor with a rock pillar on column (0, 0) and a browser at (2, 1). The
+/// focus is put beside the pillar's far copies — across x (62, 0.5), across z (0.5, 62), across
+/// the corner (62, 62) — and beside it (1, 1); each time the pointer at the pillar top's centre,
+/// projected at its copy nearest the focus (`free_world_screen`), picks terrain at cell
+/// (0, 6, 0), its top face. Across the corner the pointer at `free_animal_screen` picks the
+/// browser, at the cell it stands in (canonical, z on the first lap) when the figure texel is
+/// hit. `set_free(false)` leaves the free camera on. Rejects picks or screen positions that
+/// take the far lap in z, a figure cell left a lap out in z, and a torus that draws the fixed view.
+#[test]
+fn wrap_app_picks_across_both_seams_of_a_torus_name_the_same_cell() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 64, height: 32, depth: 64, topology: cubarium_voxel::Topology::Torus, ..Config::default() };
+    let world = indep_world(&c, Some((0..=0, 0..=0, 6)));
+    let (flora, mut fauna) = bare();
+    let (a, a_cell, _) = indep_browser(&mut fauna, &world, &flora, &c, 2, 1);
+    let host = indep_host("wrap-app-picks", world, flora, fauna, &[a]);
+    assert!(host.free_only(), "a torus world is free camera only");
+    host.set_free(false);
+    assert!(host.free_on(), "set_free(false) leaves a torus in the free camera");
+    let top = [0.5, 7.0, 0.5];
+    for (name, focus) in [("beside", [1.0, 7.0, 1.0]), ("across x", [62.0, 7.0, 0.5]), ("across z", [0.5, 7.0, 62.0]), ("across the corner", [62.0, 7.0, 62.0])] {
+        let (cam, size, _) = indep_look(&host, focus, 8.0, name);
+        assert!((cam.focus[2] - focus[2]).abs() < 0.05, "{name}: the focus held on its lap in z ({:?})", cam.focus);
+        let s = host.free_world_screen(top).expect("the pillar's top on screen");
+        assert!(s.0 >= 0.0 && s.1 >= 0.0 && s.0 < size.0 as f32 && s.1 < size.1 as f32, "{name}: the near copy on screen {s:?}");
+        let at = (s.0 as u32, s.1 as u32);
+        host.free_set_pointer(Some(at), 0.0);
+        let pick = pick_at(&host, at, Duration::from_secs(30), name, |p| p.hit.is_some());
+        assert_eq!(pick.hit.map(|h| (h.kind, h.cell, h.face)), Some((1, [0, 6, 0], 1)), "{name}: the pillar's top: {pick:?}");
+        if name == "across the corner" {
+            let s = host.free_animal_screen(a).expect("the browser on screen");
+            let at = (s.0 as u32, s.1 as u32);
+            host.free_set_pointer(Some(at), 5.0);
+            let pick = pick_at(&host, at, Duration::from_secs(30), "the browser across the corner", |p| p.animal.is_some());
+            assert_eq!(pick.animal, Some(a), "the browser across the corner: {pick:?}");
+            if let Some(h) = pick.hit.filter(|h| h.kind == 3) {
+                assert_eq!(h.cell, a_cell, "the figure's cell on the first lap: {pick:?}");
+            }
+        }
+    }
+    host.set_free(false);
+    // WRAP-APP-2: the renderer, then the shared device, before the process ends (this test
+    // once passed and then crashed on the way out, in the driver's SPIR-V compiler).
+    drop(host);
+    crate::sink::gpu::voxel::warm::quiesce();
+}
+
+/// **WRAP-APP-2: a renderer dropped right after its first frame, with its render core's
+/// pipelines being compiled, joins that compile, and the shared device then goes in order**
+/// (`warm::quiesce`), so the process exits cleanly: the test's own process ending without a
+/// signal is the check (nextest reports a SIGSEGV on the way out as a failure). A 48 x 32 x
+/// 48 torus, a size no other test draws. The free camera is asked for at the first frame, so
+/// the presenter claims the core build; the drop comes as soon as the store holds the key
+/// (building, or built when the disk cache makes it quick). After the drop no build of the
+/// key is in flight, and after `quiesce` the store holds nothing of it. Rejects a drop that
+/// leaves the core's build running (the store still `building`) and a quiesce that keeps
+/// the built pipelines (and so the device).
+#[test]
+fn wrap_app_teardown_a_renderer_dropped_while_its_core_compiles_lets_the_process_exit() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let c = Config { width: 48, height: 32, depth: 48, topology: cubarium_voxel::Topology::Torus, ..Config::default() };
+    let world = indep_world(&c, Some((0..=0, 0..=0, 6)));
+    let (flora, fauna) = bare();
+    let host = host("wrap-app-teardown");
+    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    host.show_still(move || Some(prepared), 0, false);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    host.set_free(true);
+    let (layout, params) = until(&host, Duration::from_secs(30), "the render core's build claimed", || {
+        let guard = host.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let (layout, params) = (st.sink.renderer.world_layout().clone(), st.sink.renderer.params());
+        (stage_of(&layout, &params) != "missing").then_some((layout, params))
+    });
+    let at = Instant::now();
+    drop(host);
+    let stage = stage_of(&layout, &params);
+    assert!(stage == "ready" || stage == "failed", "the drop left the core's build {stage} ({:?} to drop)", at.elapsed());
+    crate::sink::gpu::voxel::warm::quiesce();
+    assert_eq!(stage_of(&layout, &params), "missing", "quiesce kept the core's pipelines");
 }

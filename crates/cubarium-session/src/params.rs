@@ -319,6 +319,11 @@ pub struct WorldSpec {
     /// the preset's. The new-world picker's water slider (Wrysk 2026-10-08: Low, Medium
     /// and High are 0.375, 0.75 and 1.125 m). Refused for a landform without one.
     pub water_level_m: Option<f64>,
+    /// **Which axes wrap** (`ring` or `torus`, [`cubarium_voxel::Topology`]), over the file's
+    /// `[world] topology`. The picker sends `torus` for a custom square size (WRAP-APP: every
+    /// square world wraps both ways); absent, the file's (a ring unless it says otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topology: Option<cubarium_voxel::Topology>,
 }
 
 /// The new-world picker's water steps (Wrysk 2026-10-08): Low, Medium and High, the
@@ -354,7 +359,17 @@ impl WorldSpec {
             world.insert("height".into(), toml::Value::Integer(i64::from(h)));
             world.insert("depth".into(), toml::Value::Integer(i64::from(d)));
         }
+        if let Some(topology) = self.topology {
+            let name = match topology {
+                cubarium_voxel::Topology::Ring => "ring",
+                cubarium_voxel::Topology::Torus => "torus",
+            };
+            world.insert("topology".into(), toml::Value::String(name.into()));
+        }
         if let Some(name) = &self.terrain {
+            if name == "terrain-plan" {
+                world.insert("topology".into(), toml::Value::String("torus".into()));
+            }
             let mut landform = toml::Table::new();
             landform.insert("preset".into(), toml::Value::String(name.clone()));
             world.insert("landform".into(), toml::Value::Table(landform));
@@ -410,7 +425,11 @@ pub fn preset_table() -> serde_json::Value {
         .into_iter()
         .map(|c| json!({ "name": c.name() }))
         .collect();
-    json!({ "terrain": terrariums.chain(staged).collect::<Vec<_>>(), "climate": climates })
+    let planned = std::iter::once(json!({
+        "name": "terrain-plan", "kind": "planned", "topology": "torus",
+        "written_for": { "size": [512, 128, 512], "voxel_m": 0.125 },
+    }));
+    json!({ "terrain": terrariums.chain(staged).chain(planned).collect::<Vec<_>>(), "climate": climates })
 }
 
 /// A config file's table with its `base` chain merged under it.

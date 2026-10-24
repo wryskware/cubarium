@@ -136,7 +136,7 @@ fn a_stroke_or_box_over_trees_in_turf_orders_each_tree_once_and_no_turf() {
     let (s, _) = forest();
     let r = edit(
         &s,
-        json!({"op":"designate","kind":"fell","box":{"x":[CROWN_OVER,BENEATH],"y":[1,1],"z":[Z,Z]},"layer":"top","face":[0,1,0],"instant":true}),
+        json!({"op":"designate","kind":"fell","box":{"x":[CROWN_OVER,BENEATH],"y":[1,1],"z":[Z,1]},"layer":"top","face":[0,1,0],"instant":true}),
     );
     assert!(r.ok && r.count == 2, "a box: one order per tree: {r:?}");
     assert_eq!(fell_columns(&s), [CROWN_OVER, BENEATH], "a box: one fell order on each tree's face");

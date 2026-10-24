@@ -88,13 +88,13 @@ pub(crate) fn cell_point(c: Cell, v: f64) -> [f64; 3] {
 
 /// Whether a body of radius `r` and height `h` standing at `(x, y0, z)` (metres) is in cell `c`
 /// (the flush's occupancy rule).
-pub(crate) fn overlaps(c: Cell, v: f64, ring_m: f64, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
+pub(crate) fn overlaps(c: Cell, v: f64, wrap: cubarium_voxel::WrapM, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
     let (cy0, cy1) = (f64::from(c[1]) * v, f64::from(c[1] + 1) * v);
     if !(y0 < cy1 && y0 + h > cy0) {
         return false;
     }
     let (cx, cz) = ((f64::from(c[0]) + 0.5) * v, (f64::from(c[2]) + 0.5) * v);
-    let (dx, dz) = crate::route::wrapped(cx, cz, x, z, ring_m);
+    let (dx, dz) = crate::route::wrapped(cx, cz, x, z, wrap);
     let (qx, qz) = ((dx.abs() - 0.5 * v).max(0.0), (dz.abs() - 0.5 * v).max(0.0));
     qx.hypot(qz) < r
 }
@@ -121,13 +121,13 @@ pub(crate) fn stand_for(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand, avoi
                 return None;
             }
             let (nx, nz) = g.centre(i);
-            let (dx, dz) = crate::route::wrapped(p[0], p[2], nx, nz, f.ring_m);
+            let (dx, dz) = crate::route::wrapped(p[0], p[2], nx, nz, f.wrap);
             let d = dx.hypot(dz);
             let surface = (f64::from(face.y) + 1.0) * v;
             if d > reach || (surface - p[1]).abs() > 2.0 * reach.max(0.25) + 1e-9 {
                 return None;
             }
-            if how == Stand::Fill && overlaps(c, v, f.ring_m, (nx, surface, nz), r + slack, h) {
+            if how == Stand::Fill && overlaps(c, v, f.wrap, (nx, surface, nz), r + slack, h) {
                 return None;
             }
             if mine.is_some() && g.component_of(face) != mine {
@@ -149,7 +149,7 @@ pub(crate) fn stand_goal(s: Site, v: f64, reach_m: f64) -> Goal {
 pub(crate) fn reaches(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
     let p = cell_point(c, f.voxel_m);
     let reach = f.knobs.reach_m;
-    let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.ring_m);
+    let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, p[0], p[2], f.wrap);
     dx.hypot(dz) <= 1.5 * reach && (body.pose.y_m - p[1]).abs() <= 2.0 * reach.max(0.25)
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn reaches(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
 pub(crate) fn body_in(f: &Frozen<'_>, body: &Animal, c: Cell) -> bool {
     let Some(founder) = body.founder else { return false };
     let b = f.config.founder(founder).body_at(body.body);
-    overlaps(c, f.voxel_m, f.ring_m, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius(), b.height_m)
+    overlaps(c, f.voxel_m, f.wrap, (body.pose.x, body.pose.y_m, body.pose.z), b.footprint_radius(), b.height_m)
 }
 
 /// A refusal's reason, as the job's blocked reason.
@@ -221,9 +221,8 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
 /// a first course, and the piles walled two colonists into a one-cell pocket of the dump.)
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
-    let epoch = f.routes.epoch(body.founder?)?;
-    let field = epoch.graph.distances(epoch.graph.face(source)?, u32::MAX);
-    let mut best: Option<(u32, Cell, Site)> = None;
+    f.routes.epoch(body.founder?)?;
+    let mut targets = Vec::new();
     for d in &f.state.designations.list {
         let DesignationKind::Dump { cells } = &d.kind else { continue };
         if d.status == Status::Done { continue; }
@@ -232,11 +231,10 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
             let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
             if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
             let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
-            let Some(steps) = epoch.graph.face(site).and_then(|n| field.get(&n)).copied() else { continue };
-            if best.is_none_or(|(n, cell, _)| (c[1], steps, c) < (cell[1], n, cell)) { best = Some((steps, c, site)); }
+            targets.push((c, site));
         }
     }
-    best.map(|(_, c, site)| (c, site))
+    f.routes.dump_choice(body.founder?, source, targets, f.knobs.route_fields_max as usize)
 }
 
 /// The nearest reachable store with room, by route distance and then store id.
@@ -244,12 +242,12 @@ pub(crate) fn store_for(f: &Frozen<'_>, body: &Animal, held: &Held, by: u64) -> 
     let (items, m) = (held.stock.qty(), held.stock.measure());
     let founder = body.founder?;
     let graph = &f.routes.epoch(founder)?.graph;
-    let field = graph.distances(crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX);
+    let field = f.routes.search_field(founder, crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX, f.knobs.route_fields_max as usize)?;
     f.state.stores.0.iter()
         .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .filter_map(|s| {
             let goal = Goal { key: GoalKey::Store(s.id), at: s.at, reach_m: f.knobs.reach_m };
-            let site = crate::route::approach(graph, &goal, f.ring_m)?;
+            let site = crate::route::approach(graph, &goal, f.wrap)?;
             Some((*field.get(&graph.face(site)?)?, s.id))
         }).min().map(|(_, id)| id)
 }

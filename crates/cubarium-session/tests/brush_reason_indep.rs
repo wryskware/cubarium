@@ -89,11 +89,11 @@ fn a_box_fell_marks_only_the_trees_inside_it() {
         plant(world, flora, Species::Velvetpad, 6, 7, true);
         plant(world, flora, Species::Stonecushion, 10, 3, true);
     });
-    let reply = edit(&s, json!({"op":"designate","kind":"fell","box":{"x":[4,9],"y":[1,1],"z":[2,8]},"layer":"slice","face":[0,1,0],"instant":true}));
+    let reply = edit(&s, json!({"op":"designate","kind":"fell","box":{"x":[4,9],"y":[1,1],"z":[2,7]},"layer":"slice","face":[0,1,0],"instant":true}));
     assert!(reply.ok, "{reply:?}");
     assert_eq!(fell_columns(&s), vec![(8, 5)], "only the tree inside the box: {reply:?}");
 
-    let covers = edit(&s, json!({"op":"designate","kind":"fell","box":{"x":[4,4],"y":[1,1],"z":[3,8]},"layer":"slice","face":[0,1,0],"instant":true}));
+    let covers = edit(&s, json!({"op":"designate","kind":"fell","box":{"x":[4,4],"y":[1,1],"z":[3,6]},"layer":"slice","face":[0,1,0],"instant":true}));
     assert!(!covers.ok, "a box over ground covers alone fells nothing: {covers:?}");
     assert_eq!(fell_columns(&s), vec![(8, 5)], "the refused box added nothing");
     s.close();

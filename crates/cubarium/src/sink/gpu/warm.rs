@@ -153,12 +153,40 @@ fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_faile
 /// (ASTRA R1), all before the stores are cleared, so none fills them again afterwards. For
 /// the app's unload.
 pub fn stop() {
-    stop_then(clear_stores);
+    stop_then(let_device_go);
+}
+
+/// **Let the shared device go, in order** (WRAP-APP-2): the warm-up, the fallback warm-ups
+/// and the cache saves joined, then the stores cleared and the shared device dropped once it
+/// is idle, so a process that ends next has no compile in the driver and no device for its
+/// libraries' exit to tear down under a driver thread. (A test process that returned with
+/// the device kept crashed on its way out in NVIDIA's SPIR-V compiler, in a driver thread a
+/// renderer's core build had started, 2026-10-23.) Unlike [`stop`], later renderers may open
+/// the device and compile again. Call it once every renderer is dropped; one still running
+/// keeps its own handle on the device, which then goes with it.
+pub fn quiesce() {
+    join_then(let_device_go);
+}
+
+/// Clear the stores, then drop the shared device once its queue is idle (bounded): the
+/// stores' pipelines first, so the device is the last of it to go.
+fn let_device_go() {
+    let gpu = GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
+    clear_stores();
+    if let Some(gpu) = gpu {
+        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+        drop(gpu);
+    }
 }
 
 /// [`stop`], with `clear` run once every warm-up thread has been joined.
 fn stop_then(clear: impl FnOnce()) {
     STOPPING.store(true, Ordering::SeqCst);
+    join_then(clear);
+}
+
+/// Join the warm-up, the fallback warm-ups and the cache saves, then run `clear`.
+fn join_then(clear: impl FnOnce()) {
     let thread = THREAD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(t) = thread {
         let _ = t.join();
@@ -419,9 +447,10 @@ pub(crate) enum CoreWarm {
     Failed,
 }
 
-/// What one build is for: the world layout (shared by entries on a device), the effects, and
-/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE).
-type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool);
+/// What one build is for: the world layout (shared by entries on a device), the effects,
+/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE), and
+/// whether the world wraps in z too (a torus, WRAP-RENDER: `WRAP_Z` set).
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool, bool);
 
 struct CoreStore {
     ready: Vec<CorePipelines>,
@@ -435,7 +464,7 @@ struct CoreStore {
 static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
 
 fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
-    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params))
+    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params), params.wrap_z)
 }
 
 /// Where `renderer`'s render core pipelines stand. Never blocks on a build.
@@ -483,7 +512,7 @@ pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams)
 }
 
 fn core_key_of(p: &CorePipelines) -> CoreKey {
-    (p.world_layout().clone(), p.spec(), p.plant_models())
+    (p.world_layout().clone(), p.spec(), p.plant_models(), p.wrap_z())
 }
 
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).

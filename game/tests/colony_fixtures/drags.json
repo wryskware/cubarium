@@ -2,6 +2,8 @@
   {
     "name": "dig across the seam",
     "width": 512,
+    "depth": 128,
+    "wrap_z": false,
     "kind": "dig",
     "a": [
       509,
@@ -24,6 +26,8 @@
   {
     "name": "dig across the seam, dragged back",
     "width": 512,
+    "depth": 128,
+    "wrap_z": false,
     "kind": "dig",
     "a": [
       2,
@@ -46,6 +50,8 @@
   {
     "name": "dig a slice on an elevated face",
     "width": 512,
+    "depth": 128,
+    "wrap_z": false,
     "kind": "dig",
     "a": [
       200,
@@ -68,6 +74,8 @@
   {
     "name": "gather on a side face",
     "width": 512,
+    "depth": 128,
+    "wrap_z": false,
     "kind": "gather",
     "a": [
       130,
@@ -90,6 +98,8 @@
   {
     "name": "fell by a click",
     "width": 512,
+    "depth": 128,
+    "wrap_z": false,
     "kind": "fell",
     "a": [
       77,
@@ -108,5 +118,101 @@
       0
     ],
     "edit": "edit_designate_click.json"
+  },
+  {
+    "name": "dig across the z seam on a torus",
+    "width": 512,
+    "depth": 512,
+    "wrap_z": true,
+    "kind": "dig",
+    "a": [
+      100,
+      40,
+      509
+    ],
+    "b": [
+      104,
+      40,
+      2
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_z_seam.json"
+  },
+  {
+    "name": "dig across the z seam on a torus, dragged back",
+    "width": 512,
+    "depth": 512,
+    "wrap_z": true,
+    "kind": "dig",
+    "a": [
+      104,
+      40,
+      2
+    ],
+    "b": [
+      100,
+      40,
+      509
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_z_seam.json"
+  },
+  {
+    "name": "dig across the corner on a torus",
+    "width": 512,
+    "depth": 512,
+    "wrap_z": true,
+    "kind": "dig",
+    "a": [
+      510,
+      40,
+      509
+    ],
+    "b": [
+      1,
+      40,
+      1
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_corner.json"
+  },
+  {
+    "name": "dig a long box on a torus",
+    "width": 512,
+    "depth": 512,
+    "wrap_z": true,
+    "kind": "dig",
+    "a": [
+      30,
+      40,
+      104
+    ],
+    "b": [
+      33,
+      40,
+      2
+    ],
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "edit": "edit_designate_torus_long.json"
   }
 ]
