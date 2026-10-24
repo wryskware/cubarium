@@ -188,9 +188,33 @@ pad's Y is Show in world. `tests/guide_test.gd -- --open SAVE [--shots DIR]` che
 **Map editor** (title hub → Map editor): `ui/map_editor.tscn` / `ui/map_editor.gd`, in
 Wrysk's layout D using the neon kit. Terrain creates a flat blank (optional ground height)
 or generates dry terrain from a catalog size, preset and seed. Map names, saves a view
-thumbnail, lists and loads `user://maps`, and returns to the title. Water, Life, Checks
-and brush tools are marked coming in checkpoint 1a. The bottom bar's right button hides
-and restores the panel. The editor uses the existing free camera and stays separate from
+thumbnail, lists and loads `user://maps`, and returns to the title. The bottom bar's right
+button hides and restores the panel; its badge counts unseen notices plus the session's
+check errors.
+
+Checkpoint 2 (`design/handoffs/map-editor-2-contract-2026-10-24.md` §3) adds **Water**
+(Add water, Rebuild, prominent when the inputs are stale; run/pause and speed; the books;
+spring rate, supply, supply left, seep and stream; outlet; water table, lake level and raised
+lakes with their validity), **Life** (mode, Populate, which asks before replacing life, the
+entry, refused and approximate counts) and **Checks** (Run checks with progress and Cancel;
+rows grouped as errors, expectations and removed by edits, each "as of tick N" and marked
+out of date when its revisions are not the current ones; a row with a place flies the
+camera there). The Water stage's tool row holds Hose, Drain and Spring, enabled once the
+map has water; an armed tool takes the world view's `tool` slot (left button). Hose and
+drain send the volume accrued each poll at `free_pick().cell` plus its face normal; Spring
+places at that cell. A shared Cancel beside the progress bar calls the binding's `cancel()`.
+Brush-size and the Terrain and Life tools stay marked coming.
+
+| Binding (GDScript) | Reply / returns |
+|---|---|
+| `map_add_water({}) -> int`, `map_rebuild_water() -> int` | `{ok, water}` (Rebuild adds `applied`); ops `add_water`, `rebuild_water` |
+| `map_edit(cmd) -> int` | `hose`, `drain`, `spring`, `outlet`, `water_table`, `lake_level`, `raised_lake`, `water_run`, `water_step`, `life_mode` |
+| `map_populate({replace?, counts?, tries?}) -> int` | `{ok, placed, life}` or `{error, refused?, rejection?}` |
+| `map_life_apply() -> int` | `{ok, applied, refused, approximate}` |
+| `map_checks_run() -> int`, `map_checks_cancel()`, `map_checks()` | `{ok, run}`; —; `{revisions, quick, background, rows}` |
+
+The screen uses the real binding only when every method in `METHODS` exists, so a 1a
+build keeps selecting the fake. The editor uses the existing free camera and stays separate from
 living-world saves, Continue and colony controls. Custom dimensions are not offered yet:
 the map contract takes size ids from the New world catalog.
 
@@ -200,8 +224,10 @@ it selects `tests/map_session_fake.gd`, shows an explicit UI preview label and t
 hub's existing stand-in art, and writes no maps to disk. A complete binding automatically
 uses the real session. Save waits for the installed map's view before capturing its PNG.
 `tests/map_editor_test.gd` checks the UI contract headless against the fake, with the Rust
-renderer disabled. `tests/map_editor_shots.gd -- --out DIR` captures Terrain, Map and the
-hidden panel at 1920×1080 through `scripts/hidden.sh`. Submit checks and captures through
+renderer disabled; without the extension it runs the editor alone and prints SKIP for the
+shell's checks. `tests/map_editor_shots.gd -- --out DIR` captures Terrain, Map, the hidden
+panel and the checkpoint 2 Water, Life and Checks states at 1920×1080 through
+`scripts/hidden.sh` (llvmpipe with `--rendering-driver opengl3` when no extension is built). Submit checks and captures through
 labd per `WORKING_POLICY.md`.
 
 `tests/quit_test.gd -- --saves DIR --at draw|founding|running [--via menu|tree]` quits while
