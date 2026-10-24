@@ -6,6 +6,9 @@
 //! water cuts: the top `erosion_cap_m` of every storey and outcrop is hard **caprock**, so
 //! cliffs and treads stand; below it the layer table decides, its soft beds (the same beds
 //! the carve undercuts) wearing into gullies and rounded lips. Ramp corridors are hard.
+//! Where the land stands sheer ([`super::stack::Field::sheer`]) the caprock runs deeper
+//! (toward `sheer_cap_m`) and the rock under it is harder (toward `sheer_rock_hardness`), so
+//! those faces keep their edges; the soft country weathers as before.
 //! The torus wraps both ways in every pass.
 use super::StackRecipe;
 use super::carve::soft_bed;
@@ -33,16 +36,26 @@ pub fn bed_warp(f: &Field, r: &StackRecipe, seed: u64) -> Vec<f64> {
 }
 
 /// The hardness the water meets at height `at_m` over a column whose designed top is
-/// `top_m`: protected ground is hardest, a mass's caprock next, then the layer table.
+/// `top_m`: protected ground is hardest, a mass's caprock next, then the layer table. The
+/// soft country's (sheerness 0) hardness; [`hardness_at`] for any sheerness.
 pub fn hardness(r: &StackRecipe, protected: bool, on_mass: bool, top_m: f64, at_m: f64, warp_m: f64) -> f64 {
+    hardness_at(r, protected, on_mass, top_m, at_m, warp_m, 0.0)
+}
+
+/// [`hardness`] where the land stands `sheer` (0..1): the caprock's depth runs from
+/// `erosion_cap_m` to `sheer_cap_m` and the plain rock's hardness from
+/// `erosion_rock_hardness` to `sheer_rock_hardness`.
+pub fn hardness_at(r: &StackRecipe, protected: bool, on_mass: bool, top_m: f64, at_m: f64, warp_m: f64, sheer: f64) -> f64 {
+    let sheer = sheer.clamp(0.0, 1.0);
+    let cap_m = r.erosion_cap_m + (r.sheer_cap_m - r.erosion_cap_m) * sheer;
     if protected {
         1.0
-    } else if on_mass && at_m > top_m - r.erosion_cap_m {
+    } else if on_mass && at_m > top_m - cap_m {
         r.erosion_cap_hardness
     } else if soft_bed(r, at_m, warp_m) {
         r.erosion_soft_bed_hardness
     } else {
-        r.erosion_rock_hardness
+        r.erosion_rock_hardness + (r.sheer_rock_hardness - r.erosion_rock_hardness) * sheer
     }
 }
 
@@ -75,10 +88,10 @@ pub fn weather(f: &mut Field, r: &StackRecipe, seed: u64) -> Eroded {
         pool_spill: vec![i32::MIN; n],
         budget: Budget::default(),
     };
-    let (protect, mass_of, w) = (&f.protect, &f.mass_of, g.w);
+    let (protect, mass_of, sheer, w) = (&f.protect, &f.mass_of, &f.sheer, g.w);
     crate::erosion::erode(&mut field, &r.erosion, r.erosion_soft_line, |x, z, at_m| {
         let i = z * w + x;
-        hardness(r, protect[i], mass_of[i] != u16::MAX, top[i], at_m, warp[i])
+        hardness_at(r, protect[i], mass_of[i] != u16::MAX, top[i], at_m, warp[i], sheer.get(i).copied().unwrap_or(0.0))
     });
     for i in 0..n {
         let rock = field.bedrock_m[i].max(floor);

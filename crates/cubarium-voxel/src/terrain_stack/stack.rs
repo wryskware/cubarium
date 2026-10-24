@@ -113,6 +113,9 @@ pub struct Field {
     pub slabs: Vec<[[f64; 2]; K]>,
     /// The upland whose massif stands at each column (`u16::MAX` on the lowland).
     pub mass_of: Vec<u16>,
+    /// How sheer the land stands at each column, 0..1 (the uplands' sheerness blended by
+    /// their footprints; 0 is the soft country): the weathering's caprock reads it.
+    pub sheer: Vec<f64>,
     pub spire: Vec<bool>,
     /// No undercut, hall or arch here: the tarn, its spillway and the fall's channel, the arch.
     pub protect: Vec<bool>,
@@ -192,6 +195,7 @@ pub(super) struct Cell {
     pub(super) tread: f64,
     pub(super) riser: f64,
     pub(super) roll: f64,
+    pub(super) sheer: f64,
     pub(super) mass: u16,
     pub(super) lake: u8,
 }
@@ -300,21 +304,36 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                     * smoothstep(0.0, r.beach_reach_m, s_lake);
             }
             // The crest the uplands set: the highest of them here, the crest floor between.
+            // A low shoulder (crest under the floor) pulls the crest down over its footprint
+            // as far as no taller upland stands there. Sheerness is the uplands' own,
+            // blended by footprint weight; open land between them leans to the soft.
             let mut crest = r.crest_floor_m;
             let mut best = (0.0f64, u16::MAX);
+            let (mut w_tall, mut pull) = (0.0f64, 0.0f64);
+            let (mut sheer_w, mut weight) = (0.0f64, 0.0f64);
             for (i, up) in comp.uplands.iter().enumerate() {
                 let dd = g.delta(up.blob.centre, q);
                 if dd[0].hypot(dd[1]) > up.blob.reach() + r.upland_soft_m {
                     continue;
                 }
                 let w = 1.0 - smoothstep(-r.upland_soft_m, r.upland_soft_m, up.blob.sdf(plane, g.extent, q));
-                crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m) * w);
+                if up.crest_m >= r.crest_floor_m {
+                    crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m) * w);
+                    w_tall = w_tall.max(w);
+                } else {
+                    pull = pull.max((r.crest_floor_m - up.crest_m) * w);
+                }
+                sheer_w += w * up.sheer;
+                weight += w;
                 if w > best.0 {
                     best = (w, i as u16);
                 }
             }
+            crest -= pull * (1.0 - w_tall);
             crest += r.crest_relief_m * plane.noise(q[0], q[1], r.crest_relief_wavelength_m, s ^ 0x4352);
-            let reach = drift_field(plane, q, r.reach_m, r.reach_wavelength_m, 1.0, s ^ 0x5245);
+            let sheer = (sheer_w / (weight + r.sheer_open_weight).max(1e-9)).clamp(0.0, 1.0);
+            let lerp = |at_sheer: f64| 1.0 + (at_sheer - 1.0) * sheer;
+            let reach = drift_field(plane, q, r.reach_m, r.reach_wavelength_m, 1.0, s ^ 0x5245) * lerp(r.sheer_reach_scale);
             let lead = drift_field(plane, q, r.lead_m, r.lead_wavelength_m, 1.0, s ^ 0x4c45);
             // The terrarium's terrace law's four fields, drifting over the plane.
             *out = Cell {
@@ -322,10 +341,12 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                 floor,
                 h: profile(floor, crest, s_low, lead, reach, r.profile),
                 phase: drift_field(plane, q, [-drift, drift], r.drift_wavelength_m, 1.0, s ^ 0x50),
-                storey: drift_field(plane, q, r.storey_m, r.storey_wavelength_m, 1.0, s ^ 0x53).max(4.0 * g.v),
+                storey: (drift_field(plane, q, r.storey_m, r.storey_wavelength_m, 1.0, s ^ 0x53) * lerp(r.sheer_storey_scale))
+                    .max(4.0 * g.v),
                 tread: drift_field(plane, q, r.tread, r.texture_wavelength_m, 1.0, s ^ 0x54),
-                riser: drift_field(plane, q, r.riser, r.texture_wavelength_m, r.riser_contrast, s ^ 0x52),
+                riser: drift_field(plane, q, r.riser, r.texture_wavelength_m, r.riser_contrast, s ^ 0x52) * lerp(r.sheer_riser_scale),
                 roll: r.roll_m * plane.noise(q[0], q[1], r.roll_wavelength_m, s ^ 0x524f),
+                sheer,
                 mass: best.1,
                 lake: if s_lake < 0.0 { lake as u8 } else { u8::MAX },
             };
@@ -370,6 +391,7 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
         loose: vec![0.0; n],
         slabs: vec![[[0.0; 2]; K]; n],
         mass_of,
+        sheer: cells.iter().map(|c| c.sheer).collect(),
         spire,
         protect: vec![false; n],
         course: Vec::new(),

@@ -224,6 +224,7 @@ fn hand_field(c: &Config, ground: impl Fn([f64; 2]) -> f64, mass: impl Fn([f64; 
         loose: vec![0.0; n],
         slabs: vec![[[0.0; 2]; K]; n],
         mass_of: (0..n).map(|i| if mass(g.local(i)) { 0 } else { u16::MAX }).collect(),
+        sheer: vec![0.0; n],
         spire: vec![false; n],
         protect: vec![false; n],
         course: Vec::new(),
@@ -461,3 +462,111 @@ fn a_small_stacked_world_founds_its_tarn_and_the_fall_runs() {
     assert!(world.view().total_residual().abs() < 1e-6, "the books close: {}", world.view().total_residual());
 }
 
+
+/// Round 4's draws leave the layout stream alone: with low shoulders and sheerness the
+/// lakes, the arms and every upland's footprint are those of the same seed without them.
+/// In every cell the softest of the masses over the crest floor takes the spread's first end
+/// and the sheerest its second (neither all soft nor all sheer), every sheerness within the
+/// spread; the low shoulders are as many as asked, never an accent
+/// nor one of the arch's gate pair, their crests in the low range.
+#[test]
+fn low_shoulders_and_sheerness_are_drawn_per_cell_without_moving_the_layout() {
+    let streams = crate::terrain_plan::Streams::default();
+    for seed in 1..=4u64 {
+        let c = small_config(seed);
+        // Four cells; crest ranges kept apart so each upland's class reads off its crest.
+        let base = StackRecipe { cell_m: 16.0, accent_crest_m: [8.0, 9.0], shoulder_crest_m: [5.5, 7.0], ..small_recipe() };
+        let plain = StackRecipe { low_shoulders: 0, sheer_spread: [0.0, 0.0], ..base.clone() };
+        let r = StackRecipe { low_shoulders: 1, low_crest_m: [2.0, 3.0], sheer_spread: [0.2, 0.9], ..base };
+        let (a, b) = (super::compose::compose(&c, &plain, &streams), super::compose::compose(&c, &r, &streams));
+        assert_eq!(a.cells, 4);
+        assert_eq!(a.lakes, b.lakes, "seed {seed}: lakes");
+        assert_eq!(a.arms, b.arms, "seed {seed}: arms");
+        for (x, y) in a.uplands.iter().zip(&b.uplands) {
+            assert_eq!(x.blob, y.blob, "seed {seed}: upland footprints");
+        }
+        for k in 0..b.cells {
+            let ups: Vec<(usize, &super::compose::Upland)> =
+                b.uplands.iter().filter(|u| u.cell == k).enumerate().collect();
+            let sheer: Vec<f64> = ups.iter().filter(|(_, u)| u.crest_m > 3.0).map(|(_, u)| u.sheer).collect();
+            assert!(ups.iter().all(|(_, u)| (0.2 - EPS..=0.9 + EPS).contains(&u.sheer)), "every sheerness in the spread");
+            let lo = sheer.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = sheer.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            assert!((lo - 0.2).abs() < EPS && (hi - 0.9).abs() < EPS, "seed {seed} cell {k}: sheer {sheer:?}");
+            let low: Vec<usize> = ups.iter().filter(|(_, u)| u.crest_m <= 3.0).map(|&(i, _)| i).collect();
+            assert_eq!(low.len(), 1, "seed {seed} cell {k}: one low shoulder");
+            assert!(low.iter().all(|&i| i >= 2), "seed {seed} cell {k}: the gate pair is never low");
+            assert!(ups.iter().all(|(_, u)| u.crest_m <= 3.0 || u.crest_m >= 5.5), "every other crest in its own range");
+        }
+    }
+}
+
+/// A low shoulder lowers the land under the crest floor: with one upland's crest 2 m under
+/// the floor the stack stands nowhere higher than with that upland gone (the land between
+/// uplands rising to the floor), and over a metre lower somewhere (patches, roll, spires
+/// and sheerness off, so the terrace law is monotone in the profile).
+#[test]
+fn a_low_shoulder_lowers_the_crest_over_its_footprint() {
+    let c = small_config(2);
+    let r = StackRecipe { min_tread_m2: 0.0, roll_m: 0.0, spires: 0, sheer_spread: [0.0, 0.0], ..small_recipe() };
+    let comp = super::compose::compose(&c, &r, &crate::terrain_plan::Streams::default());
+    let m = comp.uplands.iter().position(|u| u.crest_m >= r.crest_floor_m).expect("an upland over the floor");
+    let mut gone = comp.clone();
+    gone.uplands.remove(m);
+    let mut lowered = comp.clone();
+    lowered.uplands[m].crest_m = r.crest_floor_m - 2.0;
+    let floor_only = super::stack::build(&c, &r, &gone, [0.0, 0.0]);
+    let low = super::stack::build(&c, &r, &lowered, [0.0, 0.0]);
+    assert!(low.ground.iter().zip(&floor_only.ground).all(|(a, b)| *a <= b + EPS), "nowhere higher");
+    let drop = low.ground.iter().zip(&floor_only.ground).map(|(a, b)| b - a).fold(0.0, f64::max);
+    assert!(drop > 1.0, "lower somewhere: {drop}");
+}
+
+/// Sheer land stands steeper: the same composition with every upland fully sheer has more
+/// cliff columns (slope over 2) than with every upland soft.
+#[test]
+fn sheer_uplands_stand_steeper_than_soft_ones() {
+    let c = small_config(5);
+    let cliffs = |sheer: f64| {
+        let r = StackRecipe { sheer_spread: [sheer, sheer], ..small_recipe() };
+        let comp = super::compose::compose(&c, &r, &crate::terrain_plan::Streams::default());
+        let f = super::stack::build(&c, &r, &comp, [0.0, 0.0]);
+        let wrap = c.wrap();
+        (0..f.ground.len())
+            .filter(|&i| {
+                let [w, e, s, n] = wrap.neighbours4(i);
+                let gx = (f.ground[e] - f.ground[w]) / (2.0 * c.voxel_m);
+                let gz = (f.ground[n] - f.ground[s]) / (2.0 * c.voxel_m);
+                gx.hypot(gz) > 2.0
+            })
+            .count()
+    };
+    let (soft, sheer) = (cliffs(0.0), cliffs(1.0));
+    assert!(sheer > soft, "sheer {sheer} soft {soft}");
+}
+
+/// The caprock where the land is sheer, worked by hand (no soft beds): a metre under a 6 m
+/// top is plain rock on the soft (cap 0.5 m) and caprock on the sheer (cap 1.25 m); two
+/// metres under it the plain rock is the sheer rock's hardness; between, the cap's depth and
+/// the rock's hardness follow the sheerness.
+#[test]
+fn sheer_land_has_a_deeper_harder_caprock() {
+    let r = StackRecipe {
+        soft_bed_share: 0.0,
+        erosion_cap_m: 0.5,
+        sheer_cap_m: 1.25,
+        erosion_cap_hardness: 0.95,
+        erosion_rock_hardness: 0.6,
+        sheer_rock_hardness: 0.8,
+        ..small_recipe()
+    };
+    let h = |at: f64, sheer: f64| super::erode::hardness_at(&r, false, true, 6.0, at, 0.0, sheer);
+    assert!((h(5.0, 0.0) - 0.6).abs() < EPS);
+    assert!((h(5.0, 1.0) - 0.95).abs() < EPS);
+    assert!((h(4.0, 1.0) - 0.8).abs() < EPS);
+    assert!((h(4.0, 0.5) - 0.7).abs() < EPS);
+    // Cap depth 0.875 m at half sheer: 0.8 m under the top is cap, 0.9 m is rock.
+    assert!((h(5.2, 0.5) - 0.95).abs() < EPS && (h(5.1, 0.5) - 0.7).abs() < EPS);
+    assert_eq!(super::erode::hardness(&r, false, true, 6.0, 5.0, 0.0), h(5.0, 0.0), "the soft country as round 3");
+    assert!((super::erode::hardness_at(&r, false, false, 6.0, 5.9, 0.0, 1.0) - 0.8).abs() < EPS, "off a mass, no cap");
+}

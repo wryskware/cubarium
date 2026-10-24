@@ -122,12 +122,16 @@ impl Arm {
 
 /// A broad upland: a crest height over a soft, irregular footprint. Where several overlap
 /// the highest crest wins; outside every footprint the land still rises to the recipe's
-/// crest floor, so all the dry land takes part in the massing.
+/// crest floor, so all the dry land takes part in the massing. A **low shoulder** (crest
+/// under the crest floor) lowers the crest over its footprint where no taller upland stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Upland {
     pub blob: Blob,
     /// Crest height, m above the floor.
     pub crest_m: f64,
+    /// How sheer and blocky it stands, 0..1: 0 is the soft, rounded country (round 3's
+    /// look), 1 steeper risers, taller storeys, a shorter climb and harder caps.
+    pub sheer: f64,
     /// Its composition cell.
     pub cell: usize,
     /// The other upland of its cell's arch gate (the pair either side of the first arm).
@@ -243,13 +247,46 @@ pub fn compose(c: &Config, r: &StackRecipe, streams: &Streams) -> Composition {
             }
             picked
         };
+        // The low shoulders: drawn by hash (the layout stream is left as it was) among the
+        // uplands that are neither accents nor the arch's gate.
+        let low: Vec<usize> = {
+            let salt = crate::mix(field_seed ^ 0x4c4f_5753);
+            let mut free: Vec<usize> = (0..n as usize).filter(|&i| i >= 2 && !accents.contains(&i)).collect();
+            free.sort_by(|&a, &b| hash01(salt, k as i64, a as i64).total_cmp(&hash01(salt, k as i64, b as i64)).then(a.cmp(&b)));
+            free.truncate(r.low_shoulders as usize);
+            free
+        };
+        // Sheerness per upland: the cell's other uplands (the masses over the crest floor)
+        // in a hashed order take evenly spaced ranks pushed toward the ends, so every cell
+        // has a mass at `sheer_spread[0]` (the soft country), one at `sheer_spread[1]` and
+        // the rest between; a low shoulder draws its own within the spread.
+        let sheer: Vec<f64> = {
+            let salt = crate::mix(field_seed ^ 0x5348_4552);
+            let spread = |t: f64| r.sheer_spread[0] + (r.sheer_spread[1] - r.sheer_spread[0]) * t * t * (3.0 - 2.0 * t);
+            let mut order: Vec<usize> = (0..n as usize).filter(|i| !low.contains(i)).collect();
+            order.sort_by(|&a, &b| hash01(salt, k as i64, a as i64).total_cmp(&hash01(salt, k as i64, b as i64)).then(a.cmp(&b)));
+            let mut out: Vec<f64> = (0..n as usize).map(|i| spread(hash01(salt ^ 0x4c4f, k as i64, i as i64))).collect();
+            let m = order.len();
+            for (rank, &i) in order.iter().enumerate() {
+                out[i] = spread(if m > 1 { rank as f64 / (m - 1) as f64 } else { 0.0 });
+            }
+            out
+        };
         for i in 0..n {
             let slot = if i == 0 { 0.0 } else { gate + (i - 1) as f64 * rest };
             let jitter = if i < 2 { 0.25 } else { 1.0 } * rng.range([-1.0, 1.0]) * r.upland_angle_jitter_rad;
             let a = ang0 + slot + jitter;
             angles.push(a);
             let d = lake_r + rng.range(r.upland_distance_m);
-            let crest = if accents.contains(&(i as usize)) { rng.range(r.accent_crest_m) } else { rng.range(r.shoulder_crest_m) };
+            // One draw whichever the class, so the layout stream (and every lake and arm
+            // after it) is the same as before the low shoulders.
+            let crest = if accents.contains(&(i as usize)) {
+                rng.range(r.accent_crest_m)
+            } else if low.contains(&(i as usize)) {
+                rng.range(r.low_crest_m)
+            } else {
+                rng.range(r.shoulder_crest_m)
+            };
             let seed = crate::mix(field_seed ^ 0x5550_4c44 ^ ((k as u64) << 8 | u64::from(i)));
             uplands.push(Upland {
                 blob: Blob {
@@ -265,6 +302,7 @@ pub fn compose(c: &Config, r: &StackRecipe, streams: &Streams) -> Composition {
                     seed,
                 },
                 crest_m: crest.min(r.max_top_m),
+                sheer: sheer[i as usize],
                 cell: k,
                 gate: match (i, n > 1) {
                     (0, true) => Some(first + 1),

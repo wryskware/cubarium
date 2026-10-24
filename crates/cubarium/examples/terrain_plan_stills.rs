@@ -203,6 +203,9 @@ fn main() -> Result<()> {
             None => ("-".to_string(), "-".to_string()),
         };
         log.push_str(&format!("readouts: {read} | levels per upland {storeys} | geometry {geometry_s}\n"));
+        if let Some(stack) = made.as_ref().and_then(|(made, _)| made.report.stack.as_ref()) {
+            log.push_str(&format!("spread: {}\n", stack.spread()));
+        }
         wet
     };
     if let cubarium_voxel::Landform::Planned(settings) = &c.landform {
