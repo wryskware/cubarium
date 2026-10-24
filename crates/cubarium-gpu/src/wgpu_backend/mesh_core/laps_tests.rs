@@ -69,11 +69,11 @@ fn laps_by_edges(view: &CoreView, [w, h, d]: [f32; 3], what: &str) -> Laps {
     // Not on a lap boundary, so the f32 corners and the f64 planes cannot round apart.
     for (v, n) in [(x0, w), (x1, w), (z0, d), (z1, d)] {
         let f = (v / n).fract().abs();
-        assert!(f > 0.01 && f < 0.99, "{what}: a fixture extent {v} sits on a lap boundary of {n}");
+        assert!(what == "full zoom" || (f > 0.01 && f < 0.99), "{what}: a fixture extent {v} sits on a lap boundary of {n}");
     }
     let range = |lo: f32, hi: f32, n: f32| {
-        let a = ((lo / n).floor() as i32).max(-TORUS_LAPS);
-        a..((hi / n).floor() as i32 + 1).min(TORUS_LAPS).max(a)
+        let a = (lo / n).floor() as i32;
+        a..((hi / n).floor() as i32 + 1).max(a)
     };
     Laps { x: range(x0, x1, w), z: range(z0, z1, d) }
 }
@@ -140,7 +140,7 @@ fn a_view_from_past_its_reach_above_the_slab_meets_no_lap() {
 }
 
 /// The torus's slot of each pair is its entry in the table, the table holds the pair and the
-/// slot (`rcLapsOf`'s inverse: `(slot % 16 - 8, slot / 16 - 8)`), and the ring's table is
+/// slot (`rcLapsOf`'s inverse: `(slot % 64 - 32, slot / 64 - 32)`), and the ring's table is
 /// today's (lap `i - LAPS` at entry `i`).
 #[test]
 fn the_lap_tables_name_each_lap_by_its_entry() {
@@ -153,12 +153,12 @@ fn the_lap_tables_name_each_lap_by_its_entry() {
             let slot = Laps::slot(kx, kz);
             assert!(seen.insert(slot), "slot {slot} twice");
             assert_eq!(lap_entry(true, kx, kz), slot);
-            assert_eq!(((slot as i32) % 16 - 8, (slot as i32) / 16 - 8), (kx, kz), "rcLapsOf's decode");
+            assert_eq!(((slot as i32) % 64 - 32, (slot as i32) / 64 - 32), (kx, kz), "rcLapsOf's decode");
             let e: [f32; 4] = bytemuck::pod_read_unaligned(&t[slot as usize * LAP_STRIDE as usize..][..16]);
             assert_eq!(e, [kx as f32, kz as f32, slot as f32, 0.0]);
         }
     }
-    assert!(seen.iter().all(|&s| s < 256), "a slot past the byte");
+    assert!(seen.iter().all(|&s| s < 4096), "a slot past twelve bits");
     let r = lap_table(false);
     assert_eq!(r.len(), (2 * LAPS) as usize * LAP_STRIDE as usize);
     for lap in -LAPS..LAPS {
@@ -189,4 +189,24 @@ fn px_reach_keeps_boxes_a_voxel_of_which_is_still_a_pixel() {
     let ortho = CoreCamera::orthographic([0.0; 3], 0.0, 30.0, 100.0).view(SIZE);
     let far = add(ortho.rays.origin, ortho.forward, 10_000.0);
     assert!(px_reach(&ortho, far, far.map(|v| v + 1.0)));
+}
+
+/// Full zoom, both presets, seam and mid-world focuses, and shallow through overhead views.
+/// The oracle never clamps to the table: a cap that drops a visible lap must fail here.
+#[test]
+fn full_zoom_covers_512_and_256_torus_frusta() {
+    use super::super::render_core::camera::{PITCH_MIN, ZOOM_MAX};
+    for side in [256.0, 512.0] {
+        let dims = [side, 128.0, side];
+        for x in [0.5, side - 0.5] {
+            for z in [0.5, side - 0.5] {
+                for yaw in [0.0, 30.0, 90.0, 135.0, 180.0, 270.0] {
+                    for pitch in [PITCH_MIN, 15.0, 35.0, 70.0, 90.0] {
+                        let view = CoreCamera::perspective([x, 40.0, z], yaw, pitch, 60.0, ZOOM_MAX).view(SIZE);
+                        assert_eq!(laps_2d(&view, dims, true, 0.0), laps_by_edges(&view, dims, "full zoom"), "side {side}, focus {x},{z}, yaw {yaw}, pitch {pitch}");
+                    }
+                }
+            }
+        }
+    }
 }

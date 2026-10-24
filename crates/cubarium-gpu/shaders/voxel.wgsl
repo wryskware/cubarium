@@ -1021,7 +1021,7 @@ fn cloudFbm(q: vec2<f32>, octaves: i32, salt: i32) -> f32 {
     var norm = 0.0;
     var freq = CLOUD_FREQ;
     for (var i = 0; i < octaves; i++) {
-        sum += amp * vnoise(q, freq, i, salt);
+        sum += amp * vnoiseZ(q, freq, i, salt, f32(D) * CLOUD_FLAT);
         norm += amp;
         amp *= 0.5;
         freq *= 2.0;

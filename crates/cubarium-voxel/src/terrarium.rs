@@ -961,11 +961,6 @@ impl Grid {
         let x = x.rem_euclid(self.w);
         Some(((y as i64 * self.d as i64 + z as i64) * self.w + x) as usize)
     }
-    /// [`Grid::at`], with `z` wrapped on a torus: for what is not designed (support, soil,
-    /// crowns), which runs across the scarp like any cliff.
-    fn at_wrap(&self, x: i64, y: i32, z: i32) -> Option<usize> {
-        self.at(x, y, self.wz(z)?)
-    }
     /// A row of the frame: itself inside `0..d`, wrapped on a torus, `None` past a ring's wall.
     fn wz(&self, z: i32) -> Option<i32> {
         if (0..self.d).contains(&z) {
@@ -1032,7 +1027,7 @@ struct Spire {
 }
 
 /// How far a face recedes at distance `d` from an edge rounded to radius `e`.
-fn round_in(e: f64, d: f64) -> f64 {
+pub(crate) fn round_in(e: f64, d: f64) -> f64 {
     if e <= 0.0 || d >= e {
         return 0.0;
     }
@@ -1262,20 +1257,32 @@ impl<'a> Build<'a> {
 /// deterministic terrain pass applies that width to the banks and the overflow's fence.
 fn terrain<'a>(c: &'a Config, t: &'a Terrarium) -> (Build<'a>, Option<(u32, u32, u32)>) {
     fn pass(b: &mut Build) -> Option<(u32, u32, u32)> {
+        let _profile = crate::profile::founding::span("terrain_pass");
+        let mut stage = crate::profile::founding::span("layout_and_lake_bed");
         let site = layout(b);
         for (x, z, _) in lake_bed(b, &site) {
             b.lake[(z as i64 * b.g.w + x.rem_euclid(b.g.w)) as usize] = true;
         }
+        stage.next("heightfield");
         heightfield(b);
+        stage.next("lay_lake");
         lay_lake(b, &site);
+        stage.next("lay_ground");
         lay_ground(b);
+        stage.next("halls");
         halls(b);
+        stage.next("arches");
         arches(b);
+        stage.next("river");
         let spring = river(b);
+        stage.next("finish");
         finish(b);
         spring
     }
+    let _profile = crate::profile::founding::span("terrain");
+    let mut stage = crate::profile::founding::span("build_allocate");
     let mut b = Build::new(c, t);
+    stage.next("passes_and_flood_alignment");
     let mut spring = pass(&mut b);
     for _ in 0..4 {
         let Some(inlet) = b.inlet.filter(|_| b.creek_apron.is_some()) else { break };
@@ -1304,10 +1311,13 @@ pub fn scarp_row(c: &Config) -> u32 {
 
 /// Build the terrarium into `world`: its material, its outlet and its spring.
 pub fn build(world: &mut World, t: &Terrarium) -> Report {
+    let _profile = crate::profile::founding::span("terrarium");
+    let mut stage = crate::profile::founding::span("terrain");
     let c = world.config.clone();
     let t = &t.lake_scaled();
     let (mut b, spring) = terrain(&c, t);
 
+    stage.next("groves_datum_and_drain");
     b.report.spires = b.spires.len();
     let (sites, cells) = groves(&b);
     b.report.groves = sites;
@@ -1325,6 +1335,7 @@ pub fn build(world: &mut World, t: &Terrarium) -> Report {
         })
         .collect();
     // From the profile frame to the array: a roll in `z` on a torus, nothing on a ring.
+    stage.next("torus_roll_and_install");
     let shift = scarp_row(&c);
     let row = |z: u32| (z + shift) % c.depth;
     let material = if shift == 0 {
@@ -1357,6 +1368,7 @@ pub fn build(world: &mut World, t: &Terrarium) -> Report {
     // the lake would gush wherever the spring sat below it.
     world.config.spring_k_m2_per_s = 0.0;
     world.spring_cell = spring;
+    stage.next("repair_isolated");
     repair_isolated(world);
     b.report
 }
@@ -2435,6 +2447,7 @@ struct Course {
 /// as a spring by the stream it would feed: how far it falls and how much of it the camera
 /// sees. The best one's course, spring first.
 fn route(b: &Build, top: &[f64]) -> Option<Vec<(i64, i32)>> {
+    let _profile = crate::profile::founding::span("route");
     let (w, h, d) = (b.g.w, b.g.h as f64, b.g.d);
     let n = (w * d as i64) as usize;
     let col = |x: i64, z: i32| (z.clamp(0, d - 1) as i64 * w + x.rem_euclid(w)) as usize;
@@ -2812,6 +2825,7 @@ fn grade(b: &mut Build, surf: &mut [f64], soft: &mut [f64], cut: Vec<Option<f64>
 /// at most `levee_max_m` and never on an `avoid` column. Past the levee the ground is left
 /// as it stands: a cliff beside the stream stays a cliff.
 fn trough(b: &Build, top: &[f64], course: &[(i64, i32)], start: Option<f64>, s: &Section, avoid: &[bool]) -> Vec<Option<f64>> {
+    let _profile = crate::profile::founding::span("trough");
     let (w, d) = (b.g.w, b.g.d);
     let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
     let slope = b.t.river_bed_slope;
@@ -2913,6 +2927,7 @@ fn overflow_inlet(b: &Build, top: &[f64], course: &[(i64, i32)]) -> Option<(usiz
 /// and a cost for every column nearer it than `overflow_clear_m`, so the overflow follows
 /// its own low line rather than shadowing the creek.
 fn overflow_route(b: &Build, top: &[f64], course: &[(i64, i32)], creek: &Section) -> Option<Overflow> {
+    let _profile = crate::profile::founding::span("overflow_route");
     let (w, d) = (b.g.w, b.g.d);
     let n = (w * d as i64) as usize;
     let vm = b.c.voxel_m;
@@ -3244,6 +3259,7 @@ fn channel(
     mark: Option<usize>,
     unlipped: &[bool],
 ) -> Option<i32> {
+    let _profile = crate::profile::founding::span("channel");
     let (w, h, d) = (b.g.w, b.g.h, b.g.d);
     let col = |x: i64, z: i32| (z as i64 * w + x.rem_euclid(w)) as usize;
     let top = |g: &Grid, x: i64, z: i32| (0..h).rev().find(|&y| g.solid(x, y, z)).unwrap_or(0);
@@ -3451,14 +3467,20 @@ fn finish(b: &mut Build) {
 /// Remove every solid with no face-connected path to the floor. A piece the tidy cut
 /// loose, or a pad whose face was cut away behind it, does not hang in the air.
 fn unsupported(b: &mut Build) -> usize {
-    let c = b.c;
-    let n = b.g.mat.len();
+    let _profile = crate::profile::founding::span("unsupported");
+    let tags = &mut b.g.tag;
+    remove_unsupported(b.c, &mut b.g.mat, |i| tags[i] = Tag::Air)
+}
+
+/// Shared face-connected support removal; does not invent surface soil.
+pub(crate) fn remove_unsupported(c: &Config, material: &mut [Material], mut on_remove: impl FnMut(usize)) -> usize {
+    let n = material.len();
     let mut seen = vec![false; n];
     let mut stack: Vec<usize> = Vec::new();
     for x in 0..c.width as i64 {
         for z in 0..c.depth {
             let i = c.index(x, 0, z);
-            if b.g.mat[i].is_solid() {
+            if material[i].is_solid() {
                 seen[i] = true;
                 stack.push(i);
             }
@@ -3468,9 +3490,10 @@ fn unsupported(b: &mut Build) -> usize {
         let (x, y, z) = c.coords(i);
         let (x, y, z) = (x as i64, y as i32, z as i32);
         for (dx, dy, dz) in [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
-            if let Some(j) = b.g.at_wrap(x + dx, y + dy, z + dz)
+            if y + dy >= 0 && y + dy < c.height as i32
+                && let Some(j) = c.index_at(x + dx, (y + dy) as u32, i64::from(z + dz))
                 && !seen[j]
-                && b.g.mat[j].is_solid()
+                && material[j].is_solid()
             {
                 seen[j] = true;
                 stack.push(j);
@@ -3479,9 +3502,9 @@ fn unsupported(b: &mut Build) -> usize {
     }
     let mut removed = 0;
     for i in 0..n {
-        if b.g.mat[i].is_solid() && !seen[i] {
-            b.g.mat[i] = Material::Air;
-            b.g.tag[i] = Tag::Air;
+        if material[i].is_solid() && !seen[i] {
+            material[i] = Material::Air;
+            on_remove(i);
             removed += 1;
         }
     }
@@ -3538,6 +3561,7 @@ fn level(g: &Grid, x: i64, y: i32, z: i32, r: i32) -> bool {
 /// spreads. Returns the sites, a crown's width apart, and the floor cells any one could
 /// stand on.
 fn groves(b: &Build) -> (usize, usize) {
+    let _profile = crate::profile::founding::span("groves");
     let (w, h, d) = (b.g.w, b.g.h, b.g.d);
     let head = b.v(b.t.grove_headroom_m);
     let r = b.v(b.t.grove_radius_m);

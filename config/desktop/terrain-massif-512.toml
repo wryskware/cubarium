@@ -1,0 +1,33 @@
+# TERRAIN-P4 central massif with a high spring. Wrysk judges the stills; no look is accepted here.
+# Ordinary map selection: --config config/desktop/terrain-massif-512.toml
+# The existing terrarium presets retain their original paths and remain the default.
+tilt_degrees = 30.0
+px_per_voxel = 1
+raster_height = 0
+lighting = "lit"
+vine_tiles = true
+water_every = 1
+
+[world]
+width = 512
+height = 128
+depth = 512
+voxel_m = 0.125
+topology = "torus"
+
+[world.landform]
+preset = "terrain-massif"
+
+[world.day]
+mode = "cycle"
+length_min = 120
+start_hour = 8.0
+
+[world.climate]
+preset = "tropical_jungle"
+
+[world.landform.fields]
+# Keep macro lobes readable; this is a candidate for visual selection.
+broad_m = 0.2
+ridged_m = 0.1
+warp_m = 0.5

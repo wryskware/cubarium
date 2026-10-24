@@ -40,6 +40,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -382,6 +383,8 @@ def apply_spec(spec, ctx):
     """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
     Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
     validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"), spec.get("gpu_share", False))
+    if gpu_lane(spec.get("gpu")) == "3070":
+        spec["gpu_share"] = True
     if "_gpu" in spec:
         return None
     declared = spec.get("gpu")
@@ -455,6 +458,39 @@ class JournalSource:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.proc = None
+
+
+class SshJournalSource:
+    """Bounded, cursor-based kernel reads over the host's existing SSH transport."""
+    name = "ssh journalctl -k"
+
+    def __init__(self, transport, cursor=None):
+        self.transport = transport
+        self.cursor = cursor
+
+    def open(self):
+        if self.cursor is None:
+            self._read(tail=True)  # Start at the current tail, never replay historical faults.
+
+    def _read(self, tail=False):
+        args = ["journalctl", "-k", "-q", "--no-pager", "-o", "cat", "--show-cursor"]
+        args += ["-n", "1"] if tail else ["--after-cursor", self.cursor, "-n", "+256"]
+        done = self.transport.run(shlex.join(args) + "\n", timeout=5)
+        if done.returncode:
+            raise OSError(done.stderr.strip() or "remote kernel journal unavailable")
+        lines = done.stdout.splitlines()
+        cursor = next((line.removeprefix("-- cursor: ") for line in reversed(lines)
+                       if line.startswith("-- cursor: ")), None)
+        if not cursor:
+            raise OSError("remote kernel journal returned no cursor (check journal permissions)")
+        self.cursor = cursor
+        return [] if tail else [line for line in lines if not line.startswith("-- cursor: ")]
+
+    def read(self):
+        return self._read()
+
+    def close(self):
+        pass
 
 
 class KmsgSource:
@@ -564,6 +600,26 @@ class GpuGuard:
         self.offsets = daemon.store.kv_get(SCAN_KEY, {})
         self.reported = None
         self.last_vram = None
+        self.remote_kernels = {}
+        self.remote_sources = {}
+
+    def remote_tick(self):
+        for host in self.d.hosts():
+            if host.kind != "ssh" or "3070" not in host.gpu_names or not host.up or not host.enabled:
+                continue
+            if host.name not in self.remote_kernels:
+                source = SshJournalSource(self.d.transports[host.name],
+                                         self.d.store.kv_get(f"gpu-cursor:{host.name}"))
+                self.remote_sources[host.name] = source
+                self.remote_kernels[host.name] = KernelWatch(sources=[lambda source=source: source])
+            watch = self.remote_kernels[host.name]
+            for line in watch.poll(self.d.clock()):
+                if XID.search(line):
+                    self.trip(self.lane_key(host.name, "3070"), "ssh kernel", line)
+            source = self.remote_sources[host.name]
+            if source.cursor:
+                self.d.store.kv_set(f"gpu-cursor:{host.name}", source.cursor)
+            self.d.store.kv_set(f"{WATCH_KEY}:{host.name}", dict(watch.state(), at=self.d.clock()))
 
     # ---- state
     def holds(self):
@@ -598,6 +654,18 @@ class GpuGuard:
             raise ValueError("invalid free VRAM reading")
         return value
 
+    def host_free_vram(self, host, lane):
+        if host.kind == "local":
+            return self.free_vram(lane)
+        done = self.d.transports[host.name].run(
+            "nvidia-smi --query-gpu=memory.free -i 0 --format=csv,noheader,nounits\n", timeout=5)
+        if done.returncode:
+            raise ValueError(done.stderr.strip() or "remote nvidia-smi failed")
+        free = float(done.stdout.strip()) / 1024
+        if not 0 <= free < float("inf"):
+            raise ValueError("invalid remote free VRAM reading")
+        return free
+
     @staticmethod
     def game_running():
         # run-game.sh execs godot/godot4 (or Godot_v*) with --path <repo>/game.
@@ -616,8 +684,12 @@ class GpuGuard:
         lane = gpu_lane(task.gpu)
         if lane != "5080" and not task.gpu_share:
             return None
-        if host.kind != "local":
+        if host.kind != "local" and not (host.kind == "ssh" and lane == "3070"):
             return f"waiting: the guarded {lane} lane requires a local host"
+        if host.kind == "ssh":
+            watch = self.remote_kernels.get(host.name)
+            if watch is None or watch.state()["state"] != "watching":
+                return "waiting for 3070 guard probes: remote kernel journal unavailable"
         usage = usage if usage is not None else self.d.usage()[host.name]
         budget = task.vram_gb
         if task.gpu_share:
@@ -630,7 +702,7 @@ class GpuGuard:
         try:
             if lane == "5080" and self.game_running():
                 return "waiting for the Godot app to exit (5080 display GPU)"
-            free = self.free_vram(lane)
+            free = self.host_free_vram(host, lane)
             if free - budget < 3:
                 return f"waiting for {lane} VRAM: {free:.2f} GiB free; {budget:g} GiB budget + 3 GiB reserve"
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
@@ -645,11 +717,11 @@ class GpuGuard:
         rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running'")
                 if (gpu_lane(json.loads(r["spec"]).get("gpu")) == "5080"
                     or json.loads(r["spec"]).get("gpu_share", False))
-                and getattr(self.d.host(r["host"]), "kind", None) == "local"]
+                and getattr(self.d.host(r["host"]), "kind", None) in ("local", "ssh")]
         lanes = {(r["host"], gpu_lane(json.loads(r["spec"]).get("gpu"))) for r in rows}
         for host_name, lane in sorted(lanes):
             try:
-                free = self.free_vram(lane)
+                free = self.host_free_vram(self.d.host(host_name), lane)
                 if free >= 1.5:
                     continue
                 reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
@@ -660,6 +732,7 @@ class GpuGuard:
 
     # ---- loop
     def tick(self):
+        self.remote_tick()
         local = [h for h in self.d.hosts() if h.kind == "local" and h.gpu_slots > 0]
         if local:
             for line in self.kernel.poll(self.d.clock()):
@@ -793,7 +866,9 @@ class GpuGuard:
 
     def stop_gpu_tasks(self, host_name, hold, reason=None):
         from .preempt import frozen_info
-        physical_host = host_name.removesuffix("-5080")
+        physical_host = next((host.name for host in self.d.hosts()
+                              if any(self.lane_key(host.name, lane) == host_name for lane in host.gpu_names)),
+                             host_name)
         rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running' AND host=?", physical_host)
                 if self.is_gpu(r) and self.lane_key(physical_host, gpu_lane(json.loads(r["spec"]).get("gpu"))) == host_name]
         if not rows:
@@ -849,3 +924,5 @@ class GpuGuard:
 
     def close(self):
         self.kernel.close()
+        for watch in self.remote_kernels.values():
+            watch.close()

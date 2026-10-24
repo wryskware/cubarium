@@ -44,6 +44,8 @@ pub enum Landform {
     /// The designed terrarium: a ring of tree and tower built up from parts
     /// ([`crate::terrarium`]).
     Terrarium(crate::terrarium::Terrarium),
+    /// Periodic landform graph and shared erosion/basin/habitat pipeline.
+    Planned(crate::terrain_plan::Settings),
 }
 
 impl Landform {
@@ -53,6 +55,7 @@ impl Landform {
             Landform::Ridge => None,
             Landform::Staged(r) => Some(&r.water),
             Landform::Terrarium(t) => Some(&t.water),
+            Landform::Planned(p) => Some(&p.water),
         }
     }
 }
@@ -536,14 +539,14 @@ impl Benches {
 /// depend on height, so a scan up and down a column evaluates the noise once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strata {
-    warp_m: f64,
-    region: f64,
-    soft: f64,
-    span: f64,
-    strata_m: f64,
-    core_m: f64,
-    core_blend_m: f64,
-    band_share: f64,
+    pub(crate) warp_m: f64,
+    pub(crate) region: f64,
+    pub(crate) soft: f64,
+    pub(crate) span: f64,
+    pub(crate) strata_m: f64,
+    pub(crate) core_m: f64,
+    pub(crate) core_blend_m: f64,
+    pub(crate) band_share: f64,
 }
 
 impl Strata {

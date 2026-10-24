@@ -209,12 +209,19 @@ pub fn torus_routes(world: &World, step_m: f64) -> Vec<Routes> {
     let c = world.config().clone();
     let v = world.view();
     let (w, d) = (c.width as usize, c.depth as usize);
-    let wrap = Wrap::torus(c.width, c.depth);
-    let rise = i64::from(climb_voxels(step_m, c.voxel_m));
     let faces: Vec<Vec<u32>> = (0..d)
         .flat_map(|z| (0..w).map(move |x| (x, z)))
         .map(|(x, z)| v.supports_in_column(x as i64, z as u32))
         .collect();
+    torus_columns(&faces, c.width, c.depth, climb_voxels(step_m, c.voxel_m))
+}
+
+/// Shared static graph for prepared geometry and a live world's support faces.
+pub(crate) fn torus_columns(faces: &[Vec<u32>], width: u32, depth: u32, climb: u32) -> Vec<Routes> {
+    let (w, d) = (width as usize, depth as usize);
+    assert_eq!(faces.len(), w * d);
+    let wrap = Wrap::torus(width, depth);
+    let rise = i64::from(climb);
     let mut offset = vec![0usize; w * d + 1];
     for col in 0..w * d {
         offset[col + 1] = offset[col] + faces[col].len();

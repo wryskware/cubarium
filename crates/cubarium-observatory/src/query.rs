@@ -94,6 +94,7 @@ pub fn summary(world: &World, label: &str) -> WorldSummary {
             Landform::Ridge => "ridge",
             Landform::Staged(_) => "staged",
             Landform::Terrarium(_) => "terrarium",
+            Landform::Planned(_) => "planned",
         }
         .to_string(),
         climate: c.climate.preset.name().to_string(),

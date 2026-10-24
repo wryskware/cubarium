@@ -29,7 +29,7 @@ ARCH = platform.machine()
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
-GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!"}
+GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3070": "10de:2484!"}
 
 
 def gpu_lane(value):
@@ -40,13 +40,13 @@ def gpu_lane(value):
 def validate_gpu(value, vram_gb=None, env=None, gpu_share=False):
     import math
     if value is not None and value is not True and value is not False and value not in GPU_DEVICES:
-        raise ValueError('gpu must be true, false, "5090" or "5080"')
+        raise ValueError('gpu must be true, false, "5090", "5080" or "3070"')
     lane = gpu_lane(value)
     if not isinstance(gpu_share, bool):
         raise ValueError('gpu_share must be true or false')
-    if gpu_share and lane != "5090":
-        raise ValueError('gpu_share requires gpu = true or "5090"')
-    if (lane == "5080" or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
+    if gpu_share and lane not in ("5090", "3070"):
+        raise ValueError('gpu_share requires gpu = true, "5090" or "3070"')
+    if (lane in ("5080", "3070") or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
                            or not math.isfinite(vram_gb) or vram_gb <= 0):
         raise ValueError('guarded GPU tasks require a positive finite vram_gb')
     selected = (env or {}).get("MESA_VK_DEVICE_SELECT")
@@ -76,10 +76,10 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
-    gpu: bool | str = False          # true = 5090; named 5090/5080; exclusive by default
+    gpu: bool | str = False          # true = 5090; named 5090/5080/3070
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
-    gpu_share: bool = False          # 5090 only: may overlap other shared tasks; timing is noisy
-    vram_gb: float | None = None     # peak budget required for shared tasks and the 5080
+    gpu_share: bool = False          # opt-in on 5090; always enabled on 3070
+    vram_gb: float | None = None     # peak budget required for shared tasks and guarded lanes
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log
@@ -99,6 +99,8 @@ class Task:
 
     def __post_init__(self):
         validate_gpu(self.gpu, self.vram_gb, self.env, self.gpu_share)
+        if gpu_lane(self.gpu) == "3070":
+            self.gpu_share = True
         if not SAFE.fullmatch(self.name):
             raise ValueError(f"task name {self.name!r} is not a safe identifier")
         if not self.argv or not all(isinstance(a, str) for a in self.argv):
@@ -264,8 +266,10 @@ def needs_pin(binary):
     return not binary.get("pinned") or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit)
 
 
-def binary_key(commit, arch, name):
-    return f"binary:{commit}:{arch}:{name}"
+def binary_key(commit, arch, name, features=None):
+    # Features change the binary, so they name a different artifact (a featureless build of the same
+    # commit must never stand in for it).
+    return f"binary:{commit}:{arch}:" + "+".join([name, *sorted(features or [])])
 
 
 class Context:
@@ -303,7 +307,7 @@ class Context:
                bin=None, features=None, dirty=False):
         """Key for a cached build of (commit, arch, name); records how to build it."""
         arch = arch or self.arch
-        key = binary_key(commit, arch, name)
+        key = binary_key(commit, arch, name, features)
         recipe = dict(provider="binary", repo=str(tree), commit=commit, arch=arch, name=name,
                       package=package, example=example, bin=bin, features=features or [], dirty=dirty)
         if self.store:

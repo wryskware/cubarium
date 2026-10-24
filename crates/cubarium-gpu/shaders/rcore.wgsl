@@ -62,7 +62,8 @@ struct CoreCam {
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
-                         // (0 today's by world z, 1 by view distance)
+                         // (0 today's by world z, 1 by view distance); z full torus haze,
+                         // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
 }
 
@@ -128,10 +129,10 @@ fn rcSetup() {
 fn rcInZ(z: i32) -> bool { return !offZ(z); }
 
 // WRAP-RENDER: on a torus the rastered layers (`mesh_raster.wgsl`, `mesh_water.wgsl`) name a
-// sample's laps in x and z by one byte, their slot (`mesh_core::Laps::slot`): laps -8..8 in
-// each, x fastest.
+// sample's laps in x and z by their slot (`mesh_core::Laps::slot`): laps -32..32 in
+// each, x fastest. Torus visibility uses wide components, preserving all twelve slot bits.
 fn rcLapsOf(slot: i32) -> vec2<i32> {
-    return vec2(slot % 16 - 8, slot / 16 - 8);
+    return vec2(slot % 64 - 32, slot / 64 - 32);
 }
 fn rcShown(c: vec3<i32>) -> bool { return c.y >= 0 && c.y < TOP && rcInZ(c.z); }
 fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
@@ -146,6 +147,17 @@ fn rcHaze(z: f32) -> f32 {
     if (cam.haze.y > 0.5) { return hazeAt(RC_DEPTH - cam.haze.x); }
     return hazeAt(z);
 }
+// Additional optical coverage over today's haze. Kept separate from material shade so
+// every primary, MSAA shade, water and life pass is blended to the exact sky raster once.
+// The full limit is the focus plus the configured world-widths; the start keeps its clamp.
+fn rcFullHaze(depth: f32) -> f32 {
+    if (!WRAP_Z || !HAZE_ON || cam.haze.y < 0.5 || cam.haze.z <= 0.0) { return 0.0; }
+    let start = min(max(cam.haze.x, 0.0), cam.haze.z);
+    if (depth >= cam.haze.z) { return 1.0; }
+    if (depth <= start) { return 0.0; }
+    return smoothstep(start, cam.haze.z, depth);
+}
+
 fn rcSrgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3(0.0), vec3(1.0));
     return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
@@ -811,6 +823,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     // in y alone: the ray runs on in z as it does in x, to its reach).
     var t0 = tStart;
     var t1 = cam.originY.w;
+    if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, cam.haze.w / max(dot(d, cam.fwd.xyz), 1e-4)); }
     var axis = 1;
     if (abs(d.y) < 1e-7) {
         if (o.y < 0.0 || o.y > f32(TOP)) { return pr; }

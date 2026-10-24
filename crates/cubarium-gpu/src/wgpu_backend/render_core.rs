@@ -42,7 +42,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use sky::{HazeRule, SkyLook, SkyMap};
+pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -244,9 +244,13 @@ pub struct CoreTimes {
     pub shade: f64,
     /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
     /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
-    /// many).
+    /// many). FREE-WATER: of `water_raster`, the build alone (0 on a frame that built nothing).
     pub water: f64,
     pub water_raster: f64,
+    pub water_build: f64,
+    /// W-TILES: the tiles (16 x 8 pixels) the water's shade took (read back with
+    /// `water_listed`; 0 where that is not).
+    pub water_tiles: u32,
     pub water_extra: f64,
     pub water_listed: u32,
     pub flag: f64,
@@ -307,6 +311,8 @@ impl CoreTimes {
             figures: ms(4, 5),
             water: ms(5, 7),
             water_raster: ms(5, 6),
+            water_build: ms(5, 19),
+            water_tiles: 0,
             water_extra: ms(13, 7),
             water_listed,
             atmos: ms(7, 8),
@@ -373,7 +379,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 19;
+pub const STAMPS: u32 = 20;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -472,6 +478,8 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
+    torus_haze_full_worlds: f32,
+    cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
@@ -1082,6 +1090,8 @@ impl RenderCore {
             mesh: None,
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
+            torus_haze_full_worlds: p.torus_haze_full_worlds,
+            cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
             floor_room_cap: 0,
             split_extra: true,
@@ -1369,6 +1379,45 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
+    /// Full distance haze on torus worlds, in larger world-widths past the focus.
+    /// Zero disables the extension for a visual comparison; rings ignore this setting.
+    pub fn set_torus_haze(&mut self, full_worlds: f32) {
+        self.torus_haze_full_worlds = if full_worlds.is_finite() {
+            full_worlds.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Study switch: retain the same haze while measuring the cost of unculled laps.
+    pub fn set_cull_haze_laps(&mut self, on: bool) {
+        self.cull_haze_laps = on;
+    }
+
+    fn haze_full(&self, focus_depth: f32) -> f32 {
+        sky::full_haze_depth(self.wrap_z, self.world_size, self.torus_haze_full_worlds, focus_depth)
+    }
+
+    /// Terrain lap pairs in view before and after full-haze culling (CPU only).
+    pub fn haze_lap_counts(&self, view: &CoreView, size: (u32, u32)) -> (usize, usize) {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        let (w, h, d) = self.world_size;
+        let dims = [w as f32, h as f32, d as f32];
+        let bare = CoreView {
+            haze_full: 0.0,
+            ..*view
+        };
+        let culled = CoreView {
+            haze_full: self.haze_full(sky.focus_depth),
+            ..bare
+        };
+        let laps = self.laps(&bare, 0.0);
+        (
+            laps.in_view(&bare, dims, 0.0).count(),
+            laps.in_view(&culled, dims, 0.0).count(),
+        )
+    }
+
     /// The slicer's per-cell sky fan ([`skycut`]): shared with any other primary drawing this
     /// world over these bricks, and its switch to the per-pixel reference.
     pub fn sky_cut(&self) -> &skycut::SkyCut {
@@ -1537,6 +1586,13 @@ impl RenderCore {
     /// texels' terms itself where they found no slot (on, the default), rather than listing
     /// the pixel for the extra pass (off, as before). Such a pixel walks each entry's water
     /// itself (WATER-FAR-2), as the extra pass does; its mirrors are the shade's.
+    /// FREE-WATER's W-TILES (on by default; `CUBARIUM_WATER_TILES=0` off): the water's shade
+    /// runs only over the 16 x 8 tiles holding a water sample, the others written dry by a
+    /// light pass. The same picture either way.
+    pub fn set_water_tiles(&mut self, on: bool) {
+        self.water_layer.set_tiles(on);
+    }
+
     pub fn set_water_own_terms(&mut self, on: bool) {
         self.water_far = (self.water_far & !4) | (u32::from(on) << 2);
     }
@@ -1639,11 +1695,48 @@ impl RenderCore {
         }
     }
 
+    /// FREE-CAM-OOM: drop everything sized by the picture: the core's targets and every
+    /// pass's images, lists and groups over them (the mesh primary's, the water's, the life
+    /// passes', the sky's and bloom's, the particles' group). All are made again on the next
+    /// frame. Called before a resize allocates (so the old size is freed before the new one is
+    /// made, not after), when the free camera is put away, and after an allocation failed (so
+    /// nothing made then is drawn with).
+    pub fn release_targets(&mut self) {
+        self.targets = None;
+        self.sky.targets = None;
+        self.life.release_targets();
+        if let Some(m) = &mut self.mesh {
+            m.release_targets();
+        }
+        self.water_layer.release_targets();
+        self.particles.release_targets();
+    }
+
+    /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
+    /// (`None`: as configured; `Some(1)` is the plants without supersampling, their edges
+    /// stepped at the picture's pixels). A change drops the plant targets.
+    pub fn cap_plant_supersample(&mut self, cap: Option<u32>) {
+        self.life.cap_plant_aa(cap);
+    }
+
+    /// The plants' supersample drawn, and as configured.
+    pub fn plant_supersample(&self) -> (u32, u32) {
+        self.life.plant_aa()
+    }
+
+    /// The last [`Self::record_timed`] frame was not submitted (its encoder dropped): its
+    /// timing slot is given back.
+    pub fn timed_discarded(&mut self) {
+        self.timing.discard();
+    }
+
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return false;
         }
+        // FREE-CAM-OOM: the old size's images go before the new size's are made.
+        self.release_targets();
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let s = (size.0, size.1, 1);
@@ -1752,6 +1845,20 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        // Carry one shared cutoff to every raster layer; the ray's colour is completed
+        // by the atmosphere pass with the identical distance curve.
+        let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
+        {
+            self.haze_full(sky.focus_depth)
+        } else {
+            0.0
+        };
+        let haze_view = CoreView {
+            haze_full: if self.cull_haze_laps { full_haze } else { 0.0 },
+            ..*view
+        };
+        let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
@@ -1816,13 +1923,9 @@ impl RenderCore {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // RC-SKY: the haze by distance starts half the strip's depth before the focus.
-        let mut sky = self.sky_look;
-        if sky.focus_depth <= 0.0 {
-            sky.focus_depth = sky::view_focus_depth(view, size, self.world_size.1, self.world_size.2);
-        }
         let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
-        for x in [haze_start, by_distance, 0.0, 0.0] {
+        for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
@@ -1988,11 +2091,12 @@ impl RenderCore {
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
-            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13][i as usize]))?;
+            self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
             // Back into the core's own outputs, which the sky passes and the readback read.
             encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
             encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
         } else {
+            stamp(encoder, 19);
             stamp(encoder, 6);
             stamp(encoder, 13);
             if rebuilt || !self.water_none {
@@ -2101,10 +2205,10 @@ impl RenderCore {
             self.head_read.unmap();
             n
         };
-        let water_listed = if self.drew_water { self.water_layer.listed(gpu)? } else { 0 };
+        let (water_listed, water_tiles) = if self.drew_water { self.water_layer.listed(gpu)? } else { (0, 0) };
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let parts = self.particles.stats;
-        let times = self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts));
+        let times = self.timing.stamps().map(|t| CoreTimes { water_tiles, ..CoreTimes::from_stamps(&t, period, mesh, refined, water_listed, parts) });
         let rgba = super::headless::read_texture(gpu, &self.targets.as_ref().unwrap().srgb.texture)?;
         Ok((rgba, times))
     }

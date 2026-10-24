@@ -500,7 +500,11 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
                 }
                 if wrap_z {
                     let r = e.e.bound_vox.max(0.0);
-                    if !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
+                    if !super::super::mesh_core::haze_reach(
+                        view,
+                        ac.map(|v| v - r),
+                        ac.map(|v| v + r),
+                    ) || !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
                         continue;
                     }
                 }
@@ -633,6 +637,11 @@ pub(super) struct ParticleTargets<'a> {
 }
 
 impl CoreParticles {
+    /// FREE-CAM-OOM: forget the group over the core's targets (made again on the next draw).
+    pub(super) fn release_targets(&mut self) {
+        self.group = None;
+    }
+
     pub(super) fn new(gpu: &Gpu, pipes: &ParticlePipelines, core_cam: &wgpu::Buffer, wrap_z: bool) -> Self {
         let cam_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core particle camera"),

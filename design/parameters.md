@@ -4,14 +4,14 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (460 rows)
+**`world.*`** (630 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `world.width` | 128 | voxels | [1, inf) |  | - | structural | voxels along the strip (x wraps) |
 | `world.height` | 48 | voxels | [1, inf) |  | - | structural | voxels of vertical extent |
 | `world.depth` | 24 | voxels | [1, inf) |  | - | structural | voxels into the habitat |
-| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (x wraps; front and back walls in z) or torus (x and z wrap); square presets say torus |
+| `world.topology` | (absent) | mode (ring, torus) | (-inf, inf) |  | - | decision | which axes wrap: ring (the default, written as no key: x wraps, front and back walls in z) or torus (x and z wrap); square presets say torus |
 | `world.voxel_m` | 0.25 | m | (0, inf) |  | N | decision | edge length of one voxel |
 | `world.seed` | 1 | - | [0, inf) |  | - | structural | seed for every deterministic stream |
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
@@ -468,6 +468,176 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.terrarium.river_climb_weight` | (absent) | score per voxel climbed | [0, inf) | 0–10 | - | placeholder | what a spring's score loses per voxel its course climbs |
 | `world.landform.terrarium.river_bed_slope` | (absent) | voxels per column | [0, inf) | 0.05–0.5 | - | placeholder | how much the stream's bed falls per column |
 | `world.landform.terrarium.river_drop_every` | (absent) | columns | [1, inf) | 2–10 | - | placeholder | columns between the stream's extra one-voxel falls |
+| `world.landform.planned.coarse_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | geological grid edge; must divide both world periods |
+| `world.landform.planned.shell_m` | (absent) | m | (0, inf) |  | - | placeholder | minimum roof and basin shell thickness |
+| `world.landform.planned.channel_width_m` | (absent) | m | (0, inf) |  | - | placeholder | principal channel bed width |
+| `world.landform.planned.channel_max_cut_m` | (absent) | m | [0, inf) |  | - | placeholder | maximum deliberate channel incision |
+| `world.landform.planned.channel_grade` | (absent) | m/m | [0, inf) |  | - | placeholder | descending principal channel grade |
+| `world.landform.planned.channel_slope_cost` | (absent) | ratio | [0, inf) |  | - | placeholder | cost of leaving the local fall line |
+| `world.landform.planned.channel_hardness_cost` | (absent) | ratio | [0, inf) |  | - | placeholder | cost of cutting resistant ground |
+| `world.landform.planned.channel_smooth_m` | (absent) | m | (0, inf) |  | - | placeholder | channel smoothing control chord tolerance |
+| `world.landform.planned.channel_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | desired extra bed incision |
+| `world.landform.planned.channel_end_scale` | (absent) | fraction | [0, 1] |  | - | placeholder | channel width and depth taper at endpoints |
+| `world.landform.planned.channel_variation` | (absent) | fraction | [0, 1] |  | - | placeholder | channel width and depth variation amplitude |
+| `world.landform.planned.channel_variation_m` | (absent) | m | (0, inf) |  | - | placeholder | channel width and depth variation wavelength |
+| `world.landform.planned.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
+| `world.landform.planned.plan.origin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | translation of graph, fields and geology |
+| `world.landform.planned.plan.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.plan.spring_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local principal spring location |
+| `world.landform.planned.plan.nodes.*.position_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local feature position |
+| `world.landform.planned.plan.nodes.*.radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact feature support |
+| `world.landform.planned.plan.nodes.*.relief_m` | (absent) | m | (-inf, inf) |  | - | placeholder | signed feature relief |
+| `world.landform.planned.plan.curves.*.points_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | unwrapped curve control points |
+| `world.landform.planned.plan.curves.*.winding.*` | (absent) | laps | (-inf, inf) |  | - | placeholder | curve endpoint winding |
+| `world.landform.planned.plan.curves.*.width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact curve support |
+| `world.landform.planned.plan.curves.*.relief_m` | (absent) | m | (-inf, inf) |  | - | placeholder | signed swept profile relief |
+| `world.landform.planned.plan.basins.*.position_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | point inside intended bowl |
+| `world.landform.planned.plan.basins.*.level_m` | (absent) | m | (0, inf) |  | - | placeholder | desired finite water plane |
+| `world.landform.planned.plan.frames.*.origin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local opening mouth |
+| `world.landform.planned.plan.frames.*.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | opening frame rotation |
+| `world.landform.planned.plan.frames.*.size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | opening width height depth |
+| `world.landform.planned.fields.wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | coarsest periodic relief wavelength |
+| `world.landform.planned.fields.broad_m` | (absent) | m | [0, inf) |  | - | placeholder | broad noise amplitude |
+| `world.landform.planned.fields.ridged_m` | (absent) | m | [0, inf) |  | - | placeholder | ridged noise amplitude |
+| `world.landform.planned.fields.octaves` | (absent) | octaves | [0, 16] |  | - | placeholder | fixed octave work budget |
+| `world.landform.planned.fields.persistence` | (absent) | ratio | [0, 1] |  | - | placeholder | successive octave amplitude |
+| `world.landform.planned.fields.lacunarity` | (absent) | ratio | [1, inf) |  | - | placeholder | successive octave frequency |
+| `world.landform.planned.fields.warp_m` | (absent) | m | [0, inf) |  | - | placeholder | periodic two-component warp amplitude |
+| `world.landform.planned.fields.warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | warp field wavelength |
+| `world.landform.planned.fields.mantle_m` | (absent) | m | [0, inf) |  | - | placeholder | initial loose weathered sediment |
+| `world.landform.planned.fields.hardness.*` | (absent) | fraction | [0, 1] |  | - | placeholder | soft and hard stratum endpoints |
+| `world.landform.planned.fields.bedrock_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | bedrock material threshold |
+| `world.landform.planned.fields.strata_m` | (absent) | m | (0, inf) |  | - | placeholder | vertical band wavelength |
+| `world.landform.planned.fields.strata_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | periodic band displacement |
+| `world.landform.planned.fields.geology_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | regional geology wavelength |
+| `world.landform.planned.fields.band_share` | (absent) | fraction | [0, 1] |  | - | placeholder | hardness contributed by vertical bands |
+| `world.landform.planned.fields.core_m` | (absent) | m | [0, inf) |  | - | placeholder | impermeable core height |
+| `world.landform.planned.fields.core_blend_m` | (absent) | m | (0, inf) |  | - | placeholder | core transition thickness |
+| `world.landform.planned.streams.layout` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent layout stream |
+| `world.landform.planned.streams.detail` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent detail stream |
+| `world.landform.planned.streams.geology` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent geology stream |
+| `world.landform.planned.streams.cavities` | (absent) | seed salt | [0, inf) |  | - | placeholder | independent cavity stream |
+| `world.landform.planned.crater.base_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior lowland elevation |
+| `world.landform.planned.crater.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical crater placement spacing |
+| `world.landform.planned.crater.rim_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | major rim radius |
+| `world.landform.planned.crater.rim_aspect` | (absent) | ratio | [0.1, 1] |  | - | placeholder | minor/major rim ratio |
+| `world.landform.planned.crater.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | major axis and overflow orientation |
+| `world.landform.planned.crater.rim_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact rim shoulder support |
+| `world.landform.planned.crater.rim_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | rim shoulder uplift |
+| `world.landform.planned.crater.control_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | maximum shoulder and curve control spacing |
+| `world.landform.planned.crater.peak_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | mean arc spacing of uneven peaks |
+| `world.landform.planned.crater.peak_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | extra peak uplift |
+| `world.landform.planned.crater.irregularity` | (absent) | fraction | [0, 1] |  | - | placeholder | radius width height and spacing irregularity |
+| `world.landform.planned.crater.bowl_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | major bowl support |
+| `world.landform.planned.crater.bowl_aspect` | (absent) | ratio | [0.1, 1] |  | - | placeholder | minor/major bowl ratio |
+| `world.landform.planned.crater.bowl_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | bowl depth below base |
+| `world.landform.planned.crater.bowl_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | bowl displacement in crater frame |
+| `world.landform.planned.crater.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | principal water plane |
+| `world.landform.planned.crater.saddle_width_m` | (absent) | m | (0, inf) |  | - | placeholder | low gap arc width controlling rim continuity |
+| `world.landform.planned.crater.saddle_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact spill lip support |
+| `world.landform.planned.crater.saddle_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | spill lip uplift |
+| `world.landform.planned.crater.marsh_width_m` | (absent) | m | (0, inf) |  | - | placeholder | inner wet bench support |
+| `world.landform.planned.crater.marsh_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | inner bench lowering |
+| `world.landform.planned.crater.tributary_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact inner incision support |
+| `world.landform.planned.crater.tributary_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | inner incision depth |
+| `world.landform.planned.crater.tributary_bend_m` | (absent) | m | (0, inf) |  | - | placeholder | inner course meander amplitude |
+| `world.landform.planned.crater.tributary_end` | (absent) | fraction | [0, 1] |  | - | placeholder | mouth distance as share of rim radius |
+| `world.landform.planned.crater.outer_offset_m` | (absent) | m | (0, inf) |  | - | placeholder | outer hollow distance along major axis |
+| `world.landform.planned.crater.outer_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior finite hollow support |
+| `world.landform.planned.crater.outer_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | exterior hollow depth below base |
+| `world.landform.planned.crater.outer_level_m` | (absent) | m | (0, inf) |  | - | placeholder | finite exterior rain storage plane |
+| `world.landform.planned.crater.spring_fraction.*` | (absent) | ratio | (-inf, inf) |  | - | placeholder | spring position in local rim axes |
+| `world.landform.planned.crater.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | hall width height and depth |
+| `world.landform.planned.crater.hall_floor_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor above exterior base |
+| `world.landform.planned.massif.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.massif.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical cluster placement spacing |
+| `world.landform.planned.massif.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | Cartesian cluster orientation |
+| `world.landform.planned.massif.footprint_m` | (absent) | m | (0, inf) |  | - | placeholder | compact common uplift support |
+| `world.landform.planned.massif.uplift_m` | (absent) | m | [0, inf) |  | - | placeholder | common uplift |
+| `world.landform.planned.massif.summit_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | summit cluster separation and positions |
+| `world.landform.planned.massif.summit_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | compact summit supports |
+| `world.landform.planned.massif.summit_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | summit uplifts |
+| `world.landform.planned.massif.shoulder_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | unequal shoulder positions |
+| `world.landform.planned.massif.shoulder_width_m.*` | (absent) | m | (0, inf) |  | - | placeholder | unequal compact shoulder supports |
+| `world.landform.planned.massif.shoulder_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder uplifts |
+| `world.landform.planned.massif.jitter_m` | (absent) | m | [0, inf) |  | - | placeholder | seeded Cartesian position variation |
+| `world.landform.planned.massif.valley_controls_m.*.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | branching valley controls |
+| `world.landform.planned.massif.valley_width_m` | (absent) | m | (0, inf) |  | - | placeholder | valley head incision radius |
+| `world.landform.planned.massif.incision_m` | (absent) | m | [0, inf) |  | - | placeholder | maximum tapered valley incision |
+| `world.landform.planned.massif.fan_width_m` | (absent) | m | (0, inf) |  | - | placeholder | broad shallow valley mouth support |
+| `world.landform.planned.massif.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | spring shelf position |
+| `world.landform.planned.massif.spring_height_m` | (absent) | m | (0, inf) |  | - | placeholder | target unwarped shelf elevation |
+| `world.landform.planned.massif.shelf_width_m` | (absent) | m | (0, inf) |  | - | placeholder | spring shelf shaping support |
+| `world.landform.planned.massif.lake_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | off-centre lake lobe positions |
+| `world.landform.planned.massif.lake_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | lake lobe supports |
+| `world.landform.planned.massif.lake_depth_m.*` | (absent) | m | (0, inf) |  | - | placeholder | lake depths controlling storage volume |
+| `world.landform.planned.massif.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | principal finite water plane |
+| `world.landform.planned.massif.hall_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | sheltered opening relative to spring |
+| `world.landform.planned.massif.hall_drop_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor below spring shelf |
+| `world.landform.planned.massif.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | hall width height and depth |
+| `world.landform.planned.ridge.base_m` | (absent) | m | (0, inf) |  | - | placeholder | shared lowland elevation |
+| `world.landform.planned.ridge.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | physical spacing of added spines |
+| `world.landform.planned.ridge.crest_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite crest length |
+| `world.landform.planned.ridge.control_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | maximum spine control spacing |
+| `world.landform.planned.ridge.relief_m` | (absent) | m | [0, inf) |  | - | placeholder | crest uplift |
+| `world.landform.planned.ridge.crest_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact crest support |
+| `world.landform.planned.ridge.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | spine rotation |
+| `world.landform.planned.ridge.wander_m` | (absent) | m | [0, inf) |  | - | placeholder | crest transverse wander |
+| `world.landform.planned.ridge.wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | crest wander wavelength |
+| `world.landform.planned.ridge.flank_width_m.*` | (absent) | m | (0, inf) |  | - | placeholder | unequal shoulder supports |
+| `world.landform.planned.ridge.flank_offset_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder offsets |
+| `world.landform.planned.ridge.flank_relief_m.*` | (absent) | m | [0, inf) |  | - | placeholder | shoulder uplift |
+| `world.landform.planned.ridge.saddle_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | saddle spacing |
+| `world.landform.planned.ridge.saddle_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | compact saddle support |
+| `world.landform.planned.ridge.saddle_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | saddle lowering |
+| `world.landform.planned.ridge.spur_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | spur spacing |
+| `world.landform.planned.ridge.spur_length_m.*` | (absent) | m | (0, inf) |  | - | placeholder | spur length by flank |
+| `world.landform.planned.ridge.spur_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact spur support |
+| `world.landform.planned.ridge.spur_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | spur uplift |
+| `world.landform.planned.ridge.irregularity` | (absent) | fraction | [0, 1] |  | - | placeholder | spacing and length irregularity |
+| `world.landform.planned.ridge.tributary_head_m` | (absent) | m | (0, inf) |  | - | placeholder | tributary head offset |
+| `world.landform.planned.ridge.tributary_width_m` | (absent) | m | (0, inf) |  | - | placeholder | compact tributary support |
+| `world.landform.planned.ridge.tributary_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | tributary incision |
+| `world.landform.planned.ridge.mouth_spread_m` | (absent) | m | [0, inf) |  | - | placeholder | tributary mouth spread |
+| `world.landform.planned.ridge.basin_offset_m.*.*` | (absent) | m | (-inf, inf) |  | - | placeholder | bowl offsets in spine frame |
+| `world.landform.planned.ridge.basin_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | compact bowl supports |
+| `world.landform.planned.ridge.basin_depth_m.*` | (absent) | m | (0, inf) |  | - | placeholder | bowl depths |
+| `world.landform.planned.ridge.basin_level_m.*` | (absent) | m | (0, inf) |  | - | placeholder | desired finite water planes |
+| `world.landform.planned.ridge.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | principal spring in spine frame |
+| `world.landform.planned.scarp.base_m` | (absent) | m | (0, inf) |  | - | placeholder | scarp lowland height |
+| `world.landform.planned.scarp.anchor_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | local cliff group centre |
+| `world.landform.planned.scarp.yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | cliff tangent orientation |
+| `world.landform.planned.scarp.segments` | (absent) | count | [1, 16] |  | - | placeholder | bounded finite front count |
+| `world.landform.planned.scarp.segment_length_m` | (absent) | m | (0, inf) |  | - | placeholder | finite front length |
+| `world.landform.planned.scarp.segment_gap_m` | (absent) | m | [0, inf) |  | - | placeholder | gap between cliff segments |
+| `world.landform.planned.scarp.cliff_height_m` | (absent) | m | (0, inf) |  | - | placeholder | cap and shoulder relief |
+| `world.landform.planned.scarp.front_width_m` | (absent) | m | (0, inf) |  | - | placeholder | narrow cap support |
+| `world.landform.planned.scarp.back_slope_run_m` | (absent) | m | (0, inf) |  | - | placeholder | broad descending return support |
+| `world.landform.planned.scarp.cap_share` | (absent) | fraction | [0, 1] |  | - | placeholder | relief in narrow cap |
+| `world.landform.planned.scarp.back_offset_share` | (absent) | fraction | [0, 1] |  | - | placeholder | upland offset relative to return support |
+| `world.landform.planned.scarp.curvature_m` | (absent) | m | [0, inf) |  | - | placeholder | front bow amplitude |
+| `world.landform.planned.scarp.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | segment retreat amplitude |
+| `world.landform.planned.scarp.height_variation` | (absent) | fraction | [0, 1] |  | - | placeholder | segment height variation |
+| `world.landform.planned.scarp.saddle_spacing_m` | (absent) | m | (0, inf) |  | - | placeholder | mean gully spacing |
+| `world.landform.planned.scarp.saddle_width_m` | (absent) | m | (0, inf) |  | - | placeholder | gully compact support |
+| `world.landform.planned.scarp.saddle_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | gully and saddle incision |
+| `world.landform.planned.scarp.gully_run_m` | (absent) | m | (0, inf) |  | - | placeholder | gully reach behind front |
+| `world.landform.planned.scarp.gully_meander_m` | (absent) | m | [0, inf) |  | - | placeholder | lateral tributary deviation |
+| `world.landform.planned.scarp.buttress_run_m` | (absent) | m | (0, inf) |  | - | placeholder | projecting buttress support |
+| `world.landform.planned.scarp.buttress_share` | (absent) | fraction | [0, 1] |  | - | placeholder | buttress relief share |
+| `world.landform.planned.scarp.fan_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | depositional foot fan support |
+| `world.landform.planned.scarp.fan_share` | (absent) | fraction | [0, 1] |  | - | placeholder | foot fan relief share |
+| `world.landform.planned.scarp.lake_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | foot basin location in cliff frame |
+| `world.landform.planned.scarp.lake_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | principal bowl support |
+| `world.landform.planned.scarp.lake_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | principal bowl depression |
+| `world.landform.planned.scarp.lake_level_m` | (absent) | m | (0, inf) |  | - | placeholder | desired lake plane capped at spill |
+| `world.landform.planned.scarp.lake_yaw_rad` | (absent) | radians | (-inf, inf) |  | - | placeholder | independent basin lobe orientation |
+| `world.landform.planned.scarp.lake_lobe_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | lobe displacement in basin frame |
+| `world.landform.planned.scarp.lake_lobe_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | secondary lobe support |
+| `world.landform.planned.scarp.lake_lobe_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | additional basin lobe depression |
+| `world.landform.planned.scarp.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | spring position in cliff frame |
+| `world.landform.planned.scarp.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | local hall width height depth |
+| `world.landform.planned.scarp.hall_floor_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor above lowland |
 
 **`flora.*`** (1217 rows)
 
@@ -7743,3 +7913,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `mode_scenes.host_fullness` | 0.2 | fraction | [0, 1] | BRAIN-FIX mode scenes: the groom scene's host's reserve and stomach (hungry: held still eating a carcass at its mouth) |
 | `mode_scenes.carcass_organic` | 0.5 | kg | (0, inf) | BRAIN-NEXT mode scenes: the carcass's organic matter (feed, give way; the groom scene's host's meal) |
 | `mode_scenes.big_distance_m` | 1.0 | m | [0, inf) | BRAIN-NEXT mode scenes: carcass to the Veilhound standing by it (give way) |
+
+**`light.*`** (presentation distance haze; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.torus_haze_full_worlds` | 1.0 | larger world-widths | [0, inf) | torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged |

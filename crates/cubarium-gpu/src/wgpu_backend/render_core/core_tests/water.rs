@@ -860,3 +860,7 @@ fn check_the_mirror_is_weighted_by_fresnel_and_stops_at_the_cell_cap() {
 // WATER-TESTS-2: WATER-RASTER's surfaces, coverage, life, mirror sky, bloom and water depth.
 #[path = "water_raster.rs"]
 mod raster;
+
+// FREE-WATER: W-TILES (the shade over the wet tiles alone) and W-GREEDY (merged water quads).
+#[path = "water_free.rs"]
+mod free_water;

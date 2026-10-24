@@ -239,6 +239,8 @@ pub struct VoxelConfig {
     pub pack: PackConfig,
     /// **The vaulttree's drapes as thin cords** (`[drape]`, DRAPE-CORD): GPU renderer only.
     pub drape: DrapeConfig,
+    /// **How the GPU renderer's fixed view walks** (`[render]`): cost only, never the picture.
+    pub render: RenderConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltConfig,
@@ -282,6 +284,7 @@ impl Default for VoxelConfig {
             foliage_fade_s: stand::FOLIAGE_FADE_S,
             pack: PackConfig::default(),
             drape: DrapeConfig::default(),
+            render: RenderConfig::default(),
             built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
@@ -427,6 +430,29 @@ impl BuiltConfig {
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
         }
+    }
+}
+
+/// **How the GPU renderer's fixed view walks** (`[render]`, WALK-SKIP): switches that change
+/// what the walk costs and never what it draws.
+///
+/// ```toml
+/// [render]
+/// walk_skip = true   # start each pixel's walk past the empty air (false: at the front slab)
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderConfig {
+    /// Start each pixel's slab walk at the first slab its ray can meet a cell in, from the
+    /// volume's column heights (`cubarium_gpu::wgpu_backend::walk_skip`), instead of at the
+    /// front: the same first hit, the same bytes, fewer steps. `CUBARIUM_WALK_SKIP=0|1`
+    /// overrides it for one run.
+    pub walk_skip: bool,
+}
+
+impl Default for RenderConfig {
+    fn default() -> RenderConfig {
+        RenderConfig { walk_skip: true }
     }
 }
 
@@ -591,6 +617,9 @@ pub enum CordShapeConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LightConfig {
+    /// Free-camera distance at full sky-colour haze on a torus, in larger world-widths
+    /// from the camera. Zero disables full haze; rings keep their existing haze.
+    pub torus_haze_full_worlds: f32,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
     /// snapped to a ladder of this many rungs, the floor and full included, and the sun
@@ -822,6 +851,7 @@ pub enum DaySky {
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
+            torus_haze_full_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_full_worlds,
             levels: 0,
             ambient_gain: 1.4,
             ambient_floor: 0.2,

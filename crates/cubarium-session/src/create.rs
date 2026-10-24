@@ -147,6 +147,7 @@ pub fn populate(
     params: &Params,
     how: &Populate<'_>,
 ) -> Result<(World, Flora, Fauna)> {
+    let mut stage = cubarium_voxel::profile::founding::span("drivers");
     let mut world = world;
     let drivers: Vec<(Founder, EpisodeDriver)> = how
         .recipes
@@ -156,6 +157,7 @@ pub fn populate(
     // A fresh generated world comes out of the founding loop **already seeded** and
     // judged; an authored or resumed one is pre-rolled and seeded here — a resumed one
     // without the opening shower, which it has had, and never redrawn.
+    stage.next("layers");
     let restored = matches!(founded, Some(StartLayers::Restored(..)));
     let (flora, mut fauna, seeded) = match founded {
         Some(StartLayers::Founded((flora, fauna, seeded))) => (flora, fauna, Some(seeded)),
@@ -170,6 +172,7 @@ pub fn populate(
             (flora, fauna, seeded)
         }
     };
+    stage.next("report_and_heuristics");
     if let Some(seeded) = seeded {
         report_seeding(&world, &seeded, how.no_egg_bank);
     } else if restored {
@@ -182,7 +185,9 @@ pub fn populate(
         // recipes registered so anything born is driven.
         habitat::install_heuristics(&mut fauna);
     }
+    stage.next("install_controllers");
     install_founder_controllers(&mut fauna, &drivers)?;
+    stage.next("introductions_and_report");
     // `--introduce lanternjaw:N` (predation §2.9): adults where the prey live, or the
     // reason there are none. `--introduce chorister:N` (roster R3): N packs, each on a
     // covered den near the prey.
@@ -269,8 +274,8 @@ pub fn open_closed_outlet(sim: &mut Sim) {
 fn report_seeding(world: &World, seeded: &habitat::Seeded, no_egg_bank: bool) {
     let st = seeded.settle;
     let wc = world.config().clone();
-    let lake = cubarium_voxel::hydrate::lake(world);
-    let above = cubarium_voxel::hydrate::tier_pools(&cubarium_voxel::hydrate::pools(world), lake.level_y);
+    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(world);
+    let above = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
     eprintln!(
         "cubarium voxel: lake {:.2} m³ over {:.1} m², {:.1} m² visible, \
          {above} pool(s) above it, stream {:.4} m³/s",

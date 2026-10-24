@@ -147,13 +147,13 @@ class Build(Kind):
         return spec
 
     def key(self, spec):
-        return binary_key(spec["commit"], spec["arch"], spec["target"])
+        return binary_key(spec["commit"], spec["arch"], spec["target"], spec.get("features"))
 
     def plan(self, job, ctx):
         spec = job.spec
         key = ctx.binary(spec["repo"], spec["commit"], spec["target"], arch=spec["arch"],
                          package=spec.get("package"), example=spec.get("example"), bin=spec.get("bin"),
-                         dirty=spec.get("dirty", False))
+                         features=spec.get("features"), dirty=spec.get("dirty", False))
         cached = ctx.artifact(key)
         if cached:
             job.state["cached"] = str(cached)

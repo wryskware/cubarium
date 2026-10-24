@@ -52,6 +52,12 @@ const LAPS: i32 = 16;
 /// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
 use super::render_core::CAM_BYTES;
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+// Torus slots need more than eight bits at full zoom. Keep the ring's attachment exactly
+// as before; only torus visibility uses wide components (the shader still receives u32).
+fn visibility_format(wrap_z: bool) -> wgpu::TextureFormat {
+    if wrap_z { wgpu::TextureFormat::Rgba32Uint } else { VIS }
+}
+
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
@@ -521,7 +527,7 @@ fn group(gpu: &Gpu, label: &str, layout: &wgpu::BindGroupLayout, resources: &[(u
     })
 }
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), samples: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Image {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: size.0,
@@ -764,9 +770,12 @@ pub(crate) fn lap_table(wrap_z: bool) -> Vec<u8> {
     bytes
 }
 
-/// WRAP-RENDER: the laps a torus draws either side of the first, in x and in z alike: 16 in
-/// each, so a pair's slot ([`Laps::slot`]) fits the byte the rastered layers carry it in.
-pub const TORUS_LAPS: i32 = 8;
+/// Torus table reach on each axis: 32 laps either side, 64 x 64 slots. At 512 voxels
+/// this reaches 16384 voxels; at 256 it reaches 8192. Both cover the full camera frustum
+/// at ZOOM_MAX (including its corners) at the app's 4K 16:9 framing. Smaller worlds or
+/// unusually wide custom FOVs can still reach the table's limit.
+/// The matching decoder is `rcLapsOf`; wide torus visibility preserves all twelve slot bits.
+pub const TORUS_LAPS: i32 = 32;
 
 /// **The copies of the world a view meets** (WRAP-RENDER, §3.1): lap `(kx, kz)` is the world
 /// moved by `kx` widths in x and `kz` depths in z. On a ring `z` is `0..1` (the strip has one
@@ -803,6 +812,7 @@ impl Laps {
         self.iter().filter(move |&(kx, kz)| {
             let (x0, z0) = (kx as f32 * w, kz as f32 * d);
             in_view(&view.view_proj, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+                && haze_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
         })
     }
 
@@ -824,12 +834,26 @@ impl Laps {
     }
 
     /// The torus's slot of pair `(kx, kz)` (both in `-TORUS_LAPS .. TORUS_LAPS`): its entry in
-    /// the laps' uniform table, and the byte a rastered layer's texel names it by
+    /// the laps' uniform table, and the slot a rastered layer's texel names it by
     /// (`rcore.wgsl`'s `rcLapsOf` is the inverse).
     pub fn slot(kx: i32, kz: i32) -> u32 {
         debug_assert!((-TORUS_LAPS..TORUS_LAPS).contains(&kx) && (-TORUS_LAPS..TORUS_LAPS).contains(&kz));
         ((kx + TORUS_LAPS) + 2 * TORUS_LAPS * (kz + TORUS_LAPS)) as u32
     }
+}
+
+/// Whether a box's nearest view depth is at or before full distance haze. This is the
+/// same linear view distance used by the shaders, including parallel cameras. Zero
+/// disables it; ring views always carry zero. Tangency at the limit is retained.
+pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if view.haze_full <= 0.0 {
+        return true;
+    }
+    let (e, f) = (view.rays.origin, view.forward);
+    let near: f32 = (0..3)
+        .map(|a| f[a] * (if f[a] >= 0.0 { lo[a] } else { hi[a] } - e[a]))
+        .sum();
+    near <= view.haze_full
 }
 
 /// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
@@ -1192,7 +1216,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: VIS,
+                    format: visibility_format(self.wrap_z),
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1363,7 +1387,8 @@ impl MeshCore {
                 let (bytes, row) = read_volume(gpu, renderer.volume_view().texture(), [0, 0, 0], world)?;
                 Solid::from_volume(world, &bytes, row)
             }
-        };
+        }
+        .with_wrap_z(p.wrap_z);
 
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
@@ -1652,7 +1677,7 @@ impl MeshCore {
     /// The chunks a change to `cell` can alter ([`mesher::touching`]).
     pub fn chunks_touching(&self, cell: [u32; 3]) -> Vec<usize> {
         let mut out = Vec::new();
-        mesher::touching(self.world, cell, |c| {
+        mesher::touching(self.world, self.solid.wrap_z(), cell, |c| {
             let i = self.chunk_index(c);
             if !out.contains(&i) {
                 out.push(i);
@@ -1687,7 +1712,7 @@ impl MeshCore {
     /// known), until the remesh comes from the CPU-side cells (MESH-GLYPHS).
     pub fn refresh(&mut self, gpu: &Gpu) -> Result<Remesh> {
         let (bytes, row) = read_volume(gpu, &self.volume, [0, 0, 0], self.world)?;
-        let fresh = Solid::from_volume(self.world, &bytes, row);
+        let fresh = Solid::from_volume(self.world, &bytes, row).with_wrap_z(self.solid.wrap_z());
         drop(bytes);
         let changed = self.solid.changed_chunks(&fresh);
         self.solid = fresh;
@@ -1696,7 +1721,11 @@ impl MeshCore {
         for [x, y, z] in changed {
             let (x, y, z) = (x as i32, y as i32, z as i32);
             for [dx, dy, dz] in [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
-                let (ny, nz) = (y + dy, z + dz);
+                let (ny, mut nz) = (y + dy, z + dz);
+                // z round the world on a torus, as x.
+                if self.solid.wrap_z() {
+                    nz = nz.rem_euclid(c[2] as i32);
+                }
                 if ny < 0 || ny >= c[1] as i32 || nz < 0 || nz >= c[2] as i32 {
                     continue;
                 }
@@ -1824,7 +1853,7 @@ impl MeshCore {
 
     /// Whether this core's CPU-side classes equal those of `cells` (a check).
     pub fn classes_match(&self, cells: &[[u8; 4]]) -> bool {
-        self.solid == Solid::from_cells(self.world, cells)
+        self.solid == Solid::from_cells(self.world, cells).with_wrap_z(self.solid.wrap_z())
     }
 
     /// [`Self::update_tiles`] from the volume this was built from.
@@ -1848,7 +1877,12 @@ impl MeshCore {
                 // One cell past each side: a neighbour's face may now show or hide.
                 let cd = self.solid.chunk_dims();
                 let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
-                let zs: Vec<u32> = (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect();
+                // z one past each side too: clipped to the strip, round the world on a torus.
+                let zs: Vec<u32> = if self.solid.wrap_z() {
+                    (i64::from(z0) - 1..=i64::from(z1)).map(|z| z.rem_euclid(i64::from(d)) as u32 / CHUNK).collect()
+                } else {
+                    (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect()
+                };
                 for &x in &xs {
                     for &z in &zs {
                         for y in 0..cd[1] {
@@ -1928,7 +1962,7 @@ impl MeshCore {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
@@ -2337,6 +2371,10 @@ impl MeshCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
+        if self.pipes.wrap_z && samples > 1 {
+            ensure!(gpu.adapter.get_texture_format_features(visibility_format(true)).flags.sample_count_supported(samples),
+                "torus visibility does not support {samples}x multisampling");
+        }
         self.ensure_targets(gpu, size, samples);
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
@@ -2431,6 +2469,13 @@ impl MeshCore {
         Ok((prep.draws, prep.quads, prep.cull_ms))
     }
 
+    /// FREE-CAM-OOM: drop the images and buffers sized by the picture, its own and those over
+    /// the core's targets (made again on the next frame).
+    pub(crate) fn release_targets(&mut self) {
+        self.attached = None;
+        self.targets = None;
+    }
+
     /// MESH-PRIMARY: the render core's primary pass drawn from the meshes, into the core's
     /// own targets (`out`, rebound whenever their generation changed), shading through the core's
     /// camera group (`cam_group`, its block written by the core for one sample a pixel).
@@ -2496,7 +2541,7 @@ impl MeshCore {
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let (list, keys) = self.lists(gpu, size);
         let ms = usize::from(samples > 1);
@@ -2757,5 +2802,43 @@ impl MeshCore {
         }
         #[cfg(feature = "rtx")]
         crate::memory::vec(visit, &format!("{path}.rt_dirty"), &self.rt_dirty);
+    }
+}
+#[cfg(test)]
+mod haze_distance_tests {
+    use super::*;
+    use crate::wgpu_backend::render_core::CoreCamera;
+
+    #[test]
+    fn full_haze_culls_laps_by_the_nearest_hand_worked_view_distance() {
+        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
+        view.rays.origin = [0.0; 3];
+        view.forward = [0.6, 0.0, 0.8];
+        view.haze_full = 14.0;
+        // For 10 x 10 laps the nearest depth is .6*(10*kx) + .8*(10*kz).
+        // (1,1) is exactly 14; (2,1) is 20; (0,2) is 16; (-1,2) is 10.
+        for (lap, expected) in [
+            ((1, 1), true),
+            ((2, 1), false),
+            ((0, 2), false),
+            ((-1, 2), true),
+        ] {
+            let lo = [10.0 * lap.0 as f32, 0.0, 10.0 * lap.1 as f32];
+            assert_eq!(
+                haze_reach(&view, lo, [lo[0] + 10.0, 10.0, lo[2] + 10.0]),
+                expected,
+                "{lap:?}"
+            );
+        }
+        // Reversed axes choose the box's high corner, not its low corner.
+        view.forward = [-0.6, 0.0, -0.8];
+        assert!(haze_reach(&view, [-20.0, 0.0, -20.0], [-10.0, 10.0, -10.0]));
+        assert!(!haze_reach(
+            &view,
+            [-30.0, 0.0, -20.0],
+            [-20.0, 10.0, -10.0]
+        ));
+        view.haze_full = 0.0;
+        assert!(haze_reach(&view, [-300.0; 3], [-200.0; 3]));
     }
 }

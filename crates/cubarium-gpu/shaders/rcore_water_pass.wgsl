@@ -469,6 +469,23 @@ struct MwList {
 }
 @group(2) @binding(31) var<storage, read_write> mwList: MwList;
 
+// FREE-WATER (W-TILES): the shade's 16 x 8 tiles, listed by `waterTiles` (each holding a
+// water sample; every tile when `mwc.rows.z` is 1) for `waterShade`, which runs one workgroup
+// a listed tile: its head is the shade's indirect arguments (copied out first), rows of
+// MW_TILE_ROW workgroups, `y` of them, one more each MW_TILE_ROW tiles listed. A tile's
+// pixels are the same 16 x 8 pixels in either case, so what a workgroup shares is too.
+const MW_TILE_ROW = 256u;
+struct MwTiles {
+    x: u32,
+    y: atomic<u32>,
+    z: u32,
+    count: atomic<u32>,
+    tile: array<u32>,
+}
+@group(2) @binding(38) var<storage, read_write> mwTiles: MwTiles;
+var<workgroup> wgTileWet: atomic<u32>;
+var<workgroup> wgTileAt: u32;
+
 // A visibility sample's texel: its cell, face, lap and plane, and its texel on the face
 // (in the raster's own axes).
 fn mwKey(v: vec4<u32>) -> vec3<u32> {
@@ -798,8 +815,56 @@ fn mwHitOf(rec: vec4<u32>, p: vec2<i32>, n: i32, skBits: u32, tr0: RcTerms, tr1:
 // texels where WATER-RASTER took two, so a pixel at a corner of texels on one plane, most of
 // the listed ones, stays here; the third and fourth texels' terms are read from their slots
 // where they are used, and a third or fourth texel with no slot lists the pixel.)
+// W-TILES: a tile without a water sample in the picture writes the dry picture here, as the
+// shade would (`mwDry`, its every pixel); one with any (or every tile, `mwc.rows.z` 1) is
+// listed for the shade.
 @compute @workgroup_size(16, 8)
-fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+fn waterTiles(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let size = rcSize();
+    let inside = gid.x < size.x && gid.y < size.y;
+    let p = vec2<i32>(min(gid.xy, size - 1u));
+    // WATER-FAR's floor counters, once a frame: here, since every tile runs this pass (the
+    // shade's first pixel lies in a dry tile wherever the picture's corner holds no water).
+    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mwc.k.x > 0.5) {
+        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
+        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
+    }
+    if (li == 0u) { atomicStore(&wgTileWet, mwc.rows.z); }
+    workgroupBarrier();
+    var wet = false;
+    if (inside && mwc.rows.z == 0u) {
+        let n = min(i32(textureNumSamples(waterVis)), MW_MAX);
+        for (var s = 0; s < n; s++) {
+            wet = wet || (textureLoad(waterVis, p, s).w & 1u) != 0u;
+        }
+    }
+    if (wet) { atomicOr(&wgTileWet, 1u); }
+    workgroupBarrier();
+    if (atomicLoad(&wgTileWet) != 0u) {
+        if (li == 0u) {
+            let i = atomicAdd(&mwTiles.count, 1u);
+            if (i % MW_TILE_ROW == 0u) { atomicAdd(&mwTiles.y, 1u); }
+            mwTiles.tile[i] = wid.x | (wid.y << 16u);
+        }
+        return;
+    }
+    if (inside) { mwDry(p, mwFinalAt(p), mwLifeAt(p), mwCentreAt(p), mwSurfaceAt(p)); }
+}
+
+// The shade, a workgroup a listed tile (`waterTiles`).
+@compute @workgroup_size(16, 8)
+fn waterShade(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        let i = wid.y * MW_TILE_ROW + wid.x;
+        wgTileAt = select(0xFFFFFFFFu, mwTiles.tile[min(i, arrayLength(&mwTiles.tile) - 1u)], i < atomicLoad(&mwTiles.count));
+    }
+    let t = workgroupUniformLoad(&wgTileAt);
+    if (t == 0xFFFFFFFFu) { return; }
+    mwShade(vec3((t & 0xFFFFu) * 16u + lid.x, (t >> 16u) * 8u + lid.y, 0u), li);
+}
+
+// The shade of pixel `gid` (`li` its index in its tile's workgroup).
+fn mwShade(gid: vec3<u32>, li: u32) {
     rcSetup();
     let size = rcSize();
     let inside = gid.x < size.x && gid.y < size.y;
@@ -1273,10 +1338,6 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         if (state >= 2u) { atomicMax(&wgCount[MW_N_WG_WET], 1u); }
     }
     workgroupBarrier();
-    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mesh) {
-        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
-        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
-    }
     if (li < MW_N_SLOTS && mwCount.on != 0u) {
         let k = atomicLoad(&wgCount[li]);
         if (li == MW_N_WG_MAX) {

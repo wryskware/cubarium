@@ -328,6 +328,10 @@ def print_gpu_lanes(store, paths):
                 cap = share_caps.get(host_name, "?")
                 line += f"; shared {shared_count}/{cap}, VRAM budget {shared_budget:g} GiB + 3 GiB reserve"
             print(line)
+            watch = store.kv_get(f"{WATCH_KEY}:{host_name}", {})
+            if lane_name == "3070":
+                print(f"  ssh kernel watch: {watch.get('state', 'starting')}" +
+                      (f" ({watch['error']})" if watch.get("error") else ""))
 
 
 def cmd_hosts(args, paths):

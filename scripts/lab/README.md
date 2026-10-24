@@ -98,6 +98,21 @@ The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd 
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
 refusal (see `lab events`).
 
+Eidolon's RTX 3070 is the `gpu = "3070"` lane for small headless stills and captures.
+It always shares by budget: declare a positive finite `vram_gb` peak; up to
+`[hosts.eidolon] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
+live free VRAM. CPU/memory limits and paused/frozen GPU claims still apply.
+The selector is `MESA_VK_DEVICE_SELECT=10de:2484!`; binaries, saves and configs use
+the usual SSH artifact/`files` staging and outputs sync home. A task-local 2 s
+watchdog survives daemon restarts and stops only its own systemd unit or setsid
+child session below 1.5 GiB free or on probe failure. Cursor-based `journalctl -k`
+reads over the existing SSH transport persist across restarts; an Xid stops this
+lane's labd tasks and holds `eidolon-3070` until `lab gpu resume eidolon-3070`.
+New tasks wait if the remote journal cannot be read. `lab gpu status` shows the
+lane, budgets and SSH kernel-watch state. After the parent deploys and restarts
+labd, submit `runs/lab-eidolon-gpu-2026-10-23/smoke.json`; its small specimen render
+checks headless wgpu and binary compatibility without a display.
+
 After merging into the main checkout, run `systemctl --user restart labd.service`:
 the installed daemon runs from that checkout. Running task units survive and are reattached;
 compare `lab status` before and after. Sharing controls need no further restart.

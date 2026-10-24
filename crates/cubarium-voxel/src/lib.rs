@@ -55,6 +55,7 @@ pub mod erosion;
 /// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
 pub mod fixture;
 pub mod generate;
+pub mod terrain_plan;
 pub mod genome;
 /// Roofed void a body can stand inside: undercuts, galleries and shelves.
 pub mod hollows;
@@ -67,6 +68,13 @@ pub mod noise;
 /// Per-phase timings and work counts, with the `profile` feature only. Never a rule.
 #[cfg(feature = "profile")]
 pub mod profile;
+/// Without the `profile` feature only the founding wall trace, opted into at run time.
+#[cfg(not(feature = "profile"))]
+pub mod profile {
+    pub use crate::founding_profile as founding;
+}
+/// The founding wall trace (`profile::founding`). Measurement only.
+pub mod founding_profile;
 /// What a landscape is made of, in metres, and which generator builds it.
 pub mod recipe;
 pub mod registry;

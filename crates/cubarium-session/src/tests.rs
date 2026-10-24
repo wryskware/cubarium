@@ -829,7 +829,15 @@ fn every_listed_preset_is_one_a_spec_can_name() {
         ..WorldSpec::default()
     };
     for t in &terrain {
-        with(Some(t), None).sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
+        let mut spec = with(Some(t), None);
+        // A local graph has a physical footprint. Exercise each map at the extent
+        // its picker metadata declares rather than forcing it into the tiny ring.
+        if let Some(size) = table["terrain"].as_array().unwrap().iter()
+            .find(|p| p["name"].as_str() == Some(t.as_str()))
+            .and_then(|p| p["written_for"]["size"].as_array()) {
+            spec.size = Some(std::array::from_fn(|i| size[i].as_u64().unwrap() as u32));
+        }
+        spec.sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
     }
     for c in &climate {
         with(None, Some(c)).sim_params().unwrap_or_else(|e| panic!("climate {c}: {e:#}"));

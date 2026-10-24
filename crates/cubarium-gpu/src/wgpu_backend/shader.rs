@@ -133,12 +133,39 @@ pub fn compose(name: &str) -> Result<String> {
     Ok(out)
 }
 
+pub(crate) fn walk_diag_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CUBARIUM_WALK_DIAG").is_ok_and(|v| v == "1"))
+}
+
+/// Instrument the composed walk, leaving production WGSL exactly as written when off.
+/// The prefix stops at any nonzero packed cell, including water, vines and plants,
+/// whether that cell ultimately covers this pixel or not. It is a conservative bound.
+pub(crate) fn walk_diag_source(mut source: String) -> String {
+    for (from, to) in [
+        ("    @location(2) depth: f32,", "    @location(2) depth: f32,\n    @location(3) walkDiag: vec2<u32>,"),
+        ("    var z = 0;", "    var diagSteps = 0u;\n    var diagPrefix = 0u;\n    var diagOccupied = false;\n    var z = 0;"),
+        ("    for (; z < D; z++) {", "    for (; z < D; z++) {\n        diagSteps++;"),
+        ("        let r = q - level * S;\n\n        // The band's own voxel,", "        let r = q - level * S;\n        if (!diagOccupied) {\n            var occupied = false;\n            if (level < H) { occupied = any(at(x, level, z) != vec4<u32>(0u)); }\n            if (r < RISE && level > 0 && level - 1 < H) {\n                occupied = occupied || any(at(x, level - 1, z) != vec4<u32>(0u));\n            }\n            diagOccupied = occupied;\n            if (!occupied) { diagPrefix++; }\n        }\n\n        // The band's own voxel,"),
+        ("    out.depth = select(zHit, zHit - 1.0, plantBehind);", "    out.depth = select(zHit, zHit - 1.0, plantBehind);\n    out.walkDiag = vec2(diagSteps, diagPrefix);"),
+    ] {
+        assert_eq!(source.matches(from).count(), 1, "walk diagnostic anchor: {from}");
+        source = source.replace(from, to);
+    }
+    source
+}
+
 impl Shader {
     /// The shader's WGSL, imports spliced in: composed once, then shared.
     pub fn runtime_source(self) -> &'static str {
         static SOURCES: [OnceLock<String>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
         SOURCES[self as usize].get_or_init(|| {
-            compose(self.file()).unwrap_or_else(|error| panic!("{}: {error:#}", self.name()))
+            let source = compose(self.file()).unwrap_or_else(|error| panic!("{}: {error:#}", self.name()));
+            if self == Self::Voxel && walk_diag_enabled() {
+                walk_diag_source(source)
+            } else {
+                source
+            }
         })
     }
 
@@ -297,7 +324,7 @@ pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
 
 /// What the inlining setting adds to the disk pipeline cache's key: nothing when off.
 pub fn inline_cache_suffix() -> String {
-    match inline_keep() {
+    let mut suffix = match inline_keep() {
         None => String::new(),
         Some(keep) => {
             let when: Vec<String> = inline_when().iter().map(usize::to_string).collect();
@@ -308,7 +335,9 @@ pub fn inline_cache_suffix() -> String {
                 if when.is_empty() { String::new() } else { format!("@{}", when.join("+")) }
             )
         }
-    }
+    };
+    if walk_diag_enabled() { suffix.push_str("-walkdiag1"); }
+    suffix
 }
 
 impl Shader {

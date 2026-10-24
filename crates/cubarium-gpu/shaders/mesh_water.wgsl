@@ -10,13 +10,13 @@
 // image depth-tested against the terrain: the mesh primary's own depth buffer, or (the ray
 // primary) a fresh one with each fragment behind the core's view depth dropped.
 //
-// The visibility texel (rgba16uint, a sample), as the terrain's:
+// The visibility texel (rgba16uint on rings, rgba32uint on a torus, a sample), as the terrain's:
 //   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
 //   w:    1 (met water; 0 none) | k << 1 (the core's face numbering) | (rows - 1) << 4 (a top
 //         face's height in its cell, rows of S) | (lap + 128) << 8; on a torus the high
-//         byte is the laps' slot in x and z (`rcLapsOf`), as the terrain's
+//         bits hold the laps' slot in x and z (`rcLapsOf`), as the terrain's
 // Depth is reversed (1 near, 0 far).
 
 struct RasterCam {

@@ -189,6 +189,8 @@ fn main() -> Result<()> {
         ("normal", cam([w * 0.5, 30.0, d * 0.5], 160.0)),
         ("whole", cam([w * 0.5, 19.0, d * 0.5], w.max(d) * 1.1)),
         ("seam", cam([1.0, 30.0, 1.0], 160.0)),
+        ("maximum", CoreCamera::perspective([w * 0.5, 40.0, d * 0.5], 30.0, 15.0, free_cam::FOV_Y_DEG,
+            cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX)),
     ];
     let mut labels = String::new();
     for (vname, camera) in &views {

@@ -388,6 +388,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let textures_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms;
         let species = SpeciesFaces::of(&textures);
         let mut renderer = VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?;
+        renderer.set_walk_skip(cfg.render.walk_skip);
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -510,6 +511,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut next = VoxelRenderer::with_pipelines(&self.gpu, p, &textures, self.renderer.pipelines())?;
         next.inherit_atmosphere(&self.renderer);
         next.set_sky_lift(self.renderer.sky_lift());
+        next.set_walk_skip(self.renderer.walk_skip());
         self.packer.glyphs = vec![0; p.glyph_bytes()];
         let used = appearance::atlas_len(p.s, p.rise);
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
@@ -3879,6 +3881,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         trunk_shade: cpu::TRUNK_SHADE,
         trunk_light_at: cpu::TRUNK_LIGHT_AT,
         lit: cfg.lighting == Lighting::Lit,
+        torus_haze_full_worlds: cfg.light.torus_haze_full_worlds,
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),
         light_levels: cfg.light.levels,

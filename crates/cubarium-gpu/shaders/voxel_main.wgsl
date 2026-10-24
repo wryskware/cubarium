@@ -15,6 +15,40 @@
 // Where the walk met nothing.
 const FAR: f32 = 65504.0;
 
+// WALK-SKIP (`[render] walk_skip`, `cubarium_gpu::wgpu_backend::walk_skip`): the volume's
+// column heights. Word z*W + x is one past the highest cell of column (x, z) whose texel holds
+// anything at all, 0 for an empty column; word W*D + b*W + x the highest of those over slabs
+// 8b .. 8b+7. A compute pass keeps it from the volume, over the bricks each upload writes.
+@group(1) @binding(0) var<storage, read> walkTop: array<u32>;
+
+// The first slab the walk's ray k = BASE - py - 1 can meet anything in, or the slab its loop
+// ends at (q < 0, or D) where it meets nothing. Slab z reads cell level = (k - z*RISE) / S
+// and, in the band's bottom `rise` rows, cell level - 1: both are at or over a column's height
+// t while k - z*RISE >= t*S + RISE (rise <= s), and nothing in an empty column (t = 0) is
+// read as anything at all. An all-zero texel does nothing in the loop (no
+// colour, no transmission, no water, no vine, no plant), so the slabs before this one change
+// nothing, and the walk started here ends where it did, on the same face, with the same light.
+fn walkStart(x: i32, k: i32) -> i32 {
+    if (k < 0) { return 0; }
+    let last = min(D, k / RISE + 1);
+    let blocks = W * D;
+    var b = 0;
+    loop {
+        let b0 = b * 8;
+        if (b0 >= last) { break; }
+        let bt = i32(walkTop[blocks + b * W + x]);
+        if (bt > 0 && k < bt * S + min(b0 + 8, D) * RISE) {
+            let b1 = min(b0 + 8, last);
+            for (var zs = b0; zs < b1; zs++) {
+                let t = i32(walkTop[zs * W + x]);
+                if (t > 0 && k < t * S + (zs + 1) * RISE) { return zs; }
+            }
+        }
+        b++;
+    }
+    return last;
+}
+
 struct WalkOut {
     @location(0) colour: vec4<f32>,
     // Lit tier only (the flat tier's pass has no attachment here, so the writes are dropped):
@@ -120,6 +154,8 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
 
     // The slab the walk ends in outlives the walk: the light shafts stop there.
     var z = 0;
+    // WALK-SKIP: past the empty air in front of the first cell the ray can meet.
+    if (u.camera.w != 0) { z = walkStart(x, BASE - px.y - 1); }
     var zHit = FAR;
     // The walk ended on a plant cell the plant pass would draw, because water lay in front
     // of it (`walkSkipsPlant`).

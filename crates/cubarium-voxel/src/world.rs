@@ -1688,6 +1688,8 @@ impl World {
     /// its stream, halls and grove sites), for a seed gate that asks for them. `None`
     /// for the other generators.
     pub fn new_reporting(config: Config) -> (World, Option<crate::terrarium::Report>) {
+        let _profile = crate::profile::founding::span("world_new");
+        let mut stage = crate::profile::founding::span("allocate");
         config.validate().expect("World::new needs a valid Config");
         // A staged landscape states the weather that keeps its inventory moving, and it
         // states it before anything is built, so the config the world runs on — and the
@@ -1698,7 +1700,10 @@ impl World {
         }
         let n = config.cells();
         let mut world = World {
-            material: std::sync::Arc::new(vec![Material::Air; n]),
+            // Planned terrain owns its single dense material allocation.
+            material: std::sync::Arc::new(if matches!(config.landform, crate::Landform::Planned(_)) {
+                Vec::new()
+            } else { vec![Material::Air; n] }),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
@@ -1727,7 +1732,9 @@ impl World {
             solid_log: crate::edit_log::SolidLog::default(),
             config,
         };
+        stage.next("landform");
         let report = crate::generate::landform(&mut world);
+        stage.next("soil_build");
         // The soil buckets of the terrain the generator built, every layer empty.
         world.soil = crate::soil::Soil::build(&world.config, &world.material);
         world.aquifer_m3 = world
@@ -1745,15 +1752,18 @@ impl World {
         // holds water. This world does not: it has just been generated, so the inventory
         // **is** what it began with, and the booking is dropped in favour of recording it
         // as the initial stores below.
+        stage.next("hydrate");
         if let Some(water) = world.config.landform.water().copied() {
             crate::hydrate::hydrate(&mut world, &water);
             world.ledger = Ledger::default();
         }
+        stage.next("ledger_and_weather");
         world.ledger.initial_stored = world.view().stored_m3();
         world.ledger.initial_atmosphere = world.atmosphere_m3;
         world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
         // The active sets are built here rather than lazily so that a world is never in a
         // state where its cache disagrees with its arrays.
+        stage.next("rebuild_active_sets");
         world.rebuild_active_sets();
         (world, report)
     }

@@ -1295,6 +1295,7 @@ fn spec_info(args: &Value) -> Result<Value, String> {
         cubarium_voxel::Landform::Terrarium(t) => ("terrarium", Some(t.water_level_m)),
         cubarium_voxel::Landform::Staged(_) => ("staged", None),
         cubarium_voxel::Landform::Ridge => ("ridge", None),
+        cubarium_voxel::Landform::Planned(_) => ("planned", None),
     };
     let steps: Vec<Value> = crate::params::WATER_LEVELS
         .iter()
@@ -1322,7 +1323,10 @@ impl Drop for Session {
 
 /// Found a new world from a spec, seeded and driven, ready to run.
 pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepared> {
+    let _profile = cubarium_voxel::profile::founding::span("prepare_new");
+    let mut stage = cubarium_voxel::profile::founding::span("resolve_sets");
     let p = params.resolve_sets(&spec.sets)?;
+    stage.next("founder_recipes");
     let recipes = founder_recipes(&[], &[])?;
     let founder_counts = p.fauna.founder_counts();
     let start = StartSpec {
@@ -1332,7 +1336,9 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
         empty: spec.empty,
         founder_counts,
     };
+    stage.next("load_or_create");
     let (world, label, resumed, layers) = create::load_or_create_world(&p, &start)?;
+    stage.next("populate");
     let (world, flora, fauna) = create::populate(
         world,
         resumed,
@@ -1340,6 +1346,7 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
         &p,
         &Populate { recipes: &recipes, introductions: &[], empty: spec.empty, founder_counts, no_egg_bank: false },
     )?;
+    stage.next("prepared");
     Ok(Prepared { world, flora, fauna, label, exec: params.clone() })
 }
 
