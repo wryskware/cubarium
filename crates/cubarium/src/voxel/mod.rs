@@ -617,7 +617,7 @@ pub enum CordShapeConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LightConfig {
-    /// Clear distance past the focus on a torus, in larger world-widths.
+    /// Clear horizontal distance from the camera eye on a torus, in larger world-widths.
     /// Haze is exactly zero through this distance; rings keep their existing haze.
     pub torus_haze_start_worlds: f32,
     /// Width of the quadratic fade, in larger world-widths (positive).

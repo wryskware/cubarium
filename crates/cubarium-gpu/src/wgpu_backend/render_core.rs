@@ -1383,7 +1383,7 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
-    /// Torus fade: clear through focus + start * side, then quadratic over ramp * side.
+    /// Torus fade: clear through start * side horizontally from the eye, then quadratic.
     /// Off disables all torus haze; rings ignore these settings.
     pub fn set_torus_haze(&mut self, enabled: bool, start_worlds: f32, ramp_worlds: f32) {
         self.torus_haze_enabled = enabled && start_worlds.is_finite() && start_worlds >= 0.0
@@ -1404,14 +1404,13 @@ impl RenderCore {
         self.cull_haze_laps && !matches!(look.primary, Primary::Mesh { samples } if samples > 1)
     }
 
-    fn haze_full(&self, focus_depth: f32) -> f32 {
+    fn haze_full(&self) -> f32 {
         sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds, focus_depth).1
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
-    pub fn haze_lap_counts(&self, view: &CoreView, look: CoreLook, size: (u32, u32)) -> (usize, usize) {
-        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+    pub fn haze_lap_counts(&self, view: &CoreView, look: CoreLook, _size: (u32, u32)) -> (usize, usize) {
         let (w, h, d) = self.world_size;
         let dims = [w as f32, h as f32, d as f32];
         let bare = CoreView {
@@ -1420,7 +1419,7 @@ impl RenderCore {
         };
         let culled = CoreView {
             haze_full: if self.cull_haze_for(look) && look.haze && self.sky_look.on {
-                self.haze_full(sky.focus_depth)
+                self.haze_full()
             } else { 0.0 },
             ..bare
         };
@@ -1863,7 +1862,7 @@ impl RenderCore {
         // by the atmosphere pass with the identical distance curve.
         let (torus_start, torus_full) = sky::torus_haze_depths(
             self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds, sky.focus_depth,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds,
         );
         let full_haze = if look.haze && self.sky_look.on {
             torus_full

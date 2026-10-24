@@ -62,7 +62,7 @@ struct CoreCam {
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
-                         // (0 today's by world z, 1 by view distance); z full torus haze,
+                         // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds,
                          // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
 }
@@ -149,10 +149,29 @@ fn rcHaze(z: f32) -> f32 {
 }
 // Torus-only fade to the sky, exactly clear through the configured start.
 // All material base haze is disabled on a torus; the atmosphere blends this once.
-fn rcFullHaze(depth: f32) -> f32 {
-    if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || depth <= cam.haze.x) { return 0.0; }
-    if (depth >= cam.haze.z) { return 1.0; }
-    let t = (depth - cam.haze.x) / (cam.haze.z - cam.haze.x);
+fn rcGroundDistance(point: vec3<f32>, eye: vec3<f32>) -> f32 {
+    return length(point.xz - eye.xz);
+}
+// Far intersection with the ground-radius cylinder. Parallel rays use the
+// centre of their origin plane as the eye, just like CoreView::parallel.
+fn rcEye() -> vec3<f32> {
+    return cam.origin.xyz + (0.5 * cam.origin.w) * cam.originX.xyz
+        + (0.5 * cam.originX.w) * cam.originY.xyz;
+}
+fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, radius: f32) -> f32 {
+    let delta = o.xz - eye.xz;
+    let a = dot(d.xz, d.xz);
+    let b = dot(delta, d.xz);
+    let c = dot(delta, delta) - radius * radius;
+    if (a <= 1e-12) { return select(0.0, SKY_DEPTH, c <= 0.0); }
+    let discriminant = b * b - a * c;
+    if (discriminant < 0.0) { return 0.0; }
+    return max(0.0, (-b + sqrt(discriminant)) / a);
+}
+fn rcFullHaze(distance: f32) -> f32 {
+    if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
+    if (distance >= cam.haze.z) { return 1.0; }
+    let t = (distance - cam.haze.x) / (cam.haze.z - cam.haze.x);
     return t * t;
 }
 
@@ -821,7 +840,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     // in y alone: the ray runs on in z as it does in x, to its reach).
     var t0 = tStart;
     var t1 = cam.originY.w;
-    if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, cam.haze.w / max(dot(d, cam.fwd.xyz), 1e-4)); }
+    if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, rcGroundExit(o, d, rcEye(), cam.haze.w)); }
     var axis = 1;
     if (abs(d.y) < 1e-7) {
         if (o.y < 0.0 || o.y > f32(TOP)) { return pr; }

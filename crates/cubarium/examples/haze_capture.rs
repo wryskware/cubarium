@@ -209,8 +209,15 @@ fn main() -> Result<()> {
     let focus = [w * 0.5, 40.0, d * 0.5];
     let frame =
         |pitch, across| CoreCamera::framing(focus, 30.0, pitch, free_cam::FOV_Y_DEG, across, size);
+    // Match Hosted::today_camera's initial zoom and quantized pitch; pan the
+    // focus over the lake without changing the app's normal framing.
+    let projection = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    let aspect = size.0 as f32 / size.1 as f32;
+    let across = (projection.raster_w as f32).max(projection.raster_h as f32 * aspect) / projection.s as f32;
+    let pitch = (projection.rise as f32).atan2(projection.s as f32).to_degrees();
+    let play = CoreCamera::framing(focus, 0.0, pitch, free_cam::FOV_Y_DEG, across, size);
     let views = [
-        ("horizon", frame(PITCH_MIN, 160.0)),
+        ("normal-play", play),
         ("mid-far", frame(35.0, w.max(d) * 1.1)),
         (
             "full-down",
@@ -236,17 +243,17 @@ fn main() -> Result<()> {
         s.core.set_sky(SkyLook::for_camera(camera));
         let arms: &[(&str, bool, f32, f32, bool)] = match mode {
             "stills" => &[
-                ("off", false, 1.5, 0.25, false),
-                ("1.0", true, 1.0, 0.25, true),
-                ("1.5", true, 1.5, 0.25, true),
-                ("slow", true, 1.5, 0.5, true),
+                ("off", false, 1.5, 0.5, false),
+                ("1.0", true, 1.0, 0.5, true),
+                ("1.5", true, 1.5, 0.5, true),
+                ("slow", true, 1.5, 1.0, true),
             ],
             "timing" => &[
-                ("unculled", true, 1.5, 0.25, false),
-                ("culled", true, 1.5, 0.25, true),
-                ("unculled2", true, 1.5, 0.25, false),
+                ("unculled", true, 1.5, 0.5, false),
+                ("culled", true, 1.5, 0.5, true),
+                ("unculled2", true, 1.5, 0.5, false),
             ],
-            "smoke" => &[("smoke", true, 1.5, 0.25, true)],
+            "smoke" => &[("smoke", true, 1.5, 0.5, true)],
             _ => bail!("unknown mode {mode}"),
         };
         for &(name, enabled, start, ramp, cull) in arms {

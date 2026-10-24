@@ -842,39 +842,20 @@ impl Laps {
     }
 }
 
-/// Whether a box's nearest view depth is at or before full distance haze. This is the
-/// same linear view distance used by `msDepth`, including oblique parallel cameras. Zero
-/// disables it; ring views always carry zero. Tangency at the limit is retained.
+/// Whether any point in the box is closer than full haze in the ground plane.
+/// Uses drawn coordinates and the camera eye, ignoring height and view direction.
+/// Zero disables it; ring views always carry zero. Fully hazed tangencies are dropped.
 pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
     if view.haze_full <= 0.0 {
         return true;
     }
-    let (e, mut f) = (view.rays.origin, view.forward);
-    // Parallel pixel origins can lie on a plane oblique to forward. The shader
-    // measures distance from that plane along the ray, not from its corner eye.
-    let cross = |a: [f32; 3], b: [f32; 3]| [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+    let nearest = [
+        view.eye[0].clamp(lo[0], hi[0]),
+        view.eye[1],
+        view.eye[2].clamp(lo[2], hi[2]),
     ];
-    let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>();
-    let plane = cross(view.rays.origin_x, view.rays.origin_y);
-    if dot(plane, plane) > 1e-12 {
-        let ray = view.rays.dir;
-        let denom = dot(plane, ray);
-        if denom.abs() <= 1e-12 {
-            return true; // Degenerate plane: no safe finite depth bound.
-        }
-        f = plane.map(|v| v * dot(ray, view.forward) / denom);
-    }
-    let near: f32 = (0..3)
-        .map(|a| {
-            let corner = if f[a] >= 0.0 { lo[a] } else { hi[a] };
-            f[a] * (corner - e[a])
-        })
-        .sum();
-    // Retain tangencies and roundoff ties; a false negative would remove geometry.
-    !near.is_finite() || near <= view.haze_full + 8.0 * f32::EPSILON * view.haze_full.max(1.0)
+    let distance = super::render_core::sky::ground_haze_distance(nearest, view.eye);
+    !distance.is_finite() || distance < view.haze_full
 }
 
 /// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
@@ -2831,59 +2812,30 @@ mod haze_distance_tests {
     use crate::wgpu_backend::render_core::CoreCamera;
 
     #[test]
-    fn oblique_parallel_haze_bound_uses_the_ray_plane_and_moves_with_the_eye() {
-        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
-        view.rays.origin_x = [1.0, 0.0, 1.0];
-        view.rays.origin_y = [0.0, 1.0, 0.0];
-        view.rays.dir = [0.0, 0.0, 1.0];
-        view.forward = [0.0, 0.0, 1.0];
-        view.haze_full = 14.0;
-        // The plane is z=x: shader depth is (p.z-eye.z)-(p.x-eye.x).
-        // An axial z bound incorrectly culls the first two boxes in this family.
-        for eye in [[0.0; 3], [7.0, 11.0, 13.0], [-37.0, 4.0, 91.0]] {
-            view.rays.origin = eye;
-            for z in [100.0, 120.0, 140.0] {
-                let lo = [eye[0] + 100.0, eye[1], eye[2] + z];
-                let hi = [lo[0] + 10.0, lo[1] + 16.0, lo[2] + 10.0];
-                let nearest = (0..8).map(|corner| {
-                    let p: [f32; 3] = std::array::from_fn(|a| if corner & (1 << a) == 0 { lo[a] } else { hi[a] });
-                    (p[2] - eye[2]) - (p[0] - eye[0])
-                }).fold(f32::INFINITY, f32::min);
-                assert_eq!(haze_reach(&view, lo, hi), nearest <= view.haze_full);
+    fn full_haze_culls_only_boxes_whose_nearest_ground_point_is_fully_hazed() {
+        for pitch in [5.0, 35.0, 90.0] {
+            for zoom in [4.0, 128.0, 4096.0] {
+                for eye in [[0.0; 3], [7.0, 11.0, 13.0], [-37.0, 4096.0, 91.0]] {
+                    let mut view = CoreCamera::perspective([0.0; 3], 30.0, pitch, 40.0, zoom).view((100, 100));
+                    view.eye = eye;
+                    view.haze_full = 5.0;
+                    // Ground-plane rectangle distances: edge 4, tangent 5, diagonal 5,
+                    // inside, and behind the eye. Height never changes the bound.
+                    for (lo, hi, expected) in [
+                        ([4.0, -10.0, -2.0], [8.0, 10.0, 2.0], true),
+                        ([5.0, -10.0, -2.0], [8.0, 10.0, 2.0], false),
+                        ([3.0, -10.0, 4.0], [8.0, 10.0, 9.0], false),
+                        ([-2.0, -10.0, -2.0], [2.0, 10.0, 2.0], true),
+                        ([-8.0, -10.0, -2.0], [-4.0, 10.0, 2.0], true),
+                        ([-8.0, -10.0, -2.0], [-5.0, 10.0, 2.0], false),
+                    ] {
+                        let shift = |p: [f32; 3]| std::array::from_fn(|a| p[a] + eye[a]);
+                        assert_eq!(haze_reach(&view, shift(lo), shift(hi)), expected);
+                    }
+                    view.haze_full = 0.0;
+                    assert!(haze_reach(&view, [-300.0; 3], [-200.0; 3]));
+                }
             }
         }
-    }
-
-    #[test]
-    fn full_haze_culls_laps_by_the_nearest_hand_worked_view_distance() {
-        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
-        view.rays.origin = [0.0; 3];
-        view.forward = [0.6, 0.0, 0.8];
-        view.haze_full = 14.0;
-        // For 10 x 10 laps the nearest depth is .6*(10*kx) + .8*(10*kz).
-        // (1,1) is exactly 14; (2,1) is 20; (0,2) is 16; (-1,2) is 10.
-        for (lap, expected) in [
-            ((1, 1), true),
-            ((2, 1), false),
-            ((0, 2), false),
-            ((-1, 2), true),
-        ] {
-            let lo = [10.0 * lap.0 as f32, 0.0, 10.0 * lap.1 as f32];
-            assert_eq!(
-                haze_reach(&view, lo, [lo[0] + 10.0, 10.0, lo[2] + 10.0]),
-                expected,
-                "{lap:?}"
-            );
-        }
-        // Reversed axes choose the box's high corner, not its low corner.
-        view.forward = [-0.6, 0.0, -0.8];
-        assert!(haze_reach(&view, [-20.0, 0.0, -20.0], [-10.0, 10.0, -10.0]));
-        assert!(!haze_reach(
-            &view,
-            [-30.0, 0.0, -20.0],
-            [-20.0, 10.0, -10.0]
-        ));
-        view.haze_full = 0.0;
-        assert!(haze_reach(&view, [-300.0; 3], [-200.0; 3]));
     }
 }

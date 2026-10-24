@@ -54,29 +54,34 @@ pub enum HazeRule {
     Distance,
 }
 
-/// Torus optical coverage, matching `rcFullHaze` in WGSL. View depths are voxels.
+/// Horizontal distance from the eye to the drawn point, without wrapping or height.
+pub fn ground_haze_distance(point: [f32; 3], eye: [f32; 3]) -> f32 {
+    (point[0] - eye[0]).hypot(point[2] - eye[2])
+}
+
+/// Torus optical coverage, matching `rcFullHaze` in WGSL. Ground distances are voxels.
 /// Exactly clear through start, then quadratic ease-in; nonpositive full disables haze.
-pub fn full_haze_coverage(depth: f32, start: f32, full: f32) -> f32 {
-    if full <= 0.0 || depth <= start {
+pub fn full_haze_coverage(distance: f32, start: f32, full: f32) -> f32 {
+    if full <= 0.0 || distance <= start {
         return 0.0;
     }
-    if depth >= full {
+    if distance >= full {
         return 1.0;
     }
-    let t = (depth - start) / (full - start);
+    let t = (distance - start) / (full - start);
     t * t
 }
 
-/// One pair of view depths for the atmosphere and lap cull. Rings/off use zero sentinels.
+/// Ground-distance thresholds for atmosphere and lap cull. Rings/off use zero sentinels.
 pub(super) fn torus_haze_depths(
     wrap_z: bool, dims: (u32, u32, u32), enabled: bool,
-    start_worlds: f32, ramp_worlds: f32, focus: f32,
+    start_worlds: f32, ramp_worlds: f32,
 ) -> (f32, f32) {
     if !wrap_z || !enabled {
         return (0.0, 0.0);
     }
     let side = dims.0.max(dims.2) as f32;
-    let start = focus + start_worlds * side;
+    let start = start_worlds * side;
     (start, start + ramp_worlds * side)
 }
 
@@ -540,29 +545,37 @@ mod distance_haze_tests {
     use super::super::camera::{ZOOM_MAX, ZOOM_MIN};
 
     #[test]
-    fn torus_haze_is_zero_through_start_at_every_zoom() {
+    fn torus_haze_is_zero_through_ground_start_at_every_pitch_and_zoom() {
         for dims in [(64, 16, 32), (24, 16, 80)] {
             for start_worlds in [0.0, 0.7, 1.8] {
-                for step in 0..=32 {
-                    let distance = ZOOM_MIN * (ZOOM_MAX / ZOOM_MIN).powf(step as f32 / 32.0);
-                    for camera in [
-                        CoreCamera::perspective([0.0; 3], 20.0, 35.0, 35.0, distance),
-                        CoreCamera::orthographic([0.0; 3], 20.0, 35.0, distance),
-                    ] {
-                        let view = camera.view((160, 90));
-                        let focus = SkyLook::default().resolved_focus(&view, (160, 90), dims, true).focus_depth;
-                        let (start, full) = torus_haze_depths(true, dims, true, start_worlds, 0.3, focus);
-                        assert_eq!(start, focus + start_worlds * dims.0.max(dims.2) as f32);
-                        assert_eq!(full, start + 0.3 * dims.0.max(dims.2) as f32);
-                        for depth in [-10.0, 0.0, focus - 1.0, focus, start - 0.01, start] {
-                            assert_eq!(full_haze_coverage(depth, start, full), 0.0);
-                        }
-                        assert_eq!(full_haze_coverage(full, start, full), 1.0);
-                        for (wrap, enabled) in [(false, true), (true, false)] {
-                            let (s, f) = torus_haze_depths(wrap, dims, enabled, start_worlds, 0.3, focus);
-                            assert_eq!((s, f), (0.0, 0.0));
-                            for depth in [0.0, focus, start, full, 1e9] {
-                                assert_eq!(full_haze_coverage(depth, s, f), 0.0);
+                for step in 0..=16 {
+                    let zoom = ZOOM_MIN * (ZOOM_MAX / ZOOM_MIN).powf(step as f32 / 16.0);
+                    for pitch in [5.0, 35.0, 90.0] {
+                        for camera in [
+                            CoreCamera::perspective([0.0; 3], 20.0, pitch, 35.0, zoom),
+                            CoreCamera::orthographic([0.0; 3], 20.0, pitch, zoom),
+                        ] {
+                            let eye = camera.view((160, 90)).eye;
+                            let (start, full) = torus_haze_depths(true, dims, true, start_worlds, 0.3);
+                            assert_eq!(start, start_worlds * dims.0.max(dims.2) as f32);
+                            assert_eq!(full, start + 0.3 * dims.0.max(dims.2) as f32);
+                            for height in [-100.0, 0.0, 4096.0] {
+                                for distance in [0.0, start * 0.25, start * 0.5] {
+                                    let point = [eye[0] + distance, height, eye[2]];
+                                    assert_eq!(full_haze_coverage(ground_haze_distance(point, eye), start, full), 0.0);
+                                }
+                            }
+                            assert_eq!(full_haze_coverage(start, start, full), 0.0);
+                            assert_eq!(full_haze_coverage(full, start, full), 1.0);
+                            // A straight-down camera stays clear at the focus at any altitude.
+                            if pitch == 90.0 {
+                                assert!(ground_haze_distance(camera.focus, eye) < 0.001);
+                            }
+                            for (wrap, enabled) in [(false, true), (true, false)] {
+                                let (s, f) = torus_haze_depths(wrap, dims, enabled, start_worlds, 0.3);
+                                for distance in [0.0, start, full, 1e9] {
+                                    assert_eq!(full_haze_coverage(distance, s, f), 0.0);
+                                }
                             }
                         }
                     }
@@ -572,25 +585,21 @@ mod distance_haze_tests {
     }
 
     #[test]
-    fn full_haze_lap_cull_moves_with_the_eye_and_keeps_exactly_the_visible_depths() {
-        let dims = (64, 16, 32);
-        // Hand-built start 0.5 + ramp 0.25: full is 48 voxels past focus.
-        for distance in [32.0, 128.0, ZOOM_MAX] {
-            let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 35.0, distance).view((160, 90));
-            view.rays.origin = [0.0, 0.0, -distance];
-            view.forward = [0.0, 0.0, 1.0];
-            view.haze_full = torus_haze_depths(true, dims, true, 0.5, 0.25, distance).1;
-            for kx in -4..=4 {
-                for kz in -4..=4 {
-                    let lo = [64.0 * kx as f32, 0.0, 32.0 * kz as f32];
-                    let hi = [lo[0] + 64.0, 16.0, lo[2] + 32.0];
-                    assert_eq!(haze_reach(&view, lo, hi), 32 * kz <= 48, "distance {distance}, lap {kx},{kz}");
+    fn full_haze_lap_cull_moves_with_the_eye_in_the_ground_plane() {
+        for pitch in [5.0, 35.0, 90.0] {
+            for zoom in [32.0, 128.0, ZOOM_MAX] {
+                let mut view = CoreCamera::perspective([0.0; 3], 30.0, pitch, 35.0, zoom).view((160, 90));
+                view.haze_full = torus_haze_depths(true, (64, 16, 32), true, 0.5, 0.25).1;
+                view.eye = view.eye.map(f32::round);
+                let e = view.eye;
+                for (x, z, visible) in [(0.0, 47.0, true), (0.0, 48.0, false), (48.0, 0.0, false), (40.0, 40.0, false)] {
+                    let lo = [e[0] + x, -100.0, e[2] + z];
+                    let hi = [lo[0] + 64.0, 10000.0, lo[2] + 32.0];
+                    assert_eq!(haze_reach(&view, lo, hi), visible, "pitch {pitch}, zoom {zoom}, offset {x},{z}");
                 }
+                view.haze_full = torus_haze_depths(true, (64, 16, 32), false, 0.5, 0.25).1;
+                assert!(haze_reach(&view, [0.0, 0.0, 10000.0], [64.0, 16.0, 10032.0]));
             }
-            assert!(haze_reach(&view, [0.0, 0.0, 48.0], [64.0, 16.0, 80.0]));
-            assert!(!haze_reach(&view, [0.0, 0.0, 48.01], [64.0, 16.0, 80.0]));
-            view.haze_full = torus_haze_depths(true, dims, false, 0.5, 0.25, distance).1;
-            assert!(haze_reach(&view, [0.0, 0.0, 10000.0], [64.0, 16.0, 10032.0]));
         }
     }
 

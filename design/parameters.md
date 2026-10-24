@@ -7922,6 +7922,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `light.torus_haze_ramp_worlds` | 0.25 | larger world-widths | (0, inf) | torus: quadratic fade reaches full at start plus ramp; lap cull shares this limit |
-| `light.torus_haze_start_worlds` | 1.5 | larger world-widths | [0, inf) | torus: clear distance past focus before haze starts at zero; rings unchanged |
+| `light.torus_haze_ramp_worlds` | 0.5 | larger world-widths | (0, inf) | torus: quadratic fade reaches full at start plus ramp; lap cull shares this limit |
+| `light.torus_haze_start_worlds` | 1.5 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |

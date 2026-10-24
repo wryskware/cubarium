@@ -115,13 +115,13 @@ def sheet():
     cw, ch, band = 640, 360, 90
     image = Image.new("RGB", (cw * 4, (ch + band) * 4), "#11151e")
     draw = ImageDraw.Draw(image)
-    for y, view in enumerate(("horizon", "mid-far", "full-down", "far-horizon")):
+    for y, view in enumerate(("normal-play", "mid-far", "full-down", "far-horizon")):
         panels = []
         for x, arm in enumerate(("off", "1.0", "1.5", "slow")):
             at = (x * cw, y * (ch + band))
-            title = {"off": "No haze at all", "1.0": "Starts 1.0", "1.5": "Starts 1.5", "slow": "Starts 1.5, slower ramp"}[arm]
+            title = {"off": "No haze", "1.0": "Start 1.0 / ramp 0.5", "1.5": "Start 1.5 / ramp 0.5", "slow": "Start 1.5 / ramp 1.0"}[arm]
             draw.text((at[0] + 16, at[1] + 5), title, font=font, fill="white")
-            detail = "disabled" if arm == "off" else f"quadratic; ramp {'0.5' if arm == 'slow' else '0.25'} widths"
+            detail = "disabled" if arm == "off" else "ground distance; quadratic"
             draw.text((at[0] + 16, at[1] + 49), f"{view} | {detail}", font=small, fill="#cbd8ee")
             with Image.open(ART / "panels" / f"{view}-{arm}.png") as panel:
                 panels.append(panel.convert("RGB"))
@@ -160,6 +160,13 @@ def main(stage, out, sha):
     out.mkdir(parents=True, exist_ok=True)
     if stage == "gpu-run":
         # Checks and captures must use this tip, even when restarting after build.
+        expected = Path("design/parameters.md").read_bytes()
+        run(["cargo", "run", "-p", "cubarium-voxel-sim", "--example", "params", "--", "--write", "design/parameters.md"], log=RUN / "parameters.log")
+        generated = Path("design/parameters.md").read_bytes()
+        (RUN / "parameters.md").write_bytes(generated)
+        assert generated == expected, "generated parameter table differs from committed table"
+        (RUN / "parameters-PASS.txt").write_text(f"PASS regenerated parameter table at {sha}\n")
+        run(["cargo", "nextest", "run", "-p", "cubarium-voxel", "-E", "test(/torus_haze/)"], log=RUN / "voxel-tests.log")
         run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "check-workspace.log")
         run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], log=RUN / "check-rtx.log")
         (RUN / "checks-PASS.txt").write_text(f"PASS workspace and rtx all-target checks at {sha}\n")

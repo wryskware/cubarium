@@ -1,5 +1,5 @@
 //! Compare the production WGSL functions with the Rust law on hand-built distances.
-use super::super::sky::{full_haze_coverage, torus_haze_depths};
+use super::super::sky::{full_haze_coverage, ground_haze_distance, torus_haze_depths};
 use super::*;
 
 fn function(source: &str, name: &str) -> String {
@@ -23,23 +23,23 @@ fn function(source: &str, name: &str) -> String {
 #[test]
 fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
     let gpu = Gpu::open().expect("labd GPU lane must provide an adapter");
-    let mut cases: Vec<[f32; 4]> = Vec::new();
-    for focus in [2.0, 77.0, ZOOM_MAX] {
+    // Three vec4s: curve/rule, drawn point, eye. Translations, quadrants and
+    // altitudes catch accidental view-depth, wrap-aware or full-3D distances.
+    let mut cases: Vec<[[f32; 4]; 3]> = Vec::new();
+    for eye in [[0.0; 3], [21.0, 4096.0, -37.0]] {
         for enabled in [false, true] {
-            let (start, full) = torus_haze_depths(true, (64, 16, 32), enabled, 0.7, 0.3, focus);
+            let (start, full) = torus_haze_depths(true, (64, 16, 32), enabled, 0.7, 0.3);
             for rule in [0.0, 1.0] {
-                for depth in [
-                    0.0,
-                    focus - 1.0,
-                    focus,
-                    start - 0.01,
-                    start,
-                    start + 4.8,
-                    full,
-                    full + 1.0,
-                    1e6,
-                ] {
-                    cases.push([depth, start, full, rule]);
+                for distance in [0.0, start - 0.01, start, start + 4.8, full, full + 1.0, 1e6] {
+                    for (dx, dz) in [(1.0, 0.0), (0.0, -1.0), (-0.6, 0.8)] {
+                        for height in [-100.0, 4096.0] {
+                            cases.push([
+                                [distance, start, full, rule],
+                                [eye[0] + dx * distance, height, eye[2] + dz * distance, 0.0],
+                                [eye[0], eye[1], eye[2], 0.0],
+                            ]);
+                        }
+                    }
                 }
             }
         }
@@ -49,12 +49,14 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
         override WRAP_Z: bool = true;
         override HAZE_ON: bool = true;
         const D = 24;
+        const SKY_DEPTH = 1e30;
         struct Camera { haze: vec4<f32> }
         struct World { knobs: vec4<f32> }
         var<private> cam: Camera;
         var<private> u: World;
         var<private> RC_DEPTH: f32;
-        @group(0) @binding(0) var<storage, read> cases: array<vec4<f32>>;
+        struct Case { curve: vec4<f32>, point: vec4<f32>, eye: vec4<f32> }
+        @group(0) @binding(0) var<storage, read> cases: array<Case>;
         @group(0) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
     "#,
     );
@@ -65,7 +67,7 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
         ),
         (
             include_str!("../../../../shaders/rcore.wgsl"),
-            &["rcHaze", "rcFullHaze"][..],
+            &["rcHaze", "rcGroundDistance", "rcGroundExit", "rcFullHaze"][..],
         ),
         (
             include_str!("../../../../shaders/rcore_sky.wgsl"),
@@ -83,11 +85,18 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
     source.push_str(r#"
         @compute @workgroup_size(1)
         fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-            let c = cases[g.x];
+            let row = cases[g.x];
+            let c = row.curve;
             cam.haze = vec4(c.y, c.w, c.z, 0.0);
             u.knobs = vec4(0.6, 0.0, 0.0, 0.0);
             RC_DEPTH = c.x;
-            out[g.x] = vec4(rcFullHaze(c.x), rcHaze(12.0), skHazeAt(12.0), pHaze(vec3(0.0, 0.0, 12.0), c.x));
+            out[2u * g.x] = vec4(rcFullHaze(rcGroundDistance(row.point.xyz, row.eye.xyz)), rcHaze(12.0), skHazeAt(12.0), pHaze(vec3(0.0, 0.0, 12.0), c.x));
+            let eye = row.eye.xyz;
+            out[2u * g.x + 1u] = vec4(
+                rcGroundExit(eye + vec3(-2.0, 100.0, 0.0), vec3(1.0, 0.0, 0.0), eye, c.z),
+                rcGroundExit(eye, vec3(0.0, -1.0, 0.0), eye, c.z),
+                rcGroundExit(eye + vec3(c.z + 1.0, 100.0, 0.0), vec3(0.0, -1.0, 0.0), eye, c.z),
+                rcGroundExit(eye, normalize(vec3(3.0, -12.0, 4.0)), eye, c.z));
         }
     "#);
     let module = gpu
@@ -96,7 +105,7 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
             label: Some("torus haze contract"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-    let bytes = (cases.len() * 16) as u64;
+    let bytes = (cases.len() * 32) as u64;
     let buffer = |usage| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -105,7 +114,10 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
             mapped_at_creation: false,
         })
     };
-    let inputs = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+    let inputs = gpu.buffer(&wgpu::BufferDescriptor {
+        label: None, size: (cases.len() * 48) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+    });
     gpu.queue
         .write_buffer(&inputs, 0, bytemuck::cast_slice(&cases));
     let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -154,9 +166,18 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
                 .map(bytemuck::pod_read_unaligned)
                 .collect()
         });
-        for (c, got) in cases.iter().zip(values) {
+        for (row, result) in cases.iter().zip(values.chunks_exact(2)) {
+            let got = result[0];
+            let c = row[0];
+            let exits = result[1];
+            assert!((exits[0] - (c[2] + 2.0)).abs() < 1e-4, "parallel ray cylinder exit");
+            assert_eq!(exits[1], 1e30, "vertical ray inside cylinder must keep its full reach");
+            assert_eq!(exits[2], 0.0, "vertical ray outside cylinder is fully hazed");
+            assert!((exits[3] - c[2] * 13.0 / 5.0).abs() < 1e-4, "pitched ray cylinder exit");
+            let point = [row[1][0], row[1][1], row[1][2]];
+            let eye = [row[2][0], row[2][1], row[2][2]];
             let want = if wrap && on {
-                full_haze_coverage(c[0], c[1], c[2])
+                full_haze_coverage(ground_haze_distance(point, eye), c[1], c[2])
             } else {
                 0.0
             };

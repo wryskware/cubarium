@@ -244,7 +244,7 @@ fn params() -> VoxelParams {
         trunk_light_at: 0.35,
         lit: false,
         torus_haze_start_worlds: 1.5,
-        torus_haze_ramp_worlds: 0.25,
+        torus_haze_ramp_worlds: 0.5,
         torus_haze_enabled: true,
         ambient_gain: 1.4,
         ambient_floor: 0.2,

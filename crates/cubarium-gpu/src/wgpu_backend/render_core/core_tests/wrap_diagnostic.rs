@@ -142,11 +142,10 @@ fn diagnose_torus_roll_view_8() {
         p.torus_haze_enabled,
         p.torus_haze_start_worlds,
         p.torus_haze_ramp_worlds,
-        focus,
     );
     let mut summary = format!(
         "view=8 focus={focus} start={start} full={full}\n\
-        CSV depth is the composed surface's dominant sample; sample laps are exact raster slots.\n"
+        CSV depth is the composed surface's dominant sample; coverage uses ground distance; sample laps are exact raster slots.\n"
     );
     let mut original: Vec<Shot> = Vec::new();
     for (name, samples, cull, haze) in [
@@ -208,22 +207,32 @@ fn diagnose_torus_roll_view_8() {
             mask[4 * i..4 * i + 3].copy_from_slice(&[255, 40, 40]);
             let a = f32::from_bits(shots[0].surface[i][2]);
             let b = f32::from_bits(shots[1].surface[i][2]);
+            let ground = |arm: usize, depth: f32| {
+                let shift = if arm == 0 { [0.0; 3] } else { [13.0, 0.0, 7.0] };
+                let v = camera(view, shift).view(PIC);
+                let q = [(i % PIC.0 as usize) as f32 + 0.5, (i / PIC.0 as usize) as f32 + 0.5];
+                let (o, d) = v.rays.at(q);
+                let along: f32 = (0..3).map(|a| d[a] * v.forward[a]).sum();
+                let point = std::array::from_fn(|a| o[a] + d[a] * depth / along.max(1e-6));
+                super::super::super::sky::ground_haze_distance(point, v.eye)
+            };
             for (arm, depth) in [a, b].into_iter().enumerate() {
+                let distance = ground(arm, depth);
                 if kind(shots[arm].surface[i]) != 0 {
                     depths[arm].0 = depths[arm].0.min(depth);
                     depths[arm].1 = depths[arm].1.max(depth);
-                    regions[arm][if depth <= start {
+                    regions[arm][if distance <= start {
                         0
-                    } else if depth < full {
+                    } else if distance < full {
                         1
                     } else {
                         2
                     }] += 1;
                 }
             }
-            let coverage = |d| {
+            let coverage = |arm, d| {
                 if haze {
-                    super::super::super::sky::full_haze_coverage(d, start, full)
+                    super::super::super::sky::full_haze_coverage(ground(arm, d), start, full)
                 } else {
                     0.0
                 }
@@ -234,8 +243,8 @@ fn diagnose_torus_roll_view_8() {
                 "{},{},{delta},{a},{b},{},{},{},{},\"{}\",\"{}\"",
                 i % PIC.0 as usize,
                 i / PIC.0 as usize,
-                coverage(a),
-                coverage(b),
+                coverage(0, a),
+                coverage(1, b),
                 kind(shots[0].surface[i]),
                 kind(shots[1].surface[i]),
                 samples_text(&raster[0][range.clone()]),

@@ -233,6 +233,7 @@ impl CoreCamera {
                 let consts = [-sx * dot(r, eye), -sy * dot(u, eye), -a * dot(f, eye) + b, -dot(f, eye)];
                 CoreView {
                     rays,
+                    eye,
                     forward: f,
                     view_proj: from_rows(rows, consts),
                     slice: self.slice,
@@ -299,12 +300,14 @@ impl RayMap {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreView {
     pub rays: RayMap,
+    /// Perspective eye, or the centre of a parallel camera's ray plane.
+    pub eye: Vec3,
     pub forward: Vec3,
     pub view_proj: Mat4,
     pub slice: Option<i32>,
-    /// Full distance haze along the view axis, voxels; zero leaves lap culling off.
+    /// Full horizontal distance haze from the eye, voxels; zero leaves lap culling off.
     pub haze_full: f32,
-    /// The free camera's eye-to-focus view depth, voxels; torus auto haze uses it.
+    /// The free camera's eye-to-focus view depth, voxels; used by sky/weather framing.
     /// Parallel views without a camera leave this absent for the strip-based fallback.
     pub camera_focus_depth: Option<f32>,
 }
@@ -332,6 +335,7 @@ impl CoreView {
         ];
         Self {
             rays,
+            eye: add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h)),
             forward: d,
             view_proj: from_rows(rows, consts),
             slice,
