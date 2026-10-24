@@ -6,7 +6,7 @@
 set -uo pipefail
 bin="$1"; lab_out="$2"
 W="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-R="${R_OUT:-/home/wrysk/wryskware/cubarium/art/gen/runs/direct-wetting-2026-10-23}"
+R="${R_OUT:-/home/wrysk/wryskware/cubarium/art/gen/runs/direct-wetting-2-2026-10-23}"
 mkdir -p "$R/cfg"
 printf 'arm\trc\n' > "$R/stills-status.tsv"
 for world in 512:terrarium-512 wide:terrarium-wide; do

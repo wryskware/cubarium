@@ -108,11 +108,16 @@ fn the_direct_shower_wets_root_rows_by_its_amount_and_leaves_sheltered_ground_dr
         assert_eq!(w.tick(), 0, "direct wetting must not step the world");
         for z in 0..w.config().depth {
             for x in 0..w.config().width {
+                // DIRECT-WETTING-2: the roof (one cell over x = 2 at both z, bedrock) keeps
+                // none of its rain; it runs off both edges onto the ground at x = 1 and
+                // x = 3, half a cell's rain to each of its four edge cells, and that ground
+                // keeps it where it lands (draining soil takes all a minute passes).
+                let rows = if x == 1 || x == 3 { 1.5 * retained_rows } else { retained_rows };
                 for (y, row_from_top) in [(3, 0.0), (2, 1.0)] {
                     let expected = if x == 2 {
                         0.0
                     } else {
-                        field_capacity * (retained_rows - row_from_top).clamp(0.0, 1.0)
+                        field_capacity * (rows - row_from_top).clamp(0.0, 1.0)
                     };
                     let actual = w.view().pore_at(i64::from(x), y, z);
                     assert!((actual - expected).abs() < EPS, "rain {retained_rows} retained rows, ground ({x},{y},{z}): {actual}, expected {expected}");

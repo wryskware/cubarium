@@ -146,14 +146,17 @@ fn each_bowl_takes_the_rain_on_its_sky_catchment_and_a_seam_bowl_fills_like_any_
 ///
 /// - **L**, a rock bowl floored at row 2 under that level, is the lake's (`hydrate` floods
 ///   it): the pour gives it nothing, or it would be filled twice;
-/// - **S**, a bowl over the lake floored on **soil**, would drain what it was given: nothing;
+/// - **S**, a bowl over the lake floored on **soil perched on rock** (DIRECT-WETTING-2:
+///   soil over rock holds a pool once it is wet): its 4 sky cells' 0.15 m³ first fill the
+///   soil row to saturation, then stand; it holds less than that (two rows of 4 cells and
+///   the soil), so it ends full to its spill with its soil saturated, the rest aloft;
 /// - **R**, a rock bowl over the lake (rows 7..=8, spill 9) already half a row wet, is
 ///   topped up to its spill and no higher: its 4 sky cells would catch 0.15 m³, but only
 ///   the 0.09375 m³ of room left is poured, and the rest **stays in the sky**.
 ///
 /// The residual the books had before the pour is the one they have after.
 #[test]
-fn the_lakes_bowl_and_a_soil_bowl_get_nothing_and_a_wet_rock_bowl_tops_up_to_its_spill() {
+fn the_lakes_bowl_gets_nothing_a_perched_soil_bowl_soaks_then_fills_and_a_wet_rock_bowl_tops_up() {
     let mut w = closed(24);
     fill(&mut w, &(0..24).collect::<Vec<_>>(), 0..=0, Material::Rock);
     // L: walls 1 and 5 to row 6, interior 2..=4 floored at row 2.
@@ -181,7 +184,7 @@ fn the_lakes_bowl_and_a_soil_bowl_get_nothing_and_a_wet_rock_bowl_tops_up_to_its
     let sky = w.atmosphere_m3();
     let rain_in = w.view().ledger.rain_in;
     let pore_before = w.pore_m3();
-    let aquifer_before = w.aquifer_m3();
+    let aquifer_before = w.aquifer_m3;
 
     let got = pour(&mut w, true, &[]);
 
@@ -196,12 +199,24 @@ fn the_lakes_bowl_and_a_soil_bowl_get_nothing_and_a_wet_rock_bowl_tops_up_to_its
         }
     }
     assert_eq!(held(&w, &[2, 3, 4], 2..=11), 0.0, "the lake's bowl L is not poured into");
-    assert_eq!(held(&w, &[13, 14], 7..=11), 0.0, "the soil-floored bowl S is not poured into");
-    let ground_rain = w.pore_m3() - pore_before + w.aquifer_m3() - aquifer_before;
-    assert!(ground_rain > 0.0, "the shower also wets S's soil");
-    let poured = room + ground_rain;
+    // S: four soil cells (row 6) under 8 cells of pool (rows 7..=8), spill at 9.
+    let soil_room = 4.0 * CELL_M3 * w.config().materials.pore_capacity(Material::Soil);
+    let s_room = 8.0 * CELL_M3 + soil_room;
+    assert!(s_room < 4.0 * AREA_M2 * SHOWER_M, "the fixture's S is offered more than it holds");
+    for z in 0..2 {
+        for x in [13, 14] {
+            assert!((w.view().pore_at(x, 6, z) - 1.0).abs() < EPS, "S's perched soil saturated at ({x}, 6, {z})");
+            for y in 7..=8 {
+                assert!((free(&w, x, y, z) - 1.0).abs() < EPS, "S full at ({x}, {y}, {z}): {}", free(&w, x, y, z));
+            }
+            assert_eq!(free(&w, x, 9, z), 0.0, "nothing over S's spill at ({x}, 9, {z})");
+        }
+    }
+    let ground_rain = w.pore_m3() - pore_before + w.aquifer_m3 - aquifer_before;
+    assert!((ground_rain - soil_room).abs() < EPS, "the ground took S's soil room: {ground_rain}");
+    let poured = room + s_room;
     assert!((got.poured_m3 - poured).abs() < EPS, "pool and ground rain are both counted");
-    assert_eq!(got.basins_poured, 1);
+    assert_eq!(got.basins_poured, 2);
     assert!((w.atmosphere_m3() - (sky - poured)).abs() < EPS, "the excess stays aloft: sky {} of {sky}", w.atmosphere_m3());
     assert!((w.view().ledger.rain_in - rain_in - poured).abs() < EPS, "booked as rain");
     assert!((w.view().total_water_m3() - total).abs() < EPS, "no water made or lost");

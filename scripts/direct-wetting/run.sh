@@ -32,7 +32,8 @@ case "$mode" in
       -- cargo build --release -j 4 -p cubarium --example free_water_capture --features rtx ;;
   probe)
     snap "$tip" "$out/tip" --profile release --artifact reed_site_probe=release/examples/reed_site_probe \
-      -- cargo build --release -j 4 -p cubarium-voxel-sim --example reed_site_probe ;;
+      --artifact wetting_gap_probe=release/examples/wetting_gap_probe \
+      -- cargo build --release -j 4 -p cubarium-voxel-sim --example reed_site_probe --example wetting_gap_probe ;;
   *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac
 flock -u 9
@@ -52,6 +53,9 @@ case "$mode" in
       "$W/scripts/run-study.py" --slot 0 -- "$out/tip/artifact/reed_site_probe" \
         "config=$W/config/desktop/terrarium-$world.toml" seed=1 threads=4 minutes=0 species=umbrellafrond \
         > "$out/$world.txt" 2> "$out/$world.err"
+      "$W/scripts/run-study.py" --slot 0 -- "$out/tip/artifact/wetting_gap_probe" \
+        "config=$W/config/desktop/terrarium-$world.toml" seed=1 threads=4 \
+        > "$out/$world-gap.txt" 2> "$out/$world-gap.err"
     done
-    printf 'eligible founder faces: read wide.txt and 512.txt (direct and simulate)\n' > "$out/DONE" ;;
+    printf 'eligible founder faces: read wide.txt and 512.txt (direct and simulate); root-box gap and stream course: *-gap.txt\n' > "$out/DONE" ;;
 esac
