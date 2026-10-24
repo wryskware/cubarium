@@ -2088,11 +2088,35 @@ impl FigurePick {
         in_front: impl Fn(f32) -> bool,
         may_reach: impl Fn([f32; 3], f32) -> bool,
     ) -> Option<u64> {
+        self.near_on_screen_in([focus_x, 0.0, 0.0], 0, q, project, reach, in_front, may_reach)
+    }
+
+    /// [`Self::near_on_screen`] on a world that may wrap in z too (WRAP-APP): each figure taken
+    /// at its lap nearest `focus`, in x always and in z when `depth` is a torus's (0: a ring's
+    /// z, taken as it is).
+    #[allow(clippy::too_many_arguments)]
+    pub fn near_on_screen_in(
+        &self,
+        focus: [f32; 3],
+        depth: u32,
+        q: (f32, f32),
+        project: impl Fn([f32; 3]) -> Option<([f32; 2], f32)>,
+        reach: impl Fn(f32) -> f32,
+        in_front: impl Fn(f32) -> bool,
+        may_reach: impl Fn([f32; 3], f32) -> bool,
+    ) -> Option<u64> {
         let w = self.width.max(1) as f32;
+        let focus_x = focus[0];
         let mut best: Option<(f32, f32, u64)> = None;
         for f in &self.figures {
             let dx = f.pos[0] - focus_x;
-            let pos = [focus_x + dx - w * (dx / w).round(), f.pos[1], f.pos[2]];
+            let z = if depth > 0 {
+                let (d, dz) = (depth as f32, f.pos[2] - focus[2]);
+                focus[2] + dz - d * (dz / d).round()
+            } else {
+                f.pos[2]
+            };
+            let pos = [focus_x + dx - w * (dx / w).round(), f.pos[1], z];
             let c = f.centre;
             let centre = [0, 1, 2].map(|i| pos[i] + f.axes[0][i] * c[0] + f.axes[1][i] * c[1] + f.axes[2][i] * c[2]);
             let anchor = [pos[0], pos[1] + 0.5, pos[2]];

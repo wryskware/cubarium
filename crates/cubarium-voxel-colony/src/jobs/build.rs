@@ -98,9 +98,19 @@ fn crew(f: &Frozen<'_>, job: &Job, blueprint: u64) -> (usize, usize) {
 }
 
 /// Whether face `s` lies within building `b`'s footprint (its cells' columns' box, from its
-/// origin, x wrapped): where a door's builder must not stand.
-fn inside(b: &Building, width: u32, s: Site) -> bool {
-    let dx = |x: u32| (i64::from(x) - i64::from(b.origin[0])).rem_euclid(i64::from(width));
+/// origin, x wrapped, z too on a torus): where a door's builder must not stand.
+fn inside(b: &Building, wrap: cubarium_voxel::Wrap, s: Site) -> bool {
+    let dx = |x: u32| (i64::from(x) - i64::from(b.origin[0])).rem_euclid(i64::from(wrap.width));
+    if wrap.wrap_z {
+        // On a torus z is an offset from the origin's row too, as x is.
+        let dz = |z: u32| (i64::from(z) - i64::from(b.origin[2])).rem_euclid(i64::from(wrap.depth));
+        let (mut x1, mut z1) = (0i64, 0i64);
+        for c in &b.cells {
+            x1 = x1.max(dx(c.cell[0]));
+            z1 = z1.max(dz(c.cell[2]));
+        }
+        return dx(s.x) <= x1 && dz(s.z) <= z1;
+    }
     let (mut x1, mut z0, mut z1) = (0i64, u32::MAX, 0u32);
     for c in &b.cells {
         x1 = x1.max(dx(c.cell[0]));
@@ -115,15 +125,17 @@ fn inside(b: &Building, width: u32, s: Site) -> bool {
 /// way of building `b`**: in one of its unbuilt cells that a body blocks (a wall or roof cell;
 /// a door cell lets a colonist through), by the flush's occupancy rule (DIG-SHELTER).
 pub(crate) fn in_the_way(f: &Frozen<'_>, b: &Building, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
-    let (v, w, d) = (f.voxel_m, i64::from(f.world.config.width), i64::from(f.world.config.depth));
+    let (v, w) = (f.voxel_m, i64::from(f.world.config.width));
+    let wrap = f.world.config.wrap();
     let cells = |lo: f64, hi: f64| ((lo / v).floor() as i64 - 1)..=((hi / v).floor() as i64 + 1);
     let ys = (y0 / v).floor().max(0.0) as u32..=((y0 + h) / v).ceil().max(0.0) as u32;
     for cx in cells(x - r, x + r) {
-        for cz in cells(z - r, z + r).filter(|&cz| (0..d).contains(&cz)) {
+        // z wraps on a torus; rows past a ring's walls hold nothing.
+        for cz in cells(z - r, z + r).filter_map(|cz| wrap.z(cz)) {
             for y in ys.clone() {
-                let cell = [cx.rem_euclid(w) as u32, y, cz as u32];
+                let cell = [cx.rem_euclid(w) as u32, y, cz];
                 if b.cell(cell).is_some_and(|c| !c.built && c.material != Material::Door)
-                    && crate::jobs::dig::overlaps(cell, v, f.ring_m, (x, y0, z), r, h)
+                    && crate::jobs::dig::overlaps(cell, v, f.wrap, (x, y0, z), r, h)
                 {
                     return true;
                 }
@@ -161,13 +173,13 @@ fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
 /// the next cell of the course deferred that cell's op, two crews each in the other's cell
 /// were refused until both let go, and the one left idle there blocked the course).
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
-    let width = f.world.config.width;
+    let wrap = f.world.config.wrap();
     let door = c.material == Material::Door;
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
     stand_for(f, body, c.cell, Stand::Fill, &|s| {
         b.cell([s.x, s.y, s.z]).is_some()
-            || (door && inside(b, width, s))
+            || (door && inside(b, wrap, s))
             || f.state.buildings.0.iter().filter(|o| !o.complete).any(|o| in_the_way(f, o, on_face(s, f.voxel_m), r + slack, h))
     })
 }
@@ -267,7 +279,7 @@ fn store_with(f: &Frozen<'_>, body: &Animal, key: LotKey) -> Option<u64> {
         .iter()
         .filter(|s| s.lot(key).is_some_and(|h| h.stock.qty() > 0.0))
         .map(|s| {
-            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, s.at[0], s.at[2], f.ring_m);
+            let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, s.at[0], s.at[2], f.wrap);
             (dx.hypot(dz), s.id)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))

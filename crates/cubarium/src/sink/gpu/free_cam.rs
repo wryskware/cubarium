@@ -142,24 +142,28 @@ impl FreeRig {
     }
 
     /// Move the asked focus to `focus` (following an animal): x is taken the short way round
-    /// a ring `width` voxels wide.
-    pub fn look_at(&mut self, focus: [f32; 3], width: u32) {
-        let w = width.max(1) as f32;
-        let dx = focus[0] - self.target.focus[0];
-        let dx = dx - w * (dx / w).round();
-        self.target.focus = [self.target.focus[0] + dx, focus[1], focus[2]];
+    /// a ring `wraps.x` voxels wide, and z the short way too on a torus (`wraps.z`; a bare
+    /// width is a ring's).
+    pub fn look_at(&mut self, focus: [f32; 3], wraps: impl Into<Wraps>) {
+        let wraps = wraps.into();
+        let (dx, dz) = wraps.short(self.target.focus, focus);
+        // A ring's z is taken as asked (no lap to choose).
+        let z = if wraps.z > 0 { self.target.focus[2] + dz } else { focus[2] };
+        self.target.focus = [self.target.focus[0] + dx, focus[1], z];
     }
 
-    /// Ease the drawn camera `dt` seconds toward the asked one, both kept on the ring's first
-    /// lap (`width` voxels). Returns whether the drawn camera moved.
-    pub fn advance(&mut self, dt: f32, width: u32) -> bool {
-        self.advance_over(dt, width, Collide::Off, |_, _| None)
+    /// Ease the drawn camera `dt` seconds toward the asked one, both kept on the world's first
+    /// lap (`wraps`: x `width` voxels round, and z on a torus). Returns whether the drawn camera
+    /// moved.
+    pub fn advance(&mut self, dt: f32, wraps: impl Into<Wraps>) -> bool {
+        self.advance_over(dt, wraps, Collide::Off, |_, _| None)
     }
 
     /// [`Self::advance`] over terrain whose column `(x, z)` tops out at `ground(x, z)`
     /// voxels: the drawn camera eases toward the asked one lifted clear under `collide`, and
     /// is itself kept clear on the way. The asked camera keeps its own tilt.
-    pub fn advance_over(&mut self, dt: f32, width: u32, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
+    pub fn advance_over(&mut self, dt: f32, wraps: impl Into<Wraps>, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
+        let wraps = wraps.into();
         let before = self.current;
         let k = if self.ease_s <= 0.0 { 1.0 } else { 1.0 - (-dt.max(0.0) / self.ease_s).exp() };
         let mut goal = self.target;
@@ -185,9 +189,13 @@ impl FreeRig {
         c.pitch_deg = lifted_pitch(c, collide, &ground);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
-        // ease never runs the long way round.
-        let shift = self.current.wrap(width);
+        // ease never runs the long way round (in z too on a torus).
+        let shift = self.current.wrap(wraps.x);
         self.target.focus[0] -= shift;
+        if wraps.z > 0 {
+            let shift = self.current.wrap_depth(wraps.z);
+            self.target.focus[2] -= shift;
+        }
         moved
     }
 
@@ -252,6 +260,52 @@ pub fn today_framing(
     let z = ground_z.filter(|z| z.is_finite()).unwrap_or(depth as f32 * 0.5);
     let focus = [x, (y0 - rise as f32 / s_f * z).max(0.0), z];
     CoreCamera::framing(focus, 0.0, tilt_deg, FOV_Y_DEG, across.max(1.0), size)
+}
+
+/// **Which ways the world repeats, voxels** (WRAP-APP): `x` round on every world, `z` round on
+/// a torus and 0 on a ring (its z has walls). A bare `u32` is a ring that wide, as the free
+/// camera took before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wraps {
+    pub x: u32,
+    pub z: u32,
+}
+
+impl From<u32> for Wraps {
+    fn from(width: u32) -> Wraps {
+        Wraps { x: width, z: 0 }
+    }
+}
+
+impl Wraps {
+    /// A world `width × depth` that wraps in z when `wrap_z` (a torus).
+    pub fn of(width: u32, depth: u32, wrap_z: bool) -> Wraps {
+        Wraps { x: width, z: if wrap_z { depth } else { 0 } }
+    }
+
+    /// `to - from` in x and z, voxels, each the short way round where its axis repeats (the
+    /// nearest lap of `to` as seen from `from`).
+    pub fn short(self, from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+        let fold = |d: f32, n: u32| {
+            if n == 0 {
+                return d;
+            }
+            let n = n as f32;
+            d - n * (d / n).round()
+        };
+        (fold(to[0] - from[0], self.x.max(1)), fold(to[2] - from[2], self.z))
+    }
+
+    /// `p` moved by whole laps to the copy nearest `near` (x always, z on a torus). On a ring
+    /// this is the free camera's old `near + dx - w · round(dx / w)` in x, term for term, and `p`'s
+    /// own z.
+    pub fn nearest(self, near: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+        let lap = |a: f32, b: f32, n: u32| {
+            let (n, d) = (n as f32, b - a);
+            a + d - n * (d / n).round()
+        };
+        [lap(near[0], p[0], self.x.max(1)), p[1], if self.z > 0 { lap(near[2], p[2], self.z) } else { p[2] }]
+    }
 }
 
 /// The render core's surface texel (`shaders/rcore.wgsl` documents it), decoded.
@@ -1044,6 +1098,45 @@ mod tests {
         let mut r = rig();
         r.look_at([990.0, 5.0, 40.0], 1000);
         assert_eq!(r.target.focus, [-10.0, 5.0, 40.0]);
+    }
+
+    /// WRAP-APP: on a torus the follow takes the short way across the z seam too, the ease
+    /// never runs the long way round, and the drawn focus stays on the first lap in z.
+    #[test]
+    fn following_takes_the_short_way_across_the_z_seam_on_a_torus() {
+        let torus = Wraps { x: 1000, z: 64 };
+        let mut r = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 2.0], 0.0, 30.0, FOV_Y_DEG, 80.0));
+        r.look_at([990.0, 5.0, 60.0], torus);
+        assert_eq!(r.target.focus, [-10.0, 5.0, -4.0], "x and z the short way");
+        for _ in 0..600 {
+            r.advance(1.0 / 60.0, torus);
+            let z = r.camera().focus[2];
+            assert!((0.0..64.0).contains(&z), "the drawn focus on the first lap: {z}");
+            assert!(!(3.0..59.0).contains(&z), "never the long way round: {z}");
+        }
+        let f = r.camera().focus;
+        assert!((f[0] - 990.0).abs() < 0.02 && (f[2] - 60.0).abs() < 0.02, "landed on the animal's own lap: {f:?}");
+        // On a ring z is taken as asked, the long way being the only way.
+        let mut ring = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 2.0], 0.0, 30.0, FOV_Y_DEG, 80.0));
+        ring.look_at([990.0, 5.0, 60.0], 1000);
+        assert_eq!(ring.target.focus, [-10.0, 5.0, 60.0]);
+    }
+
+    /// WRAP-APP: a point's nearest copy is within half a lap of the focus each way that repeats,
+    /// and the same point; a ring's z is left alone.
+    #[test]
+    fn the_nearest_lap_is_within_half_a_lap_each_way_that_repeats() {
+        let torus = Wraps::of(64, 48, true);
+        for near in [[1.0, 0.0, 1.0], [63.0, 0.0, 47.5], [-30.0, 0.0, 100.0]] {
+            for p in [[0.5, 3.0, 0.5], [63.5, 3.0, 47.5], [200.0, 3.0, -70.0]] {
+                let q = torus.nearest(near, p);
+                assert!((q[0] - near[0]).abs() <= 32.0 + 1e-3 && (q[2] - near[2]).abs() <= 24.0 + 1e-3, "{near:?} {p:?} -> {q:?}");
+                assert!(((q[0] - p[0]) / 64.0).fract().abs() < 1e-4 && ((q[2] - p[2]) / 48.0).fract().abs() < 1e-4, "whole laps: {p:?} -> {q:?}");
+                assert_eq!(q[1], p[1]);
+            }
+        }
+        let ring = Wraps::of(64, 48, false);
+        assert_eq!(ring.nearest([1.0, 0.0, 1.0], [63.5, 3.0, 47.5]), [-0.5, 3.0, 47.5]);
     }
 
     #[test]

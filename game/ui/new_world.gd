@@ -228,6 +228,18 @@ func _notes() -> void:
 		note.visible = note.text != ""
 	if _dimensions.visible:
 		_size_note.text = "Width × height × depth in cells (0.125 m each). " + dimensions_problem()
+		if square_wraps() and dimensions_problem() == "":
+			_size_note.text += "As wide as it is deep: it wraps round both ways."
+
+
+## Whether the chosen size founds a torus from the picker's own rule (WRAP-APP): a custom size
+## as wide as it is deep wraps both ways. A catalog size says so in its own config (`w512`).
+func square_wraps() -> bool:
+	var s = _selected_entry(sizes, _size)
+	if s == null or not s.get("custom", false):
+		return false
+	var dims := world_dimensions()
+	return dims[0] == dims[2]
 
 
 func world_dimensions() -> Array:
@@ -332,6 +344,8 @@ func spec(with_water := true) -> Dictionary:
 	var root := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
 	var dims: Array = world_dimensions()
 	var out := {"config": root.path_join(s["config"]), "size": dims}
+	if square_wraps():
+		out["topology"] = "torus"
 	var t = _selected_entry(terrains, _terrain)
 	if t and t["name"] != s.get("terrain", ""):
 		out["terrain"] = t["name"]

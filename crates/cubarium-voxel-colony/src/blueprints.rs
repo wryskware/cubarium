@@ -103,12 +103,13 @@ pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &Voxel
 
 /// **Plan a blueprint of `kind`** on floor face `origin` (a support face: its low-x, low-z
 /// corner), in `view`'s world, a shelter's walls and roof of `wall`: its cells from the knobs,
-/// those already solid left out, x wrapped, rows past the world's depth or height left out.
+/// those already solid left out, x wrapped (z too on a torus), rows past a ring's depth or the height left out.
 pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &VoxelView<'_>, wall: WallMaterial) -> Blueprint {
     let k: DigBuildConfig = config.settlement.dig;
     let wc = view.config;
     let v = wc.voxel_m;
     let wrap = |x: i64| x.rem_euclid(i64::from(wc.width)) as u32;
+    let topo = wc.wrap();
     let footprint = |nx: u32, nz: u32| {
         [
             (f64::from(origin[0]) + 0.5 * f64::from(nx)) * v,
@@ -129,11 +130,15 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
             let door = door_width(config, v).min(s.inner_x.max(1));
             let door_x0 = 1 + (s.inner_x.max(1) - door) / 2;
             at = footprint(ox, oz);
-            anchor = [wrap(i64::from(origin[0]) + i64::from(door_x0 + door / 2)), origin[1], origin[2].saturating_sub(1)];
+            // The cell before the door (low z): across the seam on a torus, row 0 on a ring.
+            let before = topo.z(i64::from(origin[2]) - 1).unwrap_or(0);
+            anchor = [wrap(i64::from(origin[0]) + i64::from(door_x0 + door / 2)), origin[1], before];
             let mut costs = WallCosts { stock: wall.stock(), per_cell: wall_cost(&k, wall, v), sum: 0.0 };
             let mut push = |dx: u32, dy: u32, dz: u32, material: Material| {
-                let (y, z) = (origin[1] + dy, origin[2] + dz);
-                if y >= wc.height || z >= wc.depth {
+                let y = origin[1] + dy;
+                // z wraps on a torus; rows past a ring's back are left out.
+                let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { return };
+                if y >= wc.height {
                     return;
                 }
                 let x = wrap(i64::from(origin[0]) + i64::from(dx));
@@ -246,8 +251,7 @@ pub fn supported(view: &VoxelView<'_>, c: Cell) -> bool {
     }
     let x = i64::from(c[0]);
     let side = |dx: i64, dz: i64| {
-        let z = i64::from(c[2]) + dz;
-        z >= 0 && z < i64::from(wc.depth) && view.material_at(x + dx, c[1], z as u32).is_solid()
+        wc.wrap().z(i64::from(c[2]) + dz).is_some_and(|z| view.material_at(x + dx, c[1], z).is_solid())
     };
     side(1, 0) || side(-1, 0) || side(0, 1) || side(0, -1)
 }

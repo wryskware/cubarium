@@ -59,7 +59,7 @@ fn chase_goal(f: &Frozen<'_>, prey: &Animal) -> Goal {
 
 /// Horizontal (wrapped) distance from `body` to `prey`.
 fn apart(f: &Frozen<'_>, body: &Animal, prey: &Animal) -> f64 {
-    let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, prey.pose.x, prey.pose.z, f.ring_m);
+    let (dx, dz) = crate::route::wrapped(body.pose.x, body.pose.z, prey.pose.x, prey.pose.z, f.wrap);
     dx.hypot(dz)
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
 /// The actions that face `prey` and close on it to `stop_m` (centre to centre), feed 0.
 fn close_on(f: &Frozen<'_>, body: &Animal, prey: &Animal, stop_m: f64, forward: f64) -> Actions {
     let d = apart(f, body, prey);
-    match crate::route::steer(body, (prey.pose.x, prey.pose.z), 0.0, f.ring_m) {
+    match crate::route::steer(body, (prey.pose.x, prey.pose.z), 0.0, f.wrap) {
         Some(mut a) => {
             a.forward = if d > stop_m { a.forward * forward } else { 0.0 };
             a
@@ -89,7 +89,8 @@ fn close_on(f: &Frozen<'_>, body: &Animal, prey: &Animal, stop_m: f64, forward: 
 /// carcass record and carrion, within `cells` columns and twice that in height; ties by site.
 fn carcass_near(f: &Frozen<'_>, last: Site, cells: u32) -> Option<Site> {
     let view = f.flora.view();
-    let (w, d, h) = (f.world.config.width, f.world.config.depth, f.world.config.height);
+    let (w, h) = (f.world.config.width, f.world.config.height);
+    let wrap = f.world.config.wrap();
     let r = i64::from(cells);
     let mut best: Option<(i64, Site)> = None;
     for dy in -2 * r..=2 * r {
@@ -98,13 +99,11 @@ fn carcass_near(f: &Frozen<'_>, last: Site, cells: u32) -> Option<Site> {
             continue;
         }
         for dz in -r..=r {
-            let z = i64::from(last.z) + dz;
-            if z < 0 || z >= i64::from(d) {
-                continue;
-            }
+            // z wraps on a torus; past a ring's wall there is nothing.
+            let Some(z) = wrap.z(i64::from(last.z) + dz) else { continue };
             for dx in -r..=r {
                 let x = (i64::from(last.x) + dx).rem_euclid(i64::from(w.max(1)));
-                let site = Site { x: x as u32, y: y as u32, z: z as u32 };
+                let site = Site { x: x as u32, y: y as u32, z };
                 let Some(g) = view.ground_at(site) else { continue };
                 if g.carcass.is_none() || !(g.carrion > 0.0) {
                     continue;

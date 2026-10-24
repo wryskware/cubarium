@@ -55,7 +55,7 @@ pub trait CommitBodies {
     }
     /// Whether a body's disc and height are in cell `c` (the flush's occupancy check; never
     /// inside the lane, which carries no terrain op).
-    fn occupied(&self, _c: Cell, _v: f64, _ring_m: f64, _to: Material) -> bool {
+    fn occupied(&self, _c: Cell, _v: f64, _wrap: cubarium_voxel::WrapM, _to: Material) -> bool {
         false
     }
 }
@@ -115,8 +115,8 @@ impl CommitBodies for RosterBodies {
         Taken::default()
     }
 
-    fn occupied(&self, c: Cell, v: f64, ring_m: f64, to: Material) -> bool {
-        occupied(&self.boxes, c, v, ring_m, to)
+    fn occupied(&self, c: Cell, v: f64, wrap: cubarium_voxel::WrapM, to: Material) -> bool {
+        occupied(&self.boxes, c, v, wrap, to)
     }
 }
 
@@ -139,9 +139,8 @@ impl CommitCx<'_> {
         &self.config.settlement
     }
 
-    fn ring_m(&self) -> f64 {
-        let c = self.world.config();
-        f64::from(c.width) * c.voxel_m
+    fn wrap(&self) -> cubarium_voxel::WrapM {
+        self.world.config().wrap_m()
     }
 
     /// Whether colonist `by` (when there is one) stands within reach of `at`.
@@ -149,7 +148,7 @@ impl CommitCx<'_> {
         let Some(by) = by else { return true };
         let Some(p) = self.bodies.at(by) else { return false };
         let reach = self.knobs().reach_m;
-        let (dx, dz) = crate::route::wrapped(p[0], p[2], at[0], at[2], self.ring_m());
+        let (dx, dz) = crate::route::wrapped(p[0], p[2], at[0], at[2], self.wrap());
         dx.hypot(dz) <= reach * 1.5 + 1e-9 && (p[1] - at[1]).abs() <= 2.0 * reach.max(0.25) + 1e-9
     }
 
@@ -520,16 +519,16 @@ struct Accepted {
     shape: Shape,
 }
 
-/// Whether an animal's disc and height are in cell `c` (x wrapping round a ring `ring_m`).
+/// Whether an animal's disc and height are in cell `c` (the short way round the world `wrap`).
 /// Only a door fill ignores bodies whose lineage passes doors; walls and dumps block all.
-fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64, to: Material) -> bool {
+fn occupied(boxes: &[Occupant], c: Cell, v: f64, wrap: cubarium_voxel::WrapM, to: Material) -> bool {
     let (y0, y1) = (f64::from(c[1]) * v, f64::from(c[1] + 1) * v);
     let (cx, cz) = ((f64::from(c[0]) + 0.5) * v, (f64::from(c[2]) + 0.5) * v);
     boxes.iter().any(|b| {
         if (to == Material::Door && b.passes_doors) || !(b.y0 < y1 && b.y1 > y0) {
             return false;
         }
-        let (dx, dz) = crate::route::wrapped(cx, cz, b.x, b.z, ring_m);
+        let (dx, dz) = crate::route::wrapped(cx, cz, b.x, b.z, wrap);
         let (qx, qz) = ((dx.abs() - 0.5 * v).max(0.0), (dz.abs() - 0.5 * v).max(0.0));
         qx.hypot(qz) < b.r
     })
@@ -541,7 +540,7 @@ fn occupied(boxes: &[Occupant], c: Cell, v: f64, ring_m: f64, to: Material) -> b
 fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
     let knobs = *cx.knobs();
     let wc = cx.world.config().clone();
-    let (v, ring_m) = (wc.voxel_m, f64::from(wc.width) * wc.voxel_m);
+    let (v, wrap) = (wc.voxel_m, wc.wrap_m());
     let retry = SettlementConfig::ticks(knobs.occupied_retry_s, TICK_HZ);
     let queue = cx.state.pending.queue.clone();
     let mut accepted: Vec<Accepted> = Vec::new();
@@ -593,7 +592,7 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         }
         // An animal in a cell turning solid: wait, then refuse. (A body standing on a cell dug
         // out from under it falls to the floor below: the animal layer's terrain step.)
-        if to.is_solid() && cx.bodies.occupied(cell, v, ring_m, to) {
+        if to.is_solid() && cx.bodies.occupied(cell, v, wrap, to) {
             let op = cx.state.ops.0.get_mut(&id).expect("listed");
             let since = *op.deferred_since.get_or_insert(cx.tick);
             if cx.tick.saturating_sub(since) >= retry {

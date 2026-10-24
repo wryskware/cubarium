@@ -59,6 +59,9 @@ var reply := {}
 var orders_knobs := {"levels": 5, "normal": 3}
 var voxel_m := 0.125
 var ring_width := 512
+## The world's depth and whether z wraps (a torus world, the summary's `topology`; WRAP-APP).
+var world_depth := 512
+var wrap_z := false
 var entries: Array = []
 ## Orders this HUD cancelled (so the log says called off, not done).
 var cancelled := {}
@@ -736,7 +739,7 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 		payload = Dev.blueprint_payload("store", cell, face)
 	else:
 		var layer := "top" if dev_box_face == [0, 1, 0] and not event.shift_pressed else "slice"
-		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width)
+		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width, world_depth, wrap_z)
 	if brush.instant and payload["colony"]["op"] == "designate":
 		payload["colony"]["instant"] = true
 	dev_box_from = null
@@ -1142,6 +1145,8 @@ func _read_world() -> void:
 	if s is Dictionary and not s.has("error"):
 		voxel_m = maxf(float(s.get("voxel_m", voxel_m)), 1e-6)
 		ring_width = maxi(int(s.get("width", ring_width)), 1)
+		world_depth = maxi(int(s.get("depth", world_depth)), 1)
+		wrap_z = str(s.get("topology", "ring")) == "torus"
 
 
 ## A WorldView pixel as a HUD pixel (the HUD sits under the shell's scaled UI).

@@ -673,6 +673,11 @@ impl<'a> VoxelView<'a> {
         } else {
             None
         };
+        // A face on the standing row has distance zero: no lower face can beat it.
+        // Flat walking probes need not search below the ground they already found.
+        if above == Some(standing) {
+            return above;
+        }
         let below = if standing > lo {
             self.highest_support_in(x, z, lo, (standing - 1).min(hi))
         } else {

@@ -87,7 +87,7 @@
     },
     {
       "id": "w512",
-      "label": "512\u00b2",
+      "label": "Square 512\u00b2",
       "size": [
         512,
         128,
@@ -97,7 +97,7 @@
       "terrain": "terrarium",
       "climate": "tropical_jungle",
       "candidates": 2,
-      "description": "512 \u00d7 128 \u00d7 512: 64 m around both ways, wrapping in x and z (a torus), the wide terrarium's settings. Founding takes minutes."
+      "description": "512 \u00d7 128 \u00d7 512: a square world 64 m each way that wraps round in both directions. Free camera only. Founding takes minutes."
     },
     {
       "id": "custom",

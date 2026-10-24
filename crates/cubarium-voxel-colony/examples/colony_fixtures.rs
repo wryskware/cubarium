@@ -5,8 +5,10 @@
 //!
 //! - `edit_*.json`: one `{"colony": …}` edit each (a drag box across the seam, an elevated face,
 //!   a one-cell click, a slice, a blueprint on a side face, cancel, spawn, unlock);
-//! - `drags.json`: each drag fixture's inputs — the ring width, the two picked cells, the layer
-//!   and face — and the edit file it must yield ([`BoxSel::from_corners`]);
+//! - `drags.json`: each drag fixture's inputs — the world's width, depth and whether z wraps
+//!   (a torus), the two picked cells, the layer and face — and the edit file it must yield
+//!   ([`BoxSel::from_corners`]); drags across the x seam on a ring, and across the z seam and
+//!   the corner on a torus (WRAP-APP: the box's `z` is `[z0, len]` like `x`, on every world);
 //! - `reply_*.json`: the replies to an edit, `query("colony")` and `query("colonist", {id})`;
 //! - `marks.json`: one `ColonyMarks`.
 //!
@@ -23,18 +25,24 @@ use cubarium_voxel_colony::query::{
     Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, StockRow,
     StoreRow, BrushKind, BrushTarget, JobsAtReply, OrderLevels,
 };
+use cubarium_voxel::Wrap;
 use cubarium_voxel_colony::stock::Item;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The ring width the drag fixtures pick on (the wide world's).
-const WIDTH: i64 = 512;
+/// The ring the strip drags pick on: 512 wide, 128 deep (z never crosses).
+const RING: Wrap = Wrap::ring(512, 128);
+/// The torus the square drags pick on: the 512² world (`w512`), x and z wrapping.
+const TORUS: Wrap = Wrap::torus(512, 512);
 
 /// One drag: what the UI picked and the edit file it must yield.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Drag {
     name: String,
     width: i64,
+    depth: i64,
+    /// Whether z wraps too (a torus).
+    wrap_z: bool,
     kind: DesignateKind,
     /// The first and last picked cells, `[x, y, z]` (x may be either side of the seam).
     a: [i64; 3],
@@ -54,8 +62,8 @@ fn write<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(dir: &Pa
     Ok(())
 }
 
-fn designate(kind: DesignateKind, a: [i64; 3], b: [i64; 3], layer: Layer, face: [i8; 3]) -> EditEnvelope {
-    let bounds = BoxSel::from_corners(a, b, WIDTH);
+fn designate(wrap: Wrap, kind: DesignateKind, a: [i64; 3], b: [i64; 3], layer: Layer, face: [i8; 3]) -> EditEnvelope {
+    let bounds = BoxSel::from_corners(a, b, wrap);
     bounds.validate().expect("a fixture box keeps its rules");
     EditEnvelope { colony: ColonyEdit::Designate { kind, bounds, layer, face, priority: None, instant: false } }
 }
@@ -66,25 +74,50 @@ fn main() -> anyhow::Result<()> {
 
     // The drags: each a designate edit from two picks.
     let up = [0, 1, 0];
+    let drag = |name: &str, wrap: Wrap, kind: DesignateKind, a: [i64; 3], b: [i64; 3], layer: Layer, face: [i8; 3], edit: &str| Drag {
+        name: name.into(),
+        width: i64::from(wrap.width),
+        depth: i64::from(wrap.depth),
+        wrap_z: wrap.wrap_z,
+        kind,
+        a,
+        b,
+        layer,
+        face,
+        edit: edit.into(),
+    };
     let drags = vec![
         // Across the seam: from x 509 to x 2 is the short way round, one box x [509, 6].
-        Drag { name: "dig across the seam".into(), width: WIDTH, kind: DesignateKind::Dig, a: [509, 40, 100], b: [2, 40, 104], layer: Layer::Top, face: up, edit: "edit_designate_seam.json".into() },
+        drag("dig across the seam", RING, DesignateKind::Dig, [509, 40, 100], [2, 40, 104], Layer::Top, up, "edit_designate_seam.json"),
         // The same box dragged the other way: the same payload.
-        Drag { name: "dig across the seam, dragged back".into(), width: WIDTH, kind: DesignateKind::Dig, a: [2, 40, 104], b: [509, 40, 100], layer: Layer::Top, face: up, edit: "edit_designate_seam.json".into() },
+        drag("dig across the seam, dragged back", RING, DesignateKind::Dig, [2, 40, 104], [509, 40, 100], Layer::Top, up, "edit_designate_seam.json"),
         // An elevated face: a cliff's top at y 72, a slice at the picked height.
-        Drag { name: "dig a slice on an elevated face".into(), width: WIDTH, kind: DesignateKind::Dig, a: [200, 72, 60], b: [205, 72, 58], layer: Layer::Slice, face: up, edit: "edit_designate_elevated.json".into() },
+        drag("dig a slice on an elevated face", RING, DesignateKind::Dig, [200, 72, 60], [205, 72, 58], Layer::Slice, up, "edit_designate_elevated.json"),
         // A side face picked (its normal +x): a strip along the wall at the picked height.
-        Drag { name: "gather on a side face".into(), width: WIDTH, kind: DesignateKind::Gather, a: [130, 52, 20], b: [130, 52, 24], layer: Layer::Slice, face: [1, 0, 0], edit: "edit_designate_side.json".into() },
+        drag("gather on a side face", RING, DesignateKind::Gather, [130, 52, 20], [130, 52, 24], Layer::Slice, [1, 0, 0], "edit_designate_side.json"),
         // One click: a box of one cell.
-        Drag { name: "fell by a click".into(), width: WIDTH, kind: DesignateKind::Fell, a: [77, 33, 41], b: [77, 33, 41], layer: Layer::Top, face: up, edit: "edit_designate_click.json".into() },
+        drag("fell by a click", RING, DesignateKind::Fell, [77, 33, 41], [77, 33, 41], Layer::Top, up, "edit_designate_click.json"),
+        // A torus: across the z seam, from z 509 to z 2 the short way, one box z [509, 6].
+        drag("dig across the z seam on a torus", TORUS, DesignateKind::Dig, [100, 40, 509], [104, 40, 2], Layer::Top, up, "edit_designate_z_seam.json"),
+        // The same box dragged the other way.
+        drag("dig across the z seam on a torus, dragged back", TORUS, DesignateKind::Dig, [104, 40, 2], [100, 40, 509], Layer::Top, up, "edit_designate_z_seam.json"),
+        // Across the corner: both seams at once, one box x [510, 4], z [509, 5].
+        drag("dig across the corner on a torus", TORUS, DesignateKind::Dig, [510, 40, 509], [1, 40, 1], Layer::Top, up, "edit_designate_corner.json"),
+        // The ring's long way is the torus's short way: z 2 to z 104 on a torus is z [2, 103] still.
+        drag("dig a long box on a torus", TORUS, DesignateKind::Dig, [30, 40, 104], [33, 40, 2], Layer::Top, up, "edit_designate_torus_long.json"),
     ];
     for d in &drags {
-        write(&dir, &d.edit, &designate(d.kind, d.a, d.b, d.layer, d.face))?;
+        let wrap = Wrap { width: d.width as u32, depth: d.depth as u32, wrap_z: d.wrap_z };
+        write(&dir, &d.edit, &designate(wrap, d.kind, d.a, d.b, d.layer, d.face))?;
     }
-    let seam = designate(DesignateKind::Dig, [509, 40, 100], [2, 40, 104], Layer::Top, up);
+    let seam = designate(RING, DesignateKind::Dig, [509, 40, 100], [2, 40, 104], Layer::Top, up);
     let ColonyEdit::Designate { bounds, .. } = &seam.colony else { unreachable!() };
-    anyhow::ensure!(bounds.x == [509, 6], "the seam box is {:?}", bounds.x);
-    anyhow::ensure!(bounds.columns(WIDTH as u32).iter().any(|&(x, _)| x == 0), "the seam box covers x 0");
+    anyhow::ensure!(bounds.x == [509, 6] && bounds.z == [100, 5], "the seam box is {bounds:?}");
+    anyhow::ensure!(bounds.columns(RING).iter().any(|&(x, _)| x == 0), "the seam box covers x 0");
+    let corner = designate(TORUS, DesignateKind::Dig, [510, 40, 509], [1, 40, 1], Layer::Top, up);
+    let ColonyEdit::Designate { bounds, .. } = &corner.colony else { unreachable!() };
+    anyhow::ensure!(bounds.x == [510, 4] && bounds.z == [509, 5], "the corner box is {bounds:?}");
+    anyhow::ensure!(bounds.columns(TORUS).contains(&(0, 0)) && bounds.columns(TORUS).len() == 20, "the corner box covers (0, 0) once in 20 columns");
     write(&dir, "drags.json", &drags)?;
 
     // The other edits.
@@ -94,7 +127,7 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: Some(6) } })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
     // ORDERS-SIM-A: a drag with dots set, and the wheel on an order.
-    write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 41] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;
+    write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 1] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;
     write(&dir, "edit_priority.json", &EditEnvelope { colony: ColonyEdit::Priority { id: 58, dots: 5 } })?;
 
     // Brush strokes: canonical picked cells in stroke order, without repeats.

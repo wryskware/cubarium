@@ -173,6 +173,16 @@ impl CoreCamera {
         shift
     }
 
+    /// [`Self::wrap`]'s twin in z on a torus `depth` voxels round (WRAP-APP): keep the focus on
+    /// the first lap in z too, as the torus's laps expect (`mesh_core::laps_2d`); the shift
+    /// applied to z. Never called on a ring, whose z has walls.
+    pub fn wrap_depth(&mut self, depth: u32) -> f32 {
+        let d = depth.max(1) as f32;
+        let shift = (self.focus[2] / d).floor() * d;
+        self.focus[2] -= shift;
+        shift
+    }
+
     /// The picture's height at the focus, voxels.
     pub fn picture_height(&self) -> f32 {
         match self.projection {

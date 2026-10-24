@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cubarium_observatory::Snapshot;
+use cubarium_voxel::WrapM;
 use cubarium_voxel_flora::Flora;
 use serde::{Deserialize, Serialize};
 
@@ -76,10 +77,11 @@ impl WatchConfig {
     }
 }
 
-/// Metre bounds, lower inclusive and upper exclusive. Only x wraps around the ring.
-/// Write a seam-crossing box with x extending past `width * voxel_m`, for example
-/// `[ring - 0.5, ring + 0.5)`, or with normalised `max.x < min.x`.
-/// An x span of at least one ring covers all x; y and z always require min < max.
+/// Metre bounds, lower inclusive and upper exclusive. x wraps around the ring, and z too on a
+/// torus (WRAP-APP). Write a seam-crossing box with x extending past `width * voxel_m`, for
+/// example `[ring - 0.5, ring + 0.5)`, or with normalised `max.x < min.x`; on a torus z crosses
+/// its seam the first way (`[depth_m - 0.5, depth_m + 0.5)`). A span of at least one lap covers
+/// the whole axis; y and z always require min < max.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchBox {
@@ -97,17 +99,20 @@ impl PatchBox {
             Err("box wants finite, distinct x bounds and min < max on y and z, in metres".into())
         }
     }
-    fn contains(&self, p: [f64; 3], ring: f64) -> bool {
-        let x = p[0].rem_euclid(ring);
-        let min = self.min[0].rem_euclid(ring);
-        let max = self.max[0].rem_euclid(ring);
-        let in_x = (self.max[0] - self.min[0]).abs() >= ring
-            || if min < max {
-                x >= min && x < max
-            } else {
-                x >= min || x < max
-            };
-        in_x && (1..3).all(|i| p[i] >= self.min[i] && p[i] < self.max[i])
+    /// Whether `p` (metres) is inside, on the world `wrap` (x always wraps; z on a torus).
+    fn contains(&self, p: [f64; 3], wrap: impl Into<WrapM>) -> bool {
+        let wrap = wrap.into();
+        let on = |i: usize, period: f64| {
+            if !(period > 0.0) {
+                return p[i] >= self.min[i] && p[i] < self.max[i];
+            }
+            let v = p[i].rem_euclid(period);
+            let min = self.min[i].rem_euclid(period);
+            let max = self.max[i].rem_euclid(period);
+            (self.max[i] - self.min[i]).abs() >= period
+                || if min < max { v >= min && v < max } else { v >= min || v < max }
+        };
+        on(0, wrap.x_m) && on(2, wrap.z_m) && p[1] >= self.min[1] && p[1] < self.max[1]
     }
 }
 
@@ -184,7 +189,7 @@ pub struct WatchRow {
 }
 impl WatchRow {
     fn sample(s: &Snapshot, plants: &[PlantSite], bounds: PatchBox) -> Self {
-        let ring = f64::from(s.summary.width) * s.summary.voxel_m;
+        let ring = s.summary.wrap_m();
         let mut row = Self {
             sim_s: s.clock.sim_elapsed_s,
             ..Self::default()

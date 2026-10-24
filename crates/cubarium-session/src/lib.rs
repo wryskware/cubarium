@@ -45,7 +45,8 @@ pub use params::{SimParams, VitalsConfig, WorldSpec};
 pub use hook::{HookClock, LoopHook};
 pub use founding::FoundingInfo;
 pub use session::{
-    CandidateInfo, CandidateSource, Notice, Prepared, Session, SessionOptions, SessionStop, Status, prepare_loaded, prepare_new,
+    CandidateInfo, CandidateSource, LoopStage, LoopStages, Notice, Prepared, Session, SessionOptions, SessionStop, Status, colony_edit_value,
+    prepare_loaded, prepare_new,
 };
 pub use replies::{Lost, Reply};
 pub use store::{LoadError, SaveMeta, SlotInfo};
