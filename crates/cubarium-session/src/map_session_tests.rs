@@ -57,32 +57,6 @@ fn tiny() -> Prepared {
 }
 
 #[test]
-fn editor_hook_marks_install_and_period_and_clears_for_a_living_world() {
-    struct Hook(Arc<Mutex<Vec<HookClock>>>);
-    impl LoopHook for Hook {
-        fn installed(&mut self, _: &World, _: &Flora, _: &Fauna, clock: HookClock) {
-            self.0.lock().unwrap().push(clock);
-        }
-        fn period(&mut self, _: &World, _: &Flora, _: &Fauna, _: bool, clock: HookClock) {
-            self.0.lock().unwrap().push(clock);
-        }
-    }
-    let s = session();
-    let (out, _reader) = mpsc::channel();
-    let mut host = Loop::new(SessionOptions { feed: false, ..Default::default() }, out, s.shared.clone());
-    let clocks = Arc::new(Mutex::new(Vec::new()));
-    host.hook = Some(Box::new(Hook(clocks.clone())));
-    host.install_mode(tiny(), 0, None, true);
-    host.call_hook(0);
-    // A paused living world is still gameplay, so its original haze must be kept.
-    host.install_mode(tiny(), 0, None, false);
-    host.call_hook(0);
-    let clocks = clocks.lock().unwrap();
-    assert_eq!(clocks.iter().map(|c| c.editor).collect::<Vec<_>>(), [true, true, false, false]);
-    assert!(clocks.iter().all(|c| c.paused));
-}
-
-#[test]
 fn editor_install_pauses_both_clocks_keeps_outlet_and_has_no_home() {
     let s = session();
     let (out, _reader) = mpsc::channel();

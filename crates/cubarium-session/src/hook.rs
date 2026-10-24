@@ -23,8 +23,6 @@ pub struct HookClock {
     /// The run's speed (1 is 20 ticks a second).
     pub speed: f64,
     pub paused: bool,
-    /// A dry map installed for editing, rather than a living world (even if paused).
-    pub editor: bool,
 }
 
 /// Called on the session's loop thread. Every call gets the layers as they stand.
