@@ -186,15 +186,43 @@ pub fn prepare_water(
     }
 }
 
-/// **Who is placed** by [`place_life`]. Authored intent (hand placements, designated dens:
-/// map editor checkpoint 3) joins this; today only the automatic founding is implemented.
+/// **Who is placed** by [`place_life`] (map editor plan §4): the founding table, nobody,
+/// or a map's authored entries ([`super::intent`]).
 #[non_exhaustive]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Population {
     /// The founding table: founder counts scaled to the land, placed and judged as New
     /// world founds them.
     #[default]
     Automatic,
+    /// No life: the world founds bare.
+    None,
+    /// Exactly these entries, through the real placement checks; no others are placed
+    /// (filling around them is checkpoint 3).
+    Authored(Box<super::intent::PopulationIntent>),
+}
+
+impl Population {
+    /// The population a map's `population_intent` asks for: its `mode`, its entries for
+    /// [`Population::Authored`]. A map without one founds by the table, as before intent
+    /// existed. Refused by name when it does not parse or its `P#` does not match.
+    pub fn of_map(meta: &cubarium_voxel::map::MapMeta) -> Result<Population, String> {
+        let Some(value) = meta.population_intent.as_ref().filter(|v| !v.is_null()) else {
+            return Ok(Population::Automatic);
+        };
+        let intent = super::intent::parse(value)?;
+        if let Some(want) = &meta.population_digest {
+            let got = super::intent::digest(&intent);
+            if &got != want {
+                return Err(format!("population_digest mismatch: the map says {want}, its intent digests to {got}"));
+            }
+        }
+        Ok(match intent.mode {
+            super::intent::Mode::None => Population::None,
+            super::intent::Mode::Automatic => Population::Automatic,
+            super::intent::Mode::Authored => Population::Authored(Box::new(intent)),
+        })
+    }
 }
 
 /// **Stage P: place life on prepared water.** Up to `tries` placements, each on a clone of
@@ -223,6 +251,13 @@ pub fn place_life(
 }
 
 /// [`place_life`] with the verdict `accept` in place of the acceptance check.
+///
+/// The verdict judges the automatic population only. [`Population::None`] founds the world
+/// bare. [`Population::Authored`] places its entries once on a clone of `world`
+/// ([`super::intent::apply`]) and is always [`TerrainFounding::Founded`]: authored life is
+/// the author's, and the checks flag its problems rather than refuse it (Wrysk's call 1).
+/// Its refused entries are listed in [`FoundedTerrain::refused`], and the acceptance check
+/// on what was placed is in [`habitat::Seeded::acceptance`].
 #[allow(clippy::too_many_arguments)]
 pub fn place_life_judged(
     world: &World,
@@ -234,8 +269,22 @@ pub fn place_life_judged(
     watcher: &dyn FoundingWatch,
     accept: impl Fn(&habitat::Seeded) -> bool,
 ) -> TerrainFounding {
+    let seed = world.config().seed;
     match population {
         Population::Automatic => {}
+        Population::None => {
+            let (flora, fauna) = layers.layers();
+            return TerrainFounding::Founded(Box::new(FoundedTerrain {
+                world: world.clone(),
+                flora,
+                fauna,
+                seeded: habitat::Seeded::default(),
+                seed,
+                placement_seed: seed,
+                refused: Vec::new(),
+            }));
+        }
+        Population::Authored(intent) => return place_authored(world, intent, layers, watcher),
     }
     let standing;
     let pre = if world.water_digest() == prepared.revision {
@@ -244,7 +293,6 @@ pub fn place_life_judged(
         standing = PreRoll::from_standing(world);
         &standing
     };
-    let seed = world.config().seed;
     let clock = habitat::FoundingClock::new(watcher);
     clock.attempt(0, tries.max(1), seed);
     let Some((batch, accepted, rejection, attempts)) = super::place_settled(
@@ -261,6 +309,43 @@ pub fn place_life_judged(
     };
     clock.report(seed, attempts);
     outcome(batch, accepted, rejection)
+}
+
+/// [`Population::Authored`]'s placement (see [`place_life_judged`]).
+fn place_authored(
+    world: &World,
+    intent: &super::intent::PopulationIntent,
+    layers: &LayerConfig,
+    watcher: &dyn FoundingWatch,
+) -> TerrainFounding {
+    let seed = world.config().seed;
+    watcher.attempt(0, 1, seed);
+    let Ok(applied) = super::intent::apply(world.clone(), layers, intent, watcher) else {
+        return TerrainFounding::Cancelled;
+    };
+    let super::intent::Applied { world, flora, fauna, refused, .. } = applied;
+    let mut seeded = habitat::Seeded {
+        stands: flora.view().stands.len(),
+        ..habitat::Seeded::default()
+    };
+    for a in fauna.view().animals {
+        if let Some(f) = a.founder {
+            seeded.founders[f.index()] += 1;
+        }
+    }
+    seeded.wanted = seeded.founders;
+    watcher.accepting();
+    seeded.acceptance = habitat::accept(&world, &flora, &fauna, seeded.wanted);
+    watcher.judged();
+    TerrainFounding::Founded(Box::new(FoundedTerrain {
+        world,
+        flora,
+        fauna,
+        seeded,
+        seed,
+        placement_seed: seed,
+        refused: refused.iter().map(|r| format!("{} {}: {}", r.kind, r.id, r.reason)).collect(),
+    }))
 }
 
 fn outcome(
@@ -294,6 +379,8 @@ pub enum MapRefusal {
     Load(String),
     /// Its water could not be prepared.
     Water(WaterRefusal),
+    /// Its `population_intent` did not parse or match its `P#`.
+    Population(String),
 }
 
 impl std::fmt::Display for MapRefusal {
@@ -301,6 +388,7 @@ impl std::fmt::Display for MapRefusal {
         match self {
             Self::Load(why) => write!(f, "the map could not be loaded: {why}"),
             Self::Water(why) => write!(f, "the map's water could not be prepared: {why}"),
+            Self::Population(why) => write!(f, "the map's population could not be read: {why}"),
         }
     }
 }
@@ -326,6 +414,63 @@ pub fn found_map(
         cubarium_voxel::map::load_map(dir).map_err(|e| MapRefusal::Load(format!("{e:#}")))?;
     if meta.water_intent.is_some() {
         return found_map_water(dir, meta, world, layers, founder_counts, tries, watcher);
+    }
+    found_loaded_map(meta, world, layers, founder_counts, tries, watcher)
+}
+
+/// The warnings an `authored` population's founding says: entries the real checks refused,
+/// and the founding extras a re-apply cannot place (map editor 2 contract §6 item 3).
+fn population_warnings(outcome: &TerrainFounding, population: &Population) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let (TerrainFounding::Founded(f), Population::Authored(intent)) = (outcome, population) {
+        if !f.refused.is_empty() {
+            warnings.push(format!(
+                "cubarium voxel: {} of the map's {} placeable entries were refused: {}",
+                f.refused.len(),
+                intent.placeable(),
+                f.refused.join("; ")
+            ));
+        }
+        if !intent.extras.is_empty() {
+            warnings.push(format!(
+                "cubarium voxel: the map's life is re-applied approximately: {} founding extras \
+                 (logs, litter, film, seed banks, vines, larvae) are not placed",
+                intent.extras.len()
+            ));
+        }
+    }
+    warnings
+}
+
+/// [`found_map`] on a map already read, with no water intent: its population branch. The
+/// map's `mode` ([`Population::of_map`]) picks it: `automatic` (or no intent) founds by the
+/// table through the founding loop's gates, as New world does; `none` and `authored` prepare
+/// the water and place nothing, or exactly the entries ([`place_life`]), with refused entries
+/// and an approximate re-apply said as warnings.
+fn found_loaded_map(
+    meta: cubarium_voxel::map::MapMeta,
+    world: World,
+    layers: &LayerConfig,
+    founder_counts: [usize; Founder::COUNT],
+    tries: usize,
+    watcher: &dyn FoundingWatch,
+) -> Result<MapFounding, MapRefusal> {
+    let population = Population::of_map(&meta).map_err(MapRefusal::Population)?;
+    if !matches!(population, Population::Automatic) {
+        let mut world = world;
+        let prepared = match prepare_water(&mut world, &WaterInputs::default(), watcher) {
+            Ok(prepared) => prepared,
+            Err(WaterRefusal::Cancelled) => {
+                return Ok(MapFounding { meta, outcome: TerrainFounding::Cancelled, warnings: Vec::new() });
+            }
+            Err(why) => return Err(MapRefusal::Water(why)),
+        };
+        let outcome = place_life(&world, &prepared, &population, layers, founder_counts, tries, watcher);
+        let warnings = population_warnings(&outcome, &population);
+        for w in &warnings {
+            eprintln!("{w}");
+        }
+        return Ok(MapFounding { meta, outcome, warnings });
     }
     let seed = world.config().seed;
     let mut map = Some(world);
@@ -370,6 +515,7 @@ fn found_map_water(
     tries: usize,
     watcher: &dyn FoundingWatch,
 ) -> Result<MapFounding, MapRefusal> {
+    let population = Population::of_map(&meta).map_err(MapRefusal::Population)?;
     let mut warnings = Vec::new();
     let (world, prepared) = match cubarium_voxel::map::load_water(dir, &meta, &world)
         .map_err(|e| MapRefusal::Load(format!("{e:#}")))?
@@ -407,15 +553,12 @@ fn found_map_water(
             (world, prepared)
         }
     };
-    let outcome = place_life(
-        &world,
-        &prepared,
-        &Population::Automatic,
-        layers,
-        founder_counts,
-        tries,
-        watcher,
-    );
+    let outcome = place_life(&world, &prepared, &population, layers, founder_counts, tries, watcher);
+    let more = population_warnings(&outcome, &population);
+    for w in &more {
+        eprintln!("{w}");
+    }
+    warnings.extend(more);
     Ok(MapFounding {
         meta,
         outcome,
@@ -561,6 +704,39 @@ mod tests {
                 stores,
                 "{what}: the prepared world is untouched"
             );
+        }
+    }
+
+    /// A map whose mode is `none` founds its water and places nothing.
+    #[test]
+    fn a_map_with_mode_none_places_nothing() {
+        let cfg = ring(6, WaterPreroll::Direct);
+        let dry = World::dry(cfg.clone()).unwrap();
+        let mut meta = cubarium_voxel::map::MapMeta::new("bare", &dry);
+        let intent = crate::found::intent::PopulationIntent::default();
+        assert_eq!(intent.mode, crate::found::intent::Mode::None);
+        meta.population_intent = Some(serde_json::to_value(&intent).unwrap());
+        meta.population_digest = Some(crate::found::intent::digest(&intent));
+        let founded = found_loaded_map(meta, dry, &layers(&cfg), [1; Founder::COUNT], 2, &())
+            .expect("the map founds");
+        let TerrainFounding::Founded(f) = founded.outcome else { panic!("a bare map founds") };
+        assert!(f.flora.view().stands.is_empty() && f.flora.view().field.is_empty());
+        assert!(f.fauna.view().animals.is_empty() && f.fauna.view().clutches.is_empty());
+        assert!(f.world.view().total_water_m3() > 0.0, "its water was prepared");
+    }
+
+    /// A population digest that does not match its intent is refused by name.
+    #[test]
+    fn a_map_whose_population_digest_differs_is_refused() {
+        let cfg = ring(6, WaterPreroll::Direct);
+        let dry = World::dry(cfg.clone()).unwrap();
+        let mut meta = cubarium_voxel::map::MapMeta::new("bare", &dry);
+        meta.population_intent =
+            Some(serde_json::to_value(crate::found::intent::PopulationIntent::default()).unwrap());
+        meta.population_digest = Some("0".repeat(64));
+        match found_loaded_map(meta, dry, &layers(&cfg), [1; Founder::COUNT], 2, &()) {
+            Err(MapRefusal::Population(why)) => assert!(why.contains("population_digest"), "{why}"),
+            _ => panic!("a mismatched P# is refused"),
         }
     }
 

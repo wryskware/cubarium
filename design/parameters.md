@@ -8050,6 +8050,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `mode_scenes.carcass_organic` | 0.5 | kg | (0, inf) | BRAIN-NEXT mode scenes: the carcass's organic matter (feed, give way; the groom scene's host's meal) |
 | `mode_scenes.big_distance_m` | 1.0 | m | [0, inf) | BRAIN-NEXT mode scenes: carcass to the Veilhound standing by it (give way) |
 
+**`map_life.*`** (map editor: the check worker's timings and Populate; session settings)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `map_life.checks_background_debounce_ms` | 1500 | ms | [0, inf) | map editor: quiet time after the last edit before the background checks start by themselves |
+| `map_life.checks_debounce_ms` | 250 | ms | [0, inf) | map editor: quiet time after the last edit before the quick checks run |
+| `map_life.populate_tries` | 3 | count | [1, inf) | map editor: placement tries Populate makes on the editor's water |
+
 **`light.*`** (presentation distance haze; `[light]` in the desktop config)
 
 | path | value | unit | range | what |

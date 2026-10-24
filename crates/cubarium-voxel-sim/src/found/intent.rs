@@ -1,0 +1,678 @@
+//! **Population intent** (map editor plan §4, contract
+//! `design/handoffs/map-editor-2-contract-2026-10-24.md` §2 and §4): the life a map asks for,
+//! as entries with **editor IDs** that never change and are never reused.
+//!
+//! - [`freeze`] writes a founded world's life as entries: every stand, ground-cover patch,
+//!   body, egg and pack den, and as `extras` everything no edit op can place (logs, litter,
+//!   glassfilm, seed banks, latticevines, larvae).
+//! - [`apply`] places the entries on a world through the real placement checks
+//!   ([`crate::edit::Edit`]). A refused entry is reported and **stays** in the intent.
+//! - [`digest`] is the map's `P#`; [`parse`] reads a map's `population_intent`.
+//!
+//! A re-apply is approximate: the edit API offers three plant stages and three body stages,
+//! so a grown size is placed at the nearest one (a plant with its wood fraction is painted
+//! exactly when the site takes a grown plant), and the extras are not placed at all.
+
+use std::collections::BTreeMap;
+
+use cubarium_voxel::World;
+use cubarium_voxel_fauna::{BodySpec, BodyStage, Fauna, Founder, Group, MobilityMode, Placed};
+use cubarium_voxel_flora::{Flora, PlantPlaced, PlantStage, Site, Species};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::LayerConfig;
+use super::checks::Cancelled;
+use crate::edit::{At, Cover, Edit};
+use crate::habitat::{FoundingPhase, FoundingWatch};
+
+/// The schema version [`parse`] reads and [`freeze`] writes.
+pub const VERSION: u32 = 1;
+
+/// The digest's domain prefix (contract §4).
+const DIGEST_DOMAIN: &[u8] = b"cubarium-map-population-v1\0";
+
+/// How a map gets its life (plan §4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// No life.
+    #[default]
+    None,
+    /// The founding table places it, as New world does.
+    Automatic,
+    /// The entries place it.
+    Authored,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::None => "none",
+            Mode::Automatic => "automatic",
+            Mode::Authored => "authored",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Mode> {
+        [Mode::None, Mode::Automatic, Mode::Authored].into_iter().find(|m| m.name() == s)
+    }
+}
+
+/// Where a frozen population came from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub placement_seed: u64,
+    pub terrain_digest: Option<String>,
+    pub water_digest: Option<String>,
+    pub tick: u64,
+}
+
+/// A pack's den: its `id` is the pack's editor ID, which members name as `pack`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DenEntry {
+    pub id: u64,
+    pub lineage: String,
+    pub face: [u32; 3],
+}
+
+/// The stage a body entry is placed at ([`BodyStage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimalStage {
+    Adult,
+    Juvenile,
+    Egg,
+    Rider,
+}
+
+impl AnimalStage {
+    fn body_stage(self) -> BodyStage {
+        match self {
+            AnimalStage::Adult => BodyStage::Adult,
+            AnimalStage::Juvenile => BodyStage::Juvenile,
+            AnimalStage::Egg => BodyStage::Egg,
+            AnimalStage::Rider => BodyStage::Rider,
+        }
+    }
+}
+
+/// Where a body entry stands: a support face, or (a flyer) a point in the air, metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimalAt {
+    Face([u32; 3]),
+    Aloft([f64; 3]),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimalEntry {
+    pub id: u64,
+    pub lineage: String,
+    pub stage: AnimalStage,
+    pub at: AnimalAt,
+    pub heading_rad: f64,
+    pub fullness: Option<f64>,
+    /// The editor ID of the den whose pack it belongs to.
+    pub pack: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlantEntry {
+    pub id: u64,
+    pub species: String,
+    pub face: [u32; 3],
+    pub stage: PlantStage,
+    /// Its wood as a share of the species' `wood_max`, when known.
+    pub wood_frac: Option<f64>,
+}
+
+/// A painted ground-cover patch: `amount` of the species' `wood_max` on each face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoverEntry {
+    pub id: u64,
+    pub species: String,
+    pub faces: Vec<[u32; 3]>,
+    pub amount: f64,
+}
+
+/// Something the founding seeded that no edit op places, kept so it is counted and seen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extra {
+    pub id: u64,
+    pub kind: String,
+    pub face: [u32; 3],
+    #[serde(flatten)]
+    pub more: BTreeMap<String, serde_json::Value>,
+}
+
+/// **A map's population intent** (contract §4's schema).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PopulationIntent {
+    pub version: u32,
+    pub mode: Mode,
+    /// The next editor ID to hand out; every entry's is below it.
+    pub next_id: u64,
+    #[serde(default)]
+    pub counts: Option<BTreeMap<String, usize>>,
+    #[serde(default)]
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub dens: Vec<DenEntry>,
+    #[serde(default)]
+    pub animals: Vec<AnimalEntry>,
+    #[serde(default)]
+    pub plants: Vec<PlantEntry>,
+    #[serde(default)]
+    pub cover: Vec<CoverEntry>,
+    #[serde(default)]
+    pub extras: Vec<Extra>,
+}
+
+impl Default for PopulationIntent {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            mode: Mode::None,
+            next_id: 1,
+            counts: None,
+            source: None,
+            dens: Vec::new(),
+            animals: Vec::new(),
+            plants: Vec::new(),
+            cover: Vec::new(),
+            extras: Vec::new(),
+        }
+    }
+}
+
+/// Entries of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct EntryCounts {
+    pub plants: usize,
+    pub animals: usize,
+    pub dens: usize,
+    pub cover: usize,
+    pub extras: usize,
+}
+
+impl PopulationIntent {
+    pub fn entries(&self) -> EntryCounts {
+        EntryCounts {
+            plants: self.plants.len(),
+            animals: self.animals.len(),
+            dens: self.dens.len(),
+            cover: self.cover.len(),
+            extras: self.extras.len(),
+        }
+    }
+
+    /// Whether it holds any entry (extras included).
+    pub fn has_entries(&self) -> bool {
+        let e = self.entries();
+        e.plants + e.animals + e.dens + e.cover + e.extras > 0
+    }
+
+    /// The entries that [`apply`] places (extras are not).
+    pub fn placeable(&self) -> usize {
+        self.plants.len() + self.animals.len() + self.dens.len() + self.cover.len()
+    }
+
+    /// Every entry removed, `next_id` kept so no ID is reused.
+    pub fn clear_entries(&mut self) {
+        self.dens.clear();
+        self.animals.clear();
+        self.plants.clear();
+        self.cover.clear();
+        self.extras.clear();
+    }
+}
+
+/// A lineage by its code name ([`Founder::name`]).
+pub fn lineage(name: &str) -> Option<Founder> {
+    Founder::ALL.into_iter().find(|f| f.name() == name)
+}
+
+/// A plant species by its code name ([`Species::name`]).
+pub fn species(name: &str) -> Option<Species> {
+    Species::ALL.into_iter().find(|s| s.name() == name)
+}
+
+fn face(s: Site) -> [u32; 3] {
+    [s.x, s.y, s.z]
+}
+
+fn site([x, y, z]: [u32; 3]) -> Site {
+    Site { x, y, z }
+}
+
+/// **Freeze a world's life into intent**: every pack den, body, egg, stand and ground-cover
+/// patch as an entry with a new editor ID from `next_id` (which is advanced; IDs start at 1),
+/// and what no edit op places as `extras`. Mode [`Mode::Authored`]; no counts or source (the
+/// caller knows them). Reads only.
+pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) -> PopulationIntent {
+    let _ = world;
+    *next_id = (*next_id).max(1);
+    let mut take = || {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    let mut out = PopulationIntent { mode: Mode::Authored, ..PopulationIntent::default() };
+    let fv = fauna.view();
+    let cfg = fauna.config();
+    let mut packs: BTreeMap<u64, u64> = BTreeMap::new();
+    for p in fauna.packs() {
+        let id = take();
+        packs.insert(p.id, id);
+        out.dens.push(DenEntry { id, lineage: p.lineage.name().into(), face: face(p.den) });
+    }
+    for a in fv.animals {
+        let Some(founder) = a.founder else {
+            out.extras.push(Extra {
+                id: take(),
+                kind: "animal".into(),
+                face: face(a.site),
+                more: BTreeMap::from([("species".into(), a.species.name().into())]),
+            });
+            continue;
+        };
+        let core = cfg.founder(founder).core;
+        let stage = if a.attached.is_some() {
+            AnimalStage::Rider
+        } else if a.body >= core.birth_body {
+            AnimalStage::Adult
+        } else {
+            AnimalStage::Juvenile
+        };
+        let at = match a.mobility.mode {
+            MobilityMode::Fly | MobilityMode::Glide => AnimalAt::Aloft([a.pose.x, a.pose.y_m, a.pose.z]),
+            _ => AnimalAt::Face(face(a.site)),
+        };
+        let cap = core.reserve_of(a.body);
+        let fullness = (cap > 0.0).then(|| a.reserve / cap).filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+        out.animals.push(AnimalEntry {
+            id: take(),
+            lineage: founder.name().into(),
+            stage,
+            at,
+            heading_rad: if a.pose.heading_rad.is_finite() { a.pose.heading_rad } else { 0.0 },
+            fullness,
+            pack: a.pack.and_then(|m| packs.get(&m.pack).copied()),
+        });
+    }
+    for c in fv.clutches {
+        for _ in 0..c.count {
+            out.animals.push(AnimalEntry {
+                id: take(),
+                lineage: c.lineage.name().into(),
+                stage: AnimalStage::Egg,
+                at: AnimalAt::Face(face(c.site)),
+                heading_rad: 0.0,
+                fullness: None,
+                pack: None,
+            });
+        }
+    }
+    let flv = flora.view();
+    for s in flv.stands {
+        let wood_max = flv.config.species(s.species).wood_max;
+        out.plants.push(PlantEntry {
+            id: take(),
+            species: s.species.name().into(),
+            face: face(s.site),
+            stage: if s.profile_stage >= 1 { PlantStage::Mature } else { PlantStage::Seedling },
+            wood_frac: (wood_max > 0.0).then(|| s.wood / wood_max).filter(|f| f.is_finite()),
+        });
+    }
+    // Ground cover: one patch per species and amount, faces in field order.
+    let mut patches: BTreeMap<(usize, u64), Vec<[u32; 3]>> = BTreeMap::new();
+    for cell in flv.field.cells() {
+        for st in &cell.stocks {
+            let wood_max = flv.config.species(st.species).wood_max;
+            let area = st.cover * f64::from(cell.faces);
+            let amount = if wood_max > 0.0 && area > 0.0 { st.wood / area / wood_max } else { 0.0 };
+            patches.entry((st.species.index(), amount.to_bits())).or_default().push(face(cell.site));
+        }
+    }
+    for ((sp, bits), faces) in patches {
+        out.cover.push(CoverEntry {
+            id: take(),
+            species: Species::ALL[sp].name().into(),
+            faces,
+            amount: f64::from_bits(bits),
+        });
+    }
+    // The extras: everything on the ground no edit op lays.
+    let num = |v: f64| serde_json::json!(v);
+    for g in flv.ground {
+        for (kind, amount) in [("log", g.dead_wood), ("litter", g.litter), ("glassfilm", g.film)] {
+            if amount > 0.0 {
+                out.extras.push(Extra {
+                    id: take(),
+                    kind: kind.into(),
+                    face: face(g.site),
+                    more: BTreeMap::from([("amount".into(), num(amount))]),
+                });
+            }
+        }
+        if !g.seeds.is_empty() {
+            let mut names: Vec<&str> = g.seeds.iter().map(|c| c.species.name()).collect();
+            names.sort_unstable();
+            names.dedup();
+            out.extras.push(Extra {
+                id: take(),
+                kind: "seed_bank".into(),
+                face: face(g.site),
+                more: BTreeMap::from([("species".into(), serde_json::json!(names))]),
+            });
+        }
+    }
+    for sd in flv.field.seeds() {
+        out.extras.push(Extra {
+            id: take(),
+            kind: "field_seed".into(),
+            face: face(sd.site),
+            more: BTreeMap::from([("species".into(), sd.species.name().into())]),
+        });
+    }
+    let mut vine_faces: BTreeMap<u64, usize> = BTreeMap::new();
+    for f in flv.cover.iter() {
+        *vine_faces.entry(f.owner).or_default() += 1;
+    }
+    for v in flv.cover.vines() {
+        let n = vine_faces.get(&v.id).copied().unwrap_or(0);
+        out.extras.push(Extra {
+            id: take(),
+            kind: "vine".into(),
+            face: face(v.root),
+            more: BTreeMap::from([("faces".into(), serde_json::json!(n))]),
+        });
+    }
+    for (host, _) in fv.larvae.hosts() {
+        let at = match *host {
+            cubarium_voxel_fauna::larva::LarvaHost::Stand(id) => flv.stands.iter().find(|s| s.id == id).map(|s| s.site),
+            cubarium_voxel_fauna::larva::LarvaHost::Vine(id) => flv.cover.vine(id).map(|v| v.root),
+        };
+        if let Some(at) = at {
+            out.extras.push(Extra { id: take(), kind: "larvae".into(), face: face(at), more: BTreeMap::new() });
+        }
+    }
+    out.next_id = *next_id;
+    out
+}
+
+/// What an editor ID was placed as in this world. Never saved: runtime IDs differ between
+/// foundings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RuntimeId {
+    Plant(u64),
+    /// A seed planted in the face's bank.
+    Seeds(Site),
+    /// The stands a cover patch painted.
+    Cover(Vec<u64>),
+    /// A den's pack.
+    Pack(u64),
+    Animal(u64),
+    /// Eggs laid on a face.
+    Eggs(Site),
+}
+
+/// An entry the placement checks refused; it stays in the intent.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Refusal {
+    pub id: u64,
+    pub kind: &'static str,
+    pub reason: String,
+}
+
+/// What [`apply`] made.
+pub struct Applied {
+    pub world: World,
+    pub flora: Flora,
+    pub fauna: Fauna,
+    pub ids: BTreeMap<u64, RuntimeId>,
+    pub refused: Vec<Refusal>,
+    /// Entries placed at the nearest stage the edit API offers, not as recorded.
+    pub approximate: usize,
+}
+
+impl Applied {
+    /// The entries placed.
+    pub fn applied(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// **Place `intent`'s entries on `world`**, on fresh layers of `layers`, through the edit
+/// API's checks: plants and cover first, then each den as a [`Group::New`] placement of an
+/// adult member of its pack (moved on to its own spot after), the other bodies with
+/// [`Group::Join`] of their den's pack, eggs, and riders last (they need their hosts).
+/// Nothing is placed for `extras`. The world is moved in and handed back unchanged.
+/// `watcher` hears [`FoundingPhase::Placing`] with the entries done, and may stop it.
+pub fn apply(
+    world: World,
+    layers: &LayerConfig,
+    intent: &PopulationIntent,
+    watcher: &dyn FoundingWatch,
+) -> Result<Applied, Cancelled> {
+    let (mut flora, mut fauna) = layers.layers();
+    crate::habitat::install_heuristics(&mut fauna);
+    let mut ids = BTreeMap::new();
+    let mut refused = Vec::new();
+    let mut approximate = 0;
+    let mut done = 0u32;
+    let step = |done: &mut u32| -> Result<(), Cancelled> {
+        watcher.progress(FoundingPhase::Placing, *done);
+        *done += 1;
+        if watcher.go_on() { Ok(()) } else { Err(Cancelled) }
+    };
+    {
+        let mut e = Edit::new(&world, &mut flora, &mut fauna);
+        for p in &intent.plants {
+            step(&mut done)?;
+            let Some(sp) = species(&p.species) else {
+                refused.push(Refusal { id: p.id, kind: "plant", reason: format!("unknown species `{}`", p.species) });
+                continue;
+            };
+            let at = site(p.face);
+            if let Some(frac) = p.wood_frac.filter(|_| p.stage != PlantStage::Seed) {
+                let (made, _) = e.paint(Cover::Stand(sp), &[at], frac);
+                if let Some(&id) = made.first() {
+                    ids.insert(p.id, RuntimeId::Plant(id));
+                    continue;
+                }
+            }
+            match e.place_plant(sp, At::Face { x: at.x, y: at.y, z: at.z }, p.stage) {
+                Ok(placed) => {
+                    if p.wood_frac.is_some() && p.stage != PlantStage::Seed {
+                        approximate += 1;
+                    }
+                    ids.insert(p.id, match placed {
+                        PlantPlaced::Stand { id } => RuntimeId::Plant(id),
+                        PlantPlaced::Seeds { site, .. } => RuntimeId::Seeds(site),
+                    });
+                }
+                Err(reason) => refused.push(Refusal { id: p.id, kind: "plant", reason }),
+            }
+        }
+        for c in &intent.cover {
+            step(&mut done)?;
+            let Some(sp) = species(&c.species) else {
+                refused.push(Refusal { id: c.id, kind: "cover", reason: format!("unknown species `{}`", c.species) });
+                continue;
+            };
+            let faces: Vec<Site> = c.faces.iter().copied().map(site).collect();
+            let (made, no) = e.paint(Cover::Stand(sp), &faces, c.amount);
+            if let Some((_, why)) = no.first() {
+                refused.push(Refusal {
+                    id: c.id,
+                    kind: "cover",
+                    reason: format!("{} of {} faces refused: {why}", no.len(), faces.len()),
+                });
+            }
+            if !made.is_empty() {
+                ids.insert(c.id, RuntimeId::Cover(made));
+            }
+        }
+        let spot = |at: AnimalAt| match at {
+            AnimalAt::Face([x, y, z]) => At::Face { x, y, z },
+            AnimalAt::Aloft([x_m, y_m, z_m]) => At::Point { x_m, y_m, z_m, aloft: true },
+        };
+        let mut placed_bodies: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+        for d in &intent.dens {
+            step(&mut done)?;
+            let Some(founder) = lineage(&d.lineage) else {
+                refused.push(Refusal { id: d.id, kind: "den", reason: format!("unknown lineage `{}`", d.lineage) });
+                continue;
+            };
+            let Some(breeder) = intent
+                .animals
+                .iter()
+                .find(|a| a.pack == Some(d.id) && a.stage == AnimalStage::Adult && a.lineage == d.lineage)
+            else {
+                refused.push(Refusal { id: d.id, kind: "den", reason: "no adult member of its pack to found it".into() });
+                continue;
+            };
+            let spec = BodySpec {
+                stage: BodyStage::Adult,
+                fullness: breeder.fullness,
+                stomach: None,
+                group: Group::New,
+                heading_rad: breeder.heading_rad,
+            };
+            let [x, y, z] = d.face;
+            match e.place_animal(founder, At::Face { x, y, z }, spec) {
+                Ok(Placed::Body { id, pack: Some(pack) }) => {
+                    ids.insert(d.id, RuntimeId::Pack(pack));
+                    ids.insert(breeder.id, RuntimeId::Animal(id));
+                    placed_bodies.insert(breeder.id);
+                    if breeder.at != AnimalAt::Face(d.face) && e.move_animal(id, spot(breeder.at)).is_err() {
+                        approximate += 1;
+                    }
+                }
+                Ok(_) => refused.push(Refusal { id: d.id, kind: "den", reason: "the placement founded no pack".into() }),
+                Err(reason) => refused.push(Refusal { id: d.id, kind: "den", reason }),
+            }
+        }
+        let order = |a: &AnimalEntry| match a.stage {
+            AnimalStage::Adult | AnimalStage::Juvenile => 0,
+            AnimalStage::Egg => 1,
+            AnimalStage::Rider => 2,
+        };
+        let mut bodies: Vec<&AnimalEntry> = intent.animals.iter().filter(|a| !placed_bodies.contains(&a.id)).collect();
+        bodies.sort_by_key(|a| order(a));
+        for a in bodies {
+            step(&mut done)?;
+            let Some(founder) = lineage(&a.lineage) else {
+                refused.push(Refusal { id: a.id, kind: "animal", reason: format!("unknown lineage `{}`", a.lineage) });
+                continue;
+            };
+            let group = match a.pack {
+                None => Group::Auto,
+                Some(den) => match ids.get(&den) {
+                    Some(RuntimeId::Pack(p)) => Group::Join(*p),
+                    _ => {
+                        refused.push(Refusal {
+                            id: a.id,
+                            kind: "animal",
+                            reason: format!("its pack's den (editor id {den}) was not placed"),
+                        });
+                        continue;
+                    }
+                },
+            };
+            let spec = BodySpec {
+                stage: a.stage.body_stage(),
+                fullness: a.fullness,
+                stomach: None,
+                group,
+                heading_rad: a.heading_rad,
+            };
+            match e.place_animal(founder, spot(a.at), spec) {
+                Ok(Placed::Body { id, .. }) => {
+                    if matches!(a.stage, AnimalStage::Juvenile | AnimalStage::Rider) {
+                        approximate += 1;
+                    }
+                    ids.insert(a.id, RuntimeId::Animal(id));
+                }
+                Ok(Placed::Eggs { site, .. }) => {
+                    ids.insert(a.id, RuntimeId::Eggs(site));
+                }
+                Err(reason) => refused.push(Refusal { id: a.id, kind: "animal", reason }),
+            }
+        }
+    }
+    flora.refresh_founder_light(&world);
+    Ok(Applied { world, flora, fauna, ids, refused, approximate })
+}
+
+/// **`P#`**: lowercase SHA-256 hex of the domain prefix and the intent's JSON, every entry
+/// list sorted by `id`, so reordering entries keeps it.
+pub fn digest(intent: &PopulationIntent) -> String {
+    let mut i = intent.clone();
+    i.dens.sort_by_key(|e| e.id);
+    i.animals.sort_by_key(|e| e.id);
+    i.plants.sort_by_key(|e| e.id);
+    i.cover.sort_by_key(|e| e.id);
+    i.extras.sort_by_key(|e| e.id);
+    let mut h = Sha256::new();
+    h.update(DIGEST_DOMAIN);
+    h.update(serde_json::to_vec(&i).expect("an intent serialises"));
+    format!("{:x}", h.finalize())
+}
+
+/// **Read a map's `population_intent`**, refusing by name an unknown version, lineage or
+/// species, an editor ID that is zero, repeated or not below `next_id`, and a body whose
+/// pack names no den.
+pub fn parse(value: &serde_json::Value) -> Result<PopulationIntent, String> {
+    let version = value.get("version").and_then(serde_json::Value::as_u64);
+    if version != Some(u64::from(VERSION)) {
+        return Err(format!("population_intent: unsupported version {}", value.get("version").unwrap_or(&serde_json::Value::Null)));
+    }
+    let intent: PopulationIntent =
+        serde_json::from_value(value.clone()).map_err(|e| format!("population_intent: {e}"))?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut id = |id: u64| -> Result<(), String> {
+        if id == 0 || id >= intent.next_id || !seen.insert(id) {
+            return Err(format!("population_intent: editor id {id} is zero, repeated or not below next_id {}", intent.next_id));
+        }
+        Ok(())
+    };
+    let lin = |name: &str| lineage(name).map(|_| ()).ok_or_else(|| format!("population_intent: unknown lineage `{name}`"));
+    let spc = |name: &str| species(name).map(|_| ()).ok_or_else(|| format!("population_intent: unknown species `{name}`"));
+    for d in &intent.dens {
+        id(d.id)?;
+        lin(&d.lineage)?;
+    }
+    for a in &intent.animals {
+        id(a.id)?;
+        lin(&a.lineage)?;
+        if let Some(p) = a.pack
+            && !intent.dens.iter().any(|d| d.id == p)
+        {
+            return Err(format!("population_intent: animal {} names pack {p}, which is no den", a.id));
+        }
+    }
+    for p in &intent.plants {
+        id(p.id)?;
+        spc(&p.species)?;
+    }
+    for c in &intent.cover {
+        id(c.id)?;
+        spc(&c.species)?;
+    }
+    for x in &intent.extras {
+        id(x.id)?;
+    }
+    if let Some(counts) = &intent.counts {
+        for name in counts.keys() {
+            lin(name)?;
+        }
+    }
+    Ok(intent)
+}
+
+#[cfg(test)]
+#[path = "intent_tests.rs"]
+mod tests;

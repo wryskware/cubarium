@@ -1659,6 +1659,9 @@ impl Loop {
         if !self.commands(rx, first) {
             return false;
         }
+        // Map editor 2 (MAP-LIFE): life commits, the automatic re-apply and the check worker,
+        // at this command point.
+        self.map_life_poll();
         if self.run.is_some() && Instant::now() >= self.next {
             return self.period(rx);
         }
