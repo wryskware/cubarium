@@ -288,6 +288,24 @@ The UI learns of progress, completion, cancel and staleness by polling `map_stat
 Completions that have no ticket also emit a notice in `take_notices`, with kind `map_water`, `map_life` or
 `map_checks`: an automatic re-apply, or the Rebuild a load starts.
 
+**As built by LIFE (from the code):**
+
+- Results reach the world at the loop's command point through `Loop::map_life_poll` (called once per loop pass in
+  `Loop::advance`), not a `ToSim::MapLife` message: a worker leaves its result in `Editor.life`, and the poll commits
+  it, starts the automatic re-apply and schedules the check worker. `map_life.rs` and `map_checks.rs` are child
+  modules of `map_session.rs`, so they reach the editor's operation state without widening it.
+- The automatic re-apply starts when the water steps (`live`/`stale`), the editor layers are empty and the intent has
+  placeable entries, once per `t`. It pauses the water like Populate and announces itself with a `map_life` notice.
+- `install_editor_world` (WATER's seam) bumps every revision, so a Populate or re-apply commit also moves `t`, `w` and
+  `water`, not only `p` as §4's table says. Rows go out of date and rerun; nothing else depends on it. For WATER/parent
+  to settle.
+- Timings are `map_life.checks_debounce_ms` (250), `map_life.checks_background_debounce_ms` (1500) and
+  `map_life.populate_tries` (3), in `cubarium_voxel_sim::found::checks::EditorLifeConfig` and `design/parameters.md`.
+- Extra keys: `map_state().life` adds `removed` and `waiting_for_water`; `map_checks().background` adds `as_of_tick`.
+  An extra check name, `population_intent`, reports a map whose intent cannot be read (the editor then holds none).
+- `map_edit({op: "life_mode"})`: the arm is `map_life::life_edit(&mut lock(&self.shared.editor), cmd)`, for WATER's
+  `Loop::map_edit` dispatcher.
+
 **LIFE's own checks:**
 
 - `freeze` then `apply` on a small ring keeps the entry counts, and refusals stay in the intent.

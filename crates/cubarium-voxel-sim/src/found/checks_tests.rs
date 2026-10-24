@@ -76,3 +76,11 @@ fn quick_on_dry_terrain_finds_no_open_books_and_reads_no_lake() {
     assert!(rows.iter().all(|r| r.tier == Tier::Quick));
     assert!(!rows.iter().any(|r| r.check == "books" || r.check == "lake_size"), "{rows:?}");
 }
+
+#[test]
+fn the_timings_round_trip_through_their_registry() {
+    let cfg = EditorLifeConfig { checks_debounce_ms: 10, checks_background_debounce_ms: 20, populate_tries: 2 };
+    registry().check(&cfg).unwrap();
+    assert_eq!(registry().dump(&cfg).unwrap().len(), 3);
+    assert!(registry().check(&EditorLifeConfig { populate_tries: 0, ..cfg }).is_err());
+}

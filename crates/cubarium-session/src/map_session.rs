@@ -4,6 +4,13 @@ use super::*;
 use cubarium_voxel::map::{self, MapMeta};
 use cubarium_voxel_sim::found::{LayerConfig, WaterPrepared};
 
+/// Map editor 2, MAP-LIFE: life on the editor map and the check worker (children of this
+/// module, so they reach the editor's operation state).
+#[path = "map_checks.rs"]
+pub(crate) mod map_checks;
+#[path = "map_life.rs"]
+pub(crate) mod map_life;
+
 /// The editor map's document. Its world lives in the loop's run, and is read through an
 /// [`EditorSnapshot`] at a command point (map editor 2 contract §0: the world moves once
 /// water runs, so a copy kept here would go stale).
@@ -91,6 +98,10 @@ pub(crate) struct Editor {
     /// The run parameters the editor map was installed with, so a worker's result can be
     /// installed in its place ([`Loop::install_editor_world`]).
     pub(crate) exec: Option<SimParams>,
+    /// Map editor 2 (MAP-LIFE): the population intent and its placement ([`map_life`]).
+    pub(crate) life: map_life::EditorLife,
+    /// Map editor 2 (MAP-LIFE): the check worker's state and rows ([`map_checks`]).
+    pub(crate) checks: map_checks::EditorChecks,
 }
 
 impl Default for Editor {
@@ -109,6 +120,8 @@ impl Default for Editor {
             revisions: Revisions::default(),
             water: Default::default(),
             exec: None,
+            life: Default::default(),
+            checks: Default::default(),
         }
     }
 }
@@ -447,7 +460,8 @@ impl Session {
     pub fn map_state(&self) -> Value {
         let e = lock(&self.editor);
         json!({"state": e.state, "op": e.op, "progress": e.progress, "label": e.label,
-            "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty})
+            "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty,
+            "life": map_life::state_value(&e), "checks": e.checks.summary()})
     }
 
     /// Metadata only: neither this nor map_list opens terrain.bin.
@@ -619,6 +633,7 @@ impl Loop {
             e.revisions.bump_all();
             e.water = Default::default();
             e.current = Some(current);
+            map_life::on_map_install(&mut e, false);
             e.dirty = dirty;
             e.state = "ready";
             e.progress = 1.0;

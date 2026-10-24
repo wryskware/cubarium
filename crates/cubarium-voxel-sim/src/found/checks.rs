@@ -13,10 +13,48 @@
 use cubarium_voxel::World;
 use cubarium_voxel_fauna::{Fauna, Founder, Founding};
 use cubarium_voxel_flora::Flora;
-use serde::Serialize;
+use cubarium_voxel::registry::{Range, Registry, Row};
+use serde::{Deserialize, Serialize};
 
 use super::{LayerConfig, TerrainRejection};
 use crate::habitat::{self, FoundingWatch};
+
+/// **The map editor's life and check timings** (`map_life.*`, contract §2 and §6 item 5):
+/// when the check worker starts each tier after the last edit, and how many placement tries
+/// Populate makes. Session settings, not ecology: nothing here reaches a rule.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorLifeConfig {
+    /// Milliseconds after the last revision change before the quick tier runs.
+    pub checks_debounce_ms: u64,
+    /// Milliseconds after the last revision change before the background tier starts by
+    /// itself ("Run checks" starts it at once).
+    pub checks_background_debounce_ms: u64,
+    /// Placement tries Populate makes on the editor's water ([`super::place_life`]).
+    pub populate_tries: usize,
+}
+
+impl Default for EditorLifeConfig {
+    fn default() -> Self {
+        Self { checks_debounce_ms: 250, checks_background_debounce_ms: 1500, populate_tries: super::PLACEMENT_TRIES }
+    }
+}
+
+/// The `map_life.*` rows.
+pub fn registry() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let rows = vec![
+            Row::new("map_life.checks_debounce_ms", "ms", Range::nonneg(),
+                "map editor: quiet time after the last edit before the quick checks run"),
+            Row::new("map_life.checks_background_debounce_ms", "ms", Range::nonneg(),
+                "map editor: quiet time after the last edit before the background checks start by themselves"),
+            Row::new("map_life.populate_tries", "count", Range::at_least(1.0),
+                "map editor: placement tries Populate makes on the editor's water"),
+        ];
+        Registry::new("map_life", rows, vec![], vec![])
+    })
+}
 
 /// The tier a row came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
