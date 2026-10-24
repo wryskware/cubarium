@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Config, Material, World, config::Topology};
 
+pub mod digest;
+
 pub const FORMAT: u32 = 1;
 const ENCODING: &str = "zstd-u8-v1";
 /// Required capability of a map that carries [`MapMeta::water_intent`].
@@ -227,6 +229,18 @@ pub struct MapMeta {
     pub water_digest: Option<String>,
     #[serde(default)]
     pub population_digest: Option<String>,
+    /// Verified document identity and the typed inputs it decoded to. Callers leave this
+    /// alone: serde defaults are not edits. Skipped by serde; rebuilt on map load.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub water_identity: Option<WaterIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterIdentity {
+    typed: String,
+    stored: String,
+    inputs: serde_json::Value,
 }
 
 /// Small listing record; obtaining it opens only map.json.
@@ -272,6 +286,7 @@ impl MapMeta {
             terrain_digest: String::new(),
             water_digest: None,
             population_digest: None,
+            water_identity: None,
         }
     }
 
@@ -352,17 +367,90 @@ impl MapMeta {
         Ok(n)
     }
 
-    /// **`W#`**: SHA-256 of `resolved_config`, `declarations` and `water_intent`; `None`
-    /// without water intent. Not moved by ticks.
+    /// **`W#`**: the stored JSON water inputs, with recursively sorted object keys.
+    /// A loaded map keeps its verified identity until its typed inputs really change.
+    /// Ticks do not change these inputs.
     pub fn water_key(&self) -> Option<String> {
+        let typed = self.typed_water_key()?;
+        if let Some(identity) = &self.water_identity
+            && identity.typed == typed
+        {
+            return Some(identity.stored.clone());
+        }
+        Some(typed)
+    }
+
+    fn typed_water_inputs(&self) -> Option<serde_json::Value> {
         let intent = self.water_intent.as_ref()?;
-        let mut h = Sha256::new();
-        h.update(WATER_DIGEST_PREFIX);
-        h.update(
-            serde_json::to_vec(&(&self.resolved_config, &self.declarations, intent))
-                .expect("map water inputs serialise"),
-        );
-        Some(format!("{:x}", h.finalize()))
+        let mut config = serde_json::to_value(&self.resolved_config).expect("config serialises");
+        // Preserve checkpoint 1a readability. This is also the config save_map writes.
+        if self.resolved_config.map_editor.is_default() {
+            config
+                .as_object_mut()
+                .expect("config is an object")
+                .remove("map_editor");
+        }
+        Some(serde_json::json!([config, self.declarations, intent]))
+    }
+
+    fn typed_water_key(&self) -> Option<String> {
+        Some(digest::canonical(
+            WATER_DIGEST_PREFIX,
+            &self.typed_water_inputs()?,
+        ))
+    }
+
+    /// Preserve a loaded writer's field set until an edit changes its typed inputs.
+    fn water_document_inputs(&self) -> Option<serde_json::Value> {
+        let typed = self.typed_water_key()?;
+        let mut inputs = match &self.water_identity {
+            Some(identity) if identity.typed == typed => identity.inputs.clone(),
+            _ => self.typed_water_inputs()?,
+        };
+        if self.resolved_config.map_editor.is_default() {
+            inputs[0].as_object_mut().expect("config is an object").remove("map_editor");
+        }
+        Some(inputs)
+    }
+
+    fn verify_water_document(&mut self, doc: &serde_json::Value) -> Result<()> {
+        let Some(intent) = &self.water_intent else {
+            return Ok(());
+        };
+        let raw = serde_json::json!([
+            doc["resolved_config"],
+            doc.get("declarations")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+            doc["water_intent"]
+        ]);
+        let want = self
+            .water_digest
+            .as_deref()
+            .context("water_digest missing for water inputs")?;
+        let typed = (&self.resolved_config, &self.declarations, intent);
+        let mut valid = digest::canonical(WATER_DIGEST_PREFIX, &raw) == want
+            || digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &raw, want);
+        if !valid && doc["resolved_config"].get("map_editor").is_none() {
+            // Legacy writers hashed this section even when save_map omitted it. Freeze
+            // the two historical field sets, so future defaulted fields stay excluded.
+            let defaults = crate::config::MapEditor::default();
+            let mut legacy = raw.clone();
+            legacy[0]["map_editor"] = serde_json::json!({
+                "hose_m3_s": defaults.hose_m3_s,
+                "books_refresh_ms": defaults.books_refresh_ms
+            });
+            valid = digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &legacy, want);
+            legacy[0]["map_editor"]["hose_reach_m"] = defaults.hose_reach_m.into();
+            valid |= digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &legacy, want);
+        }
+        ensure!(valid, "water_digest does not match the map's water inputs");
+        self.water_identity = Some(WaterIdentity {
+            typed: self.typed_water_key().expect("water intent is present"),
+            stored: want.to_owned(),
+            inputs: raw,
+        });
+        Ok(())
     }
 
     fn population_around(&self) -> bool {
@@ -479,7 +567,9 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 fn read_meta(dir: &Path) -> Result<MapMeta> {
     let bytes = read_bounded(&dir.join("map.json"), MAX_META_BYTES)?;
-    let meta: MapMeta = serde_json::from_slice(&bytes).context("parse map.json")?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).context("parse map.json")?;
+    let mut meta: MapMeta = serde_json::from_value(doc.clone()).context("parse map.json")?;
+    meta.verify_water_document(&doc)?;
     meta.validate()?;
     Ok(meta)
 }
@@ -614,7 +704,15 @@ pub fn save_map(
     saved.material_encoding = ENCODING.into();
     saved.axis_order = AXIS_ORDER.into();
     saved.water_bin = None;
+    // Keep the stored field set when nothing was edited. Upgrade legacy hashes to the
+    // canonical algorithm over those exact fields; water.bin below receives the same key.
+    saved.water_identity = saved.water_document_inputs().map(|inputs| WaterIdentity {
+        typed: saved.typed_water_key().expect("water intent is present"),
+        stored: digest::canonical(WATER_DIGEST_PREFIX, &inputs),
+        inputs,
+    });
     saved.refresh_keys();
+    saved.population_digest = saved.population_intent.as_ref().map(digest::population);
     saved.validate()?;
     (saved.terrain_bin_digest, saved.terrain_digest) = digests(&saved, &bytes);
     let water_bytes = match water {
@@ -641,9 +739,14 @@ pub fn save_map(
         None => None,
     };
     let mut doc = serde_json::to_value(&saved)?;
+    if let Some(identity) = &saved.water_identity {
+        doc["resolved_config"] = identity.inputs[0].clone();
+        doc["declarations"] = identity.inputs[1].clone();
+        doc["water_intent"] = identity.inputs[2].clone();
+    }
     // A config section newer than checkpoint 1a is left out at its default, so a 1a reader
-    // (whose `Config` refuses unknown fields) still reads a dry, lifeless map. Reading fills
-    // the default back, so `W#` — computed over the typed config — is the same either way.
+    // (whose `Config` refuses unknown fields) still reads a dry, lifeless map. W# was
+    // computed over the same omission by water_document_inputs, before water.bin was keyed.
     if saved.resolved_config.map_editor.is_default()
         && let Some(c) = doc.get_mut("resolved_config").and_then(|c| c.as_object_mut())
     {
@@ -771,7 +874,7 @@ pub fn load_water_why(
         "water.bin was saved on other terrain"
     );
     ensure!(
-        Some(&bin.water_digest) == meta.water_digest.as_ref(),
+        Some(bin.water_digest.as_str()) == meta.water_key().as_deref(),
         "water.bin was saved for other water inputs"
     );
     let n = terrain.config().cells();
@@ -784,13 +887,18 @@ pub fn load_water_why(
     );
     let mut decoder = zstd::stream::read::Decoder::with_buffer(bytes.as_slice())
         .context("open water.bin zstd")?;
-    decoder.window_log_max(27).context("bound water.bin window")?;
+    decoder
+        .window_log_max(27)
+        .context("bound water.bin window")?;
     let mut raw = Vec::new();
     decoder
         .take(limit + 1)
         .read_to_end(&mut raw)
         .context("decompress water.bin")?;
-    ensure!(raw.len() as u64 <= limit, "water.bin exceeds its size limit");
+    ensure!(
+        raw.len() as u64 <= limit,
+        "water.bin exceeds its size limit"
+    );
     let state: WaterState = postcard::from_bytes(&raw).context("decode water.bin")?;
     ensure!(
         state.schema == WATER_STATE_SCHEMA,

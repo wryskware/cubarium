@@ -407,3 +407,133 @@ fn hand_around_capability_tracks_the_automatic_entries_combination() {
     m.required_capabilities.push("population-around-v999".into());
     assert!(m.validate().unwrap_err().to_string().contains("population-around-v999"));
 }
+
+// Reproduce an older struct serializer, before this defaulted Config section existed.
+fn map_compat_older_water(f: &Fixture, w: &World) -> String {
+    let meta = with_intent(w);
+    let full = serde_json::to_string(&(&meta.resolved_config, &meta.declarations, meta.water_intent.as_ref().unwrap())).unwrap();
+    let section = serde_json::to_string(&meta.resolved_config.map_editor).unwrap();
+    let older = full.replace(&format!(",\"map_editor\":{section}"), "");
+    assert_ne!(full, older, "the simulated old writer lacks the section");
+    let mut h = Sha256::new();
+    h.update(WATER_DIGEST_PREFIX);
+    h.update(older.as_bytes());
+    let key = format!("{:x}", h.finalize());
+    edit_meta(f, |v| {
+        v["resolved_config"].as_object_mut().unwrap().remove("map_editor");
+        v["water_digest"] = key.clone().into();
+        v["water_bin"]["water_digest"] = key.clone().into();
+    });
+    key
+}
+
+#[test]
+fn map_compat_old_config_keeps_water_and_detects_edits() {
+    let f = Fixture::new();
+    let w = wet(0);
+    save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
+    let old = map_compat_older_water(&f, &w);
+    let (mut meta, dry) = load_map(f.map()).expect("an old Config gains defaults without invalidating W#");
+    assert_eq!(meta.water_key().as_deref(), Some(old.as_str()));
+    meta.refresh_keys();
+    assert_eq!(meta.water_digest.as_deref(), Some(old.as_str()), "refresh without an edit keeps W#");
+    let back = load_water(f.map(), &meta, &dry).unwrap().expect("old water.bin is accepted");
+    assert_eq!(back.water_digest(), w.water_digest());
+    meta.declarations.spring = Some((1, 5, 2));
+    assert_ne!(meta.water_key().as_deref(), Some(old.as_str()), "a real in-memory edit changes W#");
+    assert!(load_water(f.map(), &meta, &dry).unwrap().is_none(), "edited inputs cannot reuse old water.bin");
+    edit_meta(&f, |v| v["declarations"]["spring"] = serde_json::json!([1, 5, 2]));
+    let error = load_map(f.map()).err().expect("hand-edited water inputs are refused");
+    assert!(error.to_string().contains("water_digest"), "{error:#}");
+    edit_meta(&f, |v| {
+        v["declarations"]["spring"] = serde_json::Value::Null;
+        v["resolved_config"]["initial_aquifer_head_m"] = (w.config().initial_aquifer_head_m + w.config().voxel_m).into();
+    });
+    let error = load_map(f.map()).err().expect("a hand-edited Config value is refused");
+    assert!(error.to_string().contains("water_digest"), "{error:#}");
+}
+
+#[test]
+fn map_compat_current_legacy_water_loads_and_resaves() {
+    let f = Fixture::new();
+    let w = wet(0);
+    let meta = with_intent(&w);
+    save_map(f.map(), &w, &meta, None, Some(&w)).unwrap();
+    // Today's main hashes the full typed config despite omitting default map_editor.
+    let mut h = Sha256::new();
+    h.update(WATER_DIGEST_PREFIX);
+    h.update(serde_json::to_vec(&(&meta.resolved_config, &meta.declarations, meta.water_intent.as_ref().unwrap())).unwrap());
+    let key = format!("{:x}", h.finalize());
+    edit_meta(&f, |v| {
+        v["water_digest"] = key.clone().into();
+        v["water_bin"]["water_digest"] = key.into();
+    });
+    let (loaded, dry) = load_map(f.map()).unwrap();
+    let back = load_water(f.map(), &loaded, &dry).unwrap().expect("main's water is accepted");
+    save_map(f.map(), &dry, &loaded, None, Some(&back)).unwrap();
+    let (loaded, dry) = load_map(f.map()).unwrap();
+    assert!(load_water(f.map(), &loaded, &dry).unwrap().is_some());
+    let key = loaded.water_digest.clone();
+    save_map(f.map(), &dry, &loaded, None, Some(&back)).unwrap();
+    assert_eq!(load_meta(f.map()).unwrap().water_digest, key, "same-build saves keep W#");
+}
+
+#[test]
+fn map_compat_nested_and_declaration_defaults_keep_water() {
+    for canonical in [false, true] {
+        for omitted_editor in [false, true] {
+            let f = Fixture::new();
+            let w = wet(0);
+            let meta = with_intent(&w);
+            save_map(f.map(), &w, &meta, None, Some(&w)).unwrap();
+            let inputs = serde_json::to_string(&(&meta.resolved_config, &meta.declarations, meta.water_intent.as_ref().unwrap())).unwrap();
+            let reach = serde_json::to_string(&meta.resolved_config.map_editor.hose_reach_m).unwrap();
+            let older = inputs.replace(&format!(",\"hose_reach_m\":{reach}"), "")
+                .replace(",\"lake_datum_y\":null", "");
+            assert_ne!(inputs, older);
+            let raw: serde_json::Value = serde_json::from_str(&older).unwrap();
+            let key = if canonical {
+                // A future reader sees the exact same situation after a new defaulted field.
+                digest::canonical(WATER_DIGEST_PREFIX, &raw)
+            } else {
+                digest::hash(WATER_DIGEST_PREFIX, older.as_bytes())
+            };
+            // Only legacy writers hashed map_editor despite omitting it from the file.
+            if canonical && omitted_editor { continue; }
+            edit_meta(&f, |doc| {
+                doc["resolved_config"] = raw[0].clone();
+                if omitted_editor { doc["resolved_config"].as_object_mut().unwrap().remove("map_editor"); }
+                doc["declarations"] = raw[1].clone();
+                doc["water_digest"] = key.clone().into();
+                doc["water_bin"]["water_digest"] = key.into();
+            });
+            let (mut meta, dry) = load_map(f.map()).expect("nested Config and Declarations defaults are compatible");
+            let key = meta.water_digest.clone();
+            meta.refresh_keys();
+            assert_eq!(meta.water_digest, key);
+            assert!(load_water(f.map(), &meta, &dry).unwrap().is_some());
+        }
+    }
+}
+
+#[test]
+fn map_compat_canonical_older_document_resaves_without_inserting_defaults() {
+    let f = Fixture::new();
+    let w = wet(0);
+    save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
+    edit_meta(&f, |doc| {
+        doc["declarations"].as_object_mut().unwrap().remove("lake_datum_y");
+        let inputs = serde_json::json!([doc["resolved_config"], doc["declarations"], doc["water_intent"]]);
+        let key = digest::canonical(WATER_DIGEST_PREFIX, &inputs);
+        doc["water_digest"] = key.clone().into();
+        doc["water_bin"]["water_digest"] = key.into();
+    });
+    let (meta, dry) = load_map(f.map()).unwrap();
+    let back = load_water(f.map(), &meta, &dry).unwrap().unwrap();
+    save_map(f.map(), &dry, &meta, None, Some(&back)).unwrap();
+    let (saved, dry) = load_map(f.map()).unwrap();
+    assert_eq!(saved.water_digest, meta.water_digest, "a same-build save keeps document identity");
+    assert!(load_water(f.map(), &saved, &dry).unwrap().is_some());
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(f.map().join("map.json")).unwrap()).unwrap();
+    assert!(doc["declarations"].get("lake_datum_y").is_none(), "no edit inserts no defaults");
+}

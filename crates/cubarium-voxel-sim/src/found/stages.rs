@@ -214,8 +214,8 @@ impl Population {
         };
         let intent = super::intent::parse(value)?;
         if let Some(want) = &meta.population_digest {
-            let got = super::intent::digest(&intent);
-            if &got != want {
+            if !super::intent::matches_digest(value, &intent, want) {
+                let got = super::intent::digest_value(value);
                 return Err(format!("population_digest mismatch: the map says {want}, its intent digests to {got}"));
             }
         }
