@@ -1,7 +1,9 @@
 extends Control
-## Checkpoint 1a, layout D: the existing neon kit, no new drawing language.
-## Session calls follow design/handoffs/map-editor-1a-contract-2026-10-24.md.
-## The development fake is selected only when the binding lacks the map API.
+## Checkpoints 1a and 2, layout D: the existing neon kit, no new drawing language.
+## Session calls follow design/handoffs/map-editor-1a-contract-2026-10-24.md and
+## design/handoffs/map-editor-2-contract-2026-10-24.md (water, life and checks).
+## The development fake is selected only when the binding lacks any of METHODS.
+## Every look, wording, glyph and placement inside layout D is an interim pick for Wrysk.
 
 signal back
 
@@ -10,10 +12,29 @@ const Arrows := preload("res://ui/neon/neon_arrows.gd")
 const Progress := preload("res://ui/neon/neon_dot_progress.gd")
 const NewWorld := preload("res://ui/new_world.gd")
 const Fake := preload("res://tests/map_session_fake.gd")
-const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply"]
+const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply",
+	"cancel", "map_add_water", "map_rebuild_water", "map_edit", "map_populate", "map_life_apply", "map_checks_run",
+	"map_checks_cancel", "map_checks"]
 const TABS := ["Terrain", "Water", "Life", "Checks", "Map"]
 const TOOLS := {"Terrain": ["Raise / lower", "Smooth", "Paint material"],
 	"Water": ["Hose", "Drain", "Spring"], "Life": ["Place species", "Veilhound den", "Move / remove"]}
+## The tool row's marks: one kit Keycap glyph per tool (interim picks; swappable for icons).
+const TOOL_GLYPHS := {"Hose": "~", "Drain": "v", "Spring": "o"}
+## Tools that act on the map today (checkpoint 2); the others stay marked coming.
+const LIVE_TOOLS := ["Hose", "Drain", "Spring"]
+## Water speeds and hose multiples offered (the hose's 1× is the session's hose_m3_s).
+const SPEEDS := [0.25, 0.5, 1.0, 2.0, 4.0]
+const HOSE_SCALES := [0.25, 0.5, 1.0, 2.0, 4.0]
+const SUPPLIES := ["aquifer", "atmosphere", "core"]
+const MODES := ["none", "automatic", "authored"]
+## Face index (free_pick().face) → its outward normal, voxels.
+const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1), Vector3i(-1, 0, 0),
+	Vector3i(1, 0, 0), Vector3i(0, -1, 0)]
+## Operations the shared Cancel stops (the binding's cancel()).
+const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "apply_life"]
+const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
+## Check and lake rows wrap their text at this width (px) inside the panel.
+const ROW_TEXT_WIDTH := 580
 const THUMB := Vector2i(320, 180)
 
 var shell
@@ -59,6 +80,57 @@ var canvas: Control
 var notices: Array = []
 var notice_badge: PanelContainer
 var notice_count: Label
+var cancel_button: BaseButton
+## The latest map_checks() (checkpoint 2).
+var checks := {}
+## Edit and checks tickets awaiting their replies: ticket → op name.
+var edit_tickets := {}
+## The armed bottom-bar tool ("" none), whether the left button is down with it, the
+## stroke number (contract: reserved for checkpoint 3's undo), and hose volume not yet sent.
+var armed_tool := ""
+var pouring := false
+var stroke := 0
+var _accrued_m3 := 0.0
+var _rows_key := ""
+# Water tab
+var water_stage_label: Label
+var water_tick_label: Label
+var add_water_button: BaseButton
+var rebuild_button: BaseButton
+var rebuild_note: Label
+var run_button: BaseButton
+var speed_choice: Control
+var books_label: Label
+var hose_choice: Control
+var outlet_box: BaseButton
+var spring_label: Label
+var spring_rate: LineEdit
+var supply_choice: Control
+var spring_set_button: BaseButton
+var spring_remove_button: BaseButton
+var table_field: LineEdit
+var table_button: BaseButton
+var lake_field: LineEdit
+var lake_button: BaseButton
+var lake_rows: VBoxContainer
+var lake_at: LineEdit
+var lake_level: LineEdit
+var lake_feed: LineEdit
+var lake_sealed: BaseButton
+var lake_add_button: BaseButton
+var _lakes_key := ""
+# Life tab
+var life_stage_label: Label
+var mode_choice: Control
+var populate_button: BaseButton
+var life_label: Label
+# Checks tab
+var checks_run_button: BaseButton
+var checks_cancel_button: BaseButton
+var checks_progress: Control
+var checks_label: Label
+var quick_label: Label
+var check_rows: VBoxContainer
 
 
 func _ready() -> void:
@@ -95,6 +167,9 @@ func open() -> void:
 	panel.visible = true
 	_message = ""
 	notices.clear()
+	edit_tickets.clear()
+	_rows_key = ""
+	_lakes_key = ""
 	show_tab("Terrain")
 	_sync_toggle()
 	if view.has_method("set_free_camera"):
@@ -104,9 +179,11 @@ func open() -> void:
 
 
 func leave() -> void:
+	disarm()
 	visible = false
 	ticket = -1
 	operation = ""
+	edit_tickets.clear()
 	if using_fake:
 		session.close()
 
@@ -116,6 +193,8 @@ func show_tab(which: String) -> void:
 		return
 	tab = which
 	if TOOLS.has(which):
+		if which != stage:
+			disarm()
 		stage = which
 		_sync_tools()
 	for key in pages:
@@ -137,12 +216,21 @@ func toggle_panel() -> void:
 		panel_toggle.grab_focus()
 
 
+## The badge counts unseen notices plus the session's current check errors
+## (map_state().checks.errors), which stay counted until the checks clear them.
 func _sync_toggle() -> void:
 	Kit.button_text(panel_toggle).text = " Hide panel " if panel.visible else " Show panel "
 	var unseen := unseen_notices()
-	notice_badge.visible = unseen > 0
-	notice_count.text = "! %d" % unseen
-	notice_badge.tooltip_text = "%d notice%s in the panel" % [unseen, "" if unseen == 1 else "s"]
+	var errors := check_errors()
+	notice_badge.visible = unseen + errors > 0
+	notice_count.text = "! %d" % (unseen + errors)
+	notice_badge.tooltip_text = "%d notice%s · %d check error%s" % [unseen, "" if unseen == 1 else "s",
+		errors, "" if errors == 1 else "s"]
+
+
+func check_errors() -> int:
+	var c = state.get("checks")
+	return int(c.get("errors", 0)) if c is Dictionary else 0
 
 
 ## Add a notice to the panel's list. Shown at once while the panel is open; otherwise
@@ -169,6 +257,7 @@ func _process(delta: float) -> void:
 	if visible and session != null:
 		if using_fake:
 			session.advance(delta)
+		pour(delta)
 		refresh()
 
 
@@ -176,6 +265,7 @@ func refresh() -> void:
 	if session == null:
 		return
 	state = session.map_state()
+	checks = session.map_checks() if session.has_method("map_checks") else {}
 	if ticket >= 0:
 		var answer: Dictionary = session.take_reply(ticket)
 		if answer.get("state") != "pending":
@@ -185,10 +275,10 @@ func refresh() -> void:
 				_message = "Map request lost: " + str(answer.get("why", "unknown"))
 				add_notice(_message, "lost")
 			elif reply.has("error") or not reply.get("ok", false):
-				_message = str(reply.get("error", "Map request refused."))
+				_message = _refusal_text(reply)
 				add_notice(_message)
 			else:
-				_message = "Saved." if operation == "save" else "Dry map ready."
+				_message = _done_text(operation, reply)
 				if operation in ["blank", "generate", "load"]:
 					var info: Dictionary = reply.get("map", {})
 					map_name.text = str(info.get("name", ""))
@@ -201,16 +291,18 @@ func refresh() -> void:
 				if tab == "Map":
 					list_maps()
 			operation = ""
+	_take_edits()
 	var working := _working()
 	progress.visible = working
 	progress.value = float(state.get("progress", 0.0))
+	cancel_button.visible = working and (operation in CANCELLABLE or str(state.get("op", "")) in CANCELLABLE)
 	status_label.text = str(state.get("label", "Working…")) if working else _message
 	if state.get("state") == "failed" and _message == "":
 		var error = state.get("error")
 		status_label.text = str(error) if error is String and error != "" else "Map request failed."
 	var info := _current_map()
 	if status_label.text == "":
-		status_label.text = "Create or load a dry map." if info.is_empty() else "Dry map · paused"
+		status_label.text = "Create or load a dry map." if info.is_empty() else _summary()
 	map_report.text = "No map yet."
 	if not info.is_empty():
 		map_report.text = "%d × %d × %d cells · %s\n%s" % [info.get("width", 0), info.get("height", 0),
@@ -226,6 +318,49 @@ func refresh() -> void:
 	map_name.editable = not working
 	for row in load_rows.get_children():
 		row.disabled = working or row.has_meta("error")
+	_refresh_water(working, info.is_empty())
+	_refresh_life(working, info.is_empty())
+	_refresh_checks(info.is_empty())
+	_sync_tool_state()
+	_sync_toggle()
+
+
+func _refusal_text(reply: Dictionary) -> String:
+	var text := str(reply.get("error", "Map request refused."))
+	var refused = reply.get("refused")
+	if refused is Array and not refused.is_empty():
+		text += "\n" + "\n".join(refused.map(func(r): return str(r)))
+	return text
+
+
+func _done_text(op: String, reply: Dictionary) -> String:
+	match op:
+		"save":
+			return "Saved."
+		"add_water":
+			return "Water added."
+		"rebuild_water":
+			return "Water rebuilt."
+		"populate":
+			var placed: Dictionary = reply.get("placed", {})
+			return "Populated: %d plants · %d animals · %d dens." % [placed.get("plants", 0), placed.get("animals", 0),
+				placed.get("dens", 0)]
+		"apply_life":
+			return "Life re-applied: %d placed." % int(reply.get("applied", 0))
+	return "Dry map ready."
+
+
+## The status line when nothing is working: the water's stage and run state.
+func _summary() -> String:
+	var water := _water_state()
+	match str(water.get("stage", "dry")):
+		"live":
+			return "Water live · " + ("running %s×" % _num(water.get("speed", 1.0)) if water.get("running", false) else "paused")
+		"stale":
+			return "Water out of date · Rebuild offered · " + ("running" if water.get("running", false) else "paused")
+		"preparing":
+			return "Preparing water…"
+	return "Dry map · paused"
 
 
 ## The installed map's summary; the session reports none as null.
@@ -316,6 +451,498 @@ func _view_ready() -> bool:
 		and (_previous_frame == null or generation != _previous_frame)
 
 
+# --- Checkpoint 2: water, life and checks ---------------------------------------------------
+
+func _water_state() -> Dictionary:
+	var w = state.get("water")
+	return w if w is Dictionary else {"stage": "dry"}
+
+
+func _life_state() -> Dictionary:
+	var l = state.get("life")
+	return l if l is Dictionary else {"mode": "none"}
+
+
+func _wet() -> bool:
+	return str(_water_state().get("stage", "dry")) in ["live", "stale"]
+
+
+## Send one map_edit; its reply is taken by _take_edits().
+func edit(cmd: Dictionary) -> void:
+	if session == null or _current_map().is_empty():
+		return
+	var t := int(session.map_edit(cmd))
+	if t < 0:
+		_message = "Map edit could not be sent."
+		return
+	edit_tickets[t] = str(cmd.get("op", ""))
+
+
+func _take_edits() -> void:
+	for t in edit_tickets.keys():
+		var answer: Dictionary = session.take_reply(t)
+		if answer.get("state") == "pending":
+			continue
+		var op: String = edit_tickets[t]
+		edit_tickets.erase(t)
+		var reply: Dictionary = answer.get("reply", {})
+		if answer.get("state") == "lost":
+			_message = "Map edit lost: " + str(answer.get("why", "unknown"))
+			add_notice(_message, "lost")
+		elif reply.has("error") or not reply.get("ok", false):
+			_message = _refusal_text(reply)
+			add_notice(_message)
+			if op in ["hose", "drain"]:
+				pouring = false
+		elif op in ["water_table", "lake_level", "raised_lake"] and reply.get("stale", false):
+			_message = "Water inputs changed · Rebuild to apply them."
+
+
+func add_water() -> void:
+	if _current_map().is_empty() or _wet():
+		return
+	_begin("map_add_water", [{}], "add_water")
+
+
+func rebuild_water() -> void:
+	if not _wet():
+		return
+	_begin("map_rebuild_water", [], "rebuild_water")
+
+
+func toggle_run() -> void:
+	var water := _water_state()
+	edit({"op": "water_run", "running": not water.get("running", false), "speed": SPEEDS[speed_choice.index]})
+
+
+func _speed_changed(_index: int) -> void:
+	var water := _water_state()
+	if water.get("running", false):
+		edit({"op": "water_run", "running": true, "speed": SPEEDS[speed_choice.index]})
+
+
+func set_outlet(open_now: bool) -> void:
+	edit({"op": "outlet", "open": open_now})
+
+
+func set_water_table() -> void:
+	var text := table_field.text.strip_edges()
+	if not text.is_valid_float() or not is_finite(text.to_float()):
+		_message = "Water table must be a head in metres."
+		return
+	edit({"op": "water_table", "head_m": text.to_float()})
+
+
+func set_lake_level() -> void:
+	var text := lake_field.text.strip_edges()
+	if text == "":
+		edit({"op": "lake_level", "y": null})
+	elif text.is_valid_int():
+		edit({"op": "lake_level", "y": text.to_int()})
+	else:
+		_message = "Lake level must be a whole cell height, or empty for none."
+
+
+## "x, y, z" (commas or spaces) → [x, y, z], or [] when malformed.
+static func parse_cell(text: String) -> Array:
+	var parts := text.replace(",", " ").split(" ", false)
+	if parts.size() != 3:
+		return []
+	var out: Array = []
+	for part in parts:
+		if not part.is_valid_int():
+			return []
+		out.append(part.to_int())
+	return out
+
+
+func add_raised_lake() -> void:
+	var at := parse_cell(lake_at.text)
+	if at.is_empty():
+		_message = "Raised lake needs a cell: x, y, z."
+		return
+	if not lake_level.text.strip_edges().is_valid_int():
+		_message = "Raised lake level must be a whole cell height."
+		return
+	var feed := 0.0
+	if lake_feed.text.strip_edges() != "":
+		if not lake_feed.text.strip_edges().is_valid_float():
+			_message = "Raised lake feed must be m³/s."
+			return
+		feed = lake_feed.text.strip_edges().to_float()
+	edit({"op": "raised_lake", "action": "add", "at": at, "level_y": lake_level.text.strip_edges().to_int(),
+		"sealed": lake_sealed.button_pressed, "feed_m3_per_s": feed})
+
+
+func remove_raised_lake(at: Array) -> void:
+	edit({"op": "raised_lake", "action": "remove", "at": at})
+
+
+## The spring's rate and supply as the Water tab's fields hold them; {} for a bad rate.
+func _spring_fields() -> Dictionary:
+	var out := {"supply": SUPPLIES[supply_choice.index]}
+	var text := spring_rate.text.strip_edges()
+	if text != "":
+		if not text.is_valid_float() or text.to_float() < 0.0:
+			_message = "Spring rate must be m³/s, zero or more."
+			return {}
+		out["rate_m3_s"] = text.to_float()
+	return out
+
+
+func set_spring_params() -> void:
+	var spring = _water_state().get("spring")
+	if not spring is Dictionary:
+		return
+	var fields := _spring_fields()
+	if fields.is_empty():
+		return
+	fields.merge({"op": "spring", "at": spring["at"]}, true)
+	edit(fields)
+
+
+func remove_spring() -> void:
+	edit({"op": "spring", "at": null})
+
+
+## Populate replaces everything when life is already here (contract §6 item 1): ask first.
+func populate(confirmed := false) -> void:
+	if _working() or not _wet():
+		return
+	var entries: Dictionary = _life_state().get("entries", {})
+	var count := 0
+	for key in entries:
+		count += int(entries[key])
+	if count > 0 and not confirmed:
+		if shell == null:
+			_message = "Populate replaces the life already here; no dialog is available to confirm it."
+		else:
+			shell.dialog.ask("This map already has life (%d entries). Populate replaces all of it." % count, "Replace",
+				func(_text): populate(true); return "")
+		return
+	_begin("map_populate", [{"replace": true} if count > 0 else {}], "populate")
+
+
+func _mode_changed(index: int) -> void:
+	edit({"op": "life_mode", "mode": MODES[index]})
+
+
+func run_checks() -> void:
+	if _current_map().is_empty() or not session.has_method("map_checks_run"):
+		return
+	var t := int(session.map_checks_run())
+	if t >= 0:
+		edit_tickets[t] = "checks_run"
+
+
+func cancel_checks() -> void:
+	if session.has_method("map_checks_cancel"):
+		session.map_checks_cancel()
+
+
+func cancel_operation() -> void:
+	if _working() and session.has_method("cancel"):
+		session.cancel()
+
+
+## Fly the free camera to a check row's place (voxels).
+func fly_to(at: Array) -> void:
+	if at.size() != 3:
+		return
+	var p := Vector3(float(at[0]), float(at[1]), float(at[2]))
+	if view.has_method("set_focus"):
+		view.set_focus(p)
+	elif view.has_method("free_set_focus"):
+		view.free_set_focus(p)
+
+
+# --- the bottom bar's tools ----------------------------------------------------------------
+
+## Whether the tool row's water tools act: the Water stage shown and the water not dry.
+func tools_enabled() -> bool:
+	return stage == "Water" and _wet() and not _working()
+
+
+func arm(title: String) -> void:
+	if not title in LIVE_TOOLS or not tools_enabled():
+		disarm()
+		return
+	armed_tool = title
+	pouring = false
+	_accrued_m3 = 0.0
+	if view != null:
+		view.set("tool", self)
+	_sync_tool_state()
+
+
+func disarm() -> void:
+	armed_tool = ""
+	pouring = false
+	_accrued_m3 = 0.0
+	if view != null and view.get("tool") == self:
+		view.set("tool", null)
+	_sync_tool_state()
+
+
+## The world view's tool contract: an armed tool takes the left button.
+func tool_input(event: InputEvent) -> bool:
+	if armed_tool == "" or not tools_enabled():
+		return false
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			stroke += 1
+			if armed_tool == "Spring":
+				place_spring()
+			else:
+				pouring = true
+				_accrued_m3 = 0.0
+		else:
+			pouring = false
+		return true
+	return false
+
+
+func tool_key(_event: InputEventKey) -> bool:
+	return false
+
+
+## The hose or drain rate, m³/s: the session's hose_m3_s times the chosen multiple.
+func hose_rate() -> float:
+	return float(_water_state().get("hose_m3_s", 0.0)) * HOSE_SCALES[hose_choice.index]
+
+
+## Each poll while the hose or drain is held: send the volume accrued since the last send at
+## the void cell under the cursor (free_pick().cell plus the normal of its face).
+func pour(delta: float) -> void:
+	if not pouring or not armed_tool in ["Hose", "Drain"]:
+		return
+	if not tools_enabled():
+		pouring = false
+		return
+	_accrued_m3 += hose_rate() * delta
+	var at := _void_cell()
+	if at.is_empty():
+		_accrued_m3 = 0.0
+		return
+	if _accrued_m3 <= 0.0:
+		return
+	edit({"op": "hose" if armed_tool == "Hose" else "drain", "at": at, "volume_m3": _accrued_m3, "stroke": stroke})
+	_accrued_m3 = 0.0
+
+
+func place_spring() -> void:
+	var at := _void_cell()
+	if at.is_empty():
+		_message = "Point at the ground to place the spring."
+		return
+	var fields := _spring_fields()
+	if fields.is_empty():
+		return
+	fields.merge({"op": "spring", "at": at}, true)
+	edit(fields)
+
+
+func _void_cell() -> Array:
+	if view == null or not view.has_method("free_pick"):
+		return []
+	var pick: Dictionary = view.free_pick()
+	if not pick.has("cell") or pick.get("sky", false):
+		return []
+	var cell: Vector3i = pick["cell"]
+	var face := int(pick.get("face", 1))
+	var n: Vector3i = FACE_NORMALS[face] if face >= 0 and face < FACE_NORMALS.size() else Vector3i.ZERO
+	var v := cell + n
+	return [v.x, v.y, v.z]
+
+
+func _sync_tool_state() -> void:
+	if tool_row == null:
+		return
+	var enabled := tools_enabled()
+	if armed_tool != "" and not enabled:
+		armed_tool = ""
+		pouring = false
+		if view != null and view.get("tool") == self:
+			view.set("tool", null)
+	for chip in tool_row.get_children():
+		var title: String = chip.get_meta("tool", "")
+		if title in LIVE_TOOLS:
+			chip.disabled = not enabled
+			chip.set_pressed_no_signal(title == armed_tool)
+			chip.tooltip_text = title if enabled else "%s · add water first" % title
+
+
+# --- the tabs' readouts --------------------------------------------------------------------
+
+static func _num(v) -> String:
+	var f := float(v)
+	return str(int(f)) if f == floorf(f) and absf(f) < 1e9 else ("%.3f" % f).rstrip("0")
+
+
+static func _m3(v, signed := false) -> String:
+	return ("%+.3f m³" if signed else "%.3f m³") % float(v)
+
+
+## The books as the readout shows them: total, authored net, residual, displaced_out and
+## the last action's closure, as of a tick.
+static func books_text(books: Dictionary) -> String:
+	var lines := ["Total %s · authored net %s" % [_m3(books.get("total_m3", 0.0)), _m3(books.get("authored_net_m3", 0.0), true)],
+		"Residual %s · displaced out %s" % [_m3(books.get("residual_m3", 0.0), true), _m3(books.get("displaced_out_m3", 0.0))]]
+	var last = books.get("last")
+	if last is Dictionary:
+		lines.append("Last %s: %s %s = %s · %s" % [last.get("action", ""), _m3(last.get("before_m3", 0.0)),
+			_m3(last.get("authored_m3", 0.0), true), _m3(last.get("after_m3", 0.0)),
+			"closed" if last.get("closed", false) else "NOT CLOSED"])
+	lines.append("As of tick %d" % int(books.get("as_of_tick", 0)))
+	return "\n".join(lines)
+
+
+static func spring_text(spring) -> String:
+	if not spring is Dictionary:
+		return "No spring · place one with the Spring tool"
+	var at: Array = spring.get("at", [])
+	var lines := ["At %s · %s m³/s · %s" % [", ".join(at.map(func(v): return str(v))), _num(spring.get("rate_m3_s", 0.0)),
+		str(spring.get("supply", ""))],
+		"Supply left %s%s" % [_m3(spring.get("supply_left_m3", 0.0)), " · EMPTY" if spring.get("empty", false) else ""],
+		"Seep %s m³/s · stream %s m³/s" % [_num(spring.get("seep_m3_s", 0.0)), _num(spring.get("stream_m3_s", 0.0))]]
+	return "\n".join(lines)
+
+
+func _refresh_water(working: bool, no_map: bool) -> void:
+	var water := _water_state()
+	var stage_name := str(water.get("stage", "dry"))
+	var wet := _wet()
+	water_stage_label.text = "Water · " + ("no map" if no_map else stage_name)
+	if wet:
+		water_stage_label.text += " · " + ("running %s×" % _num(water.get("speed", 1.0)) if water.get("running", false) else "paused")
+	water_tick_label.text = "" if no_map else "Tick %d · water.bin %s" % [int(water.get("tick", 0)), water.get("water_bin", "none")]
+	add_water_button.disabled = working or no_map or stage_name != "dry"
+	rebuild_button.disabled = working or not wet
+	# Rebuild prominent when stale: the kit's main button instead of the secondary one.
+	var prominent := stage_name == "stale"
+	var want: StringName = &"MainButton" if prominent else &"SecondaryButton"
+	if rebuild_button.theme_type_variation != want:
+		rebuild_button.theme_type_variation = want
+		Kit.button_text(rebuild_button).look = &"ButtonLabelMain" if prominent else &"ButtonLabelSecondary"
+		Kit.button_text(rebuild_button).pressed_look = &"ButtonLabelMainPressed" if prominent else &"ButtonLabelSecondary"
+	rebuild_note.visible = prominent
+	run_button.disabled = working or not wet
+	Kit.button_text(run_button).text = " Pause " if water.get("running", false) else " Run "
+	speed_choice.disabled = working or not wet
+	books_label.text = books_text(water.get("books", {})) if wet else "No water yet."
+	hose_choice.disabled = not wet
+	var hose_options := PackedStringArray(HOSE_SCALES.map(func(k): return "%s× · %s m³/s" % [_num(k),
+		_num(float(water.get("hose_m3_s", 0.0)) * k)]))
+	if hose_choice.options != hose_options:
+		hose_choice.options = hose_options
+	var outlet = water.get("outlet")
+	outlet_box.disabled = working or no_map
+	outlet_box.set_pressed_no_signal(outlet is Dictionary and outlet.get("open", false))
+	var spring = water.get("spring")
+	spring_label.text = spring_text(spring)
+	spring_set_button.disabled = working or not spring is Dictionary
+	spring_remove_button.disabled = working or not spring is Dictionary
+	supply_choice.disabled = working or not wet
+	var inputs: Dictionary = water.get("inputs", {}) if water.get("inputs") is Dictionary else {}
+	for control in [table_button, lake_button, lake_add_button]:
+		control.disabled = working or no_map
+	if not table_field.has_focus() and inputs.has("water_table_head_m"):
+		table_field.placeholder_text = "Water table head · now %s m" % _num(inputs["water_table_head_m"])
+	if not lake_field.has_focus():
+		var y = inputs.get("lake_level_y")
+		lake_field.placeholder_text = "Lake level y · now " + ("none" if y == null else str(int(y)))
+	var lakes: Array = inputs.get("raised_lakes", [])
+	var key := JSON.stringify(lakes)
+	if key != _lakes_key:
+		_lakes_key = key
+		for row in lake_rows.get_children():
+			lake_rows.remove_child(row)
+			row.queue_free()
+		for lake in lakes:
+			var at: Array = lake.get("at", [])
+			var text := "%s · level %d · feed %s m³/s%s · %s" % [", ".join(at.map(func(v): return str(v))),
+				int(lake.get("level_y", 0)), _num(lake.get("feed_m3_per_s", 0.0)),
+				" · sealed" if lake.get("sealed", false) else "",
+				"valid" if lake.get("valid", true) else "INVALID: " + str(lake.get("why", ""))]
+			var row := Kit.button(&"ListRow", text)
+			Kit.button_text(row).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			Kit.button_text(row).custom_minimum_size.x = ROW_TEXT_WIDTH
+			row.tooltip_text = "Remove this raised lake"
+			row.pressed.connect(remove_raised_lake.bind(at))
+			lake_rows.add_child(row)
+		if lakes.is_empty():
+			lake_rows.add_child(Kit.label("No raised lakes", &"SmallText"))
+
+
+func _refresh_life(working: bool, no_map: bool) -> void:
+	var life := _life_state()
+	var mode := str(life.get("mode", "none"))
+	life_stage_label.text = "Life · " + ("no map" if no_map else mode)
+	if MODES.has(mode):
+		mode_choice.index = MODES.find(mode)
+	mode_choice.disabled = working or no_map
+	populate_button.disabled = working or not _wet()
+	var e: Dictionary = life.get("entries", {}) if life.get("entries") is Dictionary else {}
+	var lines := ["Plants %d · animals %d · dens %d" % [e.get("plants", 0), e.get("animals", 0), e.get("dens", 0)],
+		"Cover %d · extras %d" % [e.get("cover", 0), e.get("extras", 0)],
+		"Refused %d · approximate %d" % [int(life.get("refused", 0)), int(life.get("approximate", 0))]]
+	var total := 0
+	for k in e:
+		total += int(e[k])
+	if total > 0:
+		lines.append("Applied" if life.get("applied", false) else (
+			"Not applied until water is added" if not _wet() else "Not applied"))
+	life_label.text = "No map yet." if no_map else "\n".join(lines)
+
+
+func _refresh_checks(no_map: bool) -> void:
+	var bg: Dictionary = checks.get("background", {}) if checks.get("background") is Dictionary else {}
+	var running: bool = bg.get("state", "idle") == "running"
+	checks_run_button.disabled = no_map
+	checks_cancel_button.disabled = not running
+	checks_progress.visible = running
+	checks_progress.value = float(bg.get("progress", 0.0))
+	var bg_state := str(bg.get("state", "idle"))
+	checks_label.text = "Background · %s%s" % [str(bg.get("label", "")) if running and str(bg.get("label", "")) != "" else bg_state,
+		(" · " + str(bg.get("error"))) if bg_state == "failed" and str(bg.get("error", "")) != "" else ""]
+	var quick: Dictionary = checks.get("quick", {}) if checks.get("quick") is Dictionary else {}
+	quick_label.text = "Quick · %s · as of tick %d" % [str(quick.get("state", "idle")), int(quick.get("as_of_tick", 0))]
+	var rows: Array = checks.get("rows", []) if checks.get("rows") is Array else []
+	var key := JSON.stringify(rows)
+	if key == _rows_key:
+		return
+	_rows_key = key
+	for child in check_rows.get_children():
+		check_rows.remove_child(child)
+		child.queue_free()
+	for group in GROUPS:
+		var members: Array = rows.filter(func(r): return r.get("group") == group[0])
+		check_rows.add_child(Kit.label("%s · %d" % [group[1], members.size()], &"FactLabel"))
+		for r in members:
+			var row := Kit.button(&"ListRow", row_text(r))
+			var text := Kit.button_text(row)
+			text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			text.custom_minimum_size.x = ROW_TEXT_WIDTH
+			row.set_meta("row_id", str(r.get("id", "")))
+			row.set_meta("current", bool(r.get("current", true)))
+			var at = r.get("at")
+			if at is Array and at.size() == 3:
+				row.tooltip_text = "Fly to %s" % ", ".join(at.map(func(v): return str(v)))
+				row.pressed.connect(fly_to.bind(at))
+			else:
+				row.tooltip_text = "No place to fly to"
+			check_rows.add_child(row)
+	for label in check_rows.find_children("*", "Label", true, false):
+		if label.theme_type_variation == &"FactLabel":
+			label.uppercase = true
+
+
+## One row's text: out-of-date marking first, then the message and its tick.
+static func row_text(r: Dictionary) -> String:
+	return "%s%s · as of tick %d" % ["" if r.get("current", true) else "Out of date · ", str(r.get("message", "")),
+		int(r.get("as_of_tick", 0))]
+
+
 func list_maps() -> void:
 	for row in load_rows.get_children():
 		load_rows.remove_child(row)
@@ -382,14 +1009,18 @@ func _build() -> void:
 		tabs[title] = button
 		pages[title] = _column(stack, 12)
 	_build_terrain(pages["Terrain"])
-	for title in ["Water", "Life", "Checks"]:
-		pages[title].add_child(Kit.label(title + " · coming", &"ChromeLabel"))
-		pages[title].add_child(Kit.label("Checkpoint 1a edits dry terrain only.", &"BodyText"))
+	_build_water(_scroll_page(pages["Water"]))
+	_build_life(pages["Life"])
+	_build_checks(pages["Checks"])
 	_build_map(pages["Map"])
 	_rule(stack)
+	var progress_row := _row(stack, 16)
 	progress = Progress.new()
-	progress.custom_minimum_size = Vector2(600, 28)
-	stack.add_child(progress)
+	progress.custom_minimum_size = Vector2(460, 28)
+	progress.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	progress_row.add_child(progress)
+	cancel_button = _button(progress_row, " Cancel ", cancel_operation)
+	cancel_button.visible = false
 	status_label = Kit.label("Create or load a dry map.", &"SmallText")
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stack.add_child(status_label)
@@ -446,7 +1077,7 @@ func _build_bar() -> void:
 	stage_label = Kit.label(stage, &"ChromeLabel")
 	stage_box.add_child(stage_label)
 	var tools := _column(row, 8)
-	tools.add_child(Kit.label("Tools · coming", &"FactLabel"))
+	tools.add_child(Kit.label("Tools", &"FactLabel"))
 	tool_row = _row(tools, 10)
 	var brush := _column(row, 8)
 	brush.custom_minimum_size.x = 260
@@ -480,10 +1111,145 @@ func _sync_tools() -> void:
 		tool_row.remove_child(child)
 		child.queue_free()
 	for title in TOOLS[stage]:
-		var chip := Kit.button(&"Chip", title)
+		var live: bool = title in LIVE_TOOLS
+		var chip := Kit.button(&"Chip", title, live)
+		chip.set_meta("tool", title)
+		if TOOL_GLYPHS.has(title):
+			var mark := Kit.label(TOOL_GLYPHS[title], &"Keycap")
+			mark.name = "Mark"
+			Kit.content(chip).add_child(mark)
+			Kit.content(chip).move_child(mark, 0)
 		chip.disabled = true
-		chip.tooltip_text = "Coming after checkpoint 1a"
+		chip.tooltip_text = "Coming in a later checkpoint"
+		if live:
+			chip.toggled.connect(func(on): arm(title) if on else disarm())
 		tool_row.add_child(chip)
+	_sync_tool_state()
+
+
+## A tab page whose content scrolls inside the panel's height.
+func _scroll_page(page: Control, height := 560) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, height)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	page.add_child(scroll)
+	var column := _column(scroll, 12)
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return column
+
+
+func _build_water(parent: Control) -> void:
+	water_stage_label = Kit.label("Water · no map", &"ChromeLabel")
+	parent.add_child(water_stage_label)
+	water_tick_label = Kit.label("", &"SmallText")
+	parent.add_child(water_tick_label)
+	var prep := _row(parent, 16)
+	add_water_button = _button(prep, " Add water ", add_water)
+	rebuild_button = _button(prep, " Rebuild ", rebuild_water)
+	rebuild_note = Kit.label("Inputs changed · Rebuild", &"WarningLabel")
+	rebuild_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rebuild_note.visible = false
+	parent.add_child(rebuild_note)
+	var run := _row(parent, 16)
+	run_button = _button(run, " Run ", toggle_run)
+	speed_choice = Arrows.new()
+	speed_choice.options = PackedStringArray(SPEEDS.map(func(k): return "Speed %s×" % _num(k)))
+	speed_choice.index = SPEEDS.find(1.0)
+	speed_choice.custom_minimum_size = Vector2(300, 60)
+	speed_choice.changed.connect(_speed_changed)
+	run.add_child(speed_choice)
+	_rule(parent)
+	parent.add_child(Kit.label("Books", &"FactLabel"))
+	books_label = Kit.label("No water yet.", &"ListText")
+	parent.add_child(books_label)
+	_rule(parent)
+	hose_choice = Arrows.new()
+	hose_choice.index = HOSE_SCALES.find(1.0)
+	_field(parent, "Hose and drain rate", hose_choice)
+	outlet_box = Kit.checkbox("Outlet open")
+	outlet_box.toggled.connect(set_outlet)
+	parent.add_child(outlet_box)
+	_rule(parent)
+	parent.add_child(Kit.label("Spring", &"FactLabel"))
+	spring_label = Kit.label("", &"ListText")
+	parent.add_child(spring_label)
+	var spring_row := _row(parent, 16)
+	spring_rate = _inline_field(spring_row, "Rate m³/s (blank: session default)", 260)
+	supply_choice = Arrows.new()
+	supply_choice.options = PackedStringArray(SUPPLIES.map(func(k): return k.capitalize()))
+	supply_choice.custom_minimum_size = Vector2(260, 60)
+	spring_row.add_child(supply_choice)
+	var spring_actions := _row(parent, 16)
+	spring_set_button = _button(spring_actions, " Set rate and supply ", set_spring_params)
+	spring_remove_button = _button(spring_actions, " Remove spring ", remove_spring)
+	_rule(parent)
+	parent.add_child(Kit.label("Inputs · need Rebuild", &"FactLabel"))
+	var table_row := _row(parent, 16)
+	table_field = _inline_field(table_row, "Water table head · m", 420)
+	table_button = _button(table_row, " Set ", set_water_table)
+	var lake_row := _row(parent, 16)
+	lake_field = _inline_field(lake_row, "Lake level · y (blank: none)", 420)
+	lake_button = _button(lake_row, " Set ", set_lake_level)
+	parent.add_child(Kit.label("Raised lakes", &"FactLabel"))
+	lake_rows = _column(parent, 8)
+	var add_row := _row(parent, 12)
+	lake_at = _inline_field(add_row, "x, y, z", 170)
+	lake_level = _inline_field(add_row, "Level y", 110)
+	lake_feed = _inline_field(add_row, "Feed m³/s", 130)
+	lake_sealed = Kit.checkbox("Sealed")
+	parent.add_child(lake_sealed)
+	lake_add_button = _button(parent, " Add raised lake ", add_raised_lake)
+
+
+func _build_life(parent: Control) -> void:
+	life_stage_label = Kit.label("Life · no map", &"ChromeLabel")
+	parent.add_child(life_stage_label)
+	mode_choice = Arrows.new()
+	mode_choice.options = PackedStringArray(MODES.map(func(k): return k.capitalize()))
+	mode_choice.wraps = false
+	mode_choice.changed.connect(_mode_changed)
+	_field(parent, "Mode", mode_choice)
+	populate_button = _button(parent, " Populate ", populate)
+	parent.add_child(Kit.label("Places life by the founding's rules. Asks before replacing life already here.", &"SmallText"))
+	(parent.get_child(-1) as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_rule(parent)
+	parent.add_child(Kit.label("Entries", &"FactLabel"))
+	life_label = Kit.label("No map yet.", &"ListText")
+	parent.add_child(life_label)
+
+
+func _build_checks(parent: Control) -> void:
+	parent.add_child(Kit.label("Checks", &"ChromeLabel"))
+	var actions := _row(parent, 16)
+	checks_run_button = _button(actions, " Run checks ", run_checks)
+	checks_cancel_button = _button(actions, " Cancel checks ", cancel_checks)
+	checks_progress = Progress.new()
+	checks_progress.custom_minimum_size = Vector2(600, 28)
+	checks_progress.visible = false
+	parent.add_child(checks_progress)
+	checks_label = Kit.label("Background · idle", &"SmallText")
+	parent.add_child(checks_label)
+	quick_label = Kit.label("Quick · idle", &"SmallText")
+	parent.add_child(quick_label)
+	_rule(parent)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 420)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	parent.add_child(scroll)
+	check_rows = _column(scroll, 8)
+	check_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+
+func _inline_field(parent: Node, placeholder: String, width: int) -> LineEdit:
+	var box := Kit.box(&"InnerBox", Vector4i(16, 6, 16, 6))
+	box.custom_minimum_size.x = width
+	box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	parent.add_child(box)
+	var input := LineEdit.new()
+	input.placeholder_text = placeholder
+	input.flat = true
+	box.get_node("Margin").add_child(input)
+	return input
 
 
 func _size_note() -> void:
