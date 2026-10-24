@@ -1074,6 +1074,7 @@ dependencies = [
  "cubarium-voxel-fauna",
  "cubarium-voxel-flora",
  "postcard",
+ "rustc-hash",
  "serde",
  "serde_json",
  "toml",
