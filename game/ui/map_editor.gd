@@ -194,7 +194,10 @@ func refresh() -> void:
 					map_name.text = str(info.get("name", ""))
 					if view.has_method("set_free_camera"):
 						view.set_free_camera(true)
-					view.reset_framing()
+					if view.has_method("frame_map"):
+						view.frame_map(info)
+					else:
+						view.reset_framing()
 				if tab == "Map":
 					list_maps()
 			operation = ""
@@ -306,6 +309,8 @@ func save_map(confirmed := false) -> void:
 func _view_ready() -> bool:
 	if using_fake:
 		return true
+	if view.has_method("map_framing_ready") and not view.map_framing_ready():
+		return false
 	var generation = view.get("frame_generation")
 	return bool(view.get("lighting_ready")) and generation != null and int(generation) >= 0 \
 		and (_previous_frame == null or generation != _previous_frame)

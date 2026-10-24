@@ -62,6 +62,13 @@ func run() -> void:
 		"hub item opens editor with the free camera")
 	check(not main.has_world() and not main.colony_mode(), "editor is separate from living-world controls")
 	await process_frame
+	for viewport in [Vector2i(1920, 1080), Vector2i(1000, 760)]:
+		root.size = viewport
+		await process_frame
+		check(main.world_view.get_global_rect() == Rect2(Vector2.ZERO, Vector2(viewport)),
+			"editor world view fills viewport %s" % viewport)
+	root.size = Vector2i(1920, 1080)
+	await process_frame
 	# Choose a catalog entry explicitly; no test depends on the UI's current default.
 	editor.size_choice.index = 0
 	var size_id: String = editor.sizes[0]["id"]

@@ -100,6 +100,13 @@ func run() -> void:
 	check(await until(func(): editor.refresh(); return main.world_view.frames_shown > shown and editor._view_ready(), 180.0),
 		"the generated map is drawn")
 	await settle()
+	var view = main.world_view
+	check(view.frame_free and view.material == null and view.size == Vector2(root.size),
+		"free world frame fills the viewport without the strip shader")
+	var camera: Dictionary = view.renderer.free_camera()
+	print("CAMERA ", camera, " raster=", view.raster_size, " view=", view.size)
+	check(not camera.is_empty() and float(camera.get("pitch", 0)) > 0.0
+		and float(camera.get("yaw", 0)) != 0.0, "map starts in an elevated three-quarter overview")
 	editor.show_tab("Terrain")
 	await shot("a-generated-terrain-tab")
 	editor.toggle_panel()
