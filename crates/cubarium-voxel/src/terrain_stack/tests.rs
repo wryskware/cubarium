@@ -1,112 +1,124 @@
 //! Mechanism tests on small, hand-worked fixtures. Nothing here pins a look, a default or a
 //! hash: every expectation comes from the inputs the test itself writes.
-use super::compose::Joints;
-use super::stack::{Field, Geo, K, RampPlan, stack_law, table_row_for};
+use super::compose::Arm;
+use super::stack::{Cell, Field, Geo, K, Tarn, even_patches, table_row_for};
 use super::{StackRecipe, readouts};
+use crate::terrarium::terrace;
 use crate::{Config, Landform, Topology, World};
 
 const EPS: f64 = 1e-9;
 
-/// A round mass: storey heights 2, 1.5, 3 on a 2 m foot; the second steps back 2 m, the third
-/// 3 m more. Sheer risers. Depth inside the footprint decides the height.
+/// The terrace law, worked by hand: storeys of 2 m over a foot at 0, the riser the last
+/// quarter of each storey. A flat tread holds its level; half way up the riser the height is
+/// half way to the next level; the law is continuous at every storey boundary and repeats
+/// with the storey; a tread that climbs lifts its far edge by its share; the phase moves
+/// every level with it.
 #[test]
-fn storeys_stack_by_their_insets_and_a_negative_inset_lays_a_lip() {
-    let storeys = [2.0, 1.5, 3.0];
-    let insets = [0.0, 2.0, 3.0];
-    let at = |sdf: f64| stack_law(sdf, 2.0, &storeys, &insets, 0.0, 0.6, 0.5);
-    assert_eq!(at(1.0).height, None, "outside the footprint the mass stands nowhere");
-    assert!((at(-1.0).height.unwrap() - 4.0).abs() < EPS, "first storey only");
-    assert!((at(-3.0).height.unwrap() - 5.5).abs() < EPS, "past the 2 m step-back");
-    assert!((at(-6.0).height.unwrap() - 8.5).abs() < EPS, "past both step-backs");
-    assert_eq!(at(-6.0).done, 3);
-    assert!(at(-3.0).lip.is_none() && at(-1.0).lip.is_none());
-
-    // The third storey's inset goes negative: it stands flush on the second (one sheer
-    // face of 4.5 m) and lays a lip half a metre past that face, 0.5 m thick.
-    let lipped = [0.0, 2.0, -0.5];
-    let at = |sdf: f64| stack_law(sdf, 2.0, &storeys, &lipped, 0.0, 0.6, 0.5);
-    assert!((at(-3.0).height.unwrap() - 8.5).abs() < EPS);
-    let under = at(-1.8);
-    assert!((under.height.unwrap() - 4.0).abs() < EPS, "the lip hangs over the first tread");
-    let lip = under.lip.expect("a lip within its reach");
-    assert!((lip[1] - 8.5).abs() < EPS && (lip[0] - 8.0).abs() < EPS);
-    assert!(at(-1.4).lip.is_none(), "beyond min(-inset, lip_m) the lip has ended");
-
-    // A riser with a run rises over it: half way up at half the run (smoothstep).
-    let run = stack_law(-0.25, 2.0, &[2.0], &[0.0], 0.5, 0.0, 0.5);
-    assert!((run.height.unwrap() - 3.0).abs() < EPS);
-    assert_eq!(run.done, 0);
-}
-
-/// Walk a ramp plan from its start: it never climbs, never drops faster than its steepest
-/// grade, and starts level at the top. Returns the heights every eighth of a metre.
-fn walk_plan(r: &StackRecipe, plan: &RampPlan, to: f64) -> Vec<f64> {
-    let hs: Vec<f64> = (0..=(to / 0.125) as usize).map(|k| plan.height(r, k as f64 * 0.125)).collect();
-    assert!((hs[0] - plan.top_m).abs() < EPS && (plan.height(r, r.ramp_top_m) - plan.top_m).abs() < EPS);
-    for w in hs.windows(2) {
-        assert!(w[1] <= w[0] + EPS, "a ramp never climbs on its way down");
-        assert!(w[0] - w[1] <= r.ramp_grade_max * 0.125 + EPS, "no step steeper than ramp_grade_max");
+fn the_terrace_law_cuts_a_profile_into_storeys() {
+    let t = |h: f64, phase: f64, tread: f64| terrace(h, 0.0, phase, 2.0, tread, 0.25);
+    assert!(t(0.5, 0.0, 0.0).abs() < EPS && t(1.4, 0.0, 0.0).abs() < EPS, "a flat tread holds its level");
+    // u = 0.875: smoothstep(0.75, 1, 0.875) = 0.5.
+    assert!((t(1.75, 0.0, 0.0) - 1.0).abs() < EPS, "half way up the riser");
+    for k in 0..4 {
+        let b = 2.0 * k as f64;
+        assert!((t(b - 1e-9, 0.0, 0.0) - b).abs() < 1e-6 && (t(b, 0.0, 0.0) - b).abs() < EPS, "continuous at {b}");
     }
-    hs
+    for h in [0.3, 1.1, 1.8, 2.6] {
+        assert!((t(h + 2.0, 0.0, 0.1) - (t(h, 0.0, 0.1) + 2.0)).abs() < 1e-9, "repeats with the storey");
+        assert!((t(h + 0.5, 0.5, 0.1) - (t(h, 0.0, 0.1) + 0.5)).abs() < 1e-9, "the phase moves the levels");
+    }
+    // A tread climbing a fifth of its storey: at u = 0.5 it stands 0.2 x 0.5 x 2 = 0.2 m up.
+    assert!((t(1.0, 0.0, 0.2) - 0.2).abs() < EPS);
+    let mut last = f64::NEG_INFINITY;
+    for k in 0..800 {
+        let h = k as f64 * 0.01;
+        let v = t(h, 0.3, 0.15);
+        assert!(v >= last - 1e-12, "never falls as the profile climbs ({h})");
+        last = v;
+    }
 }
 
-/// A ramp in two flights, tower top (10 m) to plinth top (6 m) to ground (2 m), with both
-/// grades and distances worked by hand.
+/// On a profile climbing 1 m per metre, a 2.5 m storey with a riser share of 0.02 rises over
+/// 5 cm (a cliff: more than the walk's half-metre step in one 12.5 cm column), and with a
+/// share of 0.45 over 1.125 m: its steepest stretch, 1.5 times the mean grade (smoothstep),
+/// climbs 1.5 x 2.5 / 1.125 x 0.125 = 0.42 m a column, inside the step.
 #[test]
-fn a_two_flight_ramp_lands_on_the_plinth_and_reaches_the_ground_by_its_edge() {
-    let r = StackRecipe { ramp_grade: 1.0, ramp_grade_max: 3.0, ramp_top_m: 1.0, ..StackRecipe::default() };
-    // Room for both flights at grade 1: the first runs 1 m level then 4 m down (lands at 5 m,
-    // inside the tower's 6 m edge); the second leaves 4 m before the plinth's 12 m edge.
-    let (back, plan) = RampPlan::new(&r, 10.0, 6.0, 2.0, 6.0, 12.0, 2.0);
-    assert_eq!(back, 0.0, "with room the start stays at the tower's centre");
-    assert!((plan.upper - 1.0).abs() < EPS && (plan.lower - 1.0).abs() < EPS);
-    let hs = walk_plan(&r, &plan, 14.0);
-    let at = |t: f64| hs[(t / 0.125).round() as usize];
-    assert!((at(3.0) - 8.0).abs() < EPS);
-    assert!((at(5.0) - 6.0).abs() < EPS && (at(8.0) - 6.0).abs() < EPS, "level along the landing");
-    assert!((at(10.0) - 4.0).abs() < EPS && (at(12.0) - 2.0).abs() < EPS, "the ground by the plinth's edge");
-
-    // Short of room: the 2 m tower needs 5 m, so the start moves back its full 1 m and the
-    // first flight steepens to 4 m over 2 m (grade 2), landing just at the tower's edge (3 m
-    // along); the 4 m drop to the ground takes the plinth's last 2 m at grade 2.
-    let (back, plan) = RampPlan::new(&r, 10.0, 6.0, 2.0, 2.0, 4.0, 1.0);
-    assert!((back - 1.0).abs() < EPS);
-    assert!((plan.upper - 2.0).abs() < EPS && (plan.lower - 2.0).abs() < EPS);
-    let hs = walk_plan(&r, &plan, 8.0);
-    let at = |t: f64| hs[(t / 0.125).round() as usize];
-    assert!((at(3.0) - 6.0).abs() < EPS && (at(5.0) - 2.0).abs() < EPS);
-
-    // No room at all: the grade stops at its walkable limit and the flights run long.
-    let (_, plan) = RampPlan::new(&r, 10.0, 6.0, 2.0, 0.25, 0.5, 0.0);
-    assert!((plan.upper - 3.0).abs() < EPS && (plan.lower - 3.0).abs() < EPS);
-    walk_plan(&r, &plan, 8.0);
+fn a_riser_is_a_cliff_or_a_slope_by_its_share() {
+    let steepest = |riser: f64| {
+        (0..400)
+            .map(|k| {
+                let x = k as f64 * 0.125;
+                terrace(x + 0.125, 0.0, 0.0, 2.5, 0.0, riser) - terrace(x, 0.0, 0.0, 2.5, 0.0, riser)
+            })
+            .fold(0.0, f64::max)
+    };
+    assert!(steepest(0.02) > 0.5, "a cliff: {}", steepest(0.02));
+    let slope = steepest(0.45);
+    assert!(slope < 0.5 && slope > 0.3, "a steep, walkable slope: {slope}");
 }
 
-/// Joint blocks partition the plane: each point's block holds the point, its four sides
-/// bound it at the spacing (give or take the wander), the block holds its own centre, and
-/// stepping just past a side lands in the neighbouring block.
+/// A level-1 ground with a broad plateau at level 2; on the plateau a 3 x 3 stump reaching
+/// level 3 and a 3 x 3 pit down at level 1. Patches under 20 columns join the level round
+/// them; the plateau and the ground, both far larger, keep theirs.
 #[test]
-fn joint_blocks_partition_the_plane() {
-    let j = Joints { yaw: 0.4, spacing: [1.5, 2.5], wander: 0.3, seed: 7 };
-    for a in -40..40 {
-        for b in -40..40 {
-            let q = [a as f64 * 0.263 + 0.01, b as f64 * 0.241 - 0.02];
-            let k = j.block(q);
-            assert!(k.side.iter().all(|&s| s >= 0.0), "{q:?} {k:?}");
-            for (axis, spacing) in [(0, j.spacing[0]), (2, j.spacing[1])] {
-                let width = k.side[axis] + k.side[axis + 1];
-                assert!(width > spacing * (1.0 - 2.0 * j.wander) - EPS && width < spacing * (1.0 + 2.0 * j.wander) + EPS);
-            }
-            assert_eq!(j.block(k.centre).key, k.key, "a block holds its centre");
-            let dirs = [[-k.u[0], -k.u[1]], k.u, [-k.v[0], -k.v[1]], k.v];
-            for (e, dir) in dirs.iter().enumerate() {
-                let inside = [q[0] + dir[0] * 0.9 * k.side[e], q[1] + dir[1] * 0.9 * k.side[e]];
-                let across = [q[0] + dir[0] * (k.side[e] + 1e-3), q[1] + dir[1] * (k.side[e] + 1e-3)];
-                assert_eq!(j.block(inside).key, k.key);
-                assert_ne!(j.block(across).key, k.key, "past side {e} of {q:?}");
-            }
+fn small_patches_join_the_level_round_them() {
+    let (w, d) = (64usize, 64usize);
+    let cell = |h: f64| Cell { h, storey: 2.0, riser: 0.1, ..Cell::default() };
+    let plateau = |x: usize, z: usize| (16..48).contains(&x) && (16..48).contains(&z);
+    let stump = |x: usize, z: usize| (20..23).contains(&x) && (20..23).contains(&z);
+    let pit = |x: usize, z: usize| (40..43).contains(&x) && (40..43).contains(&z);
+    let mut cells: Vec<Cell> = (0..w * d)
+        .map(|i| {
+            let (x, z) = (i % w, i / w);
+            cell(if stump(x, z) {
+                7.0
+            } else if pit(x, z) {
+                3.0
+            } else if plateau(x, z) {
+                5.0
+            } else {
+                3.0
+            })
+        })
+        .collect();
+    assert_eq!(cells[21 * w + 21].level(0.0), 3);
+    assert_eq!(cells[41 * w + 41].level(0.0), 1);
+    let moved = even_patches(&mut cells, w, d, 0.0, 20);
+    assert_eq!(moved, 18, "the stump's and the pit's nine columns each");
+    for z in 0..d {
+        for x in 0..w {
+            let want = if plateau(x, z) { 2 } else { 1 };
+            assert_eq!(cells[z * w + x].level(0.0), want, "column ({x}, {z})");
         }
     }
+}
+
+/// A straight arm (no bend, no warp) 10 m long, 4 m wide at its start and half that at its
+/// head: inside along its axis, its banks at the tapering half-width, rounded past its head.
+#[test]
+fn an_arm_is_a_tapering_valley() {
+    let plane = crate::noise::Plane { x_m: 64.0, z_m: 64.0 };
+    let arm = Arm {
+        from: [10.0, 10.0],
+        bearing: 0.0,
+        length: 10.0,
+        width: 4.0,
+        taper: 0.5,
+        bend: 0.0,
+        warp_m: 0.0,
+        warp_wavelength_m: 8.0,
+        warp_octaves: 0,
+        seed: 1,
+    };
+    let sdf = |p: [f64; 2]| arm.sdf(plane, [64.0, 64.0], p);
+    // Half way along, the half-width is 2 x (1 - 0.5 x 0.5) = 1.5 m.
+    assert!((sdf([15.0, 10.0]) + 1.5).abs() < EPS);
+    assert!((sdf([15.0, 11.6]) - 0.1).abs() < 1e-9);
+    assert!((sdf([15.0, 8.0]) - 0.5).abs() < 1e-9, "both banks");
+    // Past the head (half-width 1 m) on the axis: two metres out.
+    assert!((sdf([22.0, 10.0]) - 2.0).abs() < 1e-9);
+    // Across the seam: the arm is periodic.
+    assert!((sdf([15.0 + 64.0, 10.0 - 64.0]) - sdf([15.0, 10.0])).abs() < 1e-9);
 }
 
 #[test]
@@ -152,35 +164,37 @@ fn small_recipe() -> StackRecipe {
         cell_m: 32.0,
         table_m: 2.5,
         table_range_m: [0.5, 1.0],
-        lake_radius_m: [7.0, 8.5],
+        lake_radius_m: [6.0, 7.5],
         lake_warp_m: 1.5,
         lake_jitter_m: 1.5,
         lake_depth_m: 0.9,
         lake_deep_reach_m: 3.0,
-        lowland_rise_m: 1.5,
-        lowland_reach_m: 7.0,
-        plate_m: 2.0,
-        lowland_swell_m: 0.5,
-        lowland_swell_wavelength_m: 10.0,
-        masses: 4,
-        mass_distance_m: [10.5, 13.5],
-        lake_margin_m: [-1.5, 0.5],
-        mass_radius_m: [5.5, 7.5],
-        mass_warp_m: 1.5,
-        mass_warp_wavelength_m: 8.0,
-        storeys: [3, 4],
-        plinth_storeys: [1, 1],
-        storey_m: [1.0, 2.0],
+        arms: 2,
+        arm_length_m: [3.0, 6.0],
+        arm_width_m: [2.5, 4.0],
+        arm_warp_m: 1.0,
+        arm_warp_wavelength_m: 6.0,
+        basin_reach_m: 9.0,
+        uplands: 4,
+        upland_distance_m: [3.0, 7.0],
+        upland_radius_m: [4.5, 7.0],
+        upland_warp_m: 1.5,
+        upland_warp_wavelength_m: 8.0,
+        upland_soft_m: 3.0,
+        accents: 1,
+        accent_crest_m: [8.0, 9.0],
+        shoulder_crest_m: [5.5, 7.0],
+        crest_floor_m: 4.5,
+        reach_m: [2.0, 5.0],
+        reach_wavelength_m: 10.0,
+        lead_m: [-0.75, 1.25],
+        lead_wavelength_m: 8.0,
+        storey_m: [1.5, 2.25],
+        storey_wavelength_m: 8.0,
+        drift_wavelength_m: 8.0,
+        texture_wavelength_m: 6.0,
+        min_tread_m2: 4.0,
         max_top_m: 9.0,
-        outcrops: 4,
-        outcrop_radius_m: [1.5, 3.0],
-        outcrop_storey_m: [0.5, 1.0],
-        inset_m: [0.4, 1.0],
-        inset_swing_m: 0.5,
-        inset_wavelength_m: 6.0,
-        joint_spacing_m: [1.0, 2.0],
-        bay_m: [1.0, 2.0],
-        ramp_width_m: 1.5,
         spire_max_m: 10.0,
         arch_span_m: [3.0, 6.0],
         arch_window_m: 1.0,
@@ -189,12 +203,18 @@ fn small_recipe() -> StackRecipe {
         arch_pier_m: 1.0,
         hall_size_m: [1.5, 1.0, 2.0],
         hall_roof_m: 0.5,
+        tarn_radius_m: 1.25,
+        tarn_rim_m: 0.5,
+        tarn_min_height_m: 2.5,
+        spill_max_m: 2.0,
+        fall_reach_m: 12.0,
+        spill_width_m: 1.0,
         ..StackRecipe::default()
     }
 }
 
 /// A bare field over the small config's grid: `ground(p)` at each column's local point,
-/// `mass(p)` naming the mass standing there.
+/// `mass(p)` naming the upland standing there.
 fn hand_field(c: &Config, ground: impl Fn([f64; 2]) -> f64, mass: impl Fn([f64; 2]) -> bool) -> Field {
     let g = Geo::new(c, [0.0, 0.0]);
     let n = g.w * g.d;
@@ -204,18 +224,13 @@ fn hand_field(c: &Config, ground: impl Fn([f64; 2]) -> f64, mass: impl Fn([f64; 
         loose: vec![0.0; n],
         slabs: vec![[[0.0; 2]; K]; n],
         mass_of: (0..n).map(|i| if mass(g.local(i)) { 0 } else { u16::MAX }).collect(),
-        done: vec![0; n],
         spire: vec![false; n],
         protect: vec![false; n],
-        ramp: vec![false; n],
         course: Vec::new(),
         channel: vec![false; n],
         lake_columns: Vec::new(),
         top_columns: Vec::new(),
         mass_top_m: Vec::new(),
-        ramps: Vec::new(),
-        lip_columns: 0,
-        rubble_columns: 0,
         channel_cut_m3: 0.0,
     }
 }
@@ -255,9 +270,6 @@ fn the_stack_is_periodic_and_moves_with_its_origin() {
             assert!((a.ground[z * w + x] - b.ground[moved]).abs() < 1e-6, "column ({x},{z})");
         }
     }
-    // The roll carried the composition's own seams (local 0 / 32 m) into the interior of
-    // `b` at columns 36|37 and 90|91, and the world's seams into the interior of `a`: the
-    // field is one periodic function, so neither seam is special.
 }
 
 /// An arch between a square face and an oblique one: every lateral line of the deck runs
@@ -270,13 +282,13 @@ fn an_arch_reaches_rock_at_both_ends_of_every_line() {
     let r = StackRecipe { arch_edge_rough_m: 0.0, ..small_recipe() };
     let streams = crate::terrain_plan::Streams::default();
     let mut comp = super::compose::compose(&c, &r, &streams);
-    // Two towers 14 m apart on z = 16 in the one cell (short of half the world, so the
+    // Two uplands 14 m apart on z = 16 in the one cell (short of half the world, so the
     // pair faces across the valley); between them a valley at 1 m from the square face
     // x = 12 to the oblique face x = 18 + (z - 16), both 6 m high.
-    comp.masses.truncate(2);
-    for (m, x) in comp.masses.iter_mut().zip([8.0, 22.0]) {
+    comp.uplands.truncate(2);
+    for (m, x) in comp.uplands.iter_mut().zip([8.0, 22.0]) {
         m.cell = 0;
-        m.tower.centre = [x, 16.0];
+        m.blob.centre = [x, 16.0];
     }
     let oblique = |z: f64| 18.0 + (z - 16.0);
     let rock = |p: [f64; 2]| p[0] < 12.0 || p[0] > oblique(p[1]);
@@ -322,7 +334,7 @@ fn weathering_keeps_its_books_and_the_caprock_holds_its_edge() {
     let c = small_config(1);
     let mesa = |p: [f64; 2]| (p[0] - 16.0).abs().max((p[1] - 16.0).abs());
     let run = |cap: f64| {
-        let r = StackRecipe { erosion_cap_hardness: cap, ..small_recipe() };
+        let r = StackRecipe { erosion_cap_hardness: cap, erosion_mantle_m: 0.25, ..small_recipe() };
         let mut f = hand_field(&c, |p| if mesa(p) < 4.0 { 5.0 } else { 1.0 }, |p| mesa(p) < 4.0);
         let before = f.ground.clone();
         let e = super::erode::weather(&mut f, &r, 11);
@@ -349,28 +361,103 @@ fn weathering_keeps_its_books_and_the_caprock_holds_its_edge() {
     assert!(edge_cut(&f) < edge_cut(&soft), "hard {} soft {}", edge_cut(&f), edge_cut(&soft));
 }
 
-/// The whole pipeline on a 32 m torus: geometry passes its containment audit, every mass's
-/// top tread is reachable, the walk gate holds both seams, and the founded world keeps its
-/// table lake with a closed ledger.
+/// A tread at 6 m (x from 6 to 20 m) breaking off in a cliff to ground at 1 m, the table at
+/// 1.5 m; under x = 6 m it slopes down to the ground at x = 0 (so the torus has one cliff):
+/// the tarn sits on the tread and spills over the cliff (+x), not down the slope. Laid, the water under
+/// its sill is held inside the bowl; the spillway's bed is the sill from the outline to the
+/// lip, and the ground just past the lip has fallen away under it.
 #[test]
-fn a_small_stacked_world_keeps_its_lake_routes_and_seams() {
+fn a_tarn_holds_to_its_sill_and_spills_over_its_lip() {
     let c = small_config(1);
-    let Landform::Planned(ref s) = c.landform else { unreachable!() };
-    let plan = s.layout(&c);
-    let made = crate::terrain_plan::prepare(&c, s, &plan).expect("prepared");
-    let stack = made.report.stack.clone().expect("stack report");
-    let routes = stack.mass_routes(&made.volume, 0.5);
-    assert!(routes.iter().all(|&ok| ok), "every mass has a way up: {routes:?}");
+    let r = small_recipe();
+    let ground = |p: [f64; 2]| if p[0] >= 20.0 { 1.0 } else if p[0] >= 6.0 { 6.0 } else { 1.0 + 5.0 * p[0] / 6.0 };
+    let f = hand_field(&c, ground, |p| p[0] < 20.0);
+    let table = 1.5;
+    let t: Tarn = super::stack::find_tarn(&f, &r, table).expect("a tarn on the tread");
+    assert!((t.u[0] - 1.0).abs() < 1e-9, "it spills toward the cliff: {:?}", t.u);
+    assert!((t.sill_m - (6.0 - r.tarn_freeboard_m)).abs() < EPS && (t.floor_m - (t.sill_m - r.tarn_depth_m)).abs() < EPS);
+    assert!((t.drop_m - (t.sill_m - table)).abs() < EPS && t.sheer_m >= 4.5, "the cliff is the fall: {}", t.sheer_m);
+    let mut laid = f.clone();
+    super::stack::lay_tarn(&mut laid, &r, &t);
+    let g = laid.geo;
+    // Water under the sill: the columns under it joined to the centre stay in the bowl.
+    let start = g.col(t.centre);
+    let mut seen = vec![false; g.w * g.d];
+    let mut stack = vec![start];
+    seen[start] = true;
+    while let Some(i) = stack.pop() {
+        let d = g.delta(t.centre, g.local(i));
+        assert!(d[0].hypot(d[1]) <= t.radius * (1.0 + super::stack::Tarn::LOBES) + 0.5 * c.voxel_m, "the water escapes at {d:?}");
+        let (x, z) = (i % g.w, i / g.w);
+        for j in [z * g.w + (x + 1) % g.w, z * g.w + (x + g.w - 1) % g.w, ((z + 1) % g.d) * g.w + x, ((z + g.d - 1) % g.d) * g.w + x] {
+            if !seen[j] && laid.ground[j] < t.sill_m - EPS {
+                seen[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    assert!((laid.ground[start] - t.floor_m).abs() < EPS, "the floor at the centre");
+    let head = t.radius_at(0.0);
+    let mut s = head + c.voxel_m;
+    while s < t.lip_t - c.voxel_m {
+        assert!((laid.ground[g.col(g.at(t.centre, t.u, s))] - t.sill_m).abs() < EPS, "spillway bed at {s}");
+        s += 0.5 * c.voxel_m;
+    }
+    assert!(laid.ground[g.col(g.at(t.centre, t.u, t.lip_t + 0.5 * c.voxel_m))] < t.sill_m - 0.25, "past the lip");
+}
+
+/// The whole pipeline on a 32 m torus: geometry passes its containment audit and its walk
+/// gate on both seams; the tarn is declared, founded full and sealed; forty seconds of water
+/// carry its feed over the lip and down the course; the ledger closes.
+#[test]
+fn a_small_stacked_world_founds_its_tarn_and_the_fall_runs() {
+    // Not every world finds a site (then the spring rises on the tallest upland); the first
+    // of a few seeds that does is the fixture.
+    let (c, made, stack, tarn) = (1..=4)
+        .find_map(|seed| {
+            let c = small_config(seed);
+            let Landform::Planned(ref s) = c.landform else { unreachable!() };
+            let plan = s.layout(&c);
+            let made = crate::terrain_plan::prepare(&c, s, &plan).expect("prepared");
+            let stack = made.report.stack.clone().expect("stack report");
+            let tarn = stack.tarn.clone()?;
+            Some((c, made, stack, tarn))
+        })
+        .expect("a tarn on one of these worlds");
     let walk = made.walk_routes(0.5);
     assert!(walk.iter().any(|r| r.round_x && r.seam_x && r.seam_z));
     assert!(stack.water_share > 0.0 && made.sites[0].capacity_m3 > 0.0);
-    let datum = made.lake_datum_y;
+    assert_eq!(made.raised.len(), 1);
     let mut world = World::new(c.clone());
-    world.settle(3);
-    assert!(crate::hydrate::lake(&world).visible_m2 > 0.0);
     assert!(world.view().total_residual().abs() < 1e-8);
-    // The table is charged to the lake's surface, so the lake stands on the aquifer.
-    assert!(world.aquifer_head_m() + c.voxel_m >= f64::from(datum - 1) * c.voxel_m);
-    let geo = Geo::new(&c, [0.0, 0.0]);
-    assert_eq!(geo.w, 128);
+    let extents = crate::raised::extents(&world);
+    let e = extents[0].as_ref().expect("the tarn stands");
+    let held = |w: &World| -> f64 {
+        e.cells.iter().map(|&i| {
+            let (x, y, z) = w.config().coords(i);
+            w.view().free_at(x as i64, y, z)
+        }).sum::<f64>() * c.voxel_volume()
+    };
+    assert!((held(&world) - tarn.volume_m3).abs() < 0.05 * tarn.volume_m3, "founded full: {} of {}", held(&world), tarn.volume_m3);
+    // Under the lip: the course past the first drop of more than a metre under the sill.
+    let v = c.voxel_m;
+    let sill_row = (tarn.sill_m / v).round() as u32;
+    let surf = |w: &World, x: u32, z: u32| w.view().surface_y(x as i64, z).map_or(0, |y| y + 1);
+    let below: Vec<(u32, u32)> = made.river.iter().copied().skip_while(|&(x, z)| surf(&world, x, z) + 4 > sill_row).take(8).collect();
+    assert!(!below.is_empty(), "the course drops under its sill");
+    // Over the table: the fall's water, not the lake's.
+    let water_below = |w: &World| -> f64 {
+        below.iter().map(|&(x, z)| (made.lake_datum_y..c.height).map(|y| w.view().free_at(x as i64, y, z)).sum::<f64>()).sum::<f64>()
+            * c.voxel_volume()
+    };
+    let before = water_below(&world);
+    // The feed first tops the tarn and wets the spillway; 40 s carry it down the face.
+    for _ in 0..800 {
+        world.step();
+    }
+    let after = water_below(&world);
+    assert!(after > 1e-4 && after > before, "the fall carries water past the lip: {before} m3 then {after} m3");
+    assert!(held(&world) > 0.9 * tarn.volume_m3, "the tarn keeps its water: {}", held(&world));
+    assert!(world.view().total_residual().abs() < 1e-6, "the books close: {}", world.view().total_residual());
 }
+

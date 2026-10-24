@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (759 rows)
+**`world.*`** (763 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -645,7 +645,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.scarp.spring_offset_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | spring position in cliff frame |
 | `world.landform.planned.scarp.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | local hall width height depth |
 | `world.landform.planned.scarp.hall_floor_m` | (absent) | m | [0, inf) |  | - | placeholder | hall floor above lowland |
-| `world.landform.planned.stack.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | composition cell: one lake and its ring of masses |
+| `world.landform.planned.stack.cell_m` | (absent) | m | (0, inf) |  | - | placeholder | composition cell: one lake and its uplands |
 | `world.landform.planned.stack.table_m` | (absent) | m | (0, inf) |  | - | placeholder | nominal water table the lowland is built round |
 | `world.landform.planned.stack.water_share` | (absent) | fraction | [0, 1] |  | - | placeholder | share of the area the table floods |
 | `world.landform.planned.stack.table_range_m.*` | (absent) | m | [0, inf) |  | - | placeholder | how far the area-share table may fall / rise |
@@ -659,68 +659,58 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.lake_shelf_m` | (absent) | m | [0, inf) |  | - | placeholder | bed depth under the nominal table at the shore |
 | `world.landform.planned.stack.lake_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | further bed depth in the middle |
 | `world.landform.planned.stack.lake_deep_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | distance inside the shore over which the bed deepens |
-| `world.landform.planned.stack.lowland_rise_m` | (absent) | m | [0, inf) |  | - | placeholder | lowland rise above the shore |
-| `world.landform.planned.stack.lowland_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | distance over which the lowland rises |
-| `world.landform.planned.stack.plate_m` | (absent) | m | (0, inf) |  | - | placeholder | lowland plate spacing |
-| `world.landform.planned.stack.plate_jitter` | (absent) | fraction | [0, 1] |  | - | placeholder | plate point jitter within its lattice cell |
-| `world.landform.planned.stack.lowland_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | lowland plate height offset |
-| `world.landform.planned.stack.lowland_swell_m` | (absent) | m | [0, inf) |  | - | placeholder | broad lowland swell away from the lake |
-| `world.landform.planned.stack.lowland_swell_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | lowland swell wavelength |
-| `world.landform.planned.stack.masses` | (absent) | count | [1, 12] |  | - | placeholder | masses per composition cell |
-| `world.landform.planned.stack.mass_distance_m.*` | (absent) | m | (0, inf) |  | - | placeholder | mass centre distance from its lake |
-| `world.landform.planned.stack.lake_margin_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | how far a mass keeps back from the lake outline (negative: a headland) |
-| `world.landform.planned.stack.mass_angle_jitter_rad` | (absent) | radians | [0, inf) |  | - | placeholder | spread of a mass's bearing round the lake |
-| `world.landform.planned.stack.mass_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | plinth footprint radius range |
-| `world.landform.planned.stack.mass_aspect.*` | (absent) | ratio | (0, inf) |  | - | placeholder | mass footprint aspect range |
-| `world.landform.planned.stack.mass_lobes` | (absent) | fraction | [0, inf) |  | - | placeholder | mass outline lobe amplitude |
-| `world.landform.planned.stack.mass_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | plinth outline warp amplitude (first octave) |
-| `world.landform.planned.stack.mass_warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | plinth outline warp wavelength (first octave) |
-| `world.landform.planned.stack.mass_foot_m` | (absent) | m | (-inf, inf) |  | - | placeholder | mass foot above the nominal table |
-| `world.landform.planned.stack.storeys.*` | (absent) | count | [2, 8] |  | - | placeholder | storeys per mass, range |
-| `world.landform.planned.stack.plinth_storeys.*` | (absent) | count | [1, 7] |  | - | placeholder | storeys on the plinth, range |
-| `world.landform.planned.stack.tower_scale.*` | (absent) | fraction | [0, 1] |  | - | placeholder | tower radius as a share of its plinth's |
-| `world.landform.planned.stack.tower_offset` | (absent) | fraction | [0, inf) |  | - | placeholder | tower offset toward the lake, share of the plinth radius |
-| `world.landform.planned.stack.tower_keep_m` | (absent) | m | [0, inf) |  | - | placeholder | plinth tread kept round the tower |
-| `world.landform.planned.stack.storey_m.*` | (absent) | m | (0, inf) |  | - | placeholder | storey height range |
-| `world.landform.planned.stack.storey_drift` | (absent) | fraction | [0, 1] |  | - | placeholder | storey height drift across a mass |
-| `world.landform.planned.stack.storey_drift_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | storey drift wavelength |
-| `world.landform.planned.stack.max_top_m` | (absent) | m | (0, inf) |  | - | placeholder | highest stacked mass top |
-| `world.landform.planned.stack.mass_height_share.*` | (absent) | fraction | [0, 1] |  | - | placeholder | each mass's height limit, share of the room to max_top_m |
-| `world.landform.planned.stack.outcrops` | (absent) | count | [0, 32] |  | - | placeholder | outcrops per cell |
-| `world.landform.planned.stack.outcrop_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | outcrop footprint radius range |
-| `world.landform.planned.stack.outcrop_storeys.*` | (absent) | count | [1, 8] |  | - | placeholder | outcrop storeys, range |
-| `world.landform.planned.stack.outcrop_storey_m.*` | (absent) | m | (0, inf) |  | - | placeholder | outcrop storey height range |
-| `world.landform.planned.stack.inset_m.*` | (absent) | m | [0, inf) |  | - | placeholder | mean step-back of a storey, range |
-| `world.landform.planned.stack.inset_swing_m` | (absent) | m | [0, inf) |  | - | placeholder | wander of the step-back (negative makes lips) |
-| `world.landform.planned.stack.inset_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | step-back wander wavelength |
-| `world.landform.planned.stack.joint_spacing_m.*` | (absent) | m | (0, inf) |  | - | placeholder | vertical joint spacing range |
-| `world.landform.planned.stack.joint_wander` | (absent) | fraction | [0, 0.49] |  | - | placeholder | joint position wander |
-| `world.landform.planned.stack.block_jitter_m` | (absent) | m | [0, inf) |  | - | placeholder | joint block offset from its outline |
-| `world.landform.planned.stack.bay_share` | (absent) | fraction | [0, 1] |  | - | placeholder | share of joint strips opened into bays |
-| `world.landform.planned.stack.bay_m.*` | (absent) | m | [0, inf) |  | - | placeholder | how far a bay opens back into the mass |
-| `world.landform.planned.stack.face_rough_m` | (absent) | m | [0, inf) |  | - | placeholder | face roughness round its joint line |
-| `world.landform.planned.stack.face_rough_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | face roughness wavelength |
-| `world.landform.planned.stack.riser_run_m.*` | (absent) | m | [0, inf) |  | - | placeholder | riser run range (blocks within it stand part risen) |
-| `world.landform.planned.stack.riser_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | riser drift wavelength |
-| `world.landform.planned.stack.tread_step_m` | (absent) | m | [0, inf) |  | - | placeholder | step of a block's tread from its storey |
-| `world.landform.planned.stack.tread_tilt` | (absent) | m/m | [0, inf) |  | - | placeholder | tilt of a block's tread or a lowland plate |
-| `world.landform.planned.stack.lip_m` | (absent) | m | [0, inf) |  | - | placeholder | furthest lip reach past its riser |
-| `world.landform.planned.stack.lip_min_m` | (absent) | m | [0, inf) |  | - | placeholder | least reach a lip forms at |
-| `world.landform.planned.stack.lip_thickness_m` | (absent) | m | (0, inf) |  | - | placeholder | lip slab thickness |
-| `world.landform.planned.stack.lip_clear_m` | (absent) | m | [0, inf) |  | - | placeholder | clear height a lip needs under it |
-| `world.landform.planned.stack.rubble_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | band at the foot of a face where rubble lies |
-| `world.landform.planned.stack.rubble_m` | (absent) | m | (0, inf) |  | - | placeholder | rubble block size |
-| `world.landform.planned.stack.rubble_share` | (absent) | fraction | [0, 1] |  | - | placeholder | share of rubble blocks at a face's foot |
-| `world.landform.planned.stack.rubble_height_m.*` | (absent) | m | [0, inf) |  | - | placeholder | rubble block height range |
-| `world.landform.planned.stack.ramp_width_m` | (absent) | m | (0, inf) |  | - | placeholder | ramp corridor width |
-| `world.landform.planned.stack.ramp_grade` | (absent) | m/m | (0, inf) |  | - | placeholder | ramp rise per run |
-| `world.landform.planned.stack.ramp_top_m` | (absent) | m | [0, inf) |  | - | placeholder | level run of a ramp at its tower's top |
-| `world.landform.planned.stack.ramp_grade_max` | (absent) | m/m | (0, inf) |  | - | placeholder | steepest a ramp may be |
-| `world.landform.planned.stack.ramp_back` | (absent) | fraction | [0, 1] |  | - | placeholder | furthest a ramp's start moves back across its tower's top |
-| `world.landform.planned.stack.inset_room` | (absent) | fraction | [0, 1] |  | - | placeholder | most a footprint's step-backs add up to, share of its radius |
-| `world.landform.planned.stack.spires` | (absent) | count | [0, 12] |  | - | placeholder | spires per cell on the tallest masses |
+| `world.landform.planned.stack.arms` | (absent) | count | [0, 12] |  | - | placeholder | arms of the branched lowland per cell |
+| `world.landform.planned.stack.arm_length_m.*` | (absent) | m | [0, inf) |  | - | placeholder | how far an arm runs past its lake's radius, range |
+| `world.landform.planned.stack.arm_width_m.*` | (absent) | m | (0, inf) |  | - | placeholder | arm width at the lake, range |
+| `world.landform.planned.stack.arm_taper` | (absent) | fraction | [0, 1] |  | - | placeholder | arm width at its head, share of its width at the lake |
+| `world.landform.planned.stack.arm_bend_rad` | (absent) | radians | [0, inf) |  | - | placeholder | most an arm's axis bends over its length |
+| `world.landform.planned.stack.arm_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | arm bank warp amplitude (first octave) |
+| `world.landform.planned.stack.arm_warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | arm bank warp wavelength (first octave) |
+| `world.landform.planned.stack.basin_rise_m` | (absent) | m | [0, inf) |  | - | placeholder | rise of the lowland away from the lake (the arms climb) |
+| `world.landform.planned.stack.basin_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | distance from the lake over which the lowland rises |
+| `world.landform.planned.stack.beach_rise_m` | (absent) | m | [0, inf) |  | - | placeholder | rise of the beach where the land leaves the lowland |
+| `world.landform.planned.stack.beach_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | distance over which the beach rises |
+| `world.landform.planned.stack.lowland_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | gentle lowland relief away from the lake |
+| `world.landform.planned.stack.lowland_relief_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | lowland relief wavelength |
+| `world.landform.planned.stack.uplands` | (absent) | count | [1, 12] |  | - | placeholder | uplands per cell round the lake |
+| `world.landform.planned.stack.upland_distance_m.*` | (absent) | m | [0, inf) |  | - | placeholder | upland centre distance past its lake's radius, range |
+| `world.landform.planned.stack.upland_angle_jitter_rad` | (absent) | radians | [0, inf) |  | - | placeholder | spread of an upland's bearing round the lake |
+| `world.landform.planned.stack.upland_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | upland footprint radius range |
+| `world.landform.planned.stack.upland_aspect.*` | (absent) | ratio | (0, inf) |  | - | placeholder | upland footprint aspect range |
+| `world.landform.planned.stack.upland_lobes` | (absent) | fraction | [0, inf) |  | - | placeholder | upland outline lobe amplitude |
+| `world.landform.planned.stack.upland_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | upland outline warp amplitude (first octave) |
+| `world.landform.planned.stack.upland_warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | upland outline warp wavelength (first octave) |
+| `world.landform.planned.stack.upland_soft_m` | (absent) | m | [0, inf) |  | - | placeholder | half-width of an upland footprint's soft edge |
+| `world.landform.planned.stack.accents` | (absent) | count | [0, 12] |  | - | placeholder | high accents per cell among the uplands |
+| `world.landform.planned.stack.accent_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of a high accent, range |
+| `world.landform.planned.stack.shoulder_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of the other uplands, range |
+| `world.landform.planned.stack.crest_floor_m` | (absent) | m | (0, inf) |  | - | placeholder | crest between and beyond the uplands |
+| `world.landform.planned.stack.crest_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | crest relief |
+| `world.landform.planned.stack.crest_relief_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | crest relief wavelength |
+| `world.landform.planned.stack.reach_m.*` | (absent) | m | (0, inf) |  | - | placeholder | span of the profile's reach from the lowland to the crest |
+| `world.landform.planned.stack.reach_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | reach drift wavelength |
+| `world.landform.planned.stack.lead_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | span of the profile's lead out from the lowland's edge (negative: a face out of the water) |
+| `world.landform.planned.stack.lead_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | lead drift wavelength |
+| `world.landform.planned.stack.profile` | (absent) | ratio | (0, inf) |  | - | placeholder | profile shape from foot to crest (1 straight) |
+| `world.landform.planned.stack.mass_foot_m` | (absent) | m | (-inf, inf) |  | - | placeholder | terraces' foot over the nominal table |
+| `world.landform.planned.stack.storey_m.*` | (absent) | m | (0, inf) |  | - | placeholder | storey height span (terrarium terrace law) |
+| `world.landform.planned.stack.storey_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | storey height drift wavelength |
+| `world.landform.planned.stack.drift` | (absent) | storeys | [0, inf) |  | - | placeholder | level offset drift, in mean storeys either way |
+| `world.landform.planned.stack.drift_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | level offset drift wavelength |
+| `world.landform.planned.stack.tread.*` | (absent) | fraction | [0, 1] |  | - | placeholder | share of a storey a tread climbs, span |
+| `world.landform.planned.stack.riser.*` | (absent) | fraction | [0, 1] |  | - | placeholder | share of a storey a riser takes (small cliff, large slope), span |
+| `world.landform.planned.stack.riser_contrast` | (absent) | ratio | (0, inf) |  | - | placeholder | pushes the riser share toward its ends |
+| `world.landform.planned.stack.texture_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | tread and riser drift wavelength |
+| `world.landform.planned.stack.roll_m` | (absent) | m | [0, inf) |  | - | placeholder | gentle roll on the treads |
+| `world.landform.planned.stack.roll_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | tread roll wavelength |
+| `world.landform.planned.stack.plan_warp_m` | (absent) | m | [0, inf) |  | - | placeholder | metre-scale warp of the plan every field is read through (first octave) |
+| `world.landform.planned.stack.plan_warp_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | plan warp wavelength (first octave) |
+| `world.landform.planned.stack.plan_warp_octaves` | (absent) | count | [0, 6] |  | - | placeholder | plan warp octaves |
+| `world.landform.planned.stack.min_tread_m2` | (absent) | m2 | [0, inf) |  | - | placeholder | least area of one patch of a terrace level (smaller patches drop a level) |
+| `world.landform.planned.stack.max_top_m` | (absent) | m | (0, inf) |  | - | placeholder | highest terraced land |
+| `world.landform.planned.stack.spires` | (absent) | count | [0, 12] |  | - | placeholder | spires per cell on the tallest uplands |
 | `world.landform.planned.stack.spire_radius_m.*` | (absent) | m | (0, inf) |  | - | placeholder | spire base radius range |
-| `world.landform.planned.stack.spire_rise_m.*` | (absent) | m | [0, inf) |  | - | placeholder | spire rise above its mass, range |
+| `world.landform.planned.stack.spire_rise_m.*` | (absent) | m | [0, inf) |  | - | placeholder | spire rise above its upland's crest, range |
 | `world.landform.planned.stack.spire_max_m` | (absent) | m | (0, inf) |  | - | placeholder | highest spire top |
 | `world.landform.planned.stack.arch_deck_m` | (absent) | m | (0, inf) |  | - | placeholder | arch deck thickness at the crown |
 | `world.landform.planned.stack.arch_width_m` | (absent) | m | (0, inf) |  | - | placeholder | arch deck width across its passage |
@@ -732,7 +722,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.arch_cut_m3` | (absent) | m3 | [0, inf) |  | - | placeholder | most rock an arch's opening may cut |
 | `world.landform.planned.stack.arch_tries` | (absent) | count | [1, 16] |  | - | placeholder | arch placements kept per cell |
 | `world.landform.planned.stack.arch_vault_exponent` | (absent) | ratio | [1, inf) |  | - | placeholder | soffit vault exponent |
-| `world.landform.planned.stack.arch_gate_share` | (absent) | fraction | [0.1, 1] |  | - | placeholder | angular spacing of the arch's two masses, share of the even spacing |
+| `world.landform.planned.stack.arch_gate_share` | (absent) | fraction | [0.1, 1] |  | - | placeholder | angular spacing of the arch's two uplands, share of the even spacing |
 | `world.landform.planned.stack.halls` | (absent) | count | [0, 16] |  | - | placeholder | halls per cell |
 | `world.landform.planned.stack.hall_size_m.*` | (absent) | m | (0, inf) |  | - | placeholder | hall width height depth |
 | `world.landform.planned.stack.hall_roof_m` | (absent) | m | [0, inf) |  | - | placeholder | rock over a hall roof |
@@ -756,13 +746,27 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.erosion.repose_sweeps` | (absent) | sweeps | [0, 16] |  | - | placeholder | repose sweeps per iteration |
 | `world.landform.planned.stack.erosion_soft_line` | (absent) | fraction | [0, 1] |  | - | placeholder | hardness at or below which the soft cut cap applies |
 | `world.landform.planned.stack.erosion_mantle_m` | (absent) | m | [0, inf) |  | - | placeholder | loose veneer laid before weathering |
-| `world.landform.planned.stack.erosion_cap_m` | (absent) | m | [0, inf) |  | - | placeholder | hard caprock at the top of every mass column |
+| `world.landform.planned.stack.erosion_cap_m` | (absent) | m | [0, inf) |  | - | placeholder | hard caprock at the top of every massif column |
 | `world.landform.planned.stack.erosion_cap_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | caprock hardness |
 | `world.landform.planned.stack.erosion_soft_bed_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | soft bed hardness |
 | `world.landform.planned.stack.erosion_rock_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | hardness of the other rock |
-| `world.landform.planned.stack.channel_width_m` | (absent) | m | (0, inf) |  | - | placeholder | spring channel bed width |
-| `world.landform.planned.stack.channel_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | spring channel depth |
-| `world.landform.planned.stack.spring_inset_m` | (absent) | m | [0, inf) |  | - | placeholder | spring distance inside its top tread |
+| `world.landform.planned.stack.tarn_radius_m` | (absent) | m | (0, inf) |  | - | placeholder | tarn bowl radius |
+| `world.landform.planned.stack.tarn_depth_m` | (absent) | m | (0, inf) |  | - | placeholder | tarn floor under its sill |
+| `world.landform.planned.stack.tarn_freeboard_m` | (absent) | m | [0, inf) |  | - | placeholder | the rim's lowest point over the tarn's sill |
+| `world.landform.planned.stack.tarn_rim_m` | (absent) | m | [0, inf) |  | - | placeholder | width of the level rim ring round the tarn |
+| `world.landform.planned.stack.tarn_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | most the tarn's rim ring may rise over its lowest point |
+| `world.landform.planned.stack.tarn_min_height_m` | (absent) | m | [0, inf) |  | - | placeholder | least height of the tarn's sill over the table |
+| `world.landform.planned.stack.tarn_search_m` | (absent) | m | (0, inf) |  | - | placeholder | spacing of candidate tarn sites |
+| `world.landform.planned.stack.spill_width_m` | (absent) | m | (0, inf) |  | - | placeholder | width of the tarn's spillway and the fall's channel |
+| `world.landform.planned.stack.spill_max_m` | (absent) | m | [0, inf) |  | - | placeholder | furthest the lip may lie past the tarn's rim ring |
+| `world.landform.planned.stack.fall_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | furthest the water may lie past the lip |
+| `world.landform.planned.stack.fall_sheer_run_m` | (absent) | m | (0, inf) |  | - | placeholder | horizontal run the fall's sheerest drop is measured over |
+| `world.landform.planned.stack.fall_sheer_weight` | (absent) | ratio | [0, inf) |  | - | placeholder | weight of the sheerest drop in a tarn site's score |
+| `world.landform.planned.stack.spill_cost` | (absent) | per m | [0, inf) |  | - | placeholder | tarn site score lost per metre of spillway |
+| `world.landform.planned.stack.fall_run_cost` | (absent) | per m | [0, inf) |  | - | placeholder | tarn site score lost per metre from lip to water |
+| `world.landform.planned.stack.tarn_feed_m3_per_s` | (absent) | m3/s | [0, inf) |  | - | placeholder | the tarn's own feed out of the aquifer; what tops it falls to the lake |
+| `world.landform.planned.stack.aquifer_draw_m` | (absent) | m | [0, inf) |  | - | placeholder | how far under the table the springs may draw the aquifer |
+| `world.landform.planned.stack.channel_depth_m` | (absent) | m | [0, inf) |  | - | placeholder | fall channel depth |
 | `world.landform.planned.stack.soil_m` | (absent) | m | [0, inf) |  | - | placeholder | soil over open floors |
 | `world.landform.planned.stack.soil_level_m` | (absent) | m | [0, inf) |  | - | placeholder | soil over level floors |
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |

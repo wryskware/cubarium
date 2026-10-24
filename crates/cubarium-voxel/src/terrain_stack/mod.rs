@@ -1,26 +1,34 @@
 //! Stacked rock masses round a big lake (TERRAIN-STACK, Look 1 of
-//! `design/7_Research/terrain-creative-opus-2026-10-23.md`): a Compose → Stack → Weather →
-//! Water → Carve pipeline beside [`crate::terrain_plan`], not an edit of its kernel sum.
+//! `design/7_Research/terrain-creative-opus-2026-10-23.md`; round 3 follows Astra's "drowned
+//! terrace country", `design/7_Research/terrain-creative-astra-2026-10-23.md` §4.1): a
+//! Compose → Stack → Weather → Water → Carve pipeline beside [`crate::terrain_plan`].
 //!
-//! - **Compose** ([`compose`]): a handful of elements per composition cell, in metres: one
-//!   irregular lake basin, a ring of masses round it (each a broad plinth of its lower
-//!   storeys and a narrower tower of the rest, one set of vertical joints, storey heights,
-//!   inset means, ramp heading), spires on the tallest, one spring.
-//! - **Stack** ([`stack`]): per column a ground height plus up to [`stack::K`] overhanging
-//!   slabs. Storeys are decided per joint block, so faces run along joints and turn at their
-//!   corners; strips of the joint set open bays; a block's treads take their own step and
-//!   tilt; overhanging storeys lay lips that end in whole blocks, and rubble lies at the feet
-//!   of faces. The lowland is plates. Each mass gets a graded ramp corridor by design.
+//! - **Compose** ([`compose`]): per composition cell, in metres: one irregular lake, the
+//!   **arms** of a branched lowland leaving it, and broad, overlapping **uplands** round it,
+//!   each only a crest height over a soft footprint (shoulders, a few high accents); a spire
+//!   on the tallest.
+//! - **Stack** ([`stack`]): the dry land as one profile rising from the lowland over a
+//!   drifting reach to the uplands' crest field, cut into terraces by the terrarium's own law
+//!   ([`crate::terrarium::terrace`]: storey height, level offset, tread climb and riser share
+//!   drifting over the plane), every field read through a metre-scale warp of the plan. No
+//!   voxel-scale detail is designed: the ways up are the risers where the law makes them
+//!   steep slopes, and the talus the weathering leaves.
 //! - **Weather** ([`erode`]): the shared hydraulic erosion over the ground, hard caprock on
-//!   every storey, the layer table's soft beds below: talus aprons, gullies, worn lips.
-//! - **Water**: the table by **area share**, the spring course over the risers into the lake,
-//!   and an arch found on the worn field, anchored across its whole width.
+//!   every tread, the layer table's soft beds below: talus aprons, gullies, worn lips.
+//! - **Water**: the table by **area share**; a **tarn** dug into a high tread at the edge of
+//!   the sheerest face over the lake, its spillway cut through the rim to the lip, and the
+//!   channel the fall follows down the treads into the lake; the arch, found on the worn
+//!   field, anchored across its whole width.
 //! - **Carve** ([`carve`]): voxels only for what the stack cannot hold: soft-bed undercuts
 //!   on cliffs, halls in tall risers. Then the shared tidy, unsupported removal and soil. An
-//!   arch the finished voxels do not hold whole is dropped and the carve run again without it.
+//!   arch the finished voxels do not hold whole is moved, then dropped.
 //!
-//! Water is today's single-table hydrology: every hollow under the table is the table
-//! showing, joined to the aquifer through its floor; the spring is the aquifer coming up.
+//! Water: the lowland's table is today's single-table hydrology (every hollow under it is
+//! the table showing, joined to the aquifer through its floor). The tarn is a **raised lake**
+//! ([`crate::raised`]) the install declares: sealed, founded full out of the inventory, with
+//! its own feed drawn from the aquifer above the stream's floor, which this map lowers by
+//! `aquifer_draw_m` under the table so the springs have water to draw; what tops the tarn
+//! falls to the lake and returns to the aquifer through the lake's floor.
 //! Torus-periodic in both axes. The look is Wrysk's; defaults are a proposal.
 
 pub mod carve;
@@ -35,14 +43,14 @@ use crate::terrain_plan::{BasinIntent, MacroPlan, Streams};
 use serde::{Deserialize, Serialize};
 
 /// Every number of the stacked-masses map type. Lengths and heights in metres, angles in
-/// radians; `[lo, hi]` pairs are seeded ranges.
+/// radians; `[lo, hi]` pairs are seeded ranges or a drifting field's span.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StackRecipe {
-    /// Composition cell, m: one lake with its ring of masses per cell; a larger world
-    /// holds more cells of the same physical size.
+    /// Composition cell, m: one lake with its uplands per cell; a larger world holds more
+    /// cells of the same physical size.
     pub cell_m: f64,
-    /// Nominal water table, m above the floor: the lowland and the masses' feet are built
+    /// Nominal water table, m above the floor: the lowland and the terraces' foot are built
     /// round it before the area share sets the real one.
     pub table_m: f64,
     /// Share of the world's area the table floods, 0..1.
@@ -69,143 +77,116 @@ pub struct StackRecipe {
     pub lake_depth_m: f64,
     /// Distance inside the shore over which the bed deepens, m.
     pub lake_deep_reach_m: f64,
-    /// Rise of the lowland above the shore from the lake outward, m.
-    pub lowland_rise_m: f64,
-    /// Distance from the shore over which the lowland rises, m.
-    pub lowland_reach_m: f64,
-    /// Lowland plate spacing, m: the lowland and the lake bed are laid as plates, each
-    /// level at its own height (a periodic Voronoi of jittered lattice points).
-    pub plate_m: f64,
-    /// Jitter of a plate's point within its lattice cell, fraction of the cell.
-    pub plate_jitter: f64,
-    /// Height offset of a lowland plate, ± m: islands, bays and ponds come from it.
+    /// Arms of the branched lowland per cell: valleys leaving the lake between uplands.
+    pub arms: u32,
+    /// How far an arm runs past its lake's radius, range, m.
+    pub arm_length_m: [f64; 2],
+    /// Arm width at the lake, range, m.
+    pub arm_width_m: [f64; 2],
+    /// Arm width at its head, share of its width at the lake.
+    pub arm_taper: f64,
+    /// Most an arm's axis bends over its length, radians either way.
+    pub arm_bend_rad: f64,
+    /// Warp amplitude of an arm's banks (first octave), m.
+    pub arm_warp_m: f64,
+    /// Warp wavelength of an arm's banks (first octave), m.
+    pub arm_warp_wavelength_m: f64,
+    /// Rise of the lowland away from the lake (the arms climb by it), m.
+    pub basin_rise_m: f64,
+    /// Distance from the lake over which the lowland rises, m.
+    pub basin_reach_m: f64,
+    /// Rise of the beach where the land leaves the lowland, m.
+    pub beach_rise_m: f64,
+    /// Distance over which the beach rises, m.
+    pub beach_reach_m: f64,
+    /// Gentle relief of the lowland away from the lake, ± m.
     pub lowland_relief_m: f64,
-    /// Broad swell of the lowland away from the lake, ± m, sampled at each plate's point so
-    /// the plates step with it.
-    pub lowland_swell_m: f64,
-    /// Wavelength of that swell, m.
-    pub lowland_swell_wavelength_m: f64,
-    /// Masses per composition cell.
-    pub masses: u32,
-    /// Distance of a mass centre from its lake centre, range, m.
-    pub mass_distance_m: [f64; 2],
-    /// How far a mass keeps back from the lake outline, range, m: its footprint is clipped
-    /// there, so its lakeward faces stand straight from the water; negative stands into it
-    /// as a headland.
-    pub lake_margin_m: [f64; 2],
-    /// Seeded spread of a mass's bearing round the lake, radians.
-    pub mass_angle_jitter_rad: f64,
-    /// Plinth footprint radius range, m.
-    pub mass_radius_m: [f64; 2],
-    /// Mass footprint aspect range.
-    pub mass_aspect: [f64; 2],
-    /// Lobe amplitude of a mass footprint, fraction of its radius.
-    pub mass_lobes: f64,
-    /// Warp amplitude of a plinth footprint's first octave, m (half on the tower).
-    pub mass_warp_m: f64,
-    /// Warp wavelength of a plinth footprint's first octave, m (half on the tower).
-    pub mass_warp_wavelength_m: f64,
-    /// Height of a mass's foot above the nominal table, m.
+    /// Wavelength of that relief, m.
+    pub lowland_relief_wavelength_m: f64,
+    /// Uplands per cell, round the lake.
+    pub uplands: u32,
+    /// Distance of an upland's centre past its lake's radius, range, m.
+    pub upland_distance_m: [f64; 2],
+    /// Seeded spread of an upland's bearing round the lake, radians.
+    pub upland_angle_jitter_rad: f64,
+    /// Upland footprint radius range, m.
+    pub upland_radius_m: [f64; 2],
+    /// Upland footprint aspect range.
+    pub upland_aspect: [f64; 2],
+    /// Lobe amplitude of an upland footprint, fraction of its radius.
+    pub upland_lobes: f64,
+    /// Warp amplitude of an upland footprint (first octave), m.
+    pub upland_warp_m: f64,
+    /// Warp wavelength of an upland footprint (first octave), m.
+    pub upland_warp_wavelength_m: f64,
+    /// Half-width of an upland footprint's soft edge, m: its crest blends into the crest
+    /// floor over twice this.
+    pub upland_soft_m: f64,
+    /// High accents per cell, drawn among the uplands (never both of the arch's gate).
+    pub accents: u32,
+    /// Crest of a high accent, range, m above the floor.
+    pub accent_crest_m: [f64; 2],
+    /// Crest of the other uplands (the shoulders), range, m.
+    pub shoulder_crest_m: [f64; 2],
+    /// The crest between and beyond the uplands, m: the dry land rises at least this far.
+    pub crest_floor_m: f64,
+    /// Relief of the crest, ± m.
+    pub crest_relief_m: f64,
+    /// Wavelength of that relief, m.
+    pub crest_relief_wavelength_m: f64,
+    /// The span of the profile's reach, m: how far from the lowland the land climbs to its
+    /// crest (short is a sheer multi-storey face, long a broad stair of shelves).
+    pub reach_m: [f64; 2],
+    /// Wavelength of the reach's drift, m.
+    pub reach_wavelength_m: f64,
+    /// The span of the profile's lead, m: how far out from the lowland's edge the climb
+    /// starts (negative stands a face out of the water).
+    pub lead_m: [f64; 2],
+    /// Wavelength of the lead's drift, m.
+    pub lead_wavelength_m: f64,
+    /// The profile's shape from foot to crest: 1 is straight, more keeps the low terraces
+    /// deep and crowds the high ones.
+    pub profile: f64,
+    /// The terraces' foot over the nominal table, m.
     pub mass_foot_m: f64,
-    /// Storeys per mass, range (inclusive).
-    pub storeys: [u32; 2],
-    /// Storeys standing on the broad plinth, range; the rest stand on the tower.
-    pub plinth_storeys: [u32; 2],
-    /// Tower footprint radius, share of its plinth's, range.
-    pub tower_scale: [f64; 2],
-    /// How far the tower stands toward the lake from its plinth's centre, share of the
-    /// plinth radius.
-    pub tower_offset: f64,
-    /// Tread the plinth's top storey keeps round the tower at least, m.
-    pub tower_keep_m: f64,
-    /// Storey height range, m; drawn per storey, so no two share one height.
+    /// Storey height, from one terrace to the next: the span it drifts over, m.
     pub storey_m: [f64; 2],
-    /// Slow drift of a storey's height across its mass, fraction of the storey.
-    pub storey_drift: f64,
-    /// Wavelength of that drift, m.
-    pub storey_drift_wavelength_m: f64,
-    /// Highest a stacked mass may stand, m above the floor; taller stacks are scaled down.
+    /// How long a stretch of one storey height is, m.
+    pub storey_wavelength_m: f64,
+    /// How far the levels drift up and down, in mean storeys either way. Past half a storey
+    /// a terrace followed round a mass meets the next one up.
+    pub drift: f64,
+    /// How long one rise or fall of the drift is, m.
+    pub drift_wavelength_m: f64,
+    /// How much of a storey a tread climbs across its depth (0 is flat): its span.
+    pub tread: [f64; 2],
+    /// How much of a storey a riser takes (small is a cliff, large a steep slope): its span.
+    pub riser: [f64; 2],
+    /// Over one pushes the riser share toward its ends: mostly cliffs, some slopes.
+    pub riser_contrast: f64,
+    /// How long a stretch of one tread and riser character is, m.
+    pub texture_wavelength_m: f64,
+    /// Gentle roll on the treads, ± m.
+    pub roll_m: f64,
+    /// Wavelength of the roll, m.
+    pub roll_wavelength_m: f64,
+    /// How far the plan's warp moves every field (the risers' and shores' lines), first
+    /// octave, m: breaks at the metre scale.
+    pub plan_warp_m: f64,
+    /// Wavelength of the plan's warp (first octave), m.
+    pub plan_warp_wavelength_m: f64,
+    /// Octaves of the plan's warp.
+    pub plan_warp_octaves: u32,
+    /// Least area a terrace level may cover in one patch, m²: a smaller patch (a lone stump or
+    /// cone where the profile only just reaches a level) is held on the level below.
+    pub min_tread_m2: f64,
+    /// Highest the terraced land may stand, m above the floor.
     pub max_top_m: f64,
-    /// Each mass's own height limit, share of the room from its foot to `max_top_m`, range.
-    pub mass_height_share: [f64; 2],
-    /// Outcrops per cell: low jointed blocks scattered over the lowland.
-    pub outcrops: u32,
-    /// Outcrop footprint radius range, m.
-    pub outcrop_radius_m: [f64; 2],
-    /// Outcrop storeys, range (inclusive).
-    pub outcrop_storeys: [u32; 2],
-    /// Outcrop storey height range, m.
-    pub outcrop_storey_m: [f64; 2],
-    /// Mean step-back of a storey from the one below, range, m (drawn per storey).
-    pub inset_m: [f64; 2],
-    /// Wander of the step-back round its mean, m; where it goes negative the storey above
-    /// overhangs as a lip.
-    pub inset_swing_m: f64,
-    /// Most the step-backs of a plinth or tower may add up to, share of its radius (less
-    /// the wander), so every storey keeps a top.
-    pub inset_room: f64,
-    /// Wavelength of that wander, m.
-    pub inset_wavelength_m: f64,
-    /// Spacing of each of a mass's two vertical joint sets, range, m: storeys are decided
-    /// per joint block.
-    pub joint_spacing_m: [f64; 2],
-    /// Wander of a joint's position, fraction of its spacing (under 0.5).
-    pub joint_wander: f64,
-    /// Seeded offset of each block from its outline, ± m: some stand out, some fall back.
-    pub block_jitter_m: f64,
-    /// Share of a mass's joint strips opened into bays from the face.
-    pub bay_share: f64,
-    /// How far a bay opens back into the mass, range, m.
-    pub bay_m: [f64; 2],
-    /// Roughness of a face round its joint line, m.
-    pub face_rough_m: f64,
-    /// Wavelength of that roughness, m.
-    pub face_rough_wavelength_m: f64,
-    /// Horizontal run of a riser, range, m: blocks within it of a face stand part risen.
-    pub riser_run_m: [f64; 2],
-    /// Wavelength of the riser drift, m.
-    pub riser_wavelength_m: f64,
-    /// Step of each block's tread from its storey's height, ± m.
-    pub tread_step_m: f64,
-    /// Tilt of a block's tread or a lowland plate, ± m per m.
-    pub tread_tilt: f64,
-    /// Furthest a lip reaches past its riser, m.
-    pub lip_m: f64,
-    /// Least reach a lip forms at, m: a narrower overhang stays flush, so lips end in whole
-    /// blocks rather than slivers.
-    pub lip_min_m: f64,
-    /// Thickness of a lip slab, m.
-    pub lip_thickness_m: f64,
-    /// Clear height a lip needs under it, m; lower lips are left solid.
-    pub lip_clear_m: f64,
-    /// Band at the foot of a face where rubble lies, m.
-    pub rubble_reach_m: f64,
-    /// Size of a rubble block, m.
-    pub rubble_m: f64,
-    /// Share of the band's blocks at the face that carry rubble (falling to none at the
-    /// band's edge).
-    pub rubble_share: f64,
-    /// Height of a rubble block, range, m.
-    pub rubble_height_m: [f64; 2],
-    /// Width of each mass's ramp corridor, m.
-    pub ramp_width_m: f64,
-    /// Ramp grade, rise per run (the walk rule allows far steeper): each ramp runs straight
-    /// along one bearing in two flights, from its tower's top to its plinth's top and from
-    /// there to the ground, cut into the mass it crosses.
-    pub ramp_grade: f64,
-    /// Level run of a ramp at its tower's top before it descends, m.
-    pub ramp_top_m: f64,
-    /// Steepest a ramp may be, rise per run: a flight steepens from `ramp_grade` up to this
-    /// to land by its tower's edge, or reach the ground by its plinth's edge.
-    pub ramp_grade_max: f64,
-    /// Furthest a ramp's start may move back across its tower's top, share of the tower's
-    /// radius, before the ramp steepens.
-    pub ramp_back: f64,
-    /// Spires on the tallest masses, per cell.
+    /// Spires per cell, on the tallest uplands.
     pub spires: u32,
     /// Spire base radius range, m.
     pub spire_radius_m: [f64; 2],
-    /// Spire rise above its mass's top, range, m.
+    /// Spire rise above its upland's crest, range, m.
     pub spire_rise_m: [f64; 2],
     /// Highest a spire may stand, m above the floor.
     pub spire_max_m: f64,
@@ -232,8 +213,8 @@ pub struct StackRecipe {
     pub arch_tries: u32,
     /// Vault exponent of the soffit (2 round, higher flatter).
     pub arch_vault_exponent: f64,
-    /// The arch's gate: the angular spacing of a cell's first two masses round the lake, a
-    /// share of the even spacing, so their faces come within an arch's span.
+    /// The arch's gate: the angular spacing of a cell's first two uplands round the lake, a
+    /// share of the even spacing (the first arm runs out between them).
     pub arch_gate_share: f64,
     /// Halls per cell.
     pub halls: u32,
@@ -263,7 +244,7 @@ pub struct StackRecipe {
     pub erosion_soft_line: f64,
     /// Loose veneer laid over the ground before weathering, m: it becomes the talus.
     pub erosion_mantle_m: f64,
-    /// Caprock: the top of every mass column that is hard, m.
+    /// Caprock: the top of every massif column that is hard, m.
     pub erosion_cap_m: f64,
     /// Hardness of caprock, 0..1.
     pub erosion_cap_hardness: f64,
@@ -271,12 +252,42 @@ pub struct StackRecipe {
     pub erosion_soft_bed_hardness: f64,
     /// Hardness of the rest of the rock, 0..1.
     pub erosion_rock_hardness: f64,
-    /// Spring channel bed width, m.
-    pub channel_width_m: f64,
-    /// Spring channel depth below the ground it crosses, m.
+    /// The tarn's bowl radius, m (its outline lobed a fifth either way).
+    pub tarn_radius_m: f64,
+    /// The bowl's floor under its sill, m.
+    pub tarn_depth_m: f64,
+    /// The rim's lowest point over the sill, m.
+    pub tarn_freeboard_m: f64,
+    /// Width of the rim ring that must stand level round the bowl, m.
+    pub tarn_rim_m: f64,
+    /// Most the rim ring may rise over its lowest point, m (the bowl sits on one tread).
+    pub tarn_relief_m: f64,
+    /// Least height of the sill over the table, m.
+    pub tarn_min_height_m: f64,
+    /// Spacing of the candidate tarn sites, m.
+    pub tarn_search_m: f64,
+    /// Width of the spillway and of the fall's channel, m.
+    pub spill_width_m: f64,
+    /// Furthest the lip may lie past the rim ring, m (the spillway's length).
+    pub spill_max_m: f64,
+    /// Furthest the water may lie past the lip along the fall's bearing, m.
+    pub fall_reach_m: f64,
+    /// Horizontal run the fall's sheerest drop is measured over, m.
+    pub fall_sheer_run_m: f64,
+    /// Weight of the sheerest drop in a site's score, against the drop from sill to table.
+    pub fall_sheer_weight: f64,
+    /// Score lost per metre of spillway.
+    pub spill_cost: f64,
+    /// Score lost per metre from the lip to the water.
+    pub fall_run_cost: f64,
+    /// The tarn's own feed, m³/s out of the aquifer above the stream's floor
+    /// ([`crate::raised::RaisedLake::feed_m3_per_s`]): what tops the tarn falls to the lake.
+    pub tarn_feed_m3_per_s: f64,
+    /// How far under the table the springs (the tarn's feed, the Core's seep) may draw the
+    /// aquifer, m: the stream's floor is set this far under the lake's datum.
+    pub aquifer_draw_m: f64,
+    /// Depth of the fall's channel below the ground it crosses, m.
     pub channel_depth_m: f64,
-    /// How far inside its top tread the spring rises, m.
-    pub spring_inset_m: f64,
     /// Soil over open floors, m; deeper on level ground.
     pub soil_m: f64,
     pub soil_level_m: f64,
@@ -294,7 +305,7 @@ impl Default for StackRecipe {
             water_share: 0.2,
             table_range_m: [0.5, 1.25],
             warp_octaves: 3,
-            lake_radius_m: [15.0, 18.0],
+            lake_radius_m: [11.0, 14.0],
             lake_aspect: [0.65, 0.9],
             lake_lobes: 0.25,
             lake_warp_m: 2.5,
@@ -303,68 +314,58 @@ impl Default for StackRecipe {
             lake_shelf_m: 0.4,
             lake_depth_m: 1.4,
             lake_deep_reach_m: 6.0,
-            lowland_rise_m: 2.5,
-            lowland_reach_m: 14.0,
-            plate_m: 4.0,
-            plate_jitter: 0.9,
-            lowland_relief_m: 0.2,
-            lowland_swell_m: 1.0,
-            lowland_swell_wavelength_m: 20.0,
-            masses: 4,
-            mass_distance_m: [20.0, 26.0],
-            lake_margin_m: [-3.0, 0.5],
-            mass_angle_jitter_rad: 0.3,
-            mass_radius_m: [10.5, 14.0],
-            mass_aspect: [0.6, 1.0],
-            mass_lobes: 0.25,
-            mass_warp_m: 2.5,
-            mass_warp_wavelength_m: 14.0,
+            arms: 3,
+            arm_length_m: [8.0, 14.0],
+            arm_width_m: [5.0, 8.0],
+            arm_taper: 0.5,
+            arm_bend_rad: 0.6,
+            arm_warp_m: 1.5,
+            arm_warp_wavelength_m: 10.0,
+            basin_rise_m: 0.8,
+            basin_reach_m: 18.0,
+            beach_rise_m: 0.75,
+            beach_reach_m: 3.0,
+            lowland_relief_m: 0.15,
+            lowland_relief_wavelength_m: 6.0,
+            uplands: 6,
+            upland_distance_m: [6.0, 16.0],
+            upland_angle_jitter_rad: 0.3,
+            upland_radius_m: [9.0, 14.0],
+            upland_aspect: [0.6, 1.0],
+            upland_lobes: 0.25,
+            upland_warp_m: 2.5,
+            upland_warp_wavelength_m: 14.0,
+            upland_soft_m: 6.0,
+            accents: 2,
+            accent_crest_m: [12.5, 14.5],
+            shoulder_crest_m: [8.5, 11.0],
+            crest_floor_m: 7.0,
+            crest_relief_m: 0.75,
+            crest_relief_wavelength_m: 10.0,
+            reach_m: [3.0, 10.0],
+            reach_wavelength_m: 18.0,
+            lead_m: [-1.5, 2.5],
+            lead_wavelength_m: 14.0,
+            profile: 1.0,
             mass_foot_m: 0.35,
-            storeys: [5, 7],
-            plinth_storeys: [1, 2],
-            tower_scale: [0.4, 0.6],
-            tower_offset: 0.3,
-            tower_keep_m: 0.5,
-            storey_m: [0.9, 3.4],
-            storey_drift: 0.1,
-            storey_drift_wavelength_m: 12.0,
+            storey_m: [2.25, 3.25],
+            storey_wavelength_m: 12.0,
+            drift: 0.6,
+            drift_wavelength_m: 12.0,
+            tread: [0.0, 0.2],
+            riser: [0.02, 0.45],
+            riser_contrast: 1.3,
+            texture_wavelength_m: 9.0,
+            roll_m: 0.125,
+            roll_wavelength_m: 3.5,
+            plan_warp_m: 0.75,
+            plan_warp_wavelength_m: 5.0,
+            plan_warp_octaves: 2,
+            min_tread_m2: 10.0,
             max_top_m: 14.75,
-            mass_height_share: [0.65, 1.0],
-            outcrops: 14,
-            outcrop_radius_m: [2.5, 6.0],
-            outcrop_storeys: [1, 3],
-            outcrop_storey_m: [0.6, 2.0],
-            inset_m: [0.35, 1.5],
-            inset_swing_m: 1.0,
-            inset_room: 0.5,
-            inset_wavelength_m: 7.0,
-            joint_spacing_m: [1.5, 3.0],
-            joint_wander: 0.3,
-            block_jitter_m: 0.6,
-            bay_share: 0.15,
-            bay_m: [1.5, 4.0],
-            face_rough_m: 0.2,
-            face_rough_wavelength_m: 1.0,
-            riser_run_m: [0.0, 0.6],
-            riser_wavelength_m: 7.0,
-            tread_step_m: 0.2,
-            tread_tilt: 0.04,
-            lip_m: 0.75,
-            lip_min_m: 0.375,
-            lip_thickness_m: 0.5,
-            lip_clear_m: 0.75,
-            rubble_reach_m: 1.0,
-            rubble_m: 0.5,
-            rubble_share: 0.35,
-            rubble_height_m: [0.125, 0.5],
-            ramp_width_m: 1.75,
-            ramp_grade: 1.0,
-            ramp_top_m: 1.0,
-            ramp_grade_max: 3.0,
-            ramp_back: 0.8,
-            spires: 2,
-            spire_radius_m: [1.0, 1.6],
-            spire_rise_m: [1.0, 2.0],
+            spires: 0,
+            spire_radius_m: [1.5, 2.25],
+            spire_rise_m: [1.5, 2.5],
             spire_max_m: 15.25,
             arch_deck_m: 1.25,
             arch_width_m: 3.0,
@@ -389,9 +390,9 @@ impl Default for StackRecipe {
             bed_warp_m: 0.8,
             bed_wavelength_m: 14.0,
             erosion: crate::recipe::Erosion {
-                iterations: 30,
-                max_cut_soft_m: 0.06,
-                max_cut_hard_m: 0.015,
+                iterations: 15,
+                max_cut_soft_m: 0.03,
+                max_cut_hard_m: 0.008,
                 ..crate::recipe::Erosion::DEFAULT
             },
             erosion_soft_line: 0.45,
@@ -400,9 +401,23 @@ impl Default for StackRecipe {
             erosion_cap_hardness: 0.95,
             erosion_soft_bed_hardness: 0.15,
             erosion_rock_hardness: 0.6,
-            channel_width_m: 0.75,
+            tarn_radius_m: 1.75,
+            tarn_depth_m: 0.75,
+            tarn_freeboard_m: 0.25,
+            tarn_rim_m: 0.75,
+            tarn_relief_m: 1.0,
+            tarn_min_height_m: 5.0,
+            tarn_search_m: 1.0,
+            spill_width_m: 1.5,
+            spill_max_m: 3.0,
+            fall_reach_m: 24.0,
+            fall_sheer_run_m: 1.0,
+            fall_sheer_weight: 2.0,
+            spill_cost: 1.0,
+            fall_run_cost: 0.25,
+            tarn_feed_m3_per_s: 2.5e-3,
+            aquifer_draw_m: 0.25,
             channel_depth_m: 0.25,
-            spring_inset_m: 1.0,
             soil_m: 0.25,
             soil_level_m: 0.5,
             soil_level_reach_m: 0.75,
@@ -422,80 +437,63 @@ impl StackRecipe {
         ensure!(c.topology.wraps_z(), "stacked masses need a torus");
         let cells = self.cells(c);
         ensure!(cells[0] * cells[1] <= 64, "stacked masses exceed the bounded cell budget");
-        let half = [c.width, c.depth]
-            .map(|n| n as f64 * c.voxel_m / cells[0].max(cells[1]) as f64)
-            .into_iter()
-            .fold(f64::INFINITY, f64::min)
-            .min(self.cell_m)
-            * 0.5;
         let half_world = [c.width, c.depth].map(|n| n as f64 * c.voxel_m * 0.5).into_iter().fold(f64::INFINITY, f64::min);
         for (name, r) in [
             ("lake_radius_m", self.lake_radius_m),
             ("lake_aspect", self.lake_aspect),
-            ("mass_distance_m", self.mass_distance_m),
-            ("mass_radius_m", self.mass_radius_m),
-            ("mass_aspect", self.mass_aspect),
+            ("arm_length_m", self.arm_length_m),
+            ("arm_width_m", self.arm_width_m),
+            ("upland_distance_m", self.upland_distance_m),
+            ("upland_radius_m", self.upland_radius_m),
+            ("upland_aspect", self.upland_aspect),
+            ("accent_crest_m", self.accent_crest_m),
+            ("shoulder_crest_m", self.shoulder_crest_m),
+            ("reach_m", self.reach_m),
+            ("lead_m", self.lead_m),
             ("storey_m", self.storey_m),
-            ("inset_m", self.inset_m),
-            ("riser_run_m", self.riser_run_m),
+            ("tread", self.tread),
+            ("riser", self.riser),
             ("spire_radius_m", self.spire_radius_m),
             ("spire_rise_m", self.spire_rise_m),
             ("arch_span_m", self.arch_span_m),
-            ("tower_scale", self.tower_scale),
-            ("joint_spacing_m", self.joint_spacing_m),
-            ("bay_m", self.bay_m),
-            ("rubble_height_m", self.rubble_height_m),
-            ("lake_margin_m", self.lake_margin_m),
-            ("mass_height_share", self.mass_height_share),
-            ("outcrop_radius_m", self.outcrop_radius_m),
-            ("outcrop_storey_m", self.outcrop_storey_m),
         ] {
             ensure!(r[0] <= r[1], "stack.{name} must be ordered");
         }
-        let most = stack::MAX_STOREYS as u32;
-        ensure!(self.storeys[0] >= 2 && self.storeys[0] <= self.storeys[1] && self.storeys[1] <= most,
-            "stack.storeys must be 2..={most} and ordered");
-        ensure!(self.plinth_storeys[0] >= 1 && self.plinth_storeys[0] <= self.plinth_storeys[1],
-            "stack.plinth_storeys must be at least 1 and ordered");
-        ensure!((1..=12).contains(&self.masses), "stack.masses must be 1..=12");
-        ensure!(self.outcrops <= 32, "stack.outcrops must be at most 32");
+        ensure!((1..=12).contains(&self.uplands), "stack.uplands must be 1..=12");
+        ensure!(self.accents <= self.uplands, "more accents than uplands");
+        ensure!(self.arms <= self.uplands, "stack.arms must not exceed the uplands (they leave between them)");
+        ensure!(self.spires <= self.uplands, "more spires than uplands");
         ensure!((0.1..=1.0).contains(&self.arch_gate_share), "stack.arch_gate_share must be in 0.1..=1");
         ensure!((1..=16).contains(&self.arch_tries), "stack.arch_tries must be 1..=16");
-        ensure!(self.outcrop_storeys[0] >= 1 && self.outcrop_storeys[0] <= self.outcrop_storeys[1]
-            && self.outcrop_storeys[1] <= most, "stack.outcrop_storeys must be 1..={most} and ordered");
-        ensure!(self.mass_height_share[0] > 0.0 && self.mass_height_share[1] <= 1.0, "stack.mass_height_share must be in (0, 1]");
-        ensure!(self.spires <= self.masses, "more spires than masses");
-        ensure!(self.tower_scale[0] > 0.0 && self.tower_scale[1] <= 1.0, "stack.tower_scale must be in (0, 1]");
-        ensure!(self.joint_spacing_m[0] > 0.0 && (0.0..0.5).contains(&self.joint_wander), "invalid joints");
-        ensure!(self.plate_m > 0.0 && self.rubble_m > 0.0 && self.face_rough_wavelength_m > 0.0, "invalid plates or rubble");
-        ensure!(self.warp_octaves <= 6, "stack.warp_octaves must be at most 6");
+        ensure!(self.warp_octaves <= 6 && self.plan_warp_octaves <= 6, "warp octaves must be at most 6");
+        ensure!(self.lake_aspect[0] > 0.0 && self.upland_aspect[0] > 0.0, "aspects must be positive");
+        ensure!(self.reach_m[0] > 0.0 && self.profile > 0.0 && self.storey_m[0] > 0.0, "the profile needs a reach, a shape and a storey");
+        ensure!(self.tread[0] >= 0.0 && self.tread[1] < 1.0, "stack.tread must be in 0..1");
+        ensure!(self.riser[0] > 0.0 && self.riser[1] <= 1.0, "stack.riser must be in (0, 1]");
+        ensure!((0.0..=1.0).contains(&self.arm_taper), "stack.arm_taper must be in 0..=1");
         let reach = |r: f64, lobes: f64, warp: f64| r * (1.0 + lobes * 1.25) + 2.0 * warp;
-        ensure!(reach(self.mass_radius_m[1], self.mass_lobes, self.mass_warp_m) < half_world, "a mass must end before its antipode");
-        ensure!(self.tower_offset * self.mass_radius_m[1] + self.ramp_extent() < half_world, "a ramp must end before its antipode");
-        ensure!(self.ramp_grade <= self.ramp_grade_max && self.ramp_grade_max <= 3.5,
-            "stack.ramp_grade must not exceed ramp_grade_max, which must stay walkable (at most 3.5)");
         ensure!(
             reach(self.lake_radius_m[1], self.lake_lobes, self.lake_warp_m) < half_world,
             "a lake must end before its antipode"
         );
-        ensure!(self.mass_distance_m[1] < half + self.cell_m * 0.5, "masses must stay near their lake");
-        ensure!(self.lake_aspect[0] > 0.0 && self.mass_aspect[0] > 0.0, "aspects must be positive");
-        ensure!(self.ramp_grade > 0.0 && self.ramp_width_m > 0.0, "ramps need a grade and a width");
+        ensure!(
+            reach(self.upland_radius_m[1], self.upland_lobes, self.upland_warp_m) + self.upland_soft_m < half_world,
+            "an upland must end before its antipode"
+        );
+        ensure!(self.lake_radius_m[1] + self.arm_length_m[1] + 2.0 * self.arm_warp_m < half_world, "an arm must end before its antipode");
         ensure!(self.bed_period_m > 0.0 && (0.0..1.0).contains(&self.soft_bed_share), "invalid layer table");
         let top = self.table_m + self.table_range_m[1] + self.mass_foot_m;
         let ceiling = (c.height as f64 - 3.0) * c.voxel_m;
         ensure!(self.max_top_m > top && self.max_top_m < ceiling, "max_top_m must clear the foot and the world ceiling");
         ensure!(self.spire_max_m < ceiling, "spires must stay under the world ceiling");
-        ensure!(self.table_m - self.lake_shelf_m - self.lake_depth_m - self.lowland_relief_m - self.tread_tilt * self.plate_m
-            >= 2.0 * c.voxel_m,
+        ensure!(self.table_m - self.lake_shelf_m - self.lake_depth_m - self.lowland_relief_m >= 2.0 * c.voxel_m,
             "the lake bed must stay above the floor");
         ensure!(self.hall_size_m.iter().all(|&v| v > 0.0), "hall size must be positive");
+        ensure!(self.tarn_radius_m > 0.0 && self.tarn_depth_m > 0.0 && self.spill_width_m > 0.0 && self.tarn_search_m > 0.0,
+            "the tarn needs a radius, a depth, a spillway and a search spacing");
+        ensure!(self.tarn_feed_m3_per_s.is_finite() && self.tarn_feed_m3_per_s >= 0.0, "stack.tarn_feed_m3_per_s must be non-negative");
+        ensure!(self.aquifer_draw_m >= 0.0, "stack.aquifer_draw_m must be non-negative");
         Ok(())
-    }
-
-    /// The furthest a ramp reaches from its tower's centre, m.
-    fn ramp_extent(&self) -> f64 {
-        self.ramp_top_m + self.max_top_m / self.ramp_grade + self.ramp_width_m + 1.5
     }
 
     /// The minimal shared plan: the translation and one principal basin intent at the
@@ -510,19 +508,37 @@ impl StackRecipe {
             curves: vec![],
             basins: vec![BasinIntent { position_m: lake.blob.centre, level_m: self.table_m, principal: true }],
             frames: vec![],
-            spring_m: comp.masses[comp.spring_mass].blob.centre,
+            spring_m: comp.uplands[comp.tallest()].blob.centre,
         }
     }
 }
 
-/// What the stacked pipeline built, for reports and the route check.
+/// The tarn as built, for reports and the fall camera.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TarnReport {
+    /// The bowl's centre, world m (x, z), and the unit bearing of its spillway and fall.
+    pub centre_m: [f64; 2],
+    pub toward: [f64; 2],
+    /// The sill (the water's surface) and its height over the area-share table, m.
+    pub sill_m: f64,
+    pub drop_m: f64,
+    /// The sheerest drop of the fall over `fall_sheer_run_m`, m.
+    pub sheer_m: f64,
+    /// The water it holds to its sill on the finished voxels.
+    pub area_m2: f64,
+    pub volume_m3: f64,
+    /// The declared feed, m³/s.
+    pub feed_m3_per_s: f64,
+}
+
+/// What the stacked pipeline built, for reports and the route readout.
 #[derive(Clone, Default)]
 pub struct StackReport {
-    /// Storeys of each mass, in composition order.
+    /// Terrace levels each upland climbs through, from the foot to its top (descriptive).
     pub storeys: Vec<u32>,
-    /// Top of each mass, m.
+    /// Top of each upland, m.
     pub mass_top_m: Vec<f64>,
-    /// Columns on each mass's top tread (spires excluded), for the route check.
+    /// Columns on each upland's top tread (spires excluded), for the route readout.
     pub top_columns: Vec<Vec<u32>>,
     /// The area-share water table, m (the water's top row boundary).
     pub table_m: f64,
@@ -538,9 +554,9 @@ pub struct StackReport {
     pub arch_sites: Vec<([f64; 2], f64, [f64; 2])>,
     pub halls: usize,
     pub undercut_cells: usize,
-    pub lip_columns: usize,
-    pub rubble_columns: usize,
     pub spring_drop_m: f64,
+    /// The tarn, when a site was found (otherwise the spring rises on the tallest upland).
+    pub tarn: Option<TarnReport>,
 }
 
 impl std::fmt::Debug for StackReport {
@@ -557,16 +573,15 @@ impl std::fmt::Debug for StackReport {
             .field("arch_sites", &self.arch_sites)
             .field("halls", &self.halls)
             .field("undercut_cells", &self.undercut_cells)
-            .field("lip_columns", &self.lip_columns)
-            .field("rubble_columns", &self.rubble_columns)
             .field("spring_drop_m", &self.spring_drop_m)
+            .field("tarn", &self.tarn)
             .finish()
     }
 }
 
 impl StackReport {
-    /// Whether each mass's top tread is in the largest component of the step graph at
-    /// `step_m`: the ramp guarantee, checked on the finished voxels.
+    /// Whether each upland's top tread is in the largest component of the step graph at
+    /// `step_m`, on the finished voxels: a readout (not every top needs a way up).
     pub fn mass_routes(&self, volume: &crate::generate::Volume, step_m: f64) -> Vec<bool> {
         let c = &volume.config;
         let plane = (c.width * c.depth) as usize;
@@ -681,8 +696,9 @@ pub fn readouts(surface_m: &[f64], wet: &[bool], wrap: cubarium_rules::wrap::Wra
     Readouts { flat: flat as f64 / n, above_6m: above as f64 / n, cliff: cliff as f64 / n, water: water as f64 / n, water_bodies: bodies }
 }
 
-/// Run the four stages. `p` carries only the translation (and the basin intent for the
-/// shared tools); geometry is built from the recipe.
+
+/// Run the stages. `p` carries only the translation (and the basin intent for the shared
+/// tools); geometry is built from the recipe.
 pub fn prepare(
     c: &Config,
     s: &crate::terrain_plan::Settings,
@@ -705,10 +721,39 @@ pub fn prepare(
     mark(&mut report, "stack");
     let geology = s.streams.geology ^ c.seed;
     let eroded = erode::weather(&mut field, r, geology);
+    stack::upland_tops(&mut field);
     mark(&mut report, "weather");
     let level_y = stack::table_row(&field, c, r);
     let table_m = level_y as f64 * c.voxel_m;
-    stack::spring_course(&mut field, c, r, &comp, table_m);
+    let g = field.geo;
+    // The tarn and its fall; failing a site, the spring rises on the tallest upland's top
+    // and runs straight for its lake.
+    let tarn = stack::find_tarn(&field, r, table_m);
+    match &tarn {
+        Some(t) => {
+            stack::lay_tarn(&mut field, r, t);
+            stack::fall_course(&mut field, r, t.centre, t.u, t.lip_t, t.sill_m, table_m);
+        }
+        None => {
+            let m = comp.tallest();
+            let lake = comp.lakes[comp.uplands[m].cell].blob.centre;
+            let dist = |col: usize| {
+                let d = g.delta(g.local(col), lake);
+                d[0].hypot(d[1])
+            };
+            let from = field.top_columns[m]
+                .iter()
+                .map(|&q| q as usize)
+                .min_by(|&a, &b| dist(a).total_cmp(&dist(b)).then(a.cmp(&b)))
+                .unwrap_or_else(|| g.col(comp.uplands[m].blob.centre));
+            let at = g.local(from);
+            let d = g.delta(at, lake);
+            let len = d[0].hypot(d[1]).max(1e-9);
+            let bed0 = field.ground[from];
+            stack::fall_course(&mut field, r, at, [d[0] / len, d[1] / len], 0.0, bed0, table_m);
+        }
+    }
+    mark(&mut report, "tarn");
     let unarched = field.clone();
     // Each cell's arch placements, best first. A placement is laid extended out to rock
     // (or a pier) on every line; one the finished voxels do not hold whole is moved to the
@@ -733,13 +778,7 @@ pub fn prepare(
     let found = sites.len();
     let mut moved = 0;
     for _ in 0..r.arch_tries {
-        let broken: Vec<usize> = sites
-            .iter()
-            .filter(|(_, s)| {
-                s.audit(&carved.volume, &field.geo, r).is_err()
-            })
-            .map(|&(cell, _)| cell)
-            .collect();
+        let broken: Vec<usize> = sites.iter().filter(|(_, s)| s.audit(&carved.volume, &field.geo, r).is_err()).map(|&(cell, _)| cell).collect();
         if broken.is_empty() {
             break;
         }
@@ -754,7 +793,6 @@ pub fn prepare(
     }
     let standing: Vec<&stack::ArchSite> = sites.iter().map(|(_, s)| s).filter(|s| s.complete(&carved.volume, &field.geo, r)).collect();
     let arches = standing.len();
-    let g = field.geo;
     let arch_sites = standing
         .iter()
         .map(|s| {
@@ -779,28 +817,50 @@ pub fn prepare(
     crate::terrain_plan::finish::audit_containment(&volume, &wet, level_y)?;
     let lake_col = field.lake_columns[0];
     anyhow::ensure!(wet[lake_col], "the principal lake stands dry at the area-share table");
-    let drain: Vec<(u32, u32, u32)> = (0..plane)
-        .filter(|&i| wet[i])
-        .map(|i| ((i % w) as u32, (ground_row[i] + 1) as u32, (i / w) as u32))
-        .collect();
+    let drain: Vec<(u32, u32, u32)> =
+        (0..plane).filter(|&i| wet[i]).map(|i| ((i % w) as u32, (ground_row[i] + 1) as u32, (i / w) as u32)).collect();
     let course = &field.course;
-    anyhow::ensure!(!course.is_empty(), "no spring course");
-    // The bed, not a deck over it (the spring may run under an arch), nor a cavity under it:
-    // the highest solid at or below the designed bed.
+    anyhow::ensure!(!course.is_empty(), "no water course");
+    // The bed, not a deck over it, nor a cavity under it: the highest solid at or below the
+    // designed bed.
     let bed = |i: usize| {
         let designed = ((field.ground[i] / c.voxel_m).round() as i32 - 1).clamp(0, c.height as i32 - 1);
         (0..=designed).rev().find(|&y| volume.material[y as usize * plane + i].is_solid()).unwrap_or(0)
     };
     let first = course[0];
-    let spring = ((first % w) as u32, (bed(first) + 1) as u32, (first / w) as u32);
-    anyhow::ensure!(course.windows(2).all(|q| bed(q[1]) <= bed(q[0])), "finished spring channel climbs");
-    anyhow::ensure!(wet[*course.last().unwrap()], "spring misses the lake");
-    let capacity_m3: f64 = (0..plane)
-        .filter(|&i| wet[i])
-        .map(|i| (level_y as i32 - ground_row[i] - 1) as f64 * c.voxel_m * c.cell_area())
-        .sum();
+    anyhow::ensure!(course.windows(2).all(|q| bed(q[1]) <= bed(q[0])), "finished water course climbs");
+    anyhow::ensure!(wet[*course.last().unwrap()], "the water course misses the lake");
+    let xyz = |i: usize, y: i32| ((i % w) as u32, y as u32, (i / w) as u32);
+    // The tarn: a raised lake from its centre's floor to the spillway's bed, checked on the
+    // finished voxels (the water it would hold stays inside the bowl).
+    let (spring, raised, tarn_report) = match &tarn {
+        Some(t) => {
+            let centre = g.col(t.centre);
+            let at = xyz(centre, bed(centre) + 1);
+            let level = (bed(first) + 1) as u32;
+            let (cells, columns) = tarn_water(&volume, at, level, |col| t.bowl(r, g.delta(t.centre, g.local(col))).is_some())?;
+            let lake = crate::raised::RaisedLake { at: [at.0, at.1, at.2], level_y: level, sealed: true, feed_m3_per_s: r.tarn_feed_m3_per_s };
+            let centre_m = [0, 1].map(|k| (t.centre[k] + g.origin[k]).rem_euclid(g.extent[k]));
+            let rep = TarnReport {
+                centre_m,
+                toward: t.u,
+                sill_m: level as f64 * c.voxel_m,
+                drop_m: (level as f64 - level_y as f64) * c.voxel_m,
+                sheer_m: t.sheer_m,
+                area_m2: columns as f64 * c.cell_area(),
+                volume_m3: cells as f64 * c.voxel_volume(),
+                feed_m3_per_s: r.tarn_feed_m3_per_s,
+            };
+            (at, vec![lake], Some(rep))
+        }
+        None => (xyz(first, bed(first) + 1), Vec::new(), None),
+    };
+    let capacity_m3: f64 =
+        (0..plane).filter(|&i| wet[i]).map(|i| (level_y as i32 - ground_row[i] - 1) as f64 * c.voxel_m * c.cell_area()).sum();
     let sites = vec![BasinSite { intent: 0, basin: basins.labels[lake_col], level_y, capacity_m3, columns: wet.clone() }];
     let river = course.iter().map(|&i| ((i % w) as u32, (i / w) as u32)).collect();
+    let foot = r.table_m + r.mass_foot_m;
+    let storey = 0.5 * (r.storey_m[0] + r.storey_m[1]);
     report.carved_cells = carved.carved;
     report.unsupported_cells = carved.unsupported;
     report.tidied = carved.tidied;
@@ -809,7 +869,7 @@ pub fn prepare(
     report.deposited_m3 = eroded.deposited_m3;
     report.erosion_residual_m3 = eroded.removed_m3 - eroded.deposited_m3 - eroded.in_transport_m3;
     report.stack = Some(StackReport {
-        storeys: comp.masses.iter().map(|m| m.storeys.len() as u32).collect(),
+        storeys: field.mass_top_m.iter().map(|&h| 1 + ((h - foot) / storey).floor().max(0.0) as u32).collect(),
         mass_top_m: field.mass_top_m.clone(),
         top_columns: field.top_columns.clone(),
         table_m,
@@ -820,19 +880,62 @@ pub fn prepare(
         arch_sites,
         halls: carved.halls,
         undercut_cells: carved.undercut,
-        lip_columns: field.lip_columns,
-        rubble_columns: field.rubble_columns,
         spring_drop_m: (bed(first) - bed(*course.last().unwrap())) as f64 * c.voxel_m,
+        tarn: tarn_report,
     });
     mark(&mut report, "audit");
-    Ok(PreparedTerrain { volume, basins, sites, spring, drain, lake_datum_y: level_y + 1, river, report })
+    Ok(PreparedTerrain { volume, basins, sites, spring, drain, lake_datum_y: level_y + 1, river, report, raised })
+}
+
+/// The water a bowl holds on the finished voxels: every void cell joined face to face to
+/// `at` below row `level`. Refused if it reaches a column `inside` does not own (the bowl
+/// would leak). The cells and the columns they stand in.
+fn tarn_water(
+    volume: &crate::generate::Volume,
+    at: (u32, u32, u32),
+    level: u32,
+    inside: impl Fn(usize) -> bool,
+) -> anyhow::Result<(usize, usize)> {
+    let c = &volume.config;
+    let (w, d) = (c.width as usize, c.depth as usize);
+    let plane = w * d;
+    let start = at.1 as usize * plane + at.2 as usize * w + at.0 as usize;
+    anyhow::ensure!(at.1 < level && !volume.material[start].is_solid(), "the tarn's floor cell is not open under its level");
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut columns = rustc_hash::FxHashSet::default();
+    let mut stack = vec![start];
+    seen.insert(start);
+    while let Some(i) = stack.pop() {
+        let (y, col) = (i / plane, i % plane);
+        anyhow::ensure!(inside(col), "the tarn leaks at column ({}, {}) row {y}", col % w, col / w);
+        columns.insert(col);
+        let (x, z) = (col % w, col / w);
+        let mut next = vec![
+            y * plane + z * w + (x + 1) % w,
+            y * plane + z * w + (x + w - 1) % w,
+            y * plane + ((z + 1) % d) * w + x,
+            y * plane + ((z + d - 1) % d) * w + x,
+        ];
+        if y > 0 {
+            next.push(i - plane);
+        }
+        if y + 1 < level as usize {
+            next.push(i + plane);
+        }
+        for j in next {
+            if !volume.material[j].is_solid() && seen.insert(j) {
+                stack.push(j);
+            }
+        }
+    }
+    Ok((seen.len(), columns.len()))
 }
 
 pub(crate) fn rows() -> Vec<crate::registry::Row> {
     use crate::registry::{Range, Row};
     let (p, n, f, a) = (Range::positive(), Range::nonneg(), Range::fraction(), Range::any());
     [
-        ("cell_m", "m", p, "composition cell: one lake and its ring of masses"),
+        ("cell_m", "m", p, "composition cell: one lake and its uplands"),
         ("table_m", "m", p, "nominal water table the lowland is built round"),
         ("water_share", "fraction", f, "share of the area the table floods"),
         ("table_range_m.*", "m", n, "how far the area-share table may fall / rise"),
@@ -846,68 +949,58 @@ pub(crate) fn rows() -> Vec<crate::registry::Row> {
         ("lake_shelf_m", "m", n, "bed depth under the nominal table at the shore"),
         ("lake_depth_m", "m", n, "further bed depth in the middle"),
         ("lake_deep_reach_m", "m", p, "distance inside the shore over which the bed deepens"),
-        ("lowland_rise_m", "m", n, "lowland rise above the shore"),
-        ("lowland_reach_m", "m", p, "distance over which the lowland rises"),
-        ("plate_m", "m", p, "lowland plate spacing"),
-        ("plate_jitter", "fraction", f, "plate point jitter within its lattice cell"),
-        ("lowland_relief_m", "m", n, "lowland plate height offset"),
-        ("lowland_swell_m", "m", n, "broad lowland swell away from the lake"),
-        ("lowland_swell_wavelength_m", "m", p, "lowland swell wavelength"),
-        ("masses", "count", Range::closed(1.0, 12.0), "masses per composition cell"),
-        ("mass_distance_m.*", "m", p, "mass centre distance from its lake"),
-        ("lake_margin_m.*", "m", a, "how far a mass keeps back from the lake outline (negative: a headland)"),
-        ("mass_angle_jitter_rad", "radians", n, "spread of a mass's bearing round the lake"),
-        ("mass_radius_m.*", "m", p, "plinth footprint radius range"),
-        ("mass_aspect.*", "ratio", p, "mass footprint aspect range"),
-        ("mass_lobes", "fraction", n, "mass outline lobe amplitude"),
-        ("mass_warp_m", "m", n, "plinth outline warp amplitude (first octave)"),
-        ("mass_warp_wavelength_m", "m", p, "plinth outline warp wavelength (first octave)"),
-        ("mass_foot_m", "m", a, "mass foot above the nominal table"),
-        ("storeys.*", "count", Range::closed(2.0, 8.0), "storeys per mass, range"),
-        ("plinth_storeys.*", "count", Range::closed(1.0, 7.0), "storeys on the plinth, range"),
-        ("tower_scale.*", "fraction", f, "tower radius as a share of its plinth's"),
-        ("tower_offset", "fraction", n, "tower offset toward the lake, share of the plinth radius"),
-        ("tower_keep_m", "m", n, "plinth tread kept round the tower"),
-        ("storey_m.*", "m", p, "storey height range"),
-        ("storey_drift", "fraction", f, "storey height drift across a mass"),
-        ("storey_drift_wavelength_m", "m", p, "storey drift wavelength"),
-        ("max_top_m", "m", p, "highest stacked mass top"),
-        ("mass_height_share.*", "fraction", f, "each mass's height limit, share of the room to max_top_m"),
-        ("outcrops", "count", Range::closed(0.0, 32.0), "outcrops per cell"),
-        ("outcrop_radius_m.*", "m", p, "outcrop footprint radius range"),
-        ("outcrop_storeys.*", "count", Range::closed(1.0, 8.0), "outcrop storeys, range"),
-        ("outcrop_storey_m.*", "m", p, "outcrop storey height range"),
-        ("inset_m.*", "m", n, "mean step-back of a storey, range"),
-        ("inset_swing_m", "m", n, "wander of the step-back (negative makes lips)"),
-        ("inset_wavelength_m", "m", p, "step-back wander wavelength"),
-        ("joint_spacing_m.*", "m", p, "vertical joint spacing range"),
-        ("joint_wander", "fraction", Range::closed(0.0, 0.49), "joint position wander"),
-        ("block_jitter_m", "m", n, "joint block offset from its outline"),
-        ("bay_share", "fraction", f, "share of joint strips opened into bays"),
-        ("bay_m.*", "m", n, "how far a bay opens back into the mass"),
-        ("face_rough_m", "m", n, "face roughness round its joint line"),
-        ("face_rough_wavelength_m", "m", p, "face roughness wavelength"),
-        ("riser_run_m.*", "m", n, "riser run range (blocks within it stand part risen)"),
-        ("riser_wavelength_m", "m", p, "riser drift wavelength"),
-        ("tread_step_m", "m", n, "step of a block's tread from its storey"),
-        ("tread_tilt", "m/m", n, "tilt of a block's tread or a lowland plate"),
-        ("lip_m", "m", n, "furthest lip reach past its riser"),
-        ("lip_min_m", "m", n, "least reach a lip forms at"),
-        ("lip_thickness_m", "m", p, "lip slab thickness"),
-        ("lip_clear_m", "m", n, "clear height a lip needs under it"),
-        ("rubble_reach_m", "m", n, "band at the foot of a face where rubble lies"),
-        ("rubble_m", "m", p, "rubble block size"),
-        ("rubble_share", "fraction", f, "share of rubble blocks at a face's foot"),
-        ("rubble_height_m.*", "m", n, "rubble block height range"),
-        ("ramp_width_m", "m", p, "ramp corridor width"),
-        ("ramp_grade", "m/m", p, "ramp rise per run"),
-        ("ramp_top_m", "m", n, "level run of a ramp at its tower's top"),
-        ("ramp_grade_max", "m/m", p, "steepest a ramp may be"),
-        ("ramp_back", "fraction", Range::closed(0.0, 1.0), "furthest a ramp's start moves back across its tower's top"),
-        ("inset_room", "fraction", f, "most a footprint's step-backs add up to, share of its radius"),
-        ("spires", "count", Range::closed(0.0, 12.0), "spires per cell on the tallest masses"),
+        ("arms", "count", Range::closed(0.0, 12.0), "arms of the branched lowland per cell"),
+        ("arm_length_m.*", "m", n, "how far an arm runs past its lake's radius, range"),
+        ("arm_width_m.*", "m", p, "arm width at the lake, range"),
+        ("arm_taper", "fraction", f, "arm width at its head, share of its width at the lake"),
+        ("arm_bend_rad", "radians", n, "most an arm's axis bends over its length"),
+        ("arm_warp_m", "m", n, "arm bank warp amplitude (first octave)"),
+        ("arm_warp_wavelength_m", "m", p, "arm bank warp wavelength (first octave)"),
+        ("basin_rise_m", "m", n, "rise of the lowland away from the lake (the arms climb)"),
+        ("basin_reach_m", "m", p, "distance from the lake over which the lowland rises"),
+        ("beach_rise_m", "m", n, "rise of the beach where the land leaves the lowland"),
+        ("beach_reach_m", "m", p, "distance over which the beach rises"),
+        ("lowland_relief_m", "m", n, "gentle lowland relief away from the lake"),
+        ("lowland_relief_wavelength_m", "m", p, "lowland relief wavelength"),
+        ("uplands", "count", Range::closed(1.0, 12.0), "uplands per cell round the lake"),
+        ("upland_distance_m.*", "m", n, "upland centre distance past its lake's radius, range"),
+        ("upland_angle_jitter_rad", "radians", n, "spread of an upland's bearing round the lake"),
+        ("upland_radius_m.*", "m", p, "upland footprint radius range"),
+        ("upland_aspect.*", "ratio", p, "upland footprint aspect range"),
+        ("upland_lobes", "fraction", n, "upland outline lobe amplitude"),
+        ("upland_warp_m", "m", n, "upland outline warp amplitude (first octave)"),
+        ("upland_warp_wavelength_m", "m", p, "upland outline warp wavelength (first octave)"),
+        ("upland_soft_m", "m", n, "half-width of an upland footprint's soft edge"),
+        ("accents", "count", Range::closed(0.0, 12.0), "high accents per cell among the uplands"),
+        ("accent_crest_m.*", "m", p, "crest of a high accent, range"),
+        ("shoulder_crest_m.*", "m", p, "crest of the other uplands, range"),
+        ("crest_floor_m", "m", p, "crest between and beyond the uplands"),
+        ("crest_relief_m", "m", n, "crest relief"),
+        ("crest_relief_wavelength_m", "m", p, "crest relief wavelength"),
+        ("reach_m.*", "m", p, "span of the profile's reach from the lowland to the crest"),
+        ("reach_wavelength_m", "m", p, "reach drift wavelength"),
+        ("lead_m.*", "m", a, "span of the profile's lead out from the lowland's edge (negative: a face out of the water)"),
+        ("lead_wavelength_m", "m", p, "lead drift wavelength"),
+        ("profile", "ratio", p, "profile shape from foot to crest (1 straight)"),
+        ("mass_foot_m", "m", a, "terraces' foot over the nominal table"),
+        ("storey_m.*", "m", p, "storey height span (terrarium terrace law)"),
+        ("storey_wavelength_m", "m", p, "storey height drift wavelength"),
+        ("drift", "storeys", n, "level offset drift, in mean storeys either way"),
+        ("drift_wavelength_m", "m", p, "level offset drift wavelength"),
+        ("tread.*", "fraction", f, "share of a storey a tread climbs, span"),
+        ("riser.*", "fraction", f, "share of a storey a riser takes (small cliff, large slope), span"),
+        ("riser_contrast", "ratio", p, "pushes the riser share toward its ends"),
+        ("texture_wavelength_m", "m", p, "tread and riser drift wavelength"),
+        ("roll_m", "m", n, "gentle roll on the treads"),
+        ("roll_wavelength_m", "m", p, "tread roll wavelength"),
+        ("plan_warp_m", "m", n, "metre-scale warp of the plan every field is read through (first octave)"),
+        ("plan_warp_wavelength_m", "m", p, "plan warp wavelength (first octave)"),
+        ("plan_warp_octaves", "count", Range::closed(0.0, 6.0), "plan warp octaves"),
+        ("min_tread_m2", "m2", n, "least area of one patch of a terrace level (smaller patches drop a level)"),
+        ("max_top_m", "m", p, "highest terraced land"),
+        ("spires", "count", Range::closed(0.0, 12.0), "spires per cell on the tallest uplands"),
         ("spire_radius_m.*", "m", p, "spire base radius range"),
-        ("spire_rise_m.*", "m", n, "spire rise above its mass, range"),
+        ("spire_rise_m.*", "m", n, "spire rise above its upland's crest, range"),
         ("spire_max_m", "m", p, "highest spire top"),
         ("arch_deck_m", "m", p, "arch deck thickness at the crown"),
         ("arch_width_m", "m", p, "arch deck width across its passage"),
@@ -919,7 +1012,7 @@ pub(crate) fn rows() -> Vec<crate::registry::Row> {
         ("arch_cut_m3", "m3", n, "most rock an arch's opening may cut"),
         ("arch_tries", "count", Range::closed(1.0, 16.0), "arch placements kept per cell"),
         ("arch_vault_exponent", "ratio", Range::at_least(1.0), "soffit vault exponent"),
-        ("arch_gate_share", "fraction", Range::closed(0.1, 1.0), "angular spacing of the arch's two masses, share of the even spacing"),
+        ("arch_gate_share", "fraction", Range::closed(0.1, 1.0), "angular spacing of the arch's two uplands, share of the even spacing"),
         ("halls", "count", Range::closed(0.0, 16.0), "halls per cell"),
         ("hall_size_m.*", "m", p, "hall width height depth"),
         ("hall_roof_m", "m", n, "rock over a hall roof"),
@@ -943,13 +1036,27 @@ pub(crate) fn rows() -> Vec<crate::registry::Row> {
         ("erosion.repose_sweeps", "sweeps", Range::closed(0.0, 16.0), "repose sweeps per iteration"),
         ("erosion_soft_line", "fraction", f, "hardness at or below which the soft cut cap applies"),
         ("erosion_mantle_m", "m", n, "loose veneer laid before weathering"),
-        ("erosion_cap_m", "m", n, "hard caprock at the top of every mass column"),
+        ("erosion_cap_m", "m", n, "hard caprock at the top of every massif column"),
         ("erosion_cap_hardness", "fraction", f, "caprock hardness"),
         ("erosion_soft_bed_hardness", "fraction", f, "soft bed hardness"),
         ("erosion_rock_hardness", "fraction", f, "hardness of the other rock"),
-        ("channel_width_m", "m", p, "spring channel bed width"),
-        ("channel_depth_m", "m", n, "spring channel depth"),
-        ("spring_inset_m", "m", n, "spring distance inside its top tread"),
+        ("tarn_radius_m", "m", p, "tarn bowl radius"),
+        ("tarn_depth_m", "m", p, "tarn floor under its sill"),
+        ("tarn_freeboard_m", "m", n, "the rim's lowest point over the tarn's sill"),
+        ("tarn_rim_m", "m", n, "width of the level rim ring round the tarn"),
+        ("tarn_relief_m", "m", n, "most the tarn's rim ring may rise over its lowest point"),
+        ("tarn_min_height_m", "m", n, "least height of the tarn's sill over the table"),
+        ("tarn_search_m", "m", p, "spacing of candidate tarn sites"),
+        ("spill_width_m", "m", p, "width of the tarn's spillway and the fall's channel"),
+        ("spill_max_m", "m", n, "furthest the lip may lie past the tarn's rim ring"),
+        ("fall_reach_m", "m", p, "furthest the water may lie past the lip"),
+        ("fall_sheer_run_m", "m", p, "horizontal run the fall's sheerest drop is measured over"),
+        ("fall_sheer_weight", "ratio", n, "weight of the sheerest drop in a tarn site's score"),
+        ("spill_cost", "per m", n, "tarn site score lost per metre of spillway"),
+        ("fall_run_cost", "per m", n, "tarn site score lost per metre from lip to water"),
+        ("tarn_feed_m3_per_s", "m3/s", n, "the tarn's own feed out of the aquifer; what tops it falls to the lake"),
+        ("aquifer_draw_m", "m", n, "how far under the table the springs may draw the aquifer"),
+        ("channel_depth_m", "m", n, "fall channel depth"),
         ("soil_m", "m", n, "soil over open floors"),
         ("soil_level_m", "m", n, "soil over level floors"),
         ("soil_level_reach_m", "m", p, "neighbourhood deciding level ground"),

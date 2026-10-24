@@ -202,7 +202,7 @@ fn main() -> Result<()> {
             ),
             None => ("-".to_string(), "-".to_string()),
         };
-        log.push_str(&format!("readouts: {read} | storeys per mass {storeys} | geometry {geometry_s}\n"));
+        log.push_str(&format!("readouts: {read} | levels per upland {storeys} | geometry {geometry_s}\n"));
         wet
     };
     if let cubarium_voxel::Landform::Planned(settings) = &c.landform {
@@ -379,6 +379,17 @@ fn main() -> Result<()> {
             label: format!("seed {seed} | the fall, wide"),
             camera: cam(focus, yaw, 28.0, w * 0.45),
         });
+        // The tarn and its fall side on: across the fall's bearing, so the sheet and the
+        // bowl it leaves show in profile.
+        if let Some(t) = made.report.stack.as_ref().and_then(|s| s.tarn.as_ref()) {
+            let side = (t.toward[0] as f32).atan2(t.toward[1] as f32).to_degrees() + 90.0;
+            let mid = [t.centre_m[0] as f32 / v + t.toward[0] as f32 * 24.0, mid_y, t.centre_m[1] as f32 / v + t.toward[1] as f32 * 24.0];
+            views.push(View {
+                name: "fall-side".into(),
+                label: format!("seed {seed} | the tarn and its fall, side on"),
+                camera: cam(mid, side, 22.0, (drop * 3.0).max(160.0)),
+            });
+        }
         // Each standing arch, across its deck through the opening, and from above at an angle.
         for (k, &(centre, top, u)) in made.report.stack.iter().flat_map(|s| s.arch_sites.iter()).enumerate() {
             let yaw = (-u[1] as f32).atan2(u[0] as f32).to_degrees();
@@ -436,6 +447,7 @@ fn main() -> Result<()> {
         };
         let (m3, wet) = course(&sim);
         log.push_str(&format!("course water founded: {m3:.4} m3 over {wet}/{} columns\n", made.river.len()));
+        log.push_str(&format!("{}\n", tarn_water(&sim, made, "founded")));
         let clock = Instant::now();
         for _ in 0..flow_ticks {
             sim.step();
@@ -446,6 +458,7 @@ fn main() -> Result<()> {
             clock.elapsed().as_secs_f64(),
             made.river.len()
         ));
+        log.push_str(&format!("{}\n", tarn_water(&sim, made, &format!("after {flow_ticks} ticks"))));
         let flowing = out.join("flowing");
         std::fs::create_dir_all(&flowing)?;
         let fall: Vec<View> = views
@@ -472,4 +485,63 @@ fn main() -> Result<()> {
         format!("capture complete; founding_accepted={accepted} walk_gate={walk}\n"),
     )?;
     Ok(())
+}
+
+/// The tarn's water and the fall's: each declared raised lake's water against its capacity,
+/// the aquifer the springs may still draw (over the stream's floor), and the falling water
+/// along the course (wet open cells over an open cell not full: what the renderer draws as
+/// falling water), with the columns across the fall's first drop that carry any.
+fn tarn_water(sim: &Sim, made: &cubarium_voxel::terrain_plan::PreparedTerrain, stage: &str) -> String {
+    let world = sim.world();
+    let c = world.config();
+    let view = world.view();
+    let v3 = c.voxel_volume();
+    let mut out = format!("water {stage}:");
+    for (k, e) in cubarium_voxel::raised::extents(world).into_iter().enumerate() {
+        match e {
+            Some(e) => {
+                let held: f64 = e.cells.iter().map(|&i| {
+                    let (x, y, z) = c.coords(i);
+                    view.free_at(x as i64, y, z)
+                }).sum::<f64>() * v3;
+                out.push_str(&format!(
+                    " raised[{k}] level_y={} spill_y={:?} water_m3={held:.4} capacity_m3={:.4} feed_m3_per_s={}",
+                    e.level_y,
+                    e.spill_y,
+                    e.cells.len() as f64 * v3,
+                    c.raised_lakes[k].feed_m3_per_s
+                ));
+            }
+            None => out.push_str(&format!(" raised[{k}] none")),
+        }
+    }
+    let spare = c.aquifer_volume_for_head(world.aquifer_head_m()) - c.aquifer_volume_for_head(c.reentry_floor_head_m);
+    out.push_str(&format!(
+        " aquifer_head_m={:.4} stream_floor_head_m={:.4} aquifer_spare_m3={spare:.3} reservoir_m3={:.4}",
+        world.aquifer_head_m(),
+        c.reentry_floor_head_m,
+        world.reservoir_m3()
+    ));
+    let falling = |x: i64, y: u32, z: u32| {
+        y > 0 && view.free_at(x, y, z) > 0.0 && !view.is_solid(x, y - 1, z) && view.free_at(x, y - 1, z) < 1.0
+    };
+    let along: usize = made.river.iter().map(|&(x, z)| (1..c.height).filter(|&y| falling(x as i64, y, z)).count()).sum();
+    out.push_str(&format!(" falling_cells_on_course={along}"));
+    if let Some(t) = made.report.stack.as_ref().and_then(|s| s.tarn.as_ref()) {
+        // The first course column more than a metre under the sill: the fall's first drop.
+        let sill = (t.sill_m / c.voxel_m).round() as i32;
+        let surf = |x: u32, z: u32| view.surface_y(x as i64, z).map_or(0, |y| y as i32 + 1);
+        if let Some(&(fx, fz)) = made.river.iter().find(|&&(x, z)| surf(x, z) < sill - 8) {
+            let n = [-t.toward[1], t.toward[0]];
+            let across = (-12..=12)
+                .filter(|&k| {
+                    let x = (fx as f64 + n[0] * k as f64).round() as i64;
+                    let z = ((fz as f64 + n[1] * k as f64).round() as i64).rem_euclid(c.depth as i64) as u32;
+                    (1..c.height).any(|y| falling(x, y, z))
+                })
+                .count();
+            out.push_str(&format!(" fall_columns_across={across}"));
+        }
+    }
+    out
 }

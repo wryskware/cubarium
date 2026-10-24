@@ -42,6 +42,9 @@ pub struct PreparedTerrain {
     pub lake_datum_y: u32,
     pub river: Vec<(u32, u32)>,
     pub report: Report,
+    /// Lakes held above the table (RAISED-LAKES), which the install declares before the
+    /// world is hydrated: the stacked map's tarn.
+    pub raised: Vec<crate::raised::RaisedLake>,
 }
 impl PreparedTerrain {
     /// The founding step graph before water rest, using every solid/void support face.
@@ -449,6 +452,7 @@ fn prepare_local(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerr
         lake_datum_y,
         river,
         report,
+        raised: Vec::new(),
     })
 }
 
@@ -630,4 +634,24 @@ pub(crate) fn install(world: &mut World, s: &Settings) {
     world.outlet_cell = None;
     world.config.spring_k_m2_per_s = 0.0;
     world.config.reentry_floor_head_m = (ready.lake_datum_y.saturating_sub(1)) as f64 * c.voxel_m;
+    // The stacked map's springs (its tarn's feed, the Core's seep) may draw the aquifer
+    // `aquifer_draw_m` under the lake's datum: with the table charged to the lake's surface
+    // there is otherwise nothing above the stream's floor for them to take.
+    if let Some(r) = &s.stack {
+        world.config.reentry_floor_head_m = (world.config.reentry_floor_head_m - r.aquifer_draw_m).max(0.0);
+    }
+    for lake in &ready.raised {
+        match world.declare_raised_lake(*lake) {
+            Ok(e) => eprintln!(
+                "terrain-plan raised lake at={:?} floor_y={} level_y={} spill_y={:?} cells={} feed_m3_per_s={}",
+                lake.at,
+                e.floor_y,
+                e.level_y,
+                e.spill_y,
+                e.cells.len(),
+                lake.feed_m3_per_s
+            ),
+            Err(e) => eprintln!("terrain-plan raised lake at={:?} refused: {e}", lake.at),
+        }
+    }
 }

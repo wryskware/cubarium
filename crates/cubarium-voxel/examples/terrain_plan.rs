@@ -1,6 +1,7 @@
 //! Geometry and static walk timing/audit for labd; no GPU, water rest, or ecology.
-//! `terrain_plan SEED [CONFIG] [TOP_MAP.png]`: the optional PNG is a hillshaded top view
-//! (water in blue) for a quick headless look at the composition.
+//! `terrain_plan SEED [CONFIG] [TOP_MAP.png [RAW.bin]]`: the optional PNG is a hillshaded top
+//! view (water in blue) for a quick headless look at the composition; RAW is the surface and
+//! wet mask for offline views.
 use cubarium_voxel::{
     Config, Topology,
     terrain_plan::{Settings, prepare},
@@ -74,12 +75,12 @@ fn main() -> anyhow::Result<()> {
     let read = cubarium_voxel::terrain_stack::readouts(&surface, &wet, c.wrap(), c.voxel_m, 4);
     let storeys = made.report.stack.as_ref().map(|s| s.storeys.clone()).unwrap_or_default();
     println!(
-        "readouts: {read} | storeys per mass {} | geometry {geometry_s:.2} s",
+        "readouts: {read} | levels per upland {} | geometry {geometry_s:.2} s",
         if storeys.is_empty() { "-".to_string() } else { format!("{storeys:?}") }
     );
     if let (Some(routes), Some(stack)) = (&mass_routes, &made.report.stack) {
         println!(
-            "mass_routes={}/{} per_mass={routes:?} mass_top_m={:?} table_m={} water_share={:.3} arches={} halls={} undercut_cells={} lip_columns={} spring_drop_m={:.2}",
+            "mass_routes={}/{} per_mass={routes:?} mass_top_m={:?} table_m={} water_share={:.3} arches={} halls={} undercut_cells={} spring_drop_m={:.2}",
             routes.iter().filter(|&&r| r).count(),
             routes.len(),
             stack.mass_top_m.iter().map(|h| (h * 100.0).round() / 100.0).collect::<Vec<_>>(),
@@ -88,9 +89,15 @@ fn main() -> anyhow::Result<()> {
             stack.arches,
             stack.halls,
             stack.undercut_cells,
-            stack.lip_columns,
             stack.spring_drop_m
         );
+        match &stack.tarn {
+            Some(t) => println!(
+                "tarn centre_m={:?} toward={:?} sill_m={:.2} drop_m={:.2} sheer_m={:.2} area_m2={:.2} volume_m3={:.3} feed_m3_per_s={} raised={:?}",
+                t.centre_m, t.toward, t.sill_m, t.drop_m, t.sheer_m, t.area_m2, t.volume_m3, t.feed_m3_per_s, made.raised
+            ),
+            None => println!("tarn none: the spring rises on the tallest upland"),
+        }
     }
     println!(
         "largest_component faces={} round_x={} round_z={} seam_x={} seam_z={}",
@@ -98,6 +105,12 @@ fn main() -> anyhow::Result<()> {
     );
     if let Some(path) = std::env::args().nth(3) {
         top_map(&c, &surface, &wet, std::path::Path::new(&path))?;
+    }
+    // `RAW.bin`: the surface (f32 m, x fastest) then the wet mask (u8), for offline views.
+    if let Some(path) = std::env::args().nth(4) {
+        let mut bytes: Vec<u8> = surface.iter().flat_map(|&h| (h as f32).to_le_bytes()).collect();
+        bytes.extend(wet.iter().map(|&b| u8::from(b)));
+        std::fs::write(&path, bytes)?;
     }
     Ok(())
 }
