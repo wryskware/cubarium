@@ -12,7 +12,9 @@
 //! - no reply came within [`KEEP`] of sending: [`Lost::NoReply`].
 //!
 //! An answer or a loss nobody takes is forgotten [`KEEP`] after it was settled, so every
-//! ticket is gone at most twice [`KEEP`] after it was sent; a ticket that is unknown (taken,
+//! ordinary ticket is gone at most twice [`KEEP`] after it was sent. Long editor map work
+//! instead stays pending until completion, explicit cancellation or replacement; its settled
+//! reply has the same retention. A ticket that is unknown (taken,
 //! forgotten, or never issued) reads as [`Lost::Unknown`].
 
 use std::collections::BTreeMap;
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// How long a ticket may wait for its reply, and how long a settled one is kept untaken.
+/// How long an ordinary edit/read may wait, and how long any settled reply is kept untaken.
 pub const KEEP: Duration = Duration::from_secs(60);
 
 /// What [`crate::Session::take_reply`] gives for a ticket.
@@ -67,6 +69,8 @@ impl Lost {
 pub(crate) enum Source {
     Edit(Receiver<Value>),
     Read(Receiver<Result<Value, String>>),
+    /// Long editor work reports its own progress/cancellation; no 60 s execution limit.
+    Map(Receiver<Result<Value, String>>),
 }
 
 enum State {
@@ -138,7 +142,7 @@ impl Tickets {
         self.map.retain(|_, t| {
             settle(t, now);
             match t.state {
-                State::Waiting(_) if now.duration_since(t.since) >= KEEP => {
+                State::Waiting(ref source) if !matches!(source, Source::Map(_)) && now.duration_since(t.since) >= KEEP => {
                     *t = Ticket { state: State::Settled(Reply::Lost(Lost::NoReply)), since: now };
                     true
                 }
@@ -151,6 +155,17 @@ impl Tickets {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// Tests block on a channel once, without polling or timing-dependent sleeps.
+    #[cfg(test)]
+    pub(crate) fn receive(&mut self, ticket: u64) -> Result<Value, String> {
+        let t = self.map.remove(&ticket).expect("test ticket");
+        match t.state {
+            State::Waiting(Source::Read(rx) | Source::Map(rx)) => rx.recv_timeout(Duration::from_secs(60)).expect("test reply"),
+            State::Settled(Reply::Ready(reply)) => reply,
+            _ => panic!("expected a read ticket"),
+        }
     }
 
     /// Age every ticket by `by` (tests: the lifetime rule without waiting a minute).
@@ -171,7 +186,7 @@ fn settle(t: &mut Ticket, now: Instant) {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Reply::Lost(Lost::LoopGone)),
         },
-        Source::Read(rx) => match rx.try_recv() {
+        Source::Read(rx) | Source::Map(rx) => match rx.try_recv() {
             Ok(r) => Some(Reply::Ready(r)),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Reply::Lost(Lost::LoopGone)),

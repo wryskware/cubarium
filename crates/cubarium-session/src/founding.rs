@@ -124,15 +124,42 @@ pub(crate) fn terrain_candidate(
     tries: usize,
     go_on: &dyn Fn() -> bool,
 ) -> Result<(Prepared, TerrainNote), String> {
+    terrain_candidate_mode(params, spec, tries, go_on, false)
+}
+
+/// The same candidate parameter/layer path, stopping before all water work.
+pub(crate) fn dry_candidate(
+    params: &SimParams,
+    spec: &WorldSpec,
+    go_on: &dyn Fn() -> bool,
+) -> Result<(Prepared, TerrainNote), String> {
+    terrain_candidate_mode(params, spec, 1, go_on, true)
+}
+
+fn terrain_candidate_mode(
+    params: &SimParams,
+    spec: &WorldSpec,
+    tries: usize,
+    go_on: &dyn Fn() -> bool,
+    dry: bool,
+) -> Result<(Prepared, TerrainNote), String> {
     let p = params.resolve_sets(&spec.sets).map_err(|e| format!("{e:#}"))?;
     let layers = LayerConfig::new(&p, p.world.voxel_m);
     let counts = p.fauna.founder_counts();
     let check = (!spec.empty).then_some((&layers, counts));
-    let found::Terrain { world, seed, feasibility, warnings, .. } =
-        found::draw_terrain(&p.world, spec.seed, tries, create::random_seed, check, go_on).map_err(|e| match e {
-            NoTerrain::Cancelled => "cancelled".to_string(),
-            NoTerrain::Refused(why) => why,
-        })?;
+    let terrain = if dry {
+        let seed = spec.seed.unwrap_or_else(create::random_seed);
+        found::draw_dry_terrain(&p.world, seed, go_on).map(|world| found::Terrain {
+            world, seed, lake_rejected: 0, infeasible_rejected: 0, lake_m2: 0.0,
+            tier_pools: 0, feasibility: None, warnings: Vec::new(),
+        })
+    } else {
+        found::draw_terrain(&p.world, spec.seed, tries, create::random_seed, check, go_on)
+    };
+    let found::Terrain { world, seed, feasibility, warnings, .. } = terrain.map_err(|e| match e {
+        NoTerrain::Cancelled => "cancelled".to_string(),
+        NoTerrain::Refused(why) => why,
+    })?;
     let (flora, fauna) = layers.layers();
     let label = format!("terrain (seed {seed})");
     Ok((Prepared { world, flora, fauna, label, exec: params.clone() }, TerrainNote { seed, feasibility, warnings }))

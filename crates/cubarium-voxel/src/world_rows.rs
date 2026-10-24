@@ -28,6 +28,7 @@ pub(crate) fn rows() -> Vec<Row> {
             .optional()
             .prov("decision"),
         p("voxel_m", "m", positive, "edge length of one voxel").grade("N").prov("decision"),
+        p("flat_ground_m", "m", positive, "flat map surface height above the foundation, rounded down to a voxel boundary").prov("placeholder"),
         p("seed", "-", nonneg, "seed for every deterministic stream").prov("structural"),
         p("noise_seed", "-", nonneg, "seed for the landform's final wobble alone (0: from `seed`)")
             .prov("structural"),

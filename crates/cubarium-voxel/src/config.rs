@@ -67,6 +67,8 @@ pub struct Config {
     pub topology: Topology,
     /// Edge length of one voxel in metres.
     pub voxel_m: f64,
+    /// Flat map surface height in metres above the foundation (rounded down to a voxel boundary).
+    pub flat_ground_m: f64,
     /// Seed for every deterministic stream (landform, soil, water events).
     pub seed: u64,
     /// Seed for the landform's final weak correlated wobble alone. Zero — the default —
@@ -448,6 +450,7 @@ impl Default for Config {
             depth: 24,
             topology: Topology::Ring,
             voxel_m: 0.25,
+            flat_ground_m: 1.0,
             seed: 1,
             noise_seed: 0,
             rain_m_per_s: 0.0,

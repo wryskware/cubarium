@@ -11,22 +11,44 @@ and told to the other two.
 
 ## Rust core (MAP-CORE, `crates/cubarium-voxel`)
 
-- `World::dry(config) -> Result<World>`: the terrain of `World::new_reporting` with **every water store zero** (free and
-  pore water, aquifer, reservoir, atmosphere, clouds), weather/ledger/active sets initialised as a normal world, no
-  hydrate, no charge (plan §2; `world.rs:1743-1752`, `:1769-1776`, `:1826-1835`).
-- `World::from_terrain(config, materials) -> Result<World>`: a dry world from a material grid in world order.
-- Module `cubarium_voxel::map`:
-  - `flat_blank(config, ground_m) -> Result<World>`: a dry flat world (rock under soil, one ground level).
-  - `MapMeta` (named fields per plan §6: format, required capabilities, dimensions, `voxel_m`, topology, material
-    encoding + axis order, provenance {generator, seed, config hash}, revisions/digests; water/population intent fields
-    present but empty in 1a).
-  - `save_map(dir, &World, &MapMeta, thumb_png: Option<&[u8]>) -> Result<()>`: `map.json` + `terrain.bin`
-    (compressed, world order `(y·depth+z)·width+x`) + optional `thumb.png`, staged replace of the whole directory.
-  - `load_map(dir) -> Result<(MapMeta, World)>`: validated (format, capabilities by name, bounded decompression,
-    known material codes, digest), returns a dry world.
-  - `read_info(dir) -> Result<MapInfo>`: reads `map.json` only (name, dims, topology, provenance, format), never terrain.
-- CLI: `cubarium-world map new|info` (plan §11).
-Exact Rust names may change; MAP-CORE reports the final signatures in its handback and in this page.
+Implemented core API (all results are `anyhow::Result`; paths accept `impl AsRef<Path>`):
+
+- `World::dry(config: Config) -> Result<World>`: generated terrain, with **every water store zero**
+  (free, pore, aquifer, reservoir, atmosphere, clouds). Builds soil, weather, ledger and active sets;
+  skips charge and hydrate. Normal `new_reporting` uses the same construction path with charge/hydrate enabled.
+- `World::from_terrain(config: Config, materials: Vec<Material>) -> Result<World>`: installs a dry material grid
+  in world order, without invoking a generator.
+- Public module `cubarium_voxel::map`:
+  - `flat_blank(config: Config, ground_m: Option<f64>) -> Result<World>`: bedrock foundation, rock, one soil surface
+    row and air above. Surface boundary is floored to voxels; `None` uses the serde/registry field
+    `Config::flat_ground_m` (metres). Requires room for foundation, rock, soil and air; retains topology.
+  - `MapMeta::new(name: impl Into<String>, world: &World) -> MapMeta`: metadata template, with empty water/population
+    intent. Set `meta.provenance.generator`, `seed`, `config_path` and `config_hash` as appropriate.
+  - `save_map(dir, world: &World, meta: &MapMeta, thumb_png: Option<&[u8]>) -> Result<()>`: derives current shape,
+    resolved inputs, geometry declarations and digests from the world; takes name/provenance/capabilities and empty
+    intent from the template. Stages a complete sibling directory, serializes writers with a sibling lock, syncs files,
+    replaces the destination and restores the old directory if installation fails. Copies optional thumbnail verbatim.
+  - `load_map(dir) -> Result<(MapMeta, World)>`: validates and installs a dry world, retaining the map's outlet state,
+    spring, drains and lake datum. The material grid is authoritative; provenance never regenerates it.
+  - `read_info(dir) -> Result<MapInfo>`: opens **only** `map.json`. `MapInfo` has public fields `format`, `name`,
+    `width`, `height`, `depth`, `voxel_m`, `topology`, `provenance` and `terrain_digest`; also available as `meta.info()`.
+- Format 1 is named JSON (`map.json`), one zstd-compressed byte per material in `terrain.bin`, and optional `thumb.png`.
+  `material_encoding = "zstd-u8-v1"`, `axis_order = "(y*depth+z)*width+x"`; required capability `"zstd-u8-v1"`.
+  JSON carries shape, `resolved_config` (all named world inputs including material properties, climate and raised lakes),
+  `declarations` (outlet, outlet state, spring, drains and lake datum), provenance and the revision digests.
+  `terrain_bin_digest` is lowercase SHA-256 over exact compressed bytes. `terrain_digest` (T revision) hashes
+  `b"cubarium-map-terrain-v1\0"`, little-endian width/height/depth (`u32`), little-endian `voxel_m.to_bits()` (`u64`),
+  topology byte (ring 0, torus 1), then exact compressed bytes. This includes shape omitted by `World::terrain_hash`.
+- `water_intent` and `population_intent` are null/absent (empty objects also accepted); `water_digest` and
+  `population_digest` are null/absent. Nonempty intent/digests are refused in 1a rather than discarded.
+- Validation: format/capability/encoding/order by name, finite positive voxel scale, positive bounded dimensions,
+  resolved-config shape equality and validation, declaration coordinates, bounded compressed input and decoder window,
+  expanded size exactly the cell count, known material codes and both digests. Unknown optional map fields are ignored.
+  Reader resource caps: 128 Mi cells, 16 MiB JSON, 128 MiB decoder window. Expansion reads at most cell count + 1 byte.
+- Compression reuses the workspace's existing zstd crate and save compression level/checksum; SHA-256 reuses the
+  version already used by the GPU crate. The map module adds no unsafe code.
+- CLI target remains `cubarium-world map new|info` (plan §11); its binary lives under `crates/cubarium-session`,
+  which the MAP-CORE brief forbids editing. Wiring is pending the owner's resolution of that scope conflict.
 
 ## Session and binding (MAP-SESSION, `crates/cubarium-session`, `crates/cubarium-godot`)
 
