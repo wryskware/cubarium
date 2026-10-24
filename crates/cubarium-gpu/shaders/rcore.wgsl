@@ -62,7 +62,7 @@ struct CoreCam {
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
-                         // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds,
+                         // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds, y the fade exponent,
                          // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
 }
@@ -172,7 +172,7 @@ fn rcFullHaze(distance: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
     if (distance >= cam.haze.z) { return 1.0; }
     let t = (distance - cam.haze.x) / (cam.haze.z - cam.haze.x);
-    return t * t;
+    return pow(t, cam.haze.y);
 }
 
 fn rcSrgb(c: vec3<f32>) -> vec3<f32> {

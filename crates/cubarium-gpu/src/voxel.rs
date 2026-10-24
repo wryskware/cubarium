@@ -975,8 +975,16 @@ pub struct VoxelParams {
     pub lit: bool,
     /// Clear horizontal distance from the torus camera eye, in larger world-widths. CPU setting only.
     pub torus_haze_start_worlds: f32,
-    /// Width of the quadratic fade, in larger world-widths (positive).
+    /// Width of the fade, in larger world-widths (positive).
     pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame zoom limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of haze-start radius available to steep-view ground corners.
+    pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
     /// The lit tier's ambient: what full light is worth (`ambient_gain`), the darkest
@@ -1110,6 +1118,15 @@ impl VoxelParams {
         }
         if !self.torus_haze_ramp_worlds.is_finite() || self.torus_haze_ramp_worlds <= 0.0 {
             bail!("torus_haze_ramp_worlds must be finite and positive");
+        }
+        if !self.torus_haze_curve.is_finite() || self.torus_haze_curve <= 0.0 {
+            bail!("torus_haze_curve must be finite and positive");
+        }
+        if !self.torus_zoom_low_pitch_deg.is_finite() || !(5.0..90.0).contains(&self.torus_zoom_low_pitch_deg)
+            || !self.torus_zoom_steep_pitch_deg.is_finite() || self.torus_zoom_steep_pitch_deg > 90.0
+            || self.torus_zoom_steep_pitch_deg <= self.torus_zoom_low_pitch_deg
+            || !self.torus_zoom_haze_fraction.is_finite() || self.torus_zoom_haze_fraction <= 0.0 || self.torus_zoom_haze_fraction > 1.0 {
+            bail!("invalid torus zoom pitch or haze fraction settings");
         }
         if self.s == 0 || self.rise == 0 || self.rise > self.s {
             bail!(
@@ -2519,8 +2536,12 @@ pub(crate) mod tests {
             ambient_floor: 0.2,
             light_levels: 4,
             ao_strength: 0.5,
-            torus_haze_start_worlds: 1.5,
-            torus_haze_ramp_worlds: 0.5,
+            torus_haze_start_worlds: 1.25,
+            torus_haze_ramp_worlds: 1.0,
+            torus_haze_curve: 2.0,
+            torus_zoom_low_pitch_deg: 35.0,
+            torus_zoom_steep_pitch_deg: 75.0,
+            torus_zoom_haze_fraction: 0.9,
             torus_haze_enabled: true,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],

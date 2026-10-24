@@ -7922,6 +7922,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `light.torus_haze_ramp_worlds` | 0.5 | larger world-widths | (0, inf) | torus: quadratic fade reaches full at start plus ramp; lap cull shares this limit |
-| `light.torus_haze_start_worlds` | 1.5 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
+| `light.torus_haze_curve` | 2.0 | exponent | (0, inf) | torus: fade exponent; 1 is linear, 2 is quadratic; rings unchanged |
+| `light.torus_haze_ramp_worlds` | 1.0 | larger world-widths | (0, inf) | torus: fade reaches full at start plus ramp; lap cull shares this limit |
+| `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
+
+**`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.torus_zoom_haze_fraction` | 0.8999999761581421 | fraction | (0, 1] | torus: fraction of haze-start radius available to steep-view ground corners |
+| `light.torus_zoom_low_pitch_deg` | 35.0 | degrees | [5, 90) | torus: keep original maximum zoom through this pitch |
+| `light.torus_zoom_steep_pitch_deg` | 75.0 | degrees | [5, 90] | torus: fully apply the ground-corner zoom cap at this pitch; greater than low pitch |

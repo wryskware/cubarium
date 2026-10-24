@@ -33,11 +33,13 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
                 for distance in [0.0, start - 0.01, start, start + 4.8, full, full + 1.0, 1e6] {
                     for (dx, dz) in [(1.0, 0.0), (0.0, -1.0), (-0.6, 0.8)] {
                         for height in [-100.0, 4096.0] {
-                            cases.push([
-                                [distance, start, full, rule],
-                                [eye[0] + dx * distance, height, eye[2] + dz * distance, 0.0],
-                                [eye[0], eye[1], eye[2], 0.0],
-                            ]);
+                            for curve in [1.0, 2.0, 1.5] {
+                                cases.push([
+                                    [distance, start, full, rule],
+                                    [eye[0] + dx * distance, height, eye[2] + dz * distance, curve],
+                                    [eye[0], eye[1], eye[2], 0.0],
+                                ]);
+                            }
                         }
                     }
                 }
@@ -87,7 +89,7 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
         fn main(@builtin(global_invocation_id) g: vec3<u32>) {
             let row = cases[g.x];
             let c = row.curve;
-            cam.haze = vec4(c.y, c.w, c.z, 0.0);
+            cam.haze = vec4(c.y, select(c.w, row.point.w, WRAP_Z), c.z, 0.0);
             u.knobs = vec4(0.6, 0.0, 0.0, 0.0);
             RC_DEPTH = c.x;
             out[2u * g.x] = vec4(rcFullHaze(rcGroundDistance(row.point.xyz, row.eye.xyz)), rcHaze(12.0), skHazeAt(12.0), pHaze(vec3(0.0, 0.0, 12.0), c.x));
@@ -177,7 +179,7 @@ fn torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero() {
             let point = [row[1][0], row[1][1], row[1][2]];
             let eye = [row[2][0], row[2][1], row[2][2]];
             let want = if wrap && on {
-                full_haze_coverage(ground_haze_distance(point, eye), c[1], c[2])
+                full_haze_coverage(ground_haze_distance(point, eye), c[1], c[2], row[1][3])
             } else {
                 0.0
             };

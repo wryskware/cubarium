@@ -480,6 +480,7 @@ pub struct RenderCore {
     sky_look: SkyLook,
     torus_haze_start_worlds: f32,
     torus_haze_ramp_worlds: f32,
+    torus_haze_curve: f32,
     torus_haze_enabled: bool,
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
@@ -1094,6 +1095,7 @@ impl RenderCore {
             mesh_stale: MeshStale::Fresh,
             torus_haze_start_worlds: p.torus_haze_start_worlds,
             torus_haze_ramp_worlds: p.torus_haze_ramp_worlds,
+            torus_haze_curve: p.torus_haze_curve,
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
@@ -1383,13 +1385,15 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
-    /// Torus fade: clear through start * side horizontally from the eye, then quadratic.
+    /// Torus fade: clear through start * side horizontally from the eye, then the selected curve.
     /// Off disables all torus haze; rings ignore these settings.
-    pub fn set_torus_haze(&mut self, enabled: bool, start_worlds: f32, ramp_worlds: f32) {
+    pub fn set_torus_haze(&mut self, enabled: bool, start_worlds: f32, ramp_worlds: f32, curve: f32) {
         self.torus_haze_enabled = enabled && start_worlds.is_finite() && start_worlds >= 0.0
-            && ramp_worlds.is_finite() && ramp_worlds > 0.0;
+            && ramp_worlds.is_finite() && ramp_worlds > 0.0
+            && curve.is_finite() && curve > 0.0;
         self.torus_haze_start_worlds = start_worlds;
         self.torus_haze_ramp_worlds = ramp_worlds;
+        self.torus_haze_curve = curve;
     }
 
     /// Study switch: retain the same haze while measuring the cost of unculled laps.
@@ -1943,7 +1947,9 @@ impl RenderCore {
         } else {
             sky.focus_depth - 0.5 * self.world_size.2 as f32
         };
-        let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
+        let by_distance = if self.wrap_z {
+            self.torus_haze_curve
+        } else if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
         for x in [haze_start, by_distance, full_haze, view.haze_full] {
             block.extend_from_slice(&x.to_le_bytes());
         }

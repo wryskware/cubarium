@@ -117,11 +117,11 @@ def sheet():
     draw = ImageDraw.Draw(image)
     for y, view in enumerate(("normal-play", "mid-far", "full-down", "far-horizon")):
         panels = []
-        for x, arm in enumerate(("off", "1.0", "1.5", "slow")):
+        for x, arm in enumerate(("off", "quadratic", "linear", "later")):
             at = (x * cw, y * (ch + band))
-            title = {"off": "No haze", "1.0": "Start 1.0 / ramp 0.5", "1.5": "Start 1.5 / ramp 0.5", "slow": "Start 1.5 / ramp 1.0"}[arm]
+            title = {"off": "No haze", "quadratic": "Start 1.25 / ramp 1.0", "linear": "Start 1.25 / ramp 1.0", "later": "Start 1.5 / ramp 1.0"}[arm]
             draw.text((at[0] + 16, at[1] + 5), title, font=font, fill="white")
-            detail = "disabled" if arm == "off" else "ground distance; quadratic"
+            detail = "disabled" if arm == "off" else ("linear" if arm == "linear" else "quadratic")
             draw.text((at[0] + 16, at[1] + 49), f"{view} | {detail}", font=small, fill="#cbd8ee")
             with Image.open(ART / "panels" / f"{view}-{arm}.png") as panel:
                 panels.append(panel.convert("RGB"))
@@ -166,11 +166,12 @@ def main(stage, out, sha):
         (RUN / "parameters.md").write_bytes(generated)
         assert generated == expected, "generated parameter table differs from committed table"
         (RUN / "parameters-PASS.txt").write_text(f"PASS regenerated parameter table at {sha}\n")
-        run(["cargo", "nextest", "run", "-p", "cubarium-voxel", "-E", "test(/torus_haze/)"], log=RUN / "voxel-tests.log")
+        run(["cargo", "nextest", "run", "-p", "cubarium-voxel", "-E", "test(/torus_haze|torus_zoom/)"], log=RUN / "voxel-tests.log")
         run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "check-workspace.log")
         run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], log=RUN / "check-rtx.log")
         (RUN / "checks-PASS.txt").write_text(f"PASS workspace and rtx all-target checks at {sha}\n")
         run(["cargo", "nextest", "run", "-p", "cubarium-gpu", "--features", "rtx", "--no-fail-fast"], log=RUN / "gpu-tests.log")
+        run(["cargo", "nextest", "run", "-p", "cubarium", "--features", "rtx", "-E", "test(/torus_pitch_cap_eases/)"], log=RUN / "camera-rig-tests.log")
         (RUN / "tests-PASS.txt").write_text(f"PASS cubarium-gpu nextest (rtx) at {sha}; roll threshold unchanged at 1%; diagnostic ignored\n")
         run(["cargo", "build", "--release", "-p", "cubarium", "--features", "rtx",
              "--example", "haze_capture", "--example", "far512_capture"], log=RUN / "build-tip.log")

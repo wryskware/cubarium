@@ -844,8 +844,10 @@ pub fn world() -> &'static Registry {
 pub struct TorusHazeConfig {
     /// Clear horizontal distance from the camera eye, in larger world-widths; haze starts at zero here.
     pub torus_haze_start_worlds: f32,
-    /// Width of the quadratic fade, in larger world-widths (positive).
+    /// Width of the fade, in larger world-widths (positive).
     pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
 }
@@ -853,8 +855,9 @@ pub struct TorusHazeConfig {
 impl Default for TorusHazeConfig {
     fn default() -> Self {
         Self {
-            torus_haze_start_worlds: 1.5,
-            torus_haze_ramp_worlds: 0.5,
+            torus_haze_start_worlds: 1.25,
+            torus_haze_ramp_worlds: 1.0,
+            torus_haze_curve: 2.0,
             torus_haze_enabled: true,
         }
     }
@@ -867,9 +870,46 @@ pub fn torus_haze() -> &'static Registry {
         Row::new("light.torus_haze_start_worlds", "larger world-widths", Range::nonneg(),
             "torus: clear ground distance from camera eye before haze starts at zero; rings unchanged"),
         Row::new("light.torus_haze_ramp_worlds", "larger world-widths", Range::positive(),
-            "torus: quadratic fade reaches full at start plus ramp; lap cull shares this limit"),
+            "torus: fade reaches full at start plus ramp; lap cull shares this limit"),
+        Row::new("light.torus_haze_curve", "exponent", Range::positive(),
+            "torus: fade exponent; 1 is linear, 2 is quadratic; rings unchanged"),
         Row::new("light.torus_haze_enabled", "bool", Range::fraction(),
             "enable torus distance haze; false disables all torus haze; rings unchanged"),
+    ], Vec::new(), Vec::new()))
+}
+
+/// Pitch-aware free-camera limits, shared by the app and parameter dump.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorusZoomConfig {
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of the haze-start radius available to the frame's ground corners.
+    pub torus_zoom_haze_fraction: f32,
+}
+
+impl Default for TorusZoomConfig {
+    fn default() -> Self {
+        Self {
+            torus_zoom_low_pitch_deg: 35.0,
+            torus_zoom_steep_pitch_deg: 75.0,
+            torus_zoom_haze_fraction: 0.9,
+        }
+    }
+}
+
+/// `[light]` free-camera controls; the renderer is unchanged for rings.
+pub fn torus_zoom() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.torus_zoom_low_pitch_deg", "degrees", Range::closed(5.0, 90.0).open_hi(),
+            "torus: keep original maximum zoom through this pitch"),
+        Row::new("light.torus_zoom_steep_pitch_deg", "degrees", Range::closed(5.0, 90.0),
+            "torus: fully apply the ground-corner zoom cap at this pitch; greater than low pitch"),
+        Row::new("light.torus_zoom_haze_fraction", "fraction", Range { lo: 0.0, hi: 1.0, lo_open: true, hi_open: false },
+            "torus: fraction of haze-start radius available to steep-view ground corners"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -879,17 +919,46 @@ mod torus_haze_tests {
 
     #[test]
     fn torus_haze_knobs_round_trip_and_dump_including_off() {
-        let cfg = TorusHazeConfig { torus_haze_start_worlds: 0.8, torus_haze_ramp_worlds: 0.4, torus_haze_enabled: false };
+        let cfg = TorusHazeConfig { torus_haze_start_worlds: 0.8, torus_haze_ramp_worlds: 0.4, torus_haze_curve: 1.0, torus_haze_enabled: false };
         let value = to_value(&cfg).unwrap();
         let copy: TorusHazeConfig = from_value(value).unwrap();
         assert_eq!(copy.torus_haze_start_worlds, cfg.torus_haze_start_worlds);
         assert_eq!(copy.torus_haze_ramp_worlds, cfg.torus_haze_ramp_worlds);
+        assert_eq!(copy.torus_haze_curve, cfg.torus_haze_curve);
         assert!(!copy.torus_haze_enabled);
         let table = torus_haze();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        assert_eq!(dump.len(), 3);
+        assert_eq!(dump.len(), 4);
         assert!(dump.iter().any(|d| d.path == "light.torus_haze_enabled" && d.value == "false"));
         assert!(table.check(&TorusHazeConfig { torus_haze_ramp_worlds: 0.0, ..copy }).is_err());
+        for curve in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(table.check(&TorusHazeConfig { torus_haze_curve: curve, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod torus_zoom_tests {
+    use super::*;
+
+    #[test]
+    fn torus_zoom_knobs_round_trip_and_validate_ranges() {
+        let cfg = TorusZoomConfig {
+            torus_zoom_low_pitch_deg: 24.0,
+            torus_zoom_steep_pitch_deg: 82.0,
+            torus_zoom_haze_fraction: 0.8,
+        };
+        let value = to_value(&cfg).unwrap();
+        let copy: TorusZoomConfig = from_value(value).unwrap();
+        assert_eq!(copy.torus_zoom_low_pitch_deg, cfg.torus_zoom_low_pitch_deg);
+        assert_eq!(copy.torus_zoom_steep_pitch_deg, cfg.torus_zoom_steep_pitch_deg);
+        assert_eq!(copy.torus_zoom_haze_fraction, cfg.torus_zoom_haze_fraction);
+        let table = torus_zoom();
+        table.check(&copy).unwrap();
+        assert_eq!(table.dump(&copy).unwrap().len(), 3);
+        for fraction in [0.0, -0.1, 1.1, f32::NAN] {
+            assert!(table.check(&TorusZoomConfig { torus_zoom_haze_fraction: fraction, ..copy }).is_err());
+        }
     }
 }

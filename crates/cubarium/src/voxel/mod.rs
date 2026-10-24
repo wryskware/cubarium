@@ -620,8 +620,16 @@ pub struct LightConfig {
     /// Clear horizontal distance from the camera eye on a torus, in larger world-widths.
     /// Haze is exactly zero through this distance; rings keep their existing haze.
     pub torus_haze_start_worlds: f32,
-    /// Width of the quadratic fade, in larger world-widths (positive).
+    /// Width of the fade, in larger world-widths (positive).
     pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame zoom limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of haze-start radius available to steep-view ground corners.
+    pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
@@ -857,6 +865,10 @@ impl Default for LightConfig {
         LightConfig {
             torus_haze_start_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_start_worlds,
             torus_haze_ramp_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_ramp_worlds,
+            torus_haze_curve: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_curve,
+            torus_zoom_low_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_low_pitch_deg,
+            torus_zoom_steep_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_steep_pitch_deg,
+            torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             levels: 0,
             ambient_gain: 1.4,

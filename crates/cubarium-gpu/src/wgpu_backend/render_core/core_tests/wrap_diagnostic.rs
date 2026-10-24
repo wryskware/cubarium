@@ -135,6 +135,7 @@ fn diagnose_torus_roll_view_8() {
     let base = seam_scene();
     let view = wrap_views()[8];
     let p = rig.r.params();
+    let haze_curve = p.torus_haze_curve;
     let focus = camera(view, [0.0; 3]).view(PIC).camera_focus_depth.unwrap();
     let (start, full) = super::super::super::sky::torus_haze_depths(
         true,
@@ -232,7 +233,7 @@ fn diagnose_torus_roll_view_8() {
             }
             let coverage = |arm, d| {
                 if haze {
-                    super::super::super::sky::full_haze_coverage(ground(arm, d), start, full)
+                    super::super::super::sky::full_haze_coverage(ground(arm, d), start, full, haze_curve)
                 } else {
                     0.0
                 }

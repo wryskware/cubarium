@@ -60,8 +60,8 @@ pub fn ground_haze_distance(point: [f32; 3], eye: [f32; 3]) -> f32 {
 }
 
 /// Torus optical coverage, matching `rcFullHaze` in WGSL. Ground distances are voxels.
-/// Exactly clear through start, then quadratic ease-in; nonpositive full disables haze.
-pub fn full_haze_coverage(distance: f32, start: f32, full: f32) -> f32 {
+/// Exactly clear through start, then the configured power curve; nonpositive full disables haze.
+pub fn full_haze_coverage(distance: f32, start: f32, full: f32, curve: f32) -> f32 {
     if full <= 0.0 || distance <= start {
         return 0.0;
     }
@@ -69,7 +69,7 @@ pub fn full_haze_coverage(distance: f32, start: f32, full: f32) -> f32 {
         return 1.0;
     }
     let t = (distance - start) / (full - start);
-    t * t
+    t.powf(curve)
 }
 
 /// Ground-distance thresholds for atmosphere and lap cull. Rings/off use zero sentinels.
@@ -562,11 +562,11 @@ mod distance_haze_tests {
                             for height in [-100.0, 0.0, 4096.0] {
                                 for distance in [0.0, start * 0.25, start * 0.5] {
                                     let point = [eye[0] + distance, height, eye[2]];
-                                    assert_eq!(full_haze_coverage(ground_haze_distance(point, eye), start, full), 0.0);
+                                    assert_eq!(full_haze_coverage(ground_haze_distance(point, eye), start, full, 2.0), 0.0);
                                 }
                             }
-                            assert_eq!(full_haze_coverage(start, start, full), 0.0);
-                            assert_eq!(full_haze_coverage(full, start, full), 1.0);
+                            assert_eq!(full_haze_coverage(start, start, full, 2.0), 0.0);
+                            assert_eq!(full_haze_coverage(full, start, full, 2.0), 1.0);
                             // A straight-down camera stays clear at the focus at any altitude.
                             if pitch == 90.0 {
                                 assert!(ground_haze_distance(camera.focus, eye) < 0.001);
@@ -574,7 +574,7 @@ mod distance_haze_tests {
                             for (wrap, enabled) in [(false, true), (true, false)] {
                                 let (s, f) = torus_haze_depths(wrap, dims, enabled, start_worlds, 0.3);
                                 for distance in [0.0, start, full, 1e9] {
-                                    assert_eq!(full_haze_coverage(distance, s, f), 0.0);
+                                    assert_eq!(full_haze_coverage(distance, s, f, 2.0), 0.0);
                                 }
                             }
                         }
@@ -605,17 +605,20 @@ mod distance_haze_tests {
 
     #[test]
     fn torus_haze_curve_starts_at_zero_is_monotone_and_finishes_exactly() {
-        for (start, full) in [(3.0, 11.0), (0.0, 9.0), (17.0, 27.0)] {
-            assert_eq!(full_haze_coverage(start, start, full), 0.0);
-            assert_eq!(full_haze_coverage(full, start, full), 1.0);
-            assert_eq!(full_haze_coverage(full + 20.0, start, full), 1.0);
-            let mut prev = 0.0;
-            for step in 0..=200 {
-                let got = full_haze_coverage(step as f32 * full / 200.0, start, full);
-                assert!(got >= prev && (0.0..=1.0).contains(&got));
-                prev = got;
+        for curve in [1.0, 2.0, 1.5] {
+            for (start, full) in [(3.0, 11.0), (0.0, 9.0), (17.0, 27.0)] {
+                assert_eq!(full_haze_coverage(start, start, full, curve), 0.0);
+                assert_eq!(full_haze_coverage(full, start, full, curve), 1.0);
+                assert_eq!(full_haze_coverage(full + 20.0, start, full, curve), 1.0);
+                let mut prev = 0.0;
+                for step in 0..=200 {
+                    let got = full_haze_coverage(step as f32 * full / 200.0, start, full, curve);
+                    assert!(got >= prev && (0.0..=1.0).contains(&got));
+                    prev = got;
+                }
             }
         }
-        assert_eq!(full_haze_coverage(7.0, 3.0, 11.0), 0.25);
+        assert_eq!(full_haze_coverage(7.0, 3.0, 11.0, 1.0), 0.5);
+        assert_eq!(full_haze_coverage(7.0, 3.0, 11.0, 2.0), 0.25);
     }
 }
