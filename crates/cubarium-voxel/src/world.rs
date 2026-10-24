@@ -1229,6 +1229,10 @@ pub struct World {
     /// ([`crate::water::SeepSites`]).
     #[serde(skip)]
     pub(crate) seep_sites: crate::water::SeepSites,
+    /// **A cache, not state:** the rows sealed raised lakes stand in, per column, for the
+    /// terrain version and declarations they were read at ([`crate::raised::Seal`]).
+    #[serde(skip)]
+    pub(crate) raised_seal: crate::raised::Seal,
     /// **A cache, not state:** the solid version and the ring of recent solidity flips
     /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
     /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
@@ -1729,6 +1733,7 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
         };
@@ -1809,6 +1814,7 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             material: std::sync::Arc::new(material),
             config,
@@ -1883,6 +1889,27 @@ impl World {
     /// Whether the outlet is currently exporting.
     pub fn outlet_open(&self) -> bool {
         self.outlet_open
+    }
+
+    /// **Declare a raised lake** (RAISED-LAKES, [`crate::raised`]): a lake standing above the
+    /// water table at its own level, which the founding fills ([`crate::hydrate::hydrate`]) and
+    /// the live world keeps (its bed sealed, if asked; its own feed, if any). A generator calls
+    /// it once its terrain is installed and before the world is hydrated, as it names its
+    /// spring and its lake's datum. The declared level is cut to the bowl's spill and stored
+    /// so; what the lake covers now is returned. Refused for a cell outside the world or in
+    /// rock, a level at or under the bowl's floor, a lake that would outgrow four layers of the
+    /// world (low ground with no spill under its level, not a raised lake), or a negative feed.
+    pub fn declare_raised_lake(&mut self, lake: crate::raised::RaisedLake) -> anyhow::Result<crate::raised::Extent> {
+        anyhow::ensure!(
+            lake.feed_m3_per_s.is_finite() && lake.feed_m3_per_s >= 0.0,
+            "a raised lake's feed is {} m3/s",
+            lake.feed_m3_per_s
+        );
+        let e = crate::raised::extent(self, &lake)
+            .ok_or_else(|| anyhow::anyhow!("no raised lake at {:?}: solid, outside the world, or no spill under its level", lake.at))?;
+        anyhow::ensure!(!e.cells.is_empty(), "a raised lake at {:?} with its level {} at or under its floor {}", lake.at, lake.level_y, e.floor_y);
+        self.config.raised_lakes.push(crate::raised::RaisedLake { level_y: e.level_y, ..lake });
+        Ok(e)
     }
 
     /// The cell the aquifer discharges into, if the world has one.

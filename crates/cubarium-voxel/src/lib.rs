@@ -62,6 +62,7 @@ pub mod hollows;
 /// The water a fresh world starts with: one inventory, poured into the geometry.
 pub mod hydrate;
 pub mod poured;
+pub mod raised;
 pub mod ledger;
 pub mod material;
 /// Periodic noise in physical units. Generation only.
@@ -120,6 +121,7 @@ pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};
 pub use poured::{Founding, WaterPreroll};
+pub use raised::RaisedLake;
 pub use ledger::Ledger;
 pub use material::{Material, MaterialProps, Materials, Passage};
 pub use terrarium::Terrarium;
