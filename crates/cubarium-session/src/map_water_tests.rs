@@ -58,8 +58,11 @@ fn water_edits_before_add_water_are_dry_and_add_water_makes_it_live() {
     assert_eq!(got["water"]["stage"], "live", "{got}");
     let state = s.map_state();
     assert_eq!(state["water"]["water_bin"], "rebuilt");
-    for key in ["t", "w", "water"] {
-        assert!(state["revisions"][key].as_u64() > before[key].as_u64(), "{key} moves on an install");
+    for key in ["w", "water"] {
+        assert!(state["revisions"][key].as_u64() > before[key].as_u64(), "{key} moves on Add water");
+    }
+    for key in ["t", "p"] {
+        assert_eq!(state["revisions"][key], before[key], "{key} does not move on Add water");
     }
     assert!(snapshot(&s).world.view().total_water_m3() > 0.0);
     let err = reply(&s, s.map_add_water(&json!({}))).unwrap_err();

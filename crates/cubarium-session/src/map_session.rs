@@ -34,6 +34,14 @@ impl Revisions {
         self.water += 1;
     }
 
+    /// Add `by` to every counter (an install's own changes, [`Loop::install_editor_world`]).
+    pub(crate) fn add(&mut self, by: Revisions) {
+        self.t += by.t;
+        self.w += by.w;
+        self.p += by.p;
+        self.water += by.water;
+    }
+
     pub(crate) fn value(&self) -> Value {
         json!({"t": self.t, "w": self.w, "p": self.p, "water": self.water})
     }
@@ -719,21 +727,25 @@ impl Loop {
             .ok_or_else(|| "map_spec: map_edit needs an `op`".to_string())?;
         match op {
             op if super::map_water::OPS.contains(&op) => self.water_edit(op, cmd),
-            // MAP-LIFE's arm (`life_mode`) goes here.
+            // TODO(MAP-LIFE merge): add the life arm here:
+            // "life_mode" => map_life::life_edit(&mut lock(&self.shared.editor), cmd),
             other => Err(format!("map_op: unknown map_edit op `{other}`")),
         }
     }
 
     /// **The one way a worker's result replaces the editor world** (Add water, Rebuild,
-    /// Populate): installed as an editor map (`install_mode(.., editor = true)`) with the
-    /// run parameters the map was installed with. Every install bumps the revisions.
-    /// `keep_run` keeps the water's run state (running, speed); otherwise it stops.
+    /// Populate, a re-apply): installed as an editor map (`install_mode(.., editor = true)`)
+    /// with the run parameters the map was installed with. `bump` is what the caller's
+    /// commit changed, added to the revisions (contract §4: Add water `w` and `water`,
+    /// Rebuild `water`, Populate `p`, a re-apply nothing). `keep_run` keeps the water's run
+    /// state (running, speed); otherwise it stops.
     pub(crate) fn install_editor_world(
         &mut self,
         world: World,
         flora: Flora,
         fauna: Fauna,
         keep_run: bool,
+        bump: Revisions,
     ) {
         let editor = self.shared.editor.clone();
         let (exec, label) = {
@@ -757,7 +769,7 @@ impl Loop {
             true,
         );
         let mut e = lock(&editor);
-        e.revisions.bump_all();
+        e.revisions.add(bump);
         if !keep_run {
             e.water.running = false;
         }

@@ -609,7 +609,12 @@ impl Loop {
             }
             e.committing = true;
         }
-        self.install_editor_world(world, flora, fauna, true);
+        // Contract §4: Add water changes W# (`prepared`) and the water epoch; Rebuild only the epoch.
+        let bump = match kind {
+            Kind::AddWater => super::map_session::Revisions { w: 1, water: 1, ..Default::default() },
+            Kind::Rebuild => super::map_session::Revisions { water: 1, ..Default::default() },
+        };
+        self.install_editor_world(world, flora, fauna, true, bump);
         {
             let mut e = lock(&editor);
             e.water.prepared = Some(Arc::new(prepared));

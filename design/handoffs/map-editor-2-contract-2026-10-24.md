@@ -93,7 +93,7 @@ Nothing the user sees here picks a look. Every look and placement inside layout 
 - **The seam MAP-LIFE builds on.** WATER's first commit holds only these types and signatures, with stub bodies, so
   that LIFE can merge that commit on day one:
   - `pub(crate) struct Revisions { pub t: u64, pub w: u64, pub p: u64, pub water: u64 }` lives in `Editor`.
-    - These are session counters. They never reset within a session, and every install bumps them all.
+    - These are session counters. They never reset within a session; a whole-map install (blank, generate, load) bumps them all, and a worker's install bumps what its commit changed (`install_editor_world`'s `bump`).
     - `t`: terrain (blank, generate, load; brushes later).
     - `w`: any change to water intent.
     - `water`: the water epoch, bumped by Add water, Rebuild, hose, drain, spring, outlet and every water install. Ticks
@@ -103,8 +103,11 @@ Nothing the user sees here picks a look. Every look and placement inside layout 
     prepared: Option<Arc<WaterPrepared>>, tick: u64 }`, sent as `ToSim::EditorSnapshot(Sender<Result<EditorSnapshot,
     String>>)`. It is taken at a command point and never while another snapshot is building.
   - `Editor.water.prepared: Option<Arc<WaterPrepared>>`, set by Add water and Rebuild.
-  - `Loop::install_editor_world(&mut self, world: World, flora: Flora, fauna: Fauna, keep_run: bool)` is the one way a
-    worker's result replaces the editor world. It calls `install_mode(.., editor = true)`.
+  - `Loop::install_editor_world(&mut self, world: World, flora: Flora, fauna: Fauna, keep_run: bool, bump:
+    Revisions)` is the one way a worker's result replaces the editor world. It calls `install_mode(.., editor = true)`.
+    *Changed after LIFE's review:* `bump` is what the caller's commit changed, added to the counters (§4: Add water
+    `w` + `water`, Rebuild `water`, Populate `p`, a re-apply nothing). A whole-map install (blank, generate, load)
+    still bumps them all.
   - `Editor::pause_water_for(op) -> RunWas` and `restore_run(RunWas)` are used around Rebuild and Populate.
 - **Period**: if `r.editor`, the period calls `r.sim.step_water()`, else `r.sim.step()`. An editor run steps only
   while `water_run` has set it running, and only at stage `live` or `stale`. Console lines stay refused on editor maps.
