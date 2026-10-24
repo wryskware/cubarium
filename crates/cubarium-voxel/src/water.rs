@@ -2812,24 +2812,31 @@ fn aquifer_seep(w: &mut World, frac: f64) {
 }
 
 fn aquifer_seep_into(w: &mut World, frac: f64, cols: &mut Vec<usize>) {
+    aquifer_seep_deliver(w, frac, cols, &mut spring_emerge);
+}
+
+type SpringDelivery<'a> = dyn FnMut(&mut World, (u32, u32, u32), f64, &mut Vec<usize>) -> f64 + 'a;
+
+fn aquifer_seep_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let Some((x, y, z)) = w.spring_cell else {
-        return;
+        return 0.0;
     };
     if w.aquifer_m3 <= 0.0 || w.config.spring_k_m2_per_s <= 0.0 {
-        return;
+        return 0.0;
     }
     if y >= w.config.height || z >= w.config.depth {
-        return;
+        return 0.0;
     }
     let head = w.config.aquifer_head_m(w.aquifer_m3);
     let h_spring = y as f64 * w.config.voxel_m;
     let drive = (head - h_spring).max(0.0);
     if drive <= 0.0 {
-        return;
+        return 0.0;
     }
     let want = (w.config.spring_k_m2_per_s * drive * w.water_dt() * frac).min(w.aquifer_m3);
-    let got = spring_emerge(w, (x, y, z), want, cols);
+    let got = deliver(w, (x, y, z), want, cols);
     w.aquifer_m3 -= got;
+    got
 }
 
 /// The spring's delivery: into its pool with the pipes ([`emerge_pool`]), else [`emerge`]
@@ -2945,6 +2952,10 @@ pub fn reentry(w: &mut World) {
 
 /// What [`reentry`] delivers over `frac` of a tick, booked; the volume, m³.
 fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    reentry_deliver(w, frac, cols, &mut spring_emerge)
+}
+
+fn reentry_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     {
         if w.config.reentry_m3_per_s <= 0.0 {
             return 0.0;
@@ -2960,18 +2971,16 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
         // every drop of its own store. It stops at the floor the world set, so it cannot
         // pump the water table out from under the lake.
         if w.config.reentry_from_aquifer && w.config.core.enabled {
-            return core_pump(w, (x, y, z), frac, cols);
+            return core_pump(w, (x, y, z), frac, cols, deliver);
         }
         if w.config.reentry_from_aquifer {
-            let floor = w
-                .config
-                .aquifer_volume_for_head(w.config.reentry_floor_head_m);
+            let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
             let spare = w.aquifer_m3 - floor;
             if spare <= 0.0 {
                 return 0.0;
             }
             let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
-            let got = spring_emerge(w, (x, y, z), want, cols);
+            let got = deliver(w, (x, y, z), want, cols);
             w.aquifer_m3 -= got;
             return got;
         }
@@ -2984,7 +2993,7 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
             return 0.0;
         }
         let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
-        let got = spring_emerge(w, (x, y, z), want, cols);
+        let got = deliver(w, (x, y, z), want, cols);
         if got > 0.0 {
             w.atmosphere_m3 -= got;
             w.ledger.atmosphere_out += got;
@@ -3007,7 +3016,7 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
 ///
 /// `frac` of a tick's seep and pump (PIPES: every substep's share, delivered over the
 /// spring's pool by [`spring_emerge`]); what the pump placed, m³.
-fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usize>) -> f64 {
+fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let dt = w.water_dt() * frac;
@@ -3026,23 +3035,76 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     }
 
     // The pump.
-    let swollen = stream_m3_per_s(w);
-    let rate = if season {
-        core.dry_pump_share * swollen
-    } else {
-        let over = w.reservoir_m3 - set;
-        let band = core.surge_band_s * base;
-        let surge = if over > 0.0 && band > 0.0 { (over / band).min(1.0) } else if over > 0.0 { 1.0 } else { 0.0 };
-        swollen + core.surge_per_pump * base * surge
-    };
+    let rate = core_pump_rate(w);
     let want = (rate * dt).min(w.reservoir_m3);
     if !(want > 0.0) {
         return 0.0;
     }
-    let got = spring_emerge(w, cell, want, cols);
+    let got = deliver(w, cell, want, cols);
     w.reservoir_m3 -= got;
     w.ledger.core_pumped += got;
     got
+}
+
+/// The Core's instantaneous pump rate, shared by live delivery and the geometric pour.
+fn core_pump_rate(w: &World) -> f64 {
+    let core = w.config.core;
+    let base = w.config.reentry_m3_per_s;
+    let swollen = stream_m3_per_s(w);
+    if w.config.climate.in_dry_season(&w.config.day, w.tick) {
+        core.dry_pump_share * swollen
+    } else {
+        let over = w.reservoir_m3 - core.reservoir_set_s * base;
+        let band = core.surge_band_s * base;
+        let surge = if over > 0.0 && band > 0.0 { (over / band).min(1.0) } else if over > 0.0 { 1.0 } else { 0.0 };
+        swollen + core.surge_per_pump * base * surge
+    }
+}
+
+/// Charge a geometric founding course with the spring's own supply over `seconds`.
+/// No clock or water phase is stepped. The ordinary delivery functions keep their source,
+/// floor, Core and ledger rules; only the destination is the caller's course.
+pub(crate) fn founding_stream_take(w: &mut World, seconds: f64, budget: f64) -> f64 {
+    let mut left = budget;
+    let mut collect = |_: &mut World, _: (u32, u32, u32), want: f64, _: &mut Vec<usize>| {
+        let got = want.min(left.max(0.0));
+        left -= got;
+        got
+    };
+    let frac = seconds / w.water_dt();
+    let mut cols = Vec::new();
+    let seep = aquifer_seep_deliver(w, frac, &mut cols, &mut collect);
+    seep + reentry_deliver(w, frac, &mut cols, &mut collect)
+}
+
+/// Instantaneous source rate used to size the founded course. Availability and all actual
+/// withdrawals are checked by `founding_stream_take` (a thin source scales the course).
+pub(crate) fn founding_stream_rate(w: &World) -> f64 {
+    let Some((_, y, z)) = w.spring_cell else {
+        return 0.0;
+    };
+    if y >= w.config.height || z >= w.config.depth {
+        return 0.0;
+    }
+    let c = &w.config;
+    let seep = c.spring_k_m2_per_s.max(0.0) * (c.aquifer_head_m(w.aquifer_m3) - f64::from(y) * c.voxel_m).max(0.0);
+    let reentry = if c.reentry_from_aquifer {
+        let floor = c.aquifer_volume_for_head(c.reentry_floor_head_m);
+        if w.aquifer_m3 > floor || (c.core.enabled && w.reservoir_m3 > 0.0) {
+            if c.core.enabled {
+                core_pump_rate(w)
+            } else {
+                stream_m3_per_s(w)
+            }
+        } else {
+            0.0
+        }
+    } else if c.closed_water_budget && w.atmosphere_m3 > w.stream_floor_m3() {
+        stream_m3_per_s(w)
+    } else {
+        0.0
+    };
+    seep + reentry.max(0.0)
 }
 
 /// The stream's asked-for flow: [`crate::Config::reentry_m3_per_s`] swollen by the storm
