@@ -1,12 +1,21 @@
 //! Stack: per column a ground height and up to [`K`] overhanging slabs, built from the
 //! composition as 2-D fields; then the area-share table, the spring course and the arch,
 //! which read the finished field.
+//!
+//! Storeys are decided per joint block ([`super::compose::Joints`]): a block stands in a
+//! storey when its centre does, so risers run along joints and turn at their corners, and
+//! each block's treads carry their own small step and tilt. The lowland is laid as plates
+//! (a periodic Voronoi of the plane), each level at its centre's height with a small tilt.
+//! Only ramp corridors use the continuous law, so they stay graded.
 use super::StackRecipe;
-use super::compose::{Composition, Mass, extent, wrapd};
+use super::compose::{Block, Composition, Mass, extent, hash01, wrapd};
 use crate::{Config, noise::Plane, noise::smoothstep};
 
 /// Slabs a column may carry over its ground.
 pub const K: usize = 3;
+
+/// Most storeys a mass may have.
+pub const MAX_STOREYS: usize = 8;
 
 /// The torus grid and its local metre frame: column `(x, z)` sits at local
 /// `((x + 0.5) v - origin_x, (z + 0.5) v - origin_z)`, folded into `0..extent`.
@@ -63,54 +72,30 @@ pub struct Law {
 /// `sdf < -A_k` with `A_k` the sum of positive `insets[1..=k]`. A riser rises over a run of
 /// `run` metres inside its boundary (zero is sheer). A negative inset keeps the storey flush
 /// with the one below, makes its riser sheer, and lays a lip slab of `lip_thickness`
-/// reaching `min(-inset, lip_m)` past the boundary. `roll` lifts the treads up the stack.
-/// Inside a ramp corridor (`ramp = Some(grade)`) every riser is graded instead, centred on
-/// its boundary, and no lip forms.
-#[allow(clippy::too_many_arguments)]
-pub fn stack_law(
-    sdf: f64,
-    base: f64,
-    storeys: &[f64],
-    insets: &[f64],
-    run: f64,
-    roll: f64,
-    ramp: Option<f64>,
-    lip_m: f64,
-    lip_thickness: f64,
-) -> Law {
-    let n = storeys.len();
+/// reaching `min(-inset, lip_m)` past the boundary.
+pub fn stack_law(sdf: f64, base: f64, storeys: &[f64], insets: &[f64], run: f64, lip_m: f64, lip_thickness: f64) -> Law {
     let (mut a, mut h, mut top) = (0.0, base, base);
     let mut law = Law::default();
-    let mut any = false;
-    for k in 0..n {
+    for k in 0..storeys.len() {
         if k > 0 {
             a += insets[k].max(0.0);
         }
         let d = -(sdf + a);
-        let lip = ramp.is_none() && k > 0 && insets[k] < 0.0;
-        let rise = match ramp {
-            Some(grade) => {
-                let rr = storeys[k] / grade;
-                ((d + 0.5 * rr) / rr).clamp(0.0, 1.0)
-            }
-            None if lip || run <= 1e-9 => f64::from(u8::from(d >= 0.0)),
-            None => smoothstep(0.0, run, d),
-        };
+        let lip = k > 0 && insets[k] < 0.0;
+        let rise = if lip || run <= 1e-9 { f64::from(u8::from(d >= 0.0)) } else { smoothstep(0.0, run, d) };
         top += storeys[k];
-        h += (storeys[k] + roll / n as f64) * rise;
-        any |= rise > 0.0;
+        h += storeys[k] * rise;
         if rise >= 1.0 {
             law.done = k + 1;
         }
         if lip && lip_m > 0.0 {
             let reach = (-insets[k]).min(lip_m);
             if d >= -reach && d < 0.0 {
-                let t = top + roll * (k + 1) as f64 / n as f64;
-                law.lip = Some([t - lip_thickness, t]);
+                law.lip = Some([top - lip_thickness, top]);
             }
         }
     }
-    if sdf < 0.0 || (ramp.is_some() && any) {
+    if sdf < 0.0 {
         law.height = Some(h);
     }
     law
@@ -130,8 +115,10 @@ pub fn lowland(r: &StackRecipe, lake_sdf: f64) -> f64 {
 #[derive(Clone, Debug)]
 pub struct Field {
     pub geo: Geo,
-    /// Top of the ground under any slab, m.
+    /// Top of the ground under any slab, m (loose material included).
     pub ground: Vec<f64>,
+    /// Loose material lying on the rock at the top of the ground, m (erosion's talus).
+    pub loose: Vec<f64>,
     /// Up to [`K`] slabs `[bottom, top]` per column, m; `bottom >= top` is empty.
     pub slabs: Vec<[[f64; 2]; K]>,
     /// The mass standing highest at each column (`u16::MAX` for lowland and lake).
@@ -139,8 +126,11 @@ pub struct Field {
     /// Storeys fully risen at each column of that mass.
     pub done: Vec<u8>,
     pub spire: Vec<bool>,
-    /// No lip, undercut, hall or arch here: ramp corridors, the spring channel, the arch.
+    /// No lip, undercut, hall or arch here: ramp corridors (with a margin), the spring
+    /// channel, the arch.
     pub protect: Vec<bool>,
+    /// The graded ramp corridors themselves (no margin).
+    pub ramp: Vec<bool>,
     /// Columns of the spring course, spring first.
     pub course: Vec<usize>,
     /// The spring channel's columns (its full width).
@@ -152,6 +142,7 @@ pub struct Field {
     /// Ramp bearing of each mass, unit vector.
     pub ramps: Vec<[f64; 2]>,
     pub lip_columns: usize,
+    pub rubble_columns: usize,
     pub channel_cut_m3: f64,
 }
 
@@ -164,7 +155,10 @@ impl Field {
             return;
         }
         if bottom <= self.ground[col] + 2.0 * v {
-            self.ground[col] = self.ground[col].max(top);
+            if top > self.ground[col] {
+                self.ground[col] = top;
+                self.loose[col] = 0.0;
+            }
             return;
         }
         let s = &mut self.slabs[col];
@@ -182,6 +176,7 @@ impl Field {
         let fill = s[low][1].max(top);
         s[low] = [0.0, 0.0];
         self.ground[col] = self.ground[col].max(fill);
+        self.loose[col] = 0.0;
     }
 
     /// Highest solid of a column, m.
@@ -211,6 +206,8 @@ struct Cell {
     done: u8,
     spire: bool,
     corridor: bool,
+    ramp: bool,
+    rubble: bool,
     lake: u8,
 }
 
@@ -223,32 +220,173 @@ fn nearest_lake(comp: &Composition, g: &Geo, p: [f64; 2]) -> (f64, usize) {
         .fold((f64::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a })
 }
 
-fn lowland_at(r: &StackRecipe, comp: &Composition, g: &Geo, p: [f64; 2]) -> (f64, f64, usize) {
-    let (sdf, lake) = nearest_lake(comp, g, p);
-    let relief = r.lowland_relief_m * g.plane.noise(p[0], p[1], r.lowland_wavelength_m, comp.lowland_seed);
-    (lowland(r, sdf) + relief, sdf, lake)
-}
-
-struct MassFields {
-    storeys: [f64; 6],
-    insets: [f64; 6],
-    run: f64,
-    roll: f64,
-}
-
-fn mass_fields(r: &StackRecipe, g: &Geo, m: &Mass, p: [f64; 2]) -> MassFields {
-    let mut f = MassFields { storeys: [0.0; 6], insets: [0.0; 6], run: 0.0, roll: 0.0 };
-    for k in 0..m.storeys.len() {
-        let s = m.seed ^ ((k as u64 + 1) << 20);
-        f.storeys[k] = m.storeys[k] * (1.0 + r.storey_drift * g.plane.noise(p[0], p[1], r.storey_drift_wavelength_m, s ^ 1));
-        if k > 0 {
-            f.insets[k] = m.insets[k] + r.inset_swing_m * g.plane.noise(p[0], p[1], r.inset_wavelength_m, s ^ 2);
+/// The lowland plate holding `p`: a periodic Voronoi of jittered lattice points about
+/// `plate_m` apart. Returns the plate's point (local m) and its lattice key.
+pub fn plate(r: &StackRecipe, g: &Geo, seed: u64, p: [f64; 2]) -> ([f64; 2], [i64; 2]) {
+    let n = [0, 1].map(|a| (g.extent[a] / r.plate_m).round().max(1.0));
+    let cs = [g.extent[0] / n[0], g.extent[1] / n[1]];
+    let (ix, iz) = ((p[0] / cs[0]).floor() as i64, (p[1] / cs[1]).floor() as i64);
+    let mut best = (f64::INFINITY, [0.0; 2], [0i64; 2]);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let (i, j) = (ix + dx, iz + dz);
+            let key = [i.rem_euclid(n[0] as i64), j.rem_euclid(n[1] as i64)];
+            let jx = r.plate_jitter * (hash01(seed, key[0], key[1]) - 0.5);
+            let jz = r.plate_jitter * (hash01(seed ^ 0x504c, key[0], key[1]) - 0.5);
+            let q = [(i as f64 + 0.5 + jx) * cs[0], (j as f64 + 0.5 + jz) * cs[1]];
+            let dd = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+            if dd < best.0 {
+                best = (dd, [q[0].rem_euclid(g.extent[0]), q[1].rem_euclid(g.extent[1])], key);
+            }
         }
     }
-    let u = 0.5 + 0.5 * g.plane.noise(p[0], p[1], r.riser_wavelength_m, m.seed ^ 0x51).clamp(-1.0, 1.0);
+    (best.1, best.2)
+}
+
+/// Lowland height at `p` from its plate (level at the plate point's height, tilted a
+/// little), the lake distance at the plate point, and that lake's index.
+fn lowland_at(r: &StackRecipe, comp: &Composition, g: &Geo, p: [f64; 2]) -> (f64, f64, usize) {
+    let (c, key) = plate(r, g, comp.lowland_seed, p);
+    let (sdf, lake) = nearest_lake(comp, g, c);
+    let s = comp.lowland_seed;
+    let relief = r.lowland_relief_m * (2.0 * hash01(s ^ 0x52, key[0], key[1]) - 1.0)
+        + r.lowland_swell_m * g.plane.noise(c[0], c[1], r.lowland_swell_wavelength_m, s ^ 0x5357) * smoothstep(0.0, r.lowland_reach_m, sdf);
+    let tilt = [0x54, 0x55].map(|k| r.tread_tilt * (2.0 * hash01(s ^ k, key[0], key[1]) - 1.0));
+    let d = g.delta(c, p);
+    (lowland(r, sdf) + relief + tilt[0] * d[0] + tilt[1] * d[1], sdf, lake)
+}
+
+/// Storey heights, insets and riser run of one mass sampled at one point.
+#[derive(Clone, Copy)]
+struct MassFields {
+    storeys: [f64; MAX_STOREYS],
+    insets: [f64; MAX_STOREYS],
+    run: f64,
+}
+
+/// The mass's fields at local point `fp`; with a joint block `key`, each tread also takes
+/// that block's own step.
+fn mass_fields(r: &StackRecipe, g: &Geo, m: &Mass, fp: [f64; 2], key: Option<[i64; 2]>) -> MassFields {
+    let mut f = MassFields { storeys: [0.0; MAX_STOREYS], insets: [0.0; MAX_STOREYS], run: 0.0 };
+    for k in 0..m.storeys.len() {
+        let s = m.seed ^ ((k as u64 + 1) << 20);
+        let step = key.map_or(0.0, |b| r.tread_step_m * (2.0 * hash01(s ^ 0x5354, b[0], b[1]) - 1.0));
+        f.storeys[k] = (m.storeys[k] * (1.0 + r.storey_drift * g.plane.noise(fp[0], fp[1], r.storey_drift_wavelength_m, s ^ 1))
+            + step)
+            .max(2.0 * g.v);
+        if k > 0 && k != m.plinth {
+            f.insets[k] = m.insets[k] + r.inset_swing_m * g.plane.noise(fp[0], fp[1], r.inset_wavelength_m, s ^ 2);
+        }
+    }
+    let u = 0.5 + 0.5 * g.plane.noise(fp[0], fp[1], r.riser_wavelength_m, m.seed ^ 0x51).clamp(-1.0, 1.0);
     f.run = r.riser_run_m[0] + (r.riser_run_m[1] - r.riser_run_m[0]) * u;
-    f.roll = r.tread_roll_m * g.plane.noise(p[0], p[1], r.tread_roll_wavelength_m, m.seed ^ 0x52);
     f
+}
+
+/// Plinth and tower of one mass at one point: the plinth's storeys on `sdf_plinth`, the
+/// tower's on `sdf_tower` (held inside the plinth's top storey) standing on them.
+fn mass_law(r: &StackRecipe, m: &Mass, f: &MassFields, sdf_plinth: f64, sdf_tower: f64) -> Law {
+    let n = m.storeys.len();
+    let np = m.plinth.min(n);
+    let low = stack_law(sdf_plinth, m.base_m, &f.storeys[..np], &f.insets[..np], f.run, 0.0, r.lip_thickness_m);
+    if np == n {
+        return low;
+    }
+    let held: f64 = f.insets[1..np].iter().map(|a| a.max(0.0)).sum();
+    let sdf_t = sdf_tower.max(sdf_plinth + held + r.tower_keep_m);
+    let base_t = m.base_m + f.storeys[..np].iter().sum::<f64>();
+    let high = stack_law(sdf_t, base_t, &f.storeys[np..n], &f.insets[np..n], f.run, 0.0, r.lip_thickness_m);
+    let height = match (low.height, high.height) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    let done = if low.done == np && high.done > 0 { np + high.done } else { low.done };
+    Law { height, done, lip: None }
+}
+
+/// The tops of every storey of a mass at a block, from the bottom, m.
+fn storey_tops(m: &Mass, f: &MassFields) -> [f64; MAX_STOREYS] {
+    let mut out = [0.0; MAX_STOREYS];
+    let mut h = m.base_m;
+    for k in 0..m.storeys.len() {
+        h += f.storeys[k];
+        out[k] = h;
+    }
+    out
+}
+
+/// One mass evaluated at one joint block: its law at the block's centre and the fields
+/// there.
+struct AtBlock {
+    law: Law,
+    fields: MassFields,
+    /// Tread tilt of the block, m per m along `u` and `v` of the frame.
+    tilt: [f64; 2],
+}
+
+fn at_block(r: &StackRecipe, comp: &Composition, g: &Geo, m: &Mass, b: &Block) -> AtBlock {
+    let c = g.at(m.blob.centre, b.centre, 1.0);
+    let s = m.joints.seed;
+    let jitter = r.block_jitter_m * (2.0 * hash01(s ^ 0x4a49, b.key[0], b.key[1]) - 1.0);
+    // A strip of the through-going set may be a bay: drained and opened back from the face.
+    let bay = if hash01(s ^ 0x4241, b.key[0], 0) < r.bay_share {
+        r.bay_m[0] + (r.bay_m[1] - r.bay_m[0]) * hash01(s ^ 0x4242, b.key[0], 0)
+    } else {
+        0.0
+    };
+    let lake = nearest_lake(comp, g, c).0;
+    let sp = (m.blob.sdf(g.plane, g.extent, c) + jitter + bay).max(m.margin_m - lake);
+    let st = m.tower.sdf(g.plane, g.extent, c) + jitter + bay;
+    let fields = mass_fields(r, g, m, c, Some(b.key));
+    let law = mass_law(r, m, &fields, sp, st);
+    let tilt = [0x54, 0x55].map(|k| r.tread_tilt * (2.0 * hash01(s ^ k, b.key[0], b.key[1]) - 1.0));
+    AtBlock { law, fields, tilt }
+}
+
+/// One mass's ramp along its bearing, in two flights: from the tower's top down to the
+/// plinth's top by the tower's edge, along the plinth, then down to the ground by the
+/// plinth's edge. Distances are metres along the bearing from the ramp's start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RampPlan {
+    /// The start, local m (the tower's centre, or moved back across its top).
+    pub from: [f64; 2],
+    pub top_m: f64,
+    /// The first flight's grade.
+    pub upper: f64,
+    /// The plinth's top the first flight lands on, m.
+    pub landing_m: f64,
+    /// Where the second flight leaves the landing, m along, and its grade.
+    pub lower_from: f64,
+    pub lower: f64,
+    /// The ground at its foot, m.
+    pub foot_m: f64,
+}
+
+impl RampPlan {
+    /// Lay out the flights for a tower edge `tower_m` and a plinth edge `plinth_m` out from
+    /// the tower's centre: each at `ramp_grade` when it fits; short of room the start moves
+    /// back up to `back_m` across the tower's top, and only then a flight steepens, up to
+    /// `ramp_grade_max`.
+    pub fn new(r: &StackRecipe, top_m: f64, landing_m: f64, foot_m: f64, tower_m: f64, plinth_m: f64, back_m: f64) -> (f64, RampPlan) {
+        let landing = landing_m.clamp(foot_m, top_m);
+        let (d1, d2) = (top_m - landing, landing - foot_m);
+        let need = r.ramp_top_m + d1 / r.ramp_grade;
+        let back = (need - tower_m).clamp(0.0, back_m.max(0.0));
+        let upper = (d1 / (tower_m + back - r.ramp_top_m).max(0.5)).clamp(r.ramp_grade, r.ramp_grade_max);
+        // Along the ramp from its start: where the first flight lands, and the plinth's edge.
+        let lands = r.ramp_top_m + d1 / upper;
+        let room = (plinth_m + back - lands).max(0.5);
+        let lower = (d2 / room).clamp(r.ramp_grade, r.ramp_grade_max);
+        let lower_from = plinth_m + back - d2 / lower;
+        (back, RampPlan { from: [0.0; 2], top_m, upper, landing_m: landing, lower_from: lower_from.max(lands), lower, foot_m })
+    }
+
+    /// The ramp's height `along` metres from its start.
+    pub fn height(&self, r: &StackRecipe, along: f64) -> f64 {
+        let first = self.top_m - self.upper * (along - r.ramp_top_m).max(0.0);
+        let second = self.landing_m - self.lower * (along - self.lower_from).max(0.0);
+        first.max(second.min(self.landing_m)).max(self.foot_m.min(second))
+    }
 }
 
 /// Each mass's ramp bearing: the first of sixteen bearings, nearest its preferred one, whose
@@ -270,25 +408,35 @@ fn choose_ramps(r: &StackRecipe, comp: &Composition, g: &Geo) -> Vec<[f64; 2]> {
                     .fold(f64::INFINITY, f64::min)
             };
             let mut best = (f64::NEG_INFINITY, [m.ramp_bearing.cos(), m.ramp_bearing.sin()]);
+            let from = m.tower.centre;
             for j in 0..16i32 {
                 let k = if j % 2 == 0 { j / 2 } else { -(j / 2 + 1) };
                 let a = m.ramp_bearing + f64::from(k) * std::f64::consts::TAU / 16.0;
                 let u = [a.cos(), a.sin()];
                 let mut t = 0.0;
                 let mut clear = f64::INFINITY;
-                let inside = |q: [f64; 2]| m.blob.sdf(g.plane, g.extent, q).max(r.lake_margin_m - nearest_lake(comp, g, q).0) < 0.0;
-                while t < m.blob.reach() && inside(g.at(m.blob.centre, u, t)) {
-                    clear = clear.min(others(g.at(m.blob.centre, u, t)));
+                let inside = |q: [f64; 2]| m.blob.sdf(g.plane, g.extent, q).max(m.margin_m - nearest_lake(comp, g, q).0) < 0.0;
+                while t < 2.0 * m.blob.reach() && inside(g.at(from, u, t)) {
+                    clear = clear.min(others(g.at(from, u, t)));
                     t += 0.5;
                 }
-                let foot = g.at(m.blob.centre, u, t + 0.5 * rr0 + 0.75);
+                let foot = g.at(from, u, t + 0.5 * rr0 + 0.75);
                 let (low, lake, _) = lowland_at(r, comp, g, foot);
                 let clear = clear.min(others(foot));
-                let ok = lake > 1.0 && clear > 0.5 && low >= m.base_m - 0.4 && low > dry;
+                // A gate mass's ramp leaves away from its partner, clear of the arch's gap.
+                let gate_ok = m.gate.is_none_or(|o| {
+                    let d = g.delta(m.tower.centre, comp.masses[o].tower.centre);
+                    (u[0] * d[0] + u[1] * d[1]) / d[0].hypot(d[1]).max(1e-9) < 0.2
+                });
+                // The ramp runs inside the mass from the tower's top to the plinth's edge.
+                let steep = (m.top_m() - low) / (t + r.ramp_back * m.tower.radius - r.ramp_top_m).max(0.5) <= r.ramp_grade_max;
+                let ok = lake > 1.0 && clear > 0.5 && low >= m.base_m - 0.4 && low > dry && gate_ok && steep;
                 if ok {
                     return u;
                 }
-                let score = lake.min(3.0) + clear.min(3.0) - 4.0 * (m.base_m - 0.4 - low).max(0.0) - 4.0 * (dry - low).max(0.0);
+                let score = lake.min(3.0) + clear.min(3.0) - 4.0 * (m.base_m - 0.4 - low).max(0.0) - 4.0 * (dry - low).max(0.0)
+                    - if gate_ok { 0.0 } else { 2.0 }
+                    - if steep { 0.0 } else { 2.0 };
                 if score > best.0 {
                     best = (score, u);
                 }
@@ -305,7 +453,65 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
     let ceiling = (c.height as f64 - 3.0) * c.voxel_m;
     let table_max = r.table_m + r.table_range_m[1];
     let half_w = 0.5 * r.ramp_width_m;
-    let ramp_ext = r.storey_m[1] / r.ramp_grade * 0.5 + 1.0;
+    let edge_reach = r.lip_m.max(r.rubble_reach_m);
+    // Each ramp: level with the tower's top block at the tower's centre for `ramp_top_m`,
+    // then straight down at `ramp_grade` to the lowland, cut into the rock or built out over
+    // the ground as it meets them.
+    let ramp_top: Vec<f64> = comp
+        .masses
+        .iter()
+        .map(|m| {
+            let b = m.joints.block(g.delta(m.blob.centre, m.tower.centre));
+            let top = at_block(r, comp, &g, m, &b).law;
+            if top.done == m.storeys.len() { top.height.unwrap_or(m.top_m()) } else { m.top_m() }
+        })
+        .collect();
+    // Each ramp in two flights, from the tower's top to the plinth's top and from there to
+    // the ground, each cut into the mass it crosses (so it never stands out over the
+    // lowland), found on the mass as built: its joint blocks, bays and all.
+    let plans: Vec<RampPlan> = comp
+        .masses
+        .iter()
+        .zip(&ramp_top)
+        .zip(&ramps)
+        .map(|((m, &top), &u)| {
+            let at = |t: f64| at_block(r, comp, &g, m, &m.joints.block(g.delta(m.blob.centre, g.at(m.tower.centre, u, t)))).law;
+            let mut t = 0.0;
+            while t < 2.0 * m.blob.reach() && at(t).done > m.plinth {
+                t += 0.25;
+            }
+            let (tower_m, landing) = (t, at(t).height.unwrap_or(m.base_m));
+            while t < 2.0 * m.blob.reach() && at(t).height.is_some() {
+                t += 0.25;
+            }
+            let foot = lowland_at(r, comp, &g, g.at(m.tower.centre, u, t)).0;
+            let (back, mut plan) = RampPlan::new(r, top, landing, foot, tower_m, t, r.ramp_back * m.tower.radius);
+            plan.from = g.at(m.tower.centre, u, -back);
+            plan
+        })
+        .collect();
+    let ramp_reach: Vec<f64> = comp
+        .masses
+        .iter()
+        .zip(&plans)
+        .map(|(m, plan)| {
+            let d = g.delta(m.blob.centre, plan.from);
+            let run = plan.lower_from + (plan.landing_m - r.table_m + r.table_range_m[0]).max(0.0) / plan.lower;
+            (m.blob.reach() + edge_reach).max(d[0].hypot(d[1]) + run + half_w + 1.5)
+        })
+        .collect();
+    // Outcrops stand on the lowland at their centre; masses after them in one list.
+    let outcrops: Vec<Mass> = comp
+        .outcrops
+        .iter()
+        .map(|o| {
+            let mut o = o.clone();
+            o.base_m = lowland_at(r, comp, &g, o.blob.centre).0;
+            o
+        })
+        .collect();
+    let all: Vec<&Mass> = comp.masses.iter().chain(&outcrops).collect();
+    let masses = comp.masses.len();
     let mut cells = vec![Cell::default(); n];
     par_rows(&mut cells, g.w, |z, row| {
         for (x, out) in row.iter_mut().enumerate() {
@@ -313,34 +519,104 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
             let (low, lsdf, lake) = lowland_at(r, comp, &g, p);
             let mut cell = Cell { ground: low, mass: u16::MAX, lake: if lsdf < 0.0 { lake as u8 } else { u8::MAX }, ..Cell::default() };
             let mut lip: Option<[f64; 2]> = None;
-            for (i, m) in comp.masses.iter().enumerate() {
+            let mut rubble = 0.0f64;
+            let lake_here = nearest_lake(comp, &g, p).0;
+            let mut forced: Option<(f64, usize, usize)> = None;
+            for (i, &m) in all.iter().enumerate() {
                 let dd = g.delta(m.blob.centre, p);
-                if dd[0].hypot(dd[1]) > m.blob.reach() + ramp_ext {
+                let reach = if i < masses { ramp_reach[i] } else { m.blob.reach() + edge_reach };
+                if dd[0].hypot(dd[1]) > reach {
                     continue;
                 }
-                let s0 = m.blob.sdf(g.plane, g.extent, p).max(r.lake_margin_m - lsdf);
-                let u = ramps[i];
-                let along = dd[0] * u[0] + dd[1] * u[1];
-                let lat = (dd[0] * u[1] - dd[1] * u[0]).abs();
-                let in_corr = along > 0.0 && lat < half_w && s0 < ramp_ext;
-                let near_corr = along > -1.0 && lat < half_w + 1.0 && s0 < ramp_ext + 1.0;
+                // Outcrops keep off every ramp corridor.
+                if i >= masses && cell.corridor {
+                    continue;
+                }
+                // The ramp corridor, from the tower's centre out along its bearing: a straight
+                // graded ramp, cut into the mass or built out over the ground.
+                let s0 = m.blob.sdf(g.plane, g.extent, p).max(m.margin_m - lake_here);
+                let (in_corr, near_corr, ramp_h) = if i < masses {
+                    let u = ramps[i];
+                    let dt = g.delta(plans[i].from, p);
+                    let along = dt[0] * u[0] + dt[1] * u[1];
+                    let lat = (dt[0] * u[1] - dt[1] * u[0]).abs();
+                    let h = plans[i].height(r, along);
+                    (
+                        along > 0.0 && lat < half_w && (s0 < 0.0 || h > low),
+                        along > -1.0 && lat < half_w + 1.0 && (s0 < 1.0 || h + 1.0 > low),
+                        h,
+                    )
+                } else {
+                    (false, false, 0.0)
+                };
                 cell.corridor |= near_corr;
-                if s0 >= 0.0 && !in_corr {
-                    continue;
-                }
-                let f = mass_fields(r, &g, m, p);
-                let k = m.storeys.len();
-                let law = stack_law(
-                    s0,
-                    m.base_m,
-                    &f.storeys[..k],
-                    &f.insets[..k],
-                    f.run,
-                    f.roll,
-                    in_corr.then_some(r.ramp_grade),
-                    if near_corr { 0.0 } else { r.lip_m },
-                    r.lip_thickness_m,
-                );
+                cell.ramp |= in_corr;
+                let law = if in_corr {
+                    let top = ramp_h >= plans[i].top_m - 1e-9;
+                    let law = Law { height: Some(ramp_h.max(low)), done: if top { m.storeys.len() } else { 0 }, lip: None };
+                    if forced.is_none_or(|q| ramp_h > q.0) {
+                        forced = Some((ramp_h.max(low), i, law.done));
+                    }
+                    law
+                } else {
+                    // Faces are rough at the voxel scale: the joint lookup is jittered.
+                    let q = [
+                        dd[0] + r.face_rough_m * g.plane.noise(p[0], p[1], r.face_rough_wavelength_m, m.seed ^ 0x5246),
+                        dd[1] + r.face_rough_m * g.plane.noise(p[0], p[1], r.face_rough_wavelength_m, m.seed ^ 0x5247),
+                    ];
+                    let b = m.joints.block(q);
+                    let own = at_block(r, comp, &g, m, &b);
+                    let off = [b.side[0] - b.side[1], b.side[2] - b.side[3]].map(|s| 0.5 * s);
+                    let roll = own.tilt[0] * off[0] + own.tilt[1] * off[1];
+                    let mut law = own.law;
+                    if let Some(h) = law.height.as_mut() {
+                        *h += roll * law.done as f64 / m.storeys.len().max(1) as f64;
+                    }
+                    // Across each near side: a higher block lays a lip over this one where
+                    // its storey overhangs, and drops rubble at its foot.
+                    if !near_corr {
+                        let dirs = [[-b.u[0], -b.u[1]], b.u, [-b.v[0], -b.v[1]], b.v];
+                        for (e, dir) in dirs.iter().enumerate() {
+                            let dist = b.side[e];
+                            if dist >= edge_reach {
+                                continue;
+                            }
+                            let across = [q[0] + dir[0] * (dist + 0.05), q[1] + dir[1] * (dist + 0.05)];
+                            let nb = m.joints.block(across);
+                            if nb.key == b.key {
+                                continue;
+                            }
+                            let other = at_block(r, comp, &g, m, &nb);
+                            if other.law.done <= own.law.done {
+                                continue;
+                            }
+                            let tops = storey_tops(m, &other.fields);
+                            // The highest overhanging storey within its reach.
+                            for k in (own.law.done.max(1)..other.law.done).rev() {
+                                let inset = other.fields.insets[k];
+                                if k == m.plinth || inset > -r.lip_min_m {
+                                    continue;
+                                }
+                                if dist < (-inset).min(r.lip_m) {
+                                    let t = tops[k];
+                                    if lip.is_none_or(|q| t > q[1]) {
+                                        lip = Some([t - r.lip_thickness_m, t]);
+                                    }
+                                    break;
+                                }
+                            }
+                            if dist < r.rubble_reach_m {
+                                let cell_k = [(b.at[0] / r.rubble_m).floor() as i64, (b.at[1] / r.rubble_m).floor() as i64];
+                                let h = hash01(m.joints.seed ^ 0x5255, cell_k[0], cell_k[1]);
+                                if h < r.rubble_share * (1.0 - dist / r.rubble_reach_m) {
+                                    let size = hash01(m.joints.seed ^ 0x5256, cell_k[0], cell_k[1]);
+                                    rubble = rubble.max(r.rubble_height_m[0] + (r.rubble_height_m[1] - r.rubble_height_m[0]) * size);
+                                }
+                            }
+                        }
+                    }
+                    law
+                };
                 if let Some(h) = law.height
                     && h > cell.ground
                 {
@@ -348,13 +624,17 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                     cell.mass = i as u16;
                     cell.done = law.done as u8;
                 }
-                if let Some(l) = law.lip
-                    && lip.is_none_or(|q| l[1] > q[1])
-                {
-                    lip = Some(l);
-                }
+            }
+            // A ramp is cut through whatever else stands on it.
+            if let Some((h, i, done)) = forced {
+                cell.ground = h;
+                cell.mass = i as u16;
+                cell.done = done as u8;
             }
             for s in &comp.spires {
+                if cell.ramp {
+                    break;
+                }
                 let dd = g.delta(s.centre, p);
                 let dist = dd[0].hypot(dd[1]);
                 if dist > s.radius * 1.3 {
@@ -370,6 +650,10 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                     }
                 }
             }
+            if rubble > 0.0 && !cell.corridor && !cell.spire {
+                cell.ground += rubble;
+                cell.rubble = true;
+            }
             if let Some(l) = lip
                 && !cell.corridor
                 && l[0] >= cell.ground + r.lip_clear_m
@@ -384,11 +668,13 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
     let mut f = Field {
         geo: g,
         ground: cells.iter().map(|q| q.ground).collect(),
+        loose: vec![0.0; n],
         slabs: cells.iter().map(|q| [q.lip, [0.0; 2], [0.0; 2]]).collect(),
         mass_of: cells.iter().map(|q| q.mass).collect(),
         done: cells.iter().map(|q| q.done).collect(),
         spire: cells.iter().map(|q| q.spire).collect(),
         protect: cells.iter().map(|q| q.corridor).collect(),
+        ramp: cells.iter().map(|q| q.ramp).collect(),
         course: Vec::new(),
         channel: vec![false; n],
         lake_columns: Vec::new(),
@@ -396,10 +682,11 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
         mass_top_m: vec![0.0; comp.masses.len()],
         ramps,
         lip_columns: cells.iter().filter(|q| q.lip[1] > q.lip[0]).count(),
+        rubble_columns: cells.iter().filter(|q| q.rubble).count(),
         channel_cut_m3: 0.0,
     };
     for (i, q) in cells.iter().enumerate() {
-        if q.mass != u16::MAX && !q.spire && usize::from(q.done) == comp.masses[q.mass as usize].storeys.len() {
+        if usize::from(q.mass) < comp.masses.len() && !q.spire && usize::from(q.done) == comp.masses[q.mass as usize].storeys.len() {
             f.top_columns[q.mass as usize].push(i as u32);
             f.mass_top_m[q.mass as usize] = f.mass_top_m[q.mass as usize].max(q.ground);
         }
@@ -500,9 +787,12 @@ pub fn spring_course(f: &mut Field, c: &Config, r: &StackRecipe, comp: &Composit
                     continue;
                 }
                 let j = ((z + dz).rem_euclid(d) * w + (x + dx).rem_euclid(w)) as usize;
-                if f.ground[j] > b {
+                // The first (highest) sample to reach a column sets its bed: a fall's lip
+                // stays where it is rather than being cut back to the pool below.
+                if !f.channel[j] && f.ground[j] > b {
                     f.channel_cut_m3 += (f.ground[j] - b) * g.v * g.v;
                     f.ground[j] = b;
+                    f.loose[j] = 0.0;
                 }
                 f.slabs[j] = [[0.0; 2]; K];
                 f.protect[j] = true;
@@ -522,112 +812,321 @@ pub fn spring_course(f: &mut Field, c: &Config, r: &StackRecipe, comp: &Composit
     f.course = samples;
 }
 
-/// One thick anchored arch per cell, found on the finished field: a deck between two masses
-/// at the lower of their high points, over a window at least `arch_window_m` clear standing
-/// on dry ground, its soffit vaulted down into both abutments.
-pub fn arch(f: &mut Field, c: &Config, r: &StackRecipe, comp: &Composition, table_m: f64) -> usize {
+/// One arch: a thick deck between two towers at a level both reach, over an opening you
+/// can see through from one side of the deck to the other.
+///
+/// Every lateral line of the deck runs from rock at the deck's level on one side to rock at
+/// that level on the other (or, where no face stands within `arch_skew_m` of the centre
+/// line's abutment, to a pier on the ground `arch_pier_m` past it), so no part of the deck
+/// ends in the air. Under the deck the opening is vaulted from the crown down to its floor
+/// at both abutments; whatever stood in it (a plinth's edge, rubble, the foot of a fin) is
+/// cut away to the floor, and rock over the soffit stays as the deck.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchSite {
+    /// The centre line: a start point and its unit direction, local m.
+    pub start: [f64; 2],
+    pub u: [f64; 2],
+    /// The deck's top, m.
+    pub top: f64,
+    /// The soffit at the crown, m.
+    pub crown: f64,
+    /// The opening's floor, m: the ground on both open sides at the crown.
+    pub floor: f64,
+    /// The centre-line span between the faces, `[from, to]` m along `u`.
+    pub span: [f64; 2],
+    /// Each lateral line across the deck: `(offset, from, to)` m, rock (or pier) to rock.
+    pub lines: Vec<(f64, f64, f64)>,
+    /// What laying the deck covered: each column and the soffit over it, m.
+    pub deck: Vec<(usize, f64)>,
+}
+
+impl ArchSite {
+    fn line(&self, lat: f64) -> (f64, f64) {
+        let k = self
+            .lines
+            .iter()
+            .min_by(|a, b| (a.0 - lat).abs().total_cmp(&(b.0 - lat).abs()))
+            .copied()
+            .unwrap_or((0.0, self.span[0], self.span[1]));
+        (k.1, k.2)
+    }
+
+    /// The soffit over a point `t` metres along the centre line: vaulted from the crown
+    /// down to a quarter metre over the floor at the abutments; `None` past them, where the
+    /// deck stands solid on the ground (rock or pier).
+    pub fn soffit(&self, r: &StackRecipe, t: f64) -> Option<f64> {
+        let mid = 0.5 * (self.span[0] + self.span[1]);
+        let half = 0.5 * (self.span[1] - self.span[0]).max(1e-9);
+        let s = ((t - mid) / half).abs();
+        if s >= 1.0 {
+            return None;
+        }
+        let p = r.arch_vault_exponent;
+        let drop = (self.crown - self.floor - 0.25).max(0.0);
+        Some(self.crown - drop * (1.0 - (1.0 - s.powf(p)).max(0.0).powf(1.0 / p)))
+    }
+
+    /// Whether the finished voxels hold the whole arch: the deck's top row over every deck
+    /// column, the opening clear for `arch_window_m` under the crown, and both ends of every
+    /// lateral line standing on the ground (rock or pier solid from the deck to the floor).
+    pub fn complete(&self, volume: &crate::generate::Volume, g: &Geo, r: &StackRecipe) -> bool {
+        self.audit(volume, g, r).is_ok()
+    }
+
+    /// [`ArchSite::complete`], saying which part is missing.
+    pub fn audit(&self, volume: &crate::generate::Volume, g: &Geo, r: &StackRecipe) -> Result<(), String> {
+        let c = &volume.config;
+        let plane = g.w * g.d;
+        let v = g.v;
+        let solid = |col: usize, y: i32| y >= 0 && y < c.height as i32 && volume.material[y as usize * plane + col].is_solid();
+        let top_row = (self.top / v).round() as i32 - 1;
+        let missing = self.deck.iter().filter(|&&(j, _)| !solid(j, top_row)).count();
+        if missing * 50 > self.deck.len().max(1) {
+            return Err(format!("deck top missing over {missing} of {} columns", self.deck.len()));
+        }
+        let nrm = [-self.u[1], self.u[0]];
+        let mid = 0.5 * (self.span[0] + self.span[1]);
+        let window = (r.arch_window_m / v).floor() as i32;
+        let crown_row = (self.crown / v).round() as i32;
+        for lat in [-0.25 * r.arch_width_m, 0.0, 0.25 * r.arch_width_m] {
+            let col = g.col(g.at(g.at(self.start, self.u, mid), nrm, lat));
+            if let Some(y) = (crown_row - window..crown_row).find(|&y| solid(col, y)) {
+                return Err(format!("opening shut at row {y} under crown row {crown_row} (lat {lat})"));
+            }
+        }
+        // Both ends of every line stand on the ground: the face past the end, or the pier
+        // inside it, is rock at the deck's level and at the opening's floor.
+        let deck_row = top_row - ((r.arch_deck_m / v) * 0.5).round() as i32;
+        let floor_row = (self.floor / v).round() as i32 - 1;
+        let grounded = |t: f64, lat: f64| {
+            let col = g.col(g.at(g.at(self.start, self.u, t), nrm, lat));
+            solid(col, deck_row) && solid(col, floor_row)
+        };
+        let end = |t: f64, lat: f64| grounded(t - 0.5 * v, lat) || grounded(t + 0.5 * v, lat);
+        let ends = self.lines.iter().filter(|&&(lat, a, b)| end(a, lat) && end(b, lat)).count();
+        if ends * 10 < self.lines.len() * 9 {
+            return Err(format!("{} of {} lines stand on the ground at both ends", ends, self.lines.len()));
+        }
+        Ok(())
+    }
+}
+
+/// Arch placements for each cell, best first (at most `arch_tries` per cell, each from a
+/// different pair, offset or level band), found on the worn field between two towers: a deck
+/// at a level both towers reach on the centre line, `arch_span_m` apart, with open ground
+/// on both sides of the deck at the crown at least `arch_window_m` under the soffit, no ramp
+/// under the deck (the spring only under its opening), and no more than `arch_cut_m3` cut
+/// from the opening.
+pub fn find_arches(f: &Field, r: &StackRecipe, comp: &Composition, table_m: f64) -> Vec<Vec<ArchSite>> {
     let g = f.geo;
-    let _ = c;
     let step = 0.5 * g.v;
-    let mut made = 0;
+    let hw = 0.5 * r.arch_width_m;
+    let mut out = Vec::new();
+    // A ramp may not lie under a deck, nor the spring channel under a pier; a ramp's margin
+    // may, and the spring may run under the opening.
+    let blocked = |col: usize| f.ramp[col] || f.channel[col];
     for cell in 0..comp.cells {
         let ids: Vec<usize> = (0..comp.masses.len()).filter(|&i| comp.masses[i].cell == cell).collect();
-        // (score, start, u, sa, sb, deck top, clear)
-        let mut best: Option<(f64, [f64; 2], [f64; 2], f64, f64, f64, f64)> = None;
+        let mut ranked: Vec<(f64, ArchSite)> = Vec::new();
         for (ia, &a) in ids.iter().enumerate() {
             for &b in &ids[ia + 1..] {
-                let ca = comp.masses[a].blob.centre;
-                let ab = g.delta(ca, comp.masses[b].blob.centre);
+                // Between the towers: they stand clear of the plinths' floor.
+                let ca = comp.masses[a].tower.centre;
+                let ab = g.delta(ca, comp.masses[b].tower.centre);
                 let len = ab[0].hypot(ab[1]);
                 if len < 2.0 * r.arch_span_m[0] {
                     continue;
                 }
                 let u = [ab[0] / len, ab[1] / len];
                 let nrm = [-u[1], u[0]];
-                for off in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+                for off in [-4.5, -3.0, -1.5, 0.0, 1.5, 3.0, 4.5] {
                     let start = g.at(ca, nrm, off);
                     let n = (len / step) as usize;
-                    let cols: Vec<usize> = (0..=n).map(|k| g.col(g.at(start, u, k as f64 * step))).collect();
-                    let hs: Vec<f64> = cols.iter().map(|&q| f.ground[q]).collect();
+                    let h = |t: f64, lat: f64| f.ground[g.col(g.at(g.at(start, u, t), nrm, lat))];
+                    let hs: Vec<f64> = (0..=n).map(|k| h(k as f64 * step, 0.0)).collect();
                     let first = (n as f64 * 0.4) as usize;
                     let last = (n as f64 * 0.6) as usize;
                     let ha = hs[..first].iter().copied().fold(f64::NEG_INFINITY, f64::max);
                     let hb = hs[last..].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    // Decks from the lower of the two high points down, half a metre at a
-                    // time: the masses come closest on their lower storeys.
-                    let mut top = ha.min(hb);
-                    while top >= table_m + r.dry_margin_m + r.arch_window_m + r.arch_deck_m {
-                        let level = top;
-                        top -= 0.5;
+                    let mut level = ha.min(hb);
+                    while level >= table_m + r.dry_margin_m + r.arch_window_m + r.arch_deck_m {
+                        let here = level;
+                        level -= 0.25;
+                        let level = here;
                         let Some(sa) = (0..n / 2).rev().find(|&k| hs[k] >= level) else { continue };
                         let Some(sb) = (n / 2..=n).find(|&k| hs[k] >= level) else { continue };
-                        let span = (sb - sa) as f64 * step;
+                        let (ta, tb) = (sa as f64 * step, sb as f64 * step);
+                        let span = tb - ta;
                         if span < r.arch_span_m[0] || span > r.arch_span_m[1] {
                             continue;
                         }
-                        let q = (sb - sa) / 4;
-                        let valley = hs[sa + q..=sb - q].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                        let clear = level - r.arch_deck_m - valley;
-                        if clear < r.arch_window_m || cols[sa..=sb].iter().any(|&q| f.protect[q]) {
+                        let mid = 0.5 * (ta + tb);
+                        let crown = level - r.arch_deck_m;
+                        // Open on both sides at the crown: the floor the opening passes on.
+                        let floor = h(mid, hw + 1.0).max(h(mid, -hw - 1.0)).max(table_m + r.dry_margin_m - 0.25);
+                        if crown - floor < r.arch_window_m {
                             continue;
                         }
-                        // Nothing protected under the deck.
-                        let pa = g.at(start, u, sa as f64 * step);
-                        if arch_footprint(&g, r, pa, u, span).iter().any(|&(j, _)| f.protect[j]) {
+                        let site = |lines: Vec<(f64, f64, f64)>| ArchSite {
+                            start,
+                            u,
+                            top: level,
+                            crown,
+                            floor,
+                            span: [ta, tb],
+                            lines,
+                            deck: Vec::new(),
+                        };
+                        // Every lateral line, from the middle out to rock at the deck's level
+                        // near where the centre line meets it, or a pier.
+                        let mut lines = Vec::new();
+                        let mut cut = 0.0;
+                        let mut ok = true;
+                        let mut lat = -hw;
+                        while lat <= hw + 1e-9 && ok {
+                            let mut ends = [ta - r.arch_pier_m, tb + r.arch_pier_m];
+                            let mut face = [false; 2];
+                            for (e, (sign, abut)) in [(-1.0, ta), (1.0, tb)].into_iter().enumerate() {
+                                let reach = (abut - mid).abs() + r.arch_skew_m;
+                                let mut t = 0.0;
+                                while t <= reach {
+                                    if h(mid + sign * t, lat) >= level {
+                                        ends[e] = mid + sign * t;
+                                        face[e] = true;
+                                        break;
+                                    }
+                                    t += step;
+                                }
+                            }
+                            // A pier stops short of a protected column (a ramp's apron) but
+                            // keeps half a metre past its abutment.
+                            let protected = |t: f64| blocked(g.col(g.at(g.at(start, u, t), nrm, lat)));
+                            if !face[0] {
+                                let mut t = ta;
+                                while t > ends[0] {
+                                    if protected(t) {
+                                        ends[0] = t + step;
+                                        break;
+                                    }
+                                    t -= step;
+                                }
+                                ok &= ends[0] <= ta - 0.5;
+                            }
+                            if !face[1] {
+                                let mut t = tb;
+                                while t < ends[1] {
+                                    if protected(t) {
+                                        ends[1] = t - step;
+                                        break;
+                                    }
+                                    t += step;
+                                }
+                                ok &= ends[1] >= tb + 0.5;
+                            }
+                            // Nothing protected between the ends; the opening's cut is counted.
+                            let shape = site(Vec::new());
+                            let mut t = ends[0];
+                            while t <= ends[1] && ok {
+                                let col = g.col(g.at(g.at(start, u, t), nrm, lat));
+                                // The spring may run under the opening, well below the soffit.
+                                let under_ok = shape.soffit(r, t).is_some_and(|under| f.ground[col] < under - 0.5);
+                                ok &= !f.ramp[col] && (!f.channel[col] || under_ok);
+                                if let Some(under) = shape.soffit(r, t) {
+                                    cut += (f.ground[col].min(under) - floor).max(0.0) * step * g.v;
+                                }
+                                t += step;
+                            }
+                            lines.push((lat, ends[0], ends[1]));
+                            lat += g.v;
+                        }
+                        if !ok || lines.is_empty() || cut > r.arch_cut_m3 {
                             continue;
                         }
-                        // A generous window, then a high deck, then a short span.
-                        let score = clear.min(2.0 * r.arch_window_m) + 0.1 * level - 0.05 * span;
-                        if best.is_none_or(|bst| score > bst.0) {
-                            best = Some((score, start, u, sa as f64 * step, sb as f64 * step, level, clear));
-                        }
+                        // A generous window, then a high deck, then a short span, then less cut.
+                        let clear = crown - floor;
+                        let score = clear.min(2.0 * r.arch_window_m) + 0.1 * level - 0.05 * span - 0.02 * cut;
+                        ranked.push((score, site(lines)));
                     }
                 }
             }
         }
-        let Some((_, start, u, ta, tb, top, clear)) = best else { continue };
-        let pa = g.at(start, u, ta);
-        let p = r.arch_vault_exponent;
-        let under0 = top - r.arch_deck_m;
-        let drop = (clear - 0.25).max(0.0);
-        // Over water the soffit stays `dry_margin_m` above the table.
-        let dry = table_m + r.dry_margin_m;
-        for (j, vv) in arch_footprint(&g, r, pa, u, tb - ta) {
-            let vault = 1.0 - (1.0 - vv.abs().powf(p)).max(0.0).powf(1.0 / p);
-            let under = under0 - drop * vault;
-            let under = if f.ground[j] < dry { under.max(dry) } else { under };
-            f.add_slab(j, under, top);
-            f.protect[j] = true;
+        // Distinct placements: a later one must not share the deck's centre within a span.
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut picks: Vec<ArchSite> = Vec::new();
+        for (_, site) in ranked {
+            if picks.len() >= r.arch_tries as usize {
+                break;
+            }
+            let mid = |s: &ArchSite| g.at(s.start, s.u, 0.5 * (s.span[0] + s.span[1]));
+            let far = picks.iter().all(|q| {
+                let d = g.delta(mid(q), mid(&site));
+                d[0].hypot(d[1]) > 1.0 || (q.top - site.top).abs() > 1.0
+            });
+            if far {
+                picks.push(site);
+            }
         }
-        made += 1;
+        out.push(picks);
     }
-    made
+    out
 }
 
-/// The columns under an arch deck from `pa` along `u` for `len` metres, each with its
-/// position `-1..1` along the span; the deck widens into both abutments.
-fn arch_footprint(g: &Geo, r: &StackRecipe, pa: [f64; 2], u: [f64; 2], len: f64) -> Vec<(usize, f64)> {
-    let mid = g.at(pa, u, 0.5 * len);
-    let reach = ((0.5 * len + 0.5 * r.arch_width_m + r.arch_widen_m) / g.v).ceil() as i64;
+/// Lay one arch: every column between the ends of its lateral line takes the deck. Under
+/// the opening the ground is cut to the floor below the soffit and the rock from the soffit
+/// up (to the deck's top or the old ground, the higher) is the deck; past the abutments the
+/// deck stands solid on the ground. Every column is protected; the site records them.
+pub fn lay_arch(f: &mut Field, r: &StackRecipe, site: &mut ArchSite, table_m: f64) {
+    let g = f.geo;
+    let hw = 0.5 * r.arch_width_m;
+    let nrm = [-site.u[1], site.u[0]];
+    let mid = g.at(site.start, site.u, 0.5 * (site.span[0] + site.span[1]));
+    let far = site.lines.iter().map(|l| (l.1 - site.span[0]).abs().max((l.2 - site.span[1]).abs())).fold(0.0, f64::max);
+    let reach = ((0.5 * (site.span[1] - site.span[0]) + far + hw + r.arch_edge_rough_m.abs() + 1.0) / g.v).ceil() as i64;
     let centre = g.col(mid);
     let (cx, cz) = ((centre % g.w) as i64, (centre / g.w) as i64);
-    let mut out = Vec::new();
+    let dry = table_m + r.dry_margin_m;
+    let mut deck = Vec::new();
     for dz in -reach..=reach {
         for dx in -reach..=reach {
             let j = ((cz + dz).rem_euclid(g.d as i64) * g.w as i64 + (cx + dx).rem_euclid(g.w as i64)) as usize;
-            let rel = g.delta(pa, g.local(j));
-            let t = (rel[0] * u[0] + rel[1] * u[1]) / len;
-            if !(0.0..=1.0).contains(&t) {
+            let rel = g.delta(site.start, g.local(j));
+            let t = rel[0] * site.u[0] + rel[1] * site.u[1];
+            let lat = rel[0] * nrm[0] + rel[1] * nrm[1];
+            // The deck's sides are broken rock, not a ruled edge: each half-metre block of a
+            // side stands in or out by up to `arch_edge_rough_m`.
+            let block = (t / 0.5).floor() as i64;
+            let side = if lat < 0.0 { 0x4c } else { 0x52 };
+            let edge = hw + r.arch_edge_rough_m * (2.0 * hash01(0x4152_4348 ^ side, block, (site.top * 8.0) as i64) - 1.0);
+            if lat.abs() > edge + 0.5 * g.v {
                 continue;
             }
-            let lat = (rel[0] * u[1] - rel[1] * u[0]).abs();
-            let vv = 2.0 * t - 1.0;
-            if lat < 0.5 * r.arch_width_m + r.arch_widen_m * vv.powi(4) {
-                out.push((j, vv));
+            let (a, b) = site.line(lat);
+            if t < a - g.v || t > b + g.v {
+                continue;
             }
+            let old = f.ground[j];
+            let under = match site.soffit(r, t) {
+                Some(under) => {
+                    let under = if old < dry { under.max(dry) } else { under };
+                    if old > under {
+                        // The opening is cut to its floor; the rock over the soffit stays.
+                        f.ground[j] = site.floor.min(old);
+                        f.loose[j] = 0.0;
+                    }
+                    f.add_slab(j, under, site.top.max(old));
+                    under
+                }
+                // Past an abutment on its own line the deck stands on the ground.
+                None => {
+                    f.add_slab(j, old, site.top);
+                    old
+                }
+            };
+            f.protect[j] = true;
+            deck.push((j, under));
         }
     }
-    out
+    site.deck = deck;
 }
 
 /// A hall mouth in a tall riser: the foot point outside, the unit vector into the rock,

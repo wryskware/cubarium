@@ -39,13 +39,19 @@ pub fn carve(c: &Config, r: &StackRecipe, f: &Field, halls: &[Hall], table_m: f6
     let col_top: Vec<i32> = (0..plane)
         .map(|i| slab_rows[i].iter().map(|q| q[1]).fold(top_row[i], i32::max))
         .collect();
+    // Erosion's talus lies on the rock as soil: the top rows of the ground it covers.
+    let loose_from: Vec<i32> = (0..plane)
+        .map(|i| top_row[i] + 1 - ((f.loose[i] / v).round() as i32).clamp(0, top_row[i].max(0)))
+        .collect();
     let mut material = vec![Material::Air; c.cells()];
     par_rows(&mut material, plane, |y, layer| {
         let y = y as i32;
         for (i, m) in layer.iter_mut().enumerate() {
             if y == 0 {
                 *m = Material::Bedrock;
-            } else if y <= top_row[i] || slab_rows[i].iter().any(|q| q[0] <= y && y <= q[1]) {
+            } else if y <= top_row[i] {
+                *m = if y >= loose_from[i] && y >= 2 { Material::Soil } else { Material::Rock };
+            } else if slab_rows[i].iter().any(|q| q[0] <= y && y <= q[1]) {
                 *m = Material::Rock;
             }
         }
@@ -54,12 +60,7 @@ pub fn carve(c: &Config, r: &StackRecipe, f: &Field, halls: &[Hall], table_m: f6
     // Soft-bed undercuts: a soft cell within `undercut_m` of air in its own layer, with rock
     // continuing `undercut_roof_m` above it, opens. Gentle slopes keep their beds (no rock
     // stands over them); thin fins cut from both sides open by themselves.
-    let bed_warp: Vec<f64> = (0..plane)
-        .map(|i| {
-            let p = g.local(i);
-            r.bed_warp_m * g.plane.noise(p[0], p[1], r.bed_wavelength_m, seed ^ 0x4245_4453)
-        })
-        .collect();
+    let bed_warp = super::erode::bed_warp(f, r, seed);
     let k = (r.undercut_m / v).round() as usize;
     let roof = (r.undercut_roof_m / v).ceil() as i32;
     let lowest = ((table_m + r.undercut_above_m) / v).ceil() as usize;

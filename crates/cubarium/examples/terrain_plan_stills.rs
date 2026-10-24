@@ -1,8 +1,11 @@
 //! TERRAIN-P01 fixed-camera stills, adapted from torus_stills and SC2's camera set.
 //! Headless only. Run through labd; first GPU render is bounded to 160x90.
-//! `terrain_plan_stills OUT CONFIG SEED [W H]`, at most 2560x1440.
+//! `terrain_plan_stills OUT CONFIG SEED [W H [FLOW_TICKS]]`, at most 2560x1440.
 //! Art direction: design/art-direction/Cubarium_Art_Direction_v0.1.md.
-//! Geometry and populated views use the same founded water, camera and light.
+//! Geometry and populated views use the same founded water, camera and light. On a stacked
+//! map the spring's fall and each arch get their own cameras, and a `flowing` stage steps
+//! the populated world `FLOW_TICKS` ticks (default 1200) so the spring runs before the
+//! fall is drawn again.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -18,8 +21,9 @@ use cubarium_voxel_sim::{Sim, SimConfig};
 
 const FOV: f32 = 35.0;
 
+#[derive(Clone)]
 struct View {
-    name: &'static str,
+    name: String,
     label: String,
     camera: CoreCamera,
 }
@@ -111,7 +115,7 @@ fn draw(
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 3 {
-        bail!("terrain_plan_stills OUT CONFIG SEED [W H]");
+        bail!("terrain_plan_stills OUT CONFIG SEED [W H [FLOW_TICKS]]");
     }
     let out = PathBuf::from(&args[0]);
     let config = PathBuf::from(&args[1]);
@@ -120,6 +124,7 @@ fn main() -> Result<()> {
         (Some(w), Some(h)) => (w.parse::<u32>()?, h.parse::<u32>()?),
         _ => (960, 540),
     };
+    let flow_ticks: u32 = args.get(5).map(|t| t.parse()).transpose()?.unwrap_or(1200);
     if size.0 > 2560 || size.1 > 1440 {
         bail!("capture exceeds the still lane bound");
     }
@@ -152,6 +157,16 @@ fn main() -> Result<()> {
     if !c.topology.wraps_z() {
         bail!("capture requires a torus");
     }
+    // The planned map's own geometry (the same as founded): its spring course and arches
+    // place the extra cameras.
+    let made = match &c.landform {
+        cubarium_voxel::Landform::Planned(settings) => {
+            let clock = Instant::now();
+            let made = cubarium_voxel::terrain_plan::prepare(c, settings, &settings.layout(c))?;
+            Some((made, clock.elapsed().as_secs_f64()))
+        }
+        _ => None,
+    };
     let routes = cubarium_voxel::walk::torus_routes(world, 0.5);
     let total: usize = routes.iter().map(|r| r.faces).sum();
     let largest = routes.first().copied().unwrap_or_default();
@@ -180,16 +195,12 @@ fn main() -> Result<()> {
         }
         let min_cells = c.landform.water().map_or(4, |w| w.min_pool_cells as usize);
         let read = cubarium_voxel::terrain_stack::readouts(&surface_m, &wet, c.wrap(), c.voxel_m, min_cells);
-        let (geometry_s, storeys) = match &c.landform {
-            cubarium_voxel::Landform::Planned(settings) => {
-                let clock = Instant::now();
-                let made = cubarium_voxel::terrain_plan::prepare(c, settings, &settings.layout(c))?;
-                (
-                    format!("{:.2} s", clock.elapsed().as_secs_f64()),
-                    made.report.stack.map_or("-".to_string(), |s| format!("{:?}", s.storeys)),
-                )
-            }
-            _ => ("-".to_string(), "-".to_string()),
+        let (geometry_s, storeys) = match &made {
+            Some((made, seconds)) => (
+                format!("{seconds:.2} s"),
+                made.report.stack.as_ref().map_or("-".to_string(), |s| format!("{:?}", s.storeys)),
+            ),
+            None => ("-".to_string(), "-".to_string()),
         };
         log.push_str(&format!("readouts: {read} | storeys per mass {storeys} | geometry {geometry_s}\n"));
         wet
@@ -294,7 +305,7 @@ fn main() -> Result<()> {
         ("side-270", 270.0),
     ] {
         views.push(View {
-            name,
+            name: name.into(),
             label: format!("seed {seed} | {yaw}° / 35°"),
             camera: cam(focus, yaw, 35.0, w.max(d) * 1.1),
         });
@@ -328,10 +339,61 @@ fn main() -> Result<()> {
         ),
     ] {
         views.push(View {
-            name,
+            name: name.into(),
             label: format!("seed {seed} | {label}"),
             camera: cam(f, yaw, pitch, across),
         });
+    }
+    // The spring's fall into the lake, seen from the lake's end of its course: focused half
+    // way down the drop, where the course first passes below it.
+    let v = c.voxel_m as f32;
+    if let Some((made, _)) = &made {
+        let view = world.view();
+        let (sx, sy, sz) = made.spring;
+        let lake_y = made.lake_datum_y as f32;
+        let mid_y = 0.5 * (sy as f32 + lake_y);
+        let surf = |x: u32, z: u32| view.surface_y(x as i64, z).map_or(0.0, |y| (y + 1) as f32);
+        let fall = made.river.iter().copied().find(|&(x, z)| surf(x, z) < mid_y).unwrap_or((sx, sz));
+        let end = made.river.last().copied().unwrap_or((sx, sz));
+        let wrapd = |a: f32, n: f32| a - n * (a / n).round();
+        let toward = |from: (u32, u32)| (wrapd(sx as f32 - from.0 as f32, w), wrapd(sz as f32 - from.1 as f32, d));
+        let (mut dx, mut dz) = toward(end);
+        if dx.hypot(dz) < 8.0 {
+            (dx, dz) = toward(fall);
+        }
+        let yaw = dx.atan2(dz).to_degrees();
+        let drop = sy as f32 - lake_y;
+        let focus = [fall.0 as f32 + 0.5, mid_y, fall.1 as f32 + 0.5];
+        log.push_str(&format!(
+            "fall: spring ({sx}, {sy}, {sz}) lake row {lake_y} drop {:.2} m focus {focus:?} yaw {yaw:.1} course {} columns\n",
+            drop * v,
+            made.river.len()
+        ));
+        views.push(View {
+            name: "fall".into(),
+            label: format!("seed {seed} | the spring's fall ({:.1} m) into the lake", drop * v),
+            camera: cam(focus, yaw, 18.0, (drop * 2.5).max(120.0)),
+        });
+        views.push(View {
+            name: "fall-wide".into(),
+            label: format!("seed {seed} | the fall, wide"),
+            camera: cam(focus, yaw, 28.0, w * 0.45),
+        });
+        // Each standing arch, across its deck through the opening, and from above at an angle.
+        for (k, &(centre, top, u)) in made.report.stack.iter().flat_map(|s| s.arch_sites.iter()).enumerate() {
+            let yaw = (-u[1] as f32).atan2(u[0] as f32).to_degrees();
+            let focus = [centre[0] as f32 / v, top as f32 / v - 6.0, centre[1] as f32 / v];
+            views.push(View {
+                name: format!("arch-{k}"),
+                label: format!("seed {seed} | arch {k}, through the opening"),
+                camera: cam(focus, yaw, 20.0, 160.0),
+            });
+            views.push(View {
+                name: format!("arch-{k}-above"),
+                label: format!("seed {seed} | arch {k}, from above"),
+                camera: cam(focus, yaw + 35.0, 40.0, 200.0),
+            });
+        }
     }
     let bare = out.join("bare");
     std::fs::create_dir_all(&bare)?;
@@ -347,7 +409,8 @@ fn main() -> Result<()> {
     let populated = out.join("populated");
     std::fs::create_dir_all(&populated)?;
     let accepted = founded.accepted;
-    let sim = Sim::new(
+    let (height, v3) = (c.height, c.voxel_m.powi(3));
+    let mut sim = Sim::new(
         founded.world,
         founded.flora,
         founded.fauna,
@@ -355,11 +418,50 @@ fn main() -> Result<()> {
         None,
     );
     draw(&cfg, &sim, &views, size, &populated, &mut log)?;
-    let labels: String = ["bare", "populated"]
+    // The spring running: step the populated world, then draw the fall again.
+    let mut stages = vec!["bare", "populated"];
+    if let Some((made, _)) = &made
+        && flow_ticks > 0
+    {
+        let course = |sim: &Sim| {
+            let view = sim.world().view();
+            let mut m3 = 0.0;
+            let mut wet = 0usize;
+            for &(x, z) in &made.river {
+                let col: f64 = (0..height).map(|y| view.free_at(x as i64, y, z)).sum();
+                m3 += col * v3;
+                wet += usize::from(col > 0.0);
+            }
+            (m3, wet)
+        };
+        let (m3, wet) = course(&sim);
+        log.push_str(&format!("course water founded: {m3:.4} m3 over {wet}/{} columns\n", made.river.len()));
+        let clock = Instant::now();
+        for _ in 0..flow_ticks {
+            sim.step();
+        }
+        let (m3, wet) = course(&sim);
+        log.push_str(&format!(
+            "course water after {flow_ticks} ticks ({:.1} s): {m3:.4} m3 over {wet}/{} columns\n",
+            clock.elapsed().as_secs_f64(),
+            made.river.len()
+        ));
+        let flowing = out.join("flowing");
+        std::fs::create_dir_all(&flowing)?;
+        let fall: Vec<View> = views
+            .iter()
+            .filter(|v| v.name.starts_with("fall") || v.name == "side-0")
+            .map(|v| View { label: format!("{} | after {flow_ticks} ticks", v.label), ..v.clone() })
+            .collect();
+        draw(&cfg, &sim, &fall, size, &flowing, &mut log)?;
+        stages.push("flowing");
+    }
+    let labels: String = stages
         .iter()
         .flat_map(|stage| {
             views
                 .iter()
+                .filter(move |v| *stage != "flowing" || v.name.starts_with("fall") || v.name == "side-0")
                 .map(move |v| format!("{stage}/{}.png\t{} | {stage}\n", v.name, v.label))
         })
         .collect();
