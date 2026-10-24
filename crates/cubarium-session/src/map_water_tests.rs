@@ -96,6 +96,12 @@ fn water_run_advances_the_world_and_no_life_clock() {
         assert!(Instant::now() < deadline, "the steps never ran");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // A step taken while paused refreshes the readout too (MAP-2-INDEP found it stale).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while s.map_state()["water"]["books"]["as_of_tick"].as_u64().unwrap_or(0) < t + 3 {
+        assert!(Instant::now() < deadline, "the books never caught up with the steps: {}", s.map_state()["water"]["books"]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

@@ -1766,9 +1766,14 @@ impl Loop {
                 hook(r.sim.world().tick());
             }
         }
+        // Running water refreshes the books at most every `books_refresh_ms`; a step taken
+        // while paused (`water_step`) always refreshes them, so a Step shows its tick.
         if stepped > 0
             && self.run.as_ref().is_some_and(|r| r.editor)
-            && self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).water.books_due(Instant::now())
+            && {
+                let e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+                !e.water.running || e.water.books_due(Instant::now())
+            }
         {
             self.refresh_water(None, false);
         }
