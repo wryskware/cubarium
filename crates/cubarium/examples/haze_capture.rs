@@ -216,6 +216,10 @@ fn main() -> Result<()> {
             "full-down",
             CoreCamera::perspective(focus, 30.0, 90.0, free_cam::FOV_Y_DEG, ZOOM_MAX),
         ),
+        (
+            "far-horizon",
+            CoreCamera::perspective(focus, 30.0, PITCH_MIN, free_cam::FOV_Y_DEG, ZOOM_MAX),
+        ),
     ];
     let mut rows = String::from(
         "view,arm,enabled,start_worlds,ramp_worlds,cull,width,height,frame_ms,laps_before,laps_after,mesh_laps,plant_laps,figure_laps\n",
@@ -225,9 +229,10 @@ fn main() -> Result<()> {
         if mode == "timing" && *vname == "full-down" {
             continue;
         }
-        if mode == "smoke" && *vname != "horizon" {
+        if mode == "smoke" && *vname != "far-horizon" {
             continue;
         }
+        log.push_str(&format!("{vname}: pitch={} zoom={} focus={:?}\n", camera.pitch_deg, camera.zoom, camera.focus));
         s.core.set_sky(SkyLook::for_camera(camera));
         let arms: &[(&str, bool, f32, f32, bool)] = match mode {
             "stills" => &[
@@ -255,7 +260,7 @@ fn main() -> Result<()> {
                 .render(gpu, renderer, &camera.view(size), s.look, size)?;
             let counts = s.core.work_counts(gpu)?;
             s.core.set_counting(gpu, false);
-            let (before, after) = s.core.haze_lap_counts(&camera.view(size), size);
+            let (before, after) = s.core.haze_lap_counts(&camera.view(size), s.look, size);
             let line = format!(
                 "{vname} {name}: {}; laps {before} -> {after}; mesh {}, plants {}, figures {}",
                 times(&t),

@@ -1397,13 +1397,20 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
+    fn cull_haze_for(&self, look: CoreLook) -> bool {
+        // MSAA resolves colours before atmosphere applies the dominant sample's
+        // haze. Even a fully distant sample can therefore colour a clear foreground
+        // pixel. Retain all copies until that resolve applies haze per sample.
+        self.cull_haze_laps && !matches!(look.primary, Primary::Mesh { samples } if samples > 1)
+    }
+
     fn haze_full(&self, focus_depth: f32) -> f32 {
         sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
             self.torus_haze_start_worlds, self.torus_haze_ramp_worlds, focus_depth).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
-    pub fn haze_lap_counts(&self, view: &CoreView, size: (u32, u32)) -> (usize, usize) {
+    pub fn haze_lap_counts(&self, view: &CoreView, look: CoreLook, size: (u32, u32)) -> (usize, usize) {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         let (w, h, d) = self.world_size;
         let dims = [w as f32, h as f32, d as f32];
@@ -1412,7 +1419,9 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: self.haze_full(sky.focus_depth),
+            haze_full: if self.cull_haze_for(look) && look.haze && self.sky_look.on {
+                self.haze_full(sky.focus_depth)
+            } else { 0.0 },
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -1862,7 +1871,7 @@ impl RenderCore {
             0.0
         };
         let haze_view = CoreView {
-            haze_full: if self.cull_haze_laps { full_haze } else { 0.0 },
+            haze_full: if self.cull_haze_for(look) { full_haze } else { 0.0 },
             ..*view
         };
         let view = &haze_view;
@@ -1936,7 +1945,7 @@ impl RenderCore {
             sky.focus_depth - 0.5 * self.world_size.2 as f32
         };
         let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
-        for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
+        for x in [haze_start, by_distance, full_haze, view.haze_full] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {

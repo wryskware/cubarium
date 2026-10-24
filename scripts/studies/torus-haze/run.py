@@ -109,13 +109,14 @@ def captured(binary, output, config, save, *args):
 
 
 def sheet():
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
     font = ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSans.ttf", 34)
     small = ImageFont.truetype("/usr/share/fonts/TTF/DejaVuSans.ttf", 27)
     cw, ch, band = 640, 360, 90
-    image = Image.new("RGB", (cw * 4, (ch + band) * 3), "#11151e")
+    image = Image.new("RGB", (cw * 4, (ch + band) * 4), "#11151e")
     draw = ImageDraw.Draw(image)
-    for y, view in enumerate(("horizon", "mid-far", "full-down")):
+    for y, view in enumerate(("horizon", "mid-far", "full-down", "far-horizon")):
+        panels = []
         for x, arm in enumerate(("off", "1.0", "1.5", "slow")):
             at = (x * cw, y * (ch + band))
             title = {"off": "No haze at all", "1.0": "Starts 1.0", "1.5": "Starts 1.5", "slow": "Starts 1.5, slower ramp"}[arm]
@@ -123,7 +124,13 @@ def sheet():
             detail = "disabled" if arm == "off" else f"quadratic; ramp {'0.5' if arm == 'slow' else '0.25'} widths"
             draw.text((at[0] + 16, at[1] + 49), f"{view} | {detail}", font=small, fill="#cbd8ee")
             with Image.open(ART / "panels" / f"{view}-{arm}.png") as panel:
+                panels.append(panel.convert("RGB"))
                 image.paste(panel.resize((cw, ch), Image.Resampling.LANCZOS).convert("RGB"), (at[0], at[1] + band))
+        if view == "far-horizon":
+            # The comparison must actually expose the requested controls.
+            for a in range(4):
+                for b in range(a + 1, 4):
+                    assert ImageChops.difference(panels[a], panels[b]).getbbox(), f"far-horizon columns {a},{b} are identical"
     image.save(ART / "comparison-sheet.png")
 
 
@@ -151,6 +158,17 @@ def diagnostic_sheet():
 def main(stage, out, sha):
     RUN.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
+    if stage == "gpu-run":
+        # Checks and captures must use this tip, even when restarting after build.
+        run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "check-workspace.log")
+        run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], log=RUN / "check-rtx.log")
+        (RUN / "checks-PASS.txt").write_text(f"PASS workspace and rtx all-target checks at {sha}\n")
+        run(["cargo", "nextest", "run", "-p", "cubarium-gpu", "--features", "rtx", "--no-fail-fast"], log=RUN / "gpu-tests.log")
+        (RUN / "tests-PASS.txt").write_text(f"PASS cubarium-gpu nextest (rtx) at {sha}; roll threshold unchanged at 1%; diagnostic ignored\n")
+        run(["cargo", "build", "--release", "-p", "cubarium", "--features", "rtx",
+             "--example", "haze_capture", "--example", "far512_capture"], log=RUN / "build-tip.log")
+        (out / "DONE").write_text("PASS checks, renderer tests and refreshed capture binaries\n")
+        return
     if stage == "diagnose-run":
         # Serial Cargo commands in one leased snapshot; GPU work runs only under labd.
         run(["cargo", "check", "--workspace", "--all-targets"], log=RUN / "diagnose-check-workspace.log")
@@ -183,9 +201,13 @@ def main(stage, out, sha):
         run(["bash", HERE / "strip.sh", base / "voxel_census", tip / "voxel_census", out], limit=7200)
         submit("gpu", sha, "5090", 4)
     elif stage == "gpu":
-        # The touched renderer crate once, including the focus-law and lap-distance tests.
-        snapshot(sha, RUN / "tests", ["cargo", "nextest", "run", "-p", "cubarium-gpu", "--features", "rtx", "--no-fail-fast"], [], log=RUN / "gpu-tests.log")
-        (RUN / "tests-PASS.txt").write_text("PASS cubarium-gpu nextest (rtx), including distance_haze_tests and torus_haze_shader_matches_rust_and_all_base_haze_paths_are_zero\n")
+        snapshot(sha, out / "tip-build", [sys.executable, HERE / "run.py", "gpu-run", str(out), sha],
+                 ["haze_capture", "far512_capture"], log=RUN / "gpu-build.log")
+        binaries["tip"] = str(out / "tip-build/artifact")
+        (RUN / "binaries.json").write_text(json.dumps(binaries, indent=2) + "\n")
+        commits = json.loads((RUN / "commits.json").read_text())
+        commits["tip"] = sha
+        (RUN / "commits.json").write_text(json.dumps(commits, indent=2) + "\n")
         submit("stills", sha, "5080", 4)
     elif stage == "stills":
         captured(tip / "haze_capture", RUN / "smoke", CONFIG, SAVE, "160", "90", "smoke")

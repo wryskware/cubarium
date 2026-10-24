@@ -843,17 +843,38 @@ impl Laps {
 }
 
 /// Whether a box's nearest view depth is at or before full distance haze. This is the
-/// same linear view distance used by the shaders, including parallel cameras. Zero
+/// same linear view distance used by `msDepth`, including oblique parallel cameras. Zero
 /// disables it; ring views always carry zero. Tangency at the limit is retained.
 pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
     if view.haze_full <= 0.0 {
         return true;
     }
-    let (e, f) = (view.rays.origin, view.forward);
+    let (e, mut f) = (view.rays.origin, view.forward);
+    // Parallel pixel origins can lie on a plane oblique to forward. The shader
+    // measures distance from that plane along the ray, not from its corner eye.
+    let cross = |a: [f32; 3], b: [f32; 3]| [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>();
+    let plane = cross(view.rays.origin_x, view.rays.origin_y);
+    if dot(plane, plane) > 1e-12 {
+        let ray = view.rays.dir;
+        let denom = dot(plane, ray);
+        if denom.abs() <= 1e-12 {
+            return true; // Degenerate plane: no safe finite depth bound.
+        }
+        f = plane.map(|v| v * dot(ray, view.forward) / denom);
+    }
     let near: f32 = (0..3)
-        .map(|a| f[a] * (if f[a] >= 0.0 { lo[a] } else { hi[a] } - e[a]))
+        .map(|a| {
+            let corner = if f[a] >= 0.0 { lo[a] } else { hi[a] };
+            f[a] * (corner - e[a])
+        })
         .sum();
-    near <= view.haze_full
+    // Retain tangencies and roundoff ties; a false negative would remove geometry.
+    !near.is_finite() || near <= view.haze_full + 8.0 * f32::EPSILON * view.haze_full.max(1.0)
 }
 
 /// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
@@ -2808,6 +2829,30 @@ impl MeshCore {
 mod haze_distance_tests {
     use super::*;
     use crate::wgpu_backend::render_core::CoreCamera;
+
+    #[test]
+    fn oblique_parallel_haze_bound_uses_the_ray_plane_and_moves_with_the_eye() {
+        let mut view = CoreCamera::perspective([0.0; 3], 0.0, 30.0, 40.0, 20.0).view((100, 100));
+        view.rays.origin_x = [1.0, 0.0, 1.0];
+        view.rays.origin_y = [0.0, 1.0, 0.0];
+        view.rays.dir = [0.0, 0.0, 1.0];
+        view.forward = [0.0, 0.0, 1.0];
+        view.haze_full = 14.0;
+        // The plane is z=x: shader depth is (p.z-eye.z)-(p.x-eye.x).
+        // An axial z bound incorrectly culls the first two boxes in this family.
+        for eye in [[0.0; 3], [7.0, 11.0, 13.0], [-37.0, 4.0, 91.0]] {
+            view.rays.origin = eye;
+            for z in [100.0, 120.0, 140.0] {
+                let lo = [eye[0] + 100.0, eye[1], eye[2] + z];
+                let hi = [lo[0] + 10.0, lo[1] + 16.0, lo[2] + 10.0];
+                let nearest = (0..8).map(|corner| {
+                    let p: [f32; 3] = std::array::from_fn(|a| if corner & (1 << a) == 0 { lo[a] } else { hi[a] });
+                    (p[2] - eye[2]) - (p[0] - eye[0])
+                }).fold(f32::INFINITY, f32::min);
+                assert_eq!(haze_reach(&view, lo, hi), nearest <= view.haze_full);
+            }
+        }
+    }
 
     #[test]
     fn full_haze_culls_laps_by_the_nearest_hand_worked_view_distance() {
