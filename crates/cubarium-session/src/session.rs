@@ -1688,6 +1688,7 @@ impl Loop {
             stepped,
             speed: r.console.speed,
             paused: r.console.paused,
+            editor: r.editor,
         };
         let (world, flora, fauna) = r.sim.layers();
         hook.period(world, flora, fauna, std::mem::take(&mut self.hook_moved), clock);
@@ -1696,7 +1697,7 @@ impl Loop {
     /// Tell the hook about the world now running.
     fn hook_installed(&mut self) {
         let (Some(hook), Some(r)) = (self.hook.as_mut(), self.run.as_ref()) else { return };
-        let clock = HookClock { tick: r.sim.world().tick(), stepped: 0, speed: r.console.speed, paused: r.console.paused };
+        let clock = HookClock { tick: r.sim.world().tick(), stepped: 0, speed: r.console.speed, paused: r.console.paused, editor: r.editor };
         let (world, flora, fauna) = r.sim.layers();
         hook.installed(world, flora, fauna, clock);
         self.hook_moved = false;

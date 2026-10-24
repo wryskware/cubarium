@@ -105,6 +105,7 @@ func run() -> void:
 		"free world frame fills the viewport without the strip shader")
 	var camera: Dictionary = view.renderer.free_camera()
 	print("CAMERA ", camera, " raster=", view.raster_size, " view=", view.size)
+	print("EDITOR SKY ", main.session.take_view().get("sky", {}))
 	check(not camera.is_empty() and float(camera.get("pitch", 0)) > 0.0
 		and float(camera.get("yaw", 0)) != 0.0, "map starts in an elevated three-quarter overview")
 	editor.show_tab("Terrain")

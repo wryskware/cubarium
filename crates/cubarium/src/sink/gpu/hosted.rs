@@ -751,13 +751,14 @@ struct Clock {
     /// Ticks the last step moved: how far the clock may run ahead of the packed tick.
     ahead: f64,
     paused: bool,
+    editor: bool,
     /// The last time drawn, so a pause holds it and the clock never runs backwards.
     drawn: f64,
 }
 
 impl Clock {
     fn still(tick: u64) -> Clock {
-        Clock { tick, at: Instant::now(), tps: 0.0, ahead: 0.0, paused: true, drawn: tick as f64 }
+        Clock { tick, at: Instant::now(), tps: 0.0, ahead: 0.0, paused: true, editor: false, drawn: tick as f64 }
     }
 
     /// The frame's time in ticks, now.
@@ -768,6 +769,15 @@ impl Clock {
         }
         self.drawn
     }
+}
+
+/// Editing needs unobscured terrain, independently of the living world's haze tuning.
+/// Keep the requested look intact for living worlds, rings and strips.
+fn editor_free_look(mut look: CoreLook, editor: bool, wrap_z: bool) -> CoreLook {
+    if editor && wrap_z {
+        look.haze = false;
+    }
+    look
 }
 
 #[derive(Clone, Copy)]
@@ -1552,7 +1562,8 @@ impl Shared {
         {
             f.drawn = size;
         }
-        let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
+        let (t, editor) = self.clock.lock().map(|mut c| (c.now(), c.editor)).unwrap_or((0.0, false));
+        let look = editor_free_look(fs.look, editor, st.sink.renderer.params().wrap_z);
         st.sink.set_clock(t.floor() as u64, t.fract());
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         if let Some(d) = &drawn_figures
@@ -1563,7 +1574,7 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
-        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision());
+        let key = (cam, size, look, version, st.sink.renderer.particle_revision());
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         if st.free_drawn != Some(key) {
             let upload = st.free_uploaded != Some(version);
@@ -1589,7 +1600,7 @@ impl Shared {
                 size,
             };
             st.free_flight.set_probe(probe);
-            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), look, size, upload, meta)?;
             if sub.faulted
                 && let Ok(mut s) = self.stats.lock()
             {
@@ -2460,6 +2471,7 @@ impl LiveHook {
         if let Ok(mut k) = self.shared.clock.lock() {
             k.tps = f64::from(cubarium_voxel::TICK_HZ) * c.speed;
             k.paused = c.paused;
+            k.editor = c.editor;
         }
     }
 
@@ -2534,6 +2546,19 @@ impl LoopHook for LiveHook {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_haze_override_preserves_living_worlds_rings_and_requested_controls() {
+        for haze in [false, true] {
+            let requested = CoreLook { haze, ..CoreLook::default() };
+            for (editor, wrap_z) in [(false, false), (false, true), (true, false)] {
+                assert_eq!(super::editor_free_look(requested, editor, wrap_z), requested);
+            }
+            assert_eq!(super::editor_free_look(requested, true, true), CoreLook { haze: false, ..requested });
+            // Returning to a living world restores the original controls.
+            assert_eq!(super::editor_free_look(requested, false, true), requested);
+        }
+    }
+
     #[test]
     fn detail_crop_covers_the_fitted_screen_when_aspects_differ() {
         let c = cubarium_voxel::Config { width: 128, height: 64, depth: 1, ..Default::default() };
