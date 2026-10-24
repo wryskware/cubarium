@@ -562,12 +562,15 @@ impl Loop {
         // The step's undo record.
         let changed = !changes.is_empty();
         let touched = changed || !removed.is_empty() || faded > 0.0;
+        let mut txn_removed: Vec<Entry> = Vec::new();
         let txn_id = if touched {
             let snapshot_at = cfg.undo_snapshot_cells;
             let txn = e.undo.open_or_extend(Some(s.stroke), &s.label);
             txn.add_cells(&changes);
             if !removed.is_empty() {
                 txn.life_mut().removed.extend(removed.iter().cloned());
+                // The stroke's whole list so far: its one removed-by-edits row covers every step.
+                txn_removed = txn.life_mut().removed.clone();
             }
             txn.faded_m3 += faded;
             if matches!(txn.terrain, Some(TerrainChange::Cells(ref m)) if m.len() > snapshot_at) {
@@ -657,7 +660,14 @@ impl Loop {
             e.checks.set_op_rows("water_faded", vec![faded_row.clone()], rev, tick);
             rows.push(faded_row);
         }
-        for check in ["den_ground", "displaced_out", "books", "removed_by_edit"] {
+        // Removed life keeps one row per transaction in MAP-HAND's bounded list (contract §4.4),
+        // so a later step or edit doesn't replace another transaction's row.
+        if let Some(id) = txn_id
+            && !removed.is_empty()
+        {
+            map_hand::removed_row(&mut e, &r.sim, id, &txn_removed);
+        }
+        for check in ["den_ground", "displaced_out", "books"] {
             let mine: Vec<CheckRow> = rows.iter().filter(|r| r.check == check).cloned().collect();
             if !mine.is_empty() {
                 e.checks.set_op_rows(check, mine, rev, tick);
@@ -891,6 +901,13 @@ impl Loop {
             if let Some(mode) = life.mode_before.as_mut() {
                 std::mem::swap(mode, &mut e.life.intent.mode);
             }
+        }
+        // Undoing a transaction drops its removed-by-edits row; redoing it brings the row back
+        // (contract §4.4).
+        if undo {
+            map_hand::drop_removed_row(&mut e, txn.id, r.sim.world().tick());
+        } else if let Some(life) = txn.life.as_ref().filter(|l| !l.removed.is_empty()) {
+            map_hand::removed_row(&mut e, &r.sim, txn.id, &life.removed);
         }
         // The water part.
         let (mut authored, mut short) = (0.0, 0.0);

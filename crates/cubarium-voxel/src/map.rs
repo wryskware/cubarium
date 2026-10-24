@@ -20,6 +20,8 @@ const ENCODING: &str = "zstd-u8-v1";
 pub const WATER_INTENT_CAPABILITY: &str = "water-intent-v1";
 /// Required capability of a map that carries [`MapMeta::population_intent`] (MAP-LIFE).
 pub const POPULATION_INTENT_CAPABILITY: &str = "population-intent-v1";
+/// Automatic founding around fixed authored entries.
+pub const POPULATION_AROUND_CAPABILITY: &str = "population-around-v1";
 /// `water.bin`'s encoding ([`WaterBin::encoding`]).
 pub const WATER_BIN_ENCODING: &str = "postcard-zstd-water-v1";
 const WATER_BIN: &str = "water.bin";
@@ -296,7 +298,7 @@ impl MapMeta {
         );
         for name in &self.required_capabilities {
             ensure!(
-                [ENCODING, WATER_INTENT_CAPABILITY, POPULATION_INTENT_CAPABILITY]
+                [ENCODING, WATER_INTENT_CAPABILITY, POPULATION_INTENT_CAPABILITY, POPULATION_AROUND_CAPABILITY]
                     .contains(&name.as_str()),
                 "unsupported required map capability: {name}"
             );
@@ -451,11 +453,15 @@ impl MapMeta {
         Ok(())
     }
 
-    /// Recompute the capabilities and `W#` from the intent this document holds now,
-    /// keeping any other capability it lists.
+    fn population_around(&self) -> bool {
+        self.population_intent.as_ref().is_some_and(|v| v["mode"] == "automatic" &&
+            ["plants", "animals", "dens", "cover", "extras"].iter().any(|k| v[*k].as_array().is_some_and(|a| !a.is_empty())))
+    }
+
+    /// Recompute capabilities and `W#`, preserving unrelated required capabilities.
     pub fn refresh_keys(&mut self) {
         self.required_capabilities
-            .retain(|c| c != WATER_INTENT_CAPABILITY && c != POPULATION_INTENT_CAPABILITY);
+            .retain(|c| c != WATER_INTENT_CAPABILITY && c != POPULATION_INTENT_CAPABILITY && c != POPULATION_AROUND_CAPABILITY);
         if self.water_intent.is_some() {
             self.required_capabilities.push(WATER_INTENT_CAPABILITY.into());
         }
@@ -463,6 +469,7 @@ impl MapMeta {
             self.required_capabilities
                 .push(POPULATION_INTENT_CAPABILITY.into());
         }
+        if self.population_around() { self.required_capabilities.push(POPULATION_AROUND_CAPABILITY.into()); }
         self.water_digest = self.water_key();
     }
 

@@ -11,7 +11,7 @@
 //! predictions. Both read a frozen world and write nothing.
 
 use cubarium_voxel::World;
-use cubarium_voxel_fauna::{Fauna, Founder, Founding};
+use cubarium_voxel_fauna::{Fauna, Founder};
 use cubarium_voxel_flora::Flora;
 use cubarium_voxel::registry::{Range, Registry, Row};
 use serde::{Deserialize, Serialize};
@@ -32,11 +32,13 @@ pub struct EditorLifeConfig {
     pub checks_background_debounce_ms: u64,
     /// Placement tries Populate makes on the editor's water ([`super::place_life`]).
     pub populate_tries: usize,
+    /// Maximum retained removal rows, one per editor transaction.
+    pub removed_rows_max: usize,
 }
 
 impl Default for EditorLifeConfig {
     fn default() -> Self {
-        Self { checks_debounce_ms: 250, checks_background_debounce_ms: 1500, populate_tries: super::PLACEMENT_TRIES }
+        Self { checks_debounce_ms: 250, checks_background_debounce_ms: 1500, populate_tries: super::PLACEMENT_TRIES, removed_rows_max: 64 }
     }
 }
 
@@ -45,6 +47,7 @@ pub fn registry() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let rows = vec![
+            Row::new("map_life.removed_rows_max", "count", Range::nonneg(), "map editor: retained removed-life transaction rows"),
             Row::new("map_life.checks_debounce_ms", "ms", Range::nonneg(),
                 "map editor: quiet time after the last edit before the quick checks run"),
             Row::new("map_life.checks_background_debounce_ms", "ms", Range::nonneg(),
@@ -54,6 +57,25 @@ pub fn registry() -> &'static Registry {
         ];
         Registry::new("map_life", rows, vec![], vec![])
     })
+}
+
+/// Human names for row text; lineage codes remain in subjects and saved intent.
+pub fn display(f: Founder) -> &'static str {
+    match f { Founder::Chorister => "Veilhound", _ => f.name() }
+}
+pub fn row_message(message: impl AsRef<str>) -> String {
+    message.as_ref().replace(Founder::Chorister.name(), display(Founder::Chorister))
+}
+
+/// Geometry computed off-loop. Population changes and water ticks do not age it.
+#[derive(Clone, Default)]
+pub struct RouteCache {
+    pub t: u64,
+    pub water: u64,
+    pub tick: u64,
+    pub faces: [Option<std::sync::Arc<rustc_hash::FxHashSet<cubarium_voxel_flora::Site>>>; Founder::COUNT],
+    pub components: [Option<std::sync::Arc<rustc_hash::FxHashMap<cubarium_voxel_flora::Site, usize>>>; Founder::COUNT],
+    pub prey: [Option<std::sync::Arc<rustc_hash::FxHashSet<usize>>>; Founder::COUNT],
 }
 
 /// The tier a row came from.
@@ -118,7 +140,7 @@ pub struct CheckRow {
 
 impl CheckRow {
     fn new(tier: Tier, check: &str, group: Group, message: String) -> Self {
-        Self { tier, check: check.into(), group, message, at: None, subject: None }
+        Self { tier, check: check.into(), group, message: row_message(message), at: None, subject: None }
     }
 
     fn lineage(mut self, founder: Founder) -> Self {
@@ -229,7 +251,7 @@ fn expectation(check: &str, why: &TerrainRejection) -> CheckRow {
 }
 
 /// The background tier's checks, in order.
-pub const BACKGROUND: [&str; 5] = ["walk_route", "dark_food", "terrain_food", "founding_faces", "acceptance"];
+pub const BACKGROUND: [&str; 6] = ["walk_route", "dark_food", "terrain_food", "founding_faces", "dens", "acceptance"];
 
 /// **The background tier** on a frozen world and its layers: the walk route round the world,
 /// dark food habitat (when capgnawers are wanted), terrain food per wanted lineage, the
@@ -247,6 +269,15 @@ pub fn background(
     watch: &dyn CheckWatch,
     post: &mut dyn FnMut(CheckRow),
 ) -> Result<(), Cancelled> {
+    background_cached(world, flora, fauna, layers, counts, &super::intent::PopulationIntent::default(), watch, post).map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn background_cached(world: &World, flora: &Flora, fauna: &Fauna, layers: &LayerConfig,
+    counts: [usize; Founder::COUNT], intent: &super::intent::PopulationIntent,
+    watch: &dyn CheckWatch, post: &mut dyn FnMut(CheckRow),
+) -> Result<RouteCache, Cancelled> {
+    let mut cache = RouteCache { tick: world.tick(), ..Default::default() };
     let of = BACKGROUND.len();
     let begin = |k: usize| -> Result<(), Cancelled> {
         if !watch.go_on() {
@@ -287,18 +318,20 @@ pub fn background(
     let view = world.view();
     for founder in Founder::ALL {
         let phys = layers.fauna.founder(founder);
-        if wanted[founder.index()] == 0 || phys.founding != Founding::Bodies {
+        if wanted[founder.index()] == 0 && !intent.animals.iter().any(|a| super::intent::lineage(&a.lineage) == Some(founder))
+            && !intent.dens.iter().any(|a| super::intent::lineage(&a.lineage) == Some(founder)) {
             continue;
         }
         go_on()?;
         let faces = cubarium_voxel_fauna::founding_faces(&view, phys, layers.fauna.founding.clearance_margin_m);
+        cache.faces[founder.index()] = Some(std::sync::Arc::new(faces.iter().copied().collect()));
         if faces.is_empty() {
             post(
                 CheckRow::new(
                     Tier::Background,
                     "founding_faces",
                     Group::Expectations,
-                    format!("no face a {} founder could stand on and move from", founder.name()),
+                    format!("no face a {} founder could stand on and move from", display(founder)),
                 )
                 .lineage(founder),
             );
@@ -306,6 +339,20 @@ pub fn background(
     }
 
     begin(4)?;
+    for founder in Founder::ALL {
+        if cache.faces[founder.index()].is_none() { continue; }
+        go_on()?;
+        let (map, prey) = habitat::prey_components(world, fauna, founder);
+        cache.components[founder.index()] = Some(std::sync::Arc::new(map.faces.iter().copied().zip(map.components.iter().copied()).collect()));
+        cache.prey[founder.index()] = Some(std::sync::Arc::new(prey.keys().copied().collect()));
+    }
+    for den in &intent.dens {
+        for row in placement_rows(world, flora, fauna, &super::intent::Entry::Den(den.clone()), Some(&cache)) {
+            if row.check == "den" { post(CheckRow { tier: Tier::Background, check: "dens".into(), ..row }); }
+        }
+    }
+
+    begin(5)?;
     let (fv, av) = (flora.view(), fauna.view());
     if fv.stands.is_empty() && fv.field.is_empty() && av.animals.is_empty() && av.clutches.is_empty() {
         post(CheckRow::new(
@@ -314,7 +361,7 @@ pub fn background(
             Group::Expectations,
             "acceptance not judged: no life is placed".into(),
         ));
-        return Ok(());
+        return Ok(cache);
     }
     let verdict = habitat::accept(world, flora, fauna, wanted);
     for founder in Founder::ALL {
@@ -343,12 +390,49 @@ pub fn background(
                 Tier::Background,
                 "acceptance",
                 Group::Expectations,
-                format!("the acceptance check would refuse the {}: {}", founder.name(), why.join("; ")),
+                format!("the acceptance check would refuse the {}: {}", display(founder), why.join("; ")),
             )
             .lineage(founder),
         );
     }
-    Ok(())
+    Ok(cache)
+}
+
+/// Inline expectations read cached geometry and the den's local shelter only.
+pub fn placement_rows(world: &World, flora: &Flora, fauna: &Fauna, entry: &super::intent::Entry,
+    cache: Option<&RouteCache>) -> Vec<CheckRow> {
+    use super::intent::{Entry, lineage};
+    let founder = match entry { Entry::Animal(a) => lineage(&a.lineage), Entry::Den(d) => lineage(&d.lineage), _ => None };
+    let Some(founder) = founder else {
+        return if cache.is_none() { vec![CheckRow { tier:Tier::Quick,check:"route_pending".into(),group:Group::Expectations,
+            message:"route checks run when editing pauses".into(),at:entry.face().map(|f| f.map(f64::from)),subject:Some(Subject { editor_id:Some(entry.id()),species:Some(entry.code().into()),lineage:None }) }] } else { Vec::new() };
+    };
+    let mut rows = Vec::new();
+    let check = if matches!(entry, Entry::Den(_)) { "den" } else { "place" };
+    let subject = Some(Subject { editor_id: Some(entry.id()), lineage: Some(founder.name().into()), species: None });
+    let at = entry.face().map(|f| f.map(|v| f64::from(v) + 0.5));
+    let mut row = |check: &str, message: String| rows.push(CheckRow { tier: Tier::Quick, check: check.into(), group: Group::Expectations, message, at, subject: subject.clone() });
+    let Some(cache) = cache.filter(|c| c.faces[founder.index()].is_some()) else {
+        row("route_pending", "route checks run when editing pauses".into());
+        return rows;
+    };
+    if let Some([x,y,z]) = entry.face() {
+        let site = cubarium_voxel_flora::Site { x,y,z };
+        if !cache.faces[founder.index()].as_ref().unwrap().contains(&site) {
+            row(check, format!("this {} is outside its lineage's founding faces", display(founder)));
+        }
+        if matches!(entry, Entry::Den(_)) {
+            let comp = cache.components[founder.index()].as_ref().and_then(|m| m.get(&site));
+            if !comp.is_some_and(|c| cache.prey[founder.index()].as_ref().is_some_and(|p| p.contains(c))) {
+                row("den", format!("this {} den's walking component holds no prey (as of tick {})", display(founder), cache.tick));
+            }
+            if let Some(t) = fauna.config().founder(founder).pack {
+                let choice = cubarium_voxel_fauna::den_quality(&world.view(), flora.config().species(cubarium_voxel_flora::Species::Glowcap), site, &t).choice;
+                if choice == cubarium_voxel_fauna::DenChoice::FoundingPoint { row("den", format!("this {} den is on open ground", display(founder))); }
+            }
+        }
+    }
+    rows
 }
 
 #[cfg(test)]

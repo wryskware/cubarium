@@ -782,6 +782,7 @@ impl Loop {
         match op {
             op if super::map_water::OPS.contains(&op) => self.water_edit_undoable(op, cmd),
             op if map_sculpt::OPS.contains(&op) => self.sculpt_edit(op, cmd),
+            "life_place" | "life_remove" | "life_move" | "life_den" | "life_cover" => self.hand_edit(op, cmd),
             "life_mode" => map_life::life_edit(&mut lock(&self.shared.editor), cmd),
             other => Err(format!("map_op: unknown map_edit op `{other}`")),
         }
@@ -823,6 +824,9 @@ impl Loop {
             true,
         );
         let mut e = lock(&editor);
+        e.life.layers_epoch += 1;
+        e.life.applied = false;
+        e.life.ids.clear();
         e.revisions.add(bump);
         if !keep_run {
             e.water.running = false;

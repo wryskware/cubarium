@@ -79,8 +79,8 @@ fn quick_on_dry_terrain_finds_no_open_books_and_reads_no_lake() {
 
 #[test]
 fn the_timings_round_trip_through_their_registry() {
-    let cfg = EditorLifeConfig { checks_debounce_ms: 10, checks_background_debounce_ms: 20, populate_tries: 2 };
+    let cfg = EditorLifeConfig { checks_debounce_ms: 10, checks_background_debounce_ms: 20, populate_tries: 2, ..EditorLifeConfig::default() };
     registry().check(&cfg).unwrap();
-    assert_eq!(registry().dump(&cfg).unwrap().len(), 3);
+    assert_eq!(registry().dump(&cfg).unwrap().len(), serde_json::to_value(cfg).unwrap().as_object().unwrap().len());
     assert!(registry().check(&EditorLifeConfig { populate_tries: 0, ..cfg }).is_err());
 }

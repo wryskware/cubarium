@@ -8058,6 +8058,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `map_life.checks_background_debounce_ms` | 1500 | ms | [0, inf) | map editor: quiet time after the last edit before the background checks start by themselves |
 | `map_life.checks_debounce_ms` | 250 | ms | [0, inf) | map editor: quiet time after the last edit before the quick checks run |
 | `map_life.populate_tries` | 3 | count | [1, inf) | map editor: placement tries Populate makes on the editor's water |
+| `map_life.removed_rows_max` | 64 | count | [0, inf) | map editor: retained removed-life transaction rows |
 
 **`map_sculpt.*`** (map editor: brushes and the undo history; session settings, never map content)
 

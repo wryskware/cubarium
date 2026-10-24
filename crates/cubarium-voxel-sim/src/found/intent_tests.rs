@@ -190,6 +190,62 @@ impl EntryCounts {
     }
 }
 
+#[test]
+fn hand_freeze_ids_resolve_to_every_frozen_runtime_kind() {
+    let (world,flora,fauna) = populated();
+    let frozen = freeze(&world,&flora,&fauna,&mut 1);
+    assert_eq!(frozen.ids.len(),frozen.intent.placeable());
+    for (id,r) in &frozen.ids {
+        assert!(frozen.intent.get(*id).is_some());
+        match r {
+            RuntimeId::Plant(id) => assert!(flora.view().stands.iter().any(|s| s.id == *id)),
+            RuntimeId::Animal(id) => assert!(fauna.view().animals.iter().any(|s| s.id == *id)),
+            RuntimeId::Pack(id) => assert!(fauna.pack(*id).is_some()),
+            RuntimeId::Eggs(s) => assert!(fauna.view().clutches.iter().any(|c| c.site == *s)),
+            RuntimeId::Cover(ids) => assert!(ids.iter().all(|id| flora.view().stands.iter().any(|s| s.id == *id))),
+            RuntimeId::Seeds(_) => panic!("fixture has no seed entry"),
+        }
+    }
+    assert_eq!(frozen.ids.values().filter(|r| matches!(r,RuntimeId::Pack(_))).count(),fauna.packs().len());
+    assert_eq!(frozen.ids.values().filter(|r| matches!(r,RuntimeId::Animal(_))).count(),fauna.view().animals.len());
+}
+
+#[test]
+fn hand_around_keeps_the_designated_den_and_deducts_scaled_counts() {
+    let (world,flora,fauna) = populated();
+    let fixed = freeze(&world,&flora,&fauna,&mut 1).intent;
+    let mut layers = layers();
+    layers.fauna.founding.reference_land_m2 = 0.0; // unscaled, hand-built request
+    let mut counts = [0;Founder::COUNT]; counts[Founder::Chorister.index()] = 1;
+    let prepared = crate::found::WaterPrepared { revision:world.water_digest(),pre:crate::habitat::PreRoll::from_standing(&world),mid_shower:None };
+    let crate::found::TerrainFounding::Founded(f) = crate::found::place_life_judged(&world,&prepared,&crate::found::Population::Around(Box::new(fixed.clone())),&layers,counts,1,&(),|_| true) else { panic!("authored plus fill founded"); };
+    assert_eq!(f.fauna.packs().len(),1,"designated den counts toward the requested pack total");
+    assert_eq!([f.fauna.packs()[0].den.x,f.fauna.packs()[0].den.y,f.fauna.packs()[0].den.z],fixed.dens[0].face);
+    let frozen = freeze_around(&f.world,&f.flora,&f.fauna,&fixed,&f.placed.ids,&mut fixed.next_id.clone());
+    for entry in fixed.all() { assert_eq!(frozen.intent.get(entry.id()),Some(entry)); }
+    for p in &fixed.plants {
+        let RuntimeId::Plant(id) = f.placed.ids[&p.id] else { panic!("plant placed"); };
+        assert_eq!(f.flora.view().stands.iter().filter(|s| face(s.site) == p.face).map(|s| s.id).collect::<Vec<_>>(),vec![id],"automatic stands avoid authored faces");
+    }
+    assert!(matches!(crate::found::Population::of_map(&{
+        let mut m = cubarium_voxel::map::MapMeta::new("around",&world);
+        let mut i = fixed; i.mode = Mode::Automatic; m.population_intent = Some(serde_json::to_value(i).unwrap()); m
+    }).unwrap(),crate::found::Population::Around(_)));
+}
+
+#[test]
+fn hand_freeze_around_keeps_cover_patches_without_duplicate_stands() {
+    for field in [false,true] {
+        let world = world();
+        let mut layers = layers(); layers.flora.groundcover_field = field;
+        let fixed = PopulationIntent { mode:Mode::Authored,next_id:2,cover:vec![CoverEntry { id:1,species:Species::Springturf.name().into(),faces:vec![[40,2,20]],amount:0.5 }],..Default::default() };
+        let applied = apply(world,&layers,&fixed,&()).unwrap();
+        assert!(applied.refused.is_empty(),"{:?}",applied.refused);
+        let frozen = freeze_around(&applied.world,&applied.flora,&applied.fauna,&fixed,&applied.ids,&mut 2);
+        assert_eq!(frozen.intent.cover,fixed.cover);
+        assert!(frozen.intent.plants.is_empty(),"a stand already owned by a cover entry must not be frozen twice");
+    }
+}
 
 #[test]
 fn map_compat_old_population_keeps_intent_and_detects_edits() {
