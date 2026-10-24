@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use std::collections::BTreeMap;
 
-use cubarium_voxel::{Material, Settle, VoxelView, World};
+use cubarium_voxel::{Material, Settle, VoxelView, World, WaterPreroll};
 use cubarium_voxel_fauna::{
     Command as FaunaCommand, Controller, DenChoice, Fauna, Founder, FounderPhysiology, ComponentId, RouteGraph,
     RouteMap, StartingStores, has_headroom,
@@ -97,6 +97,13 @@ pub struct PreRollReport {
     /// Every tick the pre-roll stepped: settle, shower, drain, the lake's rest and the
     /// stream watch.
     pub ticks: u32,
+    /// **The direct founding** (`[world.founding] water_preroll = "direct"`,
+    /// FOUNDING-FAST-B): the opening shower's rain poured into the sky-fed perched basins,
+    /// cubic metres (zero for a simulated pre-roll), the faces its flood map counts as wet
+    /// and those on the stream's traced course.
+    pub poured_m3: f64,
+    pub flood_faces: usize,
+    pub stream_faces: usize,
 }
 
 /// The pre-roll's result: what it did, and the deepest standing water each support face
@@ -626,7 +633,85 @@ impl FoundingWatch for FoundingClock<'_> {
 
 /// [`pre_roll_capturing`] with someone watching ([`FoundingWatch`]): exactly the same
 /// pre-roll, tick for tick, unless the watcher says stop — then `None`, part way through.
+///
+/// The world's `[world.founding] water_preroll` picks the pre-roll: **direct**
+/// ([`settle_direct`] then [`pre_roll_poured`]: no shower, so `mid_shower` stays empty) or
+/// **simulate** (the stepped pre-roll below).
 pub fn pre_roll_watched(
+    world: &mut World,
+    open_with_a_shower: bool,
+    mid_shower: Option<&mut Option<World>>,
+    watcher: &dyn FoundingWatch,
+) -> Option<PreRoll> {
+    match world.config().founding.water_preroll {
+        WaterPreroll::Simulate => pre_roll_simulated(world, open_with_a_shower, mid_shower, watcher),
+        WaterPreroll::Direct => {
+            let settle = settle_direct(world, watcher)?;
+            pre_roll_poured(world, open_with_a_shower, settle, watcher)
+        }
+    }
+}
+
+/// **The direct founding's settle**: at most `[world.founding] settle_ticks` of the world's
+/// own solver, so the sheet `hydrate` laid finds its hollows — the same settle the lake gate
+/// reads a simulated founding's world after, here on the world itself. `None` if the
+/// watcher stops it.
+pub(crate) fn settle_direct(world: &mut World, watcher: &dyn FoundingWatch) -> Option<Settle> {
+    let _profile = cubarium_voxel::profile::founding::span("settling");
+    watcher.progress(FoundingPhase::Settling, 0);
+    if !watcher.go_on() {
+        return None;
+    }
+    let mut ticks = 0u32;
+    let settle = world.settle_while(world.config().founding.settle_ticks, |_| {
+        ticks += 1;
+        watcher.progress(FoundingPhase::Settling, ticks);
+        watcher.go_on()
+    });
+    watcher.go_on().then_some(settle)
+}
+
+/// **The direct pre-roll** on a world [`settle_direct`] has settled: no water is stepped. A
+/// fresh closed world (`open_with_a_shower`) has its outlet opened, as the stepped pre-roll
+/// opens it, and its opening shower **poured** ([`cubarium_voxel::poured::pour`]); every
+/// world gets its flood map, which stands in for the deepest water the stepped pre-roll
+/// watched each face under. `None` if the watcher stops it.
+pub(crate) fn pre_roll_poured(
+    world: &mut World,
+    open_with_a_shower: bool,
+    settle: Settle,
+    watcher: &dyn FoundingWatch,
+) -> Option<PreRoll> {
+    let _profile = cubarium_voxel::profile::founding::span("pre_roll");
+    let mut stage = cubarium_voxel::profile::founding::span("support_sites");
+    let rain = open_with_a_shower && world.config().closed_water_budget;
+    if rain && !world.outlet_open() {
+        world.apply(cubarium_voxel::Command::SetOutlet { open: true });
+    }
+    let sites = support_sites(world);
+    stage.next("pour");
+    let faces: Vec<(u32, u32, u32)> = sites.iter().map(|s| (s.x, s.y, s.z)).collect();
+    let poured = cubarium_voxel::poured::pour(world, rain, &faces);
+    if !watcher.go_on() {
+        return None;
+    }
+    Some(PreRoll {
+        settle,
+        report: PreRollReport {
+            ticks: settle.ticks,
+            poured_m3: poured.poured_m3,
+            flood_faces: poured.flood_faces,
+            stream_faces: poured.stream_faces,
+            ..PreRollReport::default()
+        },
+        sites,
+        wettest: poured.wettest,
+    })
+}
+
+/// The stepped pre-roll (`water_preroll = "simulate"`), tick for tick as before
+/// FOUNDING-FAST-B, whatever the world's switch says.
+pub(crate) fn pre_roll_simulated(
     world: &mut World,
     open_with_a_shower: bool,
     mut mid_shower: Option<&mut Option<World>>,
@@ -4045,6 +4130,8 @@ mod tests {
                 capacity_share: 1.0,
                 ..cubarium_voxel::weather::Climate::tropical_jungle()
             },
+            // The stepped pre-roll's shower is what this fixture is for.
+            founding: cubarium_voxel::Founding { water_preroll: WaterPreroll::Simulate, ..Default::default() },
             ..Config::default()
         };
         let mut world = World::empty(cfg.clone());
@@ -4075,8 +4162,9 @@ mod tests {
     /// sky, so no opening rain. The desk terrarium's founding in miniature: its perched
     /// pools seep into the aquifer and lift the lake through its floor for six minutes
     /// after `World::settle` has called the water settled.
-    fn a_lake_still_filling() -> World {
+    fn a_lake_still_filling(water_preroll: WaterPreroll) -> World {
         let cfg = Config {
+            founding: cubarium_voxel::Founding { water_preroll, ..Default::default() },
             width: 16,
             height: 12,
             depth: 2,
@@ -4117,7 +4205,9 @@ mod tests {
     /// minutes later.
     #[test]
     fn a_fresh_closed_world_is_founded_with_its_lake_at_rest() {
-        let mut world = a_lake_still_filling();
+        // The lake's rest is the stepped pre-roll's (the direct one maps the flood instead:
+        // `a_lake_fed_from_below_is_on_the_direct_flood_map`).
+        let mut world = a_lake_still_filling(WaterPreroll::Simulate);
         let pre = pre_roll(&mut world, true);
         let founded = cubarium_voxel::hydrate::lake(&world).volume_m3;
         for _ in 0..10 * 60 * cubarium_voxel::TICK_HZ {
@@ -4130,6 +4220,33 @@ mod tests {
             "founded at {founded:.4} m³, {later:.4} m³ ten minutes on: {:?}",
             pre.report
         );
+    }
+
+    /// **The direct founding maps a lake that will rise** (FOUNDING-FAST-B). The same
+    /// still-filling lake, founded directly: nothing is stepped past the short settle, and
+    /// the flood map stands the bowl's floor under the water table the aquifer will lift the
+    /// lake to. Ten simulated minutes on, no face stands deeper than the map said it would.
+    #[test]
+    fn a_lake_fed_from_below_is_on_the_direct_flood_map() {
+        let mut world = a_lake_still_filling(WaterPreroll::Direct);
+        let pre = pre_roll(&mut world, true);
+        assert!(!pre.report.opening_shower && pre.report.shower_ticks == 0 && pre.report.lake_rest_ticks == 0);
+        assert_eq!(world.tick(), u64::from(pre.settle.ticks), "only the settle stepped");
+        assert!(pre.settle.ticks <= world.config().founding.settle_ticks);
+        let floor: Vec<usize> = (0..pre.sites.len()).filter(|&i| pre.sites[i].y == 3).collect();
+        assert!(!floor.is_empty(), "the bowl has a floor");
+        for _ in 0..10 * 60 * cubarium_voxel::TICK_HZ {
+            world.step();
+        }
+        assert!(cubarium_voxel::hydrate::lake(&world).volume_m3 > 0.1, "the spring filled a lake");
+        let view = world.view();
+        for (i, s) in pre.sites.iter().enumerate() {
+            let now = view.water_depth_m(i64::from(s.x), s.y, s.z);
+            assert!(now <= pre.wettest[i] + 1e-9, "{s:?} stands under {now} m, the map said {}", pre.wettest[i]);
+        }
+        for &i in &floor {
+            assert!(pre.wettest[i] > 0.0, "the bowl floor is on the map: {:?}", pre.sites[i]);
+        }
     }
 
     /// **The pre-roll** (item 1). The world opens with its shower: by the time anything
@@ -4931,7 +5048,7 @@ mod tests {
     fn steps_with_closed_ledgers(world: World) {
         let (mut world, mut flora, mut fauna, seeded) = seeded(world);
         assert!(seeded.stands > 0, "a habitat with plants in it: {seeded:?}");
-        if world.config().closed_water_budget {
+        if world.config().closed_water_budget && world.config().founding.water_preroll == WaterPreroll::Simulate {
             assert!(seeded.pre_roll.opening_shower, "{:?}", seeded.pre_roll);
         }
         let water = world.view().total_residual();

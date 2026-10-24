@@ -220,6 +220,10 @@ pub struct Config {
     /// How a fresh world's rock is wetted: `[world.rock_founding]`
     /// ([`crate::hydrate::RockFounding`], ROCK-FOUNDING).
     pub rock_founding: crate::hydrate::RockFounding,
+    /// How a fresh world's water reaches the state its founders are placed on:
+    /// `[world.founding]` ([`crate::poured::Founding`], FOUNDING-FAST-B): poured from the
+    /// geometry (the default) or stepped through the opening shower and the lake's rest.
+    pub founding: crate::poured::Founding,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
@@ -472,6 +476,7 @@ impl Default for Config {
             spring_depth_fraction: 0.5,
             materials: crate::material::Materials::DEFAULT,
             rock_founding: crate::hydrate::RockFounding::default(),
+            founding: crate::poured::Founding::default(),
             landform: Landform::Ridge,
         }
     }

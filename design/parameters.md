@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (630 rows)
+**`world.*`** (634 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -70,7 +70,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.day.temperature_peak_fraction` | 0.6666666666666666 | fraction of the daylight from sunrise | (0, 1] | 0.5–0.8 | - | physical | where in the daylight the temperature and the afternoon convection peak |
 | `world.day.civil_daylight` | 0.5 | fraction of the day | [0.05, 0.95] | 0.4–0.6 | - | decision | the civil clock's daylight (local without a place; a clock that is off), centred on noon |
 | `world.day.plant_night_factor` | 0.05 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
-| `world.climate.weather_speed` | (absent) | x nature | (0, inf) | 1–12 log | C | decision | how much faster than nature the weather runs, when fixed ("auto" otherwise) |
+| `world.climate.weather_speed` | "auto" | x nature | (0, inf) | 1–12 log | C | decision | how much faster than nature the weather runs, when fixed ("auto" otherwise) |
 | `world.climate.temperature_c` | 26.0 | degC | [0, inf] |  | A | preset | mean air temperature |
 | `world.climate.diurnal_c` | 3.0 | degC | [0, inf] | 2–5 | A | preset | diurnal swing, +/- |
 | `world.climate.drift_sd_c` | 1.0 | degC | [0, inf] |  | B | preset | day-to-day drift's standard deviation |
@@ -132,6 +132,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.rock_founding.fringe_m` | 0.5 | m | [0, inf) | 0.125–2 | - | placeholder | e-folding height of the founding's capillary fringe over the water table (0: none) |
 | `world.rock_founding.rain_depth_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | depth below the sky surface (through porous ground) the founding wets rock to field capacity |
 | `world.rock_founding.spring_reach_m` | 1.5 | m | [0, inf) | 0–4 | - | placeholder | e-folding distance of the founding's wet halo round the spring (0: none) |
+| `world.founding.water_preroll` | "direct" | mode (direct, simulate) | (-inf, inf) |  | - | decision | how a fresh world's water reaches the state its founders are placed on: direct (poured from the geometry: a short settle, the opening shower poured into the sky-fed perched basins, a static flood map) or simulate (the opening shower, drain, lake rest and stream watch stepped tick for tick) |
+| `world.founding.settle_ticks` | 40 | ticks | [0, inf) |  | N | numerics | the direct founding's settle before the lake gate reads the world (the gate's own settle in the simulated founding) |
+| `world.founding.flood_margin_m` | 0.1 | m | [0, inf) | 0–0.3 | - | placeholder | direct founding's flood map: head over a basin's resting level (its spill, or the lake's datum) still counted as under water |
+| `world.founding.stream_flood_m` | 0.1 | m | [0, inf) | 0–0.3 | - | placeholder | direct founding's flood map: water stood on every face of the stream's traced course from the spring to the lake |
 | `world.materials.rock.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] | 0.01–0.03 | - | placeholder ('provisional crevice number') | the share of a voxel that holds pore water |
 | `world.materials.rock.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.0001–0.01 log | - | placeholder ('provisional crevice number') | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.rock.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] | 0.3–0.7 | - | placeholder ('provisional crevice number') | the share of the pores the material holds against gravity |
@@ -733,7 +737,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.bloomcrown.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.bloomcrown.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.bloomcrown.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.bloomcrown.dispersal` | "Drop" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.bloomcrown.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.bloomcrown.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.bloomcrown.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -857,7 +861,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.umbrellafrond.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.umbrellafrond.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.umbrellafrond.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.umbrellafrond.dispersal` | "Spores" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.umbrellafrond.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.umbrellafrond.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.umbrellafrond.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -981,7 +985,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.springturf.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.springturf.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.springturf.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.springturf.dispersal` | "Wald" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.springturf.wald_mean_m` | 3.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.springturf.wald_shape_m` | 0.5 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.springturf.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1105,7 +1109,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.stonecushion.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.stonecushion.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.stonecushion.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.stonecushion.dispersal` | "Wind" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.stonecushion.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.stonecushion.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.stonecushion.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1229,7 +1233,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.velvetpad.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.velvetpad.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.velvetpad.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.velvetpad.dispersal` | "Spores" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.velvetpad.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.velvetpad.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.velvetpad.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1353,7 +1357,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.glowcap.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.glowcap.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.glowcap.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.glowcap.dispersal` | "Spores" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.glowcap.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.glowcap.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.glowcap.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1477,7 +1481,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.vaulttree.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.vaulttree.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.vaulttree.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.vaulttree.dispersal` | "Wald" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.vaulttree.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.vaulttree.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.vaulttree.seed_release_share` | 0.775 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1601,7 +1605,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.lanternberry.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.lanternberry.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.lanternberry.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.lanternberry.dispersal` | "Drop" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.lanternberry.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.lanternberry.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.lanternberry.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1725,7 +1729,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.establish_light_margin` | 1.0 | multiple of upkeep (0 = no gate) | [0, inf) | 0–2 | N | decision | canopy gate: a seed or runner comes up only where its newborn's income under the light through taller foliage is this multiple of its upkeep |
 | `flora.siphonreed.runner_support_s` | 3600.0 | s | [0, inf) | 0–7200 | N | decision | how long a parent feeds its runner daughter's shortfall (0 = none) |
 | `flora.siphonreed.runner_support_share` | 1.0 | fraction of the shortfall | [0, 1] | 0–1 | N | decision | share of a supported runner daughter's shortfall its parent pays |
-| `flora.siphonreed.dispersal` | (absent) | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
+| `flora.siphonreed.dispersal` | "Water" | mode (Drop, Wind, Spores, Water, Wald) | (-inf, inf) |  | N | decision | how the species' seeds travel |
 | `flora.siphonreed.wald_mean_m` | 0.0 | m | [0, inf) | 0.25–6 log | - | placeholder | Wald dispersal: the WALD (inverse-Gaussian) kernel's mean distance, the wind knob |
 | `flora.siphonreed.wald_shape_m` | 0.0 | m | [0, inf) | 0.1–4 log | - | placeholder | Wald dispersal: the WALD kernel's shape lambda; CV = sqrt(mean / lambda) |
 | `flora.siphonreed.seed_release_share` | 0.0 | fraction of crown height (0 = fixed kernel) | [0, 1] | 0.3–1 | B | anatomy: the shelves' band | Wald from the crown: release height H = share * crown height; mean H*U/F, shape H/(2a) |
@@ -1817,7 +1821,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.litter_energy_cap` | 2.0 | energy per org-unit | [0, inf) |  | C | placeholder | retained energy cap per unit of litter |
 | `flora.fell_wood_fraction` | 0.8 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: wood carried to the colony |
 | `flora.fell_dead_wood_fraction` | 0.2 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: stump left as dead wood; together with fell_wood_fraction at most one |
-| `flora.spoil_seeds` | (absent) | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
+| `flora.spoil_seeds` | "vanish" | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
 | `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | the plant clock: one plant step per this many world ticks |
@@ -1969,7 +1973,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.littershredder.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.littershredder.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.littershredder.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.littershredder.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.littershredder.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.littershredder.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.littershredder.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -2483,7 +2487,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.frondgrazer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.frondgrazer.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.frondgrazer.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.frondgrazer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.000008333333333333334 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.frondgrazer.step_up_m` | 0.375 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.frondgrazer.step_down_m` | 0.375 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -2997,7 +3001,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.lanternjaw.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.lanternjaw.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.lanternjaw.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.lanternjaw.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.lanternjaw.motor_respiration_per_s` | 0.000009722222222222223 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.lanternjaw.step_up_m` | 0.45 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.lanternjaw.step_down_m` | 0.45 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -3511,7 +3515,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.capgnawer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.capgnawer.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.capgnawer.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.capgnawer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.capgnawer.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.capgnawer.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.capgnawer.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -4025,7 +4029,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.loftstrider.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.loftstrider.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.loftstrider.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.loftstrider.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.loftstrider.motor_respiration_per_s` | 0.000005555555555555556 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.loftstrider.step_up_m` | 1.15 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.loftstrider.step_down_m` | 1.15 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -4539,7 +4543,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.ripple-snail.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.ripple-snail.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.ripple-snail.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.ripple-snail.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.ripple-snail.motor_respiration_per_s` | 0.000002777777777777778 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.ripple-snail.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.ripple-snail.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -5053,7 +5057,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva.starve_s` | 1800.0 | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.bellwing.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.bellwing.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.bellwing.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.bellwing.motor_respiration_per_s` | 0.000020833333333333333 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.bellwing.step_up_m` | 0.0 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.bellwing.step_down_m` | 0.0 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -5567,7 +5571,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.seedporter.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.seedporter.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.seedporter.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.seedporter.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.seedporter.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.seedporter.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.seedporter.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -6081,7 +6085,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.chorister.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.chorister.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.chorister.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.chorister.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.chorister.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.chorister.step_up_m` | 0.6 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.chorister.step_down_m` | 0.6 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -6595,7 +6599,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.colony.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.colony.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.colony.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.colony.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.colony.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.colony.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.colony.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
@@ -7109,7 +7113,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
 | `fauna.founders.colonist.dispersal.enabled` | (absent) | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
-| `fauna.founders.colonist.dispersal.at` | (absent) | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
+| `fauna.founders.colonist.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.colonist.motor_respiration_per_s` | 0.000009305555555555555 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.colonist.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.colonist.step_down_m` | 0.5 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |

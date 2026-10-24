@@ -142,7 +142,8 @@ fn the_session_answers_from_the_running_worlds_config() {
         "threads = 2\n[world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
          [world.landform]\npreset = \"default\"\n\
          [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
-         [world.climate]\nopening_min_s = 1.0\n",
+         [world.climate]\nopening_min_s = 1.0\n\
+         [world.founding]\nwater_preroll = \"simulate\" # a mechanism fixture, founded as before FOUNDING-FAST-B\n",
     )
     .unwrap();
     let spec = crate::WorldSpec { config: Some(path), seed: Some(5), ..crate::WorldSpec::default() };

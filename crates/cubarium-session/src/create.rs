@@ -361,6 +361,12 @@ fn report_seeding(world: &World, seeded: &habitat::Seeded, no_egg_bank: bool) {
                 if pr.drain.converged { "converged" } else { "at the cap" },
                 pr.lake_rest_ticks,
             )
+        } else if pr.poured_m3 > 0.0 || pr.flood_faces > 0 {
+            format!(
+                "water founded directly: {:.3} m³ of opening shower poured, {} faces on the flood map \
+                 ({} on the stream's course)",
+                pr.poured_m3, pr.flood_faces, pr.stream_faces,
+            )
         } else {
             "no opening shower".to_string()
         },

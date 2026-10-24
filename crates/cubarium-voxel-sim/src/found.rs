@@ -121,7 +121,9 @@ pub struct Founded {
     pub warnings: Vec<String>,
     /// The world as it stood **half way through the opening shower** of the returned
     /// try, when the founding was asked to keep one and the world rained; otherwise
-    /// `None`.
+    /// `None`. A **direct** founding (`[world.founding] water_preroll = "direct"`, the
+    /// default since FOUNDING-FAST-B) pours its shower rather than stepping one, so a
+    /// founding asked to keep this state steps its pre-roll whatever the switch says.
     pub mid_shower: Option<World>,
     /// The returned terrain was rejected, rather than merely exhausting placements.
     pub terrain_rejection: Option<TerrainRejection>,
@@ -367,28 +369,70 @@ fn founding_loop(
         let soft_redraw = matches!(policy, TerrainPolicy::Redraw)
             && lake_rejected + 1 < LAKE_SEED_TRIES
             && terrain_rejected < HABITAT_TRIES;
-        let early = structural_refusal(&world, layers, counts).or_else(|| {
-            let soft = features.map(|reason| TerrainRejection::MissingScenarioFeatures { reason })
-                .or_else(|| water_refusal(&world, false))?;
-            if soft_redraw {
-                return Some(soft);
+        // **The direct founding** (FOUNDING-FAST-B) settles the world itself, before the lake
+        // gate, which then reads it as it stands: the same settle the simulated founding's
+        // gate steps on a clone, so both modes gate a seed alike, and the founded world is
+        // the one the gate read. Nothing is settled for a structural refusal.
+        // A founding asked to keep its mid-shower state (a training landscape's second water,
+        // decision D6) needs a shower that falls, so it steps its pre-roll whatever the switch.
+        let direct = world.config().founding.water_preroll == cubarium_voxel::WaterPreroll::Direct
+            && !keep_mid_shower;
+        let mut direct_clock = None;
+        let early = match structural_refusal(&world, layers, counts) {
+            Some(why) => Some(why),
+            None => {
+                let mut soft = features.map(|reason| TerrainRejection::MissingScenarioFeatures { reason });
+                if soft.is_none() {
+                    soft = if direct {
+                        let clock = habitat::FoundingClock::new(watcher);
+                        clock.attempt(0, tries.max(1), seed);
+                        let settle = habitat::settle_direct(&mut world, &clock)?;
+                        direct_clock = Some((clock, settle));
+                        water_refusal(&world, true)
+                    } else {
+                        water_refusal(&world, false)
+                    };
+                }
+                match soft {
+                    Some(soft) if soft_redraw => Some(soft),
+                    Some(soft) => {
+                        let warning = format!("cubarium voxel: terrain seed {seed} kept, though short: {soft}");
+                        eprintln!("{warning}");
+                        warnings.push(warning);
+                        None
+                    }
+                    None => None,
+                }
             }
-            let warning = format!("cubarium voxel: terrain seed {seed} kept, though short: {soft}");
-            eprintln!("{warning}");
-            warnings.push(warning);
-            None
-        });
+        };
         let (batch, accepted, rejection, mid_shower, attempts) = if let Some(why) = early {
             let (flora, fauna) = layers.layers();
             (FoundedTerrain { world, flora, fauna, seeded: habitat::Seeded::default(), seed,
                 placement_seed: seed, refused: Vec::new() }, false, Some(why), None, 0)
         } else {
             world.set_water_every(water_every.max(1));
-            let clock = habitat::FoundingClock::new(watcher);
-            clock.attempt(0, tries.max(1), seed);
             let mut mid_shower = None;
-            let pre = habitat::pre_roll_watched(&mut world, true,
-                keep_mid_shower.then_some(&mut mid_shower), &clock)?;
+            let (clock, pre) = match direct_clock.take() {
+                // A direct founding whose features fell short settled nothing yet.
+                None if direct => {
+                    let clock = habitat::FoundingClock::new(watcher);
+                    clock.attempt(0, tries.max(1), seed);
+                    let settle = habitat::settle_direct(&mut world, &clock)?;
+                    let pre = habitat::pre_roll_poured(&mut world, true, settle, &clock)?;
+                    (clock, pre)
+                }
+                Some((clock, settle)) => {
+                    let pre = habitat::pre_roll_poured(&mut world, true, settle, &clock)?;
+                    (clock, pre)
+                }
+                None => {
+                    let clock = habitat::FoundingClock::new(watcher);
+                    clock.attempt(0, tries.max(1), seed);
+                    let pre = habitat::pre_roll_simulated(&mut world, true,
+                        keep_mid_shower.then_some(&mut mid_shower), &clock)?;
+                    (clock, pre)
+                }
+            };
             let (batch, accepted, rejection, attempts) =
                 place_settled(world, seed, layers, counts, tries, &pre, &clock, accept)?;
             clock.report(seed, attempts);
@@ -1035,6 +1079,7 @@ mod tests {
         };
         // A shower of a second keeps this mechanism test short.
         cfg.climate.opening_min_s = 1.0;
+        cfg.founding.water_preroll = cubarium_voxel::WaterPreroll::Simulate;
         let layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
         let judged = std::cell::Cell::new(0usize);
         let first_fails = |_: &habitat::Seeded| {
@@ -1114,6 +1159,9 @@ mod tests {
             ..cubarium_voxel::Config::default()
         };
         cfg.climate.opening_min_s = 1.0;
+        // These tests count the stepped pre-roll's shower; the direct founding's own are
+        // `direct_*` below.
+        cfg.founding.water_preroll = cubarium_voxel::WaterPreroll::Simulate;
         cfg
     }
 
@@ -1235,6 +1283,48 @@ mod tests {
         };
         assert_eq!(why.len(), 2, "both tries reported");
         assert_eq!(watch.attempts.borrow().len(), 2, "and no more were made");
+    }
+
+    /// **The direct founding** (FOUNDING-FAST-B): a picked terrain is settled once, briefly,
+    /// and founded without a shower, a drain, a lake rest or a stream watch; placement
+    /// retries reuse that world; the water it settled is exactly what the simulated
+    /// founding's lake gate reads on its clone, so both gate a seed alike; and the books
+    /// close through the pour and the seeding.
+    #[test]
+    fn direct_founding_settles_once_steps_nothing_else_and_gates_like_the_simulated_one() {
+        let mut cfg = short_ring();
+        cfg.founding.water_preroll = cubarium_voxel::WaterPreroll::Direct;
+        let layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
+        let terrain = World::new(cubarium_voxel::Config { seed: 6, ..cfg.clone() });
+        let mut gate = terrain.clone();
+        gate.settle(GATE_SETTLE_TICKS);
+        let judged = std::cell::Cell::new(0usize);
+        let second = |_: &habitat::Seeded| {
+            judged.set(judged.get() + 1);
+            judged.get() > 1
+        };
+        let watch = Recorder::default();
+        let TerrainFounding::Founded(f) =
+            found_terrain_judged(terrain, 6, &layers, [0; Founder::COUNT], 3, &watch, second)
+        else {
+            panic!("the second try is accepted");
+        };
+        let phases = watch.phases.borrow().clone();
+        assert_eq!(phases, vec![habitat::FoundingPhase::Settling, habitat::FoundingPhase::Placing], "{phases:?}");
+        let pr = f.seeded.pre_roll;
+        assert!(!pr.opening_shower && pr.shower_ticks == 0 && pr.lake_rest_ticks == 0, "{pr:?}");
+        assert_eq!(f.world.tick(), u64::from(f.seeded.settle.ticks), "nothing stepped but the settle");
+        assert!(f.seeded.settle.ticks <= cfg.founding.settle_ticks);
+        assert_eq!(watch.attempts.borrow().len(), 2, "two placements on the one settled world");
+        // The gate's reading: the settled water, before the pour, is the clone's. The pour
+        // only adds (into perched basins), so every cell holds at least what the gate saw.
+        let (a, b) = (gate.view(), f.world.view());
+        for i in 0..cfg.cells() {
+            assert!(b.free[i] >= a.free[i] - 1e-12, "cell {i}: {} under the gate's {}", b.free[i], a.free[i]);
+        }
+        let poured = f.world.view().ledger.rain_in - gate.view().ledger.rain_in;
+        assert!((poured - pr.poured_m3).abs() < 1e-9, "the pour is the only rain: {poured} vs {}", pr.poured_m3);
+        assert!(f.world.view().total_residual().abs() < 1e-9 * f.world.view().total_water_m3().max(1.0));
     }
 
     #[test]

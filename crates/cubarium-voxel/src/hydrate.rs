@@ -103,6 +103,10 @@ pub struct Basin {
     pub spill_y: u32,
     /// Ground cells — void directly over a solid — whose runoff reaches this basin.
     pub catchment: usize,
+    /// Of `catchment`, the cells the **sky** reaches (nothing solid anywhere above them in
+    /// their column): the ground a shower falls on that drains here. Zero for a roofed
+    /// bowl, which rain never reaches (FOUNDING-FAST-B's poured founding, [`crate::poured`]).
+    pub sky_catchment: usize,
 }
 
 /// The water recipe the world was generated from, or the dry recipe's own numbers for a
@@ -755,12 +759,22 @@ pub fn basins(world: &World) -> Vec<Basin> {
     }
 
     // The ground each basin catches: void resting directly on solid, by where it drains.
+    // The share of it the sky reaches is counted beside it: per column, the lowest row with
+    // nothing solid above it (`h` for a column whose top row is solid).
+    let mut sky_from = vec![0usize; plane];
+    for (col, from) in sky_from.iter_mut().enumerate() {
+        *from = (0..h).rev().find(|&y| !void(y * plane + col)).map_or(0, |y| y + 1);
+    }
     let mut catchment = vec![0usize; floors.len()];
+    let mut sky_catchment = vec![0usize; floors.len()];
     for i in 0..plane * h {
         if void(i) && (i < plane || material[i - plane].is_solid()) {
             let b = sheet_basin[sheet_of[i] as usize];
             if (b as usize) < catchment.len() {
                 catchment[b as usize] += 1;
+                if i / plane >= sky_from[i % plane] {
+                    sky_catchment[b as usize] += 1;
+                }
             }
         }
     }
@@ -808,6 +822,7 @@ pub fn basins(world: &World) -> Vec<Basin> {
             floor_y,
             spill_y,
             catchment: catchment[b].max(1),
+            sky_catchment: sky_catchment[b],
         });
     }
     out.sort_by_key(|b| (b.floor_y, b.cells.first().copied().unwrap_or(0)));
