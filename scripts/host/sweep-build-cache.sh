@@ -19,10 +19,29 @@
 # <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
 # never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
 #
+# Merged worktrees go first (SWEEP_MERGED=1; 0 turns the pass off). For each repository whose
+# tree owns a target here, every linked worktree on a branch (never the main checkout, a
+# detached, locked or prunable tree, or a labd slot) is removed with scripts/remove-worktree.sh,
+# never --force, which deletes its target too, when all of these hold:
+#   - its branch tip is an ancestor of main (`git merge-base --is-ancestor`);
+#   - `git status --porcelain` is empty, and there is no .keep-worktree file in its root (touch
+#     one to keep a tree);
+#   - it has been idle SWEEP_MERGED_MIN_AGE hours (default 24): since the branch tip's commit,
+#     and since git last wrote the tree's HEAD or index (a fresh tree made from an old main);
+#   - its only ignored content is caches (target, __pycache__/, opencode.json, graft/): an
+#     ignored runs/ holding files is evidence that dies with the tree, so the tree is kept;
+#   - no cargo/rustc process works in it and no binary runs from its target (remove-worktree.sh
+#     refuses too; a refusal is logged as a skip).
+# Every merged tree kept is logged with its reason. Branches are never deleted. The removals
+# share the orphan deletes' cap, pacing and busy deferral below.
+#
 # Pacing: a subvolume delete returns at once, but the btrfs cleaner then does about as much
 # disk work as an rm -rf, so deletes go one at a time with the cleaner given time between them,
 # and the sweep backs off while the disk is busy. Knobs (environment):
-#   SWEEP_MAX_DELETES=20     orphan targets deleted per run; the rest wait for the next night
+#   SWEEP_MAX_DELETES=20     merged worktrees removed plus orphan targets deleted per run; the
+#                            rest wait for the next night
+#   SWEEP_MERGED=1           remove merged, clean, idle worktrees (0: off)
+#   SWEEP_MERGED_MIN_AGE=24  hours a merged worktree must have been idle
 #   SWEEP_IO_FULL_MAX=20     busy when /proc/pressure/io "full" avg60 is above this percent
 #   SWEEP_DEFER_ON_BUILDS=1  busy while any cargo/rustc/build-script process runs (labd's too)
 #   SWEEP_BUSY_WAIT=1800     seconds in all the run waits for a busy disk to calm, then defers
@@ -42,7 +61,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=build-lib.sh
 source "$here/build-lib.sh"
 
-usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 dry=0
 install=0
@@ -174,12 +193,161 @@ snapshot_procs
 total=0
 say "$mode of $root/targets"
 
-orphans_done=0
+deletes_done=0
 deferred=()
+deferred_trees=()
 stopped=
 shopt -s nullglob
 slots=${LABD_SLOTS:-$root/labd/slots}
 slots=${slots%/}
+
+# ---------------------------------------------------------------- merged worktrees
+merged_on=${SWEEP_MERGED:-1}
+merged_min_age=${SWEEP_MERGED_MIN_AGE:-24}
+
+# merged_repos: the main checkouts of the repositories whose trees own targets here, one per line.
+merged_repos() {
+    local marker owner
+    for marker in "$root"/targets/*/*/"$BUILD_MARKER"; do
+        owner=$(<"$marker")
+        [[ -e $owner/.git ]] || continue
+        main_root "$owner" 2>/dev/null || true
+    done | sort -u
+}
+
+# merged_one <main> <tree> <branch>: remove one linked worktree through remove-worktree.sh (never
+# --force) when its branch is merged into main, it is clean, idle and holds no evidence.
+merged_one() {
+    local main=$1 tree=$2 branch=$3 last t f gitdir idle status line p dirty=0 strays=() note
+    [[ $branch != main ]] || return 0
+    git -C "$main" merge-base --is-ancestor "refs/heads/$branch" refs/heads/main 2>/dev/null || return 0
+    if [[ -e $tree/.keep-worktree ]]; then
+        say "kept merged worktree $tree: .keep-worktree"
+        return 0
+    fi
+    # Idle since the branch tip's commit, or since git last checked out or staged in the tree
+    # (a tree just made from an old main has an old tip but a fresh HEAD and index).
+    last=$(git -C "$tree" log -1 --format=%ct "refs/heads/$branch" 2>/dev/null) || return 0
+    if gitdir=$(git -C "$tree" rev-parse --absolute-git-dir 2>/dev/null); then
+        for f in "$gitdir/HEAD" "$gitdir/index"; do
+            if [[ -e $f ]]; then
+                t=$(stat -c %Y -- "$f")
+                if ((t > last)); then last=$t; fi
+            fi
+        done
+    fi
+    idle=$(((now - last) / 3600))
+    if ((now - last < merged_min_age * 3600)); then
+        say "kept merged worktree $tree: idle ${idle}h, under SWEEP_MERGED_MIN_AGE=${merged_min_age}h"
+        return 0
+    fi
+    # --no-optional-locks: the check must not refresh the index (that would make the tree look busy).
+    # --ignored=matching names the ignored path itself (scripts/__pycache__/), where the default
+    # would fold it into an untracked parent (scripts/).
+    if ! status=$(git -C "$tree" --no-optional-locks status --porcelain --ignored=matching 2>/dev/null); then
+        say "kept merged worktree $tree: git status failed"
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        if [[ $line == '!! '* ]]; then
+            p=${line#!! }
+            p=${p%/}
+            case /$p in
+                /target|/opencode.json|/graft|*/__pycache__) ;;   # caches; they may go
+                *) strays+=("$p") ;;
+            esac
+        elif [[ $line != '?? target' ]]; then   # a target link not yet in info/exclude
+            dirty=$((dirty + 1))
+        fi
+    done <<< "$status"
+    if ((dirty)); then
+        say "kept merged worktree $tree: $dirty uncommitted or untracked path(s)"
+        return 0
+    fi
+    for p in "${strays[@]}"; do
+        if [[ $p == runs || $p == runs/* ]]; then
+            say "kept merged worktree $tree: ignored runs/ holds files (evidence dies with the tree; copy it out first)"
+            return 0
+        fi
+    done
+    if ((${#strays[@]})); then
+        say "kept merged worktree $tree: ignored content that is not a cache: ${strays[*]:0:5}"
+        return 0
+    fi
+    snapshot_procs
+    if tree_busy "$tree" "$(readlink -f -- "$tree/target" 2>/dev/null || true)"; then
+        say "skipped busy merged worktree: $tree"
+        return 0
+    fi
+    if [[ -n $stopped ]] || ((deletes_done >= max_deletes)); then
+        deferred_trees+=("$tree")
+        return 0
+    fi
+    if ! calm_enough; then
+        stopped="disk busy ($BUSY_WHY) after waiting ${busy_waited}s"
+        deferred_trees+=("$tree")
+        return 0
+    fi
+    if ((dry)); then
+        deletes_done=$((deletes_done + 1))
+        say "would remove worktree $tree (branch merged, clean, idle ${idle}h)"
+        return 0
+    fi
+    if note=$("$here/../remove-worktree.sh" "$tree" 2>&1); then
+        deletes_done=$((deletes_done + 1))
+        say "merged worktree (branch $branch merged, clean, idle ${idle}h): ${note//$'\n'/; }"
+        # One delete at a time, as for orphans: let the cleaner finish this target first.
+        if [[ $note =~ deleted\ subvolume\ .*\(id\ ([0-9]+)\) ]]; then
+            wait_for_cleaner "$root" "${BASH_REMATCH[1]}" "$delete_gap" "$cleaner_timeout"
+        fi
+    else
+        say "skipped merged worktree $tree: remove-worktree.sh refused: ${note//$'\n'/; }"
+    fi
+}
+
+# merged_pass <main>: every linked worktree of the repository on a branch (not the main checkout,
+# not detached, locked, prunable or a labd slot) goes through merged_one.
+merged_pass() {
+    local main=$1 line wt= branch= skip= i wts=() branches=() skips=()
+    git -C "$main" rev-parse --verify -q refs/heads/main > /dev/null || {
+        say "merged-worktree pass: $main has no main branch; skipped"
+        return 0
+    }
+    while IFS= read -r line; do
+        case $line in
+            "worktree "*) wt=${line#worktree }; branch=; skip= ;;
+            "branch refs/heads/"*) branch=${line#branch refs/heads/} ;;
+            detached|bare|prunable|"prunable "*) skip=1 ;;
+            locked|"locked "*) skip=locked ;;
+            "")
+                if [[ -n $wt ]]; then
+                    wts+=("$wt"); branches+=("$branch"); skips+=("$skip")
+                fi
+                wt=
+                ;;
+        esac
+    done < <(git -C "$main" worktree list --porcelain 2>/dev/null; echo)
+    for i in "${!wts[@]}"; do
+        wt=${wts[i]}
+        [[ $wt != "$main" && -n ${branches[i]} && -d $wt ]] || continue
+        [[ $wt != "$slots"/* ]] || continue
+        in_tree "$here" "$wt" && continue   # never the tree this sweep runs from
+        if [[ ${skips[i]} == locked ]]; then
+            git -C "$main" merge-base --is-ancestor "refs/heads/${branches[i]}" refs/heads/main 2>/dev/null \
+                && say "kept merged worktree $wt: locked (git worktree lock)"
+            continue
+        fi
+        [[ -z ${skips[i]} ]] || continue
+        merged_one "$main" "$wt" "${branches[i]}"
+    done
+}
+
+if ((merged_on)); then
+    while IFS= read -r repo; do
+        [[ -n $repo ]] && merged_pass "$repo"
+    done < <(merged_repos)
+fi
 for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
     dir=${dir%/}
     slot=
@@ -203,7 +371,7 @@ for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
             say "skipped busy orphan: $dir"
             continue
         fi
-        if ((orphans_done >= max_deletes)); then
+        if ((deletes_done >= max_deletes)); then
             deferred+=("$dir")
             continue
         fi
@@ -212,7 +380,7 @@ for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
             deferred+=("$dir")
             continue
         fi
-        orphans_done=$((orphans_done + 1))
+        deletes_done=$((deletes_done + 1))
         if is_subvol "$dir"; then
             if ((dry)); then
                 say "orphan (tree $owner is gone): would delete subvolume $dir"
@@ -279,8 +447,13 @@ for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
     total=$((total + freed))
     say "live: $deleted $(human "$freed") in $dir"
 done
+if ((${#deferred_trees[@]})); then
+    reason=${stopped:-the cap of $max_deletes deletes per run (SWEEP_MAX_DELETES)}
+    say "deferred to the next run: ${#deferred_trees[@]} merged worktree(s), $reason"
+    for dir in "${deferred_trees[@]}"; do say "  deferred: $dir"; done
+fi
 if ((${#deferred[@]})); then
-    reason=${stopped:-the cap of $max_deletes orphan deletes per run (SWEEP_MAX_DELETES)}
+    reason=${stopped:-the cap of $max_deletes deletes per run (SWEEP_MAX_DELETES)}
     say "deferred to the next run: ${#deferred[@]} target(s), $reason"
     for dir in "${deferred[@]}"; do say "  deferred: $dir"; done
 fi

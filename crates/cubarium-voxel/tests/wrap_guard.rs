@@ -70,8 +70,8 @@ const ALLOWED: &[(&str, usize)] = &[
     // The profile frame the designed parts keep to (the scarp on a torus), the fixed view's
     // own measure, and a test fixture (WRAP-TERRAIN).
     ("crates/cubarium-voxel/src/terrarium.rs", 6),
-    // Input validation only: a command's or a seep's cell checked before it indexes.
-    ("crates/cubarium-voxel/src/water.rs", 6),
+    // Input validation only: a command's, a seep's or the founding stream's spring cell checked before it indexes.
+    ("crates/cubarium-voxel/src/water.rs", 7),
     // Input validation (column queries, edits) and the ring's own sky march (a torus marches
     // in `ray_escapes_torus`).
     ("crates/cubarium-voxel/src/world.rs", 16),

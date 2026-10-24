@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -288,3 +289,146 @@ def test_seed_runs_inside_the_build_slice_when_it_exists(fx):
     env = {k: v for k, v in fx.env.items() if k != "WRYSK_BUILD_SLICE"}
     out = run(SCRIPTS / "seed-target.sh", tree, env=env)
     assert "snapshot of" in out.stdout and "not available" not in out.stderr
+
+
+# ---------------------------------------------------------------- the sweep's merged-worktree pass
+# Rule (sweep-build-cache.sh header): a linked worktree on a branch is removed when its tip is an
+# ancestor of main, it is clean, has no .keep-worktree, has been idle SWEEP_MERGED_MIN_AGE hours
+# (24 by default) and holds no ignored content but caches. The branch itself stays.
+
+HOUR = 3600
+
+
+def commit_at(tree, name, age_h):
+    """Commit a new file in <tree>, dated <age_h> hours ago."""
+    when = f"@{int(time.time() - age_h * HOUR)} +0000"
+    (Path(tree) / f"{name}.txt").write_text(f"{name}\n")
+    env = os.environ | dict(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    run("git", "-C", tree, "add", f"{name}.txt", env=env)
+    run("git", "-C", tree, "commit", "-q", "-m", name, env=env)
+
+
+def age_gitdir(tree, age_h):
+    """Backdate the tree's own HEAD and index, as if git last touched it <age_h> hours ago."""
+    gitdir = Path(git(tree, "rev-parse", "--absolute-git-dir"))
+    stamp = time.time() - age_h * HOUR
+    for name in ("HEAD", "index"):
+        if (gitdir / name).exists():
+            os.utime(gitdir / name, (stamp, stamp))
+
+
+def branch_tree(fx, name, age_h=48, merged=True):
+    """A seeded worktree on branch <name> with one commit <age_h> hours old, merged into main or not."""
+    if not (fx.home / "main").exists():
+        main_target(fx)
+        exclude = fx.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a") as f:
+            f.write("/target\n__pycache__/\n/opencode.json\n/runs/\n/notes.local\n")
+    path = fx.repo / ".claude" / "worktrees" / name
+    git(fx.repo, "worktree", "add", "-q", "-b", name, str(path))
+    seed(fx, path)
+    commit_at(path, name, age_h)
+    if merged:
+        git(fx.repo, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    age_gitdir(path, age_h)
+    return path
+
+
+def sweep(fx, *args, **env):
+    return run(SCRIPTS / "host" / "sweep-build-cache.sh", *args, env=fx.env | env)
+
+
+def branch_exists(fx, name):
+    return run("git", "-C", fx.repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", check=False).returncode == 0
+
+
+def test_sweep_removes_a_merged_clean_idle_worktree_and_keeps_its_branch(fx):
+    tree = branch_tree(fx, "done")
+    # Caches may go with the tree.
+    (tree / "scripts" / "__pycache__").mkdir(parents=True)
+    (tree / "scripts" / "__pycache__" / "x.pyc").write_bytes(b"pyc")
+    (tree / "opencode.json").write_text("{}\n")
+    age_gitdir(tree, 48)
+    out = sweep(fx)
+    assert not tree.exists(), out.stdout
+    assert not (fx.home / "done").exists()          # its target went too
+    assert (fx.home / "main").exists()
+    assert branch_exists(fx, "done")
+    assert "done" not in git(fx.repo, "worktree", "list")
+    assert str(tree) in (fx.base / "state" / "build-sweep.log").read_text()
+
+
+@pytest.mark.parametrize("case", ["unmerged", "dirty", "untracked", "keep", "young", "runs", "other-ignored"])
+def test_sweep_keeps_a_worktree_that_fails_one_rule(fx, case):
+    young = case == "young"
+    tree = branch_tree(fx, case, age_h=1 if young else 48, merged=case != "unmerged")
+    if young:
+        age_gitdir(tree, 48)   # only the tip is young
+    if case == "dirty":
+        (tree / "src.rs").write_text("changed\n")
+    elif case == "untracked":
+        (tree / "scratch.txt").write_text("x\n")
+    elif case == "keep":
+        (tree / ".keep-worktree").touch()
+    elif case == "runs":
+        (tree / "runs" / "study").mkdir(parents=True)
+        (tree / "runs" / "study" / "census.csv").write_text("t,n\n0,1\n")
+    elif case == "other-ignored":
+        (tree / "notes.local").write_text("x\n")
+    out = sweep(fx)
+    assert tree.exists(), out.stdout
+    assert (fx.home / case).exists()
+    if case == "runs":
+        assert "runs/" in out.stdout
+    if case == "keep":
+        assert ".keep-worktree" in out.stdout
+
+
+def test_sweep_keeps_a_fresh_worktree_on_an_old_merged_tip(fx):
+    old = branch_tree(fx, "old")
+    path = fx.repo / ".claude" / "worktrees" / "fresh"
+    git(fx.repo, "worktree", "add", "-q", "-b", "fresh", str(path), "old")   # tip 48 h old, tree new
+    out = sweep(fx)
+    assert path.exists(), out.stdout
+    assert not old.exists(), out.stdout
+
+
+def test_sweep_merged_min_age_is_a_knob(fx):
+    tree = branch_tree(fx, "done", age_h=5)
+    sweep(fx)
+    assert tree.exists()
+    sweep(fx, SWEEP_MERGED_MIN_AGE="4")
+    assert not tree.exists()
+
+
+def test_sweep_merged_pass_can_be_turned_off(fx):
+    tree = branch_tree(fx, "done")
+    sweep(fx, SWEEP_MERGED="0")
+    assert tree.exists()
+
+
+def test_sweep_merged_pass_ignores_detached_trees(fx):
+    branch_tree(fx, "done")
+    detached = worktree(fx, "loose")
+    age_gitdir(detached, 48)
+    sweep(fx)
+    assert detached.exists()
+
+
+def test_sweep_dry_run_lists_merged_worktrees_and_removes_nothing(fx):
+    tree = branch_tree(fx, "done")
+    out = sweep(fx, "--dry-run")
+    assert tree.exists() and (fx.home / "done").exists()
+    assert f"would remove worktree {tree} (branch merged, clean, idle " in out.stdout
+
+
+def test_sweep_merged_removals_share_the_delete_cap(fx):
+    a, b = branch_tree(fx, "a"), branch_tree(fx, "b")
+    gone_target = orphan(fx, "gone")
+    sweep(fx, SWEEP_MAX_DELETES="2")
+    left = [p for p in (a, b, gone_target) if p.exists()]
+    assert len(left) == 1
+    sweep(fx, SWEEP_MAX_DELETES="2")
+    assert not any(p.exists() for p in (a, b, gone_target))
+    assert branch_exists(fx, "a") and branch_exists(fx, "b")

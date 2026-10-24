@@ -114,6 +114,12 @@ keep working. labd's cache is `/build/labd`: reflinks only work within one files
 - **Remove a worktree with `scripts/remove-worktree.sh <worktree> [--force]`**, not a bare
   `git worktree remove`: it deletes the tree's target subvolume at once (`btrfs subvolume
   delete`; the cleaner frees the space in the background). Git has no removal hook.
+- **After merging a branch, the parent removes its worktree at once** with that script, unless
+  it thinks work may continue in the worktree (a follow-up round, an open soak or job reading
+  it, uncommitted work). Say which worktrees were kept and why. Nothing else removes a merged
+  worktree automatically except the sweep's slow backstop below, and every worktree left
+  behind keeps a 5 to 100+ GB target (Wrysk, 2026-10-24: /build filled with 26 merged trees).
+  To protect a worktree from the sweep's merged-tree pass, touch `.keep-worktree` in it.
 - **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
   one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
   `.wrysk-tree` marker names another tree. A
