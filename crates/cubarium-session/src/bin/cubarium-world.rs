@@ -28,6 +28,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Create or inspect an authored dry map.
+    Map {
+        #[command(subcommand)]
+        command: MapAction,
+    },
     /// Found a world and immediately write a whole-world save with meta.json.
     Found {
         /// TOML or JSON WorldSpec: config, size, terrain, climate, seed, sets, empty.
@@ -59,6 +64,29 @@ enum Action {
         #[arg(long)]
         out_prefix: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum MapAction {
+    /// Write a dry map, either flat or generated from a WorldSpec.
+    New {
+        #[arg(long, conflicts_with = "config")]
+        spec: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        flat: bool,
+        #[arg(long, requires = "flat")]
+        ground_m: Option<f64>,
+        #[arg(long, default_value = "Untitled")]
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Read map.json only, without opening terrain.bin.
+    Info { dir: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -271,6 +299,36 @@ fn advance(load: &Path, stops: &[Stop], prefix: &Path, threads: usize) -> Result
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Action::Map { command } => match command {
+            MapAction::Info { dir } => {
+                println!("{}", serde_json::to_string_pretty(&cubarium_voxel::map::read_info(dir)?)?);
+                Ok(())
+            }
+            MapAction::New { spec, config, seed, flat, ground_m, name, out } => {
+                let mut spec = match spec {
+                    Some(path) => read_spec(&path)?,
+                    None => WorldSpec { config, ..WorldSpec::default() },
+                };
+                if seed.is_some() { spec.seed = seed; }
+                let exec = spec.sim_params()?;
+                let mut resolved = exec.resolve_sets(&spec.sets)?;
+                resolved.world.seed = spec.seed.unwrap_or_else(create::random_seed);
+                let world = if flat {
+                    cubarium_voxel::map::flat_blank(resolved.world, ground_m)?
+                } else {
+                    cubarium_voxel_sim::found::draw_dry_terrain(&resolved.world, resolved.world.seed, &|| true)
+                        .map_err(|e| anyhow::anyhow!("map_new: {e:?}"))?
+                };
+                let mut meta = cubarium_voxel::map::MapMeta::new(name, &world);
+                meta.provenance.generator = Some(if flat { "flat".into() } else {
+                    spec.terrain.clone().unwrap_or_else(|| "config".into())
+                });
+                meta.provenance.config_path = spec.config.map(|p| p.display().to_string());
+                cubarium_voxel::map::save_map(&out, &world, &meta, None)?;
+                println!("{}", serde_json::to_string_pretty(&cubarium_voxel::map::read_info(out)?)?);
+                Ok(())
+            }
+        },
         Action::Found {
             spec,
             config,

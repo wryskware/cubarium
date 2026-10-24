@@ -260,8 +260,15 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `command(line: String)` | the console (`p`, `s N`, `speed X`, `r`, `i X Y Z`, …) |
 | `edit(json: Dictionary) -> Variant` | apply a world-edit object or `{"colony": …}` at the next command point (also while paused); waits up to 5 s and returns the JSON reply |
 | `edit_send(json) -> int` | `edit` without the wait (HUD-NONBLOCK): sends the edit now and returns a ticket at once; take the reply on a later frame with `take_reply` |
+| `map_blank(spec: Dictionary) -> int` | `{size: <catalog id>, kind: "flat", ground_m?: float}`; make and install a dry editor map; ticket reply `{ok, map}` or `{error}` |
+| `map_generate(spec: Dictionary) -> int` | `{size: <catalog id>, preset: <terrain preset id>, seed: int}`; dry terrain through the candidate path; ticket reply `{ok, map}` or `{error}` |
+| `map_save(dir: String, name: String, thumb_png: PackedByteArray) -> int` | staged map save with thumbnail; absolute directory; ticket reply `{ok, info}` or `{error}` |
+| `map_load(dir: String) -> int` | validate and install an editor map; ticket reply `{ok, map}` or `{error}` |
+| `map_state() -> Dictionary` | never waits for work: `{state: "none"\|"working"\|"ready"\|"failed", op, progress, label, error, map, dirty}`; `cancel()` cancels pending work before commit |
+| `map_info(dir: String) -> Dictionary` | `map.json` only: `{name, width, height, depth, voxel_m, topology, provenance, format}` or `{error}` |
+| `map_list(root: String) -> Array` | metadata for each subdirectory, never reads terrain; bad entries carry `error`; missing root is empty |
 | `query_send(name, args) -> int` | `query` without the wait: `colony`, `colonist`, `jobs_at` go to the loop now; other reads answer at once; returns a ticket |
-| `take_reply(ticket) -> Dictionary` | never waits: `{state: "pending"}`, then once `{state: "ready", reply}` (a read's refusal as `{error}`), or once `{state: "lost", why}` with `why` `closed`, `replaced` (dropped on close/load/install), `loop_gone`, `no_reply` (nothing within 60 s) or `unknown`; a settled reply nobody takes is forgotten 60 s later (`cubarium_session::replies`) |
+| `take_reply(ticket) -> Dictionary` | never waits: `{state: "pending"}`, then once `{state: "ready", reply}` (a read's refusal as `{error}`), or once `{state: "lost", why}` with `why` `closed`, `replaced` (dropped on close/load/install), `loop_gone`, `no_reply` (an edit/read unanswered within 60 s; long map work uses explicit cancellation) or `unknown`; a settled reply nobody takes is forgotten 60 s later (`cubarium_session::replies`) |
 | `edit({colony: {op: "designate", kind, box, layer, face}})` | `kind`: `fell`, `gather`, `hunt`, `dig`, `dump`; `box`: `{x: [start,length], y: [min,max], z: [min,max]}` in cells, inclusive y/z, canonical wrapped x interval; `layer`: `top` or `slice` (equal y bounds); `face`: axis unit normal. Resolves targets before applying; no targets is a refusal |
 | `edit({colony: {op: "paint", kind, at, radius, animals, stands?, priority?}})` | P1 brush: `fell`, `gather`, `hunt`; `at` is deduplicated picked voxel cells in stroke order; horizontal radius in cells, x wrapped, resolved at each column's top; `animals` retains hunt clicks; `stands` (PICK-STAND) the picked plant stand ids (`free_pick`'s `stand`), which fell and gather take by their own filters (hunt ignores them). A picked cell on or in front of a vine-bearing wall face also joins gather's sites (a vine hangs below its column's top). Smart filters share job checks; one order per stand/animal, one gather order for the sites. Normal dots when absent; dev `instant` skips delivery. Invalid or empty strokes apply nothing |
 | `edit({colony: {op: "priority", id, dots}})` | set an existing order's priority dots within the running world's levels |
@@ -278,6 +285,13 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `take_view() -> Dictionary` | see below |
 | `take_events() -> Array` | life events since the last take: `tick`, `animal`, `kind` (born, meal, kill, injured, died, …) and the kind's fields |
 | `take_notices() -> Array` | console replies; `saved`/`save_failed`/`loaded`/`load_failed` with `path` and `meta` |
+
+Editor maps install atomically with life and water paused, their declared outlet state, and no
+save home. They remain available to the renderer and free camera; `status().running` is false,
+so Continue, autosave and signal-save skip them. Gameplay commands, edits and world saves refuse
+with `editor_map`; use `map_save`. Map replies contain `{name, size, width, height, depth,
+voxel_m, topology, provenance: {generator, seed}}`. Fixed sizes use New World's
+`data/catalog.json` (including `w512`); `custom` needs dimensions and is refused by this API.
 
 Colony edits return `{ok, id, ids, count, error}` from `colony/query.rs`: malformed payloads
 return `ok: false`, `id: null`, `ids: []`, `count: 0` and a reason, with nothing applied. Unknown
