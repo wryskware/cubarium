@@ -121,6 +121,28 @@ pub struct PreRoll {
     pub wettest: Vec<f64>,
 }
 
+impl PreRoll {
+    /// **The pre-roll of standing water, read only** (map editor plan §2): every support
+    /// face and the water it stands under now, for a world whose water has moved since it
+    /// was prepared. Nothing is stepped or poured: [`cubarium_voxel::poured::pour`] is not
+    /// read-only even without rain, since it primes a spring. No settle and no shower are
+    /// reported.
+    pub fn from_standing(world: &World) -> PreRoll {
+        let sites = support_sites(world);
+        let view = world.view();
+        let wettest = sites
+            .iter()
+            .map(|s| view.water_depth_m(i64::from(s.x), s.y, s.z))
+            .collect();
+        PreRoll {
+            settle: Settle::default(),
+            report: PreRollReport::default(),
+            sites,
+            wettest,
+        }
+    }
+}
+
 /// One walkable component's food for one lineage, at seeding.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ComponentFood {
@@ -553,7 +575,7 @@ impl FoundingWatch for () {}
 /// Wall-clock diagnostics kept outside the deterministic founding state.
 pub(crate) struct FoundingClock<'a> {
     watcher: &'a dyn FoundingWatch,
-    started: std::time::Instant,
+    started: std::cell::Cell<std::time::Instant>,
     phase: std::cell::Cell<Option<usize>>,
     since: std::cell::Cell<std::time::Instant>,
     seconds: std::cell::Cell<[f64; 7]>,
@@ -564,7 +586,7 @@ impl<'a> FoundingClock<'a> {
         let started = std::time::Instant::now();
         Self {
             watcher,
-            started,
+            started: std::cell::Cell::new(started),
             phase: std::cell::Cell::new(None),
             since: std::cell::Cell::new(started),
             seconds: std::cell::Cell::new([0.0; 7]),
@@ -603,8 +625,18 @@ impl<'a> FoundingClock<'a> {
             s[4],
             s[5],
             s[6],
-            self.started.elapsed().as_secs_f64()
+            self.started.get().elapsed().as_secs_f64()
         );
+    }
+
+    /// Start the clock again from now, every phase at zero: a founding's clock is created
+    /// before its water stage, and starts when the first placement try is announced.
+    pub(crate) fn restart(&self) {
+        let now = std::time::Instant::now();
+        self.started.set(now);
+        self.since.set(now);
+        self.phase.set(None);
+        self.seconds.set([0.0; 7]);
     }
 }
 
