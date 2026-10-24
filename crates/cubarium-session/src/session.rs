@@ -45,7 +45,9 @@ use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 
 #[path = "map_session.rs"]
 mod map_session;
-use map_session::{Editor, EditorInstall};
+use map_session::{Editor, EditorInstall, EditorSnapshot};
+#[path = "map_water.rs"]
+pub(crate) mod map_water;
 
 /// How a session runs.
 #[derive(Clone, Debug)]
@@ -222,6 +224,9 @@ enum ToSim {
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// Map editor 2: the editor world as it stands at this command point
+    /// ([`map_session::EditorSnapshot`]).
+    EditorSnapshot(Sender<Result<EditorSnapshot, String>>),
 }
 
 /// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
@@ -1593,6 +1598,7 @@ impl ToSim {
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::EditorSnapshot(..) => "an editor snapshot",
         }
     }
 }
@@ -1886,6 +1892,9 @@ impl Loop {
                 self.store_status();
             }
             ToSim::Edit(cmd, reply) => self.edit(&cmd, reply),
+            ToSim::EditorSnapshot(reply) => {
+                let _ = reply.send(self.editor_snapshot());
+            }
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run

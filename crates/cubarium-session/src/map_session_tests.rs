@@ -99,6 +99,11 @@ fn editor_install_pauses_both_clocks_keeps_outlet_and_has_no_home() {
     }
 }
 
+/// The editor world as it stands at a loop command point.
+fn editor_world(s: &Session) -> World {
+    take_snapshot(&s.to_sim).expect("an editor snapshot").world
+}
+
 #[test]
 fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     let s = session();
@@ -112,12 +117,7 @@ fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     assert_eq!(made["map"]["size"], "terrarium");
     assert!(s.status().paused);
     assert!(s.home().is_none());
-    let before = lock(&s.editor)
-        .current
-        .as_ref()
-        .unwrap()
-        .world
-        .terrain_hash();
+    let before = editor_world(&s).terrain_hash();
     let png = b"thumbnail bytes are passed through unchanged";
     let saved = reply(&s, s.map_save(&scratch.map(), "Flat specimen", png)).unwrap();
     assert_eq!(saved["info"]["name"], "Flat specimen");
@@ -125,25 +125,8 @@ fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     assert_eq!(s.map_state()["dirty"], false);
     let loaded = reply(&s, s.map_load(&scratch.map())).unwrap();
     assert_eq!(loaded["map"]["name"], "Flat specimen");
-    assert_eq!(
-        lock(&s.editor)
-            .current
-            .as_ref()
-            .unwrap()
-            .world
-            .terrain_hash(),
-        before
-    );
-    assert_eq!(
-        lock(&s.editor)
-            .current
-            .as_ref()
-            .unwrap()
-            .world
-            .view()
-            .total_water_m3(),
-        0.0
-    );
+    assert_eq!(editor_world(&s).terrain_hash(), before);
+    assert_eq!(editor_world(&s).view().total_water_m3(), 0.0);
     assert!(s.status().paused && !s.status().running);
     assert!(s.home().is_none());
 }
@@ -157,9 +140,9 @@ fn map_generate_uses_dry_candidate_and_installs_no_water() {
     )
     .unwrap();
     assert_eq!(made["ok"], true);
+    assert_eq!(editor_world(&s).view().total_water_m3(), 0.0);
     let e = lock(&s.editor);
     let current = e.current.as_ref().unwrap();
-    assert_eq!(current.world.view().total_water_m3(), 0.0);
     assert_eq!(current.meta.provenance.seed, Some(7));
     assert_eq!(
         current.meta.provenance.generator.as_deref(),
