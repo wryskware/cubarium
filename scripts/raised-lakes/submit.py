@@ -10,9 +10,10 @@ p = argparse.ArgumentParser()
 p.add_argument("commit")
 p.add_argument("--write-only", action="store_true")
 p.add_argument("--only", default="checks,probe,parity")
+p.add_argument("--out", type=Path, default=Path("/home/wrysk/wryskware/cubarium/runs/raised-lakes-2026-10-23"))
 a = p.parse_args()
 work = Path(__file__).resolve().parents[2]
-root = Path("/home/wrysk/wryskware/cubarium/runs/raised-lakes-2026-10-23")
+root = a.out.resolve()
 sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", a.commit + "^{commit}"], text=True).strip()
 shape = {
     "checks": dict(threads=4, mem_gb=20, est_h=0.75, timeout_h=3, quick=True, priority=10),
@@ -30,7 +31,7 @@ for name in a.only.split(","):
         "cwd": str(work),
         "done_marker": "DONE",
         "retries": 0,
-        "name": f"raised-lakes-{name}-{sha[:8]}",
+        "name": f"{root.name}-{name}-{sha[:8]}",
         "out": str(root / name),
         "argv": ["bash", str(work / "scripts/raised-lakes/run.sh"), name, sha, "{out}", "{lab}/snaprun.py", "/build/labd"],
         **shape[name],

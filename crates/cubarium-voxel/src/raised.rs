@@ -38,7 +38,7 @@ use crate::World;
 #[serde(default, deny_unknown_fields)]
 pub struct RaisedLake {
     /// A void cell inside the bowl, `[x, y, z]` (it may stand above the floor: the lake is
-    /// found from the floor it falls to).
+    /// found from the lowest connected floor beneath that column).
     pub at: [u32; 3],
     /// The water stands in the rows below this one, never past the bowl's spill. A generator
     /// filling its bowl to the lip names the world's height (or the spill's row).
@@ -52,7 +52,12 @@ pub struct RaisedLake {
 
 impl Default for RaisedLake {
     fn default() -> RaisedLake {
-        RaisedLake { at: [0, 0, 0], level_y: 0, sealed: true, feed_m3_per_s: 0.0 }
+        RaisedLake {
+            at: [0, 0, 0],
+            level_y: 0,
+            sealed: true,
+            feed_m3_per_s: 0.0,
+        }
     }
 }
 
@@ -83,15 +88,16 @@ pub struct Extent {
 /// structural bound, not a knob.
 const MAX_LAYERS: usize = 4;
 
-/// **The lake's extent**: from its declared cell the water falls to a floor, and the lake is
-/// that floor's void grown a row at a time — every void cell joined to it face by face below
+/// **The lake's extent**: from its declared column, find the lowest floor connected at or
+/// below its own floor (a shelf may lead down into the same bowl). Grow that void a row at a time,
+/// every void cell joined to it face by face below
 /// the row reached — until it reaches the declared level or a row at which it would reach
 /// ground lower than its floor (the spill: it holds the rows below that one). `None` if the
 /// cell is solid or outside the world, or the lake would outgrow [`MAX_LAYERS`].
 pub fn extent(world: &World, lake: &RaisedLake) -> Option<Extent> {
     let c = world.config();
     let (x, y, z) = lake.cell();
-    if y >= c.height {
+    if x >= c.width || y >= c.height || z >= c.depth {
         return None;
     }
     let plane = c.width as usize * c.depth as usize;
@@ -103,7 +109,6 @@ pub fn extent(world: &World, lake: &RaisedLake) -> Option<Extent> {
     while floor >= plane && !solid(floor - plane) {
         floor -= plane;
     }
-    let floor_y = (floor / plane) as u32;
     let top = lake.level_y.min(c.height);
     let mut cells: Vec<usize> = Vec::new();
     let mut seen: FxHashSet<usize> = FxHashSet::default();
@@ -123,6 +128,26 @@ pub fn extent(world: &World, lake: &RaisedLake) -> Option<Extent> {
             (y + 1 < c.height).then(|| i + plane),
         ]
     };
+    // Discover the whole space under the column's floor before calling a descent a spill.
+    // Starting on a shelf must find the deep end, while raising an established lake to a
+    // lower basin still counts as spilling. Pick a stable lowest cell regardless of seed.
+    let column_floor = floor;
+    let ceiling = floor / plane;
+    seen.insert(floor);
+    queue.push(floor);
+    while let Some(i) = queue.pop() {
+        floor = floor.min(i);
+        for j in neighbours(i).into_iter().flatten() {
+            if j / plane <= ceiling && !solid(j) && seen.insert(j) {
+                if seen.len() > cap {
+                    return None;
+                }
+                queue.push(j);
+            }
+        }
+    }
+    let floor_y = (floor / plane) as u32;
+    seen.clear();
     above[floor_y as usize].push(floor);
     let mut level = floor_y;
     while level < top {
@@ -161,19 +186,85 @@ pub fn extent(world: &World, lake: &RaisedLake) -> Option<Extent> {
         }
         if spilled {
             cells.truncate(kept);
-            return Some(Extent { cells, floor_y, level_y: level, spill_y: Some(level) });
+            // A seed over a rim or slope must not declare the lake it drains into.
+            if !cells.contains(&column_floor) {
+                return None;
+            }
+            return Some(Extent {
+                cells,
+                floor_y,
+                level_y: level,
+                spill_y: Some(level),
+            });
         }
         if cells.len() > cap {
             return None;
         }
         level += 1;
     }
-    Some(Extent { cells, floor_y, level_y: level, spill_y: None })
+    Some(Extent {
+        cells,
+        floor_y,
+        level_y: level,
+        spill_y: None,
+    })
+}
+
+/// The same refusal checks for a generator's declaration and a config's declaration.
+pub(crate) fn checked_extent(world: &World, lake: &RaisedLake) -> anyhow::Result<Extent> {
+    anyhow::ensure!(
+        lake.feed_m3_per_s.is_finite() && lake.feed_m3_per_s >= 0.0,
+        "a raised lake's feed is {} m3/s",
+        lake.feed_m3_per_s
+    );
+    let e = extent(world, lake).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no raised lake at {:?}: solid, outside the world, or no bowl under its level",
+            lake.at
+        )
+    })?;
+    anyhow::ensure!(
+        !e.cells.is_empty(),
+        "a raised lake at {:?} with its level {} at or under its floor {}",
+        lake.at,
+        lake.level_y,
+        e.floor_y
+    );
+    let c = world.config();
+    // Generators declare before the initial aquifer is installed; live callers use its
+    // current head. A recipe may request a higher founding table than the base config.
+    let table_m = world
+        .aquifer_head_m()
+        .max(c.initial_aquifer_head_m)
+        .max(c.landform.water().map_or(0.0, |w| w.aquifer_head_m));
+    let floor_m = f64::from(e.floor_y) * c.voxel_m;
+    anyhow::ensure!(
+        floor_m >= table_m,
+        "raised lake at {:?} has floor {floor_m} m below the shared water table {table_m} m",
+        lake.at
+    );
+    Ok(e)
+}
+
+/// Check declarations once their terrain exists, before founding can silently skip one.
+pub(crate) fn validate_declarations(world: &mut World) -> anyhow::Result<()> {
+    for k in 0..world.config.raised_lakes.len() {
+        let lake = world.config.raised_lakes[k];
+        let e = checked_extent(world, &lake)
+            .map_err(|err| anyhow::anyhow!("world.raised_lakes[{k}] at {:?}: {err}", lake.at))?;
+        world.config.raised_lakes[k].level_y = e.level_y;
+    }
+    Ok(())
 }
 
 /// Every declared lake's extent now, in declaration order (`None` where [`extent`] found none).
 pub fn extents(world: &World) -> Vec<Option<Extent>> {
-    world.config().raised_lakes.iter().map(|l| extent(world, l)).collect()
+    world
+        .config()
+        .raised_lakes
+        .iter()
+        .map(|l| extent(world, l))
+        .collect()
 }
 
 /// **Founding it full**: each declared lake raised to its level out of `budget`, lake by lake
@@ -189,8 +280,15 @@ pub(crate) fn fill(world: &mut World, budget: f64) -> f64 {
         let mut k = 0;
         while k < cells.len() && rest > 0.0 {
             let y = world.config().coords(cells[k]).1;
-            let end = cells[k..].iter().position(|&i| world.config().coords(i).1 != y).map_or(cells.len(), |n| k + n);
-            let room: f64 = cells[k..end].iter().map(|&i| (1.0 - world.free[i]).max(0.0)).sum::<f64>() * vol;
+            let end = cells[k..]
+                .iter()
+                .position(|&i| world.config().coords(i).1 != y)
+                .map_or(cells.len(), |n| k + n);
+            let room: f64 = cells[k..end]
+                .iter()
+                .map(|&i| (1.0 - world.free[i]).max(0.0))
+                .sum::<f64>()
+                * vol;
             if room > 0.0 {
                 let share = (rest / room).min(1.0);
                 for &i in &cells[k..end] {
@@ -249,7 +347,11 @@ impl Seal {
             for i in e.cells {
                 let (col, y) = (i % plane, (i / plane) as u16);
                 let r = &mut self.cols[col];
-                *r = if r.0 > r.1 { (y, y) } else { (r.0.min(y), r.1.max(y)) };
+                *r = if r.0 > r.1 {
+                    (y, y)
+                } else {
+                    (r.0.min(y), r.1.max(y))
+                };
             }
         }
         self
@@ -258,7 +360,8 @@ impl Seal {
     /// Whether free water in row `y` of column `col` stands on a sealed bed.
     #[inline]
     pub(crate) fn holds(cols: &[(u16, u16)], col: usize, y: usize) -> bool {
-        cols.get(col).is_some_and(|&(lo, hi)| (usize::from(lo)..=usize::from(hi)).contains(&y))
+        cols.get(col)
+            .is_some_and(|&(lo, hi)| (usize::from(lo)..=usize::from(hi)).contains(&y))
     }
 }
 

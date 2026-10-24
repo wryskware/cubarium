@@ -1750,6 +1750,8 @@ impl World {
         } else {
             0.0
         };
+        crate::raised::validate_declarations(&mut world)
+            .expect("World::new needs valid raised lakes on the generated terrain");
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
@@ -1760,6 +1762,8 @@ impl World {
         stage.next("hydrate");
         if let Some(water) = world.config.landform.water().copied() {
             crate::hydrate::hydrate(&mut world, &water);
+            crate::raised::validate_declarations(&mut world)
+                .expect("World::new needs raised lakes above the founded water table");
             world.ledger = Ledger::default();
         }
         stage.next("ledger_and_weather");
@@ -1830,6 +1834,8 @@ impl World {
         world.ledger.initial_stored = world.view().stored_m3();
         world.ledger.initial_atmosphere = world.atmosphere_m3;
         world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        crate::raised::validate_declarations(&mut world)
+            .expect("World::empty needs valid raised lakes on its bedrock floor");
         world.rebuild_active_sets();
         world
     }
@@ -1898,16 +1904,10 @@ impl World {
     /// spring and its lake's datum. The declared level is cut to the bowl's spill and stored
     /// so; what the lake covers now is returned. Refused for a cell outside the world or in
     /// rock, a level at or under the bowl's floor, a lake that would outgrow four layers of the
-    /// world (low ground with no spill under its level, not a raised lake), or a negative feed.
+    /// world (low ground with no spill under its level, not a raised lake), a floor below
+    /// the shared water table, or a negative or nonfinite feed.
     pub fn declare_raised_lake(&mut self, lake: crate::raised::RaisedLake) -> anyhow::Result<crate::raised::Extent> {
-        anyhow::ensure!(
-            lake.feed_m3_per_s.is_finite() && lake.feed_m3_per_s >= 0.0,
-            "a raised lake's feed is {} m3/s",
-            lake.feed_m3_per_s
-        );
-        let e = crate::raised::extent(self, &lake)
-            .ok_or_else(|| anyhow::anyhow!("no raised lake at {:?}: solid, outside the world, or no spill under its level", lake.at))?;
-        anyhow::ensure!(!e.cells.is_empty(), "a raised lake at {:?} with its level {} at or under its floor {}", lake.at, lake.level_y, e.floor_y);
+        let e = crate::raised::checked_extent(self, &lake)?;
         self.config.raised_lakes.push(crate::raised::RaisedLake { level_y: e.level_y, ..lake });
         Ok(e)
     }
