@@ -124,22 +124,34 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
         b.cells.iter().any(|&i| i >= plane && w.material[i - plane] == crate::Material::Soil)
     };
 
-    // The lake's top. At rest it stands **in its sill's row** — the outlet passes only what
-    // tops the sill, so the stream's inflow keeps the row part full (`terrarium` seed 1
-    // founded stepped with its surface in row 17 over a sill at 17, `hydrate` pours it to
-    // 15) — or, for a lake joined to the aquifer, at the row it is named for, the same way.
-    // With neither, the highest standing water in the rimless basins. A lake the aquifer
-    // feeds through its floor (a spring, a floor drain) rises to the water table. A world
-    // with none of these has no lake to flood anything.
+    // The lake's top. Under an **outlet** it stands **in its sill's row** — the outlet
+    // passes only what tops the sill, so the stream's inflow keeps the row part full
+    // (`terrarium` seed 1 founded stepped with its surface in row 17 over a sill at 17,
+    // `hydrate` pours it to 15). A lake its generator names by a **datum** instead (joined
+    // to the aquifer through its floor, no outlet: the terrarium and the planned maps) has
+    // no sill for inflow to stand over: `hydrate` pours it to the rows under `datum - 1`
+    // and raises the water table to that surface, which holds it there (REED-HABITAT,
+    // 2026-10-23: the wide strip seed 1 founded with its surface at row 11.0 under a datum
+    // of 12 and stood 10.85 to 11.0 for thirty live minutes; mapping it through row 12,
+    // as the outlet rule does, stood its shallows 0.34 m deeper than the water ever came
+    // and left the reeds 601 of the 1285 lake-margin faces the stepped founding offers).
+    // (Not the highest standing water in the rimless basins too: on a generated world that
+    // reads a film on a high ledge, row 74 on that strip.) With neither datum nor outlet,
+    // that reading. A lake the aquifer feeds through its floor (a spring, a floor drain)
+    // rises to the water table. A world with none of these has no lake to flood anything.
     let min_fill = c.landform.water().map_or(crate::recipe::Water::DRY.pool_min_fill, |w| w.pool_min_fill);
     let fed_from_below = (world.spring_cell.is_some() && c.spring_k_m2_per_s > 0.0) || connected;
     let table_top = fed_from_below.then(|| (c.aquifer_head_m(world.aquifer_m3) / v).floor().max(0.0) as u32);
-    let datum_top = level.map(|l| l + 1);
     let wet_top = || {
         list.iter()
             .filter(|b| !perched(b))
             .filter_map(|b| b.cells.iter().filter(|&&i| world.free[i] >= min_fill).map(|&i| c.coords(i).1 + 1).max())
             .max()
+    };
+    let datum_top = match (world.lake_datum_y, world.outlet_cell) {
+        (Some(datum), _) => Some(datum.saturating_sub(1)),
+        (None, Some((_, sill, _))) => Some(sill + 1),
+        (None, None) => None,
     };
     let lake_top_y = [datum_top.or_else(wet_top), table_top].into_iter().flatten().max();
 
@@ -587,6 +599,115 @@ mod tests {
             assert_eq!(got.wettest[k], want, "face {f:?}");
         }
         assert_eq!(got.stream_faces, on.len());
+    }
+
+    /// A ring 24 x 12 x 2 at 0.25 m whose lake its generator names by a **datum** (row 6),
+    /// with no outlet, joined to the aquifer through a floor drain: the terrarium's and the
+    /// planned maps' kind of lake. Rock floor to row 1; a wall at `x = 0..=1` to row 8; the
+    /// lake's bowl shelves up from its floor in steps (`x = 2..=4` on row 1, `5..=6` on row
+    /// 2, `7..=8` on row 3, `9..=10` on row 4) to the land, `x = 11..=23` to row 6. Hydrated
+    /// as a fresh world is; no rain, no evaporation, an empty sky; a 0.1 m flood margin.
+    fn datum_lake() -> World {
+        let cfg = Config {
+            width: 24,
+            height: 12,
+            depth: 2,
+            voxel_m: V,
+            closed_water_budget: false,
+            initial_atmosphere_m3: 0.0,
+            rain_m_per_s: 0.0,
+            evaporation_m_per_s: 0.0,
+            founding: Founding { flood_margin_m: 0.1, ..Founding::default() },
+            ..Config::default()
+        };
+        let mut w = World::empty(cfg);
+        for x in 0..24i64 {
+            let top = match x {
+                0..=1 => 8,
+                2..=4 => 1,
+                5..=6 => 2,
+                7..=8 => 3,
+                9..=10 => 4,
+                _ => 6,
+            };
+            for z in 0..2 {
+                for y in 0..=top {
+                    w.apply(Command::SetMaterial { x, y, z, material: Material::Rock });
+                }
+            }
+        }
+        w.lake_drain = vec![(3, 2, 0), (3, 2, 1)];
+        w.lake_datum_y = Some(6);
+        crate::hydrate::hydrate(&mut w, &crate::recipe::Water { inventory_m: 1.0, ..crate::recipe::Water::DRY });
+        w.rebuild_active_sets();
+        w
+    }
+
+    /// The support faces of [`datum_lake`]: every column's top solid, both depths.
+    fn datum_lake_faces(w: &World) -> Vec<(u32, u32, u32)> {
+        let view = w.view();
+        let mut faces = Vec::new();
+        for z in 0..2 {
+            for x in 0..24 {
+                let y = (0..12).rev().find(|&y| view.material_at(x, y, z).is_solid()).unwrap();
+                faces.push((x as u32, y, z));
+            }
+        }
+        faces
+    }
+
+    /// **A lake named by its datum is mapped where it was founded** (REED-HABITAT). It has no
+    /// outlet, so no sill for the inflow to stand over; the water table `hydrate` raises to
+    /// its surface holds it there. Each face under it stands, on the map, under the water the
+    /// founded world holds there plus the margin; the shelf just over its surface under the
+    /// margin alone; the land under nothing. (Mapped through the datum's row, as an outlet's
+    /// lake through its sill's, its shallows would stand rows deeper than the water does.)
+    #[test]
+    fn a_datum_lake_is_mapped_at_its_founded_surface_plus_the_margin() {
+        let mut w = datum_lake();
+        let margin = w.config().founding.flood_margin_m;
+        let wet = [(3u32, 1u32, 0u32), (5, 2, 1), (7, 3, 0)];
+        let shore = (9, 4, 0);
+        let land = (15, 6, 1);
+        let depth = |w: &World, (x, y, z): (u32, u32, u32)| w.view().water_depth_m(i64::from(x), y, z);
+        let founded: Vec<f64> = wet.iter().map(|&f| depth(&w, f)).collect();
+        // The fixture is the case in question: a lake of whole rows, its surface under the
+        // datum's row (row 5 dry over the deepest floor), shelving to a dry shore.
+        for (k, &d) in founded.iter().enumerate() {
+            assert!(d > 0.0 && (d / V).fract().abs() < 1e-9, "face {:?} under {d} m", wet[k]);
+        }
+        assert!(founded[0] > founded[1] && founded[1] > founded[2], "{founded:?}");
+        assert_eq!(depth(&w, shore), 0.0);
+        assert_eq!(w.view().free_at(3, 5, 0), 0.0, "the lake is founded under its datum's row");
+        let faces: Vec<_> = wet.iter().copied().chain([shore, land]).collect();
+        let got = pour(&mut w, false, &faces);
+        for (k, &d) in founded.iter().enumerate() {
+            assert!((got.wettest[k] - (d + margin)).abs() < 1e-9, "face {:?}: map {} for {d} m of lake", wet[k], got.wettest[k]);
+        }
+        assert!((got.wettest[3] - margin).abs() < 1e-9, "the shore: {}", got.wettest[3]);
+        assert_eq!(got.wettest[4], 0.0, "the land");
+    }
+
+    /// ...and the live water never stands deeper than that map: over five minutes of the
+    /// world's own solver after founding, no face of [`datum_lake`] stood under more water
+    /// than its flood map said.
+    #[test]
+    fn a_datum_lake_never_stands_deeper_than_its_flood_map() {
+        let mut w = datum_lake();
+        let faces = datum_lake_faces(&w);
+        let map = pour(&mut w, false, &faces).wettest;
+        let mut deepest = vec![0.0f64; faces.len()];
+        for _ in 0..5 * 60 * crate::TICK_HZ {
+            w.step();
+            let view = w.view();
+            for (d, &(x, y, z)) in deepest.iter_mut().zip(&faces) {
+                *d = d.max(view.water_depth_m(i64::from(x), y, z));
+            }
+        }
+        assert!(deepest.iter().any(|&d| d > 0.0), "the lake is still there");
+        for (k, f) in faces.iter().enumerate() {
+            assert!(deepest[k] <= map[k] + 1e-9, "face {f:?} stood under {} m, the map said {}", deepest[k], map[k]);
+        }
     }
 }
 
