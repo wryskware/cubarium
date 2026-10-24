@@ -198,15 +198,23 @@ the job id. It never waits on the job. The bar (≤ 20 ms quiet tick, ≤ 50 ms 
   - `place_life_judged` with `None` places nothing.
   - With `Authored`, it applies the entries through the real checks, and places no others in checkpoint 2.
   - `found_map` follows the map's `mode`: `none` → `None`, `automatic` → `Automatic`, `authored` → `Authored`.
-    Refusals are reported by name (plan §6.3).
+    Refusals are reported by name (plan §6.3). *(LIFE, from the code:)* a map with no `population_intent` (every 1a
+    map) founds `Automatic`, as 1b's New world does; a `P#` that does not match is `MapRefusal::Population`.
+  - *(LIFE, from the code:)* the acceptance verdict judges `Automatic` only. `Authored` is always `Founded`: its
+    refused entries are in `FoundedTerrain::refused` and `found_map`'s warnings, and the acceptance check on what was
+    placed is in `seeded.acceptance` (Wrysk's call 1: checks flag problems, never refuse).
 - `intent::PopulationIntent` (the schema is in §4) with these functions:
   - `freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) -> PopulationIntent` writes every stand,
     cover patch, body, clutch and pack den as entries with new editor IDs, and writes everything no edit op can place
     as `extras`.
-  - `apply(world: &World, layers: &LayerConfig, intent: &PopulationIntent, watcher: &dyn FoundingWatch) -> Applied
-    { world, flora, fauna, ids: BTreeMap<u64, RuntimeId>, refused: Vec<Refusal { id: u64, kind: &'static str,
-    reason: String }>, approximate: usize }` places each entry through `place_plant`, `place_body` or `paint`.
-    - Dens go first, each as a `Group::New` placement. Members follow with `Group::Join(<runtime pack>)`.
+  - `apply(world: World, layers: &LayerConfig, intent: &PopulationIntent, watcher: &dyn FoundingWatch) ->
+    Result<Applied, Cancelled>` with `Applied { world, flora, fauna, ids: BTreeMap<u64, RuntimeId>, refused:
+    Vec<Refusal { id: u64, kind: &'static str, reason: String }>, approximate: usize }` places each entry through
+    `place_plant`, `place_body` or `paint`. *(LIFE, from the code: the world is moved in and handed back, so a w512
+    re-apply does not clone 268 MB; a stop from the watcher is `Err(Cancelled)`.)*
+    - Plants and cover go first (bodies and eggs read them). Then dens, each as a `Group::New` placement of an adult
+      member of its pack, moved on to its own spot after. Members follow with `Group::Join(<runtime pack>)`, then
+      eggs, then riders (they need their hosts). A den with no adult member is refused, and so are its members.
     - Refused entries **stay** in the intent.
     - `approximate` counts the entries placed at the nearest stage the edit API offers.
   - `digest(intent: &PopulationIntent) -> String` is `P#` (§4).

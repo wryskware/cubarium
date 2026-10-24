@@ -1,0 +1,191 @@
+//! MAP-LIFE's own checks on population intent (contract §2): freeze then apply keeps the
+//! entries, refusals stay in the intent, `P#` ignores entry order, and parse refuses by name.
+//! A small hand-built world; no tuned number is asserted.
+
+use super::*;
+use cubarium_voxel::{Command as WorldCommand, Config, Material};
+use cubarium_voxel_fauna::FaunaConfig;
+use cubarium_voxel_flora::FloraConfig;
+
+const W: u32 = 64;
+const H: u32 = 24;
+const D: u32 = 32;
+const V: f64 = 0.25;
+
+/// A soil plain (support at y = 2) with a low rock roof at `y 6..=7` over `x 8..=15, z 8..=15`.
+fn world() -> World {
+    let mut w = World::empty(Config { width: W, height: H, depth: D, voxel_m: V, ..Config::default() });
+    for z in 0..D {
+        for x in 0..i64::from(W) {
+            for y in 1..=2 {
+                w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+            if (8..=15).contains(&x) && (8..=15).contains(&z) {
+                for y in 6..=7 {
+                    w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Rock });
+                }
+            }
+        }
+    }
+    w
+}
+
+fn layers() -> LayerConfig {
+    LayerConfig { flora: FloraConfig::for_voxel_size(V), fauna: FaunaConfig::default() }
+}
+
+fn adult() -> BodySpec {
+    BodySpec { stage: BodyStage::Adult, fullness: Some(0.8), stomach: None, group: Group::Auto, heading_rad: 0.5 }
+}
+
+/// A world with a pack (den, breeder, a second adult, a pup), a lone browser and two plants.
+fn populated() -> (World, Flora, Fauna) {
+    let world = world();
+    let (mut flora, mut fauna) = layers().layers();
+    {
+        let mut e = Edit::new(&world, &mut flora, &mut fauna);
+        e.place_plant(Species::Bloomcrown, At::Column { x: 40, z: 6 }, PlantStage::Mature).unwrap();
+        e.place_plant(Species::Bloomcrown, At::Column { x: 44, z: 6 }, PlantStage::Seedling).unwrap();
+        e.place_animal(Founder::Chorister, At::Column { x: 30, z: 20 }, BodySpec { group: Group::New, ..adult() }).unwrap();
+        e.place_animal(Founder::Chorister, At::Column { x: 33, z: 20 }, adult()).unwrap();
+        e.place_animal(Founder::Chorister, At::Column { x: 31, z: 22 }, BodySpec { stage: BodyStage::Juvenile, ..adult() })
+            .unwrap();
+        e.place_animal(Founder::Browser, At::Column { x: 50, z: 26 }, adult()).unwrap();
+    }
+    (world, flora, fauna)
+}
+
+fn bodies_of(fauna: &Fauna, f: Founder) -> usize {
+    fauna.view().animals.iter().filter(|a| a.founder == Some(f)).count()
+}
+
+#[test]
+fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
+    let (world, flora, fauna) = populated();
+    let mut next = 0;
+    let mut intent = freeze(&world, &flora, &fauna, &mut next);
+    assert_eq!(intent.mode, Mode::Authored);
+    assert_eq!(intent.dens.len(), fauna.packs().len());
+    assert_eq!(intent.animals.len(), fauna.view().animals.len());
+    assert_eq!(intent.plants.len(), flora.view().stands.len());
+    // Editor ids are positive, distinct and below next_id.
+    let mut all: Vec<u64> = intent.dens.iter().map(|d| d.id).chain(intent.animals.iter().map(|a| a.id))
+        .chain(intent.plants.iter().map(|p| p.id)).chain(intent.extras.iter().map(|x| x.id)).collect();
+    let n = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), n);
+    assert!(all.iter().all(|&id| id > 0 && id < next));
+    assert_eq!(next, intent.next_id, "freeze leaves next_id where the counter is");
+    let members: Vec<_> = intent.animals.iter().filter(|a| a.pack.is_some()).collect();
+    assert_eq!(members.len(), 3, "the pack's three members name its den");
+
+    // An entry no check takes: a plant on the bare rock roof.
+    let bad = intent.next_id;
+    intent.next_id += 1;
+    intent.plants.push(PlantEntry { id: bad, species: "bloomcrown".into(), face: [12, 7, 12], stage: PlantStage::Seedling, wood_frac: None });
+    let before = intent.clone();
+
+    let applied = apply(world.clone(), &layers(), &intent, &()).expect("unwatched");
+    assert_eq!(intent, before, "apply never edits the intent: refused entries stay");
+    assert_eq!(applied.refused.len(), 1, "{:?}", applied.refused);
+    assert_eq!((applied.refused[0].id, applied.refused[0].kind), (bad, "plant"));
+    assert!(!applied.refused[0].reason.is_empty());
+    assert!(!applied.ids.contains_key(&bad));
+    assert_eq!(applied.ids.len() + applied.refused.len(), intent.placeable(), "each entry placed or refused");
+    assert!(applied.terrain_hash_unchanged(&world));
+
+    // The same life again: counts by kind, lineage and pack.
+    assert_eq!(applied.flora.view().stands.len(), flora.view().stands.len());
+    for f in [Founder::Chorister, Founder::Browser] {
+        assert_eq!(bodies_of(&applied.fauna, f), bodies_of(&fauna, f), "{}", f.name());
+    }
+    assert_eq!(applied.fauna.packs().len(), 1);
+    let pack = applied.fauna.packs()[0].id;
+    assert_eq!(applied.fauna.view().animals.iter().filter(|a| a.pack.map(|m| m.pack) == Some(pack)).count(), 3);
+    assert_eq!(applied.fauna.packs()[0].den, fauna.packs()[0].den, "the den is where it was");
+    let mut again = 0;
+    let refrozen = freeze(&applied.world, &applied.flora, &applied.fauna, &mut again);
+    assert_eq!(refrozen.entries(), before.entries().with_plants(before.plants.len() - 1));
+    assert!(applied.approximate >= 1, "the pup is placed at the juvenile stage");
+}
+
+#[test]
+fn a_member_whose_den_is_refused_is_refused_too() {
+    let (world, flora, fauna) = populated();
+    let mut next = 1;
+    let mut intent = freeze(&world, &flora, &fauna, &mut next);
+    intent.dens[0].face = [12, H + 4, 12]; // above the world: no face to stand on
+    let applied = apply(world, &layers(), &intent, &()).unwrap();
+    let den = intent.dens[0].id;
+    assert!(applied.refused.iter().any(|r| r.id == den && r.kind == "den"));
+    for m in intent.animals.iter().filter(|a| a.pack == Some(den)) {
+        assert!(applied.refused.iter().any(|r| r.id == m.id), "member {} refused", m.id);
+    }
+    assert!(applied.fauna.packs().is_empty());
+}
+
+#[test]
+fn a_stopped_apply_is_cancelled() {
+    struct Stop;
+    impl FoundingWatch for Stop {
+        fn go_on(&self) -> bool {
+            false
+        }
+    }
+    let (world, flora, fauna) = populated();
+    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    assert!(apply(world, &layers(), &intent, &Stop).is_err());
+}
+
+#[test]
+fn the_digest_ignores_entry_order_and_sees_every_change() {
+    let (world, flora, fauna) = populated();
+    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    let mut shuffled = intent.clone();
+    shuffled.animals.reverse();
+    shuffled.plants.reverse();
+    assert_eq!(digest(&intent), digest(&shuffled));
+    let d = digest(&intent);
+    assert_eq!(d.len(), 64);
+    assert!(d.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    let mut moved = intent.clone();
+    moved.plants[0].face[0] += 1;
+    assert_ne!(digest(&moved), d);
+    let mut mode = intent.clone();
+    mode.mode = Mode::Automatic;
+    assert_ne!(digest(&mode), d);
+}
+
+#[test]
+fn parse_round_trips_and_refuses_by_name() {
+    let (world, flora, fauna) = populated();
+    let intent = freeze(&world, &flora, &fauna, &mut 1);
+    let value = serde_json::to_value(&intent).unwrap();
+    assert_eq!(parse(&value).unwrap(), intent);
+    assert_eq!(value["animals"][0]["at"]["face"].as_array().map(Vec::len), Some(3));
+    let refuse = |edit: &dyn Fn(&mut serde_json::Value), word: &str| {
+        let mut v = value.clone();
+        edit(&mut v);
+        let why = parse(&v).expect_err(word);
+        assert!(why.contains(word), "{why} names {word}");
+    };
+    refuse(&|v| v["version"] = 2.into(), "version");
+    refuse(&|v| v["animals"][0]["lineage"] = "wolf".into(), "wolf");
+    refuse(&|v| v["plants"][0]["species"] = "oak".into(), "oak");
+    refuse(&|v| v["plants"][0]["id"] = v["plants"][1]["id"].clone(), "repeated");
+    refuse(&|v| v["animals"][0]["pack"] = 999_999.into(), "no den");
+}
+
+impl Applied {
+    fn terrain_hash_unchanged(&self, before: &World) -> bool {
+        self.world.terrain_hash() == before.terrain_hash()
+    }
+}
+
+impl EntryCounts {
+    fn with_plants(mut self, plants: usize) -> Self {
+        self.plants = plants;
+        self
+    }
+}
