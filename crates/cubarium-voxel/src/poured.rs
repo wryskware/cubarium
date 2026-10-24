@@ -1422,3 +1422,7 @@ mod direct_wetting_testpass_tests;
 #[cfg(test)]
 #[path = "direct_wetting_2_tests.rs"]
 mod direct_wetting_2_tests;
+
+#[cfg(test)]
+#[path = "direct_wetting_indep_tests.rs"]
+mod direct_wetting_indep_tests;
