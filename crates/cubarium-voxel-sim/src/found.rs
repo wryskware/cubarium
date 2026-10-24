@@ -302,10 +302,8 @@ fn structural_refusal(
         return Some(TerrainRejection::NoClosedWalkRoute);
     }
     stage.next("dark_food_gate");
-    let view = world.view();
-    if counts[Founder::Capgnawer.index()] > 0 && !sites.iter().any(|s|
-        view.sky_visibility(i64::from(s.x), s.y, s.z) <= layers.flora.glowcap.sun_shade_max
-    ) {
+    if counts[Founder::Capgnawer.index()] > 0
+        && !habitat::dark_food_habitat(world, &sites, layers.flora.glowcap.sun_shade_max) {
         return Some(TerrainRejection::NoDarkFoodHabitat { plant: Species::Glowcap, lineage: Founder::Capgnawer });
     }
     stage.next("terrain_food_gate");
