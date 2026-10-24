@@ -185,6 +185,25 @@ eaten-by from `query("guide")` (the running world's config,
 `species_chip.tscn`; plates come from `scripts/make-field-guide-plates.sh`. Inside it the
 pad's Y is Show in world. `tests/guide_test.gd -- --open SAVE [--shots DIR]` checks it.
 
+**Map editor** (title hub → Map editor): `ui/map_editor.tscn` / `ui/map_editor.gd`, in
+Wrysk's layout D using the neon kit. Terrain creates a flat blank (optional ground height)
+or generates dry terrain from a catalog size, preset and seed. Map names, saves a view
+thumbnail, lists and loads `user://maps`, and returns to the title. Water, Life, Checks
+and brush tools are marked coming in checkpoint 1a. The bottom bar's right button hides
+and restores the panel. The editor uses the existing free camera and stays separate from
+living-world saves, Continue and colony controls. Custom dimensions are not offered yet:
+the map contract takes size ids from the New world catalog.
+
+The screen calls the `map_*` session API in
+`design/handoffs/map-editor-1a-contract-2026-10-24.md`. While those methods are missing,
+it selects `tests/map_session_fake.gd`, shows an explicit UI preview label and the title
+hub's existing stand-in art, and writes no maps to disk. A complete binding automatically
+uses the real session. Save waits for the installed map's view before capturing its PNG.
+`tests/map_editor_test.gd` checks the UI contract headless against the fake, with the Rust
+renderer disabled. `tests/map_editor_shots.gd -- --out DIR` captures Terrain, Map and the
+hidden panel at 1920×1080 through `scripts/hidden.sh`. Submit checks and captures through
+labd per `WORKING_POLICY.md`.
+
 `tests/quit_test.gd -- --saves DIR --at draw|founding|running [--via menu|tree]` quits while
 terrains are drawn, while the pick is founded, or with a world running. **Every test here
 must exit 0, not 139**: the extension stops and joins its own threads before Godot unloads

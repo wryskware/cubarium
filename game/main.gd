@@ -29,6 +29,7 @@ const Saves := preload("res://ui/saves.gd")
 const PauseMenu := preload("res://ui/pause_menu.tscn")
 const SaveSlots := preload("res://ui/save_slots.tscn")
 const NewWorld := preload("res://ui/new_world.tscn")
+const MapEditor := preload("res://ui/map_editor.tscn")
 const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
@@ -64,6 +65,8 @@ var ui: Control
 var menu
 var slots
 var picker
+var map_editor
+var editor_mode := false
 var metrics
 ## The metrics panel was opened from the pause menu, which it goes back to.
 var metrics_from_menu := false
@@ -228,6 +231,12 @@ func _build_ui() -> void:
 	ui.add_child(picker)
 	picker.setup()
 
+	map_editor = MapEditor.instantiate()
+	map_editor.shell = self
+	map_editor.back.connect(close_map_editor)
+	ui.add_child(map_editor)
+	map_editor.setup(session, world_view)
+
 	metrics = MetricsPanel.new()
 	metrics.shell = self
 	metrics.back.connect(close_metrics)
@@ -271,7 +280,7 @@ func _fit_ui() -> void:
 # --- State --------------------------------------------------------------------------
 
 func has_world() -> bool:
-	return session.status().get("running", false)
+	return not editor_mode and session.status().get("running", false)
 
 
 ## "saving", "loading" or "".
@@ -332,6 +341,12 @@ func _remember_slot(name: String) -> void:
 
 func _input(event: InputEvent) -> void:
 	if event.is_echo():
+		return
+	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
+	if editor_mode and not dialog.is_open():
+		if event.is_action_pressed("shell_menu") or event.is_action_pressed("shell_back"):
+			get_viewport().set_input_as_handled()
+			close_map_editor()
 		return
 	if event.is_action_pressed("shell_menu"):
 		get_viewport().set_input_as_handled()
@@ -398,6 +413,9 @@ func back_one(start := false) -> bool:
 	if dialog.is_open():
 		dialog.cancel()
 		return true
+	if editor_mode:
+		close_map_editor()
+		return true
 	if not overlay_open() and colony.escape():
 		return true
 	if picker.visible:
@@ -463,6 +481,8 @@ func _on_menu(item: String) -> void:
 			slots.open("load")
 		"new":
 			open_picker()
+		"map":
+			open_map_editor()
 		"settings":
 			open_settings()
 		"metrics":
@@ -477,6 +497,26 @@ func open_picker() -> void:
 	if has_world() and busy() == "":
 		_request_autosave("switch")
 	picker.open()
+
+
+func open_map_editor() -> void:
+	if has_world() or busy() != "":
+		return
+	close_all()
+	editor_mode = true
+	player_paused = false
+	map_editor.open()
+
+
+func close_map_editor() -> void:
+	map_editor.leave()
+	session.close()
+	world_view.detach()
+	world_view.attach(session)
+	if world_view.has_method("set_free_camera"):
+		world_view.set_free_camera(false)
+	editor_mode = false
+	open_menu()
 
 
 ## Back from a screen to the menu under it. Leaving the picker cancels what it was
@@ -499,6 +539,7 @@ func close_all() -> void:
 	metrics.visible = false
 	tabbed.close()
 	menu.visible = false
+	map_editor.visible = false
 
 
 func _process(delta: float) -> void:
