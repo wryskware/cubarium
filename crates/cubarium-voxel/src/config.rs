@@ -459,6 +459,11 @@ pub struct MapEditor {
     /// editor's water runs, milliseconds. They are refreshed after every authoring action
     /// whatever this says.
     pub books_refresh_ms: f64,
+    /// How far, metres across the ground from the spot, the hose spreads what the cell under
+    /// it cannot hold: into the void cells with room reachable through void from the spot,
+    /// lowest first and nearest first within a row (a hollow fills from the bottom). Water
+    /// with no room within reach is refused.
+    pub hose_reach_m: f64,
 }
 
 impl Default for MapEditor {
@@ -466,6 +471,7 @@ impl Default for MapEditor {
         Self {
             hose_m3_s: 0.05,
             books_refresh_ms: 1000.0,
+            hose_reach_m: 2.0,
         }
     }
 }

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (766 rows)
+**`world.*`** (767 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -135,6 +135,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.rock_founding.spring_reach_m` | 1.5 | m | [0, inf) | 0–4 | - | placeholder | e-folding distance of the founding's wet halo round the spring (0: none) |
 | `world.map_editor.hose_m3_s` | 0.05 | m3/s | (0, inf) |  | - | placeholder | the map editor's hose: water poured per second of pouring at its default rate (the editor offers a few multiples of it) |
 | `world.map_editor.books_refresh_ms` | 1000.0 | ms | (0, inf) |  | N | numerics | the map editor's books (every store and the ledger's residual) are refreshed at most this often while its water runs; always after an authoring action |
+| `world.map_editor.hose_reach_m` | 2.0 | m | [0, inf) |  | - | placeholder | the map editor's hose spreads what the cell under it cannot hold into the void cells with room within this distance across the ground, lowest first, nearest first within a row; the rest is refused |
 | `world.founding.water_preroll` | "direct" | mode (direct, simulate) | (-inf, inf) |  | - | decision | how a fresh world's water reaches the state its founders are placed on: direct (poured from the geometry: a short settle, the opening shower poured into the sky-fed perched basins, a static flood map) or simulate (the opening shower, drain, lake rest and stream watch stepped tick for tick) |
 | `world.founding.settle_ticks` | 40 | ticks | [0, inf) |  | N | numerics | the direct founding's settle before the lake gate reads the world (the gate's own settle in the simulated founding) |
 | `world.founding.flood_margin_m` | 0.1 | m | [0, inf) | 0–0.3 | - | placeholder | direct founding's flood map: head over a basin's resting level (its spill, or the lake's datum) still counted as under water |

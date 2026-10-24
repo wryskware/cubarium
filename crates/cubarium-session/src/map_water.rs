@@ -383,19 +383,62 @@ fn volume(cmd: &Value) -> Result<f64, String> {
     Ok(v)
 }
 
-/// Pour `vol` into `(x, y, z)`, continuing up the column while the cell refuses. What each
-/// cell accepted.
+/// Pour `vol` at the void cell `(x, y, z)`: into that cell first, then what it cannot hold
+/// into the void cells with room reachable through void from it, lowest row first and
+/// nearest first within a row, no farther across the ground than
+/// `map_editor.hose_reach_m` (MAP-2-FIX: a column pour stacked a one-cell pillar to the
+/// world's top in about a second of a held hose and then refused everything). Each cell's
+/// share is an `AddWater`, booked `user_in` by the world. What each cell accepted; water
+/// with no room within reach is refused. A solid cell takes nothing.
 fn pour(world: &mut World, (x, y, z): (u32, u32, u32), vol: f64) -> Vec<([u32; 3], f64)> {
-    let mut left = vol;
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let c = world.config().clone();
     let mut out = Vec::new();
-    let mut row = y;
-    while left > 0.0 && row < world.config().height {
-        let got = world.apply(Command::AddWater { x: i64::from(x), y: row, z, volume_m3: left });
+    let start = c.index(i64::from(x), y, z);
+    if !(vol > 0.0) || world.view().material[start].is_solid() {
+        return out;
+    }
+    let reach = (c.map_editor.hose_reach_m / c.voxel_m).floor().max(0.0) as i64;
+    let wrap = c.wrap();
+    // Wrapped offset across the ground from the spot along one axis.
+    let off = |a: u32, b: u32, n: u32| {
+        let d = i64::from(a) - i64::from(b);
+        let n = i64::from(n);
+        let d = d.rem_euclid(n);
+        if d > n / 2 { d - n } else { d }
+    };
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut heap = BinaryHeap::new();
+    seen.insert(start);
+    heap.push(Reverse((y, 0i64, x, z)));
+    let mut left = vol;
+    while left > 0.0 {
+        let Some(Reverse((row, _, cx, cz))) = heap.pop() else { break };
+        let got = world.apply(Command::AddWater { x: i64::from(cx), y: row, z: cz, volume_m3: left });
         if got > 0.0 {
-            out.push(([x, row, z], got));
+            out.push(([cx, row, cz], got));
             left -= got;
         }
-        row += 1;
+        let v = world.view();
+        let steps: [(i64, i64, i64); 6] = [(0, -1, 0), (-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, 1, 0)];
+        for (dx, dy, dz) in steps {
+            let ny = i64::from(row) + dy;
+            if ny < 0 || ny >= i64::from(c.height) {
+                continue;
+            }
+            let Some(nz) = wrap.z(i64::from(cz) + dz) else { continue };
+            let nx = (i64::from(cx) + dx).rem_euclid(i64::from(c.width)) as u32;
+            let (ox, oz) = (off(nx, x, c.width), if wrap.wrap_z { off(nz, z, c.depth) } else { i64::from(nz) - i64::from(z) });
+            if ox.abs() > reach || oz.abs() > reach {
+                continue;
+            }
+            let i = c.index(i64::from(nx), ny as u32, nz);
+            if v.material[i].is_solid() || !seen.insert(i) {
+                continue;
+            }
+            heap.push(Reverse((ny as u32, ox * ox + oz * oz, nx, nz)));
+        }
     }
     out
 }
@@ -649,9 +692,15 @@ impl Loop {
     /// each raised lake's validity on its terrain. `last` is the authoring action that
     /// prompted it.
     pub(crate) fn refresh_water(&mut self, last: Option<LastAction>, lakes: bool) {
+        self.refresh_water_with(last, lakes, None);
+    }
+
+    /// [`Loop::refresh_water`] with the books when the caller has just read them off the
+    /// editor world as it stands (a hose or drain send reads them once, not twice).
+    pub(crate) fn refresh_water_with(&mut self, last: Option<LastAction>, lakes: bool, books: Option<Books>) {
         let Some(r) = self.run.as_ref().filter(|r| r.editor) else { return };
         let world = r.sim.world();
-        let books = world.books();
+        let books = books.unwrap_or_else(|| world.books());
         let spring = world.spring_report();
         let outlet = (world.outlet_cell(), world.outlet_open());
         let editor = world.config().map_editor;
@@ -717,6 +766,17 @@ impl Loop {
                 let world = r.sim.world_mut();
                 let (cells, sign) = if op == "hose" { (pour(world, at, vol), 1.0) } else { (drain(world, at, vol), -1.0) };
                 let moved: f64 = cells.iter().map(|(_, m)| m).sum();
+                if cells.is_empty() {
+                    // MAP-2-FIX: nothing poured or taken changes nothing, so it moves no
+                    // revision, leaves the map clean and restarts no check (a held hose over
+                    // a full column bumped `w` once a frame, 8940 times in one drive).
+                    let books = lock(&editor).water.books_value();
+                    return Ok(if op == "hose" {
+                        json!({"ok": true, "accepted_m3": 0.0, "books": books})
+                    } else {
+                        json!({"ok": true, "removed_m3": 0.0, "books": books})
+                    });
+                }
                 {
                     let mut e = lock(&editor);
                     e.water.stroke = stroke.or(e.water.stroke);
@@ -734,9 +794,15 @@ impl Loop {
                 r.moved = true;
                 r.observer.request();
                 self.hook_moved = true;
-                let after = self.run.as_ref().map_or(0.0, |r| r.sim.world().books().total_m3);
-                let last = LastAction { action: op.into(), before_m3: before, authored_m3: sign * moved, after_m3: after };
-                self.refresh_water(Some(last), false);
+                // The books after, read once: the action's closure and the readout both.
+                let after = self.run.as_ref().map(|r| r.sim.world().books());
+                let last = LastAction {
+                    action: op.into(),
+                    before_m3: before,
+                    authored_m3: sign * moved,
+                    after_m3: after.map_or(0.0, |b| b.total_m3),
+                };
+                self.refresh_water_with(Some(last), false, after);
                 let books = lock(&editor).water.books_value();
                 Ok(if op == "hose" {
                     json!({"ok": true, "accepted_m3": moved, "books": books})
@@ -758,6 +824,20 @@ impl Loop {
                     None => world.spring_supply(),
                     Some(s) => SpringSupply::parse(s).ok_or_else(|| format!("map_supply: unknown supply `{s}`"))?,
                 };
+                // MAP-2-FIX: the spring as it already stands changes nothing.
+                let same = match at {
+                    None => world.spring_cell().is_none(),
+                    Some(at) => {
+                        world.spring_cell() == Some(at)
+                            && world.config().reentry_m3_per_s == rate
+                            && world.spring_supply() == supply
+                    }
+                };
+                if same {
+                    let e = lock(&editor);
+                    let water = e.water.value(e.current.as_ref().map(|c| &c.meta));
+                    return Ok(json!({"ok": true, "spring": water["spring"]}));
+                }
                 let before = world.books().total_m3;
                 world
                     .set_spring(at.map(|at| SpringSpec { at, rate_m3_s: rate, supply }))
@@ -778,8 +858,12 @@ impl Loop {
             "outlet" => {
                 let open = cmd.get("open").and_then(Value::as_bool).ok_or("map_spec: `open` must be a bool")?;
                 let world = r.sim.world_mut();
-                world.apply(Command::SetOutlet { open });
                 let at = world.outlet_cell();
+                if world.outlet_open() == open {
+                    // MAP-2-FIX: the outlet as it already stands changes nothing.
+                    return Ok(json!({"ok": true, "outlet": {"at": at.map(|c| [c.0, c.1, c.2]), "open": open}}));
+                }
+                world.apply(Command::SetOutlet { open });
                 self.after_input(&editor, |m| m.declarations.outlet_open = open);
                 self.refresh_water(None, false);
                 Ok(json!({"ok": true, "outlet": {"at": at.map(|c| [c.0, c.1, c.2]), "open": open}}))
@@ -892,7 +976,14 @@ impl Loop {
         {
             let mut e = lock(editor);
             if let Some(c) = e.current.as_mut() {
-                edit(&mut c.meta);
+                let mut meta = c.meta.clone();
+                edit(&mut meta);
+                if (&meta.resolved_config, &meta.declarations) == (&c.meta.resolved_config, &c.meta.declarations) {
+                    // MAP-2-FIX: an input set to what it already is changes nothing: no
+                    // revision, no stale water, no dirty map.
+                    return Ok(json!({"ok": true, "stale": e.water.stage == Stage::Stale}));
+                }
+                c.meta = meta;
                 c.meta.water_intent.get_or_insert_with(WaterIntent::default);
                 c.meta.refresh_keys();
             }

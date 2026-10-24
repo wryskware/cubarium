@@ -380,6 +380,19 @@ func checkpoint_2() -> void:
 	editor.pour(1.0)
 	check(not editor.pouring and backend.calls.size() == sent, "releasing the button stops the hose")
 	editor.hose_choice.choose(editor.HOSE_SCALES.find(1.0))
+	# MAP-2-FIX: one send in flight; the next poll waits for its reply, the volume accruing.
+	editor.refresh()
+	editor.tool_input(mouse(true))
+	sent = backend.calls.size()
+	editor.pour(1.0)
+	editor.pour(1.0)
+	check(backend.calls.size() == sent + 1 and editor.pour_in_flight(), "a hose send waits for its reply before the next")
+	editor.refresh()
+	editor.pour(1.0)
+	check(backend.calls.size() == sent + 2 and is_equal_approx(last("edit")["args"][0]["volume_m3"], 0.5 * 2.0),
+		"the next send carries the volume accrued while it waited")
+	editor.tool_input(mouse(false))
+	editor.refresh()
 	# Drain.
 	chips["Drain"].button_pressed = true
 	check(editor.armed_tool == "Drain" and not chips["Hose"].button_pressed, "arming Drain releases Hose")
@@ -390,7 +403,8 @@ func checkpoint_2() -> void:
 	editor.refresh()
 	check(drain["op"] == "drain" and drain["at"] == [10, 6, 20] and is_equal_approx(drain["volume_m3"], 0.5),
 		"the drain sends its volume at the picked void cell")
-	check(editor.books_label.text.contains("Total 101.500 m³") and editor.books_label.text.contains("Last drain"),
+	# 100 + 1 + 1 (the hose) + 0.5 + 1 (the hose in flight, MAP-2-FIX) − 0.5 (the drain).
+	check(editor.books_label.text.contains("Total 103.000 m³") and editor.books_label.text.contains("Last drain"),
 		"the books follow the drain")
 	# Spring.
 	chips["Spring"].button_pressed = true
@@ -423,6 +437,10 @@ func checkpoint_2() -> void:
 	check(view.tool == null and not chips["Spring"].button_pressed, "disarming frees the view's tool slot")
 	editor.outlet_box.button_pressed = false
 	check(last("edit")["args"][0] == {"op": "outlet", "open": false}, "the outlet box sends outlet open false")
+	editor.refresh()
+	sent = backend.calls.size()
+	editor.set_outlet(false)
+	check(backend.calls.size() == sent, "an outlet already closed sends nothing (MAP-2-FIX)")
 	# Inputs that need a Rebuild.
 	editor.table_field.text = "3.5"
 	editor.table_button.pressed.emit()
@@ -454,7 +472,7 @@ func checkpoint_2() -> void:
 	editor.rebuild_button.pressed.emit()
 	check(last("rebuild_water") != {} and editor.progress.visible, "Rebuild runs with progress")
 	settle()
-	check(editor.water_stage_label.text.contains("live") and editor.books_label.text.contains("Total 101.500 m³")
+	check(editor.water_stage_label.text.contains("live") and editor.books_label.text.contains("Total 103.000 m³")
 		and editor.rebuild_button.theme_type_variation == &"SecondaryButton", "Rebuild keeps the authored net and goes live")
 	# Life.
 	editor.show_tab("Life")

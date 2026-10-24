@@ -91,6 +91,8 @@ var armed_tool := ""
 var pouring := false
 var stroke := 0
 var _accrued_m3 := 0.0
+## The run id the last "Run checks" reply named (-1 none yet): which background run it started.
+var checks_run_id := -1
 var _rows_key := ""
 # Water tab
 var water_stage_label: Label
@@ -496,6 +498,8 @@ func _take_edits() -> void:
 				pouring = false
 		elif op in ["water_table", "lake_level", "raised_lake"] and reply.get("stale", false):
 			_message = "Water inputs changed · Rebuild to apply them."
+		elif op == "checks_run":
+			checks_run_id = _int(reply.get("run", -1))
 
 
 func add_water() -> void:
@@ -522,6 +526,9 @@ func _speed_changed(_index: int) -> void:
 
 
 func set_outlet(open_now: bool) -> void:
+	var outlet = _water_state().get("outlet")
+	if outlet is Dictionary and bool(outlet.get("open", false)) == open_now:
+		return  # MAP-2-FIX: no edit that can change nothing
 	edit({"op": "outlet", "open": open_now})
 
 
@@ -597,6 +604,9 @@ func set_spring_params() -> void:
 	var fields := _spring_fields()
 	if fields.is_empty():
 		return
+	if str(fields["supply"]) == str(spring.get("supply", "")) and (not fields.has("rate_m3_s")
+			or is_equal_approx(float(fields["rate_m3_s"]), float(spring.get("rate_m3_s", -1.0)))):
+		return  # MAP-2-FIX: the spring as it stands; no edit that can change nothing
 	fields.merge({"op": "spring", "at": spring["at"]}, true)
 	edit(fields)
 
@@ -711,8 +721,15 @@ func hose_rate() -> float:
 	return float(_water_state().get("hose_m3_s", 0.0)) * HOSE_SCALES[hose_choice.index]
 
 
+## Whether a hose or drain send is still waiting for its reply.
+func pour_in_flight() -> bool:
+	return edit_tickets.values().any(func(op): return op in ["hose", "drain"])
+
+
 ## Each poll while the hose or drain is held: send the volume accrued since the last send at
-## the void cell under the cursor (free_pick().cell plus the normal of its face).
+## the void cell under the cursor (free_pick().cell plus the normal of its face). One send
+## waits for its reply before the next goes, the volume accruing meanwhile (MAP-2-FIX: a
+## send a frame outran the session on a 512² map, which then never stepped the water).
 func pour(delta: float) -> void:
 	if not pouring or not armed_tool in ["Hose", "Drain"]:
 		return
@@ -724,7 +741,7 @@ func pour(delta: float) -> void:
 	if at.is_empty():
 		_accrued_m3 = 0.0
 		return
-	if _accrued_m3 <= 0.0:
+	if _accrued_m3 <= 0.0 or pour_in_flight():
 		return
 	edit({"op": "hose" if armed_tool == "Hose" else "drain", "at": at, "volume_m3": _accrued_m3, "stroke": stroke})
 	_accrued_m3 = 0.0

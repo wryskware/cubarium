@@ -15,7 +15,7 @@ if (out / "stills.json").exists():
 SHEETS = {
     "sheet-1-hose": [("a1-hose-before", "Hose · before"), ("a2-hose-during", "Hose · pouring"),
                      ("a3-hose-after", "Hose · after")],
-    "sheet-2-spring": [("b1-spring-placed", "Spring · aquifer supply"), ("b2-spring-later", "Spring · later")],
+    "sheet-2-spring": [("b1-spring-placed", "Spring · placed"), ("b2-spring-later", "Spring · later")],
     "sheet-3-populate": [("c1-populate-progress", "Populate · in progress"), ("c2-populate-done", "Populate · done")],
     "sheet-4-checks": [("d1-checks-running", "Checks · running"), ("d2-checks-rows", "Checks · rows"),
                        ("d3-badge", "Panel hidden · badge")],

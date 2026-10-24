@@ -1516,6 +1516,9 @@ struct Loop {
 }
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
+/// The longest one command point drains messages before the clock gets its turn
+/// ([`Loop::commands`]): one clock period, so commands and ticks share a loaded loop.
+const COMMAND_BUDGET: Duration = PERIOD;
 
 /// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
 /// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
@@ -1668,14 +1671,20 @@ impl Loop {
         true
     }
 
-    /// Drain even when no blocking receive was needed (including while catching up).
+    /// Drain even when no blocking receive was needed (including while catching up), for at
+    /// most [`COMMAND_BUDGET`] after the first message: what is left waits for the next
+    /// command point. MAP-2-FIX: a client sending faster than the loop answers (the map
+    /// editor's hose, a send each frame at ~30 ms a send on a 512² map) kept the queue from
+    /// ever emptying, so the drain never returned and the world took 28 ticks in 300 s.
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
+        let start = Instant::now();
         if let Some(m) = first {
             if !self.timed_handle(m) {
                 return false;
             }
         }
-        while let Ok(m) = rx.try_recv() {
+        while start.elapsed() < COMMAND_BUDGET {
+            let Ok(m) = rx.try_recv() else { break };
             if !self.timed_handle(m) {
                 return false;
             }
