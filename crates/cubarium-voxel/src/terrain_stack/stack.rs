@@ -196,6 +196,9 @@ pub(super) struct Cell {
     pub(super) riser: f64,
     pub(super) roll: f64,
     pub(super) sheer: f64,
+    /// The cap on the land here: `max_top_m`, rising toward a landmark's summit by its core
+    /// weight (the highest of them).
+    pub(super) cap: f64,
     pub(super) mass: u16,
     pub(super) lake: u8,
 }
@@ -311,17 +314,24 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
             let mut best = (0.0f64, u16::MAX);
             let (mut w_tall, mut pull) = (0.0f64, 0.0f64);
             let (mut sheer_w, mut weight) = (0.0f64, 0.0f64);
+            let mut cap = r.max_top_m;
             for (i, up) in comp.uplands.iter().enumerate() {
                 let dd = g.delta(up.blob.centre, q);
                 if dd[0].hypot(dd[1]) > up.blob.reach() + r.upland_soft_m {
                     continue;
                 }
-                let w = 1.0 - smoothstep(-r.upland_soft_m, r.upland_soft_m, up.blob.sdf(plane, g.extent, q));
-                if up.crest_m >= r.crest_floor_m {
-                    crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m) * w);
+                let sdf = up.blob.sdf(plane, g.extent, q);
+                let w = 1.0 - smoothstep(-r.upland_soft_m, r.upland_soft_m, sdf);
+                // A landmark's core rises over the crest round 4 drew; its rim stays.
+                let core = up.core_weight(r, sdf);
+                if up.crest_m >= r.crest_floor_m || up.landmark {
+                    crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m).max(0.0) * w + up.rise_m * core);
                     w_tall = w_tall.max(w);
                 } else {
                     pull = pull.max((r.crest_floor_m - up.crest_m) * w);
+                }
+                if up.landmark {
+                    cap = cap.max(r.max_top_m + (up.summit_m - r.max_top_m) * core);
                 }
                 sheer_w += w * up.sheer;
                 weight += w;
@@ -347,6 +357,7 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                 riser: drift_field(plane, q, r.riser, r.texture_wavelength_m, r.riser_contrast, s ^ 0x52) * lerp(r.sheer_riser_scale),
                 roll: r.roll_m * plane.noise(q[0], q[1], r.roll_wavelength_m, s ^ 0x524f),
                 sheer,
+                cap,
                 mass: best.1,
                 lake: if s_lake < 0.0 { lake as u8 } else { u8::MAX },
             };
@@ -365,7 +376,7 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
         if top > cell.floor + 0.25 {
             mass_of[i] = cell.mass;
         }
-        let mut h = top.max(cell.floor).min(r.max_top_m);
+        let mut h = top.max(cell.floor).min(cell.cap);
         for sp in &comp.spires {
             let dd = g.delta(sp.centre, cell.q);
             let dist = dd[0].hypot(dd[1]);
@@ -497,8 +508,9 @@ impl Tarn {
 /// within `spill_max_m` past the ring, and from it the ground must fall to the water within
 /// `fall_reach_m`, never back up to the sill. The score: the drop from sill to table, plus
 /// `fall_sheer_weight` times the sheerest drop, less `spill_cost` per metre of spillway and
-/// `fall_run_cost` per metre from lip to water.
-pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64) -> Option<Tarn> {
+/// `fall_run_cost` per metre from lip to water. No site is on an upland `barred` names
+/// (indexed by upland; the landmarks, so the tarn stays where round 4 put it).
+pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64, barred: &[bool]) -> Option<Tarn> {
     use std::f64::consts::TAU;
     let g = f.geo;
     let v = g.v;
@@ -520,7 +532,11 @@ pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64) -> Option<Tarn> {
     for z in (0..g.d).step_by(step) {
         for x in (0..g.w).step_by(step) {
             let col = z * g.w + x;
-            if f.spire[col] || f.mass_of[col] == u16::MAX || f.ground[col] < table_m + r.tarn_min_height_m {
+            if f.spire[col]
+                || f.mass_of[col] == u16::MAX
+                || barred.get(usize::from(f.mass_of[col])).copied().unwrap_or(false)
+                || f.ground[col] < table_m + r.tarn_min_height_m
+            {
                 continue;
             }
             let c = g.local(col);

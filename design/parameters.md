@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (772 rows)
+**`world.*`** (777 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -686,6 +686,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.shoulder_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of the other uplands, range |
 | `world.landform.planned.stack.low_shoulders` | (absent) | count | [0, 12] |  | - | placeholder | low shoulders per cell (not accents, not the arch's gate) |
 | `world.landform.planned.stack.low_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of a low shoulder, range (under the crest floor it lowers the crest) |
+| `world.landform.planned.stack.landmarks.*` | (absent) | count | [0, 12] |  | - | placeholder | landmark uplands per cell, seeded range (most room first; never a low shoulder, the arch's gate or the tarn's upland) |
+| `world.landform.planned.stack.landmark_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | summit of a landmark upland, range (its core's land is capped there) |
+| `world.landform.planned.stack.landmark_core_m.*` | (absent) | m | [0, inf) |  | - | placeholder | depth inside a landmark's outline where its rise begins / is full |
+| `world.landform.planned.stack.landmark_aim_floor` | (absent) | fraction | [0.05, 1] |  | - | placeholder | least room a landmark's rise is aimed with (bounds its steepness) |
+| `world.landform.planned.stack.landmark_max_m` | (absent) | m | (0, inf) |  | - | placeholder | highest a landmark's summit may be drawn (bounds landmark_crest_m; the world must stand taller) |
 | `world.landform.planned.stack.crest_floor_m` | (absent) | m | (0, inf) |  | - | placeholder | crest between and beyond the uplands |
 | `world.landform.planned.stack.crest_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | crest relief |
 | `world.landform.planned.stack.crest_relief_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | crest relief wavelength |

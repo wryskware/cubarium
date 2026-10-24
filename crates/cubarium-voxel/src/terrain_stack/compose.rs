@@ -132,10 +132,32 @@ pub struct Upland {
     /// How sheer and blocky it stands, 0..1: 0 is the soft, rounded country (round 3's
     /// look), 1 steeper risers, taller storeys, a shorter climb and harder caps.
     pub sheer: f64,
+    /// A landmark (round 5): its core rises `rise_m` over `crest_m` (the crest round 4
+    /// drew), and its land is capped at `summit_m` there, drawn from `landmark_crest_m`.
+    pub landmark: bool,
+    /// A landmark's rise over its crest, m, full `landmark_core_m[1]` inside its outline
+    /// and none within `landmark_core_m[0]` of it (0 for every other upland): enough that
+    /// the profile, at the room the landmark has, clears its summit by a tall storey.
+    pub rise_m: f64,
+    /// A landmark's summit, m: the cap on its core's land, so its top tread stands there
+    /// (0 for every other upland).
+    pub summit_m: f64,
     /// Its composition cell.
     pub cell: usize,
     /// The other upland of its cell's arch gate (the pair either side of the first arm).
     pub gate: Option<usize>,
+}
+
+impl Upland {
+    /// Its designed crest, m: a landmark's summit, the drawn crest for the rest.
+    pub fn top_crest_m(&self) -> f64 {
+        if self.landmark { self.summit_m } else { self.crest_m }
+    }
+
+    /// How much of a landmark's rise stands at outline distance `sdf` (negative inside), 0..1.
+    pub fn core_weight(&self, r: &StackRecipe, sdf: f64) -> f64 {
+        if self.landmark { 1.0 - crate::noise::smoothstep(-r.landmark_core_m[1], -r.landmark_core_m[0], sdf) } else { 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +181,8 @@ pub struct Composition {
 }
 
 impl Composition {
-    /// The tallest upland of cell 0.
+    /// The tallest upland of cell 0 by the crest round 4 drew (a landmark's rise left out,
+    /// so the plan's spring and the fallback fall are where they were).
     pub fn tallest(&self) -> usize {
         (0..self.uplands.len())
             .filter(|&i| self.uplands[i].cell == 0)
@@ -189,7 +212,45 @@ pub fn extent(c: &Config) -> [f64; 2] {
     [c.width as f64 * c.voxel_m, c.depth as f64 * c.voxel_m]
 }
 
+/// How much of a landmark's rise its land can climb to, 0..1, over a summit's worth of
+/// ground: on a 1 m grid over its footprint, its core weight ([`Upland::core_weight`], were
+/// it a landmark) times the share of the profile reached at that distance from the lowland
+/// (`lakes` and `arms`), taken at the profile's longest lead and reach (scaled by the
+/// upland's own sheerness); the value a twice-`min_tread_m2` patch of the best of them
+/// holds. The plan's metre-scale warp is left out: an estimate, on the low side, to rank the
+/// landmarks and aim their rise by.
+fn room(r: &StackRecipe, plane: Plane, ext: [f64; 2], up: &Upland, lakes: &[Lake], arms: &[Arm]) -> f64 {
+    let reach = r.reach_m[1] * (1.0 + (r.sheer_reach_scale - 1.0) * up.sheer);
+    let lead = r.lead_m[1];
+    let steps = (up.blob.reach() + r.upland_soft_m).ceil() as i64;
+    let mut vals = Vec::new();
+    for a in -steps..=steps {
+        for b in -steps..=steps {
+            let p = [(up.blob.centre[0] + a as f64).rem_euclid(ext[0]), (up.blob.centre[1] + b as f64).rem_euclid(ext[1])];
+            let w = 1.0 - crate::noise::smoothstep(-r.landmark_core_m[1], -r.landmark_core_m[0], up.blob.sdf(plane, ext, p));
+            if w <= 0.0 {
+                continue;
+            }
+            let low = lakes
+                .iter()
+                .map(|l| l.blob.sdf(plane, ext, p))
+                .chain(arms.iter().map(|arm| arm.sdf(plane, ext, p)))
+                .fold(f64::INFINITY, f64::min);
+            vals.push(w * ((low - lead) / reach.max(1e-9)).clamp(0.0, 1.0).powf(r.profile));
+        }
+    }
+    vals.sort_by(|a, b| b.total_cmp(a));
+    let rank = (2.0 * r.min_tread_m2).ceil() as usize;
+    vals.get(rank.min(vals.len().saturating_sub(1))).copied().unwrap_or(0.0)
+}
+
 pub fn compose(c: &Config, r: &StackRecipe, streams: &Streams) -> Composition {
+    compose_sparing(c, r, streams, &[])
+}
+
+/// [`compose`], with the uplands `spare` (indices into the composition's uplands) never
+/// drawn as landmarks: [`super::prepare`] spares the upland round 4's tarn stood on.
+pub fn compose_sparing(c: &Config, r: &StackRecipe, streams: &Streams, spare: &[usize]) -> Composition {
     let ext = extent(c);
     let [nx, nz] = r.cells(c);
     let cell = [ext[0] / nx as f64, ext[1] / nz as f64];
@@ -303,6 +364,9 @@ pub fn compose(c: &Config, r: &StackRecipe, streams: &Streams) -> Composition {
                 },
                 crest_m: crest.min(r.max_top_m),
                 sheer: sheer[i as usize],
+                landmark: false,
+                rise_m: 0.0,
+                summit_m: 0.0,
                 cell: k,
                 gate: match (i, n > 1) {
                     (0, true) => Some(first + 1),
@@ -336,6 +400,40 @@ pub fn compose(c: &Config, r: &StackRecipe, streams: &Streams) -> Composition {
                 warp_octaves: r.warp_octaves,
                 seed: crate::mix(field_seed ^ 0x4152_4d00 ^ ((k as u64) << 8 | j as u64)),
             });
+        }
+        // The landmarks: a count drawn per cell within `landmarks`, then that many of the
+        // uplands that are neither low shoulders nor the arch's gate (nor spared), those with the most
+        // room to climb first (`room`, against the lowland laid so far), each with a hashed
+        // summit. By hash and by the layout already drawn, so the layout stream (every lake,
+        // arm and other upland) and the sheerness draw are as before.
+        if r.landmarks[1] > 0 {
+            let salt = crate::mix(field_seed ^ 0x4c41_4e44);
+            let span = r.landmarks[1] - r.landmarks[0] + 1;
+            let count = r.landmarks[0] + ((hash01(salt, k as i64, -1) * f64::from(span)) as u32).min(span - 1);
+            let plane = Plane::of(c);
+            let mut free: Vec<(usize, f64)> = (2..n as usize)
+                .filter(|i| !low.contains(i) && !spare.contains(&(first + i)))
+                .map(|i| (i, room(r, plane, ext, &uplands[first + i], &lakes, &arms)))
+                .collect();
+            free.sort_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then(hash01(salt, k as i64, a.0 as i64).total_cmp(&hash01(salt, k as i64, b.0 as i64)))
+                    .then(a.0.cmp(&b.0))
+            });
+            let [lo, hi] = r.landmark_crest_m;
+            for &(i, room) in free.iter().take(count as usize) {
+                let up = &mut uplands[first + i];
+                let summit = (lo + (hi - lo) * hash01(salt ^ 0x4352, k as i64, i as i64)).min(r.landmark_max_m);
+                // The crest the profile must aim at for a summit's worth of its ground to clear
+                // the summit by a tall storey (the terraces then meet the cap there, not a level
+                // under): at the room it has, but never less than `landmark_aim_floor`, which
+                // bounds how steep the rise stands (with less room the summit is not reached).
+                let storey = r.storey_m[1] * (1.0 + (r.sheer_storey_scale - 1.0) * up.sheer);
+                let aim = r.crest_floor_m + (summit + storey - r.crest_floor_m) / room.max(r.landmark_aim_floor);
+                up.rise_m = (aim - up.crest_m.max(r.crest_floor_m)).max(0.0);
+                up.summit_m = summit;
+                up.landmark = true;
+            }
         }
         let mut tall: Vec<usize> = (first..uplands.len()).collect();
         tall.sort_by(|&a, &b| uplands[b].crest_m.total_cmp(&uplands[a].crest_m).then(a.cmp(&b)));

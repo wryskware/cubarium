@@ -109,6 +109,12 @@ fn draw(
             v.name, v.camera.focus, v.camera.yaw_deg, v.camera.pitch_deg
         ));
     }
+    // What the device holds after these views (the world volume among it), for the cost of
+    // a taller world; `None` on a backend without an allocator report.
+    match gpu.memory_report() {
+        Some(m) => log.push_str(&format!("gpu_memory world {}x{}x{}: {}", cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, m.table(12))),
+        None => log.push_str("gpu_memory: no allocator report on this backend\n"),
+    }
     Ok(())
 }
 
@@ -298,7 +304,9 @@ fn main() -> Result<()> {
         ));
     }
     let (w, d) = (c.width as f32, c.depth as f32);
-    let focus = [w * 0.5, c.height as f32 * 0.25, d * 0.5];
+    // A quarter of the world's height, but never over a quarter of 16 m: a taller world (the
+    // round-5 stack is 32 m) is framed as the 16 m one was.
+    let focus = [w * 0.5, (c.height as f32).min(16.0 / c.voxel_m as f32) * 0.25, d * 0.5];
     let cam = |f, yaw, pitch, across| CoreCamera::framing(f, yaw, pitch, FOV, across, size);
     let mut views = Vec::new();
     for (name, yaw) in [

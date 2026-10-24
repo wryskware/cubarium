@@ -196,6 +196,9 @@ fn small_recipe() -> StackRecipe {
         min_tread_m2: 4.0,
         max_top_m: 9.0,
         spire_max_m: 10.0,
+        // The small world is 16 m tall: no landmarks unless a test asks for them.
+        landmarks: [0, 0],
+        landmark_max_m: 9.0,
         arch_span_m: [3.0, 6.0],
         arch_window_m: 1.0,
         arch_width_m: 1.5,
@@ -374,7 +377,7 @@ fn a_tarn_holds_to_its_sill_and_spills_over_its_lip() {
     let ground = |p: [f64; 2]| if p[0] >= 20.0 { 1.0 } else if p[0] >= 6.0 { 6.0 } else { 1.0 + 5.0 * p[0] / 6.0 };
     let f = hand_field(&c, ground, |p| p[0] < 20.0);
     let table = 1.5;
-    let t: Tarn = super::stack::find_tarn(&f, &r, table).expect("a tarn on the tread");
+    let t: Tarn = super::stack::find_tarn(&f, &r, table, &[]).expect("a tarn on the tread");
     assert!((t.u[0] - 1.0).abs() < 1e-9, "it spills toward the cliff: {:?}", t.u);
     assert!((t.sill_m - (6.0 - r.tarn_freeboard_m)).abs() < EPS && (t.floor_m - (t.sill_m - r.tarn_depth_m)).abs() < EPS);
     assert!((t.drop_m - (t.sill_m - table)).abs() < EPS && t.sheer_m >= 4.5, "the cliff is the fall: {}", t.sheer_m);
@@ -569,4 +572,129 @@ fn sheer_land_has_a_deeper_harder_caprock() {
     assert!((h(5.2, 0.5) - 0.95).abs() < EPS && (h(5.1, 0.5) - 0.7).abs() < EPS);
     assert_eq!(super::erode::hardness(&r, false, true, 6.0, 5.0, 0.0), h(5.0, 0.0), "the soft country as round 3");
     assert!((super::erode::hardness_at(&r, false, false, 6.0, 5.9, 0.0, 1.0) - 0.8).abs() < EPS, "off a mass, no cap");
+}
+
+/// A small recipe with landmarks: six uplands, one low shoulder (its crest under the floor,
+/// so it can be told apart), one or two landmarks with summits well over every other crest
+/// and under the small world's 15.25 m ceiling.
+fn landmark_recipe() -> StackRecipe {
+    StackRecipe {
+        uplands: 6,
+        arms: 2,
+        low_shoulders: 1,
+        low_crest_m: [2.0, 3.0],
+        landmarks: [1, 2],
+        landmark_crest_m: [11.0, 12.0],
+        landmark_max_m: 12.5,
+        landmark_core_m: [1.0, 3.0],
+        ..small_recipe()
+    }
+}
+
+/// Landmarks are drawn per cell within their range among the uplands that are neither the
+/// arch's gate nor a low shoulder nor spared, with summits in their range; the lakes, arms
+/// and every other upland are exactly as composed without landmarks, and a landmark keeps
+/// its footprint, crest and sheerness and only gains its rise.
+#[test]
+fn landmarks_are_drawn_among_the_free_uplands_and_leave_the_rest_as_they_were() {
+    let r = landmark_recipe();
+    let plain_r = StackRecipe { landmarks: [0, 0], ..r.clone() };
+    let streams = crate::terrain_plan::Streams::default();
+    let mut counts = [0usize; 3];
+    for seed in 1..=24 {
+        let c = small_config(seed);
+        let plain = super::compose::compose(&c, &plain_r, &streams);
+        let comp = super::compose::compose(&c, &r, &streams);
+        assert_eq!(comp.lakes, plain.lakes, "seed {seed}: lakes");
+        assert_eq!(comp.arms, plain.arms, "seed {seed}: arms");
+        assert_eq!(comp.uplands.len(), plain.uplands.len());
+        let mut per_cell = vec![0usize; comp.cells];
+        for (i, (u, p)) in comp.uplands.iter().zip(&plain.uplands).enumerate() {
+            assert!(!p.landmark && p.rise_m == 0.0, "seed {seed}: no landmark without them");
+            if !u.landmark {
+                assert_eq!(u, p, "seed {seed} upland {i}: not a landmark, as without them");
+                continue;
+            }
+            per_cell[u.cell] += 1;
+            assert!(u.gate.is_none(), "seed {seed} upland {i}: a landmark is never the arch's gate");
+            assert!(p.crest_m >= r.crest_floor_m, "seed {seed} upland {i}: a landmark is never a low shoulder");
+            assert!((r.landmark_crest_m[0]..=r.landmark_crest_m[1]).contains(&u.summit_m), "seed {seed}: summit {}", u.summit_m);
+            assert!(u.rise_m >= 0.0 && u.top_crest_m() == u.summit_m);
+            let back = super::compose::Upland { landmark: false, rise_m: 0.0, summit_m: 0.0, ..u.clone() };
+            assert_eq!(&back, p, "seed {seed} upland {i}: the same footprint, crest and sheerness");
+        }
+        for (k, &n) in per_cell.iter().enumerate() {
+            assert!(n <= r.landmarks[1] as usize, "seed {seed} cell {k}: {n} landmarks");
+            counts[n.min(2)] += 1;
+        }
+        // A spared upland is never a landmark; sparing every landmark leaves the others.
+        let marked: Vec<usize> = (0..comp.uplands.len()).filter(|&i| comp.uplands[i].landmark).collect();
+        let spared = super::compose::compose_sparing(&c, &r, &streams, &marked);
+        assert!(marked.iter().all(|&i| !spared.uplands[i].landmark), "seed {seed}: spared uplands stay as they were");
+    }
+    assert!(counts[1] > 0 && counts[2] > 0, "both one and two landmarks are drawn: {counts:?}");
+}
+
+/// A landmark only raises its core: built with patches, roll and spires off (the terrace law
+/// then monotone in the profile), the land is nowhere lower than without landmarks, higher
+/// somewhere by more than a storey, never over the highest summit, and exactly as without
+/// them wherever no landmark reaches (past its footprint's reach and the plan's warp), where
+/// it also keeps under `max_top_m`.
+#[test]
+fn a_landmark_raises_its_core_to_its_summit_and_nothing_else() {
+    let r = StackRecipe { min_tread_m2: 0.0, roll_m: 0.0, spires: 0, ..landmark_recipe() };
+    let plain_r = StackRecipe { landmarks: [0, 0], ..r.clone() };
+    let streams = crate::terrain_plan::Streams::default();
+    let mut raised_somewhere = false;
+    for seed in 1..=6 {
+        let c = small_config(seed);
+        let comp = super::compose::compose(&c, &r, &streams);
+        let plain = super::compose::compose(&c, &plain_r, &streams);
+        let f = super::stack::build(&c, &r, &comp, [0.0, 0.0]);
+        let f0 = super::stack::build(&c, &plain_r, &plain, [0.0, 0.0]);
+        let marks: Vec<&super::compose::Upland> = comp.uplands.iter().filter(|u| u.landmark).collect();
+        let summit = marks.iter().map(|u| u.summit_m).fold(r.max_top_m, f64::max);
+        let margin = 2.0 * r.plan_warp_m * 2.0;
+        for i in 0..f.ground.len() {
+            assert!(f.ground[i] >= f0.ground[i] - EPS, "seed {seed}: column {i} lower with a landmark");
+            assert!(f.ground[i] <= summit + EPS, "seed {seed}: column {i} over the summit");
+            let p = f.geo.local(i);
+            let away = marks.iter().all(|u| {
+                let d = f.geo.delta(u.blob.centre, p);
+                d[0].hypot(d[1]) > u.blob.reach() + margin
+            });
+            if away {
+                assert!((f.ground[i] - f0.ground[i]).abs() < EPS, "seed {seed}: column {i} away from every landmark changed");
+                assert!(f.ground[i] <= r.max_top_m + EPS);
+            }
+        }
+        let storey = r.storey_m[1] * r.sheer_storey_scale;
+        raised_somewhere |= !marks.is_empty() && f.ground.iter().zip(&f0.ground).any(|(a, b)| a - b > storey);
+    }
+    assert!(raised_somewhere, "a landmark stands more than a storey over the land without it");
+}
+
+/// The tarn is never sited on a barred upland (the landmarks): the tread that holds one
+/// holds none once its upland is barred.
+#[test]
+fn no_tarn_on_a_barred_upland() {
+    let c = small_config(1);
+    let r = small_recipe();
+    let ground = |p: [f64; 2]| if p[0] >= 20.0 { 1.0 } else if p[0] >= 6.0 { 6.0 } else { 1.0 + 5.0 * p[0] / 6.0 };
+    let f = hand_field(&c, ground, |p| p[0] < 20.0);
+    assert!(super::stack::find_tarn(&f, &r, 1.5, &[false]).is_some());
+    assert!(super::stack::find_tarn(&f, &r, 1.5, &[true]).is_none());
+}
+
+/// Landmarks need a world taller than their highest summit: the default recipe on the
+/// 512-column 0.125 m torus is refused 16 m tall and accepted 32 m tall, and without
+/// landmarks the 16 m world is accepted as before.
+#[test]
+fn landmarks_need_a_world_taller_than_their_summit() {
+    let world = |height: u32| Config { width: 512, depth: 512, height, voxel_m: 0.125, topology: Topology::Torus, ..Config::default() };
+    let r = StackRecipe::default();
+    let refused = r.validate(&world(128)).expect_err("a 16 m world under a 24.5 m summit");
+    assert!(refused.to_string().contains("height"), "the refusal names the world's height: {refused}");
+    r.validate(&world(256)).expect("a 32 m world");
+    StackRecipe { landmarks: [0, 0], ..r }.validate(&world(128)).expect("no landmarks, the 16 m world");
 }
