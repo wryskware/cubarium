@@ -14,6 +14,9 @@ pub(crate) mod map_life;
 pub(crate) mod map_hand;
 #[path = "map_undo.rs"]
 pub(crate) mod map_undo;
+/// Map editor checkpoint 3 (MAP-SCULPT): brushes, the undo engine's replay, the heightmap.
+#[path = "map_sculpt.rs"]
+pub(crate) mod map_sculpt;
 
 /// The editor map's document. Its world lives in the loop's run, and is read through an
 /// [`EditorSnapshot`] at a command point (map editor 2 contract §0: the world moves once
@@ -93,8 +96,12 @@ pub(crate) fn take_snapshot(to_sim: &Sender<ToSim>) -> Result<EditorSnapshot, St
 }
 
 pub(crate) struct Editor {
-    #[allow(dead_code)] // Checkpoint 3 seam; the dispatcher does not use undo yet.
+    /// Map editor 3: the undo and redo history ([`map_undo`]).
     pub(crate) undo: map_undo::UndoStack,
+    /// Map editor 3: the brushes' settings and stroke ([`map_sculpt`]).
+    pub(crate) sculpt: map_sculpt::EditorSculpt,
+    /// Map editor 3: the editor map's heightmap ([`map_sculpt::Heights`]).
+    pub(crate) heights: map_sculpt::Heights,
     pub(crate) id: u64,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) committing: bool,
@@ -122,6 +129,8 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             undo: Default::default(),
+            sculpt: Default::default(),
+            heights: Default::default(),
             id: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             committing: false,
@@ -546,10 +555,12 @@ impl Session {
     pub fn map_state(&self) -> Value {
         let e = lock(&self.editor);
         let meta = e.current.as_ref().map(|c| &c.meta);
+        let (sculpt, undo) = map_sculpt::state_values(&e);
         json!({"state": e.state, "op": e.op, "progress": e.progress, "label": e.label,
             "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty,
             "revisions": e.revisions.value(), "water": e.water.value(meta),
-            "life": map_life::state_value(&e), "checks": e.checks.summary()})
+            "life": map_life::state_value(&e), "checks": e.checks.summary(),
+            "sculpt": sculpt, "undo": undo, "heights_t": e.heights.t})
     }
 
     /// Metadata only: neither this nor map_list opens terrain.bin.
@@ -724,6 +735,18 @@ impl Loop {
             e.water = Default::default();
             e.water.installed(water.stage, water.prepared, water.water_bin, water.last);
             e.current = Some(current);
+            // Map editor 3 (contract §3.3): Blank, Generate and Load replace the world, so the
+            // history goes; the brushes' stroke and faded water with it.
+            let why = match e.op.as_str() {
+                "blank" => "history cleared by Blank",
+                "generate" => "history cleared by Generate",
+                "load" => "history cleared by Load",
+                _ => "history cleared by a new map",
+            };
+            e.undo.clear(why);
+            e.sculpt.stroke = None;
+            e.sculpt.faded_m3 = 0.0;
+            e.sculpt.chunk = None;
             map_life::on_map_install(&mut e, false);
             e.dirty = dirty;
             e.state = "ready";
@@ -748,7 +771,8 @@ impl Loop {
             .and_then(Value::as_str)
             .ok_or_else(|| "map_spec: map_edit needs an `op`".to_string())?;
         match op {
-            op if super::map_water::OPS.contains(&op) => self.water_edit(op, cmd),
+            op if super::map_water::OPS.contains(&op) => self.water_edit_undoable(op, cmd),
+            op if map_sculpt::OPS.contains(&op) => self.sculpt_edit(op, cmd),
             "life_mode" => map_life::life_edit(&mut lock(&self.shared.editor), cmd),
             other => Err(format!("map_op: unknown map_edit op `{other}`")),
         }
@@ -793,6 +817,13 @@ impl Loop {
         e.revisions.add(bump);
         if !keep_run {
             e.water.running = false;
+        }
+        // Map editor 3 (contract §3.3): a Populate commit (the one install that moves `p`)
+        // replaces the whole population, so the history goes. Add water, Rebuild and a
+        // re-apply keep it.
+        if bump.p > 0 {
+            e.undo.clear("history cleared by Populate");
+            e.sculpt.stroke = None;
         }
     }
 

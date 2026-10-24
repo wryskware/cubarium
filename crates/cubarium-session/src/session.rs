@@ -1665,6 +1665,7 @@ impl Loop {
         // Map editor 2 (MAP-LIFE): life commits, the automatic re-apply and the check worker,
         // at this command point.
         self.map_life_poll();
+        self.map_sculpt_poll();
         if self.run.is_some() && Instant::now() >= self.next {
             return self.period(rx);
         }
@@ -1942,10 +1943,7 @@ impl Loop {
                 let _ = reply.send(self.editor_snapshot());
             }
             ToSim::MapWater(install) => self.install_water(*install),
-            ToSim::MapEdit(cmd, reply) => {
-                let out = self.map_edit(&cmd);
-                let _ = reply.send(out);
-            }
+            ToSim::MapEdit(cmd, reply) => self.map_edit_reply(&cmd, reply),
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run

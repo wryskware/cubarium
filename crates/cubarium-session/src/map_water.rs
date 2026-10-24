@@ -63,7 +63,7 @@ pub(crate) struct LastAction {
 }
 
 impl LastAction {
-    fn value(&self) -> Value {
+    pub(crate) fn value(&self) -> Value {
         let tol = 1e-9 * self.after_m3.abs().max(1.0);
         let closed = (self.before_m3 + self.authored_m3 - self.after_m3).abs() <= tol;
         json!({"action": self.action, "before_m3": self.before_m3, "authored_m3": self.authored_m3,
@@ -99,8 +99,12 @@ pub(crate) struct EditorWater {
     pub(crate) water_bin: &'static str,
     hose_m3_s: f64,
     books_refresh_ms: f64,
-    /// Reserved for checkpoint 3's undo grouping: the last stroke a hose or drain named.
+    /// The last stroke a hose or drain named (checkpoint 3 groups its sends into one undo
+    /// transaction by it).
     stroke: Option<i64>,
+    /// Why the water is `stale` (checkpoint 3): `"inputs"` (an input that needs a Rebuild
+    /// changed) and `"faded"` (a brush faded water). Cleared by Add water and Rebuild.
+    pub(crate) stale_why: Vec<&'static str>,
 }
 
 impl Default for EditorWater {
@@ -126,6 +130,7 @@ impl Default for EditorWater {
             hose_m3_s: editor.hose_m3_s,
             books_refresh_ms: editor.books_refresh_ms,
             stroke: None,
+            stale_why: Vec::new(),
         }
     }
 }
@@ -158,8 +163,15 @@ impl EditorWater {
             json!({"water_table_head_m": m.resolved_config.initial_aquifer_head_m,
                 "lake_level_y": m.declarations.lake_datum_y, "raised_lakes": lakes})
         });
+        // A stale stage with no reason recorded is a keep-water install's: its inputs.
+        let stale_why: Vec<&str> = match self.stage {
+            Stage::Stale if self.stale_why.is_empty() => vec!["inputs"],
+            Stage::Stale => self.stale_why.clone(),
+            _ => Vec::new(),
+        };
         json!({
             "stage": self.stage.name(),
+            "stale_why": stale_why,
             "running": self.running,
             "speed": self.speed,
             "tick": self.as_of_tick,
@@ -390,7 +402,7 @@ fn volume(cmd: &Value) -> Result<f64, String> {
 /// world's top in about a second of a held hose and then refused everything). Each cell's
 /// share is an `AddWater`, booked `user_in` by the world. What each cell accepted; water
 /// with no room within reach is refused. A solid cell takes nothing.
-fn pour(world: &mut World, (x, y, z): (u32, u32, u32), vol: f64) -> Vec<([u32; 3], f64)> {
+pub(crate) fn pour(world: &mut World, (x, y, z): (u32, u32, u32), vol: f64) -> Vec<([u32; 3], f64)> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
     let c = world.config().clone();
@@ -663,6 +675,11 @@ impl Loop {
             e.water.prepared = Some(Arc::new(prepared));
             e.water.busy = None;
             e.water.stage = Stage::Live;
+            e.water.stale_why.clear();
+            // Checkpoint 3: the brushes' faded water came back with the total.
+            e.sculpt.faded_m3 = 0.0;
+            let rev = e.revisions;
+            e.checks.set_op_rows("water_faded", Vec::new(), rev, 0);
             e.water.water_bin = "rebuilt";
             e.restore_run(was);
             if let Some(c) = e.current.as_mut() {
@@ -777,9 +794,12 @@ impl Loop {
                         json!({"ok": true, "removed_m3": 0.0, "books": books})
                     });
                 }
+                let trimmed;
                 {
                     let mut e = lock(&editor);
                     e.water.stroke = stroke.or(e.water.stroke);
+                    // Checkpoint 3: the send's pours, into its stroke's undo transaction.
+                    trimmed = super::map_session::map_sculpt::record_pours(&mut e, stroke, op, &cells, sign);
                     if let Some(c) = e.current.as_mut() {
                         let intent = c.meta.water_intent.get_or_insert_with(WaterIntent::default);
                         for (cell, m3) in &cells {
@@ -803,6 +823,9 @@ impl Loop {
                     after_m3: after.map_or(0.0, |b| b.total_m3),
                 };
                 self.refresh_water_with(Some(last), false, after);
+                if trimmed > 0 {
+                    self.notice(Notice::say("map_undo", format!("trimmed: {trimmed} oldest edits dropped to stay under the undo budget")));
+                }
                 let books = lock(&editor).water.books_value();
                 Ok(if op == "hose" {
                     json!({"ok": true, "accepted_m3": moved, "books": books})
@@ -991,6 +1014,9 @@ impl Loop {
             e.dirty = true;
             if stage.steps() {
                 e.water.stage = Stage::Stale;
+                if !e.water.stale_why.contains(&"inputs") {
+                    e.water.stale_why.push("inputs");
+                }
             }
         }
         self.refresh_water(None, true);
