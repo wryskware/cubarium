@@ -52,6 +52,8 @@ pub mod hunker;
 pub mod idle;
 pub mod colours;
 pub mod figure;
+pub mod fine;
+pub use cubarium_voxel::registry::FineConfig;
 pub mod fruit;
 pub mod effects;
 pub mod model;
@@ -239,7 +241,7 @@ pub struct VoxelConfig {
     pub pack: PackConfig,
     /// **The vaulttree's drapes as thin cords** (`[drape]`, DRAPE-CORD): GPU renderer only.
     pub drape: DrapeConfig,
-    /// **How the GPU renderer's fixed view walks** (`[render]`): cost only, never the picture.
+    /// GPU walk cost and the opt-in fine-model free-camera trial (`[render]`).
     pub render: RenderConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
@@ -433,14 +435,17 @@ impl BuiltConfig {
     }
 }
 
-/// **How the GPU renderer's fixed view walks** (`[render]`, WALK-SKIP): switches that change
-/// what the walk costs and never what it draws.
+/// GPU walk cost (`walk_skip`) and the opt-in fine-model free-camera trial (`fine`).
 ///
 /// ```toml
 /// [render]
 /// walk_skip = true   # start each pixel's walk past the empty air (false: at the front slab)
+/// [render.fine]
+/// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
+/// target_px = 4.0
+/// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RenderConfig {
     /// Start each pixel's slab walk at the first slab its ray can meet a cell in, from the
@@ -448,11 +453,13 @@ pub struct RenderConfig {
     /// front: the same first hit, the same bytes, fewer steps. `CUBARIUM_WALK_SKIP=0|1`
     /// overrides it for one run.
     pub walk_skip: bool,
+    /// Fine models in the free camera; disabled by default.
+    pub fine: FineConfig,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true }
+        RenderConfig { walk_skip: true, fine: FineConfig::default() }
     }
 }
 

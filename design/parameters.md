@@ -8052,3 +8052,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `light.torus_haze_full_worlds` | 1.0 | larger world-widths | [0, inf) | torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged |
+
+**`render.fine.*`** (opt-in fine-model presentation trial)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.fine.enabled` | false | bool | false or true | draw the fine model trial in the free camera |
+| `render.fine.target_px` | 4.0 | px | (0, inf) | fine voxel screen size at each instance anchor |

@@ -93,6 +93,7 @@ pub mod warm;
 #[path = "snapshot.rs"]
 pub mod snapshot;
 mod plants;
+pub use plants::PlantSlot;
 use snapshot::{Hint, Mirror, PackSnapshot};
 
 /// Capacity for the sim driver, the bio leg's coordinator, the pack and presenter.
@@ -270,6 +271,13 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     // --- the model pass (H2) ---
     /// The figures between ticks, when animals are drawn as models (`[figures] animals`).
     figure_track: Option<FigureTrack>,
+    fine_config: crate::voxel::FineConfig,
+    fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
+    fine_turn: bool,
+    fine_exponent: f32,
+    fine_emission: bool,
+    fine_voxel_m: f64,
+    fine_started: Instant,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
     /// The last frame's figures, for picking.
@@ -438,6 +446,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figure_track: models_on.then(|| {
                 FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
             }),
+            fine_config: cfg.render.fine.clone(),
+            fine_models: None,
+            fine_turn: cfg.plants.turn,
+            fine_exponent: cfg.plants.bend_exponent as f32,
+            fine_emission: cfg.light.emission,
+            fine_voxel_m: cfg.sim.world.voxel_m,
+            fine_started: Instant::now(),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
@@ -600,9 +615,48 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        self.prepare_fine()?;
         let (core, _) = self.core.as_mut().unwrap();
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// The same fine trial setting for the desktop and the hosted Godot session.
+    pub fn set_fine_enabled(&mut self, enabled: bool) {
+        self.fine_config.enabled = enabled;
+    }
+
+    fn prepare_fine(&mut self) -> Result<()> {
+        use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
+        let Some((core, _)) = &mut self.core else { return Ok(()) };
+        if !self.fine_config.enabled {
+            if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
+            return Ok(());
+        }
+        if self.fine_models.is_none() {
+            self.fine_models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?;
+        }
+        if core.fine_stats().is_none() {
+            core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
+                models: self.fine_models.as_ref().unwrap().clone(), ..FineScene::default()
+            }))?;
+        }
+        let mut instances: Vec<_> = self.packer.fine_animals.iter().map(|&id| FineInstance {
+            key: id, model: 0, place: FinePlace::Figure { id },
+        }).collect();
+        if let Some(plants) = &self.packer.plants {
+            instances.extend(plants.slots().into_iter().filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))
+                .map(|s| FineInstance { key: (1 << 63) | s.stand, model: 1, place: FinePlace::Plant {
+                    root: s.root.map(|v| v as f32),
+                    quarter: if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 },
+                    plant: Some(s.plant), exponent: self.fine_exponent, top: s.top as f32,
+                }}));
+        }
+        core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
+            target_px: self.fine_config.target_px, ..Default::default()
+        }, None);
+        core.set_fine_clock(self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64());
+        Ok(())
     }
 
     /// The CPU-side cells the volume is uploaded from (the pack's master, the volume's
@@ -644,6 +698,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     pub fn read_raster(&self) -> Result<Vec<u8>> {
         self.renderer.read_raster(&self.gpu)
+    }
+
+    /// FINE-VOXEL trial: the plant pass leaves `species` out from the next pack on (`None`:
+    /// every species drawn, the default). Its cells stay in the volume, so it still shades.
+    pub fn set_hidden_plant_species(&mut self, species: Option<cubarium_voxel_flora::Species>) {
+        if let Some(t) = self.packer.plants.as_mut() {
+            t.set_hidden(species);
+        }
+    }
+
+    /// FINE-VOXEL trial: the plants of the last pack's plant list (empty unless plants are
+    /// drawn as models).
+    pub fn plant_slots(&self) -> Vec<PlantSlot> {
+        self.packer.plants.as_ref().map_or_else(Vec::new, |t| t.slots())
     }
 
     /// The look the next frame draws, and the ground fog's floor (voxels up): what a
@@ -1665,6 +1733,8 @@ struct Packer {
     figures: bool,
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
+    fine_animals: Vec<u64>,
+    fine_bloomcrowns: Vec<u64>,
     /// A capture's own cells for some animals, by id, in place of their baked model
     /// ([`VoxelGpuSink::set_figure_cells`]; the FEED-RIG flipbook arm).
     figure_cells: rustc_hash::FxHashMap<u64, Arc<Vec<crate::voxel::model::ModelCell>>>,
@@ -2128,6 +2198,8 @@ impl Packer {
             figures: false,
             figure_models: FigureModels::default(),
             figure_specs: Vec::new(),
+            fine_animals: Vec::new(),
+            fine_bloomcrowns: Vec::new(),
             figure_cells: Default::default(),
             figure_emitters: Vec::new(),
             specimens: Vec::new(),
@@ -2389,7 +2461,24 @@ impl Packer {
             t.detect(view, flora, &self.stands, &delta.master, |i| delta.is_keyed(i), &mut self.palette, view.tick, candle_s);
             lap!("plant changes");
         }
+        self.fine_bloomcrowns.clear();
+        self.fine_bloomcrowns.extend(flora.stands.iter().filter(|s| {
+            use cubarium_voxel_flora::{Species, CropStage};
+            s.species == Species::Bloomcrown && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species))
+                == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
+        }).map(|s| s.id));
         if self.figures {
+            self.fine_animals.clear();
+            self.fine_animals.extend(fauna.animals.iter()
+                .filter(|a| {
+                    use cubarium_voxel_fauna::Founder;
+                    if a.founder != Some(Founder::Browser) { return false; }
+                    let Some(model) = self.models.as_deref().and_then(|l| l.animal(Founder::Browser)) else { return false; };
+                    let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
+                    crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                        .is_some_and(|i| i + 1 == model.bins.len())
+                })
+                .map(|a| a.id));
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
             if self.light.as_ref().is_some_and(|l| l.emission.on) {

@@ -862,3 +862,26 @@ pub fn torus_haze() -> &'static Registry {
             "torus free camera: full sky-colour haze at this view distance from the camera; 0 disables; rings unchanged"),
     ], Vec::new(), Vec::new()))
 }
+
+/// Opt-in presentation trial; defaults shared with the viewer and registry dump.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FineConfig {
+    /// Draw fine model level chains in the free camera.
+    pub enabled: bool,
+    /// Screen pixels covered by a fine voxel, at the instance anchor.
+    pub target_px: f32,
+    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    pub models_dir: std::path::PathBuf,
+}
+impl Default for FineConfig {
+    fn default() -> Self { Self { enabled: false, target_px: 4.0, models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into() } }
+}
+/// The presentation knobs in `[render.fine]`.
+pub fn fine_render() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.fine.enabled", "bool", Range::fraction(), "draw the fine model trial in the free camera"),
+        Row::new("render.fine.target_px", "px", Range::positive(), "fine voxel screen size at each instance anchor"),
+    ], Vec::new(), Vec::new()))
+}

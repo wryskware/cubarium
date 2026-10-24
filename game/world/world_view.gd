@@ -188,6 +188,7 @@ var frame_base_s := 1
 var scope_enabled := true
 ## The particle level asked for (`set_particle_level`); "" for the config's.
 var particles := ""
+var fine_override: Variant = null
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -298,6 +299,18 @@ func set_scope_enabled(enabled: bool) -> void:
 ## renderer to start opens the device with ray queries only if they are allowed then.
 func set_ray_queries(on: bool) -> void:
 	WorldRenderer.set_ray_queries(on)
+
+
+func set_fine_enabled(enabled: bool) -> void:
+	fine_override = enabled
+	if renderer != null:
+		renderer.set_fine_enabled(enabled)
+
+
+func fine_enabled() -> bool:
+	if fine_override != null:
+		return bool(fine_override)
+	return renderer.fine_enabled() if renderer != null else false
 
 
 func set_particle_level(level: String) -> void:
@@ -474,6 +487,8 @@ func _begin() -> void:
 			renderer.set_highlight(highlighted)
 		_apply_motion()
 		_apply_particles()
+		if fine_override != null:
+			renderer.set_fine_enabled(bool(fine_override))
 		if free_camera:
 			_apply_free()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)

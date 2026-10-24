@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod fine;
 pub mod life;
 pub mod particles;
 pub mod sky;
@@ -42,6 +43,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
+pub use fine::{FineInstance, FinePlace, FineScene, FineStats};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
@@ -469,6 +471,8 @@ pub struct RenderCore {
     cam_group: wgpu::BindGroup,
     bricks: Bricks,
     life: life::Life,
+    /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
+    fine: Option<fine::FinePass>,
     targets: Option<Targets>,
     /// The last [`Targets::generation`] handed out; it only grows.
     target_generation: u64,
@@ -1077,6 +1081,7 @@ impl RenderCore {
                 build2,
             },
             life,
+            fine: None,
             targets: None,
             target_generation: 0,
             head_read,
@@ -1676,6 +1681,45 @@ impl RenderCore {
         self.life.cull_figure_laps = on;
     }
 
+    /// FINE-VOXEL trial (off by default): draw `scene`'s fine models from their level chains
+    /// with the animals ([`fine`]); `None` turns it off. Compiles its pipeline here.
+    pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
+        self.fine = scene.map(|s| fine::FinePass::new(gpu, renderer, s)).transpose()?;
+        Ok(())
+    }
+
+    /// FINE-VOXEL trial: the instances (and their look, or one level for all) the next frames
+    /// draw; each key keeps its level and fade.
+    pub fn set_fine_instances(&mut self, instances: Vec<FineInstance>, look: crate::fine::LodLook, level: Option<u8>) {
+        if let Some(f) = &mut self.fine {
+            f.set_instances(instances, look, level);
+        }
+    }
+
+    /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
+    pub fn set_fine_clock(&mut self, seconds: f64) {
+        if let Some(f) = &mut self.fine {
+            f.set_clock(seconds);
+        }
+    }
+
+    /// Capture diagnostic: each level gets a different colour. Off in the app.
+    pub fn set_fine_debug_levels(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine { f.set_debug_levels(on); }
+    }
+
+    /// FINE-VOXEL trial: forget every instance's level (the next frame picks afresh, no fades).
+    pub fn forget_fine_levels(&mut self) {
+        if let Some(f) = &mut self.fine {
+            f.forget_levels();
+        }
+    }
+
+    /// FINE-VOXEL trial: what the last frame drew.
+    pub fn fine_stats(&self) -> Option<FineStats> {
+        self.fine.as_ref().map(|f| f.stats)
+    }
+
     /// FAR-512: split the plant shade (its texels lit a texel a thread first: the same
     /// picture; on by default) or shade them in its one pass, as before.
     pub fn set_split_plants(&mut self, on: bool) {
@@ -2056,6 +2100,9 @@ impl RenderCore {
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
+            if let Some(f) = &mut self.fine {
+                self.life.fine = Some(f.prepare(gpu, renderer, view, size)?);
+            }
             self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
         } else {
             stamp(encoder, 14);

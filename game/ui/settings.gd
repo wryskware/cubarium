@@ -18,6 +18,7 @@ extends Control
 signal changed(movement: String, subpixel: bool)
 signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
+signal fine_changed(enabled: bool)
 
 ## The slider's stops, left to right.
 const MOVEMENTS := ["smooth", "stepped"]
@@ -34,6 +35,7 @@ var particle_level := "off"
 @onready var _scope: NeonCheckbox = %ZoomScope
 @onready var _movement: NeonDotSlider = %Movement
 @onready var _subpixel: NeonCheckbox = %Subpixel
+@onready var _fine: NeonCheckbox = %FineModels
 @onready var _particles: NeonDotSlider = %Particles
 
 
@@ -44,6 +46,7 @@ func _ready() -> void:
 		scope_enabled = on
 		scope_changed.emit(on))
 	_particles.changed.connect(_on_particles)
+	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
 	if shell == null:
 		# By itself: the sample page stays as laid out.
 		movement = MOVEMENTS[_movement.index]
@@ -54,6 +57,7 @@ func _ready() -> void:
 	visible = false
 	scope_enabled = shell.settings.get_value("view", "zoom_scope", true)
 	particle_level = _particle_level_of(shell)
+	_fine.set_pressed_no_signal(shell.current_fine_enabled())
 	_sync()
 
 
@@ -90,6 +94,7 @@ func _on_subpixel(on: bool) -> void:
 func open(p_movement: String, p_subpixel: bool) -> void:
 	if shell != null:
 		particle_level = _particle_level_of(shell)
+		_fine.set_pressed_no_signal(shell.current_fine_enabled())
 	set_values(p_movement, p_subpixel)
 	visible = true
 	focus_first()

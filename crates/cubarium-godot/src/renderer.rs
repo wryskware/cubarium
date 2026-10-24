@@ -469,6 +469,17 @@ impl WorldRenderer {
         self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.particle_level().name()))
     }
 
+    /// Fine-model trial in the free camera; the Settings checkbox.
+    #[func]
+    fn set_fine_enabled(&self, enabled: bool) {
+        if let Some(h) = &self.hosted { h.set_fine_enabled(enabled); }
+    }
+
+    #[func]
+    fn fine_enabled(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.fine_enabled())
+    }
+
     /// The animals' live settings: `models` (false: stamped animals, which they do not
     /// apply to), `movement` and `subpixel` asked for, `drawn_movement` and `drawn_subpixel`
     /// those the newest frame was drawn with (absent before one), and `env_movement`,

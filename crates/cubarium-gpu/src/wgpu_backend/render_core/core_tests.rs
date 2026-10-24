@@ -1429,3 +1429,30 @@ mod far_split;
 mod built;
 
 mod weather_periodic;
+
+
+#[test]
+fn switching_fine_off_draws_no_fine_instances() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let view = CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC);
+    let before = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    let model = Model::build(&ModelSpec { name: "one cube".into(), finest: 1.0,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells([([0, 0, 0], 0, 0)]),
+        vec![Colour { base: [1.0, 0.0, 0.0], emit: None }]).unwrap();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model],
+        instances: vec![FineInstance { key: 1, model: 0,
+            place: FinePlace::Free { pos: [12.0, 5.0, 6.0], heading: 0.0 } }],
+        ..Default::default() })).unwrap();
+    let _ = rig.shot(&mut core, &view, CoreLook::default());
+    assert!(core.fine_stats().unwrap().instances > 0);
+    core.set_fine(&rig.gpu, &rig.r, None).unwrap();
+    let after = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    assert!(core.fine_stats().is_none());
+    assert_eq!(before, after);
+    rig.no_errors();
+}

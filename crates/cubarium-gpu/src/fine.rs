@@ -1,0 +1,746 @@
+//! FINE-VOXEL trial (2026-10-23; Wrysk: "the voxel detail would basically keep roughly the
+//! same sized voxels independent of the zoom. LoD falls out of that naturally"). A model is
+//! authored at its finest voxel and drawn from a **level chain**: each level half the last's
+//! resolution, down to the world's own voxel. Each instance draws the level whose voxel covers
+//! about `target_px` pixels where it stands, and a change of level cross-fades on the frame
+//! clock (nothing pops).
+//!
+//! This module is the CPU side, no device: the chain ([`Grid::downsample`]), each level's
+//! faces ([`Grid::faces`]), a model's levels ([`Model::build`]) and the per-instance pick
+//! ([`LodState`]). The pass that draws them is `wgpu_backend::render_core::fine`.
+//!
+//! **Levels line up.** A level-k voxel `i` (absolute index, any sign) holds the level-(k-1)
+//! voxels `2i` and `2i + 1` on each axis, so a chain authored at the world voxel divided by
+//! 2^n ends exactly on the world's grid.
+//!
+//! **Coverage.** Every voxel carries the share of the finest voxels inside it that are set
+//! (exact: each level's is the mean of its eight children's, so no level drifts from the
+//! finest); its colour and bone are the ones covering most of it. Which voxels a level draws
+//! is its [`Fill`]: those whose share reaches a threshold, or (the **ball** rule) those with a
+//! set finest voxel's middle within half their edge of their own middle: today's bake rule
+//! (`bake_voxel_models.py`'s `voxelize`, a voxel set when its middle is inside the shape or
+//! within half a voxel of its surface) applied to the finest model at that level's voxel, so
+//! thin parts (legs, petals) stay at every level as today's bake keeps them.
+
+use std::collections::HashMap;
+
+/// One level's voxels, dense over its box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid {
+    /// The box's first voxel, in this level's (absolute) voxels.
+    pub min: [i32; 3],
+    pub dims: [u32; 3],
+    /// Per voxel (x fastest, then y, then z): the share of finest voxels under it that are set.
+    pub cover: Vec<f32>,
+    /// Its palette index and rig bone (of what covers most of it).
+    pub colour: Vec<u16>,
+    pub bone: Vec<u8>,
+}
+
+/// The six faces in the figure pass's order (`figure.wgsl`'s `FACE_N`): -x, +x, -y, +y, -z, +z.
+const N: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
+/// Each face's open-plane axes, as `figures::crease_masks` takes them (V toward the high edge).
+const U: [[i32; 3]; 6] = [[0, 0, -1], [0, 0, 1], [1, 0, 0], [1, 0, 0], [1, 0, 0], [-1, 0, 0]];
+const V: [[i32; 3]; 6] = [[0, 1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];
+/// The crease mask's bits: open-plane neighbours at (du, dv), as `figures::crease_masks`.
+const EDGES: [[i32; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+/// The most a face word holds: 8 bits a coordinate, 12 of colour, 6 of bone.
+pub const MAX_DIM: u32 = 256;
+pub const MAX_COLOURS: usize = 4096;
+pub const MAX_BONES: u8 = 64;
+
+/// The largest weight among `(key, weight)` pairs summed by key; the smallest key on a tie.
+fn heaviest<K: Copy + Ord>(pairs: &[(K, f32)]) -> Option<K> {
+    let mut sums: Vec<(K, f32)> = Vec::with_capacity(pairs.len());
+    for &(k, w) in pairs {
+        match sums.iter_mut().find(|(s, _)| *s == k) {
+            Some(e) => e.1 += w,
+            None => sums.push((k, w)),
+        }
+    }
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    sums.first().map(|e| e.0)
+}
+
+impl Grid {
+    /// The finest level from its set voxels: (absolute index, palette index, bone). A voxel
+    /// named twice keeps its first entry.
+    pub fn from_cells(cells: impl IntoIterator<Item = ([i32; 3], u16, u8)>) -> Grid {
+        let cells: Vec<_> = cells.into_iter().collect();
+        if cells.is_empty() {
+            return Grid { min: [0; 3], dims: [0; 3], cover: Vec::new(), colour: Vec::new(), bone: Vec::new() };
+        }
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for (p, _, _) in &cells {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let dims = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as u32);
+        let n = dims.iter().map(|&d| d as usize).product();
+        let mut g = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
+        for (p, c, b) in cells {
+            let i = g.index(p).expect("inside its own box");
+            if g.cover[i] == 0.0 {
+                g.cover[i] = 1.0;
+                g.colour[i] = c;
+                g.bone[i] = b;
+            }
+        }
+        g
+    }
+
+    /// The slot of absolute voxel `p`, if it is in the box.
+    pub fn index(&self, p: [i32; 3]) -> Option<usize> {
+        let mut at = [0usize; 3];
+        for a in 0..3 {
+            let d = p[a] - self.min[a];
+            if d < 0 || d >= self.dims[a] as i32 {
+                return None;
+            }
+            at[a] = d as usize;
+        }
+        Some(at[0] + self.dims[0] as usize * (at[1] + self.dims[1] as usize * at[2]))
+    }
+
+    fn at(&self, i: usize) -> [i32; 3] {
+        let (dx, dy) = (self.dims[0] as usize, self.dims[1] as usize);
+        [
+            self.min[0] + (i % dx) as i32,
+            self.min[1] + ((i / dx) % dy) as i32,
+            self.min[2] + (i / (dx * dy)) as i32,
+        ]
+    }
+
+    /// Whether voxel `p` is drawn at `threshold`.
+    pub fn is_set(&self, p: [i32; 3], threshold: f32) -> bool {
+        self.index(p).is_some_and(|i| self.cover[i] >= threshold && self.cover[i] > 0.0)
+    }
+
+    /// Which voxels are drawn at `threshold`, by slot.
+    pub fn mask(&self, threshold: f32) -> Vec<bool> {
+        self.cover.iter().map(|&c| c > 0.0 && c >= threshold).collect()
+    }
+
+    /// **The ball rule** for this level, `level` levels over `finest` (whose voxels are this
+    /// level's divided by `2^level`, on the same aligned grid): by slot, whether a set finest
+    /// voxel's middle lies within half this level's voxel edge of the voxel's middle.
+    pub fn ball(&self, finest: &Grid, level: u32) -> Vec<bool> {
+        let mut out = vec![false; self.cover.len()];
+        let s = 1i64 << level;
+        let r2 = (s * s) as f64 / 4.0;
+        for i in 0..finest.cover.len() {
+            if finest.cover[i] <= 0.0 {
+                continue;
+            }
+            let p = finest.at(i);
+            let q = p.map(|v| (i64::from(v)).div_euclid(s) as i32);
+            let d2: f64 = (0..3)
+                .map(|a| {
+                    let d = (f64::from(p[a]) + 0.5) - (f64::from(q[a]) + 0.5) * s as f64;
+                    d * d
+                })
+                .sum();
+            if d2 <= r2
+                && let Some(j) = self.index(q)
+            {
+                out[j] = true;
+            }
+        }
+        out
+    }
+
+    /// How many voxels are drawn at `threshold`.
+    pub fn count(&self, threshold: f32) -> usize {
+        self.cover.iter().filter(|&&c| c > 0.0 && c >= threshold).count()
+    }
+
+    /// The finest voxels this level stands for in all (its covers summed, each times the
+    /// finest voxels one of its voxels holds, `8^level`).
+    pub fn covered(&self) -> f64 {
+        self.cover.iter().map(|&c| f64::from(c)).sum()
+    }
+
+    /// **The next coarser level**: each voxel the mean cover of its eight children (an
+    /// absent child is empty), the colour and bone of the children covering most of it.
+    pub fn downsample(&self) -> Grid {
+        if self.cover.is_empty() {
+            return self.clone();
+        }
+        let lo = self.min.map(|v| v.div_euclid(2));
+        let hi = [0, 1, 2].map(|a| (self.min[a] + self.dims[a] as i32 - 1).div_euclid(2));
+        let dims = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as u32);
+        let n = dims.iter().map(|&d| d as usize).product();
+        let mut out = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
+        let mut colours = Vec::with_capacity(8);
+        let mut bones = Vec::with_capacity(8);
+        for j in 0..n {
+            let c = out.at(j);
+            colours.clear();
+            bones.clear();
+            let mut sum = 0.0f32;
+            for k in 0..8 {
+                let p = [2 * c[0] + (k & 1), 2 * c[1] + ((k >> 1) & 1), 2 * c[2] + ((k >> 2) & 1)];
+                if let Some(i) = self.index(p) {
+                    let w = self.cover[i];
+                    if w > 0.0 {
+                        sum += w;
+                        colours.push((self.colour[i], w));
+                        bones.push((self.bone[i], w));
+                    }
+                }
+            }
+            out.cover[j] = sum / 8.0;
+            out.colour[j] = heaviest(&colours).unwrap_or(0);
+            out.bone[j] = heaviest(&bones).unwrap_or(0);
+        }
+        out
+    }
+
+    /// **The faces to draw** at `threshold`: every face of a drawn voxel whose neighbour is
+    /// not drawn or, with `by_bone`, is on another bone (a bending joint shows the voxel
+    /// behind it, as the figure pass's rigged cells do). Each face is two words:
+    ///
+    /// - `x | y << 8 | z << 16 | face << 24`, the voxel in the box (`min` at 0) and the face
+    ///   in `figure.wgsl`'s order;
+    /// - `colour | bone << 12 | crease << 18`: its palette index, bone, and the occluders in
+    ///   its open plane as `figures::crease_masks` gives them (the AO crease).
+    ///
+    /// `Err` when the box or the palette is past what a word holds.
+    pub fn faces(&self, threshold: f32, by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
+        self.faces_of(&self.mask(threshold), by_bone)
+    }
+
+    /// [`Grid::faces`] of the voxels `drawn` names (by slot: [`Grid::mask`], [`Grid::ball`]).
+    pub fn faces_of(&self, drawn: &[bool], by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
+        if self.dims.iter().any(|&d| d > MAX_DIM) {
+            return Err(format!("a level box {:?} is past {MAX_DIM} voxels", self.dims));
+        }
+        if drawn.len() != self.cover.len() {
+            return Err(format!("{} drawn flags for {} voxels", drawn.len(), self.cover.len()));
+        }
+        let set = |r: [i32; 3]| self.index(r).is_some_and(|j| drawn[j]);
+        let mut out = Vec::new();
+        for i in 0..self.cover.len() {
+            if !drawn[i] {
+                continue;
+            }
+            if self.colour[i] as usize >= MAX_COLOURS || self.bone[i] >= MAX_BONES {
+                return Err(format!("colour {} or bone {} is past a face word", self.colour[i], self.bone[i]));
+            }
+            let p = self.at(i);
+            for f in 0..6 {
+                let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
+                let open = match self.index(q) {
+                    Some(j) if drawn[j] => by_bone && self.bone[j] != self.bone[i],
+                    _ => true,
+                };
+                if !open {
+                    continue;
+                }
+                let crease = EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
+                    let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
+                    m | (u32::from(set(r)) << bit)
+                });
+                let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
+                out.push([
+                    local[0] | local[1] << 8 | local[2] << 16 | (f as u32) << 24,
+                    u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
+                ]);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// One palette entry, linear light, and its glow if it emits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Colour {
+    pub base: [f32; 3],
+    pub emit: Option<[f32; 3]>,
+}
+
+/// One level of a model, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Level {
+    /// A voxel's edge, model units (world voxels).
+    pub size: f32,
+    /// The model-frame point of its box's first corner (face coordinate 0).
+    pub origin: [f32; 3],
+    pub dims: [u32; 3],
+    /// Voxels drawn and faces ([`Grid::faces`]).
+    pub voxels: usize,
+    pub faces: Vec<[u32; 2]>,
+}
+
+impl Level {
+    /// The bytes its faces take on the device.
+    pub fn bytes(&self) -> usize {
+        self.faces.len() * 8
+    }
+}
+
+/// Which voxels a level draws (see the module).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fill {
+    /// Those whose cover reaches this share (0..1].
+    Cover(f32),
+    /// Those with a set finest voxel's middle within half their edge of their middle.
+    Ball,
+}
+
+/// How a model's chain is made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSpec {
+    pub name: String,
+    /// The finest voxel's edge, model units (a world voxel divided by a power of two).
+    pub finest: f32,
+    /// The model-frame point where absolute voxel index 0 begins, at every level.
+    pub anchor: [f32; 3],
+    /// Levels to make, the finest first (at least 1).
+    pub levels: usize,
+    /// Which voxels each level draws.
+    pub fill: Fill,
+    /// Whether its parts move by bones (faces between bones are kept).
+    pub rigged: bool,
+}
+
+/// A model's level chain and palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub name: String,
+    pub finest: f32,
+    pub rigged: bool,
+    pub levels: Vec<Level>,
+    pub palette: Vec<Colour>,
+    /// A sphere round every level's voxels, model frame (culling).
+    pub centre: [f32; 3],
+    pub radius: f32,
+    /// The highest point of the finest level over the frame's y = 0, model units (a plant's
+    /// sway measures heights against it).
+    pub top: f32,
+}
+
+impl Model {
+    /// The chain from the finest level: `spec.levels` levels, each [`Grid::downsample`] of the
+    /// last, each drawn by `spec.fill`.
+    pub fn build(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<Model, String> {
+        let fill_ok = match spec.fill {
+            Fill::Cover(t) => t > 0.0 && t <= 1.0,
+            Fill::Ball => true,
+        };
+        if spec.levels == 0 || !fill_ok || !(spec.finest > 0.0) {
+            return Err(format!("{}: levels {}, fill {:?}, finest {}", spec.name, spec.levels, spec.fill, spec.finest));
+        }
+        if palette.len() > MAX_COLOURS {
+            return Err(format!("{}: {} colours", spec.name, palette.len()));
+        }
+        let mut levels = Vec::with_capacity(spec.levels);
+        let mut grid = finest.clone();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut top = 0.0f32;
+        for k in 0..spec.levels {
+            if k > 0 {
+                grid = grid.downsample();
+            }
+            let size = spec.finest * (1u32 << k) as f32;
+            let origin = [0, 1, 2].map(|a| spec.anchor[a] + grid.min[a] as f32 * size);
+            let drawn = match spec.fill {
+                Fill::Cover(t) => grid.mask(t),
+                Fill::Ball => grid.ball(&finest, k as u32),
+            };
+            let faces = grid.faces_of(&drawn, spec.rigged).map_err(|e| format!("{} level {k}: {e}", spec.name))?;
+            for a in 0..3 {
+                lo[a] = lo[a].min(origin[a]);
+                hi[a] = hi[a].max(origin[a] + grid.dims[a] as f32 * size);
+            }
+            if k == 0 {
+                top = origin[1] + grid.dims[1] as f32 * size;
+            }
+            levels.push(Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces });
+        }
+        let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+        let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+        Ok(Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top })
+    }
+
+    /// The device bytes of its faces, every level.
+    pub fn bytes(&self) -> usize {
+        self.levels.iter().map(Level::bytes).sum()
+    }
+}
+
+// --- the pick -----------------------------------------------------------------------------
+
+/// How the levels are picked and changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodLook {
+    /// The on-screen voxel size aimed for, pixels.
+    pub target_px: f32,
+    /// How far past half a level the ideal must move before the drawn level changes
+    /// (levels): a camera resting at a boundary does not flicker between two.
+    pub hysteresis: f32,
+    /// Seconds a change of level cross-fades over, on the frame clock.
+    pub fade_s: f32,
+}
+
+impl Default for LodLook {
+    fn default() -> LodLook {
+        LodLook { target_px: 2.0, hysteresis: 0.25, fade_s: 0.4 }
+    }
+}
+
+/// The level (0 the finest, fractional) whose voxel covers `target_px` pixels, where one model
+/// unit spans `px_per_unit` pixels and the finest voxel is `finest` units.
+pub fn ideal_level(px_per_unit: f32, finest: f32, target_px: f32) -> f32 {
+    let finest_px = (px_per_unit * finest).max(1e-12);
+    (target_px.max(1e-12) / finest_px).log2()
+}
+
+/// The hermite ease the figure pass's cross-fades use, 0..1 over 0..1.
+fn ease(t: f64) -> f32 {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// One instance's level over time: the level it shows, and while a change fades, the one it
+/// leaves and when the change began.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodState {
+    level: u8,
+    from: Option<u8>,
+    since: f64,
+}
+
+impl LodState {
+    /// First sight: the nearest level to `ideal`, drawn at once (nothing to fade from).
+    pub fn new(ideal: f32, levels: u8) -> LodState {
+        LodState { level: Self::nearest(ideal, levels), from: None, since: f64::NEG_INFINITY }
+    }
+
+    fn nearest(ideal: f32, levels: u8) -> u8 {
+        let last = f32::from(levels.max(1) - 1);
+        let v = if ideal.is_finite() { ideal.clamp(0.0, last) } else { last };
+        v.round() as u8
+    }
+
+    /// The level it shows (the one a fade is heading to).
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+
+    /// Whether a change is still fading at `now`.
+    pub fn fading(&self, now: f64, look: &LodLook) -> bool {
+        self.from.is_some() && now >= self.since && now - self.since < f64::from(look.fade_s)
+    }
+
+    /// Move toward `ideal` at `now` (frame clock seconds). The level changes only once the
+    /// ideal is more than half a level plus `look.hysteresis` from the shown one; then the
+    /// change fades over `look.fade_s`, and no other starts until it ends.
+    pub fn update(&mut self, ideal: f32, levels: u8, now: f64, look: &LodLook) {
+        if self.from.is_some() && !self.fading(now, look) {
+            self.from = None;
+        }
+        if self.from.is_some() {
+            return;
+        }
+        let last = f32::from(levels.max(1) - 1);
+        let want = if ideal.is_finite() { ideal.clamp(0.0, last) } else { last };
+        if (want - f32::from(self.level)).abs() > 0.5 + look.hysteresis.max(0.0) {
+            let next = Self::nearest(want, levels);
+            if next != self.level {
+                self.from = Some(self.level);
+                self.level = next;
+                self.since = now;
+                if look.fade_s <= 0.0 {
+                    self.from = None;
+                }
+            }
+        }
+    }
+
+    /// What to draw at `now`: the level leaving (or the only one) and, while a change fades,
+    /// the level arriving with its weight (0 → 1). The two weights sum to one.
+    pub fn draw(&self, now: f64, look: &LodLook) -> (u8, Option<(u8, f32)>) {
+        match self.from {
+            Some(from) if self.fading(now, look) => {
+                let w = ease((now - self.since) / f64::from(look.fade_s.max(1e-6)));
+                (from, Some((self.level, w)))
+            }
+            _ => (self.level, None),
+        }
+    }
+}
+
+/// Levels per instance, by a key that stays the instance's from frame to frame.
+#[derive(Clone, Debug, Default)]
+pub struct LodBook {
+    states: HashMap<u64, LodState>,
+}
+
+impl LodBook {
+    /// The instance `key`'s state after this frame's `ideal`.
+    pub fn step(&mut self, key: u64, ideal: f32, levels: u8, now: f64, look: &LodLook) -> LodState {
+        let s = self.states.entry(key).or_insert_with(|| LodState::new(ideal, levels));
+        s.update(ideal, levels, now, look);
+        *s
+    }
+
+    pub fn clear(&mut self) {
+        self.states.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cube(n: i32, at: [i32; 3]) -> Vec<([i32; 3], u16, u8)> {
+        let mut v = Vec::new();
+        for z in 0..n {
+            for y in 0..n {
+                for x in 0..n {
+                    v.push(([at[0] + x, at[1] + y, at[2] + z], 1, 0));
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn a_coarse_voxel_holds_the_share_of_its_children_that_are_set() {
+        // Three of the eight children of coarse voxel (0, 0, 0).
+        let g = Grid::from_cells([([0, 0, 0], 1, 0), ([1, 0, 0], 1, 0), ([0, 1, 1], 1, 0)]);
+        let c = g.downsample();
+        assert_eq!(c.cover[c.index([0, 0, 0]).unwrap()], 3.0 / 8.0);
+        assert!(!c.is_set([0, 0, 0], 0.5), "3 of 8 is under a half");
+        assert!(c.is_set([0, 0, 0], 0.25), "and over a quarter");
+        // Five of eight passes a half.
+        let g = Grid::from_cells(cube(2, [0, 0, 0]).into_iter().take(5));
+        assert!(g.downsample().is_set([0, 0, 0], 0.5));
+    }
+
+    #[test]
+    fn coverage_is_kept_down_the_whole_chain() {
+        // A ragged blob straddling negative and positive indices: the finest voxels each
+        // level stands for never change.
+        let mut cells = cube(5, [-3, 0, -2]);
+        cells.extend(cube(3, [2, 4, 1]));
+        cells.push(([9, 9, 9], 2, 0));
+        let mut g = Grid::from_cells(cells.clone());
+        let finest = g.covered();
+        assert_eq!(finest, cells.len() as f64);
+        for level in 1..5 {
+            g = g.downsample();
+            let stood_for = g.covered() * 8f64.powi(level);
+            assert!((stood_for - finest).abs() < 1e-3, "level {level}: {stood_for} vs {finest}");
+        }
+    }
+
+    #[test]
+    fn levels_line_up_with_the_coarse_grid_at_negative_indices() {
+        // Voxels -2 and -1 are coarse voxel -1; 0 and 1 are coarse 0.
+        let g = Grid::from_cells([([-2, 0, 0], 1, 0), ([-1, 0, 0], 1, 0)]);
+        let c = g.downsample();
+        assert_eq!(c.min, [-1, 0, 0]);
+        assert_eq!(c.cover[c.index([-1, 0, 0]).unwrap()], 2.0 / 8.0);
+        assert!(c.index([0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn a_coarse_voxel_takes_the_colour_covering_most_of_it() {
+        let mut cells = vec![([0, 0, 0], 7, 3), ([1, 0, 0], 7, 3), ([0, 1, 0], 7, 3)];
+        cells.push(([1, 1, 0], 9, 5));
+        let c = Grid::from_cells(cells).downsample();
+        let i = c.index([0, 0, 0]).unwrap();
+        assert_eq!((c.colour[i], c.bone[i]), (7, 3));
+    }
+
+    #[test]
+    fn faces_are_the_open_ones_and_joints_between_bones_are_kept() {
+        let one = Grid::from_cells([([0, 0, 0], 1, 0)]);
+        assert_eq!(one.faces(0.5, false).unwrap().len(), 6);
+        let two = Grid::from_cells([([0, 0, 0], 1, 0), ([1, 0, 0], 1, 0)]);
+        assert_eq!(two.faces(0.5, false).unwrap().len(), 10, "the shared face is hidden");
+        let jointed = Grid::from_cells([([0, 0, 0], 1, 0), ([1, 0, 0], 1, 1)]);
+        assert_eq!(jointed.faces(0.5, true).unwrap().len(), 12, "a face between two bones stays");
+        assert_eq!(jointed.faces(0.5, false).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn a_face_word_names_its_voxel_face_colour_bone_and_crease() {
+        // A floor of two voxels and one standing on the first: the second's top (+y, face 3)
+        // has the standing voxel beside it in its open plane at du = -1.
+        let g = Grid::from_cells([([0, 0, 0], 4, 2), ([1, 0, 0], 5, 2), ([0, 1, 0], 4, 2)]);
+        let faces = g.faces(0.5, false).unwrap();
+        let top = faces
+            .iter()
+            .find(|w| w[0] & 255 == 1 && (w[0] >> 8) & 255 == 0 && (w[0] >> 24) & 7 == 3)
+            .expect("the second voxel's top is open");
+        assert_eq!(top[1] & 4095, 5);
+        assert_eq!((top[1] >> 12) & 63, 2);
+        assert_eq!((top[1] >> 18) & 255, 1, "only the -u neighbour (bit 0) is set");
+    }
+
+    #[test]
+    fn a_box_past_a_face_word_is_refused() {
+        let g = Grid::from_cells([([0, 0, 0], 1, 0), ([300, 0, 0], 1, 0)]);
+        assert!(g.faces(0.5, false).is_err());
+    }
+
+    #[test]
+    fn a_model_chain_halves_its_voxel_each_level_and_keeps_its_place() {
+        let spec = ModelSpec { name: "t".into(), finest: 0.25, anchor: [-0.5, 0.0, -0.5], levels: 3, fill: Fill::Cover(0.5), rigged: false };
+        let m = Model::build(&spec, Grid::from_cells(cube(8, [0, 0, 0])), vec![Colour::default(); 2]).unwrap();
+        let sizes: Vec<f32> = m.levels.iter().map(|l| l.size).collect();
+        assert_eq!(sizes, vec![0.25, 0.5, 1.0]);
+        for l in &m.levels {
+            assert_eq!(l.origin, [-0.5, 0.0, -0.5], "an 8-cube from index 0 starts at the anchor at every level");
+            assert_eq!(l.dims[0] as f32 * l.size, 2.0, "and spans the same 2 units");
+        }
+        assert_eq!(m.levels[2].voxels, 8);
+        assert_eq!(m.top, 2.0);
+    }
+
+    #[test]
+    fn the_ball_rule_keeps_a_sheet_one_finest_voxel_thick_at_every_level() {
+        // A 16 x 16 sheet in the y = 7 plane of a 16-cube box: each coarse voxel it passes holds
+        // only a sliver (cover 1/2, 1/4, 1/8, 1/16 down the chain), which a share of a half
+        // loses past level 1; the ball rule keeps the voxels whose middle it passes near.
+        let mut cells: Vec<([i32; 3], u16, u8)> = Vec::new();
+        for z in 0..16 {
+            for x in 0..16 {
+                cells.push(([x, 7, z], 1, 0));
+            }
+        }
+        cells.push(([0, 0, 0], 1, 0));
+        cells.push(([15, 15, 15], 1, 0));
+        let finest = Grid::from_cells(cells);
+        let mut g = finest.clone();
+        for level in 1..=4u32 {
+            g = g.downsample();
+            let ball = g.ball(&finest, level);
+            let s = 1 << level;
+            // The coarse row holding y = 7, whose middle is within s/2 of it.
+            let row = 7 / s;
+            for z in 0..16 / s {
+                for x in 0..16 / s {
+                    let i = g.index([x, row, z]).unwrap();
+                    assert!(ball[i], "level {level}: the sheet's voxel ({x}, {row}, {z})");
+                }
+            }
+            if level >= 2 {
+                assert!(g.mask(0.5).iter().zip(&ball).all(|(m, b)| !m || *b), "a half's voxels are the ball's too");
+                assert!(!g.is_set([0, row, 0], 0.5), "level {level}: a half loses the sheet");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ball_rule_leaves_a_voxel_whose_only_set_child_is_in_its_corner() {
+        // Level 2 (4-voxel edge): one finest voxel in the corner (its middle 1.5 * sqrt(3) from
+        // the voxel's, past the radius 2) is not drawn; one by the middle is.
+        let corner = Grid::from_cells([([0, 0, 0], 1, 0)]);
+        let g = corner.downsample().downsample();
+        assert_eq!(g.ball(&corner, 2), vec![false]);
+        let middle = Grid::from_cells([([1, 2, 1], 1, 0)]);
+        let g = middle.downsample().downsample();
+        assert_eq!(g.ball(&middle, 2), vec![true]);
+        // Level 1: every child's middle is within the radius (sqrt(3)/2 < 1).
+        let g = corner.downsample();
+        assert_eq!(g.ball(&corner, 1), vec![true]);
+    }
+
+    #[test]
+    fn a_model_chain_by_the_ball_rule_draws_what_its_rule_names() {
+        let spec = ModelSpec { name: "t".into(), finest: 0.25, anchor: [-0.5, 0.0, -0.5], levels: 3, fill: Fill::Ball, rigged: false };
+        let m = Model::build(&spec, Grid::from_cells([([0, 0, 0], 1, 0)]), vec![Colour::default(); 2]).unwrap();
+        // The lone corner voxel: drawn at level 0 and 1, not at level 2.
+        assert_eq!(m.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), vec![1, 1, 0]);
+        assert_eq!(m.levels[2].faces.len(), 0);
+    }
+
+    fn look() -> LodLook {
+        LodLook { target_px: 2.0, hysteresis: 0.25, fade_s: 0.5 }
+    }
+
+    #[test]
+    fn the_ideal_level_doubles_its_voxel_when_the_pixels_halve() {
+        // The finest voxel at 2 px: level 0; at 1 px: level 1 (a voxel twice as big covers 2 px).
+        assert!((ideal_level(8.0, 0.25, 2.0) - 0.0).abs() < 1e-6);
+        assert!((ideal_level(4.0, 0.25, 2.0) - 1.0).abs() < 1e-6);
+        assert!((ideal_level(16.0, 0.25, 2.0) + 1.0).abs() < 1e-6);
+        assert!((ideal_level(8.0, 0.25, 4.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_camera_resting_at_a_boundary_does_not_flicker() {
+        let l = look();
+        let mut s = LodState::new(0.4, 4);
+        assert_eq!(s.level(), 0);
+        let mut t = 0.0;
+        // The ideal wanders round the boundary between levels 0 and 1, within the margin.
+        for k in 0..600 {
+            let ideal = 0.5 + 0.2 * ((k as f32) * 0.37).sin();
+            s.update(ideal, 4, t, &l);
+            assert_eq!(s.level(), 0, "frame {k}: ideal {ideal}");
+            t += 1.0 / 60.0;
+        }
+        // Past the margin it changes once, and stays while the ideal stays there.
+        s.update(0.8, 4, t, &l);
+        assert_eq!(s.level(), 1);
+        for k in 0..120 {
+            t += 1.0 / 60.0;
+            s.update(0.8 + 0.1 * ((k as f32) * 0.5).sin(), 4, t, &l);
+            assert_eq!(s.level(), 1);
+        }
+        // Coming back needs the ideal past the margin on the other side.
+        s.update(0.3, 4, t + 1.0, &l);
+        assert_eq!(s.level(), 1, "0.3 is within half a level and the margin of 1");
+        s.update(0.2, 4, t + 2.0, &l);
+        assert_eq!(s.level(), 0);
+    }
+
+    #[test]
+    fn a_change_of_level_cross_fades_on_the_frame_clock() {
+        let l = look();
+        let mut s = LodState::new(0.0, 4);
+        s.update(2.0, 4, 10.0, &l);
+        assert_eq!(s.level(), 2);
+        // At the start the leaving level is whole; the arriving one rises without a step.
+        let (a, b) = s.draw(10.0, &l);
+        assert_eq!((a, b.map(|b| b.0)), (0, Some(2)));
+        assert_eq!(b.unwrap().1, 0.0);
+        let mut last = 0.0f32;
+        let mut t = 10.0;
+        while t < 10.0 + f64::from(l.fade_s) {
+            let (_, b) = s.draw(t, &l);
+            let w = b.expect("fading").1;
+            assert!((0.0..=1.0).contains(&w) && w >= last, "{w} after {last}");
+            assert!(w - last < 0.1, "no step at 60 fps: {last} -> {w}");
+            last = w;
+            t += 1.0 / 60.0;
+        }
+        // Once it ends only the new level is drawn.
+        assert_eq!(s.draw(10.0 + f64::from(l.fade_s), &l), (2, None));
+    }
+
+    #[test]
+    fn no_second_change_starts_while_one_fades() {
+        let l = look();
+        let mut s = LodState::new(0.0, 4);
+        s.update(1.0, 4, 0.0, &l);
+        s.update(3.0, 4, 0.1, &l);
+        assert_eq!(s.level(), 1, "the fade to 1 runs out first");
+        s.update(3.0, 4, 0.6, &l);
+        assert_eq!(s.level(), 3);
+        // Ideals past either end draw the last or the first level.
+        let mut far = LodState::new(9.0, 4);
+        assert_eq!(far.level(), 3);
+        far.update(-5.0, 4, 1.0, &l);
+        assert_eq!(far.level(), 0);
+    }
+}
