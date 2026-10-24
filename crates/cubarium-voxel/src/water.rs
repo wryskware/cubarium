@@ -2503,6 +2503,14 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
         crate::profile::add(crate::profile::Count::InfiltrateCells, w.wet.len() as u64);
         ensure_sets(w);
         let flux = MATERIALS.map(|m| pore_flux_m3(m, &w.config, dt));
+        // RAISED-LAKES: water standing in a sealed raised lake is never offered to its bed.
+        // No sealed lake, no rows, and nothing below changes.
+        let seal = if w.config.raised_lakes.is_empty() {
+            crate::raised::Seal::default()
+        } else {
+            std::mem::take(&mut w.raised_seal).ensure(w)
+        };
+        let sealed: &[(u16, u16)] = &seal.cols;
         let delta: isize = bucket_columns(w, threads, |b| {
             let mut delta = 0isize;
             for j in 0..b.chunk.columns() {
@@ -2518,7 +2526,7 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
                     while bits != 0 {
                         let y = k * MASK_ROWS + bits.trailing_zeros() as usize;
                         bits &= bits - 1;
-                        if y == 0 {
+                        if y == 0 || (!sealed.is_empty() && crate::raised::Seal::holds(sealed, col, y)) {
                             continue;
                         }
                         let Some(r) = runs.clone().find(|&r| usize::from(b.chunk.slots[r].run.hi) == y - 1)
@@ -2555,6 +2563,9 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
         .into_iter()
         .sum();
         w.wet.adjust(delta);
+        if !w.config.raised_lakes.is_empty() {
+            w.raised_seal = seal;
+        }
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
@@ -2786,6 +2797,7 @@ pub fn spring(w: &mut World) {
         } else {
             aquifer_seep(w, 1.0);
             reentry(w);
+            raised_feed(w, 1.0, &mut Vec::new());
         }
     });
     #[cfg(feature = "profile")]
@@ -2802,7 +2814,33 @@ fn spring_substep(w: &mut World) -> Vec<usize> {
     aquifer_seep_into(w, frac, &mut cols);
     let got = reentry_volume(w, frac, &mut cols);
     w.spring_tick_m3 += got;
+    raised_feed(w, frac, &mut cols);
     cols
+}
+
+/// **The raised lakes' own springs** (RAISED-LAKES, [`crate::raised::RaisedLake::feed_m3_per_s`]):
+/// `frac` of a tick's feed for each declared lake, out of the aquifer above the stream's floor
+/// ([`crate::Config::reentry_floor_head_m`], the floor the aquifer-fed stream keeps), delivered
+/// at the lake's declared cell over its pool as the spring's is. An internal transfer, as the
+/// head-driven seep is; what could not be placed stays in the aquifer. The volume placed.
+fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    let mut placed = 0.0;
+    for k in 0..w.config.raised_lakes.len() {
+        let lake = w.config.raised_lakes[k];
+        if !(lake.feed_m3_per_s > 0.0) {
+            continue;
+        }
+        let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
+        let spare = w.aquifer_m3 - floor;
+        if !(spare > 0.0) {
+            break;
+        }
+        let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
+        let got = spring_emerge(w, lake.cell(), want, cols);
+        w.aquifer_m3 -= got;
+        placed += got;
+    }
+    placed
 }
 
 /// The head-driven part: water the aquifer pushes up while its table stands over the cell,

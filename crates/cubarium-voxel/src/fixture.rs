@@ -70,6 +70,28 @@ pub fn terrain(config: Config, ground: impl Fn(u32, u32) -> u32) -> World {
     w
 }
 
+/// A world of `config`'s shape whose cell `(x, y, z)` is `material(x, y, z)`, row 0 bedrock
+/// and the top row air whatever it says; its water as [`World::empty`] founds it (RAISED-LAKES'
+/// fixtures: rock, soil and bedrock bowls under any config's climate).
+pub fn shaped(config: Config, material: impl Fn(u32, u32, u32) -> Material) -> World {
+    let mut w = World::empty(config);
+    let c = w.config.clone();
+    {
+        let cells = std::sync::Arc::make_mut(&mut w.material);
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                for y in 1..c.height.saturating_sub(1) {
+                    cells[c.index(i64::from(x), y, z)] = material(x, y, z);
+                }
+            }
+        }
+    }
+    w.soil = crate::soil::Soil::build(&w.config, &w.material);
+    w.rebuild_active_sets();
+    w.ledger.initial_stored = w.view().stored_m3();
+    w
+}
+
 /// A flat world: bedrock rows `0..=ground` everywhere.
 pub fn flat(config: Config, ground: u32) -> World {
     terrain(config, |_, _| ground)

@@ -37,7 +37,7 @@ impl Topology {
 /// The fields of [`Config`] that a config writes only when they are not their default
 /// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
 /// default config's own document lacks them, so they are named to be kept.
-pub const SKIPPED_FIELDS: &[&str] = &["topology"];
+pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
 
 /// The shallowest torus [`Config::validate`] accepts, in voxels of depth. Every `z` walk in
 /// the world goes through [`cubarium_rules::wrap::Wrap`], whose spans are the whole axis once
@@ -224,6 +224,13 @@ pub struct Config {
     /// `[world.founding]` ([`crate::poured::Founding`], FOUNDING-FAST-B): poured from the
     /// geometry (the default) or stepped through the opening shower and the lake's rest.
     pub founding: crate::poured::Founding,
+    /// **Lakes standing above the water table** (`[[world.raised_lakes]]`, RAISED-LAKES): each
+    /// founded full to its own level and kept by its bed and its feed ([`crate::raised`]).
+    /// Written by a generator ([`crate::World::declare_raised_lake`]) or a hand-built world's
+    /// TOML; none (the default) is written by no config or save, so every world without one
+    /// reads and writes exactly as before the field existed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub raised_lakes: Vec<crate::raised::RaisedLake>,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
@@ -477,6 +484,7 @@ impl Default for Config {
             materials: crate::material::Materials::DEFAULT,
             rock_founding: crate::hydrate::RockFounding::default(),
             founding: crate::poured::Founding::default(),
+            raised_lakes: Vec::new(),
             landform: Landform::Ridge,
         }
     }
@@ -511,6 +519,16 @@ impl Config {
                     self.width, self.height, self.depth
                 )
             })?;
+        for (k, lake) in self.raised_lakes.iter().enumerate() {
+            let [x, y, z] = lake.at;
+            ensure!(
+                x < self.width && y < self.height && z < self.depth,
+                "world.raised_lakes[{k}].at ({x}, {y}, {z}) is outside a {}x{}x{} world",
+                self.width,
+                self.height,
+                self.depth
+            );
+        }
         if self.topology == Topology::Torus {
             ensure!(
                 self.depth >= TORUS_MIN_DEPTH,

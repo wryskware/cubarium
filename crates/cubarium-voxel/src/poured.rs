@@ -187,9 +187,18 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
         let routed = route_shower(world, &basin_of, lake_top_y, depth);
         // The routing includes both rain on the basin and runoff that reaches it, once.
         let catch = |k: usize| routed.basins.get(&(k as u32)).copied().unwrap_or(0.0);
+        // RAISED-LAKES: a sealed raised lake's bed takes none of its water.
+        let sealed = if c.raised_lakes.is_empty() { FxHashSet::default() } else { crate::raised::sealed_cells(world) };
         let plans: Vec<(usize, BasinFloor)> = (0..list.len())
             .filter(|&k| perched(&list[k]) && !lakeside(&list[k]))
-            .map(|k| (k, basin_floor(world, &list[k])))
+            .map(|k| {
+                let mut f = basin_floor(world, &list[k]);
+                if !sealed.is_empty() && list[k].cells.iter().any(|i| sealed.contains(i)) {
+                    f.seep.clear();
+                    f.room_m3 = list[k].cells.iter().map(|&i| (1.0 - world.free[i]).max(0.0)).sum::<f64>() * c.voxel_volume();
+                }
+                (k, f)
+            })
             .filter(|(k, f)| (f.held_m3 > 0.0 && !f.seep.is_empty()) || catch(*k) > 0.0)
             .collect();
         let accepted: Vec<f64> = plans.iter().map(|(k, f)| catch(*k).min(f.room_m3).max(0.0)).collect();

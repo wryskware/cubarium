@@ -67,6 +67,8 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel/src/generate.rs", 1),
     // The staged generator's front-facing notches (WRAP-TERRAIN: a torus runs the terrarium).
     ("crates/cubarium-voxel/src/hollows.rs", 4),
+    // Input validation only: a raised lake's declared cell checked before it indexes.
+    ("crates/cubarium-voxel/src/raised.rs", 1),
     // The profile frame the designed parts keep to (the scarp on a torus), the fixed view's
     // own measure, and a test fixture (WRAP-TERRAIN).
     ("crates/cubarium-voxel/src/terrarium.rs", 6),

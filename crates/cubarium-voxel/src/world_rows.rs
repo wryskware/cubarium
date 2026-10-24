@@ -364,6 +364,20 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 0.3)
             .prov("placeholder"),
     ]);
+    // RAISED-LAKES (Wrysk 2026-10-23: "yah go with A"): lakes above the water table, declared
+    // by their generator (`raised::RaisedLake`; its `sealed` switch is a bool, no row). None by
+    // default, written as no key, so the rows are optional.
+    rows.extend([
+        p("raised_lakes.*.at.*", "voxel index", nonneg, "a raised lake's declared cell, x then y then z: a void cell inside its bowl, written by the generator")
+            .optional()
+            .prov("structural"),
+        p("raised_lakes.*.level_y", "row", nonneg, "a raised lake's level: its water stands in the rows below this one, never past its bowl's spill")
+            .optional()
+            .prov("structural"),
+        p("raised_lakes.*.feed_m3_per_s", "m3/s", nonneg, "a raised lake's own spring, out of the aquifer above the stream's floor; what tops the lake runs out over its lip (0: rain and the lakes above feed it)")
+            .optional()
+            .prov("placeholder"),
+    ]);
     for (mat, pore, perm, fc, wp, grade, prov) in [
         ("rock", 0.02, 0.001, 0.5, 0.2, "-", "placeholder ('provisional crevice number')"),
         ("soil", 0.35, 0.2, 0.65, 0.28, "-", "derived: a loam (voxel-plant-viability W)"),
