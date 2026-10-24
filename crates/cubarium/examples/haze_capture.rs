@@ -209,43 +209,58 @@ fn main() -> Result<()> {
     let focus = [w * 0.5, 40.0, d * 0.5];
     let frame =
         |pitch, across| CoreCamera::framing(focus, 30.0, pitch, free_cam::FOV_Y_DEG, across, size);
+    // Match Hosted::today_camera's initial zoom and quantized pitch; pan the
+    // focus over the lake without changing the app's normal framing.
+    let projection = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    let aspect = size.0 as f32 / size.1 as f32;
+    let across = (projection.raster_w as f32).max(projection.raster_h as f32 * aspect) / projection.s as f32;
+    let pitch = (projection.rise as f32).atan2(projection.s as f32).to_degrees();
+    let play = CoreCamera::framing(focus, 0.0, pitch, free_cam::FOV_Y_DEG, across, size);
+    let mut full_down = CoreCamera::perspective(focus, 30.0, 90.0, free_cam::FOV_Y_DEG, ZOOM_MAX);
+    full_down.zoom = full_down.torus_zoom_max(size, w.max(d), cfg.light.torus_haze_start_worlds,
+        cfg.light.torus_zoom_low_pitch_deg, cfg.light.torus_zoom_steep_pitch_deg, cfg.light.torus_zoom_haze_fraction);
     let views = [
-        ("horizon", frame(PITCH_MIN, 160.0)),
+        ("normal-play", play),
         ("mid-far", frame(35.0, w.max(d) * 1.1)),
         (
             "full-down",
-            CoreCamera::perspective(focus, 30.0, 90.0, free_cam::FOV_Y_DEG, ZOOM_MAX),
+            full_down,
+        ),
+        (
+            "far-horizon",
+            CoreCamera::perspective(focus, 30.0, PITCH_MIN, free_cam::FOV_Y_DEG, ZOOM_MAX),
         ),
     ];
     let mut rows = String::from(
-        "view,arm,d_full_worlds,cull,width,height,frame_ms,laps_before,laps_after,mesh_laps,plant_laps,figure_laps\n",
+        "view,arm,enabled,start_worlds,ramp_worlds,curve,cull,width,height,frame_ms,laps_before,laps_after,mesh_laps,plant_laps,figure_laps\n",
     );
     let mut labels = String::new();
     for (vname, camera) in &views {
         if mode == "timing" && *vname == "full-down" {
             continue;
         }
-        if mode == "smoke" && *vname != "horizon" {
+        if mode == "smoke" && *vname != "far-horizon" {
             continue;
         }
+        log.push_str(&format!("{vname}: pitch={} zoom={} focus={:?}\n", camera.pitch_deg, camera.zoom, camera.focus));
         s.core.set_sky(SkyLook::for_camera(camera));
-        let arms: &[(&str, f32, bool)] = match mode {
+        let arms: &[(&str, bool, f32, f32, f32, bool)] = match mode {
             "stills" => &[
-                ("today", 0.0, false),
-                ("0.75", 0.75, true),
-                ("1.0", 1.0, true),
-                ("1.5", 1.5, true),
+                ("off", false, 1.25, 1.0, 2.0, false),
+                ("quadratic", true, 1.25, 1.0, 2.0, true),
+                ("linear", true, 1.25, 1.0, 1.0, true),
+                ("later", true, 1.5, 1.0, 2.0, true),
             ],
             "timing" => &[
-                ("unculled", 1.0, false),
-                ("culled", 1.0, true),
-                ("unculled2", 1.0, false),
+                ("unculled", true, 1.25, 1.0, 2.0, false),
+                ("culled", true, 1.25, 1.0, 2.0, true),
+                ("unculled2", true, 1.25, 1.0, 2.0, false),
             ],
-            "smoke" => &[("smoke", 1.0, true)],
+            "smoke" => &[("smoke", true, 1.25, 1.0, 2.0, true)],
             _ => bail!("unknown mode {mode}"),
         };
-        for &(name, full, cull) in arms {
-            s.core.set_torus_haze(full);
+        for &(name, enabled, start, ramp, curve, cull) in arms {
+            s.core.set_torus_haze(enabled, start, ramp, curve);
             s.core.set_cull_haze_laps(cull);
             let (rgba, t) = steady(&mut s.core, &s.sink, camera, s.look, size)?;
             let (gpu, renderer) = s.sink.renderer_parts();
@@ -255,7 +270,7 @@ fn main() -> Result<()> {
                 .render(gpu, renderer, &camera.view(size), s.look, size)?;
             let counts = s.core.work_counts(gpu)?;
             s.core.set_counting(gpu, false);
-            let (before, after) = s.core.haze_lap_counts(&camera.view(size), size);
+            let (before, after) = s.core.haze_lap_counts(&camera.view(size), s.look, size);
             let line = format!(
                 "{vname} {name}: {}; laps {before} -> {after}; mesh {}, plants {}, figures {}",
                 times(&t),
@@ -267,7 +282,7 @@ fn main() -> Result<()> {
             log.push_str(&line);
             log.push('\n');
             rows.push_str(&format!(
-                "{vname},{name},{full},{cull},{},{},{:.6},{before},{after},{},{},{}\n",
+                "{vname},{name},{enabled},{start},{ramp},{curve},{cull},{},{},{:.6},{before},{after},{},{},{}\n",
                 size.0,
                 size.1,
                 t.frame(),
@@ -283,7 +298,7 @@ fn main() -> Result<()> {
                     size.1,
                     &rgba,
                 )?;
-                labels.push_str(&format!("{file}\t{vname}: D_full {name} world-widths\n"));
+                labels.push_str(&format!("{file}\t{vname}: enabled={enabled}, start={start}, ramp={ramp} world-widths, curve={curve}\n"));
             }
             std::fs::write(out.join("haze.txt"), &log)?;
             std::fs::write(out.join("timing.csv"), &rows)?;

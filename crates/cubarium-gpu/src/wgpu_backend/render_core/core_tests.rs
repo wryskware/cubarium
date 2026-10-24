@@ -1456,3 +1456,4 @@ fn switching_fine_off_draws_no_fine_instances() {
     assert_eq!(before, after);
     rig.no_errors();
 }
+mod torus_haze;

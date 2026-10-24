@@ -330,6 +330,42 @@ impl CubariumSession {
         self.session.edit_send(&to_json(&json)) as i64
     }
 
+    /// Editor map operations use tickets, like edit_send.
+    #[func]
+    fn map_blank(&self, spec: VarDictionary) -> i64 {
+        self.session.map_blank(&to_json(&spec.to_variant())) as i64
+    }
+
+    #[func]
+    fn map_generate(&self, spec: VarDictionary) -> i64 {
+        self.session.map_generate(&to_json(&spec.to_variant())) as i64
+    }
+
+    #[func]
+    fn map_save(&self, dir: GString, name: GString, thumb_png: PackedByteArray) -> i64 {
+        self.session.map_save(&PathBuf::from(dir.to_string()), &name.to_string(), thumb_png.as_slice()) as i64
+    }
+
+    #[func]
+    fn map_load(&self, dir: GString) -> i64 {
+        self.session.map_load(&PathBuf::from(dir.to_string())) as i64
+    }
+
+    #[func]
+    fn map_state(&self) -> VarDictionary {
+        to_variant(&self.session.map_state()).to::<VarDictionary>()
+    }
+
+    #[func]
+    fn map_info(&self, dir: GString) -> VarDictionary {
+        to_variant(&self.session.map_info(&PathBuf::from(dir.to_string()))).to::<VarDictionary>()
+    }
+
+    #[func]
+    fn map_list(&self, root: GString) -> Array<Variant> {
+        to_variant(&serde_json::json!(self.session.map_list(&PathBuf::from(root.to_string())))).to::<Array<Variant>>()
+    }
+
     /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
     /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
     #[func]

@@ -163,11 +163,27 @@ impl FreeRig {
     /// voxels: the drawn camera eases toward the asked one lifted clear under `collide`, and
     /// is itself kept clear on the way. The asked camera keeps its own tilt.
     pub fn advance_over(&mut self, dt: f32, wraps: impl Into<Wraps>, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
-        let wraps = wraps.into();
+        self.advance_over_with_limit(dt, wraps.into(), collide, ground, None)
+    }
+
+    /// App framing with the configured torus zoom ceiling. Pitch and zoom both ease
+    /// toward the limited goal; a pitch input never clamps the drawn zoom at once.
+    pub fn advance_over_torus(&mut self, dt: f32, wraps: Wraps, collide: Collide,
+        ground: impl Fn(i32, i32) -> Option<f32>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
+        self.advance_over_with_limit(dt, wraps, collide, ground, p.wrap_z.then_some((size, p)))
+    }
+
+    fn advance_over_with_limit(&mut self, dt: f32, wraps: Wraps, collide: Collide,
+        ground: impl Fn(i32, i32) -> Option<f32>, limit: Option<((u32, u32), &cubarium_gpu::voxel::VoxelParams)>) -> bool {
         let before = self.current;
         let k = if self.ease_s <= 0.0 { 1.0 } else { 1.0 - (-dt.max(0.0) / self.ease_s).exp() };
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
+        if let Some((size, p)) = limit {
+            goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
+            self.target.zoom = goal.zoom;
+        }
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
             c.focus[i] += (t.focus[i] - c.focus[i]) * k;
@@ -175,9 +191,32 @@ impl FreeRig {
         let dyaw = (t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
         c.yaw_deg = (c.yaw_deg + dyaw * k).rem_euclid(360.0);
         c.pitch_deg += (t.pitch_deg - c.pitch_deg) * k;
-        c.zoom = (c.zoom.ln() + (t.zoom.ln() - c.zoom.ln()) * k).exp();
+        if k > 0.0 {
+            c.zoom = (c.zoom.ln() + (t.zoom.ln() - c.zoom.ln()) * k).exp();
+        }
+        if (t.zoom / c.zoom - 1.0).abs() < 1e-4 {
+            c.zoom = t.zoom;
+        }
         c.projection = t.projection;
         c.slice = t.slice;
+        if let Some((size, p)) = limit {
+            let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
+                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                p.torus_zoom_haze_fraction);
+            // A steepening pitch waits for the eased zoom to fit. Merely easing the
+            // two independently can reach a steep view while still far outside its
+            // ceiling. Search only between the previous and eased pitches: no jump.
+            if c.pitch_deg > before.pitch_deg && c.zoom > ceiling(c) {
+                let mut lo = before.pitch_deg;
+                let mut hi = c.pitch_deg;
+                for _ in 0..24 {
+                    let mid = (lo + hi) * 0.5;
+                    let trial = CoreCamera { pitch_deg: mid, ..*c };
+                    if c.zoom <= ceiling(&trial) { lo = mid } else { hi = mid }
+                }
+                c.pitch_deg = lo;
+            }
+        }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
             && dyaw.abs() * (1.0 - k) < 0.01
@@ -1049,6 +1088,53 @@ mod tests {
 
     fn rig() -> FreeRig {
         FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 30.0, FOV_Y_DEG, 80.0))
+    }
+
+    #[test]
+    fn torus_pitch_cap_eases_zoom_on_the_frame_clock_and_leaves_rings_alone() {
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width: 640, height: 128, depth: 640,
+            raster_w: 640, raster_h: 768, base: 768, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = true;
+        p.torus_haze_start_worlds = 1.1;
+        p.torus_zoom_low_pitch_deg = 32.0;
+        p.torus_zoom_steep_pitch_deg = 73.0;
+        p.torus_zoom_haze_fraction = 0.84;
+        let size = (1600, 900);
+        let mut r = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 20.0, FOV_Y_DEG,
+            cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX));
+        r.ease_s = 0.13;
+        r.orbit(0.0, 70.0);
+        let before = r.current;
+        r.advance_over_torus(0.0, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        assert_eq!(r.current, before, "zero frame time cannot pop zoom or pitch");
+        let cap = r.target.zoom;
+        assert!(cap < before.zoom);
+        let mut ring = r;
+        ring.target.zoom = before.zoom;
+        p.wrap_z = false;
+        ring.advance_over_torus(0.02, Wraps::of(640, 640, false), Collide::Off, |_, _| None, size, &p);
+        assert!((ring.current.zoom - before.zoom).abs() < 0.01);
+        p.wrap_z = true;
+        r.advance_over_torus(0.02, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        assert!(r.current.zoom < before.zoom && r.current.zoom > cap);
+        let mut split = FreeRig { current: before, ..r };
+        for _ in 0..2 {
+            split.advance_over_torus(0.01, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        }
+        assert!((r.current.zoom - split.current.zoom).abs() < 0.01, "frame-rate independent zoom ease");
+        for _ in 0..160 {
+            r.advance_over_torus(0.02, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+            let ceiling = r.current.torus_zoom_max(size, p.width.max(p.depth) as f32,
+                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                p.torus_zoom_haze_fraction);
+            assert!(r.current.zoom <= ceiling + 0.01, "tilt must wait for zoom to fit: {:?}", r.current);
+        }
+        assert_eq!(r.current, r.target);
+        assert_eq!(r.current.zoom, cap);
     }
 
     #[test]

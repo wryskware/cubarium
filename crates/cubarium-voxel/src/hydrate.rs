@@ -803,57 +803,100 @@ pub fn basins(world: &World) -> Vec<Basin> {
     // first level that can reach lower ground is the spill. The ring's **lowest** basin
     // has nothing lower anywhere, so it has no rim: it is the ring's own lake, and only
     // the inventory stops it.
-    let mut out: Vec<Basin> = Vec::with_capacity(floors.len());
-    let mut above_seen = vec![false; sheet_cells.len()];
-    for (b, &sid0) in floors.iter().enumerate() {
+    //
+    // The growth runs on **sheets**, never on cells (TERRAIN-STACK-4-MEM, 2026-10-24): a
+    // sheet is taken whole or not at all, so what lies over a level is the union of what
+    // lies over each of its sheets, read once per sheet. Every floor that ties the world's
+    // lowest grows through all the open air above it; walking and copying that air cell by
+    // cell, once per tied floor, made a 512² map with 770 floors (hundreds of pits at the
+    // lake's bottom row) build 22 M cells per floor and reach 54 GB. Cells are written out
+    // once, at the end, each to one basin.
+    //
+    // The sheets directly over each sheet, in the order its cells first meet them.
+    let mut over: Vec<Vec<u32>> = vec![Vec::new(); sheet_cells.len()];
+    let mut seen = vec![false; sheet_cells.len()];
+    for (sid, cells) in sheet_cells.iter().enumerate() {
+        let Some(&first) = cells.first() else { continue };
+        if first / plane + 1 >= h {
+            continue;
+        }
+        let list = &mut over[sid];
+        #[cfg(test)]
+        basins_tests::record_growth_cells(cells.len());
+        for &i in cells {
+            let up = i + plane;
+            if void(up) {
+                let s = sheet_of[up];
+                if !std::mem::replace(&mut seen[s as usize], true) {
+                    list.push(s);
+                }
+            }
+        }
+        for &s in list.iter() {
+            seen[s as usize] = false;
+        }
+    }
+    // Each basin as its sheets, level by level, floor first.
+    let mut grown: Vec<(Vec<u32>, u32, u32)> = Vec::with_capacity(floors.len());
+    for &sid0 in &floors {
         let floor_y = sheet_low[sid0 as usize];
-        let mut cells = sheet_cells[sid0 as usize].clone();
-        let mut level = cells.clone();
+        let mut sheets = vec![sid0];
+        let mut level = vec![sid0];
         let mut y = floor_y as usize;
         let spill_y = loop {
             if y + 1 >= h {
                 break h as u32;
             }
             let mut above: Vec<u32> = Vec::new();
-            for &i in &level {
-                let up = i + plane;
-                if void(up) {
-                    let sid = sheet_of[up];
-                    if !std::mem::replace(&mut above_seen[sid as usize], true) {
-                        above.push(sid);
+            for &s in &level {
+                for &up in &over[s as usize] {
+                    if !std::mem::replace(&mut seen[up as usize], true) {
+                        above.push(up);
                     }
                 }
             }
-            for &sid in &above {
-                above_seen[sid as usize] = false;
+            for &s in &above {
+                seen[s as usize] = false;
             }
             if above.is_empty() || above.iter().any(|&s| sheet_low[s as usize] < floor_y) {
                 break (y + 1) as u32;
             }
-            level = above
-                .iter()
-                .flat_map(|&s| sheet_cells[s as usize].iter().copied())
-                .collect();
-            cells.extend_from_slice(&level);
+            sheets.extend_from_slice(&above);
+            level = above;
             y += 1;
         };
+        grown.push((sheets, floor_y, spill_y));
+    }
+    // Lowest floor first (a floor sheet's first cell breaks ties). Two pools that overlap
+    // are one pool as far as the water is concerned: each sheet goes to the first basin
+    // that claims it, so no volume is counted twice.
+    let mut order: Vec<usize> = (0..floors.len()).collect();
+    order.sort_by_key(|&b| (grown[b].1, sheet_cells[floors[b] as usize][0]));
+    let mut claimed = vec![false; sheet_cells.len()];
+    let mut out: Vec<Basin> = Vec::with_capacity(floors.len());
+    for b in order {
+        let (sheets, floor_y, spill_y) = &grown[b];
+        let cells: Vec<usize> = sheets
+            .iter()
+            .filter(|&&s| !std::mem::replace(&mut claimed[s as usize], true))
+            .flat_map(|&s| {
+                let cells = &sheet_cells[s as usize];
+                #[cfg(test)]
+                basins_tests::record_growth_cells(cells.len());
+                cells.iter().copied()
+            })
+            .collect();
+        if cells.is_empty() {
+            continue;
+        }
         out.push(Basin {
             cells,
-            floor_y,
-            spill_y,
+            floor_y: *floor_y,
+            spill_y: *spill_y,
             catchment: catchment[b].max(1),
             sky_catchment: sky_catchment[b],
         });
     }
-    out.sort_by_key(|b| (b.floor_y, b.cells.first().copied().unwrap_or(0)));
-    // Two pools that overlap are one pool as far as the water is concerned; give each
-    // cell to the lowest basin that claims it, so no volume is counted twice.
-    let mut claimed = vec![false; plane * h];
-    for b in &mut out {
-        b.cells
-            .retain(|&i| !std::mem::replace(&mut claimed[i], true));
-    }
-    out.retain(|b| !b.cells.is_empty());
     out
 }
 
@@ -2763,3 +2806,7 @@ mod exact_geometry_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hydrate_basins_tests.rs"]
+mod basins_tests;

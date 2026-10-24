@@ -330,6 +330,12 @@ impl Params {
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }
+        let table = registry::torus_zoom();
+        let dump = table.dump(&registry::TorusZoomConfig::default())?;
+        md.push_str("\n**`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         Ok(md)
     }
 

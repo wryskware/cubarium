@@ -1538,7 +1538,8 @@ impl Shared {
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance_over(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)));
+            rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
+                fs.size, &st.sink.renderer.params());
             *fs
         };
         let cam = fs.rig.unwrap().camera();

@@ -506,13 +506,15 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         )));
         std::fs::create_dir_all(&scratch.0).unwrap();
-        // The same tiny founding fixture as cubarium-session's tests.
+        // The same tiny founding fixture as cubarium-session's tests, including its
+        // simulated pre-roll: these tests exercise saves on an already founded world.
         let config = scratch.0.join("tiny.toml");
         std::fs::write(&config,
             "threads = 2\n[world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
              [world.landform]\npreset = \"default\"\n\
              [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
-             [world.climate]\nopening_min_s = 1.0\n"
+             [world.climate]\nopening_min_s = 1.0\n\
+             [world.founding]\nwater_preroll = \"simulate\"\n"
         ).unwrap();
         let spec = WorldSpec { config: Some(config), seed: Some(5), ..WorldSpec::default() };
         let session = Session::new(SessionOptions { exec: SimParams { threads: 2, ..SimParams::default() }, ..SessionOptions::default() });

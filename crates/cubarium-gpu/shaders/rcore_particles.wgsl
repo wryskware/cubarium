@@ -104,6 +104,14 @@ struct POut {
     @location(1) bloom: vec4<f32>,
 }
 
+// Base haze is ring-only; torus particles use the shared optical fade below.
+fn pHaze(wp: vec3<f32>, z: f32) -> f32 {
+    if (HAZE_ON && !WRAP_Z) {
+        return select(hazeAt(wp.z), hazeAt(z - cam.haze.x), cam.haze.y > 0.5);
+    }
+    return 0.0;
+}
+
 @fragment
 fn rpFrag(v: PVary) -> POut {
     rcSetup();
@@ -137,10 +145,7 @@ fn rpFrag(v: PVary) -> POut {
     }
     if (k <= 0.0) { discard; }
     // The haze and the ground fog from the eye to the particle.
-    var h = 0.0;
-    if (HAZE_ON) {
-        h = select(hazeAt(wp.z), hazeAt(z - cam.haze.x), cam.haze.y > 0.5);
-    }
+    let h = pHaze(wp, z);
     let a = v.rgb.a * k;
     var rgb = (v.rgb.rgb * (1.0 - h) + u.hazeC.rgb * (h * v.rgb.a)) * k;
     var bloom = v.bloom.rgb * (k * (1.0 - h));
