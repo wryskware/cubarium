@@ -3047,7 +3047,7 @@ pub fn found_pack_at(world: &World, flora: &Flora, fauna: &mut Fauna, founder: F
 /// Local den fit only. Route membership and prey are background expectations.
 pub fn check_den_site(world: &World, fauna: &Fauna, founder: Founder, den: Site) -> Result<(), String> {
     let c = world.config();
-    if den.x >= c.width || den.y >= c.height || den.z >= c.depth { return Err("den is outside the world".into()); }
+    if den.x >= c.width || den.y >= c.height || c.wrap().z(i64::from(den.z)) != Some(den.z) { return Err("den is outside the world".into()); }
     let phys = fauna.config().founder(founder);
     if phys.pack.is_none() { return Err("this lineage has no pack table".into()); }
     fauna.check_spot(world, founder, phys.core.birth_body, cubarium_voxel_fauna::Spot::Face(den))?;

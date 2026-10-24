@@ -1034,7 +1034,7 @@ fn cover(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
         e.life.cover_stroke = None;
     }
     commit(e);
-    Ok(json!({"ok":true,"txn":id,"painted":painted,"cleared":cleared,"refused":refused}))
+    Ok(json!({"ok":true,"txn":id,"painted":painted,"cleared":cleared,"refused":refused,"mode":e.life.intent.mode.name()}))
 }
 
 #[cfg(test)]
