@@ -33,6 +33,8 @@ var catalog := {}
 var sizes := []
 var terrains := []
 var climates := []
+var maps_root := ProjectSettings.globalize_path("user://maps")
+var _showing_maps := false
 
 ## The water steps the session offers (`query("spec")`): name and water_level_m.
 var water_levels := [{"name": "low", "water_level_m": 0.375}, {"name": "medium", "water_level_m": 0.75},
@@ -106,7 +108,7 @@ func _ready() -> void:
 	_size.changed.connect(func(_i): _notes(); _sync_water())
 	for input in _dimension_inputs:
 		input.text_changed.connect(func(_text): _notes())
-	_terrain.changed.connect(func(_i): _notes(); _sync_water())
+	_terrain.changed.connect(func(_i): _source_changed())
 	_climate.changed.connect(func(_i): _notes())
 	_found.pressed.connect(func(): _pick(_selected))
 	_generate.pressed.connect(func(): generate())
@@ -130,7 +132,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if InputMap.has_action("shell_guide") and event.is_action_pressed("shell_guide"):
 		var i := _card_index(get_viewport().gui_get_focus_owner())
-		if i >= 0 and _views.has(i):
+		if i >= 0 and can_open(i):
 			get_viewport().set_input_as_handled()
 			open_large(i)
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_X:
@@ -151,6 +153,7 @@ func setup() -> void:
 	if not (listed is Dictionary) or listed.has("error"):
 		listed = {"terrain": [], "climate": []}
 	terrains = _offered(catalog.get("terrain", []), listed.get("terrain", []))
+	terrains.append({"name": "saved_maps", "label": "Saved maps", "description": "Found a world on a saved map."})
 	climates = _offered(catalog.get("climate", []), listed.get("climate", []))
 	_size.options = PackedStringArray(sizes.map(func(s): return s["label"]))
 	_size.index = 0
@@ -176,6 +179,8 @@ static func _offered(entries: Array, listed: Array) -> Array:
 
 func open() -> void:
 	visible = true
+	if saved_maps() and not _founding:
+		list_maps()
 	if _large.visible:
 		_large_back.grab_focus()
 	elif _cards.is_empty():
@@ -217,6 +222,9 @@ func back_one() -> bool:
 
 
 func _notes() -> void:
+	if saved_maps():
+		_map_notes()
+		return
 	var s = _selected_entry(sizes, _size)
 	_dimensions.visible = s != null and s.get("custom", false)
 	_size_note.text = s.get("description", "") if s else ""
@@ -278,8 +286,106 @@ func select(size_id: String, terrain := "", climate := "") -> void:
 	for i in climates.size():
 		if climates[i]["name"] == climate:
 			_climate.index = i
-	_notes()
-	_sync_water()
+	_source_changed()
+
+
+func saved_maps() -> bool:
+	var t = _selected_entry(terrains, _terrain)
+	return t != null and t["name"] == "saved_maps"
+
+
+func _source_changed() -> void:
+	if _founding:
+		return
+	if saved_maps():
+		if _generating:
+			cancel()
+		list_maps()
+	else:
+		if _showing_maps:
+			_clear_cards()
+			_status.text = ""
+		_showing_maps = false
+		_notes()
+		_sync_water()
+	_refresh_controls()
+
+
+## Only map.json and thumb.png are used here. In particular, a broken or missing
+## terrain.bin still gets a card, and its load refusal appears when it is founded.
+func list_maps() -> void:
+	_clear_cards()
+	_showing_maps = true
+	_grid.columns = 2
+	for info in shell.session.map_list(maps_root):
+		var i := _cards.size()
+		var card := _card(i, 2.0)
+		card["map"] = info
+		card["config"] = {}
+		var dir: String = info.get("dir", "")
+		if not info.has("error") and dir != "":
+			var meta = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join("map.json")))
+			if meta is Dictionary:
+				card["config"] = meta.get("resolved_config", {})
+		var title: String = info.get("name", dir.get_file())
+		if title == "":
+			title = "Saved maps"
+		card["root"].get_node("%Name").text = title
+		card["ready"] = dir != "" and not info.has("error")
+		_set_card_state(card, "Unavailable" if info.has("error") else "Saved map", false)
+		var provenance: Dictionary = info.get("provenance", {})
+		var detail := "%s × %s × %s cells" % [info.get("width", "?"), info.get("height", "?"), info.get("depth", "?")]
+		if provenance.get("generator") != null:
+			detail += " · " + str(provenance["generator"])
+		if provenance.get("seed") != null:
+			detail += " · seed " + str(provenance["seed"])
+		if info.has("error"):
+			detail = "%s: %s" % [title, info["error"]]
+		_set_card_note(card, detail)
+		var image := Image.new()
+		if dir != "" and FileAccess.file_exists(dir.path_join("thumb.png")) and image.load(dir.path_join("thumb.png")) == OK:
+			card["texture"] = ImageTexture.create_from_image(image)
+			_map_picture(card["texture"], card["holder"])
+		_cards.append(card)
+	_selected = 0 if not _cards.is_empty() else -1
+	_status.text = "No saved maps. Save a map in the Map editor first." if _cards.is_empty() else "Pick a saved map to found a world on it."
+	_map_notes()
+	_refresh_controls()
+
+
+func _map_picture(texture: Texture2D, holder: Control) -> void:
+	var picture := TextureRect.new()
+	picture.texture = texture
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(picture)
+	picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func _map_notes() -> void:
+	_dimensions.hide()
+	_size.hide()
+	_climate.hide()
+	_seed_box.hide()
+	_water.hide()
+	_water_box.show()
+	_size_note.show()
+	_terrain_note.show()
+	_climate_note.show()
+	var card: Dictionary = _cards[_selected] if _selected >= 0 and _selected < _cards.size() else {}
+	var info: Dictionary = card.get("map", {})
+	var config: Dictionary = card.get("config", {})
+	_size_note.text = "%s × %s × %s cells · fixed by map" % [info.get("width", "?"), info.get("height", "?"), info.get("depth", "?")]
+	var landform = config.get("landform", {})
+	var kind: String = str(landform.keys()[0]) if landform is Dictionary and not landform.is_empty() else str(landform)
+	var provenance: Dictionary = info.get("provenance", {})
+	_terrain_note.text = "Terrain: %s · fixed by map" % str(provenance.get("generator") if provenance.get("generator") != null else kind)
+	var climate: Dictionary = config.get("climate", {})
+	_climate_note.text = "Climate: %.0f °C · fixed by map" % float(climate["temperature_c"]) if climate.has("temperature_c") else "Climate: map's saved settings"
+	var terrain_settings: Dictionary = landform.get(kind, {}) if landform is Dictionary else {}
+	var level = terrain_settings.get("water_level_m")
+	_water_note.text = ("Water table %.3f m · fixed by map" % float(level)) if level != null else "Water: map's saved settings"
 
 
 # --- Water ------------------------------------------------------------------------------
@@ -287,6 +393,13 @@ func select(size_id: String, terrain := "", climate := "") -> void:
 ## Put the slider on the step matching the chosen config's own water table, or Medium if
 ## none matches; hide it for a landform without one. Doesn't regenerate anything.
 func _sync_water() -> void:
+	if saved_maps():
+		_map_notes()
+		return
+	_size.show()
+	_climate.show()
+	_seed_box.show()
+	_water.show()
 	var base := spec(false)
 	base.erase("seed")
 	var info = shell.session.query("spec", base)
@@ -317,6 +430,8 @@ func _water_text() -> void:
 ## The slider moved: the same terrains again at the new level (their seeds kept), or
 ## nothing yet when no candidates are shown.
 func _water_changed() -> void:
+	if saved_maps():
+		return
 	_water_text()
 	if dimensions_problem() != "":
 		return
@@ -377,6 +492,10 @@ static func seed_problem(text: String) -> String:
 
 ## Found the size's number of candidates (the catalog's), or `count` when given.
 func generate(count := 0) -> String:
+	if saved_maps():
+		if not _founding:
+			list_maps()
+		return ""
 	var s = _selected_entry(sizes, _size)
 	if s == null:
 		return "no size to make"
@@ -444,6 +563,8 @@ func _card(i: int, aspect: float) -> Dictionary:
 	root.pressed.connect(func(): _pick(i))
 	root.focus_entered.connect(func():
 		_selected = i
+		if saved_maps():
+			_map_notes()
 		_refresh_controls())
 	root.gui_input.connect(func(e: InputEvent):
 		if e is InputEventMouseButton and e.double_click and e.button_index == MOUSE_BUTTON_LEFT:
@@ -473,7 +594,7 @@ func _pickable(i: int) -> bool:
 
 ## Whether card `i` has a picture to open large.
 func can_open(i: int) -> bool:
-	return _views.has(i)
+	return _views.has(i) or (i >= 0 and i < _cards.size() and _cards[i].has("texture"))
 
 
 func _card_index(node: Node) -> int:
@@ -490,7 +611,11 @@ func _refresh_controls() -> void:
 	_generate.disabled = _founding
 	_generate.visible = not _founding
 	_generate_label.text = " Reroll " if has_cards else " Generate "
+	if saved_maps():
+		_generate_label.text = " Refresh maps "
 	_reroll_hint.text = "Reroll" if has_cards else "Generate"
+	if saved_maps():
+		_reroll_hint.text = "Refresh maps"
 	_found.visible = has_cards and not _founding
 	_found.disabled = not _pickable(_selected)
 	_cancel.visible = _generating and not _founding
@@ -498,8 +623,10 @@ func _refresh_controls() -> void:
 	_found_box.visible = _founding
 	_cards_scroll.visible = not _founding
 	_header.text = ("Founding terrain %d" % (_found_index + 1)) if _founding else "Terrains"
+	if saved_maps():
+		_header.text = ("Founding “%s”" % _cards[_found_index]["map"].get("name", "map")) if _founding else "Saved maps"
 	_lock_form(_founding)
-	_hints["open"].visible = has_cards and not _founding
+	_hints["open"].visible = can_open(_selected) and not _founding
 	_hints["found"].visible = has_cards and not _founding
 	_hints["reroll"].visible = not _founding
 	_hints["back"].visible = not _founding
@@ -511,6 +638,7 @@ func _refresh_controls() -> void:
 func _lock_form(locked: bool) -> void:
 	_form.modulate.a = 0.4 if locked else 1.0
 	for c: Control in [_size, _terrain, _climate, _water]:
+		c.disabled = locked or (saved_maps() and c != _terrain)
 		c.focus_mode = Control.FOCUS_NONE if locked else Control.FOCUS_ALL
 		c.mouse_filter = Control.MOUSE_FILTER_IGNORE if locked else Control.MOUSE_FILTER_STOP
 	_seed.editable = not locked
@@ -525,6 +653,8 @@ func _process(_delta: float) -> void:
 		return
 	if _founding:
 		_follow_founding()
+	if saved_maps():
+		return
 	if _cards.is_empty():
 		return
 	var list: Array = shell.session.candidates()
@@ -632,13 +762,18 @@ static func _terrain_line(c: Dictionary) -> String:
 
 
 func open_large(i: int) -> void:
-	if not _views.has(i):
+	if not can_open(i):
 		return
 	close_large()
 	_large_index = i
-	WorldViews.make_framed(_views[i], _large_holder, true)
+	if saved_maps():
+		_map_picture(_cards[i]["texture"], _large_holder)
+	else:
+		WorldViews.make_framed(_views[i], _large_holder, true)
 	var seed: String = _cards[i].get("seed", "")
 	_large_title.text = "Terrain %d" % (i + 1) + ("  ·  seed %s" % seed if seed != "" else "")
+	if saved_maps():
+		_large_title.text = _cards[i]["map"].get("name", "Saved map")
 	_large.visible = true
 	_page.visible = false
 	_refresh_controls()
@@ -679,7 +814,14 @@ func _pick(i: int) -> void:
 	if not _pickable(i):
 		return
 	_found_generation = int(shell.session.status().get("generation", 0))
-	var problem: String = shell.found_candidate(i)
+	var problem: String
+	if saved_maps():
+		var root_path := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+		# Only the current ecology is taken from the normal New world config.
+		problem = shell.found_candidate(i, _cards[i]["map"]["dir"],
+			{"config": root_path.path_join("config/desktop/terrarium.toml")})
+	else:
+		problem = shell.found_candidate(i)
 	if problem != "":
 		_status.text = "Can't pick it: " + problem
 		return
@@ -713,8 +855,9 @@ func _follow_founding() -> void:
 			_found_detail.text = detail
 		"done":
 			# Founding completes on its worker before the session installs the world.
-			# Wait for that handoff before attaching UI/save actions to the new home.
-			if int(shell.session.status().get("generation", 0)) <= _found_generation:
+			# Generation is published just before running status. Autosave needs both.
+			var status: Dictionary = shell.session.status()
+			if int(status.get("generation", 0)) <= _found_generation or not status.get("running", false):
 				_found_phase.text = "Opening world…"
 				_found_bar.indeterminate = true
 				return
@@ -723,7 +866,10 @@ func _follow_founding() -> void:
 			_status.text = ""
 			_refresh_controls()
 			shell.on_founded(f)
-		"failed":
+		"failed", "rejected":
+			if saved_maps() and _found_index >= 0:
+				_set_card_state(_cards[_found_index], "Refused", false)
+				_set_card_note(_cards[_found_index], str(f.get("error", "The founding failed.")))
 			_end_founding()
 			_status.text = str(f.get("error", "The founding failed."))
 		"cancelled":

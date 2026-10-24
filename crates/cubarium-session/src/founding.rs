@@ -300,3 +300,44 @@ pub(crate) fn found_picked(
 pub(crate) fn shower_typical(params: &SimParams) -> u32 {
     (params.world.climate.opening_min_s * 2.0 * f64::from(cubarium_voxel::TICK_HZ)).round().max(1.0) as u32
 }
+
+/// Read a saved map, prepare its water and place today's founders. The map is an input;
+/// only the session's later installation gives the new world a save home.
+pub(crate) fn found_saved(dir: &std::path::Path, spec: &WorldSpec, tries: usize, job: &Job) -> Outcome {
+    let run = || -> anyhow::Result<Outcome> {
+        let info = cubarium_voxel::map::read_info(dir)?;
+        let params = spec.sim_params()?;
+        let mut p = params.resolve_sets(&spec.sets)?;
+        let counts = p.fauna.founder_counts();
+        let layers = LayerConfig::new(&p, info.voxel_m);
+        let made = found::found_map(dir, &layers, counts, tries, job)?;
+        let f = match made.outcome {
+            TerrainFounding::Cancelled => return Ok(Outcome::Cancelled),
+            TerrainFounding::Rejected(why) => return Ok(Outcome::Rejected(why)),
+            TerrainFounding::Refused(why) => return Ok(Outcome::Refused(format!(
+                "The founders couldn't all be placed ({} tries): {}", why.len(), why.join("; ")
+            ))),
+            TerrainFounding::Founded(f) => *f,
+        };
+        if !job.go_on() {
+            return Ok(Outcome::Cancelled);
+        }
+        p.world = f.world.config().clone();
+        job.update(|i| {
+            i.seed = Some(p.world.seed);
+            i.phase = "starting".into();
+            i.phase_label = phase_label("starting").into();
+            i.told.push(i.phase.clone());
+        });
+        let recipes = founder_recipes(&[], &[])?;
+        let (world, flora, fauna) = create::populate(
+            f.world, false, Some(StartLayers::Founded((f.flora, f.fauna, f.seeded))), &p,
+            &Populate { recipes: &recipes, introductions: &[], empty: false,
+                founder_counts: counts, no_egg_bank: false },
+        )?;
+        Ok(Outcome::Founded(Box::new(Prepared {
+            world, flora, fauna, label: format!("map {}", made.meta.name), exec: params,
+        })))
+    };
+    run().unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")))
+}

@@ -191,6 +191,102 @@ fn map_list_reads_metadata_even_when_terrain_is_missing() {
     assert_eq!(rows[1]["dir"], scratch.map().to_string_lossy().as_ref());
 }
 
+fn founding_fixture(scratch: &Scratch) -> (World, WorldSpec) {
+    let mut recipe = cubarium_voxel::Recipe::DEFAULT;
+    recipe.water.min_lake_m2 = 0.0;
+    recipe.water.min_tier_pools = 0;
+    let mut config = cubarium_voxel::Config {
+        width: 32, height: 24, depth: 4, voxel_m: 0.25, seed: 6,
+        landform: cubarium_voxel::Landform::Staged(recipe), ..Default::default()
+    };
+    config.climate.opening_min_s = 1.0;
+    config.founding.water_preroll = cubarium_voxel::WaterPreroll::Direct;
+    let world = World::dry(config).unwrap();
+    map::save_map(scratch.map(), &world, &MapMeta::new("Named garden", &world), Some(b"thumbnail")).unwrap();
+    // Placement tests use explicit counts, so tuning a lineage cannot break the fixture.
+    let spec = WorldSpec {
+        sets: Founder::ALL.iter().map(|f| format!("fauna.founders.{}.founding_count=0", f.name())).collect(),
+        ..Default::default()
+    };
+    (world, spec)
+}
+
+fn join_founding(s: &Session) -> FoundingInfo {
+    s.threads.workers.lock().unwrap().pop().unwrap().join().unwrap();
+    s.founding()
+}
+
+fn map_files(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>, std::time::SystemTime)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| {
+        let e = e.unwrap();
+        (e.file_name(), std::fs::read(e.path()).unwrap(), e.metadata().unwrap().modified().unwrap())
+    }).collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn saved_map_founding_preserves_terrain_and_files_and_installs_a_separate_home() {
+    let scratch = Scratch::new();
+    let (world, spec) = founding_fixture(&scratch);
+    let before = map_files(&scratch.map());
+    let s = session();
+    s.command(cubarium_observatory::Command::Pause);
+    let home = scratch.0.join("world-home");
+    s.found_map_into(&scratch.map(), &spec, Some(home.clone())).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "done", "{f:?}");
+    assert_eq!(f.terrain, Some(format!("{:016x}", world.terrain_hash())));
+    assert!(f.told.iter().any(|p| p == "placing") && f.told.last().unwrap() == "starting");
+    // A normal save roundtrip also barriers the asynchronous installation.
+    s.save_blocking(&home, Duration::from_secs(10)).unwrap();
+    assert_eq!(s.home(), Some(home.clone()));
+    let saved = prepare_loaded(&SimParams::default(), &home).unwrap();
+    assert_eq!(saved.world.terrain_hash(), world.terrain_hash());
+    let c = saved.world.config();
+    let original = world.config();
+    assert_eq!((c.width, c.height, c.depth), (original.width, original.height, original.depth));
+    for at in [(0, 0, 0), (4, 5, 2), (20, 15, 1)] {
+        assert_eq!(saved.world.view().material_at(at.0, at.1, at.2), world.view().material_at(at.0, at.1, at.2));
+    }
+    assert_eq!(map_files(&scratch.map()), before, "files, bytes and mtimes unchanged");
+    assert!(home.join("meta.json").exists());
+}
+
+#[test]
+fn saved_map_corrupt_terrain_and_rejected_founders_are_named_and_install_nothing() {
+    let scratch = Scratch::new();
+    let (_, mut spec) = founding_fixture(&scratch);
+    let s = session();
+    spec.sets.push("fauna.founders.frondgrazer.founding_count=100000".into());
+    s.found_map_into(&scratch.map(), &spec, None).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "rejected", "{f:?}");
+    assert!(f.terrain_rejection.is_some());
+    assert!(f.error.unwrap().contains("Named garden"));
+    std::fs::write(scratch.map().join("terrain.bin"), b"broken").unwrap();
+    assert_eq!(s.map_list(&scratch.0)[0]["name"], "Named garden");
+    s.found_map_into(&scratch.map(), &WorldSpec::default(), None).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "failed", "{f:?}");
+    assert!(f.error.unwrap().contains("Named garden"));
+    assert_eq!(s.status().generation, 0);
+    assert!(s.home().is_none());
+}
+
+#[test]
+fn saved_map_cancel_and_source_home_refusal_install_nothing() {
+    let scratch = Scratch::new();
+    let (_, spec) = founding_fixture(&scratch);
+    let s = session();
+    assert!(s.found_map_into(&scratch.map(), &spec, Some(scratch.map().join("save"))).unwrap_err().contains("map_home"));
+    s.found_map_into(&scratch.map(), &spec, None).unwrap();
+    s.cancel();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "cancelled");
+    assert_eq!(s.status().generation, 0);
+}
+
 #[test]
 fn map_refusals_name_bad_size_preset_kind_path_capability_and_missing_map() {
     let s = session();
