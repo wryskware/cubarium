@@ -3738,8 +3738,10 @@ mod tests {
             assert_eq!(graph.neighbours(i).collect::<Vec<_>>(), direct_graph.neighbours(i).collect::<Vec<_>>());
         }
         assert!(!Arc::ptr_eq(&graph, &routes.graph(&phys, -0.0)));
+        // The adult's authored size is what the graph reads (`body_max` scales only a
+        // growing body, never the adult's): a wider adult is a different graph.
         let mut larger = phys;
-        larger.core.body_max *= 2.0;
+        larger.adult_width_m *= 2.0;
         assert!(!Arc::ptr_eq(&graph, &routes.graph(&larger, 0.0)));
         let first = routes.map(&phys, 0.0, &graph);
         let again = routes.map(&phys, 0.0, &graph);
