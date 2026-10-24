@@ -493,17 +493,20 @@ Brought one at a time. The layout is decided (§0).
 
 ## 14. Thinking ahead: map editing on cube worlds
 
-Not planned work; notes so the first checkpoints don't close the door.
+Not planned work; notes so the first checkpoints don't close the door. A **cube world** is the cube asteroid discussed
+on 2026-10-23 (`spherical-worlds-idea` memory): **six flat square faces**, voxels stay true cubes and each face is a
+normal grid, gravity points into each face, and the edges where faces meet are ridges you walk over onto the next face.
+Wrysk then: "yah maybe its a cube asteroid lol."
 
 - Today's voxel world has two shapes, `Topology::Ring` (the strip) and `Topology::Torus` (square worlds)
-  (`crates/cubarium-voxel/src/config.rs:16-23`; the doc says a new shape is "one more variant"). The original display's
-  five-face cube geometry lives in `crates/cubarium-surface/src/geometry.rs:101-108` (`Topology::Cube`, charts per face)
-  and is the natural reference for a cube-shaped asteroid.
-- **The map file** names its shape explicitly (§6), so a cube variant is a new value, not a new format. Its terrain would be
-  per face (or one grid with a face/chart index), and the digest covers the shape.
+  (`crates/cubarium-voxel/src/config.rs:16-23`; the doc says a new shape is "one more variant"). The LED cube's
+  face-crossing geometry (`crates/cubarium-surface/src/geometry.rs:101-108`, `Topology::Cube`, charts per face) is prior
+  art for the edge maps, though that display has five faces and a cube world has six.
+- **The map file** names its shape explicitly (§6), so a cube world is a new value, not a new format: six face grids (or
+  one grid with a face index), each face's "up" its own outward normal, and the digest covers the shape.
 - **Brushes and tools** already normalise coordinates through the shared wrap helpers at seams (§8). On a cube, a stroke
-  crossing an edge continues on the neighbouring face through the chart's edge map, with "down" turning at the edge.
-- **Views:** the top-down heatmap becomes one view per face plus an unfolded net (the cube's charts laid flat), heights
-  measured from each face's own ground.
-- **Water and erosion** run per face with flow across edges; the sim would need a cube topology first. That is the large
-  item, and it belongs to whoever builds cube-shaped voxel worlds, not to the editor.
+  crossing an edge continues on the neighbouring face through the edge map, turning with "down".
+- **Views:** the free camera orbits the whole asteroid; the top-down heatmap becomes one view per face plus an unfolded
+  net of all six, heights measured from each face's own ground.
+- **Water, erosion and walking** cross edges with gravity changing direction; the sim needs a cube topology first. That is
+  the large item and belongs to whoever builds cube worlds, not to the editor.
