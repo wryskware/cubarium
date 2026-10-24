@@ -230,7 +230,7 @@ func _sync_toggle() -> void:
 
 func check_errors() -> int:
 	var c = state.get("checks")
-	return int(c.get("errors", 0)) if c is Dictionary else 0
+	return _int(c.get("errors", 0)) if c is Dictionary else 0
 
 
 ## Add a notice to the panel's list. Shown at once while the panel is open; otherwise
@@ -346,7 +346,7 @@ func _done_text(op: String, reply: Dictionary) -> String:
 			return "Populated: %d plants · %d animals · %d dens." % [placed.get("plants", 0), placed.get("animals", 0),
 				placed.get("dens", 0)]
 		"apply_life":
-			return "Life re-applied: %d placed." % int(reply.get("applied", 0))
+			return "Life re-applied: %d placed." % _int(reply.get("applied", 0))
 	return "Dry map ready."
 
 
@@ -749,7 +749,7 @@ func _void_cell() -> Array:
 	if not pick.has("cell") or pick.get("sky", false):
 		return []
 	var cell: Vector3i = pick["cell"]
-	var face := int(pick.get("face", 1))
+	var face := _int(pick.get("face", 1))
 	var n: Vector3i = FACE_NORMALS[face] if face >= 0 and face < FACE_NORMALS.size() else Vector3i.ZERO
 	var v := cell + n
 	return [v.x, v.y, v.z]
@@ -774,6 +774,12 @@ func _sync_tool_state() -> void:
 
 # --- the tabs' readouts --------------------------------------------------------------------
 
+## A whole number from the session's JSON: null (a value not yet known, such as a check
+## tier that has not run) and anything not a number read as 0. `int(null)` is an error.
+static func _int(v) -> int:
+	return int(v) if v is int or v is float else 0
+
+
 static func _num(v) -> String:
 	var f := float(v)
 	return str(int(f)) if f == floorf(f) and absf(f) < 1e9 else ("%.3f" % f).rstrip("0")
@@ -793,7 +799,7 @@ static func books_text(books: Dictionary) -> String:
 		lines.append("Last %s: %s %s = %s · %s" % [last.get("action", ""), _m3(last.get("before_m3", 0.0)),
 			_m3(last.get("authored_m3", 0.0), true), _m3(last.get("after_m3", 0.0)),
 			"closed" if last.get("closed", false) else "NOT CLOSED"])
-	lines.append("As of tick %d" % int(books.get("as_of_tick", 0)))
+	lines.append("As of tick %d" % _int(books.get("as_of_tick", 0)))
 	return "\n".join(lines)
 
 
@@ -815,7 +821,7 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	water_stage_label.text = "Water · " + ("no map" if no_map else stage_name)
 	if wet:
 		water_stage_label.text += " · " + ("running %s×" % _num(water.get("speed", 1.0)) if water.get("running", false) else "paused")
-	water_tick_label.text = "" if no_map else "Tick %d · water.bin %s" % [int(water.get("tick", 0)), water.get("water_bin", "none")]
+	water_tick_label.text = "" if no_map else "Tick %d · water.bin %s" % [_int(water.get("tick", 0)), water.get("water_bin", "none")]
 	add_water_button.disabled = working or no_map or stage_name != "dry"
 	rebuild_button.disabled = working or not wet
 	# Rebuild prominent when stale: the kit's main button instead of the secondary one.
@@ -861,7 +867,7 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 		for lake in lakes:
 			var at: Array = lake.get("at", [])
 			var text := "%s · level %d · feed %s m³/s%s · %s" % [", ".join(at.map(func(v): return str(v))),
-				int(lake.get("level_y", 0)), _num(lake.get("feed_m3_per_s", 0.0)),
+				_int(lake.get("level_y", 0)), _num(lake.get("feed_m3_per_s", 0.0)),
 				" · sealed" if lake.get("sealed", false) else "",
 				"valid" if lake.get("valid", true) else "INVALID: " + str(lake.get("why", ""))]
 			var row := Kit.button(&"ListRow", text)
@@ -885,7 +891,7 @@ func _refresh_life(working: bool, no_map: bool) -> void:
 	var e: Dictionary = life.get("entries", {}) if life.get("entries") is Dictionary else {}
 	var lines := ["Plants %d · animals %d · dens %d" % [e.get("plants", 0), e.get("animals", 0), e.get("dens", 0)],
 		"Cover %d · extras %d" % [e.get("cover", 0), e.get("extras", 0)],
-		"Refused %d · approximate %d" % [int(life.get("refused", 0)), int(life.get("approximate", 0))]]
+		"Refused %d · approximate %d" % [_int(life.get("refused", 0)), _int(life.get("approximate", 0))]]
 	var total := 0
 	for k in e:
 		total += int(e[k])
@@ -906,7 +912,7 @@ func _refresh_checks(no_map: bool) -> void:
 	checks_label.text = "Background · %s%s" % [str(bg.get("label", "")) if running and str(bg.get("label", "")) != "" else bg_state,
 		(" · " + str(bg.get("error"))) if bg_state == "failed" and str(bg.get("error", "")) != "" else ""]
 	var quick: Dictionary = checks.get("quick", {}) if checks.get("quick") is Dictionary else {}
-	quick_label.text = "Quick · %s · as of tick %d" % [str(quick.get("state", "idle")), int(quick.get("as_of_tick", 0))]
+	quick_label.text = "Quick · %s · as of tick %d" % [str(quick.get("state", "idle")), _int(quick.get("as_of_tick", 0))]
 	var rows: Array = checks.get("rows", []) if checks.get("rows") is Array else []
 	var key := JSON.stringify(rows)
 	if key == _rows_key:
@@ -940,7 +946,7 @@ func _refresh_checks(no_map: bool) -> void:
 ## One row's text: out-of-date marking first, then the message and its tick.
 static func row_text(r: Dictionary) -> String:
 	return "%s%s · as of tick %d" % ["" if r.get("current", true) else "Out of date · ", str(r.get("message", "")),
-		int(r.get("as_of_tick", 0))]
+		_int(r.get("as_of_tick", 0))]
 
 
 func list_maps() -> void:
