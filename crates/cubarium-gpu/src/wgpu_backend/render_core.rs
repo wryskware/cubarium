@@ -1712,6 +1712,19 @@ impl RenderCore {
         }
     }
 
+    /// FINE-RIG Arm SKIN: the skinning rows (model frame, world voxels) the posed fine
+    /// instances name the next frames (`FinePlace::Posed`).
+    pub fn set_fine_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
+        if let Some(f) = &mut self.fine {
+            f.set_poses(rows);
+        }
+    }
+
+    /// FINE-RIG: the device bytes of the fine pass's own buffers (models, entries, bone rows).
+    pub fn fine_buffer_bytes(&self) -> Option<u64> {
+        self.fine.as_ref().map(|f| f.buffer_bytes())
+    }
+
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
     pub fn set_fine_clock(&mut self, seconds: f64) {
         if let Some(f) = &mut self.fine {

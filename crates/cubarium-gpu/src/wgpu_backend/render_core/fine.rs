@@ -15,6 +15,11 @@
 //! with its plant-pass plant's tip ([`FinePlace::Plant`]). A colonist stands where it is put
 //! ([`FinePlace::Free`]). Each picks its level by [`crate::fine::LodState`] on the pass's clock
 //! ([`FinePass::set_clock`]), culled per lap of the ring.
+//!
+//! **Skinned models** (FINE-RIG Arm SKIN, [`crate::fine_skin`]): a level with skin records draws
+//! each voxel moved by its bones' blend, its cube turned by the blend's rotation and its faces
+//! widened where the bones pull apart, for an instance that brings its own skinning rows
+//! ([`FinePlace::Posed`], rows from [`FinePass::set_poses`]); without rows it draws at rest.
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, ensure};
@@ -51,6 +56,10 @@ pub enum FinePlace {
     Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
+    /// As `Free`, posed by its own skinning rows: `count` bones from row `first` of the pass's
+    /// pose list ([`FinePass::set_poses`]), model frame (world voxels). A skinned model's
+    /// voxels follow them; a model without skin moves each voxel by its face's bone, rigidly.
+    Posed { pos: [f32; 3], heading: f32, first: u32, count: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,13 +95,15 @@ pub struct FineStats {
     pub faces: u64,
     /// Instances left out: figures not in this frame, or past the figure buffer's room.
     pub dropped: u32,
-    /// The device bytes of every model's faces and palette.
+    /// The device bytes of every model's faces, skin and palette.
     pub model_bytes: u64,
+    /// Bone rows this frame uploaded (48 B each).
+    pub bones: u32,
 }
 
 const ENTRY_BYTES: u64 = 7 * 16;
 const MAX_ENTRIES: usize = 16384;
-const MAX_FINE_BONES: usize = 8192;
+const MAX_FINE_BONES: usize = 32768;
 /// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
 const CULL_MARGIN: f32 = 4.0;
 
@@ -115,8 +126,9 @@ struct FinePush {
 }
 
 struct ModelGpu {
-    /// Per level: its first face in the pass's face buffer and its face count.
-    levels: Vec<(u32, u32)>,
+    /// Per level: its first face in the pass's face buffer, its face count, and its first skin
+    /// record in the skin buffer (-1: not skinned).
+    levels: Vec<(u32, u32, i32)>,
     palette: u32,
 }
 
@@ -126,6 +138,7 @@ struct Draw {
     b: bool,
     first_face: u32,
     faces: u32,
+    skin: i32,
     first: u32,
     count: u32,
 }
@@ -182,7 +195,7 @@ impl FineFrame {
         pass.set_bind_group(2, cam, &[]);
         pass.set_bind_group(3, images, &[]);
         for d in self.draws.iter().filter(|d| d.b == b) {
-            let push = FinePush { k: [d.first_face as i32, before as i32, 0, 0] };
+            let push = FinePush { k: [d.first_face as i32, before as i32, d.skin, 0] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             pass.draw(0..d.faces * 6, d.first..d.first + d.count);
         }
@@ -197,8 +210,11 @@ pub(super) struct FinePass {
     entries: wgpu::Buffer,
     bones: wgpu::Buffer,
     still_tips: wgpu::Buffer,
+    skin: wgpu::Buffer,
     models: Vec<ModelGpu>,
     scene: FineScene,
+    /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
+    poses: Vec<[[f32; 4]; 3]>,
     book: LodBook,
     now: f64,
     debug_levels: bool,
@@ -249,7 +265,7 @@ impl FinePass {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
         let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
-        let data_layout = life::layout(gpu, "core fine data", &(0..5).map(life::storage_entry).collect::<Vec<_>>());
+        let data_layout = life::layout(gpu, "core fine data", &(0..6).map(life::storage_entry).collect::<Vec<_>>());
         let cam_layout = life::cam_layout(gpu);
         let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
         let pipeline = gpu.validated("core fine pipeline", || {
@@ -273,13 +289,17 @@ impl FinePass {
             ))
         })?;
         let mut faces = Vec::new();
+        let mut skin: Vec<[u32; 4]> = Vec::new();
         let mut palette: Vec<[f32; 8]> = Vec::new();
         let mut models = Vec::new();
         for m in &scene.models {
             let mut levels = Vec::new();
             for l in &m.levels {
-                levels.push((faces.len() as u32, l.faces.len() as u32));
+                ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
+                let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
+                levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
                 faces.extend_from_slice(&l.faces);
+                skin.extend_from_slice(&l.skin);
             }
             models.push(ModelGpu { levels, palette: palette.len() as u32 });
             palette.extend(m.palette.iter().map(|c| {
@@ -292,6 +312,11 @@ impl FinePass {
         let pal_bytes = (palette.len() * 32) as u64;
         let faces_buf = storage(gpu, "core fine faces", face_bytes);
         let palette_buf = storage(gpu, "core fine palette", pal_bytes);
+        let skin_bytes = (skin.len() * 16) as u64;
+        let skin_buf = storage(gpu, "core fine skin", skin_bytes);
+        if !skin.is_empty() {
+            gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
+        }
         if !faces.is_empty() {
             gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
         }
@@ -310,12 +335,14 @@ impl FinePass {
             entries,
             bones,
             still_tips,
+            skin: skin_buf,
             models,
             scene,
+            poses: Vec::new(),
             book: LodBook::default(),
             now: 0.0,
             debug_levels: false,
-            stats: FineStats { model_bytes: face_bytes + pal_bytes, ..FineStats::default() },
+            stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
         })
     }
 
@@ -333,6 +360,17 @@ impl FinePass {
         self.scene.instances = instances;
         self.scene.look = look;
         self.scene.level = level;
+    }
+
+    /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
+    pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
+        self.poses = rows;
+    }
+
+    /// The device bytes of the pass's own buffers: the models' (faces, skin, palette), the
+    /// entries and the bone rows.
+    pub(super) fn buffer_bytes(&self) -> u64 {
+        self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48
     }
 
     /// Forget every instance's level (the next frame picks afresh, with no fades).
@@ -360,6 +398,7 @@ impl FinePass {
             let Some(model) = self.scene.models.get(inst.model) else { continue };
             let gpu_model = &self.models[inst.model];
             let levels = model.levels.len().min(255) as u8;
+            let mut posed: Option<(u32, u32)> = None;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
                 FinePlace::Figure { id } => {
                     let Some(&fi) = by_id.get(&id) else {
@@ -391,6 +430,12 @@ impl FinePass {
                 FinePlace::Free { pos, heading } => {
                     let fwd = [heading.sin(), 0.0, heading.cos()];
                     let up = [0.0, 1.0, 0.0];
+                    (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
+                }
+                FinePlace::Posed { pos, heading, first, count } => {
+                    let fwd = [heading.sin(), 0.0, heading.cos()];
+                    let up = [0.0, 1.0, 0.0];
+                    posed = Some((first, count));
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
             };
@@ -455,7 +500,19 @@ impl FinePass {
                         None => -1,
                     }
                 }
-                _ => -1,
+                _ => match posed {
+                    Some((first, n)) if bones.len() + n as usize <= MAX_FINE_BONES => {
+                        match self.poses.get(first as usize..(first + n) as usize) {
+                            Some(rows) => {
+                                let at = bones.len() as i32;
+                                bones.extend_from_slice(rows);
+                                at
+                            }
+                            None => -1,
+                        }
+                    }
+                    _ => -1,
+                },
             };
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             for (dx, dz) in in_laps {
@@ -480,10 +537,10 @@ impl FinePass {
         keyed.sort_by_key(|(k, _)| *k);
         let mut draws: Vec<Draw> = Vec::new();
         for (i, ((m, level, b), _)) in keyed.iter().enumerate() {
-            let (first_face, faces) = self.models[*m].levels[*level as usize];
+            let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
             match draws.last_mut() {
                 Some(dr) if dr.b == *b && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(Draw { b: *b, first_face, faces, first: i as u32, count: 1 }),
+                _ => draws.push(Draw { b: *b, first_face, faces, skin, first: i as u32, count: 1 }),
             }
         }
         draws.retain(|d| d.faces > 0);
@@ -501,8 +558,10 @@ impl FinePass {
             (2, self.palette.as_entire_binding()),
             (3, self.bones.as_entire_binding()),
             (4, tips.as_entire_binding()),
+            (5, self.skin.as_entire_binding()),
         ]);
         stats.entries = entries.len() as u32;
+        stats.bones = bones.len() as u32;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
         let has_b = draws.iter().any(|d| d.b);

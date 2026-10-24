@@ -5,6 +5,8 @@
 //!
 //! ```text
 //! fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S]
+//! fine_voxel_capture skin-models|skin-smoke|skin OUT --config TOML --save DIR --rig DIR [--n N]
+//! fine_voxel_capture synthetic-rig OUT
 //! ```
 //!
 //! The scene: the save's world and plants (the founded wide world), and `N` (300) of each of
@@ -38,6 +40,19 @@
 //!   cropping bout, a walk and a rest, today | trial); the cost table (`cost.txt`: GPU ms by
 //!   pass, median of 5 after 2, and VRAM, at close, normal, far and whole world, today vs
 //!   trial), and every model's memory per level (`models.txt`). Writes `OUT/DONE` last.
+//! - `skin OUT` (FINE-RIG trial, Arm SKIN, `cubarium_gpu::fine_skin`): the rig folder's model
+//!   (FRIG1, `--rig`) as bending voxels, 4K, 60 fps, a 4 px target, in the scene's world with
+//!   its plants (no other animals): `walk.mp4` (one at the close framing's focus heading +x,
+//!   walking in place 6 s, the camera on its body's middle at 3 body lengths, pitch 20°, yaw 30°
+//!   to 120°), `graze.mp4` (the graze clip once, 4 s, 2.5 lengths, yaw 60°, pitch 15°),
+//!   `herd.mp4` (`N` walking at the walk clip's `speed_mps`, else a body length a second, on
+//!   straight headings from the scene's
+//!   frondgrazers' places, clip phases from [`HERD_SEED`], the normal framing, 6 s), `cost.txt`
+//!   (GPU ms at the herd framing with 0, 1, 30 and `N` of them, the nearest the focus first) and
+//!   `models.txt`. `skin-smoke` does the same at 160 x 90, three frames a shot; `skin-models`
+//!   writes `models.txt` alone (no device).
+//! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
+//!   a FRIG1 folder, for a smoke before the demo rig exists.
 
 use std::collections::HashSet;
 use std::io::Write as _;
@@ -55,6 +70,7 @@ use cubarium::voxel::fine::{read_fvx, frondgrazer, bloomcrown, fennec};
 use cubarium::voxel::project::Projection;
 use cubarium::voxel::{Lighting, VoxelConfig};
 use cubarium_gpu::fine::{LodLook, Model};
+use cubarium_gpu::{fine_skin, frig};
 use cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines;
 use cubarium_gpu::wgpu_backend::render_core::{
     CoreCamera, CoreLook, CoreTimes, CoreView, FineInstance, FinePlace, FineScene, FineStats, RenderCore, SkyLook, SunPath,
@@ -734,25 +750,29 @@ struct Args {
     save: PathBuf,
     models: PathBuf,
     fennec: PathBuf,
+    rig: Option<PathBuf>,
     n: usize,
     seconds: f64,
 }
 
 fn args() -> Result<Args> {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S]";
+    let usage = "fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S] | skin-smoke|skin OUT --config TOML --save DIR --rig DIR [--n N]";
     if a.len() < 2 {
         bail!("{usage}");
     }
     let flag = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let need = |k: &str| flag(k).with_context(|| format!("{k}: {usage}"));
+    let skin = a[0].starts_with("skin");
+    let need_unless_skin = |k: &str| if skin { Ok(flag(k).unwrap_or_default()) } else { need(k) };
     Ok(Args {
         mode: a[0].clone(),
         out: PathBuf::from(&a[1]),
         config: PathBuf::from(need("--config")?),
         save: PathBuf::from(need("--save")?),
-        models: PathBuf::from(need("--models")?),
-        fennec: PathBuf::from(need("--fennec")?),
+        models: PathBuf::from(need_unless_skin("--models")?),
+        fennec: PathBuf::from(need_unless_skin("--fennec")?),
+        rig: if skin { Some(PathBuf::from(need("--rig")?)) } else { None },
         n: flag("--n").map(|s| s.parse()).transpose()?.unwrap_or(300),
         seconds: flag("--seconds").map(|s| s.parse()).transpose()?.unwrap_or(6.0),
     })
@@ -838,10 +858,19 @@ fn tile_view(view: &CoreView, full: (u32, u32), origin: [f32; 2], size: (u32, u3
 fn transition_render(core: &mut RenderCore, gpu: &cubarium_gpu::Gpu,
     renderer: &cubarium_gpu::voxel::VoxelRenderer, view: &CoreView, look: CoreLook,
     size: (u32, u32)) -> Result<(Vec<u8>, FineStats)> {
+    tiled(core, gpu, renderer, view, look, size).map(|(rgba, stats, _)| (rgba, stats))
+}
+
+/// [`transition_render`], and the four tiles' GPU times summed (each tile draws its guard
+/// band too, so the per-pixel passes come out about 1.19 times a whole 4K frame's).
+fn tiled(core: &mut RenderCore, gpu: &cubarium_gpu::Gpu,
+    renderer: &cubarium_gpu::voxel::VoxelRenderer, view: &CoreView, look: CoreLook,
+    size: (u32, u32)) -> Result<(Vec<u8>, FineStats, Option<CoreTimes>)> {
     if size.0 <= 160 {
-        let (rgba, _) = core.render(gpu, renderer, view, look, size)?;
-        return Ok((rgba, core.fine_stats().unwrap_or_default()));
+        let (rgba, t) = core.render(gpu, renderer, view, look, size)?;
+        return Ok((rgba, core.fine_stats().unwrap_or_default(), t));
     }
+    let mut times: Option<CoreTimes> = Some(CoreTimes::default());
     let guard = 64u32;
     let cell = (size.0 / 2, size.1 / 2);
     let target = (cell.0 + guard * 2, cell.1 + guard * 2);
@@ -851,9 +880,17 @@ fn transition_render(core: &mut RenderCore, gpu: &cubarium_gpu::Gpu,
         for x in 0..2 {
             let origin = [x as f32 * cell.0 as f32 - guard as f32, y as f32 * cell.1 as f32 - guard as f32];
             let tile = tile_view(view, size, origin, target);
-            let (rgba, _) = core.render(gpu, renderer, &tile, look, target)?;
+            let (rgba, t) = core.render(gpu, renderer, &tile, look, target)?;
+            times = match (times, t) {
+                (Some(sum), Some(t)) => Some(add_times(sum, &t)),
+                _ => None,
+            };
             let st = core.fine_stats().unwrap_or_default();
             stats.fading += st.fading;
+            stats.instances += st.instances;
+            stats.faces += st.faces;
+            stats.bones = stats.bones.max(st.bones);
+            stats.model_bytes = st.model_bytes;
             for (out, n) in stats.per_level.iter_mut().zip(st.per_level) { *out += n; }
             for row in 0..cell.1 {
                 let from = (((row + guard) * target.0 + guard) * 4) as usize;
@@ -863,7 +900,28 @@ fn transition_render(core: &mut RenderCore, gpu: &cubarium_gpu::Gpu,
             }
         }
     }
-    Ok((out, stats))
+    Ok((out, stats, times))
+}
+
+/// The passes this capture reports, summed.
+fn add_times(a: CoreTimes, b: &CoreTimes) -> CoreTimes {
+    CoreTimes {
+        primary: a.primary + b.primary,
+        raster: a.raster + b.raster,
+        shade: a.shade + b.shade,
+        extra: a.extra + b.extra,
+        water: a.water + b.water,
+        flag: a.flag + b.flag,
+        refine: a.refine + b.refine,
+        plants: a.plants + b.plants,
+        plant_vis: a.plant_vis + b.plant_vis,
+        figures: a.figures + b.figures,
+        atmos: a.atmos + b.atmos,
+        particles: a.particles + b.particles,
+        bloom: a.bloom + b.bloom,
+        resolve: a.resolve + b.resolve,
+        ..CoreTimes::default()
+    }
 }
 
 fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, scene: &Scene,
@@ -927,11 +985,21 @@ fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, sce
 }
 
 fn main() -> Result<()> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("synthetic-rig") {
+        // The trial's synthetic rig in the engine's form: a two-bone cylinder of the
+        // frondgrazer's length (750 mm, radius 120 mm), bending 90 degrees.
+        let out = PathBuf::from(argv.get(1).context("synthetic-rig OUT")?);
+        let rig = frig::bending_cylinder(0.12, 0.375, 0.1, std::f32::consts::FRAC_PI_2, 64, 0.01);
+        frig::write(&out, &rig)?;
+        eprintln!("wrote {}: {} triangles, {} bones, clips walk and graze", out.display(), rig.meshes[0].triangles.len(), rig.bones.len());
+        return Ok(());
+    }
     let a = args()?;
     let (smoke, models_only) = match a.mode.as_str() {
-        "smoke" | "transitions-smoke" => (true, false),
-        "run" | "transitions" => (false, false),
-        "models" => (true, true),
+        "smoke" | "transitions-smoke" | "skin-smoke" => (true, false),
+        "run" | "transitions" | "skin" => (false, false),
+        "models" | "skin-models" => (true, true),
         m => bail!("mode {m}: models, smoke or run"),
     };
     std::fs::create_dir_all(a.out.join("parts"))?;
@@ -945,6 +1013,9 @@ fn main() -> Result<()> {
     // from it (today's figures' and plants' look in the app).
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     let mut run = Run { out: a.out.clone(), size, look: free_cam::app_look(), log: String::new(), t0: Instant::now() };
+    if a.mode.starts_with("skin") {
+        return skin_main(&a, &cfg, &mut run, smoke);
+    }
 
     // The models.
     let t = Instant::now();
@@ -1051,6 +1122,277 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+
+// --- FINE-RIG trial, Arm SKIN ---------------------------------------------------------------
+
+/// The herd's clip phases (both arms of the trial use this seed, drawn in the scene's
+/// frondgrazers' id order).
+const HERD_SEED: u64 = 0x4E5D_2026_1024;
+/// The rig shots keep plants this far (metres) from the hero (the scene's seeded bloomcrowns at
+/// hero x + 3 and x - 4 would stand inside the 0.75 m model; both arms keep the rule).
+const HERO_CLEAR_M: f32 = 1.5;
+/// The fine voxel: a world voxel over this (3.9 mm at 125 mm).
+const SKIN_PER_WORLD: u32 = 32;
+/// The trial's on-screen voxel target, pixels.
+const SKIN_TARGET_PX: f32 = 4.0;
+
+/// One skinned instance this frame: where it stands, its heading, its clip and the clip's time.
+struct Walker {
+    pos: [f32; 3],
+    heading: f32,
+    clip: usize,
+    t: f64,
+}
+
+/// The posed instances and their rows for `walkers`.
+fn skin_instances(rig: &frig::Rig, unit_m: f32, walkers: &[Walker]) -> (Vec<FineInstance>, Vec<[[f32; 4]; 3]>) {
+    let nb = rig.bones.len();
+    let mut rows = Vec::with_capacity(walkers.len() * nb);
+    let mut list = Vec::with_capacity(walkers.len());
+    for (i, w) in walkers.iter().enumerate() {
+        let first = rows.len() as u32;
+        rows.extend(rig.clips[w.clip].rows_at(w.t, nb, unit_m));
+        list.push(FineInstance {
+            key: i as u64,
+            model: 0,
+            place: FinePlace::Posed { pos: w.pos, heading: w.heading, first, count: nb as u32 },
+        });
+    }
+    (list, rows)
+}
+
+/// The ground under world point (x, z), voxels: the top of its highest solid, or `None`.
+fn ground(world: &World, x: f32, z: f32) -> Option<f32> {
+    let (w, d) = (world.config().width as i64, world.config().depth as i64);
+    let xi = (x.floor() as i64).rem_euclid(w);
+    let zi = (z.floor() as i64).clamp(0, d - 1) as u32;
+    world.view().surface_y(xi, zi).map(|y| y as f32 + 1.0)
+}
+
+/// One frame of a skin shot at film time `t`: the world staged at its tick, the instances and
+/// rows set, the 4K frame in tiles.
+#[allow(clippy::too_many_arguments)]
+fn skin_frame(
+    run: &Run,
+    sink: &mut VoxelGpuSink,
+    core: &mut RenderCore,
+    scene: &Scene,
+    rig: &frig::Rig,
+    unit_m: f32,
+    walkers: &[Walker],
+    cam: &CoreCamera,
+    t: f64,
+    clock: Instant,
+) -> Result<(Vec<u8>, FineStats, Option<CoreTimes>)> {
+    let tick = 1000 + (t * HZ).floor() as u64;
+    sink.set_presenter_clock(Some(clock + Duration::from_secs_f64(t)));
+    stage(sink, scene, tick)?;
+    sink.set_clock(tick, (t * HZ).fract());
+    sink.render()?;
+    let (list, rows) = skin_instances(rig, unit_m, walkers);
+    core.set_fine_instances(list, LodLook { target_px: SKIN_TARGET_PX, ..LodLook::default() }, None);
+    core.set_fine_poses(rows);
+    core.set_fine_clock(t);
+    core.set_sky(SkyLook::for_camera(cam));
+    let view = cam.view(run.size);
+    let (gpu, renderer) = sink.renderer_parts();
+    tiled(core, gpu, renderer, &view, run.look, run.size)
+}
+
+/// An x264 yuv444p crf 12 encoder fed RGB frames.
+fn encoder(path: &Path, size: (u32, u32)) -> Result<(Child, ChildStdin)> {
+    let mut child = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{}x{}", size.0, size.1), "-r", &FPS.to_string(), "-i", "-",
+            "-c:v", "libx264", "-threads", "4", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv444p"])
+        .arg(path).stdin(Stdio::piped()).spawn().context("ffmpeg")?;
+    let stdin = child.stdin.take().context("ffmpeg stdin")?;
+    Ok((child, stdin))
+}
+
+fn rgb(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn skin_shot(
+    run: &mut Run,
+    sink: &mut VoxelGpuSink,
+    core: &mut RenderCore,
+    scene: &Scene,
+    rig: &frig::Rig,
+    unit_m: f32,
+    name: &str,
+    seconds: f64,
+    smoke: bool,
+    mut walkers: impl FnMut(f64) -> Vec<Walker>,
+    mut camera: impl FnMut(f64) -> CoreCamera,
+) -> Result<()> {
+    let frames = if smoke { 3 } else { (seconds * f64::from(FPS)).round() as u32 };
+    let (mut child, mut pipe) = encoder(&run.out.join(format!("{name}.mp4")), run.size)?;
+    core.forget_fine_levels();
+    let clock = Instant::now();
+    let started = Instant::now();
+    let mut last = FineStats::default();
+    for f in 0..frames {
+        let t = f64::from(f) / f64::from(FPS);
+        let ws = walkers(t);
+        let cam = camera(t);
+        let (rgba, stats, _) = skin_frame(run, sink, core, scene, rig, unit_m, &ws, &cam, t, clock)?;
+        if f == 0 {
+            let (allocated, reserved, smi) = vram(sink);
+            run.note(format!("{name}: device allocated {allocated} B, reserved {reserved} B, process VRAM {smi:?} MiB"));
+            ensure!(allocated <= 4 * 1024 * 1024 * 1024, "{name} exceeded its 4 GiB device budget");
+        }
+        if smoke && f + 1 == frames {
+            cubarium_gpu::target::write_png(&run.out.join(format!("{name}.png")), run.size.0, run.size.1, &rgba)?;
+        }
+        pipe.write_all(&rgb(&rgba))?;
+        last = stats;
+    }
+    drop(pipe);
+    ensure!(child.wait()?.success(), "ffmpeg {name} failed");
+    run.note(format!(
+        "{name}: {frames} frames in {:.1} s; last frame (summed over tiles): {} instances, {} faces, by level {:?}, {} bone rows",
+        started.elapsed().as_secs_f64(), last.instances, last.faces, last.per_level, last.bones
+    ));
+    Ok(())
+}
+
+fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
+    let rig_dir = a.rig.as_ref().context("--rig DIR")?;
+    let rig = frig::read(rig_dir)?;
+    let walk = rig.clips.iter().position(|c| c.name == "walk").context("the rig has no walk clip")?;
+    let graze = rig.clips.iter().position(|c| c.name == "graze").context("the rig has no graze clip")?;
+    let unit_m = cfg.sim.world.voxel_m as f32;
+    let levels = (SKIN_PER_WORLD.ilog2() + 1) as usize;
+    let t = Instant::now();
+    let model = fine_skin::model("frondgrazer (skinned)", &rig, unit_m, SKIN_PER_WORLD, levels)?;
+    let skin_records: usize = model.levels.iter().map(|l| l.skin.len()).sum();
+    let table = model_table(std::slice::from_ref(&model), &[(&rig_dir.display().to_string(), unit_m / SKIN_PER_WORLD as f32, model.levels[0].voxels)]);
+    std::fs::write(run.out.join("models.txt"), format!("{table}skin records (16 B each, part of the bytes above): {skin_records}\n"))?;
+    run.note(format!("{table}skinned model built in {:.1} s from {} triangles, {} bones", t.elapsed().as_secs_f64(), rig.meshes[0].triangles.len(), rig.bones.len()));
+    if a.mode == "skin-models" {
+        return Ok(());
+    }
+    let length = rig.length_m / unit_m;
+    // The camera's focus: the rest mesh's box middle (as the LIVE arm takes it).
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in &rig.meshes[0].positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k] / unit_m);
+            hi[k] = hi[k].max(p[k] / unit_m);
+        }
+    }
+    let centre: [f32; 3] = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+
+    // The scene's world and plants; its frondgrazers' places become the herd's, then go.
+    let mut scene = build_scene(cfg, &a.save, if smoke { a.n.min(40) } else { a.n })?;
+    let mut grazers: Vec<&Animal> = scene.animals.iter().filter(|x| x.founder == Some(Founder::Browser)).collect();
+    grazers.sort_by_key(|x| x.id);
+    let herd0: Vec<([f32; 3], f32)> = grazers
+        .iter()
+        .map(|x| {
+            let (px, pz) = ((x.pose.x / f64::from(unit_m)) as f32, (x.pose.z / f64::from(unit_m)) as f32);
+            ([px, ground(&scene.world, px, pz).unwrap_or(scene.hero[1] - 1.0), pz], x.pose.heading_rad as f32)
+        })
+        .collect();
+    scene.animals.clear();
+    scene.fennecs.clear();
+    let (hero, clear) = (scene.hero, HERO_CLEAR_M / unit_m);
+    scene.stands.retain(|s| (s.site.x as f32 + 0.5 - hero[0]).hypot(s.site.z as f32 + 0.5 - hero[2]) > clear);
+    let mut sink = new_sink(cfg, &scene.world)?;
+    sink.set_hidden_plant_species(None);
+    let mut core = new_core(run, &mut sink, &mut scene, std::slice::from_ref(&model))?;
+    let at = [hero[0], hero[1] - 1.0, hero[2]];
+    // Heading +x: the model's x along the world's.
+    let east = std::f32::consts::FRAC_PI_2;
+    let body = [at[0] + centre[0], at[1] + centre[1], at[2] + centre[2]];
+    run.note(format!("skin: hero at {at:?}, body middle {body:?}, body {length:.1} world voxels long; {} herd places", herd0.len()));
+
+    // 1. walk: in place, the camera's yaw from 30 to 120 degrees.
+    skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "walk", 6.0, smoke,
+        |t| vec![Walker { pos: at, heading: east, clip: walk, t }],
+        |t| CoreCamera::perspective(body, 30.0 + 90.0 * (t / 6.0) as f32, 20.0, FOV, 3.0 * length))?;
+    // 2. graze: once.
+    skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "graze", 4.0, smoke,
+        |t| vec![Walker { pos: at, heading: east, clip: graze, t }],
+        |_| CoreCamera::perspective(body, 60.0, 15.0, FOV, 2.5 * length))?;
+    // 3. herd: at the walk clip's own ground speed (a body length a second when the rig gives
+    // none) along each heading, the ground under each.
+    let mut rng = Rng(HERD_SEED);
+    let period = rig.clips[walk].seconds();
+    let speed = rig.clips[walk].speed_mps.map_or(length, |v| v / unit_m);
+    run.note(format!("herd speed {speed:.2} world voxels a second ({})", if rig.clips[walk].speed_mps.is_some() { "the walk clip's speed_mps" } else { "no speed_mps: a body length a second" }));
+    let phases: Vec<f64> = herd0.iter().map(|_| rng.unit() * period).collect();
+    let world = &scene.world;
+    // The ring's z does not wrap: one reaching the band's edge turns back as a mirror turns it.
+    let (band_lo, span) = (4.0f32, (world.config().depth as f32 - 8.0).max(1.0));
+    let herd_at = |t: f64, k: usize| -> Option<Walker> {
+        let (p, h) = herd0.get(k)?;
+        let d = speed * t as f32;
+        let x = p[0] + d * h.sin();
+        let u = (p[2] + d * h.cos() - band_lo).rem_euclid(2.0 * span);
+        let (z, heading) = if u > span { (band_lo + 2.0 * span - u, std::f32::consts::PI - h) } else { (band_lo + u, *h) };
+        let y = ground(world, x, z).unwrap_or(p[1]);
+        Some(Walker { pos: [x, y, z], heading, clip: walk, t: t + phases[k] })
+    };
+    let herd = |t: f64, n: usize| -> Vec<Walker> {
+        // The nearest the focus first, so the first k are the k the camera sees most of.
+        let mut order: Vec<usize> = (0..herd0.len()).collect();
+        let d2 = |k: usize| (herd0[k].0[0] - hero[0]).powi(2) + (herd0[k].0[2] - hero[2]).powi(2);
+        order.sort_by(|&a, &b| d2(a).total_cmp(&d2(b)));
+        order.into_iter().take(n).filter_map(|k| herd_at(t, k)).collect()
+    };
+    let n = herd0.len();
+    let herd_cam = CoreCamera::framing(hero, YAW, PITCH, FOV, 80.0, run.size);
+    skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "herd", 6.0, smoke, |t| herd(t, n), |_| herd_cam)?;
+
+    // The cost at the herd framing: 0 (the scene alone), 1, 30 and all of them.
+    let mut table = format!(
+        "FINE-RIG Arm SKIN cost at the herd framing ({}x{}, 4 px target, 4 tiles with 64 px guards: each pass summed over them, so the per-pixel passes read about 1.19x a whole frame's; the fine pass draws an instance once a tile it is in). Median of 5 frames after 2.\n\
+         instances | frame ms | primary | water | plants | animals+fine | sky | bloom | arm's own (animals+fine less with 0) | vs 8 ms | instances drawn (sum over tiles) | faces drawn | voxels drawn | by level (0 finest) | bone rows\n",
+        run.size.0, run.size.1
+    );
+    let mut base_fig = None;
+    for k in [0usize, 1, 30, n] {
+        let ws = herd(0.0, k);
+        let mut all = Vec::new();
+        let mut last = FineStats::default();
+        let clock = Instant::now();
+        core.forget_fine_levels();
+        for i in 0..7 {
+            let (_, st, t) = skin_frame(run, &mut sink, &mut core, &scene, &rig, unit_m, &ws, &herd_cam, 0.0, clock)?;
+            if let (true, Some(t)) = (i >= 2, t) {
+                all.push(t);
+            }
+            last = st;
+        }
+        let med = |f: &dyn Fn(&CoreTimes) -> f64| median(all.iter().map(f).collect());
+        let fig = med(&|t| t.figures);
+        let base = *base_fig.get_or_insert(fig);
+        let voxels: u64 = last.per_level.iter().zip(&model.levels).map(|(&c, l)| u64::from(c) * l.voxels as u64).sum();
+        let frame = med(&|t| t.frame());
+        table.push_str(&format!(
+            "{k:9} | {frame:8.2} | {:7.2} | {:5.2} | {:6.2} | {fig:12.2} | {:3.2} | {:5.2} | {:36.2} | {:+7.2} | {:32} | {:11} | {voxels:12} | {:?} | {}\n",
+            med(&|t| t.primary), med(&|t| t.water), med(&|t| t.plants), med(&|t| t.atmos), med(&|t| t.bloom),
+            fig - base, frame - 8.0, last.instances, last.faces, last.per_level, last.bones
+        ));
+    }
+    let (alloc, _, smi) = vram(&sink);
+    table.push_str(&format!(
+        "the arm's device buffers: {:.2} MiB (models: faces 8 B + skin 16 B each + palette, {:.2} MiB; entries and bone rows); device allocated {:.0} MiB, nvidia-smi {} MiB\n",
+        core.fine_buffer_bytes().unwrap_or(0) as f64 / (1024.0 * 1024.0),
+        model.bytes() as f64 / (1024.0 * 1024.0),
+        alloc as f64 / (1024.0 * 1024.0),
+        smi.map_or("-".to_string(), |m| m.to_string())
+    ));
+    run.note(table.clone());
+    std::fs::write(run.out.join("cost.txt"), table)?;
+    run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
+    std::fs::write(run.out.join("log.txt"), &run.log)?;
+    std::fs::write(run.out.join("DONE"), "skin shots and cost written\n")?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

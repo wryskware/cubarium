@@ -216,6 +216,17 @@ impl Grid {
 
     /// [`Grid::faces`] of the voxels `drawn` names (by slot: [`Grid::mask`], [`Grid::ball`]).
     pub fn faces_of(&self, drawn: &[bool], by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
+        self.faces_with_slots(drawn, by_bone).map(|(faces, _)| faces)
+    }
+
+    /// [`Grid::faces_of`], and for each face the slot of the voxel it belongs to.
+    pub fn faces_with_slots(&self, drawn: &[bool], by_bone: bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
+        self.faces_keeping(drawn, |i, j| by_bone && self.bone[i] != self.bone[j])
+    }
+
+    /// [`Grid::faces_with_slots`] keeping the face between drawn neighbours `i` and `j` (by
+    /// slot) where `keep(i, j)` says so.
+    pub fn faces_keeping(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
         if self.dims.iter().any(|&d| d > MAX_DIM) {
             return Err(format!("a level box {:?} is past {MAX_DIM} voxels", self.dims));
         }
@@ -224,6 +235,7 @@ impl Grid {
         }
         let set = |r: [i32; 3]| self.index(r).is_some_and(|j| drawn[j]);
         let mut out = Vec::new();
+        let mut slots = Vec::new();
         for i in 0..self.cover.len() {
             if !drawn[i] {
                 continue;
@@ -235,7 +247,7 @@ impl Grid {
             for f in 0..6 {
                 let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
                 let open = match self.index(q) {
-                    Some(j) if drawn[j] => by_bone && self.bone[j] != self.bone[i],
+                    Some(j) if drawn[j] => keep(i, j),
                     _ => true,
                 };
                 if !open {
@@ -250,9 +262,15 @@ impl Grid {
                     local[0] | local[1] << 8 | local[2] << 16 | (f as u32) << 24,
                     u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
                 ]);
+                slots.push(i as u32);
             }
         }
-        Ok(out)
+        Ok((out, slots))
+    }
+
+    /// The slot's voxel (absolute index).
+    pub fn voxel(&self, slot: usize) -> [i32; 3] {
+        self.at(slot)
     }
 }
 
@@ -274,12 +292,15 @@ pub struct Level {
     /// Voxels drawn and faces ([`Grid::faces`]).
     pub voxels: usize,
     pub faces: Vec<[u32; 2]>,
+    /// FINE-RIG Arm SKIN: per face (empty when the level is not skinned) its voxel's skin,
+    /// [`crate::fine_skin::SkinRecord`] packed: joints, weights, weight gradients, 0.
+    pub skin: Vec<[u32; 4]>,
 }
 
 impl Level {
-    /// The bytes its faces take on the device.
+    /// The bytes its faces (and their skin) take on the device.
     pub fn bytes(&self) -> usize {
-        self.faces.len() * 8
+        self.faces.len() * 8 + self.skin.len() * 16
     }
 }
 
@@ -360,7 +381,7 @@ impl Model {
             if k == 0 {
                 top = origin[1] + grid.dims[1] as f32 * size;
             }
-            levels.push(Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces });
+            levels.push(Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() });
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();

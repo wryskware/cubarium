@@ -17,6 +17,10 @@ mod cord_tests;
 pub mod figures;
 #[forbid(unsafe_code)]
 pub mod fine;
+// FINE-RIG trial, Arm SKIN: rigged models' voxels bent by their skin (`fine_skin`), read from
+// the engine's rig form (`frig`).
+pub mod fine_skin;
+pub mod frig;
 pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]

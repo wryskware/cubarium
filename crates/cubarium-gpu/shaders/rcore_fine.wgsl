@@ -19,6 +19,13 @@
 // the voxels stay cubes). A rigged model's voxels move by their bone's transform this frame
 // (today's figure's bones, in the model frame).
 //
+// **Skin** (FINE-RIG Arm SKIN, `crates/cubarium-gpu/src/fine_skin.rs`): a skinned level's draw
+// names its first skin record (`pc.k.z`, -1 none); each face's record holds its voxel's four
+// joints, weights and weight gradients. The voxel's middle goes where the weighted sum of its
+// bones' rows takes it, its cube turns by that sum's rotation (its first two columns made
+// orthonormal), and its faces widen in their own plane by 1 + the first-order gap its
+// neighbours open (`fineSkinned`; `fine_skin::skin_voxel` is the same sum on the CPU).
+//
 // **Shade.** Each face flat in its palette colour, with today's figure light at the fragment:
 // the sun march (`rcSun`, with the figures' sun map), the sky plane, the canopy and the glow
 // (`rcore_figure.wgsl`'s `rcFigLit`, asked one world voxel out: `FINE_LIFT`), the model crease
@@ -26,7 +33,8 @@
 // figure's emitter does.
 
 struct FinePush {
-    k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones, -, -
+    k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones,
+                   // the level's first skin record (-1: not skinned), -
 }
 var<immediate> pc: FinePush;
 
@@ -54,6 +62,9 @@ struct FinePal {
 @group(1) @binding(3) var<storage, read> fineBones: array<vec4<f32>>;
 // The plant pass's tips this frame (voxels along +x at full share).
 @group(1) @binding(4) var<storage, read> fineTips: array<f32>;
+// Per face of a skinned level: joints, weights (unorm bytes) and weight gradients (1/255 a voxel
+// edge), a byte each of four (`fine_skin::SkinRecord`).
+@group(1) @binding(5) var<storage, read> fineSkin: array<vec4<u32>>;
 
 @group(3) @binding(16) var fineOccluder: texture_2d<f32>;
 
@@ -96,6 +107,53 @@ fn fineTurn(row: i32, v: vec3<f32>) -> vec3<f32> {
     return vec3(dot(fineBones[row].xyz, v), dot(fineBones[row + 1].xyz, v), dot(fineBones[row + 2].xyz, v));
 }
 
+// The most a skinned face widens past its edge (`fine_skin::GROW_MAX`).
+const SKIN_GROW_MAX = 1.0;
+
+struct FineSkinned {
+    centre: vec3<f32>,
+    rot: mat3x3<f32>,
+    grow: f32,
+}
+
+fn fineByte(w: u32, k: u32) -> u32 {
+    return (w >> (8u * k)) & 255u;
+}
+
+// A skinned voxel with middle `c` (model frame) and edge `size`, by the entry's bones from `base`.
+fn fineSkinned(base: i32, rec: vec4<u32>, c: vec3<f32>, size: f32) -> FineSkinned {
+    var b0 = vec4(0.0);
+    var b1 = vec4(0.0);
+    var b2 = vec4(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let w = f32(fineByte(rec.y, k)) / 255.0;
+        if (w > 0.0) {
+            let row = 3 * (base + i32(fineByte(rec.x, k)));
+            b0 += w * fineBones[row];
+            b1 += w * fineBones[row + 1];
+            b2 += w * fineBones[row + 2];
+        }
+    }
+    let q = vec4(c, 1.0);
+    let centre = vec3(dot(b0, q), dot(b1, q), dot(b2, q));
+    var gaps = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let g = fineByte(rec.z, k);
+        if (fineByte(rec.y, k) > 0u && g > 0u) {
+            let row = 3 * (base + i32(fineByte(rec.x, k)));
+            gaps += f32(g) / 255.0 * length(fineMove(row, c) - centre);
+        }
+    }
+    var out: FineSkinned;
+    out.centre = centre;
+    out.grow = 1.0 + clamp(gaps / size, 0.0, SKIN_GROW_MAX);
+    let x = normalize(vec3(b0.x, b1.x, b2.x));
+    let y0 = vec3(b0.y, b1.y, b2.y);
+    let y = normalize(y0 - dot(y0, x) * x);
+    out.rot = mat3x3(x, y, cross(x, y));
+    return out;
+}
+
 // Model-frame point `local` of entry `e` (posed by bone row `row`, -1 none) in the world.
 fn finePlace(e: FineEntry, row: i32, local: vec3<f32>) -> vec3<f32> {
     var l = local;
@@ -119,15 +177,27 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
         shift.x = fineTips[u32(e.sway.x)] * share;
     }
     let bone = i32((w.y >> 12u) & 63u);
-    let row = select(-1, 3 * (e.k.x + bone), e.k.x >= 0);
+    let skinned = pc.k.z >= 0 && e.k.x >= 0;
+    let row = select(-1, 3 * (e.k.x + bone), e.k.x >= 0 && !skinned);
     var n = FV_N[face];
-    if (row >= 0) { n = fineTurn(row, n); }
-    let nw = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
     let base = e.origin.xyz;
-    let mid = finePlace(e, row, base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size) + shift;
-    if (!lifeFacing(nw, mid)) { return fineCull(); }
     let ab = FV_CORNER[vertexIndex % 6u];
-    let q = finePlace(e, row, base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size) + shift;
+    var midLocal = base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size;
+    var cornerLocal = base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size;
+    if (skinned) {
+        let sk = fineSkinned(e.k.x, fineSkin[u32(pc.k.z) + vertexIndex / 6u], base + (c + 0.5) * size, size);
+        let off = (FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face] - 0.5) * size;
+        let along = dot(off, n);
+        midLocal = sk.centre + sk.rot * (n * 0.5 * size);
+        cornerLocal = sk.centre + sk.rot * (n * along + sk.grow * (off - n * along));
+        n = sk.rot * n;
+    } else if (row >= 0) {
+        n = fineTurn(row, n);
+    }
+    let nw = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
+    let mid = finePlace(e, row, midLocal) + shift;
+    if (!lifeFacing(nw, mid)) { return fineCull(); }
+    let q = finePlace(e, row, cornerLocal) + shift;
     var out: FineV;
     out.position = life.viewProj * vec4(q, 1.0);
     out.vWorld = q;
