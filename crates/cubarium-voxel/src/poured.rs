@@ -21,8 +21,11 @@
 //!   a face on the stream's course from the spring to the lake under
 //!   [`Founding::stream_flood_m`]; and every face under whatever stands on it now.
 //!
-//! Soil, rock and aquifer moisture are `hydrate`'s static rules (field capacity above the
-//! table, saturated below it, [`crate::hydrate::RockFounding`] for rock), untouched here.
+//! The shower also wets exposed soil columns to their drained field capacity, with its
+//! own depth and the materials' conductivity limiting penetration. Water reaching the
+//! foundation/table recharges the aquifer. The spring's course is charged from its actual
+//! supply at a depth derived from the existing pipe law, including its falling shafts;
+//! no shower or water-only settle is stepped.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -75,7 +78,7 @@ impl Default for Founding {
 /// What [`pour`] did, and the flood map it read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Poured {
-    /// Rain poured into the perched basins, cubic metres (booked as rain).
+    /// Rain poured into perched basins and the ground, cubic metres (booked as rain).
     pub poured_m3: f64,
     /// Perched basins the sky reaches, and how many took water.
     pub sky_basins: usize,
@@ -98,7 +101,8 @@ pub fn opening_rain_depth_m(world: &World) -> f64 {
 
 /// Pour the founding's water and read its flood map on `faces` (support faces `(x, y, z)`,
 /// `y` the solid cell). `rain` pours the opening shower (a fresh closed world); without it
-/// only the map is read. Geometry is read once ([`basins`]).
+/// the shower is skipped. A supplied spring is primed in either case. Geometry is read
+/// once ([`basins`]).
 pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured {
     let c = world.config().clone();
     let h = c.height;
@@ -153,17 +157,17 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
         (None, Some((_, sill, _))) => Some(sill + 1),
         (None, None) => None,
     };
-    let lake_top_y = [datum_top.or_else(wet_top), table_top].into_iter().flatten().max();
+    let mut lake_top_y = [datum_top.or_else(wet_top), table_top].into_iter().flatten().max();
 
     // **The opening shower, poured.** Per perched basin the sky reaches and rock holds, the
     // rain on its sky catchment, up to what it holds below its spill; all of it out of the
     // sky store, scaled down together when the sky cannot pay. (A basin on soil would
     // drain what it was given, as above.)
-    let sky_fed: Vec<usize> = (0..list.len())
-        .filter(|&k| perched(&list[k]) && list[k].sky_catchment > 0 && !lakeside(&list[k]))
-        .collect();
+    let sky_fed: Vec<usize> =
+        (0..list.len()).filter(|&k| perched(&list[k]) && list[k].sky_catchment > 0 && !lakeside(&list[k])).collect();
     let mut poured_m3 = 0.0;
     let mut basins_poured = 0;
+    let mut ground_time = std::time::Duration::ZERO;
     if rain && c.closed_water_budget {
         let depth = opening_rain_depth_m(world);
         let wants: Vec<f64> = sky_fed
@@ -177,7 +181,10 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
                 (b.sky_catchment as f64 * c.cell_area() * depth).min(room)
             })
             .collect();
-        let want: f64 = wants.iter().sum();
+        let ground_started = std::time::Instant::now();
+        let ground = shower_ground(world, depth);
+        ground_time += ground_started.elapsed();
+        let want: f64 = wants.iter().sum::<f64>() + ground.iter().map(GroundRain::demand).sum::<f64>();
         let scale = if want > world.atmosphere_m3 && want > 0.0 { world.atmosphere_m3.max(0.0) / want } else { 1.0 };
         for (&k, &w) in sky_fed.iter().zip(&wants) {
             let placed = raise_flat(world, &list[k], w * scale);
@@ -186,6 +193,23 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
             }
             poured_m3 += placed;
         }
+        let ground_started = std::time::Instant::now();
+        let mut recharged = 0.0;
+        for column in ground {
+            let mut left = column.demand() * scale;
+            // Ration a thin sky at the surface, before penetration: top roots get wet
+            // first, rather than scaling a deep wet profile uniformly through dry rows.
+            for (i, want) in column.pore {
+                let got = world.add_pore_at(i, want.min(left));
+                poured_m3 += got;
+                left -= got;
+            }
+            let recharge = column.recharge.min(left.max(0.0));
+            recharged += recharge;
+            poured_m3 += recharge;
+        }
+        world.aquifer_m3 += recharged;
+        ground_time += ground_started.elapsed();
         if poured_m3 > 0.0 {
             world.atmosphere_m3 -= poured_m3;
             world.ledger.rain_in += poured_m3;
@@ -193,7 +217,14 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
         }
     }
     if poured_m3 > 0.0 {
-        world.rebuild_active_sets();
+        // Use the live table's rule for newly submerged roots, paid for by the aquifer.
+        let ground_started = std::time::Instant::now();
+        crate::water::water_table(world, 1);
+        ground_time += ground_started.elapsed();
+        if fed_from_below {
+            let top = (c.aquifer_head_m(world.aquifer_m3) / v).floor().max(0.0) as u32;
+            lake_top_y = lake_top_y.map(|old| old.max(top)).or(Some(top));
+        }
     }
 
     // **The flood map.** Each sky-fed perched basin's cells, by the head over them at the
@@ -208,6 +239,16 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
     }
     let sky_fed_set: FxHashSet<u32> = sky_fed.iter().map(|&k| k as u32).collect();
     let stream = stream_course(world, &list, &basin_of, lake_top_y);
+    let stream_started = std::time::Instant::now();
+    let stream_m3 = prime_stream(world, &stream, &list);
+    let stream_time = stream_started.elapsed();
+    if std::env::var_os("CUBARIUM_DIRECT_WETTING_TIMING").is_some() {
+        eprintln!("direct wetting: ground_s={:.6} stream_s={:.6} stream_m3={stream_m3:.6}",
+            ground_time.as_secs_f64(), stream_time.as_secs_f64());
+    }
+    if poured_m3 > 0.0 || stream_m3 > 0.0 {
+        world.rebuild_active_sets();
+    }
     let view = world.view();
     let mut flood_faces = 0;
     let mut stream_faces = 0;
@@ -234,7 +275,7 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
                     }
                 }
             }
-            if stream.contains(&f) {
+            if stream.faces.contains(&f) {
                 d = d.max(fc.stream_flood_m);
                 stream_faces += 1;
             }
@@ -244,15 +285,77 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
             d
         })
         .collect();
-    Poured {
-        poured_m3,
-        sky_basins: sky_fed.len(),
-        basins_poured,
-        lake_top_y,
-        wettest,
-        flood_faces,
-        stream_faces,
+    Poured { poured_m3, sky_basins: sky_fed.len(), basins_poured, lake_top_y, wettest, flood_faces, stream_faces }
+}
+
+/// The shower's retained ground water, before any is placed, so a thin sky scales all
+/// columns and bowls together. Only sky-exposed soil takes this addition: hydrate already
+/// assigns rock its separate rain-fringe rule. A roof shields the soil below it.
+#[derive(Default)]
+struct GroundRain {
+    pore: Vec<(usize, f64)>,
+    recharge: f64,
+}
+impl GroundRain {
+    fn demand(&self) -> f64 {
+        self.pore.iter().map(|p| p.1).sum::<f64>() + self.recharge
     }
+}
+
+fn shower_ground(world: &World, depth_m: f64) -> Vec<GroundRain> {
+    let c = world.config();
+    let plane = c.width as usize * c.depth as usize;
+    let mats = c.materials;
+    let area = c.cell_area();
+    let vol = c.voxel_volume();
+    let duration = c.climate.opening_min_s.max(0.0);
+    let view = world.view();
+    let mut ground = Vec::new();
+    for col in 0..plane {
+        let Some(top) = (0..c.height).rev().find(|&y| world.material[y as usize * plane + col].is_solid()) else {
+            continue;
+        };
+        if top + 1 >= c.height || world.material[top as usize * plane + col] != crate::Material::Soil {
+            continue;
+        }
+        let mut rain = GroundRain::default();
+        let mut left = depth_m * area;
+        for y in (0..=top).rev() {
+            let i = y as usize * plane + col;
+            let m = world.material[i];
+            if m == crate::Material::Bedrock {
+                rain.recharge += left;
+                break;
+            }
+            let conductivity = mats.conductivity_m_per_s(m);
+            if !(conductivity > 0.0) || !(mats.pore_capacity(m) > 0.0) {
+                break;
+            }
+            left = left.min(conductivity * duration * area);
+            let fill = view.pore(i);
+            // At the saturated zone rain joins the aquifer rather than being added twice
+            // to the implicit saturated pore store.
+            if y < world.soil.sat_rows {
+                rain.recharge += left;
+                break;
+            }
+            let want = ((mats.field_capacity(m) - fill).max(0.0) * mats.pore_capacity(m) * vol).min(left);
+            if want > 0.0 {
+                rain.pore.push((i, want));
+            }
+            left -= want;
+            if !(left > 0.0) {
+                break;
+            }
+            if y == 0 {
+                rain.recharge += left;
+            }
+        }
+        if rain.demand() > 0.0 {
+            ground.push(rain);
+        }
+    }
+    ground
 }
 
 /// Raise one basin to a flat head out of `budget`, whole levels from its floor up and the
@@ -301,12 +404,25 @@ fn raise_flat(world: &mut World, b: &Basin, budget: f64) -> f64 {
 /// basin's top. It ends in the lake (under its top) or where it finds no lip. The course is
 /// one cell wide, so each of its ground cells' neighbours on the same level is added too:
 /// a creek bed is wider than one voxel.
-fn stream_course(world: &World, list: &[Basin], basin_of: &FxHashMap<usize, u32>, lake_top_y: Option<u32>) -> FxHashSet<usize> {
+#[derive(Default)]
+struct StreamCourse {
+    faces: FxHashSet<usize>,
+    reaches: Vec<Vec<usize>>,
+    falls: FxHashSet<usize>,
+    pools: FxHashSet<u32>,
+}
+
+fn stream_course(
+    world: &World,
+    list: &[Basin],
+    basin_of: &FxHashMap<usize, u32>,
+    lake_top_y: Option<u32>,
+) -> StreamCourse {
     let c = world.config();
     let plane = c.width as usize * c.depth as usize;
     let n = c.cells();
     let solid = |i: usize| world.material[i].is_solid();
-    let mut course: FxHashSet<usize> = FxHashSet::default();
+    let mut course = StreamCourse::default();
     let Some((sx, sy, sz)) = world.spring_cell else {
         return course;
     };
@@ -335,9 +451,13 @@ fn stream_course(world: &World, list: &[Basin], basin_of: &FxHashMap<usize, u32>
     // Every cell is walked at most once, so the walk is bounded by the world.
     loop {
         let in_pool = |i: usize| pooled.is_some_and(|k| basin_of.get(&i) == Some(&k));
+        let mut fell = false;
         while cur >= plane && !solid(cur - plane) && !in_pool(cur - plane) {
+            course.falls.insert(cur);
             cur -= plane;
+            fell = true;
         }
+        if fell { course.falls.insert(cur); }
         let y = c.coords(cur).1;
         let mut seeds: Vec<usize> = Vec::new();
         match basin_of.get(&cur) {
@@ -347,6 +467,7 @@ fn stream_course(world: &World, list: &[Basin], basin_of: &FxHashMap<usize, u32>
                 ground.push(cur);
                 let b = &list[k as usize];
                 pooled = Some(k);
+                course.pools.insert(k);
                 for &i in &b.cells {
                     if c.coords(i).1 + 1 == b.spill_y && i + plane < n && !solid(i + plane) {
                         seeds.push(i + plane);
@@ -391,24 +512,174 @@ fn stream_course(world: &World, list: &[Basin], basin_of: &FxHashMap<usize, u32>
         let Some(lip) = lip else {
             break;
         };
+        let mut reach = vec![lip];
         let mut back = parent.get(&lip).copied();
         while let Some(i) = back {
             if i >= plane && solid(i - plane) {
                 ground.push(i);
+                reach.push(i);
             }
             back = parent.get(&i).copied();
         }
+        reach.reverse();
+        course.reaches.push(reach);
         cur = lip;
     }
     for &g in &ground {
-        course.insert(g);
+        course.faces.insert(g);
         for j in neighbours(g).into_iter().flatten() {
             if !solid(j) && j >= plane && solid(j - plane) {
-                course.insert(j);
+                course.faces.insert(j);
             }
         }
     }
     course
+}
+
+/// Backwater on each horizontal reach is solved upstream from its lip. At each section
+/// the existing steady pipe law must carry the source rate across the traced bed width;
+/// retention, roughness, damping, held films and Froude limiting are the live solver's.
+/// Falling shafts and their landings hold one substep's delivery per row; fall shifts one row per
+/// substep. Pools traversed by the spring are charged to their spill. This is a geometric
+/// initial condition, not a stepped pre-roll or an exact two-dimensional flow solution.
+fn prime_stream(world: &mut World, course: &StreamCourse, basins: &[Basin]) -> f64 {
+    use cubarium_rules::water::pipes::steady;
+    let rate = crate::water::founding_stream_rate(world);
+    if !(rate > 0.0) {
+        return 0.0;
+    }
+    let c = world.config().clone();
+    let v = c.voxel_m;
+    let vol = c.voxel_volume();
+    let plane = c.width as usize * c.depth as usize;
+    let p = crate::water::pipe_params(&c);
+    let supported = |i: usize| i >= plane && world.material[i - plane].is_solid() && !world.material[i].is_solid();
+    let mut target: FxHashMap<usize, f64> = FxHashMap::default();
+    let mut flows = Vec::new();
+    // A depth's stack is shared with the existing standing water; a previously full cell
+    // needs no second payment. Max also prevents overlap at reach corners counting twice.
+    let mut set = |i: usize, depth: f64| {
+        let rows = depth / v;
+        let (_, y, _) = c.coords(i);
+        for k in 0..(rows.ceil() as u32).min(c.height - y) {
+            let at = i + k as usize * plane;
+            if world.material[at].is_solid() {
+                break;
+            }
+            let f = (rows - f64::from(k)).clamp(0.0, 1.0);
+            target.entry(at).and_modify(|t| *t = t.max(f)).or_insert(f);
+        }
+    };
+    for reach in &course.reaches {
+        let mut downstream = 0.0;
+        for pair in reach.windows(2).rev() {
+            let (i, next) = (pair[0], pair[1]);
+            if !supported(i) {
+                continue;
+            }
+            let (x, y, z) = c.coords(i);
+            let (nx, _, nz) = c.coords(next);
+            let along_x = x != nx;
+            let mut section = vec![i];
+            for sign in [-1i64, 1] {
+                let at = if along_x {
+                    c.wrap().z(i64::from(z) + sign).map(|zz| c.index(i64::from(x), y, zz))
+                } else {
+                    Some(c.index(i64::from(x) + sign, y, z))
+                };
+                if let Some(at) = at
+                    && supported(at)
+                    && !section.contains(&at)
+                {
+                    section.push(at);
+                }
+            }
+            let mat = usize::from(world.material[i - plane] == crate::Material::Soil);
+            let retain = p.retain[mat] * v;
+            let q = rate / (section.len() as f64 * v);
+            let (mut lo, mut hi) = (0.0, (f64::from(c.height - y) * v - retain).max(0.0));
+            // Numerical root, not an ecological constant: f64 precision on a voxel depth.
+            for _ in 0..f64::MANTISSA_DIGITS {
+                let mid = (lo + hi) * 0.5;
+                let slope = ((retain + mid - downstream) / v).max(0.0);
+                if steady(mid, slope, p.manning[mat], &p) < q {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let depth = retain + hi;
+            for at in section {
+                set(at, depth);
+                let (cx, _, cz) = c.coords(at);
+                // Only the forward face over this same bed is given momentum. The far
+                // section edge can be a wall; it neither conducts nor receives a flow.
+                let dest = if along_x {
+                    let dx = if (x + 1) % c.width == nx { 1 } else { -1 };
+                    c.index_at(i64::from(cx) + dx, y, i64::from(cz))
+                } else {
+                    let dz = if c.wrap().z(i64::from(z) + 1) == Some(nz) { 1 } else { -1 };
+                    c.index_at(i64::from(cx), y, i64::from(cz) + dz)
+                };
+                if let Some(dest) = dest
+                    && !world.material[dest].is_solid()
+                {
+                    flows.push((at, dest, q, hi));
+                }
+            }
+            downstream = depth;
+        }
+    }
+    let fall_rows = rate * world.water_dt() / f64::from(c.water_substeps.max(1)) / vol;
+    for &i in &course.falls {
+        set(i, fall_rows.min(1.0) * v);
+    }
+    for &k in &course.pools {
+        for &i in &basins[k as usize].cells {
+            set(i, v);
+        }
+    }
+    // Stable accumulation independent of hash-table iteration order.
+    let mut wants: Vec<_> = target
+        .into_iter()
+        .filter_map(|(i, fill)| {
+            let add = (fill - world.free[i]).max(0.0);
+            (add > 0.0).then_some((i, add))
+        })
+        .collect();
+    wants.sort_unstable_by_key(|p| p.0);
+    let want = wants.iter().map(|p| p.1 * vol).sum::<f64>();
+    if !(want > 0.0) {
+        return 0.0;
+    }
+    let got = crate::water::founding_stream_take(world, want / rate, want);
+    let scale = (got / want).min(1.0);
+    for (i, add) in wants {
+        world.free[i] += add * scale;
+    }
+    if c.pipes.enabled && got > 0.0 {
+        world.pipe_flow.x.resize(plane, 0.0);
+        world.pipe_flow.z.resize(plane, 0.0);
+        for (from, to, q, depth) in flows {
+            let (x, _, z) = c.coords(from);
+            let (nx, _, nz) = c.coords(to);
+            let q = q * scale;
+            if z == nz {
+                let (col, sign) = if (x + 1) % c.width == nx { (from % plane, 1.0) } else { (to % plane, -1.0) };
+                world.pipe_flow.x[col] = q * sign;
+            } else {
+                let (col, sign) =
+                    if c.wrap().z(i64::from(z) + 1) == Some(nz) { (from % plane, 1.0) } else { (to % plane, -1.0) };
+                world.pipe_flow.z[col] = q * sign;
+            }
+            let h = depth * scale;
+            if h > 0.0 {
+                let speed = q / h + (cubarium_rules::water::pipes::GRAVITY * h).sqrt();
+                world.pipe_flow.speed = world.pipe_flow.speed.max(speed);
+            }
+        }
+    }
+    got
 }
 
 #[cfg(test)]
@@ -714,3 +985,7 @@ mod tests {
 #[cfg(test)]
 #[path = "poured_testpass_tests.rs"]
 mod poured_testpass_tests;
+
+#[cfg(test)]
+#[path = "direct_wetting_testpass_tests.rs"]
+mod direct_wetting_testpass_tests;

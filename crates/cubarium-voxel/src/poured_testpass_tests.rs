@@ -180,6 +180,8 @@ fn the_lakes_bowl_and_a_soil_bowl_get_nothing_and_a_wet_rock_bowl_tops_up_to_its
     let residual = w.view().total_residual();
     let sky = w.atmosphere_m3();
     let rain_in = w.view().ledger.rain_in;
+    let pore_before = w.pore_m3();
+    let aquifer_before = w.aquifer_m3();
 
     let got = pour(&mut w, true, &[]);
 
@@ -195,10 +197,13 @@ fn the_lakes_bowl_and_a_soil_bowl_get_nothing_and_a_wet_rock_bowl_tops_up_to_its
     }
     assert_eq!(held(&w, &[2, 3, 4], 2..=11), 0.0, "the lake's bowl L is not poured into");
     assert_eq!(held(&w, &[13, 14], 7..=11), 0.0, "the soil-floored bowl S is not poured into");
-    assert!((got.poured_m3 - room).abs() < EPS, "poured {} against R's room {room}", got.poured_m3);
+    let ground_rain = w.pore_m3() - pore_before + w.aquifer_m3() - aquifer_before;
+    assert!(ground_rain > 0.0, "the shower also wets S's soil");
+    let poured = room + ground_rain;
+    assert!((got.poured_m3 - poured).abs() < EPS, "pool and ground rain are both counted");
     assert_eq!(got.basins_poured, 1);
-    assert!((w.atmosphere_m3() - (sky - room)).abs() < EPS, "the excess stays aloft: sky {} of {sky}", w.atmosphere_m3());
-    assert!((w.view().ledger.rain_in - rain_in - room).abs() < EPS, "booked as rain");
+    assert!((w.atmosphere_m3() - (sky - poured)).abs() < EPS, "the excess stays aloft: sky {} of {sky}", w.atmosphere_m3());
+    assert!((w.view().ledger.rain_in - rain_in - poured).abs() < EPS, "booked as rain");
     assert!((w.view().total_water_m3() - total).abs() < EPS, "no water made or lost");
     assert!((w.view().total_residual() - residual).abs() < EPS, "residual {} was {residual}", w.view().total_residual());
 }
