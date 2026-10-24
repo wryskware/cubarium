@@ -3544,14 +3544,17 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
 /// share; a cell with no room takes nothing and its share goes back to the others at
 /// that same distance; only once a whole shell is full does the next shell get anything.
 /// Equal shares are the tie rule — nothing here depends on index order.
+///
+/// The cells it has reached are kept in a set of their own (WET-STROKE): the search usually
+/// ends within a shell or two, and a mark per world cell cost a whole-world allocation —
+/// 33.5 MB at 512 × 128 × 512 — for every cell an edit spilled from.
 fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
     let c = w.config.clone();
-    let mut seen = vec![false; c.cells()];
-    seen[from] = true;
+    let mut seen: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+    seen.insert(from);
     let mut shell: Vec<usize> = Vec::new();
     for nb in neighbours(&c, from).into_iter().flatten() {
-        if !seen[nb] && !w.material[nb].is_solid() {
-            seen[nb] = true;
+        if !w.material[nb].is_solid() && seen.insert(nb) {
             shell.push(nb);
         }
     }
@@ -3576,8 +3579,7 @@ fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
         let mut next: Vec<usize> = Vec::new();
         for &i in &shell {
             for nb in neighbours(&c, i).into_iter().flatten() {
-                if !seen[nb] && !w.material[nb].is_solid() {
-                    seen[nb] = true;
+                if !w.material[nb].is_solid() && seen.insert(nb) {
                     next.push(nb);
                 }
             }
