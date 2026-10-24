@@ -54,6 +54,20 @@ icons for the tools in that area." So: option D's bottom bar and tabbed panel (T
 the panel hides or collapses from a button at the right end of the bottom bar, leaving the whole map in view; tools are a
 row of icons in the bottom bar, not a hold-right-click ring.
 
+**More from Wrysk, same night (verbatim):** "also would be cool if editor somewhere showed you a top down view with a toggle
+to see it as like a colored elevation map using the standard heatmap gradient. also worth writing down that i wanna think
+about tying this in with lore as like, this is the progentitors' interface for designing one of these asteroids, and we
+could potentially show like alien glyphs in the user interface or something that hints this is another culture's. OH and
+we should potentially think ahead to how map editing might work on cube worlds."
+
+- **Top-down view with an elevation heatmap toggle** (a feature to build): a straight-down view of the whole map; the
+  toggle colours ground by height on the standard heatmap gradient. It belongs in checkpoint 1a's viewer if cheap
+  (height is per column; the renderer already draws a top-down camera), else checkpoint 3.
+- **Lore framing (an idea to keep, not a decision):** the editor is the progenitors' interface for designing an asteroid
+  (the Core's makers; `setting-asteroid-belt` memory), with alien glyphs in the UI hinting at another culture. The look
+  stays Wrysk's; nothing is built for it yet. Keep UI text and icons swappable so a glyph layer can come later.
+- **Cube worlds, thinking ahead** (see §14).
+
 ## 1. What exists to build on
 
 | Piece | Where | What the editor takes from it |
@@ -476,3 +490,20 @@ Brought one at a time. The layout is decided (§0).
    2's measurement.
 3. **Carrying life with column-shift brushes**: delete only, or carry where the move ops allow.
    Recommend delete first, carry in checkpoint 3 if it proves clean.
+
+## 14. Thinking ahead: map editing on cube worlds
+
+Not planned work; notes so the first checkpoints don't close the door.
+
+- Today's voxel world has two shapes, `Topology::Ring` (the strip) and `Topology::Torus` (square worlds)
+  (`crates/cubarium-voxel/src/config.rs:16-23`; the doc says a new shape is "one more variant"). The original display's
+  five-face cube geometry lives in `crates/cubarium-surface/src/geometry.rs:101-108` (`Topology::Cube`, charts per face)
+  and is the natural reference for a cube-shaped asteroid.
+- **The map file** names its shape explicitly (§6), so a cube variant is a new value, not a new format. Its terrain would be
+  per face (or one grid with a face/chart index), and the digest covers the shape.
+- **Brushes and tools** already normalise coordinates through the shared wrap helpers at seams (§8). On a cube, a stroke
+  crossing an edge continues on the neighbouring face through the chart's edge map, with "down" turning at the edge.
+- **Views:** the top-down heatmap becomes one view per face plus an unfolded net (the cube's charts laid flat), heights
+  measured from each face's own ground.
+- **Water and erosion** run per face with flow across edges; the sim would need a cube topology first. That is the large
+  item, and it belongs to whoever builds cube-shaped voxel worlds, not to the editor.
