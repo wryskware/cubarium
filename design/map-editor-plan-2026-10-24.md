@@ -47,10 +47,12 @@ These are Wrysk's own answers. They steer this plan. They are **not** canon ledg
 - A developer look first, built from today's neon components.
 - Erode-unit strength measured before it is fixed.
 
-**Still open: control layout.** Mockups are being made in `design/ui/map-editor/`. Wrysk is
-*leaning* towards option C (a bottom bar with the colony brush's ring for picking tools) "but might
-need the tabs anyway to show info / reports and the other action buttons", so C for tools plus tabs
-for info, reports and actions. That is a leaning, not a choice. Core work below does not wait on it.
+**Control layout (Wrysk's call, 2026-10-24, on `design/ui/map-editor/option-{a,b,c,d}.png`):** "option D, but i think
+that window can also collapse into a top bar. or instead like be able to hide and is a button on the right of the bottom
+bar so you can see the whole map better. also instead of "hold right click" for tools, what if we just show a list of
+icons for the tools in that area." So: option D's bottom bar and tabbed panel (Terrain / Water / Life / Checks / Map);
+the panel hides or collapses from a button at the right end of the bottom bar, leaving the whole map in view; tools are a
+row of icons in the bottom bar, not a hold-right-click ring.
 
 ## 1. What exists to build on
 
@@ -464,7 +466,7 @@ player-facing polish and a map browser; 1024² editing once speed work lands.
 
 ## 13. Decisions for Wrysk
 
-Brought one at a time. The layout stays open (§0).
+Brought one at a time. The layout is decided (§0).
 
 1. **Whole-map replacements on live water** (regenerate, new blank, whole-map erode): fade the
    water and offer Rebuild, or push the old water through the new surface. Recommend fade and
