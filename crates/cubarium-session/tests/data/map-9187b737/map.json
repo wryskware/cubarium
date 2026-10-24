@@ -1,0 +1,356 @@
+{
+  "axis_order": "(y*depth+z)*width+x",
+  "declarations": {
+    "lake_datum_y": null,
+    "lake_drain": [],
+    "outlet": null,
+    "outlet_open": false,
+    "spring": null
+  },
+  "depth": 6,
+  "format": 1,
+  "height": 8,
+  "material_encoding": "zstd-u8-v1",
+  "name": "compat-9187b737",
+  "population_digest": "db61bfc78d44a2c14a71a88b6cc5ca4457abcd8868731ad1252cb57cf99802e2",
+  "population_intent": {
+    "animals": [],
+    "counts": null,
+    "cover": [],
+    "dens": [],
+    "extras": [],
+    "mode": "authored",
+    "next_id": 2,
+    "plants": [
+      {
+        "face": [
+          8,
+          3,
+          2
+        ],
+        "id": 1,
+        "species": "bloomcrown",
+        "stage": "seedling",
+        "wood_frac": null
+      }
+    ],
+    "source": null,
+    "version": 1
+  },
+  "provenance": {
+    "config_hash": null,
+    "config_path": null,
+    "generator": null,
+    "seed": 1
+  },
+  "required_capabilities": [
+    "zstd-u8-v1",
+    "water-intent-v1",
+    "population-intent-v1"
+  ],
+  "resolved_config": {
+    "aquifer_porosity": 0.35,
+    "climate": {
+      "afternoon_width": 0.08,
+      "auto_speed_exponent": 0.65,
+      "capacity_share": 0.03,
+      "cc_per_c": 0.07,
+      "cloud_condense_min": 1.0,
+      "cloud_downpour_r0": 1.5,
+      "cloud_drizzle_r0": 0.01,
+      "cloud_evaporate_min": 2.0,
+      "cloud_floor_downpour": 0.9,
+      "cloud_floor_drizzle": 0.6,
+      "cloud_floor_shower": 0.75,
+      "cloud_full_share": 0.15,
+      "cloud_rain_min": 16.666666666666668,
+      "cloud_rain_threshold": 0.025,
+      "cloud_shower_r0": 0.5,
+      "cloud_span_rh": 0.6,
+      "cloud_stage": true,
+      "cloud_start_rh": 0.4,
+      "cooling_cap_c_per_h": 3.0,
+      "diurnal_c": 3.0,
+      "downpour": {
+        "cool_c": 3.0,
+        "g_aft": 20.0,
+        "g_cool": 0.5,
+        "g_front": 3.0,
+        "lambda_max_per_h": 1.0,
+        "longest_min": 50.0,
+        "rate_r0": 2.0,
+        "rh50": 1.13,
+        "stop_rh": 0.5,
+        "width": 0.08
+      },
+      "drift_days": 3.0,
+      "drift_sd_c": 1.0,
+      "drizzle": {
+        "cool_c": 0.5,
+        "g_aft": -0.8,
+        "g_cool": 1.0,
+        "g_front": 0.5,
+        "lambda_max_per_h": 1.5,
+        "longest_min": 90.0,
+        "rate_r0": 0.1,
+        "rh50": 0.98,
+        "stop_rh": 0.8,
+        "width": 0.03
+      },
+      "dry_gap_max_s": 900.0,
+      "dry_gap_min_s": 300.0,
+      "dry_season": false,
+      "dry_season_every_days": 5.0,
+      "dry_season_hold_valve": false,
+      "dry_season_len_days": 1.0,
+      "dry_season_phase_days": 5.0,
+      "dry_season_rain": 1.0,
+      "dry_season_warm_c": 4.0,
+      "dry_season_warm_min": 30.0,
+      "evaporation_rh_span": 0.4,
+      "fog_burn_after": 0.1,
+      "fog_clear_min": 15.0,
+      "fog_clear_rh": 0.85,
+      "fog_cooling_c_per_h": 0.5,
+      "fog_dawn_after": 0.06,
+      "fog_dawn_before": 0.1,
+      "fog_form_min": 10.0,
+      "fog_form_rh": 0.9,
+      "fog_span_rh": 0.15,
+      "founding_rh": 0.6,
+      "front_max_c": 4.0,
+      "front_min_c": 2.0,
+      "front_onset_min": 30.0,
+      "front_recovery_days": 0.3,
+      "front_window_min": 30.0,
+      "fronts_per_day": 0.1,
+      "opening_min_s": 60.0,
+      "preset": "tropical_jungle",
+      "rain_cool_min": 20.0,
+      "rh_max": 1.5,
+      "shower": {
+        "cool_c": 1.5,
+        "g_aft": 4.0,
+        "g_cool": 0.25,
+        "g_front": 1.0,
+        "lambda_max_per_h": 1.5,
+        "longest_min": 30.0,
+        "rate_r0": 1.0,
+        "rh50": 1.0,
+        "stop_rh": 0.7,
+        "width": 0.08
+      },
+      "storm_stream_gain": 4.0,
+      "stream_floor_rh": 0.5,
+      "strike_max_s": 60.0,
+      "strike_mean_s": 30.0,
+      "strike_min_s": 10.0,
+      "swell_fall_s": 50.0,
+      "swell_rise_s": 45.0,
+      "temperature_c": 26.0,
+      "weather_speed": "auto"
+    },
+    "closed_water_budget": false,
+    "core": {
+      "dry_pump_share": 0.0,
+      "enabled": true,
+      "reservoir_cap_s": 21600.0,
+      "reservoir_set_s": 1800.0,
+      "seep_per_pump": 2.0,
+      "surge_band_s": 300.0,
+      "surge_per_pump": 1.5
+    },
+    "day": {
+      "civil_daylight": 0.5,
+      "daylight": 0.67,
+      "latitude": null,
+      "length_min": 120.0,
+      "longitude": null,
+      "look": "day",
+      "mode": "cycle",
+      "noon_elevation_deg": 70.0,
+      "plant_night_factor": 0.05,
+      "start_hour": 8.0,
+      "temperature_peak_fraction": 0.6666666666666666,
+      "twilight_deg": 6.0
+    },
+    "depth": 6,
+    "evaporation_m_per_s": 0.0,
+    "film_hold_m": 0.0005,
+    "film_retention_rock_m": 0.002,
+    "film_retention_soil_m": 0.004,
+    "flat_ground_m": 1.0,
+    "founding": {
+      "flood_margin_m": 0.1,
+      "settle_ticks": 40,
+      "stream_flood_m": 0.1,
+      "water_preroll": "direct"
+    },
+    "free_flow_deadband": 1e-6,
+    "free_transfer_cap": 0.0,
+    "height": 8,
+    "initial_aquifer_head_m": 0.0,
+    "initial_atmosphere_m3": 0.0,
+    "lake_drain_m2_per_s": 0.0,
+    "landform": "ridge",
+    "materials": {
+      "door": {
+        "field_capacity": 0.0,
+        "permeability_per_s": 0.0,
+        "pore_capacity": 0.0,
+        "wilting_point": 0.0
+      },
+      "earth_wall": {
+        "field_capacity": 0.65,
+        "permeability_per_s": 0.02,
+        "pore_capacity": 0.25,
+        "wilting_point": 0.28
+      },
+      "rock": {
+        "field_capacity": 0.5,
+        "permeability_per_s": 0.001,
+        "pore_capacity": 0.02,
+        "wilting_point": 0.2
+      },
+      "soil": {
+        "field_capacity": 0.65,
+        "permeability_per_s": 0.2,
+        "pore_capacity": 0.35,
+        "wilting_point": 0.28
+      },
+      "stone_wall": {
+        "field_capacity": 0.5,
+        "permeability_per_s": 0.001,
+        "pore_capacity": 0.02,
+        "wilting_point": 0.2
+      },
+      "timber_wall": {
+        "field_capacity": 0.5,
+        "permeability_per_s": 0.001,
+        "pore_capacity": 0.02,
+        "wilting_point": 0.2
+      }
+    },
+    "noise_seed": 0,
+    "outlet_m3_per_s": 0.05,
+    "outlet_weir_per_tick": 0.05,
+    "pipes": {
+      "cfl": 0.7,
+      "damping_depth_m": 0.05,
+      "damping_per_s": 1.0,
+      "enabled": true,
+      "froude_max": 0.0,
+      "manning_rock": 0.035,
+      "manning_soil": 0.03,
+      "max_steps": 16,
+      "spring_pool_columns": 9,
+      "stop_m2_per_s": 1e-6,
+      "theta": 1.0
+    },
+    "rain_m_per_s": 0.0,
+    "reentry_floor_head_m": 0.0,
+    "reentry_from_aquifer": false,
+    "reentry_m3_per_s": 0.0,
+    "ridge": {
+      "basin_depth": 0.72,
+      "basin_keep": 0.12,
+      "climb_fraction": 0.26,
+      "front_fraction": 0.3,
+      "pocket_cy_floor": 3.0,
+      "pocket_cy_min": 2.0,
+      "pocket_height_fraction": 0.5,
+      "pocket_rx": [
+        2.0,
+        5.0
+      ],
+      "pocket_ry": [
+        1.5,
+        3.0
+      ],
+      "pocket_rz": [
+        1.5,
+        4.0
+      ],
+      "pockets": 3,
+      "ridge_amp_fraction": 0.17,
+      "ridge_amp_min": 1.0,
+      "rock_thick": 6.0,
+      "rock_thick_swing": 3.0,
+      "second_amp_fraction": 0.05,
+      "soil_base": 0.3,
+      "soil_deposit": 2.5,
+      "soil_max_rows": 6.0,
+      "soil_slope": 3.2,
+      "soil_slope_cap": 1.0,
+      "strata_period": 4,
+      "strata_thickness": 2.0,
+      "strata_warp": 1.6,
+      "wobble_amp": 0.55,
+      "wobble_amp_falloff": 0.6,
+      "wobble_depth_freq": [
+        0.05,
+        0.22
+      ],
+      "wobble_first_harmonic": 3,
+      "wobble_harmonic_step": 2,
+      "wobble_terms": 4
+    },
+    "rock_founding": {
+      "enabled": true,
+      "fringe_m": 0.5,
+      "rain_depth_m": 0.5,
+      "residual_fill": 0.2,
+      "spring_reach_m": 1.5
+    },
+    "seed": 1,
+    "soil_layer_first_rows": 1,
+    "soil_layer_growth": 2.0,
+    "soil_layer_max": 6,
+    "spring_depth_fraction": 0.5,
+    "spring_k_m2_per_s": 0.02,
+    "spring_offset_fraction": 0.125,
+    "standing_support_fill": 0.5,
+    "voxel_m": 0.25,
+    "water_sleep": {
+      "enabled": false,
+      "eps": 1e-6,
+      "pool_wake_cells": 0.01,
+      "rest_substeps": 8,
+      "still_head_cells": 0.0001,
+      "still_speed_m_per_s": 0.001,
+      "wake_factor": 2.0
+    },
+    "water_substeps": 4,
+    "width": 16
+  },
+  "terrain_bin_digest": "e6f1652b85165a7114a7b4495be8218a0c3b96c826fc9298bd88d894d9a6bce4",
+  "terrain_digest": "a3766e0178c5f995b330ca3db23a2929313187ae97a41da5f032d4ebab028509",
+  "topology": "ring",
+  "voxel_m": 0.25,
+  "water_bin": {
+    "digest": "51ba9f4f73cb0d56abb1f7bb30720a8a08c0467128574f42b59c69ec58565058",
+    "encoding": "postcard-zstd-water-v1",
+    "terrain_digest": "a3766e0178c5f995b330ca3db23a2929313187ae97a41da5f032d4ebab028509",
+    "tick": 3,
+    "water_digest": "69796bd50b21e178ccef932783bdc376231c79eade9e63230aa86cb8f05a8159"
+  },
+  "water_digest": "69796bd50b21e178ccef932783bdc376231c79eade9e63230aa86cb8f05a8159",
+  "water_intent": {
+    "authored": {
+      "net_m3": 0.01,
+      "pours": [
+        {
+          "cell": [
+            5,
+            4,
+            3
+          ],
+          "m3": 0.01
+        }
+      ]
+    },
+    "prepared": true,
+    "version": 1
+  },
+  "width": 16
+}

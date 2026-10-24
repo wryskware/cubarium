@@ -18,7 +18,7 @@ parallel = ["cubarium-rules/par", "dep:rayon"]
 
 [dependencies]
 anyhow = { workspace = true }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
 zstd = { workspace = true }
 # `Material` as bytes for a whole-terrain compare (`bytemuck::NoUninit`), with no `unsafe`.
