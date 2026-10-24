@@ -189,3 +189,24 @@ impl EntryCounts {
         self
     }
 }
+
+
+#[test]
+fn map_compat_old_population_keeps_intent_and_detects_edits() {
+    let intent = PopulationIntent { mode: Mode::Authored, ..PopulationIntent::default() };
+    let json = serde_json::to_string(&intent).unwrap();
+    let older = json.replace("\"counts\":null,", "");
+    assert_ne!(json, older);
+    let value: serde_json::Value = serde_json::from_str(&older).unwrap();
+    let mut h = Sha256::new();
+    h.update(DIGEST_DOMAIN);
+    h.update(older.as_bytes());
+    let key = format!("{:x}", h.finalize());
+    let world = cubarium_voxel::map::flat_blank(Config { width: 4, height: 6, depth: 3, ..Config::default() }, Some(1.0)).unwrap();
+    let mut meta = cubarium_voxel::map::MapMeta::new("old population", &world);
+    meta.population_intent = Some(value.clone());
+    meta.population_digest = Some(key);
+    assert!(matches!(crate::found::Population::of_map(&meta), Ok(crate::found::Population::Authored(_))), "old intent with a missing defaulted field is accepted");
+    meta.population_intent.as_mut().unwrap()["mode"] = serde_json::json!("none");
+    assert!(crate::found::Population::of_map(&meta).unwrap_err().contains("population_digest"));
+}

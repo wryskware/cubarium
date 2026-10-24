@@ -379,7 +379,8 @@ pub fn place_entries(e: &mut Edit<'_>, entries: &[Entry], packs: &mut BTreeMap<u
 ```
 
 - `freeze_around` keeps every entry of `fixed` that `fixed_ids` names, with its editor ID and its fields, and freezes
-  everything else with new IDs.
+  everything else with new IDs. **A refused entry of `fixed` (no runtime ID) is kept too, unchanged and still refused**
+  (plan §4: refusals are "kept, never dropped"); Fill around never loses an authored entry. (Amended after MAP-3-INDEP.)
 - `apply` becomes `place_entries` on fresh layers. Its contract from checkpoint 2 is unchanged.
 
 `found/stages.rs`: `Population::Around(Box<PopulationIntent>)`, the authored entries fixed plus the automatic fill.

@@ -507,6 +507,15 @@ impl MapJob {
             if let Some(c) = e.current.as_mut() {
                 c.meta.name = current.meta.name;
                 if let Ok(saved) = map::load_meta(dir) {
+                    // Saving upgrades legacy document hashes. Adopt them only for the
+                    // snapshot's unchanged inputs; a concurrent edit keeps its identity.
+                    if c.meta.water_key() == snap.meta.water_key() {
+                        c.meta.water_digest = saved.water_digest;
+                        c.meta.water_identity = saved.water_identity;
+                    }
+                    if c.meta.population_intent == snap.meta.population_intent {
+                        c.meta.population_digest = saved.population_digest;
+                    }
                     c.meta.water_bin = saved.water_bin;
                     c.meta.terrain_digest = saved.terrain_digest;
                     c.meta.terrain_bin_digest = saved.terrain_bin_digest;

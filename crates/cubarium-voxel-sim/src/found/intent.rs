@@ -19,6 +19,7 @@ use cubarium_voxel::World;
 use cubarium_voxel_fauna::{BodySpec, BodyStage, Fauna, Founder, Group, MobilityMode, Placed as FaunaPlaced};
 use cubarium_voxel_flora::{Flora, PlantPlaced, PlantStage, Site, Species};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use super::LayerConfig;
@@ -30,7 +31,7 @@ use crate::habitat::{FoundingPhase, FoundingWatch};
 pub const VERSION: u32 = 1;
 
 /// The digest's domain prefix (contract §4).
-const DIGEST_DOMAIN: &[u8] = b"cubarium-map-population-v1\0";
+const DIGEST_DOMAIN: &[u8] = cubarium_voxel::map::digest::POPULATION_DOMAIN;
 
 /// How a map gets its life (plan §4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -683,19 +684,28 @@ pub fn apply(
     Ok(Applied { world, flora, fauna, ids, refused, approximate })
 }
 
-/// **`P#`**: lowercase SHA-256 hex of the domain prefix and the intent's JSON, every entry
-/// list sorted by `id`, so reordering entries keeps it.
+/// **`P#`**: the document's JSON with sorted keys and entry lists sorted by ID.
 pub fn digest(intent: &PopulationIntent) -> String {
+    digest_value(&serde_json::to_value(intent).expect("an intent serialises"))
+}
+
+/// Hash the fields actually present in a document, before serde inserts defaults.
+pub fn digest_value(value: &serde_json::Value) -> String {
+    cubarium_voxel::map::digest::population(value)
+}
+
+/// Accept canonical document hashes and legacy struct-order hashes, including an
+/// older struct schema missing fields that today's parser fills with defaults.
+pub fn matches_digest(value: &serde_json::Value, intent: &PopulationIntent, want: &str) -> bool {
+    if digest_value(value) == want { return true; }
     let mut i = intent.clone();
     i.dens.sort_by_key(|e| e.id);
     i.animals.sort_by_key(|e| e.id);
     i.plants.sort_by_key(|e| e.id);
     i.cover.sort_by_key(|e| e.id);
     i.extras.sort_by_key(|e| e.id);
-    let mut h = Sha256::new();
-    h.update(DIGEST_DOMAIN);
-    h.update(serde_json::to_vec(&i).expect("an intent serialises"));
-    format!("{:x}", h.finalize())
+    let raw = cubarium_voxel::map::digest::sorted_population(value);
+    cubarium_voxel::map::digest::legacy_matches(DIGEST_DOMAIN, &i, &raw, want)
 }
 
 /// **Read a map's `population_intent`**, refusing by name an unknown version, lineage or
