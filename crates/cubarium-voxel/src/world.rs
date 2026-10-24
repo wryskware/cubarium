@@ -1692,22 +1692,36 @@ impl World {
     /// its stream, halls and grove sites), for a seed gate that asks for them. `None`
     /// for the other generators.
     pub fn new_reporting(config: Config) -> (World, Option<crate::terrarium::Report>) {
-        let _profile = crate::profile::founding::span("world_new");
-        let mut stage = crate::profile::founding::span("allocate");
-        config.validate().expect("World::new needs a valid Config");
-        // A staged landscape states the weather that keeps its inventory moving, and it
-        // states it before anything is built, so the config the world runs on — and the
-        // config its snapshot carries — is the one the recipe asked for.
-        let mut config = config;
-        if let Some(water) = config.landform.water().copied() {
-            water.cycle_into(&mut config);
-        }
+        Self::build_terrain(config, true).expect("World::new needs a valid terrain config")
+    }
+
+    /// Generate terrain with every water store empty. Weather, soil buckets and
+    /// active sets are ready, but neither initial stores nor hydration are applied.
+    pub fn dry(config: Config) -> anyhow::Result<World> {
+        Ok(Self::build_terrain(config, false)?.0)
+    }
+
+    /// Install an authoritative material grid in world order `(y * depth + z) * width + x`.
+    /// Does not run a generator, charge stores, or hydrate the terrain.
+    pub fn from_terrain(config: Config, materials: Vec<Material>) -> anyhow::Result<World> {
+        config.validate()?;
+        anyhow::ensure!(
+            materials.len() == config.cells(),
+            "terrain material count does not match dimensions"
+        );
+        let mut world = Self::allocate_terrain(config, materials);
+        world.soil = crate::soil::Soil::build(&world.config, &world.material);
+        crate::raised::validate_declarations(&mut world)?;
+        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        world.rebuild_active_sets();
+        Ok(world)
+    }
+
+    fn allocate_terrain(config: Config, material: Vec<Material>) -> World {
         let n = config.cells();
-        let mut world = World {
+        World {
             // Planned terrain owns its single dense material allocation.
-            material: std::sync::Arc::new(if matches!(config.landform, crate::Landform::Planned(_)) {
-                Vec::new()
-            } else { vec![Material::Air; n] }),
+            material: std::sync::Arc::new(material),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
@@ -1736,22 +1750,46 @@ impl World {
             raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
+        }
+    }
+
+    fn build_terrain(
+        config: Config,
+        charge: bool,
+    ) -> anyhow::Result<(World, Option<crate::terrarium::Report>)> {
+        let _profile = crate::profile::founding::span("world_new");
+        let mut stage = crate::profile::founding::span("allocate");
+        config.validate()?;
+        // A staged landscape states the weather that keeps its inventory moving, and it
+        // states it before anything is built, so the config the world runs on — and the
+        // config its snapshot carries — is the one the recipe asked for.
+        let mut config = config;
+        if let Some(water) = config.landform.water().copied() {
+            water.cycle_into(&mut config);
+        }
+        let n = config.cells();
+        let materials = if matches!(config.landform, crate::Landform::Planned(_)) {
+            Vec::new()
+        } else {
+            vec![Material::Air; n]
         };
+        let mut world = Self::allocate_terrain(config, materials);
         stage.next("landform");
         let report = crate::generate::landform(&mut world);
         stage.next("soil_build");
         // The soil buckets of the terrain the generator built, every layer empty.
         world.soil = crate::soil::Soil::build(&world.config, &world.material);
-        world.aquifer_m3 = world
-            .config
-            .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
-        world.atmosphere_m3 = if world.config.closed_water_budget {
-            world.config.initial_atmosphere_m3
-        } else {
-            0.0
-        };
-        crate::raised::validate_declarations(&mut world)
-            .expect("World::new needs valid raised lakes on the generated terrain");
+        if charge {
+            world.aquifer_m3 = world
+                .config
+                .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
+            world.atmosphere_m3 = if world.config.closed_water_budget {
+                world.config.initial_atmosphere_m3
+            } else {
+                0.0
+            };
+        }
+        crate::raised::validate_declarations(&mut world)?;
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
@@ -1760,10 +1798,9 @@ impl World {
         // **is** what it began with, and the booking is dropped in favour of recording it
         // as the initial stores below.
         stage.next("hydrate");
-        if let Some(water) = world.config.landform.water().copied() {
+        if let Some(water) = world.config.landform.water().copied().filter(|_| charge) {
             crate::hydrate::hydrate(&mut world, &water);
-            crate::raised::validate_declarations(&mut world)
-                .expect("World::new needs raised lakes above the founded water table");
+            crate::raised::validate_declarations(&mut world)?;
             world.ledger = Ledger::default();
         }
         stage.next("ledger_and_weather");
@@ -1774,7 +1811,7 @@ impl World {
         // state where its cache disagrees with its arrays.
         stage.next("rebuild_active_sets");
         world.rebuild_active_sets();
-        (world, report)
+        Ok((world, report))
     }
 
     /// An all-air world over one bedrock floor row: the fixture builder for tests and

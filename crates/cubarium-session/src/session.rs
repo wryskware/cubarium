@@ -43,6 +43,10 @@ use crate::replies::{Lost, Reply, Source, Tickets};
 use crate::store::{self, SaveMeta};
 use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 
+#[path = "map_session.rs"]
+mod map_session;
+use map_session::{Editor, EditorInstall};
+
 /// How a session runs.
 #[derive(Clone, Debug)]
 pub struct SessionOptions {
@@ -125,7 +129,7 @@ impl Notice {
 /// The run as it stands, read without waiting on anything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// A world is installed (running or paused).
+    /// A living world is installed (running or paused); editor maps are excluded.
     pub running: bool,
     pub paused: bool,
     pub speed: f64,
@@ -205,6 +209,7 @@ struct Candidates {
 
 enum ToSim {
     Install(Box<Prepared>, Option<PathBuf>),
+    InstallEditor(Box<EditorInstall>),
     Load(PathBuf, Option<PathBuf>, Option<Sender<Result<(), String>>>),
     Line(String),
     Save(PathBuf, Option<Sender<Result<SaveMeta, String>>>),
@@ -296,6 +301,7 @@ impl Hub {
 }
 
 struct Shared {
+    editor: Arc<Mutex<Editor>>,
     hub: Mutex<Hub>,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
@@ -377,6 +383,7 @@ pub struct Session {
     placement_tries: usize,
     /// Replies sent for and not yet taken ([`Session::edit_send`], [`crate::replies`]).
     tickets: Mutex<Tickets>,
+    editor: Arc<Mutex<Editor>>,
     #[cfg(test)]
     accept: Option<fn(&cubarium_voxel_sim::habitat::Seeded) -> bool>,
 }
@@ -396,6 +403,7 @@ struct Threads {
     /// Their stop flags: the batch's and the founding's.
     candidates: Arc<Mutex<Candidates>>,
     job: Arc<Mutex<Option<Arc<Job>>>>,
+    editor: Arc<Mutex<Editor>>,
 }
 
 impl Threads {
@@ -413,6 +421,7 @@ impl Threads {
 
     /// Stop and join; returns whether anything was still to stop. Idempotent.
     fn stop(&self) -> bool {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
         }
@@ -507,7 +516,9 @@ impl Session {
         let (terrain_tries, placement_tries) = (options.terrain_tries, options.placement_tries);
         #[cfg(test)]
         let accept = options.accept;
+        let editor = Arc::new(Mutex::new(Editor::default()));
         let shared = Arc::new(Shared {
+            editor: editor.clone(),
             hub: Mutex::new(Hub::new()),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
@@ -553,6 +564,7 @@ impl Session {
                 workers: Mutex::new(Vec::new()),
                 candidates: candidates.clone(),
                 job: job.clone(),
+                editor: editor.clone(),
             }),
             to_sim,
             shared,
@@ -562,6 +574,7 @@ impl Session {
             terrain_tries,
             placement_tries,
             tickets: Mutex::new(Tickets::default()),
+            editor,
             #[cfg(test)]
             accept,
         }
@@ -827,6 +840,7 @@ impl Session {
     /// `cancelled`; ready ones stay) and the founding in flight (`cancelled`, nothing
     /// installed). Their threads stop at the next draw or the next tick.
     pub fn cancel(&self) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(mut c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
             for cand in c.list.iter_mut().filter(|x| x.info.state == "generating") {
@@ -1000,6 +1014,7 @@ impl Session {
     }
 
     fn drop_tickets(&self, why: Lost) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.tickets().drop_waiting(why);
     }
 
@@ -1392,6 +1407,7 @@ struct Run {
     /// What world edits hold off this world (WORLD-EDIT); a save writes copies back at
     /// their lift spots. Dropped with the world.
     held: cubarium_voxel_sim::edit::HeldTable,
+    editor: bool,
 }
 
 struct Loop {
@@ -1493,6 +1509,7 @@ impl ToSim {
     fn name(&self) -> &'static str {
         match self {
             ToSim::Install(..) => "an install",
+            ToSim::InstallEditor(..) => "an editor install",
             ToSim::Load(..) => "a load",
             ToSim::Line(..) => "a console line",
             ToSim::Save(..) => "a save",
@@ -1732,7 +1749,7 @@ impl Loop {
         let s = &self.shared;
         match &self.run {
             Some(r) => {
-                s.running.store(true, Ordering::SeqCst);
+                s.running.store(!r.editor, Ordering::SeqCst);
                 s.paused.store(r.console.paused, Ordering::SeqCst);
                 s.speed_bits.store(r.console.speed.to_bits(), Ordering::SeqCst);
                 s.tick.store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1757,6 +1774,7 @@ impl Loop {
         match m {
             ToSim::Shutdown => return false,
             ToSim::Install(p, home) => self.install_at(*p, 0, home),
+            ToSim::InstallEditor(install) => self.install_editor(*install),
             ToSim::Load(dir, home, reply) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
                 let home = home.filter(|h| !store::loads_as_grown(h));
@@ -1785,6 +1803,7 @@ impl Loop {
                 self.hook_installed();
             }
             ToSim::Close => {
+                self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.run = None;
                 if let Some(h) = self.hook.as_mut() {
                     h.closed();
@@ -1819,6 +1838,10 @@ impl Loop {
                     self.notice(Notice::say("console", "no world is running"));
                     return true;
                 };
+                if r.editor {
+                    self.notice(Notice::say("console", "editor_map: gameplay commands require a living world"));
+                    return true;
+                }
                 let Run { sim, console, pacer, observer, .. } = r;
                 sim.with_layers_mut(|world, flora, fauna| console.handle(world, flora, fauna, &line));
                 let _ = self.out.send(ToReader::Guide(Box::new(crate::guide::guide_table(sim.flora().config(), sim.fauna().config()))));
@@ -1848,6 +1871,12 @@ impl Loop {
 
     /// A world edit at this command point: the reply to `reply`, or an `edit` notice.
     fn edit(&mut self, cmd: &Value, reply: Option<Sender<Value>>) {
+        if self.run.as_ref().is_some_and(|r| r.editor) {
+            let value = json!({"error": "editor_map: gameplay edits require a living world"});
+            if let Some(tx) = reply { let _ = tx.send(value); }
+            else { self.notice(Notice::say("edit", value.to_string())); }
+            return;
+        }
         let out = match self.run.as_mut() {
             None if cmd.get("colony").is_some() => colony_reply(Err("no world is running".into())),
             None => json!({ "ok": false, "refused": "no world is running" }),
@@ -1879,17 +1908,23 @@ impl Loop {
     }
 
     fn install_at(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>) {
+        self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.install_mode(p, segment, home, false);
+    }
+
+    fn install_mode(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>, editor: bool) {
         if let Some(r) = &self.run {
             self.speed = r.console.speed;
             self.paused = r.console.paused;
         }
+        if editor { self.paused = true; }
         self.run = None;
         let c = p.world.config();
         let dims = (c.width, c.height, c.depth);
         let voxel_m = c.voxel_m;
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
-        create::open_closed_outlet(&mut sim);
+        if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
@@ -1944,6 +1979,7 @@ impl Loop {
             feed_updates: 0,
             vitals,
             held: Default::default(),
+            editor,
         });
         self.shared.set_home(self.generation, home);
         self.shared.generation.store(self.generation, Ordering::SeqCst);
@@ -1973,6 +2009,10 @@ impl Loop {
             refuse("no world is running".into(), self);
             return;
         };
+        if r.editor {
+            refuse("editor_map: use map_save for an editor map".into(), self);
+            return;
+        }
         if self.save_in_flight() {
             refuse("the last save is still writing; ask again".into(), self);
             return;

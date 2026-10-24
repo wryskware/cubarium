@@ -663,6 +663,21 @@ pub enum NoTerrain {
     Refused(String),
 }
 
+/// The editor branch of candidate drawing: one authoritative seed, no lake gate,
+/// settle, hydration or feasibility gate. Cancellation is checked around generation,
+/// just as the picker checks between draws.
+pub fn draw_dry_terrain(
+    cfg: &cubarium_voxel::Config,
+    seed: u64,
+    go_on: &dyn Fn() -> bool,
+) -> Result<World, NoTerrain> {
+    if !go_on() { return Err(NoTerrain::Cancelled); }
+    let world = World::dry(cubarium_voxel::Config { seed, ..cfg.clone() })
+        .map_err(|e| NoTerrain::Refused(format!("{e:#}")))?;
+    if !go_on() { return Err(NoTerrain::Cancelled); }
+    Ok(world)
+}
+
 /// **A terrain for a picker**: the lake gate of [`generate_with_a_lake`] and, when
 /// `check` is given, the feasibility check ([`feasibility`]) — nothing founded.
 ///
