@@ -924,6 +924,7 @@ pub(crate) fn seed_pre_rolled_watched(
     // can keep itself standing — and the terrain-sector proxy only decides which species
     // *prefers* a site it is already allowed to live on.
     stage.next("producers");
+    let site_indices: Vec<_> = (0..sites.len()).collect();
     for species in PRODUCERS {
         let _species = cubarium_voxel::profile::founding::span(species.name());
         let sc = flora.config().species(species).clone();
@@ -935,24 +936,20 @@ pub(crate) fn seed_pre_rolled_watched(
         let mut pool: Vec<Site> = Vec::new();
         {
             let view = world.view();
-            for (i, site) in sites.iter().enumerate() {
-                if wettest[i] > sc.drown_depth_m || !suitable(&view, *site, &sc, sky[i]) {
-                    continue;
-                }
-                // Standing water that lasts: the lake's margins, and not a puddle the
-                // pre-roll left that drains within the hour ([`lake_margin`]).
-                if sc.water_depth_min_m > 0.0 && !lake_margin(&view, &lake, *site) {
-                    continue;
-                }
+            // Standing-water species still use the unchanged lasting-lake margin gate.
+            let eligible = ordered_map(&site_indices, compute_pool(), |&i| {
+                let site = sites[i];
+                !(wettest[i] > sc.drown_depth_m) && suitable(&view, site, &sc, sky[i])
+                    && (!(sc.water_depth_min_m > 0.0) || lake_margin(&view, &lake, site))
+            });
+            for (&site, eligible) in sites.iter().zip(eligible) {
+                if !eligible { continue; }
                 seeded.eligible_by_species[species.index()] += 1;
-                if taken.contains(site) {
-                    continue;
-                }
-                pool.push(*site);
+                if !taken.contains(&site) { pool.push(site); }
             }
             // Preferred ground first, so the picture stays banded by landform, then the
             // rest of the habitat the species is welcome in.
-            pool.sort_by_key(|s| {
+            pool.sort_by_cached_key(|s| {
                 let preferred = prefers(&view, *s, highest_y) == species;
                 (!preferred, s.y, s.x, s.z)
             });
@@ -1596,7 +1593,7 @@ fn place_bodies_cached(
     // whole disc clears its headroom. Every component with enough food is a candidate;
     // a small dark grove can carry capgnawers even when the largest component is bright.
     // An aquatic body's graph wades any depth, so its water faces are in it.
-    let graph = RouteGraph::for_founder(&world.view(), &phys, founding.clearance_margin_m);
+    let graph = routes.graph(&phys, founding.clearance_margin_m);
     // LS-MESA: never on a component the adult reads as an island ([`RouteGraph::island`],
     // the square `RouteGraph::node_under` refuses): a body founded there is off its graph
     // from its first tick, with no way on and nowhere to drop. Seed 1 of the wide world
@@ -1668,12 +1665,19 @@ fn place_bodies_cached(
     }
     let need = founding.accept_founder_hours * founding_upkeep_per_hour(&phys);
     let map = routes.map(&phys, founding.clearance_margin_m, &graph);
-    let food = food_on(&map, &world.view(), &flora.view(), &phys);
-    let nearest = nearest_food_faces(
-        &graph,
-        &food_faces(&map, &world.view(), &flora.view(), phys.diet),
-        world.config().seed,
-    );
+    // The food totals and source faces query exactly the same immutable layers.
+    // Reuse reach results here, before this lineage can deposit litter or spawn larvae.
+    let view = world.view();
+    let fv = flora.view();
+    let (reach, food) = {
+        let _profile = cubarium_voxel::profile::founding::span("food_on");
+        let reach = food_reach(&map, &view, &fv, phys.diet, compute_pool());
+        let food = food_on_reach(&map, &fv, &phys, &reach);
+        (reach, food)
+    };
+    let nearest = nearest_food_faces(&graph,
+        &food_faces_reach(&map, &fv, phys.diet, &reach), world.config().seed);
+    drop(reach);
     match phys.founding_site {
         // On litter-bearing soil: dry open soil away from the stands, each with its
         // own starter tile of leaf litter laid under it first, so the founder begins
@@ -1702,7 +1706,7 @@ fn place_bodies_cached(
                     .map(|(_, s)| s)
                     .collect()
             };
-            pool.sort_by_key(|s| nearest.get(s).copied().unwrap_or((u32::MAX, 0)));
+            pool.sort_by_cached_key(|s| nearest.get(s).copied().unwrap_or((u32::MAX, 0)));
             let chosen = place(
                 &pool,
                 want,
@@ -1757,7 +1761,7 @@ fn place_bodies_cached(
         // shortfall in `Seeded` and nothing is placed (plan §5).
         cubarium_voxel_fauna::FoundingSite::AtFood => {
             let mut meadow: Vec<Site> = nearest.keys().copied().collect();
-            meadow.sort_by_key(|s| nearest[s]);
+            meadow.sort_by_cached_key(|s| nearest[s]);
             // A body drowns in the stream's way as surely as a plant does: under its
             // own height of water it would be drowning (package mobility). An aquatic
             // body never drowns (roster R2b).
@@ -2014,25 +2018,40 @@ struct FoundingRouteKey {
 struct FoundingRoutes<'a> {
     world: &'a World,
     maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
+    graphs: Vec<(FoundingRouteKey, Arc<RouteGraph>)>,
 }
 
 impl<'a> FoundingRoutes<'a> {
     fn new(world: &'a World) -> Self {
-        Self { world, maps: Vec::new() }
+        Self { world, maps: Vec::new(), graphs: Vec::new() }
     }
 
-    fn map(&mut self, phys: &FounderPhysiology, margin: f64, graph: &RouteGraph) -> Arc<RouteMap> {
+    fn key(&self, phys: &FounderPhysiology, margin: f64) -> FoundingRouteKey {
         let body = phys.adult_body();
         // Exact float bits include signed zero. These are all the inputs used by
         // RouteMap::for_founder and RouteGraph::for_founder on this fixed world.
-        let key = FoundingRouteKey {
+        FoundingRouteKey {
             body_and_wade: [body.length_m, body.width_m, body.height_m, body.eye_m,
                 body.mouth_floor_m, body.mouth_ceiling_m, body.contact_m, body.mouth_reach_m,
                 phys.wade_depth_m(&body)].map(f64::to_bits),
             step: phys.step_limits(self.world.config().voxel_m),
             climbs: phys.climbs_walls,
             margin: margin.to_bits(),
-        };
+        }
+    }
+
+    fn graph(&mut self, phys: &FounderPhysiology, margin: f64) -> Arc<RouteGraph> {
+        let key = self.key(phys, margin);
+        if let Some((_, graph)) = self.graphs.iter().find(|(k, _)| *k == key) {
+            return Arc::clone(graph);
+        }
+        let graph = Arc::new(RouteGraph::for_founder(&self.world.view(), phys, margin));
+        self.graphs.push((key, Arc::clone(&graph)));
+        graph
+    }
+
+    fn map(&mut self, phys: &FounderPhysiology, margin: f64, graph: &RouteGraph) -> Arc<RouteMap> {
+        let key = self.key(phys, margin);
         if let Some((_, map)) = self.maps.iter().find(|(k, _)| *k == key) {
             return Arc::clone(map);
         }
@@ -2078,10 +2097,10 @@ fn nearest_food_faces(
         }
     }
     while let Some(i) = queue.pop_front() {
-        // The shared graph owns edge clearance, steps and climbs. Its one-step BFS
-        // exposes exactly those neighbours without duplicating the movement rules.
-        for (j, step) in graph.distances(i, 1) {
-            if step == 1 && distance[j] == u32::MAX {
+        // A one-step distance query's distance-1 nodes are exactly this row.
+        // Only minimum distances are retained; neighbour visitation order cannot change them.
+        for j in graph.neighbours(i) {
+            if distance[j] == u32::MAX {
                 distance[j] = distance[i] + 1;
                 queue.push_back(j);
             }
@@ -2124,27 +2143,42 @@ fn sort_near_sources(pool: &mut [Site], world: &World, sources: &[(f64, f64)]) {
     }
 }
 
+#[cfg(test)]
 fn food_faces(
     map: &RouteMap,
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     diet: cubarium_voxel_fauna::Diet,
 ) -> Vec<Site> {
+    let reach = food_reach(map, view, fv, diet, compute_pool());
+    food_faces_reach(map, fv, diet, &reach)
+}
+
+/// A short-lived snapshot of pure mouth queries, shared only across immutable reads.
+struct FoodReach {
+    stands: Vec<Vec<(Vec<usize>, f64)>>,
+    field: Vec<Vec<usize>>,
+}
+
+fn food_reach(
+    map: &RouteMap, view: &VoxelView<'_>, fv: &FloraView<'_>, diet: cubarium_voxel_fauna::Diet,
+    pool: Option<&TaskPool>,
+) -> FoodReach {
+    FoodReach {
+        stands: ordered_map(fv.stands, pool, |stand| fv.layers(stand).into_iter().map(|layer|
+            (map.faces_reaching_layer(fv, view, stand, &layer, diet), layer.edible())
+        ).collect()),
+        field: ordered_map(fv.field.cells(), pool, |cell| map.faces_reaching_field(fv, view, cell, diet)),
+    }
+}
+
+fn food_faces_reach(map: &RouteMap, fv: &FloraView<'_>, diet: cubarium_voxel_fauna::Diet, reach: &FoodReach) -> Vec<Site> {
     use cubarium_voxel_fauna::Food;
     let mut faces = Vec::new();
-    for stand in fv.stands.iter() {
-        for layer in fv.layers(stand) {
-            faces.extend(
-                map.faces_reaching_layer(fv, view, stand, &layer, diet)
-                    .into_iter()
-                    .map(|i| map.faces[i]),
-            );
-        }
+    for layers in &reach.stands {
+        for (reached, _) in layers { faces.extend(reached.iter().map(|&i| map.faces[i])); }
     }
-    // The ground-cover field's cells (GROUNDCOVER-3): reach reads the cells themselves.
-    for cell in fv.field.cells() {
-        faces.extend(map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.faces[i]));
-    }
+    for reached in &reach.field { faces.extend(reached.iter().map(|&i| map.faces[i])); }
     for g in fv.ground.iter() {
         if (diet.eats(Food::Litter) && g.litter > 0.0)
             || (diet.eats(Food::Carrion) && g.carrion > 0.0)
@@ -2291,27 +2325,36 @@ fn food_on(
     fv: &FloraView<'_>,
     phys: &FounderPhysiology,
 ) -> BTreeMap<usize, ComponentFood> {
+    food_on_pool(map, view, fv, phys, compute_pool())
+}
+
+fn food_on_pool(
+    map: &RouteMap, view: &VoxelView<'_>, fv: &FloraView<'_>, phys: &FounderPhysiology,
+    pool: Option<&TaskPool>,
+) -> BTreeMap<usize, ComponentFood> {
     let _profile = cubarium_voxel::profile::founding::span("food_on");
+    let reach = food_reach(map, view, fv, phys.diet, pool);
+    food_on_reach(map, fv, phys, &reach)
+}
+
+fn food_on_reach(
+    map: &RouteMap, fv: &FloraView<'_>, phys: &FounderPhysiology,
+    reach: &FoodReach,
+) -> BTreeMap<usize, ComponentFood> {
     use cubarium_voxel_fauna::{Food, FoundingSite};
     let diet = phys.diet;
     let reached_produce = phys.founding_site == FoundingSite::AtFood;
     let mut food: BTreeMap<usize, ComponentFood> = BTreeMap::new();
-    for stand in fv.stands.iter().filter(|s| s.foliage > 0.0) {
+    // Add in the original stand/layer and sorted-component order. All queries
+    // have completed; no floating-point reduction runs on workers.
+    for (stand, layers) in fv.stands.iter().zip(&reach.stands) {
         let sc = fv.config.species(stand.species);
-        if !diet.accepts(sc.trophic) {
-            continue;
-        }
+        if !(stand.foliage > 0.0) || !diet.accepts(sc.trophic) { continue; }
         let mut reached: std::collections::BTreeSet<usize> = Default::default();
-        for layer in fv.layers(stand) {
-            let comps: std::collections::BTreeSet<usize> = map
-                .faces_reaching_layer(fv, view, stand, &layer, diet)
-                .into_iter()
-                .map(|i| map.components[i])
-                .collect();
-            // What a mouth could take: the layer's edible foliage above its grazing
-            // floor, not the refuge under it that no bite reaches (package G).
+        for (faces, edible) in layers {
+            let comps: std::collections::BTreeSet<usize> = faces.iter().map(|&i| map.components[i]).collect();
             for c in comps {
-                food.entry(c).or_default().stock += layer.edible();
+                food.entry(c).or_default().stock += *edible;
                 reached.insert(c);
             }
         }
@@ -2326,13 +2369,10 @@ fn food_on(
     }
     // The ground-cover field (GROUNDCOVER-3): each cell a mouth reaches is one stock of
     // its accepted covers' edible foliage, counted once per component, as a stand is.
-    for cell in fv.field.cells() {
+    for (cell, faces) in fv.field.cells().iter().zip(&reach.field) {
         let accepted = |s: &&cubarium_voxel_flora::CoverStock| diet.accepts(fv.config.species(s.species).trophic);
-        if !cell.stocks.iter().any(|s| accepted(&s) && s.foliage > 0.0) {
-            continue;
-        }
-        let comps: std::collections::BTreeSet<usize> =
-            map.faces_reaching_field(fv, view, cell, diet).into_iter().map(|i| map.components[i]).collect();
+        if !cell.stocks.iter().any(|s| accepted(&s) && s.foliage > 0.0) { continue; }
+        let comps: std::collections::BTreeSet<usize> = faces.iter().map(|&i| map.components[i]).collect();
         if comps.is_empty() {
             continue;
         }
@@ -2550,8 +2590,7 @@ fn accept_cached(
             out.lineages[founder.index()] = v;
             continue;
         }
-        let graph =
-            RouteGraph::for_founder(&view, &phys, fauna.config().founding.clearance_margin_m);
+        let graph = routes.graph(&phys, fauna.config().founding.clearance_margin_m);
         let map = routes.map(&phys, fauna.config().founding.clearance_margin_m, &graph);
         let food = food_on(&map, &view, &fv, &phys);
         let u = founding_upkeep_per_hour(&phys);
@@ -3293,9 +3332,44 @@ fn first_site_indices(sites: &[Site]) -> FxHashMap<Site, usize> {
     first
 }
 
-/// Each query reads immutable terrain and keeps its own arithmetic unchanged.
-/// Scoped tasks write disjoint slices, so completion order cannot reorder results.
 /// Reuse the host's configured compute pool; don't create workers for serial callers.
+fn compute_pool() -> Option<&'static TaskPool> {
+    ComputeTaskPool::try_get().map(|p| &**p)
+}
+
+/// Pure queries in fixed contiguous slots; callers reduce in input order.
+fn ordered_map<T: Sync, R: Send>(
+    input: &[T], pool: Option<&TaskPool>, query: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let Some(pool) = pool.filter(|p| p.thread_num() > 1 && !input.is_empty()) else {
+        return input.iter().map(query).collect();
+    };
+    let chunk = input.len().div_ceil(pool.thread_num());
+    let mut output: Vec<Vec<R>> = (0..input.len().div_ceil(chunk)).map(|_| Vec::new()).collect();
+    pool.scope(|scope| {
+        for (input, output) in input.chunks(chunk).zip(&mut output) {
+            let query = &query;
+            scope.spawn(async move { *output = input.iter().map(query).collect(); });
+        }
+    });
+    output.into_iter().flatten().collect()
+}
+
+/// Same pure existential gate as a serial scan; each worker stops at its first match.
+pub(crate) fn dark_food_habitat(world: &World, sites: &[Site], maximum: f64) -> bool {
+    dark_food_habitat_on_pool(world, sites, maximum, compute_pool())
+}
+
+fn dark_food_habitat_on_pool(world: &World, sites: &[Site], maximum: f64, pool: Option<&TaskPool>) -> bool {
+    let view = world.view();
+    let chunk = sites.len().div_ceil(pool.map_or(1, TaskPool::thread_num)).max(1);
+    let chunks: Vec<_> = sites.chunks(chunk).collect();
+    ordered_map(&chunks, pool, |chunk| chunk.iter().any(|s|
+        view.sky_visibility(i64::from(s.x), s.y, s.z) <= maximum
+    )).into_iter().any(|found| found)
+}
+
+/// Each query keeps its arithmetic unchanged and writes its own fixed slot.
 fn site_sky(world: &World, sites: &[Site], pool: Option<&TaskPool>) -> Vec<f64> {
     let view = world.view();
     let query = |s: &Site| view.sky_visibility(i64::from(s.x), s.y, s.z);
@@ -3378,6 +3452,10 @@ fn colonies(
     if count == 0 {
         return Vec::new();
     }
+    let mut columns: FxHashMap<(u32, u32), Vec<usize>> = FxHashMap::default();
+    for (i, site) in pool.iter().enumerate() {
+        columns.entry((site.x, site.z)).or_default().push(i);
+    }
     let mut out: Vec<Site> = Vec::with_capacity(count);
     let mut anchors: Vec<Site> = Vec::new();
     let mut taken = vec![false; pool.len()];
@@ -3404,13 +3482,17 @@ fn colonies(
                 break;
             }
             let here = pool[k];
-            for (j, &other) in pool.iter().enumerate() {
-                if taken[j] {
-                    continue;
-                }
-                let dx = wrapped(other.x, here.x, width);
-                let dz = z_apart(other.z, here.z, wrap);
-                if dx + dz == 1 && other.y.abs_diff(here.y) <= rise {
+            let mut adjacent = Vec::new();
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let Some(column) = wrap.step(here.x, here.z, dx, dz) else { continue };
+                if let Some(indices) = columns.get(&column) { adjacent.extend_from_slice(indices); }
+            }
+            adjacent.sort_unstable();
+            adjacent.dedup(); // A one/two-column period can alias neighbour columns.
+            for j in adjacent {
+                let other = pool[j];
+                if !taken[j] && wrapped(other.x, here.x, width) + z_apart(other.z, here.z, wrap) == 1
+                    && other.y.abs_diff(here.y) <= rise {
                     taken[j] = true;
                     queue.push(j);
                 }
@@ -3431,6 +3513,159 @@ mod tests {
     }
     use super::*;
     use cubarium_voxel::Config;
+
+    #[test]
+    fn indexed_colonies_match_scan_order_on_shelves_duplicates_and_narrow_seams() {
+        for width in [1, 2, 5] {
+            for depth in [1, 2, 4] {
+                for wrap in [cubarium_voxel::Wrap::ring(width, depth), cubarium_voxel::Wrap::torus(width, depth)] {
+                    let mut pool = Vec::new();
+                    for z in 0..depth { for x in 0..width {
+                        pool.push(Site { x, y: 2, z });
+                        if (x + z) % 2 == 0 { pool.push(Site { x, y: 5, z }); }
+                    }}
+                    pool.reverse();
+                    pool.push(pool[0]);
+                    for rise in [0, 3] { for patch in [0, 1, 4] { for spacing in [0, 2, 7] {
+                        assert_eq!(colonies(&pool, pool.len() - 1, patch, spacing, wrap, rise),
+                            colonies_scan_oracle(&pool, pool.len() - 1, patch, spacing, wrap, rise));
+                    }}}
+                    assert!(colonies(&pool, 0, 4, 2, wrap, 1).is_empty());
+                }
+            }
+        }
+        // Ascending neighbour indices are pushed onto a stack: the last is grown first.
+        let pool = [Site { x: 1, y: 2, z: 1 }, Site { x: 0, y: 2, z: 1 }, Site { x: 2, y: 2, z: 1 }];
+        assert_eq!(colonies(&pool, 2, 2, 0, cubarium_voxel::Wrap::ring(4, 3), 0), [pool[0], pool[2]]);
+    }
+
+    #[test]
+    fn ordered_queries_keep_duplicates_empty_inputs_and_float_reduction_order() {
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        let input = [1e16_f64, 1.0, -1e16, 1.0, 1.0];
+        let out = ordered_map(&input, Some(&pool), |&x| x);
+        assert_eq!(out, input);
+        assert_eq!(out.into_iter().sum::<f64>().to_bits(), 2.0_f64.to_bits());
+        assert!(ordered_map::<u8, u8>(&[], Some(&pool), |&x| x).is_empty());
+    }
+
+    #[test]
+    fn parallel_dark_gate_matches_serial_including_empty_and_nan_thresholds() {
+        let mut world = plain(8, 2);
+        let at = support_sites(&world)[0];
+        world.apply(cubarium_voxel::Command::SetMaterial {
+            x: i64::from(at.x), y: at.y + 3, z: at.z, material: Material::Rock,
+        });
+        let sites = support_sites(&world);
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        let view = world.view();
+        for maximum in [-1.0, 0.0, 0.5, 1.0, f64::NAN] {
+            let expected = sites.iter().any(|s| view.sky_visibility(i64::from(s.x), s.y, s.z) <= maximum);
+            assert_eq!(dark_food_habitat_on_pool(&world, &sites, maximum, Some(&pool)), expected);
+        }
+        assert!(!dark_food_habitat_on_pool(&world, &[], 1.0, Some(&pool)));
+    }
+
+    #[test]
+    fn parallel_food_queries_keep_component_totals_bit_exact() {
+        let (world, mut flora, config) = family_fixture(1);
+        // Include field cells as well as stands, then query distinct dietary rules.
+        plant(&mut flora, &world, 14, 3, Species::Bloomcrown, 0.5);
+        plant(&mut flora, &world, 18, 3, Species::Velvetpad, 0.5);
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        for founder in [Founder::Browser, Founder::Blind] {
+            let phys = config.founder(founder);
+            let graph = RouteGraph::for_founder(&world.view(), phys, config.founding.clearance_margin_m);
+            let map = route_map_on_graph(&world.view(), phys, &graph);
+            let serial_reach = food_reach(&map, &world.view(), &flora.view(), phys.diet, None);
+            let parallel_reach = food_reach(&map, &world.view(), &flora.view(), phys.diet, Some(&pool));
+            assert_eq!(serial_reach.stands, parallel_reach.stands);
+            assert_eq!(serial_reach.field, parallel_reach.field);
+            assert_eq!(food_faces_reach(&map, &flora.view(), phys.diet, &serial_reach),
+                food_faces_reach(&map, &flora.view(), phys.diet, &parallel_reach));
+            let serial = food_on_pool(&map, &world.view(), &flora.view(), phys, None);
+            let parallel = food_on_pool(&map, &world.view(), &flora.view(), phys, Some(&pool));
+            assert!(!serial.is_empty());
+            assert_eq!(serial.keys().collect::<Vec<_>>(), parallel.keys().collect::<Vec<_>>());
+            for (c, expected) in serial {
+                let actual = parallel[&c];
+                assert_eq!((actual.stock.to_bits(), actual.stands, actual.producers, actual.production_per_h.to_bits()),
+                    (expected.stock.to_bits(), expected.stands, expected.producers, expected.production_per_h.to_bits()));
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_food_rows_match_minimum_source_distances_and_rank() {
+        let (world, _, config) = family_fixture(1);
+        let graph = RouteGraph::for_founder(&world.view(), config.founder(Founder::Browser), 0.0);
+        let sources = [Site { x: 4, y: 2, z: 3 }, Site { x: 16, y: 2, z: 3 }, Site { x: 4, y: 2, z: 3 }];
+        let mut expected = FxHashMap::<usize, u32>::default();
+        for source in sources {
+            for (i, d) in graph.distances(graph.face(source).unwrap(), u32::MAX) {
+                expected.entry(i).and_modify(|old| *old = (*old).min(d)).or_insert(d);
+            }
+        }
+        let actual = nearest_food_faces(&graph, &sources, 7);
+        assert_eq!(actual.len(), expected.len());
+        for (i, d) in expected { assert_eq!(actual[&graph.faces[i]], (d, placement_rank(7, graph.faces[i]))); }
+        assert!(nearest_food_faces(&graph, &[], 7).is_empty());
+    }
+
+    fn colonies_scan_oracle(
+        pool: &[Site],
+        want: usize,
+        patch_size: usize,
+        spacing: u32,
+        wrap: cubarium_voxel::Wrap,
+        rise: u32,
+    ) -> Vec<Site> {
+        let width = wrap.width;
+        let count = want.min(pool.len());
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut out: Vec<Site> = Vec::with_capacity(count);
+        let mut anchors: Vec<Site> = Vec::new();
+        let mut taken = vec![false; pool.len()];
+        for (i, &anchor) in pool.iter().enumerate() {
+            if out.len() >= count {
+                break;
+            }
+            if taken[i]
+                || anchors
+                    .iter()
+                    .any(|a| wrapped(a.x, anchor.x, width) + z_apart(a.z, anchor.z, wrap) < spacing)
+            {
+                continue;
+            }
+            anchors.push(anchor);
+            // Grow the colony: a breadth-first walk over the pool's own adjacency.
+            let mut queue = vec![i];
+            let mut grown = 0;
+            taken[i] = true;
+            while let Some(k) = queue.pop() {
+                out.push(pool[k]);
+                grown += 1;
+                if grown >= patch_size || out.len() >= count {
+                    break;
+                }
+                let here = pool[k];
+                for (j, &other) in pool.iter().enumerate() {
+                    if taken[j] {
+                        continue;
+                    }
+                    let dx = wrapped(other.x, here.x, width);
+                    let dz = z_apart(other.z, here.z, wrap);
+                    if dx + dz == 1 && other.y.abs_diff(here.y) <= rise {
+                        taken[j] = true;
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+        out
+    }
 
     #[test]
     fn taken_sites_exclude_later_species_without_losing_order_or_height() {
@@ -3494,7 +3729,20 @@ mod tests {
         let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
         let phys = *fauna.config().founder(Founder::Browser);
         let mut routes = FoundingRoutes::new(&world);
-        let graph = RouteGraph::for_founder(&world.view(), &phys, 0.0);
+        let graph = routes.graph(&phys, 0.0);
+        assert!(Arc::ptr_eq(&graph, &routes.graph(&phys, 0.0)));
+        let direct_graph = RouteGraph::for_founder(&world.view(), &phys, 0.0);
+        assert_eq!(graph.faces, direct_graph.faces);
+        for (i, site) in graph.faces.iter().enumerate() {
+            assert_eq!(graph.component_of(*site), direct_graph.component_of(*site));
+            assert_eq!(graph.neighbours(i).collect::<Vec<_>>(), direct_graph.neighbours(i).collect::<Vec<_>>());
+        }
+        assert!(!Arc::ptr_eq(&graph, &routes.graph(&phys, -0.0)));
+        // The adult's authored size is what the graph reads (`body_max` scales only a
+        // growing body, never the adult's): a wider adult is a different graph.
+        let mut larger = phys;
+        larger.adult_width_m *= 2.0;
+        assert!(!Arc::ptr_eq(&graph, &routes.graph(&larger, 0.0)));
         let first = routes.map(&phys, 0.0, &graph);
         let again = routes.map(&phys, 0.0, &graph);
         assert!(Arc::ptr_eq(&first, &again));
@@ -3506,10 +3754,12 @@ mod tests {
         }
         let mut climbing = phys;
         climbing.climbs_walls = !phys.climbs_walls;
-        let changed = RouteGraph::for_founder(&world.view(), &climbing, 0.0);
+        let changed = routes.graph(&climbing, 0.0);
+        assert!(!Arc::ptr_eq(&graph, &changed));
         assert!(!Arc::ptr_eq(&first, &routes.map(&climbing, 0.0, &changed)));
         let margin = 0.1;
-        let changed = RouteGraph::for_founder(&world.view(), &phys, margin);
+        let changed = routes.graph(&phys, margin);
+        assert!(!Arc::ptr_eq(&graph, &changed));
         assert!(!Arc::ptr_eq(&first, &routes.map(&phys, margin, &changed)));
     }
 
