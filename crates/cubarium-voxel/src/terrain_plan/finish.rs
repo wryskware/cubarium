@@ -27,6 +27,8 @@ pub struct Report {
     pub carved_cells: usize,
     pub unsupported_cells: usize,
     pub tidied: crate::tidy::Thin,
+    /// What the stacked-masses pipeline built, when it ran.
+    pub stack: Option<crate::terrain_stack::StackReport>,
 }
 /// No live water: prepared geometry plus the principal closed-cycle connections.
 /// `basins` describes final, quantized terrain; `sites` maps recipe intents to it.
@@ -90,6 +92,9 @@ pub fn prepare(c: &Config, s: &Settings, p: &MacroPlan) -> Result<PreparedTerrai
     let mut check = s.clone();
     check.plan = p.clone();
     check.validate(c)?;
+    if let Some(r) = &s.stack {
+        return crate::terrain_stack::prepare(c, s, r, p);
+    }
     // Keep the coarse sampling phase in recipe coordinates. Translate whole voxels
     // in place only after finishing; even a one-voxel shift retains the same erosion,
     // route ties, materials and cavities. Fractional voxel offsets stay in the field.

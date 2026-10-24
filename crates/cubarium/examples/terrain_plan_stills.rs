@@ -165,6 +165,35 @@ fn main() -> Result<()> {
     let walk = routes.iter().any(|r| r.round_x && r.seam_x && r.seam_z);
     log.push_str(&format!("walk_gate={walk} largest_coverage={} round_x={} round_z={} lake_m2={} ledger_residual={}\n",
         largest.faces as f64 / total.max(1) as f64, largest.round_x, largest.round_z, lake.visible_m2, world.view().total_residual()));
+    // Descriptive readouts, the same on every map type's sheet (not gates): the founded
+    // surface, and every column holding standing water.
+    let wet: Vec<bool> = {
+        let view = world.view();
+        let min_fill = c.landform.water().map_or(0.05, |w| w.pool_min_fill);
+        let mut surface_m = Vec::with_capacity((c.width * c.depth) as usize);
+        let mut wet = Vec::with_capacity((c.width * c.depth) as usize);
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                surface_m.push(view.surface_y(x as i64, z).map_or(0.0, |y| (y + 1) as f64 * c.voxel_m));
+                wet.push((0..c.height).any(|y| view.free_at(x as i64, y, z) >= min_fill));
+            }
+        }
+        let min_cells = c.landform.water().map_or(4, |w| w.min_pool_cells as usize);
+        let read = cubarium_voxel::terrain_stack::readouts(&surface_m, &wet, c.wrap(), c.voxel_m, min_cells);
+        let (geometry_s, storeys) = match &c.landform {
+            cubarium_voxel::Landform::Planned(settings) => {
+                let clock = Instant::now();
+                let made = cubarium_voxel::terrain_plan::prepare(c, settings, &settings.layout(c))?;
+                (
+                    format!("{:.2} s", clock.elapsed().as_secs_f64()),
+                    made.report.stack.map_or("-".to_string(), |s| format!("{:?}", s.storeys)),
+                )
+            }
+            _ => ("-".to_string(), "-".to_string()),
+        };
+        log.push_str(&format!("readouts: {read} | storeys per mass {storeys} | geometry {geometry_s}\n"));
+        wet
+    };
     if let cubarium_voxel::Landform::Planned(settings) = &c.landform {
         let plan = settings.layout(c);
         let view = world.view();
@@ -176,8 +205,11 @@ fn main() -> Result<()> {
             })
             .collect();
         let basins = cubarium_voxel::terrain_plan::basins::analyze(&surface, c.wrap(), c.voxel_m);
-        let mut wet_intent_columns = vec![false; surface.len()];
-        for (id, intent) in plan.basins.iter().enumerate() {
+        // The stacked map's table lake is every hollow under its area-share table: its
+        // standing water is the founded wet columns, not one intent's footprint.
+        let mut wet_intent_columns = if settings.stack.is_some() { wet.clone() } else { vec![false; surface.len()] };
+        let intents = if settings.stack.is_some() { &plan.basins[..0] } else { &plan.basins[..] };
+        for (id, intent) in intents.iter().enumerate() {
             let (x, z) = c
                 .wrap_m()
                 .canon(

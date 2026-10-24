@@ -1,4 +1,6 @@
 //! Geometry and static walk timing/audit for labd; no GPU, water rest, or ecology.
+//! `terrain_plan SEED [CONFIG] [TOP_MAP.png]`: the optional PNG is a hillshaded top view
+//! (water in blue) for a quick headless look at the composition.
 use cubarium_voxel::{
     Config, Topology,
     terrain_plan::{Settings, prepare},
@@ -32,6 +34,7 @@ fn main() -> anyhow::Result<()> {
     let geometry_s = clock.elapsed().as_secs_f64();
     let walk_clock = std::time::Instant::now();
     let routes = made.walk_routes(0.5);
+    let mass_routes = made.report.stack.as_ref().map(|s| s.mass_routes(&made.volume, 0.5));
     let walk_s = walk_clock.elapsed().as_secs_f64();
     let total: usize = routes.iter().map(|r| r.faces).sum();
     let largest = routes.first().copied().unwrap_or_default();
@@ -59,5 +62,75 @@ fn main() -> anyhow::Result<()> {
             made.basins.basins[site.basin].spill_edge
         );
     }
+    // The same descriptive readouts the stills sheets print, from the static geometry:
+    // the intended water is every site's columns at its level.
+    let surface: Vec<f64> = made.volume.surface.iter().map(|&y| (y + 1) as f64 * c.voxel_m).collect();
+    let mut wet = vec![false; surface.len()];
+    for site in &made.sites {
+        for (i, &v) in site.columns.iter().enumerate() {
+            wet[i] |= v;
+        }
+    }
+    let read = cubarium_voxel::terrain_stack::readouts(&surface, &wet, c.wrap(), c.voxel_m, 4);
+    let storeys = made.report.stack.as_ref().map(|s| s.storeys.clone()).unwrap_or_default();
+    println!(
+        "readouts: {read} | storeys per mass {} | geometry {geometry_s:.2} s",
+        if storeys.is_empty() { "-".to_string() } else { format!("{storeys:?}") }
+    );
+    if let (Some(routes), Some(stack)) = (&mass_routes, &made.report.stack) {
+        println!(
+            "mass_routes={}/{} per_mass={routes:?} mass_top_m={:?} table_m={} water_share={:.3} arches={} halls={} undercut_cells={} lip_columns={} spring_drop_m={:.2}",
+            routes.iter().filter(|&&r| r).count(),
+            routes.len(),
+            stack.mass_top_m.iter().map(|h| (h * 100.0).round() / 100.0).collect::<Vec<_>>(),
+            stack.table_m,
+            stack.water_share,
+            stack.arches,
+            stack.halls,
+            stack.undercut_cells,
+            stack.lip_columns,
+            stack.spring_drop_m
+        );
+    }
+    println!(
+        "largest_component faces={} round_x={} round_z={} seam_x={} seam_z={}",
+        largest.faces, largest.round_x, largest.round_z, largest.seam_x, largest.seam_z
+    );
+    if let Some(path) = std::env::args().nth(3) {
+        top_map(&c, &surface, &wet, std::path::Path::new(&path))?;
+    }
+    Ok(())
+}
+
+/// Hillshaded top view, x right and z down, water blue, contour every metre.
+fn top_map(c: &Config, h: &[f64], wet: &[bool], path: &std::path::Path) -> anyhow::Result<()> {
+    let (w, d) = (c.width as usize, c.depth as usize);
+    let at = |x: i64, z: i64| h[(z.rem_euclid(d as i64) as usize) * w + x.rem_euclid(w as i64) as usize];
+    let mut px = Vec::with_capacity(w * d * 3);
+    for z in 0..d as i64 {
+        for x in 0..w as i64 {
+            let i = z as usize * w + x as usize;
+            let gx = (at(x + 1, z) - at(x - 1, z)) / (2.0 * c.voxel_m);
+            let gz = (at(x, z + 1) - at(x, z - 1)) / (2.0 * c.voxel_m);
+            let n = [-gx, 1.0, -gz];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let sun = [-0.5f64, 0.7, -0.5];
+            let sl = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+            let lam = ((n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]) / (len * sl)).clamp(0.0, 1.0);
+            let f = (h[i] / 16.0).clamp(0.0, 1.0);
+            let base = [0.24 + 0.28 * f, 0.20 + 0.26 * f, 0.52 + 0.28 * f];
+            let contour = at(x, z).floor() != at(x + 1, z).floor() || at(x, z).floor() != at(x, z + 1).floor();
+            let mut col = base.map(|b| b * (0.35 + 0.85 * lam) * if contour { 0.75 } else { 1.0 });
+            if wet[i] {
+                col = [0.45, 0.75, 0.88];
+            }
+            px.extend(col.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+        }
+    }
+    let f = std::fs::File::create(path)?;
+    let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, d as u32);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header()?.write_image_data(&px)?;
     Ok(())
 }

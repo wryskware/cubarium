@@ -56,6 +56,7 @@ pub mod erosion;
 pub mod fixture;
 pub mod generate;
 pub mod terrain_plan;
+pub mod terrain_stack;
 pub mod genome;
 /// Roofed void a body can stand inside: undercuts, galleries and shelves.
 pub mod hollows;

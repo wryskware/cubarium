@@ -180,6 +180,9 @@ pub struct Settings {
     pub crater: Option<crater::CraterRecipe>,
     /// Optional organic scarp layout; downstream processing is shared.
     pub scarp: Option<scarp::ScarpRecipe>,
+    /// Optional stacked rock masses round a big lake: its own Compose → Stack → Water →
+    /// Carve pipeline ([`crate::terrain_stack`]); only installation is shared.
+    pub stack: Option<crate::terrain_stack::StackRecipe>,
     pub fields: fields::Settings,
     pub erosion: Erosion,
     pub water: Water,
@@ -221,6 +224,7 @@ impl Default for Settings {
             ridge: None,
             crater: None,
             scarp: None,
+            stack: None,
             fields: fields::Settings::default(),
             erosion: Erosion {
                 iterations: 8,
@@ -257,7 +261,8 @@ impl Settings {
         let recipe = self.crater.as_ref().map(|r| r.layout(c, &self.streams))
             .or_else(|| self.massif.as_ref().map(|r| r.layout(c, &self.streams)))
             .or_else(|| self.ridge.as_ref().map(|r| r.layout(c, &self.streams)))
-            .or_else(|| self.scarp.as_ref().map(|r| r.layout(c, &self.streams)));
+            .or_else(|| self.scarp.as_ref().map(|r| r.layout(c, &self.streams)))
+            .or_else(|| self.stack.as_ref().map(|r| r.layout(c, &self.streams)));
         let authored = recipe.is_some();
         let mut p = recipe.unwrap_or_else(|| self.plan.clone());
         if authored {
@@ -286,6 +291,7 @@ impl Settings {
         if let Some(r) = &self.massif { r.validate(c)?; }
         if let Some(r) = &self.ridge { r.validate(c)?; }
         if let Some(r) = &self.crater { r.validate(c)?; }
+        if let Some(r) = &self.stack { r.validate(c)?; }
         ensure!(c.height >= 4, "planned terrain needs headroom");
         ensure!(
             self.fields.hardness[0] <= self.fields.hardness[1],
