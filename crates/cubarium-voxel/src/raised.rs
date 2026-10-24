@@ -277,3 +277,7 @@ impl std::fmt::Debug for Seal {
 #[cfg(test)]
 #[path = "raised_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "raised_indep_tests.rs"]
+mod indep_tests;
