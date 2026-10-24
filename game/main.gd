@@ -1001,11 +1001,13 @@ func _on_notice(n: Dictionary) -> void:
 
 ## Found candidate `i` on its own terrain: "" once it has started, or why not. The
 ## picker follows it (`session.founding()`) and calls `on_founded` when it runs.
-func found_candidate(i: int) -> String:
+func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
 	if busy() != "":
 		return "Wait for the %s to finish." % busy()
 	var before := {"session": session.status()["generation"], "frame": world_view.get("frame_generation")}
-	var problem: String = session.promote_into(i, saves.path_of(saves.new_home()))
+	var home: String = saves.path_of(saves.new_home())
+	var problem: String = (session.promote_into(i, home) if map_dir == ""
+		else session.found_map_into(map_dir, map_spec, home))
 	if problem == "":
 		thumbnail_handoff = before
 	return problem

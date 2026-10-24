@@ -212,6 +212,14 @@ still alive at the extension's deinit), and it is linked `-z nodelete` so the pr
 worker pools it cannot join (water, bevy tasks) and cancelled draws end with the process.
 A SIGSEGV after the last line means a thread was left running in the unloaded library.
 
+**New world → Terrain → Saved maps** lists the editor's maps under `user://maps`.
+Cards read only metadata and the saved thumbnail, show the map's name, dimensions and
+generator/seed, and keep its terrain, climate and water settings fixed. Found this world
+loads by directory through `found_map_into`, with the normal founding progress, Cancel,
+named refusals and a separate world home/autosave. The source map stays unchanged.
+`tests/new_world_maps_test.gd` checks the picker headless without a renderer;
+`tests/new_world_maps_shots.gd` captures the real editor → card → living-world path.
+
 ## Making saves without Godot
 
 `cubarium-world` is a headless Rust tool in `cubarium-session`, with no GPU or
@@ -286,6 +294,7 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `map_state() -> Dictionary` | never waits for work: `{state: "none"\|"working"\|"ready"\|"failed", op, progress, label, error, map, dirty}`; `cancel()` cancels pending work before commit |
 | `map_info(dir: String) -> Dictionary` | `map.json` only: `{name, width, height, depth, voxel_m, topology, provenance, format}` or `{error}` |
 | `map_list(root: String) -> Array` | metadata for each subdirectory, never reads terrain; bad entries carry `error`; missing root is empty |
+| `found_map_into(dir: String, spec: Dictionary, home: String) -> String` | found a saved map asynchronously; `spec` supplies today's ecology, the map fixes geometry/climate/water; returns `""` or an immediate refusal, followed through `founding()` and `cancel()`; `home` is separate from the read-only source |
 | `query_send(name, args) -> int` | `query` without the wait: `colony`, `colonist`, `jobs_at` go to the loop now; other reads answer at once; returns a ticket |
 | `take_reply(ticket) -> Dictionary` | never waits: `{state: "pending"}`, then once `{state: "ready", reply}` (a read's refusal as `{error}`), or once `{state: "lost", why}` with `why` `closed`, `replaced` (dropped on close/load/install), `loop_gone`, `no_reply` (an edit/read unanswered within 60 s; long map work uses explicit cancellation) or `unknown`; a settled reply nobody takes is forgotten 60 s later (`cubarium_session::replies`) |
 | `edit({colony: {op: "designate", kind, box, layer, face}})` | `kind`: `fell`, `gather`, `hunt`, `dig`, `dump`; `box`: `{x: [start,length], y: [min,max], z: [min,max]}` in cells, inclusive y/z, canonical wrapped x interval; `layer`: `top` or `slice` (equal y bounds); `face`: axis unit normal. Resolves targets before applying; no targets is a refusal |

@@ -366,6 +366,14 @@ impl CubariumSession {
         to_variant(&serde_json::json!(self.session.map_list(&PathBuf::from(root.to_string())))).to::<Array<Variant>>()
     }
 
+    /// Found from a saved map; the directory is read only and home belongs to the new world.
+    #[func]
+    fn found_map_into(&self, dir: GString, spec: Variant, home: GString) -> GString {
+        error_string(world_spec(&spec).and_then(|s| self.session.found_map_into(
+            &PathBuf::from(dir.to_string()), &s, Some(PathBuf::from(home.to_string())),
+        )))
+    }
+
     /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
     /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
     #[func]

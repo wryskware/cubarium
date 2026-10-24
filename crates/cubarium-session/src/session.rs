@@ -819,6 +819,79 @@ impl Session {
         Ok(())
     }
 
+    /// Found a saved map asynchronously, with today's ecology from `spec` and a separate
+    /// world home. Geometry, climate and water come exclusively from the map, never spec.
+    /// Follow through `founding()` and stop through `cancel()`, as for a candidate.
+    pub fn found_map_into(&self, dir: &Path, spec: &WorldSpec, home: Option<PathBuf>) -> Result<(), String> {
+        if !dir.is_absolute() {
+            return Err("map_path: expected an absolute map directory".into());
+        }
+        if home.as_ref().is_some_and(|h| h.starts_with(dir)) {
+            return Err("map_home: the world's home must be outside the source map".into());
+        }
+        let mut slot = self.job.lock().map_err(|_| "the founding is poisoned")?;
+        if slot.as_ref().is_some_and(|j| j.info.lock().is_ok_and(|i| i.state == "founding")) {
+            return Err("a world is already being founded".into());
+        }
+        let tries = self.placement_tries.max(1);
+        let job = Arc::new(Job {
+            info: Mutex::new(FoundingInfo { state: "founding".into(), attempts: tries,
+                ..FoundingInfo::default() }),
+            cancel: AtomicBool::new(false), started: Instant::now(),
+            shower_typical: shower_typical(&SimParams::default()), accept: None,
+        });
+        *slot = Some(job.clone());
+        drop(slot);
+        let dir = dir.to_path_buf();
+        let spec = spec.clone();
+        let list = self.candidates.clone();
+        let batch = list.lock().map_err(|_| "the candidate list is poisoned")?.batch;
+        let to_sim = self.to_sim.clone();
+        let busy = Busy::start(&self.workers);
+        let h = std::thread::Builder::new().name("cubarium-map-founding".into()).spawn(move || {
+            let _busy = busy;
+            let name = cubarium_voxel::map::read_info(&dir).map(|i| i.name)
+                .unwrap_or_else(|_| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            let outcome = crate::founding::found_saved(&dir, &spec, tries, &job);
+            let Ok(mut info) = job.info.lock() else { return };
+            info.elapsed_s = job.started.elapsed().as_secs_f64();
+            if info.state != "founding" || job.cancel.load(Ordering::SeqCst) {
+                info.state = "cancelled".into();
+                return;
+            }
+            match outcome {
+                Outcome::Founded(p) => {
+                    let Ok(mut c) = list.lock() else { return };
+                    if c.batch != batch {
+                        info.state = "cancelled".into();
+                        return;
+                    }
+                    c.cancel.store(true, Ordering::SeqCst);
+                    c.list.clear();
+                    c.batch += 1;
+                    drop(c);
+                    info.state = "done".into();
+                    info.progress = 1.0;
+                    info.terrain = Some(format!("{:016x}", p.world.terrain_hash()));
+                    info.label = Some(p.label.clone());
+                    let _ = to_sim.send(ToSim::Install(p, home));
+                }
+                Outcome::Refused(why) | Outcome::Failed(why) => {
+                    info.state = "failed".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                }
+                Outcome::Rejected(why) => {
+                    info.state = "rejected".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                    info.terrain_rejection = Some(why);
+                }
+                Outcome::Cancelled => info.state = "cancelled".into(),
+            }
+        }).map_err(|e| format!("spawning the map founding: {e}"))?;
+        self.threads.track(h);
+        Ok(())
+    }
+
     /// The picked candidate's founding: `state` `idle` before any, else `founding`,
     /// `done`, `failed` (with `error`) or `cancelled`, and while founding its stage,
     /// progress and placement try ([`FoundingInfo`]).
