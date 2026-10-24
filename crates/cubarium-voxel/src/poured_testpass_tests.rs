@@ -1,11 +1,11 @@
 //! **TEST-PASS (independent), FOUNDING-FAST-B: the founding's water, poured.** Wrysk
 //! (2026-10-23): found without stepping the water; the closed cycle (water never made or
 //! lost, the atmosphere a lumped store, the ledger balanced) still holds. The pour's claims
-//! tested here: a perched basin open to the sky gets min(its **sky** catchment × the opening
-//! shower's depth, its room below the spill), out of the atmosphere and booked as rain; a
-//! soil-floored basin and a basin the connected lake floods get nothing; a basin across the
-//! ring's seam fills like any other; the spring's stream course (through a perched basin and
-//! out over its spill) stands under `stream_flood_m` on the flood map.
+//! tested here: the opening shower falls on the faces the sky reaches and rain on rock runs
+//! off to the perched basin it drains to (DIRECT-WETTING), which keeps it up to its spill, out
+//! of the atmosphere and booked as rain; a roofed basin and a basin the connected lake floods
+//! get nothing; a basin across the ring's seam fills like any other; the spring's stream
+//! course (through a perched basin and out over its spill) stands under `stream_flood_m` on the flood map.
 //!
 //! Expectations are worked by hand on tiny bedrock `World::empty` fixtures at 0.25 m cells
 //! (a cell holds 1/64 m³, a ground cell catches rain on 1/16 m²). Every knob the pour reads
@@ -73,21 +73,50 @@ fn all_free_m3(w: &World) -> f64 {
     (0..c.cells()).filter(|&i| !w.material[i].is_solid()).map(|i| w.free[i] * CELL_M3).sum()
 }
 
-/// **The shower falls on the ground the sky reaches, so a basin's share follows its sky
-/// catchment** — not its floor area, not its whole catchment, not an even split. Three deep
-/// rock bowls on a 24-wide ring (bedrock row 0, outside floor row 1), none of which the
-/// shower can fill:
+/// Water standing in a bowl's columns `xs` stands flat: from its first void row `floor_y`
+/// up, each cell holds `clamp(h − rows below it, 0, 1)`, `h` the held volume over the
+/// bowl's floor cells in rows (roofed columns included).
+fn assert_flat(w: &World, name: &str, xs: &[i64], floor_y: u32, held_m3: f64) {
+    let h = held_m3 / (xs.len() as f64 * 2.0 * CELL_M3);
+    for &x in xs {
+        for z in 0..2 {
+            for y in floor_y..=10 {
+                let want = (h - (y - floor_y) as f64).clamp(0.0, 1.0);
+                let got = free(w, x, y, z);
+                assert!((got - want).abs() < EPS, "{name} not flat at ({x}, {y}, {z}): {got}, a head of {h} rows wants {want}");
+            }
+        }
+    }
+}
+
+/// **The shower falls on the faces the sky reaches; rain on rock runs off into the bowl it
+/// drains to; a seam bowl fills like any other; a roof shields what is under it**
+/// (DIRECT-WETTING). Four deep rock bowls on a 24-wide ring (bedrock row 0, the ground
+/// between them floored at row 1 on it), none of which the shower can fill (the most any
+/// is offered, 0.45 m³, stands under 4.8 of its 7 rows). Each wall is one column (2 sky
+/// faces, 0.075 m³) topped at row 9 with a bowl on one side and the low ground on the
+/// other; how a wall top's run-off divides between its sides is the routing's choice, so
+/// each bowl is held only between its own floor's sky rain and that plus all the rain on
+/// the rock that can drain to it:
 ///
-/// - **A**, two columns wide, **across the seam** (`x = 23, 0`): 4 sky cells, 0.15 m³;
-/// - **B**, four wide: 8 sky cells, 0.30 m³;
-/// - **C**, four wide with a roof over two of its columns: still 8 ground cells draining to
-///   it, but only 4 the sky reaches: 0.15 m³, half of B although its floor is B's.
+/// - **A**, two columns wide, **across the seam** (`x = 23, 0`; walls 22 and 1): its 4 sky
+///   floor cells catch 0.15 m³, its two wall tops add at most 0.15: [0.15, 0.30];
+/// - **B**, four wide (walls 3 and 8): 8 floor cells, 0.30 m³, walls at most 0.15:
+///   [0.30, 0.45]. A and B have the same two walls, so **whatever run-off B gets, the seam
+///   bowl A gets too**: A − 0.15 = B − 0.30 (the split rule may be anything, but not one
+///   that knows where the seam is);
+/// - **C**, four wide (walls 10 and 15), roofed in the top row over its columns 13 and 14:
+///   only its 2 open columns catch rain directly (0.15 m³); its walls and the roof (4 faces,
+///   0.15 m³, which sheds into C or onto wall 15) add at most 0.30: [0.15, 0.45];
+/// - **D**, two wide (walls 17 and 20), **roofed over its walls and floor** (row 11,
+///   `x = 17..=20`): the roof sheds over its edges into the low ground at `x = 16` and 21,
+///   no rock that can drain to D is open to the sky, so D holds nothing.
 ///
-/// Each stands flat: A and B 2.4 rows deep (the same depth of rain over a floor its own
-/// catchment), C 1.2 rows, its roofed half at the same head. Nothing else is wetted; the sky
-/// pays exactly the 0.6 m³ poured, booked as rain, and the books still close.
+/// Each stands flat (C's roofed half at its open half's head). The low ground on the
+/// bedrock keeps nothing (rock keeps none of the rain), so all that is placed is in A, B and
+/// C; the sky pays exactly that, booked as rain, and the books still close.
 #[test]
-fn each_bowl_takes_the_rain_on_its_sky_catchment_and_a_seam_bowl_fills_like_any_other() {
+fn rain_on_rock_runs_off_into_its_bowl_a_seam_bowl_fills_like_any_other_and_a_roof_shields() {
     let mut w = closed(24);
     fill(&mut w, &(0..24).collect::<Vec<_>>(), 0..=0, Material::Rock);
     // A: walls at x = 22 and x = 1, floor raised to row 2, holds rows 3..=9, spills at 10.
@@ -100,45 +129,49 @@ fn each_bowl_takes_the_rain_on_its_sky_catchment_and_a_seam_bowl_fills_like_any_
     fill(&mut w, &[10, 15], 1..=9, Material::Rock);
     fill(&mut w, &[11, 12, 13, 14], 1..=2, Material::Rock);
     fill(&mut w, &[13, 14], 11..=11, Material::Rock);
+    // D: walls at 17 and 20, interior 18..=19, a roof in the top row over 17..=20.
+    fill(&mut w, &[17, 20], 1..=9, Material::Rock);
+    fill(&mut w, &[18, 19], 1..=2, Material::Rock);
+    fill(&mut w, &[17, 18, 19, 20], 11..=11, Material::Rock);
 
     let total = w.view().total_water_m3();
+    let residual = w.view().total_residual();
     let sky = w.atmosphere_m3();
     let rain_in = w.view().ledger.rain_in;
     assert_eq!(all_free_m3(&w), 0.0, "the fixture starts dry");
 
     let got = pour(&mut w, true, &[]);
 
-    let (a, b, c) = (4.0 * AREA_M2 * SHOWER_M, 8.0 * AREA_M2 * SHOWER_M, 4.0 * AREA_M2 * SHOWER_M);
-    let got_a = held(&w, &[23, 0], 3..=9);
-    let got_b = held(&w, &[4, 5, 6, 7], 3..=9);
-    let got_c = held(&w, &[11, 12, 13, 14], 3..=9);
-    assert!((got_a - a).abs() < EPS, "seam bowl A holds {got_a}, its 4 sky cells caught {a}");
-    assert!((got_b - b).abs() < EPS, "bowl B holds {got_b}, its 8 sky cells caught {b}");
-    assert!((got_c - c).abs() < EPS, "half-roofed bowl C holds {got_c}: only its 4 sky cells catch rain ({c})");
-
-    // Flat heads: whole rows from the floor, the last part-filled evenly, roofed half included.
-    for z in 0..2 {
-        for (xs, full, part, frac) in
-            [(&[23i64, 0][..], 3..=4, 5, 0.4), (&[4, 5, 6, 7][..], 3..=4, 5, 0.4), (&[11, 12, 13, 14][..], 3..=3, 4, 0.2)]
-        {
-            for &x in xs {
-                for y in full.clone() {
-                    assert!((free(&w, x, y, z) - 1.0).abs() < EPS, "({x}, {y}, {z}) full");
-                }
-                assert!((free(&w, x, part, z) - frac).abs() < EPS, "({x}, {part}, {z}) at {frac}: {}", free(&w, x, part, z));
-                assert_eq!(free(&w, x, part + 1, z), 0.0, "nothing over the head at ({x}, {}, {z})", part + 1);
-            }
-        }
+    let face = AREA_M2 * SHOWER_M;
+    let wall = 2.0 * face;
+    let got_a = held(&w, &[23, 0], 3..=10);
+    let got_b = held(&w, &[4, 5, 6, 7], 3..=10);
+    let got_c = held(&w, &[11, 12, 13, 14], 3..=10);
+    let got_d = held(&w, &[18, 19], 3..=10);
+    for (name, v, own, drains) in [
+        ("seam bowl A", got_a, 4.0 * face, 2.0 * wall),
+        ("bowl B", got_b, 8.0 * face, 2.0 * wall),
+        ("half-roofed bowl C", got_c, 4.0 * face, 2.0 * wall + 4.0 * face),
+    ] {
+        assert!(v >= own - EPS, "{name} holds {v}, less than the {own} its own sky floor caught");
+        assert!(v <= own + drains + EPS, "{name} holds {v}, more than its floor's {own} and all {drains} of rock rain that drains to it");
     }
+    let (runoff_a, runoff_b) = (got_a - 4.0 * face, got_b - 8.0 * face);
+    assert!((runoff_a - runoff_b).abs() < EPS, "the seam bowl's walls gave it {runoff_a}, the same walls gave B {runoff_b}");
+    assert_eq!(got_d, 0.0, "the roofed bowl D holds {got_d}: no rain reaches it");
 
-    let want = a + b + c;
-    assert!((got.poured_m3 - want).abs() < EPS, "poured {} against {want}", got.poured_m3);
-    assert_eq!(got.basins_poured, 3);
-    assert!((all_free_m3(&w) - want).abs() < EPS, "the pour wetted nothing outside the bowls");
-    assert!((w.atmosphere_m3() - (sky - want)).abs() < EPS, "the sky paid exactly the pour");
-    assert!((w.view().ledger.rain_in - rain_in - want).abs() < EPS, "booked as rain");
+    assert_flat(&w, "A", &[23, 0], 3, got_a);
+    assert_flat(&w, "B", &[4, 5, 6, 7], 3, got_b);
+    assert_flat(&w, "C", &[11, 12, 13, 14], 3, got_c);
+
+    let placed = got_a + got_b + got_c;
+    assert!((all_free_m3(&w) - placed).abs() < EPS, "the pour wetted nothing outside the bowls: {} vs {placed}", all_free_m3(&w));
+    assert!((got.poured_m3 - placed).abs() < EPS, "poured {} against {placed} placed", got.poured_m3);
+    assert_eq!(got.basins_poured, 3, "A, B and C took water, D none");
+    assert!((w.atmosphere_m3() - (sky - placed)).abs() < EPS, "the sky paid exactly what was placed");
+    assert!((w.view().ledger.rain_in - rain_in - placed).abs() < EPS, "booked as rain");
     assert!((w.view().total_water_m3() - total).abs() < EPS, "no water made or lost");
-    assert!(w.view().total_residual().abs() < EPS, "residual {}", w.view().total_residual());
+    assert!((w.view().total_residual() - residual).abs() < EPS, "residual {} was {residual}", w.view().total_residual());
 }
 
 /// **What the pour leaves alone, and what it tops up.** On a 24-wide ring with a lake joined
