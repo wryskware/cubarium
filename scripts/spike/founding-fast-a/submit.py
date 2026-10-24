@@ -25,10 +25,13 @@ def main():
     p.add_argument('--base', default='main')
     p.add_argument('--mode', choices=('checks', 'verify', 'profile', 'all'), default='all')
     p.add_argument('--submit', action='store_true')
+    p.add_argument('--name', default='founding-fast-a')
+    p.add_argument('--checks-script', type=Path)
     a = p.parse_args()
     tree = Path(__file__).resolve().parents[3]
     scripts = tree / 'scripts/spike/founding-fast-a'
-    out = REPO / 'runs/founding-fast-a-2026-10-23'
+    out = REPO / 'runs' / f'{a.name}-2026-10-23'
+    checks = a.checks_script or scripts / 'checks.sh'
     (out / 'specs').mkdir(parents=True, exist_ok=True)
     (out / 'inputs').mkdir(exist_ok=True)
     original_run = subprocess.run
@@ -73,8 +76,8 @@ def main():
                 out=str(out / 'checks'),
                 argv=['python3', '{lab}/snaprun.py', '--repo', str(tree), '--commit', sha,
                       '--slots', '/build/labd/slots', '--seed', str(tree / 'target'), '--profile', 'debug',
-                      '--out', '{out}/verification', '--', 'bash', str(scripts / 'checks.sh'), '{out}/verification'],
-                files={str(scripts / 'checks.sh'): '{job}/inputs/checks.sh'},
+                      '--out', '{out}/verification', '--', 'bash', str(checks), '{out}/verification'],
+                files={str(checks): '{job}/inputs/checks.sh'},
                 done_marker='verification/DONE')
             key = 'checks'
         elif name.endswith('-parity'):
@@ -119,12 +122,12 @@ def main():
 
     pairs = []
     if a.mode in ('checks', 'all'):
-        pairs += ['1023-084643-wrap-core-merge-check-ws-ae3f', 'founding-fast-a-checks']
+        pairs += ['1023-084643-wrap-core-merge-check-ws-ae3f', f'{a.name}-checks']
     if a.mode in ('verify', 'all'):
-        pairs += ['1023-071701-wrap-core-strip-parity-9a46', 'founding-fast-a-parity']
+        pairs += ['1023-071701-wrap-core-strip-parity-9a46', f'{a.name}-parity']
     if a.mode in ('profile', 'all'):
-        pairs += ['1023-063959-sim-size-fix-512-7a1a', 'founding-fast-a-512',
-                  '1023-063959-sim-size-fix-1024-3ede', 'founding-fast-a-1024']
+        pairs += ['1023-063959-sim-size-fix-512-7a1a', f'{a.name}-512',
+                  '1023-063959-sim-size-fix-1024-3ede', f'{a.name}-1024']
     subprocess.run = adapt
     saved_argv = sys.argv
     sys.argv = ['resub.py', sha, *pairs]

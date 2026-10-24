@@ -26,6 +26,8 @@
 use std::sync::Arc;
 
 use std::collections::BTreeMap;
+use bevy_tasks::{ComputeTaskPool, TaskPool};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_voxel::{Material, Settle, VoxelView, World, WaterPreroll};
 use cubarium_voxel_fauna::{
@@ -899,13 +901,8 @@ pub(crate) fn seed_pre_rolled_watched(
         watcher.judged();
         return seeded;
     };
-    let mut sky: Vec<f64> = {
-        let view = world.view();
-        sites
-            .iter()
-            .map(|s| view.sky_visibility(i64::from(s.x), s.y, s.z))
-            .collect()
-    };
+    let mut sky = site_sky(world, sites, ComputeTaskPool::try_get().map(|p| &**p));
+    let first_sites = first_site_indices(sites);
     // Terrain sky alone, before any crown placed below shades it: what darkness reads.
     let terrain_sky = sky.clone();
     let area = world.config().cell_area();
@@ -918,7 +915,7 @@ pub(crate) fn seed_pre_rolled_watched(
     let log_organic = founding.founder_log_organic;
     let wrap = world.config().wrap();
     let voxel_m = world.config().voxel_m;
-    let mut taken: Vec<Site> = Vec::new();
+    let mut taken = TakenSites::default();
     // The lake, read once: a species that needs standing water is offered only its banks.
     let lake = lake_cells(world);
 
@@ -970,7 +967,7 @@ pub(crate) fn seed_pre_rolled_watched(
         {
             // The light may have gone since the pool was built: a crown placed two
             // founders ago can shade this one out.
-            let Some(k) = index_of(sites, site) else {
+            let Some(&k) = first_sites.get(&site) else {
                 continue;
             };
             if sky[k] < sc.establish_light_min || adult_light_cover(&sc, sky[k]) < 1.0 {
@@ -1015,7 +1012,7 @@ pub(crate) fn seed_pre_rolled_watched(
     // A face holds one plant and one fungus (`FaceLayer`): a glowcap founder skips only
     // the faces another glowcap took, and goes under a plant founder's crown.
     stage.next("fungus");
-    let mut taken_fungus: Vec<Site> = Vec::new();
+    let mut taken_fungus = TakenSites::default();
     let sc = flora.config().species(Species::Glowcap).clone();
     // Check the cap's actual exposure at every possible founder size, through the
     // same layer-weighted shade law the living stand reads. The terrain darkness
@@ -1497,7 +1494,10 @@ pub fn place_bodies(
     max_attempts: usize,
 ) -> BodyPlacement {
     let mut routes = FoundingRoutes::new(world);
-    place_bodies_cached(world, flora, fauna, founder, stores, sites, wettest, taken, max_attempts, &mut routes)
+    let mut occupied = TakenSites::from(std::mem::take(taken));
+    let out = place_bodies_cached(world, flora, fauna, founder, stores, sites, wettest, &mut occupied, max_attempts, &mut routes);
+    *taken = occupied.ordered;
+    out
 }
 
 fn place_bodies_cached(
@@ -1508,7 +1508,7 @@ fn place_bodies_cached(
     stores: &[StartingStores],
     sites: &[Site],
     wettest: &[f64],
-    taken: &mut Vec<Site>,
+    taken: &mut TakenSites,
     max_attempts: usize,
     routes: &mut FoundingRoutes<'_>,
 ) -> BodyPlacement {
@@ -1559,8 +1559,9 @@ fn place_bodies_cached(
         // when no such face is left.
         let mut pool = pool_of(true);
         if pool.len() < want {
+            let mut seen: FxHashSet<Site> = pool.iter().copied().collect();
             for s in pool_of(false) {
-                if !pool.contains(&s) {
+                if seen.insert(s) {
                     pool.push(s);
                 }
             }
@@ -1603,7 +1604,7 @@ fn place_bodies_cached(
     // family's minimum region), its cliffs past their step all round, and they browsed it
     // for hours, shut in.
     let side = RouteGraph::island_side((phys.adult_body().footprint_radius() / world.config().voxel_m).ceil().max(0.0) as u32);
-    let found: std::collections::HashSet<Site> = graph
+    let found: FxHashSet<Site> = graph
         .faces
         .iter()
         .enumerate()
@@ -1763,11 +1764,7 @@ fn place_bodies_cached(
             if !phys.aquatic {
                 let drown = phys.drown_depth_m(&phys.adult_body());
                 // Each face's first index among `sites`, looked up rather than scanned for.
-                let mut first: std::collections::HashMap<Site, usize> =
-                    std::collections::HashMap::with_capacity(sites.len());
-                for (i, s) in sites.iter().enumerate() {
-                    first.entry(*s).or_insert(i);
-                }
+                let first = first_site_indices(sites);
                 meadow.retain(|f| first.get(f).is_none_or(|&i| wettest[i] <= drown));
             }
             meadow.retain(|f| found.contains(f));
@@ -2116,11 +2113,15 @@ fn sort_near_sources(pool: &mut [Site], world: &World, sources: &[(f64, f64)]) {
             })
             .fold(f64::INFINITY, f64::min)
     };
-    pool.sort_by(|a, b| {
-        distance(*a).total_cmp(&distance(*b)).then_with(|| {
-            placement_rank(world.config().seed, *a).cmp(&placement_rank(world.config().seed, *b))
-        })
-    });
+    // Evaluate the identical source fold once per face, rather than twice per
+    // comparison. Stable sorting retains the input order even on rank collisions.
+    let mut ranked: Vec<_> = pool.iter().map(|&s|
+        (s, distance(s), placement_rank(world.config().seed, s))
+    ).collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+    for (site, (s, _, _)) in pool.iter_mut().zip(ranked) {
+        *site = s;
+    }
 }
 
 fn food_faces(
@@ -3256,7 +3257,68 @@ fn shade_under(
     }
 }
 
+/// Membership without scanning the growing ordered list. Keep every push, including
+/// duplicates, for the public placement API; no hash iteration determines placement.
+#[derive(Default)]
+struct TakenSites {
+    ordered: Vec<Site>,
+    members: FxHashSet<Site>,
+}
+
+impl From<Vec<Site>> for TakenSites {
+    fn from(ordered: Vec<Site>) -> Self {
+        let members = ordered.iter().copied().collect();
+        Self { ordered, members }
+    }
+}
+
+impl TakenSites {
+    fn contains(&self, site: &Site) -> bool {
+        self.members.contains(site)
+    }
+
+    fn push(&mut self, site: Site) {
+        self.ordered.push(site);
+        self.members.insert(site);
+    }
+}
+
+/// Match `position`, including its first-occurrence rule for duplicate sites.
+fn first_site_indices(sites: &[Site]) -> FxHashMap<Site, usize> {
+    let mut first = FxHashMap::default();
+    first.reserve(sites.len());
+    for (i, &site) in sites.iter().enumerate() {
+        first.entry(site).or_insert(i);
+    }
+    first
+}
+
+/// Each query reads immutable terrain and keeps its own arithmetic unchanged.
+/// Scoped tasks write disjoint slices, so completion order cannot reorder results.
+/// Reuse the host's configured compute pool; don't create workers for serial callers.
+fn site_sky(world: &World, sites: &[Site], pool: Option<&TaskPool>) -> Vec<f64> {
+    let view = world.view();
+    let query = |s: &Site| view.sky_visibility(i64::from(s.x), s.y, s.z);
+    let Some(pool) = pool.filter(|p| p.thread_num() > 1) else {
+        return sites.iter().map(query).collect();
+    };
+    let mut sky = vec![0.0; sites.len()];
+    let chunk = sites.len().div_ceil(pool.thread_num()).max(1);
+    pool.scope(|scope| {
+        for (input, output) in sites.chunks(chunk).zip(sky.chunks_mut(chunk)) {
+            let query = &query;
+            scope.spawn(async move {
+                for (s, light) in input.iter().zip(output) {
+                    *light = query(s);
+                }
+            });
+        }
+    });
+    sky
+}
+
 /// Where `site` sits in a list built by [`support_sites`].
+#[cfg(test)]
 fn index_of(sites: &[Site], site: Site) -> Option<usize> {
     let _profile = cubarium_voxel::profile::founding::span("index_of");
     sites
@@ -3369,6 +3431,62 @@ mod tests {
     }
     use super::*;
     use cubarium_voxel::Config;
+
+    #[test]
+    fn taken_sites_exclude_later_species_without_losing_order_or_height() {
+        let ground = Site { x: 2, y: 1, z: 0 };
+        let shelf = Site { y: 4, ..ground };
+        let other = Site { x: 3, ..ground };
+        let mut taken = TakenSites::from(vec![ground, ground]);
+        let next_species: Vec<_> = [shelf, ground, other].into_iter()
+            .filter(|s| !taken.contains(s)).collect();
+        assert_eq!(next_species, [shelf, other]);
+        taken.push(shelf);
+        assert!(taken.contains(&ground));
+        assert!(taken.contains(&shelf));
+        assert!(!taken.contains(&other));
+        assert_eq!(taken.ordered, [ground, ground, shelf]);
+        assert_eq!(first_site_indices(&[shelf, ground, shelf])[&shelf], 0);
+        assert_eq!(first_site_indices(&[shelf, ground, shelf])[&ground], 1);
+    }
+
+    #[test]
+    fn parallel_site_sky_matches_serial_bits_under_an_overhang() {
+        let mut world = plain(8, 2);
+        let at = support_sites(&world)[0];
+        world.apply(cubarium_voxel::Command::SetMaterial {
+            x: i64::from(at.x), y: at.y + 3, z: at.z, material: Material::Rock,
+        });
+        let mut sites = support_sites(&world);
+        sites.reverse(); // Results must follow the caller's order, including duplicates.
+        sites.extend([at, at]);
+        let serial = site_sky(&world.clone(), &sites, None);
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        let parallel = site_sky(&world, &sites, Some(&pool));
+        assert_eq!(parallel.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            serial.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+        assert!(serial.iter().any(|&light| light < serial[0]), "the roof shades its floor");
+        assert!(site_sky(&world, &[], Some(&pool)).is_empty());
+    }
+
+    #[test]
+    fn cached_source_sort_keeps_wrapped_distance_rank_and_duplicates() {
+        let world = plain(8, 2);
+        let v = world.config().voxel_m;
+        let site = |x| Site { x, y: 1, z: 0 };
+        let mut pool = vec![site(3), site(6), site(1), site(0), site(6)];
+        sort_near_sources(&mut pool, &world, &[(0.5 * v, 0.5 * v)]);
+        // Distances in voxels: 0, 1, 2 (across the x seam), 2, 3.
+        assert_eq!(pool, [site(0), site(1), site(6), site(6), site(3)]);
+        let mut tied = vec![site(7), site(1), site(7)];
+        let mut expected = tied.clone();
+        expected.sort_by_key(|s| placement_rank(world.config().seed, *s));
+        sort_near_sources(&mut tied, &world, &[(0.5 * v, 0.5 * v)]);
+        assert_eq!(tied, expected);
+        // No sources: every distance is +infinity, leaving the original rank tiebreak.
+        sort_near_sources(&mut tied, &world, &[]);
+        assert_eq!(tied, expected);
+    }
 
     #[test]
     fn founding_routes_reuse_only_identical_geometry_inputs() {

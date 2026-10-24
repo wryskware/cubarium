@@ -225,10 +225,12 @@ def publish(job_dir):
         results = {size: json.loads((p / "result.json").read_text()) for size, p in arms.items()}
         if len({r["commit"] for r in results.values()}) != 1:
             raise RuntimeError("founding measurement commits differ")
-        baseline = Path('/home/wrysk/wryskware/cubarium/runs/founding-profile-2026-10-23')
+        package = out.name.removesuffix('-2026-10-23')
+        previous_package = 'founding-fast-a' if package == 'founding-fast-c' else 'founding-profile'
+        baseline = out.parent / f'{previous_package}-2026-10-23'
         rows = {}
-        lines = ['FOUNDING-FAST-A: seed 1, 12 threads, one L3 per instance; zero live ticks.',
-                 'Measured times include instrumentation and perf overhead; baseline is the earlier profile.']
+        lines = [f'{package.upper()}: seed 1, 12 threads, one L3 per instance; zero live ticks.',
+                 f'Measured times include instrumentation and perf overhead; baseline is {baseline}.']
         for size, r in results.items():
             old_path = baseline / size / 'run/measurement/result.json'
             old = json.loads(old_path.read_text()) if old_path.is_file() else {}
@@ -238,7 +240,10 @@ def publish(job_dir):
                        speedup=previous/current if previous and current else None)
             rows[size] = row
             lines.append(f"{size}: {json.dumps(row)}")
-            for token in ('hydrate', 'lake_read', 'lake_and_pools', 'lake_cells', 'report_and_heuristics', 'route_map_on_graph'):
+            tokens = ('placement', 'land_and_sky', 'producers', 'animals', 'acceptance',
+                      'sort_near_sources', 'dark_food_gate') if package == 'founding-fast-c' else (
+                      'hydrate', 'lake_read', 'lake_and_pools', 'lake_cells', 'report_and_heuristics', 'route_map_on_graph')
+            for token in tokens:
                 before = inclusive(old, token) if old else None
                 after = inclusive(r, token)
                 lines.append(f'  {token}: baseline_s={before} tip_s={after}')
