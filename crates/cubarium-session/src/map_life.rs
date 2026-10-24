@@ -826,3 +826,7 @@ mod tests;
 #[cfg(test)]
 #[path = "map_2_indep_tests.rs"]
 mod indep_tests;
+
+#[cfg(test)]
+#[path = "map_3_indep_tests.rs"]
+mod indep3_tests;
