@@ -318,7 +318,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             continue;
         };
         out.searched += 1;
-        let field = epoch.graph.distances(from, f.knobs.work_search_steps);
+        let field = routes.search_field(founder, from, f.knobs.work_search_steps, f.knobs.route_fields_max as usize).expect("prepared assignment epoch");
         // DIG-SHELTER: one standing in an unfinished building's unbuilt wall or roof cell steps
         // off it first (its flush would wait on the body, and an idle body never moves).
         let off = {

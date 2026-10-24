@@ -221,9 +221,8 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
 /// a first course, and the piles walled two colonists into a one-cell pocket of the dump.)
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
-    let epoch = f.routes.epoch(body.founder?)?;
-    let field = epoch.graph.distances(epoch.graph.face(source)?, u32::MAX);
-    let mut best: Option<(u32, Cell, Site)> = None;
+    f.routes.epoch(body.founder?)?;
+    let mut targets = Vec::new();
     for d in &f.state.designations.list {
         let DesignationKind::Dump { cells } = &d.kind else { continue };
         if d.status == Status::Done { continue; }
@@ -232,11 +231,10 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
             let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
             if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
             let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
-            let Some(steps) = epoch.graph.face(site).and_then(|n| field.get(&n)).copied() else { continue };
-            if best.is_none_or(|(n, cell, _)| (c[1], steps, c) < (cell[1], n, cell)) { best = Some((steps, c, site)); }
+            targets.push((c, site));
         }
     }
-    best.map(|(_, c, site)| (c, site))
+    f.routes.dump_choice(body.founder?, source, targets, f.knobs.route_fields_max as usize)
 }
 
 /// The nearest reachable store with room, by route distance and then store id.
@@ -244,7 +242,7 @@ pub(crate) fn store_for(f: &Frozen<'_>, body: &Animal, held: &Held, by: u64) -> 
     let (items, m) = (held.stock.qty(), held.stock.measure());
     let founder = body.founder?;
     let graph = &f.routes.epoch(founder)?.graph;
-    let field = graph.distances(crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX);
+    let field = f.routes.search_field(founder, crate::route::node_of(graph, &f.world, f.config, body)?, u32::MAX, f.knobs.route_fields_max as usize)?;
     f.state.stores.0.iter()
         .filter(|s| crate::assign::store_room(f.state, s.id, Some(by), m) + 1e-12 >= items)
         .filter_map(|s| {

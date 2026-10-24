@@ -19,7 +19,7 @@
 //! fields from the same graph).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bevy_ecs::prelude::Resource;
 use cubarium_voxel::VoxelView;
@@ -100,6 +100,24 @@ struct Field {
     used: u64,
 }
 
+/// Source searches are shared by assignment and spoil delivery, including failed dump
+/// searches. Derived only: the graph epoch, source node, radius and eligible destinations
+/// completely determine them. No tick, needs, stock room or refusal is cached here.
+#[derive(Default)]
+struct Searches {
+    clock: u64,
+    builds: u64,
+    dump_searches: u64,
+    fields: BTreeMap<(usize, usize, u32), (u64, Arc<FxHashMap<usize, u32>>)>,
+    dumps: BTreeMap<(usize, Site), DumpSearch>,
+}
+
+struct DumpSearch {
+    targets: Vec<([u32; 3], Site)>,
+    result: Option<([u32; 3], Site)>,
+    used: u64,
+}
+
 /// **The colony's route cache** (module note; session state).
 #[derive(Resource, Default)]
 pub struct RouteCache {
@@ -110,6 +128,7 @@ pub struct RouteCache {
     haul_destinations: BTreeMap<(usize, u64), HaulDestination>,
     fields: BTreeMap<(usize, Site), Field>,
     clock: u64,
+    searches: Mutex<Searches>,
     pub counters: RouteCounters,
 }
 
@@ -164,6 +183,9 @@ impl RouteCache {
             self.approach.retain(|(f, _), _| *f != k);
             self.fields.retain(|(f, _), _| *f != k);
             self.haul_destinations.retain(|(f, _), _| *f != k);
+            let searches = self.searches.get_mut().expect("source searches");
+            searches.fields.retain(|(f, _, _), _| *f != k);
+            searches.dumps.retain(|(f, _), _| *f != k);
             self.counters.invalidations += 1;
         }
         let fresh = !self.epochs.contains_key(&k) || moved;
@@ -284,6 +306,97 @@ impl RouteCache {
         result
     }
 
+    /// Exact BFS reuse, bounded independently of the travel fields so idle workers cannot
+    /// evict a moving worker's destination. A changed source, radius or terrain rebuilds it.
+    pub(crate) fn search_field(
+        &self,
+        founder: Founder,
+        from: usize,
+        steps: u32,
+        max_fields: usize,
+    ) -> Option<Arc<FxHashMap<usize, u32>>> {
+        let graph = &self.epoch(founder)?.graph;
+        let mut searches = self.searches.lock().expect("source searches");
+        searches.clock += 1;
+        let clock = searches.clock;
+        let key = (founder.index(), from, steps);
+        if let Some((used, field)) = searches.fields.get_mut(&key) {
+            *used = clock;
+            return Some(field.clone());
+        }
+        let field = Arc::new(graph.distances(from, steps));
+        searches.builds += 1;
+        searches.fields.insert(key, (clock, field.clone()));
+        while searches.fields.len() > max_fields.max(1) {
+            let oldest = *searches
+                .fields
+                .iter()
+                .min_by_key(|(k, (used, _))| (*used, **k))?
+                .0;
+            searches.fields.remove(&oldest);
+        }
+        Some(field)
+    }
+
+    /// Rank the currently eligible dump faces by the original (height, distance, cell)
+    /// ordering. Callers recheck terrain, water, pending edits, body clearance and component
+    /// locally before passing targets; only the expensive search is memoized. Empty targets
+    /// need no world traversal. Both successes and failures invalidate on any target change.
+    pub(crate) fn dump_choice(
+        &self,
+        founder: Founder,
+        source: Site,
+        targets: Vec<([u32; 3], Site)>,
+        max_fields: usize,
+    ) -> Option<([u32; 3], Site)> {
+        let graph = &self.epoch(founder)?.graph;
+        let from = graph.face(source)?;
+        let key = (founder.index(), source);
+        {
+            let mut searches = self.searches.lock().expect("source searches");
+            searches.clock += 1;
+            let clock = searches.clock;
+            if let Some(old) = searches.dumps.get_mut(&key)
+                && old.targets == targets
+            {
+                old.used = clock;
+                return old.result;
+            }
+            searches.dump_searches += 1;
+        }
+        let result = if targets.is_empty() {
+            None
+        } else {
+            let field = self.search_field(founder, from, u32::MAX, max_fields)?;
+            targets
+                .iter()
+                .filter_map(|&(c, site)| Some(((c[1], *field.get(&graph.face(site)?)?, c), site)))
+                .min()
+                .map(|((_, _, c), site)| (c, site))
+        };
+        let mut searches = self.searches.lock().expect("source searches");
+        let used = searches.clock;
+        searches.dumps.insert(
+            key,
+            DumpSearch {
+                targets,
+                result,
+                used,
+            },
+        );
+        while searches.dumps.len() > max_fields.max(1) {
+            let oldest = *searches.dumps.iter().min_by_key(|(k, d)| (d.used, **k))?.0;
+            searches.dumps.remove(&oldest);
+        }
+        result
+    }
+
+    /// Cumulative source BFS builds and dump searches (including failed ones), for diagnostics.
+    pub fn search_counts(&self) -> (u64, u64) {
+        let searches = self.searches.lock().expect("source searches");
+        (searches.builds, searches.dump_searches)
+    }
+
     /// Drop choices for items no longer loose, bounding this derived cache to live work.
     pub fn retain_hauls(&mut self, items: &crate::Items) {
         self.haul_destinations.retain(|(_, id), _| items.get(*id).is_some());
@@ -331,5 +444,135 @@ impl Goal {
             at: [(f64::from(x) + 0.5) * v, y, (f64::from(z) + 0.5) * v],
             reach_m: crate::jobs::ARRIVE_VOXELS * v,
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use cubarium_voxel::{Command, Config, Material, Topology, World};
+
+    fn fixture(topology: Topology) -> (World, RouteEpoch) {
+        let mut world = World::empty(Config {
+            width: 16,
+            height: 8,
+            depth: 12,
+            voxel_m: 1.0,
+            topology,
+            ..Default::default()
+        });
+        for z in 0..12 {
+            for x in 0..16 {
+                world.apply(Command::SetMaterial {
+                    x,
+                    y: 1,
+                    z,
+                    material: Material::Rock,
+                });
+            }
+        }
+        let config = FaunaConfig::default();
+        let graph =
+            Arc::new(config.walking_graph(&world.view(), config.founder(Founder::Colonist)));
+        (
+            world,
+            RouteEpoch {
+                founder: Founder::Colonist,
+                key: Some((1, 1)),
+                graph,
+            },
+        )
+    }
+
+    #[test]
+    fn cached_searches_are_fresh_searches_across_sources_radii_and_epochs() {
+        for topology in [Topology::Ring, Topology::Torus] {
+            let (_world, mut epoch) = fixture(topology);
+            let mut routes = RouteCache::default();
+            routes.set_epoch(epoch.clone());
+            let n = epoch.graph.faces.len();
+            assert!(n > 1);
+            for from in [0, n / 2, n - 1] {
+                for steps in [0, 2, u32::MAX] {
+                    let field = routes.search_field(epoch.founder, from, steps, 12).unwrap();
+                    assert_eq!(*field, epoch.graph.distances(from, steps));
+                    let before = routes.search_counts();
+                    routes.begin();
+                    routes.set_epoch(epoch.clone());
+                    assert!(Arc::ptr_eq(
+                        &field,
+                        &routes.search_field(epoch.founder, from, steps, 12).unwrap()
+                    ));
+                    assert_eq!(routes.search_counts(), before);
+                }
+            }
+            let before = routes.search_counts().0;
+            epoch.key = Some((1, 2));
+            routes.set_epoch(epoch.clone());
+            routes.search_field(epoch.founder, 0, 2, 1).unwrap();
+            assert_eq!(routes.search_counts().0, before + 1);
+            assert_eq!(routes.searches.lock().unwrap().fields.len(), 1);
+            epoch.key = None;
+            routes.set_epoch(epoch.clone());
+            routes.search_field(epoch.founder, 0, 2, 1).unwrap();
+            routes.set_epoch(epoch.clone());
+            routes.search_field(epoch.founder, 0, 2, 1).unwrap();
+            assert_eq!(
+                routes.search_counts().0,
+                before + 3,
+                "unkeyed graphs never reuse a field"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_spoil_without_a_dump_is_not_researched_each_tick_and_new_destinations_wake_it() {
+        let (_world, mut epoch) = fixture(Topology::Torus);
+        let mut routes = RouteCache::default();
+        routes.set_epoch(epoch.clone());
+        let source = epoch.graph.faces[0];
+        assert_eq!(routes.dump_choice(epoch.founder, source, vec![], 4), None);
+        let before = routes.search_counts();
+        assert_eq!(before, (0, 1), "no BFS at all without an eligible dump");
+        for _ in 0..8 {
+            routes.begin();
+            routes.set_epoch(epoch.clone());
+            assert_eq!(routes.dump_choice(epoch.founder, source, vec![], 4), None);
+        }
+        assert_eq!(
+            routes.search_counts(),
+            before,
+            "blocked work does not repeat the route search"
+        );
+        let target = epoch.graph.faces[1];
+        let cells = vec![
+            ([2, 2, 2], target),
+            ([1, 2, 1], source),
+            ([1, 3, 1], source),
+        ];
+        // The original rule: bottom up, then route distance, then cell.
+        assert_eq!(
+            routes.dump_choice(epoch.founder, source, cells.clone(), 4),
+            Some(([1, 2, 1], source))
+        );
+        let before = routes.search_counts();
+        assert_eq!(
+            routes.dump_choice(epoch.founder, source, cells, 4),
+            Some(([1, 2, 1], source))
+        );
+        assert_eq!(routes.search_counts(), before);
+        assert_eq!(
+            routes.dump_choice(epoch.founder, source, vec![], 4),
+            None,
+            "removing/closing the dump invalidates success too"
+        );
+        epoch.key = Some((1, 2));
+        routes.set_epoch(epoch.clone());
+        routes.dump_choice(epoch.founder, source, vec![], 4);
+        assert_eq!(
+            routes.search_counts().1,
+            before.1 + 2,
+            "terrain edits invalidate failed choices"
+        );
     }
 }

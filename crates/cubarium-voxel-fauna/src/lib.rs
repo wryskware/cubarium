@@ -6664,7 +6664,7 @@ impl FaunaCore {
             } else {
                 let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | bit;
                 let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
-                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
+                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), threads);
                 let mut slots = [None; Founder::COUNT];
                 for (k, f) in founders.iter().enumerate() {
                     slots[f.index()] = Some(k);
@@ -6677,7 +6677,7 @@ impl FaunaCore {
         let l = self.route_l0.as_mut().expect("built above");
         l.asked |= bit;
         if l.slots[founder.index()].is_none() {
-            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder)));
+            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder), threads));
         }
     }
 
