@@ -1779,39 +1779,94 @@ impl World {
         stage.next("soil_build");
         // The soil buckets of the terrain the generator built, every layer empty.
         world.soil = crate::soil::Soil::build(&world.config, &world.material);
+        drop(stage);
         if charge {
-            world.aquifer_m3 = world
-                .config
-                .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
-            world.atmosphere_m3 = if world.config.closed_water_budget {
-                world.config.initial_atmosphere_m3
-            } else {
-                0.0
-            };
+            world.charge_stores_and_hydrate()?;
+        } else {
+            crate::raised::validate_declarations(&mut world)?;
         }
-        crate::raised::validate_declarations(&mut world)?;
+        world.found_stores();
+        Ok((world, report))
+    }
+
+    /// **Stage W's first step on dry terrain** (map editor plan §2): charge the aquifer and
+    /// the atmosphere from the config, then `hydrate` the recipe's inventory into the
+    /// geometry (which fills the declared raised lakes itself), and found the books, the
+    /// weather and the active sets on the result. Exactly what [`World::new_reporting`]
+    /// does after its generator: a generated world **is** [`World::dry`] followed by this.
+    ///
+    /// Refuses a world that holds any water, by name: `hydrate` is not idempotent (it adds
+    /// to the aquifer), so a second call would double the inventory.
+    pub fn charge_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let held = self.view().total_water_m3();
+        anyhow::ensure!(
+            held == 0.0,
+            "charge_and_hydrate needs dry terrain, and this world holds {held:.6} m³ of water"
+        );
+        self.charge_stores_and_hydrate()?;
+        self.found_stores();
+        Ok(())
+    }
+
+    /// Charge and hydrate a world whose stores are all empty, leaving its books unfounded.
+    fn charge_stores_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let _stage = crate::profile::founding::span("hydrate");
+        self.aquifer_m3 = self
+            .config
+            .aquifer_volume_for_head(self.config.initial_aquifer_head_m);
+        self.atmosphere_m3 = if self.config.closed_water_budget {
+            self.config.initial_atmosphere_m3
+        } else {
+            0.0
+        };
+        crate::raised::validate_declarations(self)?;
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
         // `hydrate` books what it adds, because it is safe to call on a world that already
-        // holds water. This world does not: it has just been generated, so the inventory
-        // **is** what it began with, and the booking is dropped in favour of recording it
-        // as the initial stores below.
-        stage.next("hydrate");
-        if let Some(water) = world.config.landform.water().copied().filter(|_| charge) {
-            crate::hydrate::hydrate(&mut world, &water);
-            crate::raised::validate_declarations(&mut world)?;
-            world.ledger = Ledger::default();
+        // holds water. This world does not: it was dry, so the inventory **is** what it
+        // began with, and the booking is dropped in favour of recording it as the initial
+        // stores ([`World::found_stores`]).
+        if let Some(water) = self.config.landform.water().copied() {
+            crate::hydrate::hydrate(self, &water);
+            crate::raised::validate_declarations(self)?;
+            self.ledger = Ledger::default();
         }
-        stage.next("ledger_and_weather");
-        world.ledger.initial_stored = world.view().stored_m3();
-        world.ledger.initial_atmosphere = world.atmosphere_m3;
-        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        Ok(())
+    }
+
+    /// Record the stores as the world's initial ones, and build its weather and active sets.
+    fn found_stores(&mut self) {
+        let mut stage = crate::profile::founding::span("ledger_and_weather");
+        self.ledger.initial_stored = self.view().stored_m3();
+        self.ledger.initial_atmosphere = self.atmosphere_m3;
+        self.weather = crate::weather::Weather::fresh(&self.config, 0, None);
         // The active sets are built here rather than lazily so that a world is never in a
         // state where its cache disagrees with its arrays.
         stage.next("rebuild_active_sets");
-        world.rebuild_active_sets();
-        Ok((world, report))
+        self.rebuild_active_sets();
+    }
+
+    /// A digest of where this world's water stands: free water per cell, the soil's pore
+    /// water, the aquifer, reservoir, atmosphere and cloud stores, the outlet's state and
+    /// the terrain version. Equal digests mean the same water on the same terrain; what a
+    /// prepared-water revision is keyed by (map editor plan §2). One pass over the arrays.
+    pub fn water_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.config.width, self.config.height, self.config.depth).hash(&mut h);
+        self.terrain_version.hash(&mut h);
+        self.outlet_open.hash(&mut h);
+        for v in [self.aquifer_m3, self.reservoir_m3, self.atmosphere_m3, self.cloud_m3] {
+            v.to_bits().hash(&mut h);
+        }
+        for (i, f) in self.free.iter().enumerate() {
+            if *f != 0.0 {
+                (i, f.to_bits()).hash(&mut h);
+            }
+        }
+        self.soil.hash_water(&mut h);
+        h.finish()
     }
 
     /// An all-air world over one bedrock floor row: the fixture builder for tests and

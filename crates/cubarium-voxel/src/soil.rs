@@ -484,6 +484,22 @@ impl Soil {
 
     /// The run indices of soil column `col`, lowest first.
     #[inline]
+    /// Feed the pore water this store holds into `h`: the saturated rows and, per column, each
+    /// run's layer water. For [`crate::World::water_digest`].
+    pub(crate) fn hash_water(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.sat_rows.hash(h);
+        for col in 0..self.col_len.len() {
+            for r in self.col_range(col) {
+                let slot = &self.slots[r];
+                (col, slot.run.lo, slot.run.hi).hash(h);
+                for w in &slot.water[..slot.layers as usize] {
+                    w.to_bits().hash(h);
+                }
+            }
+        }
+    }
+
     pub(crate) fn col_range(&self, col: usize) -> std::ops::Range<usize> {
         let a = self.col_start[col] as usize;
         a..a + self.col_len[col] as usize
