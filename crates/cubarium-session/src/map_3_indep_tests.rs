@@ -545,3 +545,28 @@ fn a_refused_authored_entry_survives_edits_save_and_load_and_is_refused_again_wi
     // The entry is the same typed entry the edit made.
     assert!(matches!(intent_of(&s).get(id), Some(Entry::Animal(_))));
 }
+
+// ---- Integration (parent, at the SCULPT + HAND merge) ----------------------------------
+
+/// Contract §4.4: removed life keeps one `removed_by_edit` row per transaction, a brush
+/// stroke's and a hand removal's alike; undoing a transaction drops its row only, and redo
+/// brings it back.
+#[test]
+fn removed_rows_are_one_per_transaction_and_follow_undo_and_redo() {
+    let Placed4 { s, ids } = slab_with_plants();
+    let far = ids[3];
+    let removed_rows = |s: &Session| -> usize {
+        s.map_checks()["rows"].as_array().expect("map_checks rows").iter().filter(|r| r["check"] == "removed_by_edit").count()
+    };
+    assert_eq!(removed_rows(&s), 0, "fixture: nothing removed yet");
+    edit(&s, sculpt("raise", 1, json!([[4, 11, 2]]), 0, 1.0)).expect("the raise removes the slab plant");
+    assert_eq!(removed_rows(&s), 1, "the stroke's removal has its row");
+    edit(&s, json!({"op": "life_remove", "id": far})).expect("a hand removal");
+    assert_eq!(removed_rows(&s), 2, "a second transaction adds a row; it doesn't replace the stroke's");
+    edit(&s, json!({"op": "undo"})).expect("undo the hand removal");
+    assert_eq!(removed_rows(&s), 1, "undo drops the undone transaction's row only");
+    edit(&s, json!({"op": "undo"})).expect("undo the stroke");
+    assert_eq!(removed_rows(&s), 0, "and the stroke's row with the stroke");
+    edit(&s, json!({"op": "redo"})).expect("redo the stroke");
+    assert_eq!(removed_rows(&s), 1, "redo brings the stroke's row back");
+}
