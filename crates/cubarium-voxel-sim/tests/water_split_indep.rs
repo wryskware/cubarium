@@ -128,7 +128,7 @@ fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
 
 fn save(dir: &Path, name: &str, world: &World) {
     let meta = cubarium_voxel::map::MapMeta::new(name, world);
-    cubarium_voxel::map::save_map(dir, world, &meta, Some(b"thumb".as_slice())).unwrap();
+    cubarium_voxel::map::save_map(dir, world, &meta, Some(b"thumb".as_slice()), None).unwrap();
 }
 
 fn refusal_name(r: &MapRefusal) -> &'static str {

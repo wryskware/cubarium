@@ -350,6 +350,14 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 4.0)
             .prov("placeholder"),
     ]);
+    // Map editor checkpoint 2: the editor's water tools (`config::MapEditor`).
+    rows.extend([
+        p("map_editor.hose_m3_s", "m3/s", positive, "the map editor's hose: water poured per second of pouring at its default rate (the editor offers a few multiples of it)")
+            .prov("placeholder"),
+        p("map_editor.books_refresh_ms", "ms", positive, "the map editor's books (every store and the ledger's residual) are refreshed at most this often while its water runs; always after an authoring action")
+            .grade("N")
+            .prov("numerics"),
+    ]);
     // FOUNDING-FAST-B (Wrysk 2026-10-23: "waay too much time spent on water physics"): how a
     // fresh world's water is founded (`poured::Founding`).
     rows.extend([

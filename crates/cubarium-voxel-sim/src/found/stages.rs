@@ -321,8 +321,12 @@ pub fn found_map(
     tries: usize,
     watcher: &dyn FoundingWatch,
 ) -> Result<MapFounding, MapRefusal> {
+    let dir = dir.as_ref();
     let (meta, world) =
         cubarium_voxel::map::load_map(dir).map_err(|e| MapRefusal::Load(format!("{e:#}")))?;
+    if meta.water_intent.is_some() {
+        return found_map_water(dir, meta, world, layers, founder_counts, tries, watcher);
+    }
     let seed = world.config().seed;
     let mut map = Some(world);
     let made = super::founding_loop_from(
@@ -350,6 +354,73 @@ pub fn found_map(
         }),
         Err(why) => Err(MapRefusal::Water(why)),
     }
+}
+
+/// [`found_map`]'s water branch, for a map with water intent (map editor 2 contract §1):
+/// the map's `water.bin` when it matches the map's `T#` and `W#`
+/// ([`cubarium_voxel::map::load_water`]), placed on by the water standing in it; otherwise
+/// W ([`prepare_water`]) then the authored water ([`cubarium_voxel::map::apply_authored`]),
+/// a withdrawal the aquifer could not cover said as a warning.
+fn found_map_water(
+    dir: &Path,
+    meta: cubarium_voxel::map::MapMeta,
+    world: World,
+    layers: &LayerConfig,
+    founder_counts: [usize; Founder::COUNT],
+    tries: usize,
+    watcher: &dyn FoundingWatch,
+) -> Result<MapFounding, MapRefusal> {
+    let mut warnings = Vec::new();
+    let (world, prepared) = match cubarium_voxel::map::load_water(dir, &meta, &world)
+        .map_err(|e| MapRefusal::Load(format!("{e:#}")))?
+    {
+        Some(wet) => {
+            let prepared = WaterPrepared {
+                pre: PreRoll::from_standing(&wet),
+                revision: wet.water_digest(),
+                mid_shower: None,
+            };
+            (wet, prepared)
+        }
+        None => {
+            let mut world = world;
+            let prepared = match prepare_water(&mut world, &WaterInputs::default(), watcher) {
+                Ok(p) => p,
+                Err(WaterRefusal::Cancelled) => {
+                    return Ok(MapFounding {
+                        meta,
+                        outcome: TerrainFounding::Cancelled,
+                        warnings,
+                    });
+                }
+                Err(why) => return Err(MapRefusal::Water(why)),
+            };
+            if let Some(intent) = &meta.water_intent {
+                let applied = cubarium_voxel::map::apply_authored(&mut world, &intent.authored);
+                if applied.short_m3 > 0.0 {
+                    warnings.push(format!(
+                        "cubarium voxel: the map's authored withdrawals were {:.3} m³ more than its aquifer held",
+                        applied.short_m3
+                    ));
+                }
+            }
+            (world, prepared)
+        }
+    };
+    let outcome = place_life(
+        &world,
+        &prepared,
+        &Population::Automatic,
+        layers,
+        founder_counts,
+        tries,
+        watcher,
+    );
+    Ok(MapFounding {
+        meta,
+        outcome,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -501,7 +572,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("water-split-map-{}", std::process::id()));
         let dir = root.join("ring");
         let meta = cubarium_voxel::map::MapMeta::new("ring", &dry);
-        cubarium_voxel::map::save_map(&dir, &dry, &meta, Some(b"not a png".as_slice())).unwrap();
+        cubarium_voxel::map::save_map(&dir, &dry, &meta, Some(b"not a png".as_slice()), None).unwrap();
         let listing = |dir: &Path| {
             let mut files: Vec<(String, Vec<u8>, std::time::SystemTime)> = std::fs::read_dir(dir)
                 .unwrap()

@@ -366,6 +366,29 @@ impl CubariumSession {
         to_variant(&serde_json::json!(self.session.map_list(&PathBuf::from(root.to_string())))).to::<Array<Variant>>()
     }
 
+    // --- Map water (map editor 2 contract §1: MAP-WATER) -----------------------------
+
+    /// Add water to the dry editor map (`spec` is `{}`; `water_every` reserved): a ticket,
+    /// replied `{ok, water}` or `map_wet` / `map_none` / `map_busy`.
+    #[func]
+    fn map_add_water(&self, spec: VarDictionary) -> i64 {
+        self.session.map_add_water(&to_json(&spec.to_variant())) as i64
+    }
+
+    /// Rebuild the editor map's water from its inputs and authored water: a ticket, replied
+    /// `{ok, water, applied: {added_m3, withdrawn_m3, short_m3}}`.
+    #[func]
+    fn map_rebuild_water(&self) -> i64 {
+        self.session.map_rebuild_water() as i64
+    }
+
+    /// One `map_edit` op (`hose`, `drain`, `spring`, `outlet`, `water_table`, `lake_level`,
+    /// `raised_lake`, `water_run`, `water_step`, and MAP-LIFE's): a ticket.
+    #[func]
+    fn map_edit(&self, cmd: VarDictionary) -> i64 {
+        self.session.map_edit(&to_json(&cmd.to_variant())) as i64
+    }
+
     /// Found from a saved map; the directory is read only and home belongs to the new world.
     #[func]
     fn found_map_into(&self, dir: GString, spec: Variant, home: GString) -> GString {

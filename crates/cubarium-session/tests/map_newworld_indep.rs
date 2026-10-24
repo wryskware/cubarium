@@ -86,7 +86,7 @@ fn save_small_map(dir: &Path, name: &str, width: u32, seed: u64) -> u64 {
     config.climate.opening_min_s = 1.0;
     config.founding.water_preroll = WaterPreroll::Direct;
     let world = World::dry(config).unwrap();
-    map::save_map(dir, &world, &MapMeta::new(name, &world), Some(b"thumb")).unwrap();
+    map::save_map(dir, &world, &MapMeta::new(name, &world), Some(b"thumb"), None).unwrap();
     world.terrain_hash()
 }
 
