@@ -1026,6 +1026,18 @@ struct Spire {
     r: f64,
 }
 
+/// **The terrace law**: a smooth profile height `h` cut into terraces of height `storey`
+/// over `foot`, the levels offset by `phase`. Across each storey a tread climbs `tread` of
+/// it and the riser takes the last `riser` share (small is a cliff, large a ramp). Units
+/// are the caller's (voxels here, metres in [`crate::terrain_stack`]). Shared so the stacked
+/// map cuts its uplands by the same law the terrarium's massif is cut by.
+pub(crate) fn terrace(h: f64, foot: f64, phase: f64, storey: f64, tread: f64, riser: f64) -> f64 {
+    let u = (h - foot - phase) / storey;
+    let (n, f) = (u.floor(), u - u.floor());
+    let step = tread * f + (1.0 - tread) * smoothstep(1.0 - riser, 1.0, f);
+    foot + phase + storey * (n + step)
+}
+
 /// How far a face recedes at distance `d` from an edge rounded to radius `e`.
 pub(crate) fn round_in(e: f64, d: f64) -> f64 {
     if e <= 0.0 || d >= e {
@@ -1188,10 +1200,7 @@ impl<'a> Build<'a> {
         let h = self.foot_y + (crest - self.foot_y) * share.powf(self.t.profile);
         let (phase, storey) = (Build::at(&self.phase, x), Build::at(&self.storey, x).max(4.0));
         let (tread, riser) = (Build::at(&self.tread, x), Build::at(&self.riser, x));
-        let u = (h - self.foot_y - phase) / storey;
-        let (n, f) = (u.floor(), u - u.floor());
-        let step = tread * f + (1.0 - tread) * smoothstep(1.0 - riser, 1.0, f);
-        let terraced = self.foot_y + phase + storey * (n + step);
+        let terraced = terrace(h, self.foot_y, phase, storey, tread, riser);
         let spire = self
             .spires
             .iter()

@@ -230,5 +230,6 @@ pub(crate) fn rows() -> Vec<Row> {
     .chain(super::massif::rows())
     .chain(super::ridge::rows())
     .chain(super::scarp::rows())
+    .chain(crate::terrain_stack::rows())
     .collect()
 }
