@@ -32,7 +32,7 @@ struct SkyCam {
                        // w: perspective (1) or parallel rays (0)
     k: vec4<f32>,      // x: radians a sky raster pixel; y: sky raster pixels round the
                        // horizon; z: the camera's yaw (radians, from +z toward +x); w: weather
-    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y, z, w: -
+    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y: weather anchor; z, w: -
 }
 
 // The colour and the surface (its depth's bits and the emission packed in: the world's
@@ -440,7 +440,7 @@ fn skBolt(o: vec3<f32>, d: vec3<f32>, depth: f32) -> vec3<f32> {
 
 // The haze at today's z `z` (the core's switch on, by world z whatever its rule: the layers
 // and the veil are placed by it already).
-fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON); }
+fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON && !WRAP_Z); }
 
 // `weatherAt` for the pixel's ray o + t d ending at view depth `depth` (SKY_DEPTH: none), over
 // colour `bg`; premultiplied (colour, coverage).
@@ -448,12 +448,14 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
     var c = vec3(0.0);
     var a = 0.0;
     let along = max(dot(d, cam.fwd.xyz), 1e-4);
-    let full = select(SKY_DEPTH, cam.haze.z, WRAP_Z && HAZE_ON && cam.haze.z > 0.0);
+    let torusHaze = WRAP_Z && HAZE_ON && cam.haze.z > 0.0;
+    let fullT = select(SKY_DEPTH, rcGroundExit(o, d, sk.eye.xyz, cam.haze.z), torusHaze);
+    let full = select(SKY_DEPTH, fullT * along, torusHaze);
     let sky = depth >= full;
     let strip = skStrip(o, d);
     let endDepth = min(depth, full);
-    let tEnd = min(select(depth / along, cam.originY.w, depth >= SKY_DEPTH), full / along);
-    let d0 = cam.haze.x;
+    let tEnd = min(select(depth / along, cam.originY.w, depth >= SKY_DEPTH), fullT);
+    let d0 = select(cam.haze.x, sk.v.y, WRAP_Z);
 
     if (!VOLUMETRIC && u.fogK.x > 0.0) {
         let ta = strip.x;
@@ -562,7 +564,10 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
     // All world passes have completed, including hardware sun and water composition.
     // Use this pixel's actual sky sample, including the horizon gradient and weather's
     // current illumination, so a fully hazed surface and an empty ray have no seam.
-    let fullHaze = rcFullHaze(bitcast<f32>(surface.z));
+    // Reconstruct the drawn surface position; copies keep their own coordinates.
+    let depth = bitcast<f32>(surface.z);
+    let point = o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6));
+    let fullHaze = rcFullHaze(rcGroundDistance(point, sk.eye.xyz));
     if (fullHaze > 0.0 && c.a > 0.0) {
         let horizon = skSky(q);
         rgb = mix(rgb, horizon.rgb, fullHaze);
