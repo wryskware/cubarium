@@ -388,3 +388,58 @@ fn map_tickets_survive_the_short_edit_timeout() {
     tx.send(Ok(json!({"ok": true}))).unwrap();
     assert_eq!(s.take_reply(ticket), Reply::Ready(Ok(json!({"ok": true}))));
 }
+
+#[test]
+fn map_compat_session_load_and_save_keep_water_and_population() {
+    use cubarium_voxel_sim::found::intent::{self, Mode, PopulationIntent};
+    let scratch = Scratch::new();
+    let s = session();
+    let mut world = tiny().world;
+    world.apply(cubarium_voxel::Command::AddWater { x: 2, y: 4, z: 2, volume_m3: 0.001 });
+    let mut meta = MapMeta::new("old", &world);
+    meta.water_intent = Some(map::WaterIntent { prepared: true, ..Default::default() });
+    let pop = PopulationIntent { mode: Mode::Authored, ..Default::default() };
+    let old_pop = serde_json::to_string(&pop).unwrap().replace("\"counts\":null,", "");
+    meta.population_intent = Some(serde_json::from_str(&old_pop).unwrap());
+    map::save_map(scratch.map(), &world, &meta, None, Some(&world)).unwrap();
+    let inputs = serde_json::to_string(&(&meta.resolved_config, &meta.declarations, meta.water_intent.as_ref().unwrap())).unwrap();
+    let section = serde_json::to_string(&meta.resolved_config.map_editor).unwrap();
+    let older = inputs.replace(&format!(",\"map_editor\":{section}"), "");
+    let water_key = map::digest::hash(b"cubarium-map-water-v1\0", older.as_bytes());
+    let population_key = map::digest::hash(b"cubarium-map-population-v1\0", old_pop.as_bytes());
+    let path = scratch.map().join("map.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["water_digest"] = water_key.clone().into();
+    doc["water_bin"]["water_digest"] = water_key.clone().into();
+    doc["population_digest"] = population_key.clone().into();
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    reply(&s, s.map_load(&scratch.map())).expect("old map loads in the session");
+    let state = s.map_state();
+    assert_eq!(state["water"]["water_bin"], "loaded", "no Rebuild: {state}");
+    assert_eq!(state["life"]["mode"], "authored", "population not discarded: {state}");
+    assert_eq!(editor_world(&s).view().free, world.view().free);
+    let before = lock(&s.editor).revisions;
+    {
+        let e = lock(&s.editor);
+        let meta = &e.current.as_ref().unwrap().meta;
+        assert_eq!(meta.water_key(), Some(water_key));
+        assert_eq!(meta.population_digest, Some(population_key));
+    }
+    let second = scratch.0.join("resaved");
+    reply(&s, s.map_save(&second, "resaved", b"")).unwrap();
+    assert_eq!(lock(&s.editor).revisions, before, "saving moves no input revision");
+    let saved = map::load_meta(&second).unwrap();
+    {
+        let e = lock(&s.editor);
+        let current = &e.current.as_ref().unwrap().meta;
+        assert_eq!(current.water_digest, saved.water_digest);
+        assert_eq!(current.water_key(), saved.water_digest);
+        assert_eq!(current.population_digest, saved.population_digest);
+        let value = current.population_intent.as_ref().unwrap();
+        assert!(value.get("counts").is_none(), "no population edit inserts a default");
+        assert!(intent::matches_digest(value, &e.life.intent, current.population_digest.as_deref().unwrap()));
+    }
+    reply(&s, s.map_load(&second)).unwrap();
+    assert_eq!(s.map_state()["water"]["water_bin"], "loaded");
+    assert_eq!(s.map_state()["life"]["mode"], "authored");
+}

@@ -112,7 +112,7 @@ pub(crate) fn on_map_install(e: &mut Editor, removed_by_edit: bool) {
     let read = e.current.as_ref().and_then(|c| c.meta.population_intent.clone().filter(|v| !v.is_null()).map(|v| {
         let digest = c.meta.population_digest.clone();
         intent::parse(&v).and_then(|i| match digest {
-            Some(want) if want != intent::digest(&i) => Err(format!("population_digest mismatch: the map says {want}")),
+            Some(want) if !intent::matches_digest(&v, &i, &want) => Err(format!("population_digest mismatch: the map says {want}")),
             _ => Ok(i),
         })
     }));
