@@ -182,7 +182,7 @@ fn save_then_load_returns_every_cell_by_coordinate_and_follows_the_file_layout()
         let s = Scratch::new();
         let c = small(topology);
         let world = authored(&c);
-        map::save_map(s.map(), &world, &MapMeta::new("layout", &world), None).unwrap();
+        map::save_map(s.map(), &world, &MapMeta::new("layout", &world), None, None).unwrap();
 
         // terrain.bin: one byte per cell in world order, the codes by name.
         let compressed = fs::read(s.map().join("terrain.bin")).unwrap();
@@ -306,7 +306,7 @@ fn damaged_maps_are_named_refusals_and_loading_never_touches_the_directory() {
     // digest-field edits are metadata a listing need not verify (it never reads terrain).
     for (label, damage, names, terrain_only) in cases {
         let s = Scratch::new();
-        map::save_map(s.map(), &world, &MapMeta::new("damaged", &world), Some(b"png")).unwrap();
+        map::save_map(s.map(), &world, &MapMeta::new("damaged", &world), Some(b"png"), None).unwrap();
         damage(&s.map());
         let before = snapshot(&s.map());
         let result = std::panic::catch_unwind(|| map::load_map(s.map()).map(|_| ()));

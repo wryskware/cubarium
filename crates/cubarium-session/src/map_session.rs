@@ -34,7 +34,6 @@ impl Revisions {
         self.water += 1;
     }
 
-    #[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
     pub(crate) fn value(&self) -> Value {
         json!({"t": self.t, "w": self.w, "p": self.p, "water": self.water})
     }
@@ -43,7 +42,7 @@ impl Revisions {
 /// **The editor world as it stood at one command point** ([`ToSim::EditorSnapshot`]): what
 /// save, the checks and Populate read. Taken by the loop, never while another is building
 /// (the loop builds it synchronously at its command point).
-#[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
+#[allow(dead_code)] // map editor 2 seam: `prepared` and `tick` are read by MAP-LIFE
 pub(crate) struct EditorSnapshot {
     pub(crate) world: World,
     pub(crate) flora: Flora,
@@ -52,12 +51,13 @@ pub(crate) struct EditorSnapshot {
     pub(crate) revisions: Revisions,
     pub(crate) prepared: Option<Arc<WaterPrepared>>,
     pub(crate) tick: u64,
+    /// The water stage at the snapshot: `map_save` writes `water.bin` only at `live`.
+    pub(crate) stage: super::map_water::Stage,
 }
 
 /// Whether the editor's water was running before an operation paused it
 /// ([`Editor::pause_water_for`], [`Editor::restore_run`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
 pub(crate) struct RunWas {
     pub(crate) running: bool,
 }
@@ -74,16 +74,16 @@ pub(crate) fn take_snapshot(to_sim: &Sender<ToSim>) -> Result<EditorSnapshot, St
 }
 
 pub(crate) struct Editor {
-    id: u64,
-    cancel: Arc<AtomicBool>,
-    committing: bool,
-    state: &'static str,
-    op: String,
-    progress: f64,
-    label: String,
-    error: Option<String>,
+    pub(crate) id: u64,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) committing: bool,
+    pub(crate) state: &'static str,
+    pub(crate) op: String,
+    pub(crate) progress: f64,
+    pub(crate) label: String,
+    pub(crate) error: Option<String>,
     pub(crate) current: Option<Current>,
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// Map editor 2: the session's revision counters ([`Revisions`]).
     pub(crate) revisions: Revisions,
     /// Map editor 2: the editor's water ([`crate::session::map_water`]).
@@ -139,7 +139,6 @@ impl Editor {
     /// Pause the editor's water for `op` (Add water, Rebuild, Populate): while it works,
     /// the loop steps no water and water edits reply `map_busy`. What ran before, for
     /// [`Editor::restore_run`].
-    #[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
     pub(crate) fn pause_water_for(&mut self, op: &str) -> RunWas {
         let was = RunWas {
             running: self.water.running,
@@ -150,7 +149,6 @@ impl Editor {
     }
 
     /// End the pause [`Editor::pause_water_for`] began, running again if it ran before.
-    #[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
     pub(crate) fn restore_run(&mut self, was: RunWas) {
         self.water.busy = None;
         self.water.running = was.running && self.water.stage.steps();
@@ -161,9 +159,25 @@ pub(crate) struct EditorInstall {
     prepared: Prepared,
     current: Current,
     dirty: bool,
+    water: InstallWater,
     id: u64,
     editor: Arc<Mutex<Editor>>,
     reply: Sender<Result<Value, String>>,
+}
+
+/// The water an editor install brings with it: a load's `water.bin` or its Rebuild, or a
+/// `keep_water` map's stale intent.
+pub(crate) struct InstallWater {
+    stage: super::map_water::Stage,
+    prepared: Option<WaterPrepared>,
+    water_bin: &'static str,
+    last: Option<super::map_water::LastAction>,
+}
+
+impl InstallWater {
+    fn dry() -> Self {
+        Self { stage: super::map_water::Stage::Dry, prepared: None, water_bin: "none", last: None }
+    }
 }
 
 pub(crate) fn lock(editor: &Mutex<Editor>) -> std::sync::MutexGuard<'_, Editor> {
@@ -244,6 +258,9 @@ struct BlankSpec {
     size: String,
     kind: String,
     ground_m: Option<f64>,
+    /// Keep the water intent on the new terrain (map editor 2 contract §1).
+    #[serde(default)]
+    keep_water: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +268,8 @@ struct GenerateSpec {
     size: String,
     preset: String,
     seed: u64,
+    #[serde(default)]
+    keep_water: bool,
 }
 
 enum Work {
@@ -278,7 +297,35 @@ impl MapJob {
         Ok(())
     }
 
-    fn prepare(&self, work: Work) -> Result<(Prepared, Current, bool), String> {
+    /// `keep_water`: the current map's water intent, its pours cut to `world`'s shape, on
+    /// `meta`; the install's water is then `stale` (the new terrain is dry and Rebuild is
+    /// offered). Population intent is cleared.
+    fn keep_water(&self, keep: bool, meta: &mut MapMeta, world: &World) -> InstallWater {
+        let kept = keep
+            .then(|| {
+                lock(&self.editor)
+                    .current
+                    .as_ref()
+                    .and_then(|c| c.meta.water_intent.clone())
+            })
+            .flatten();
+        let Some(mut intent) = kept else {
+            return InstallWater::dry();
+        };
+        let c = world.config();
+        intent
+            .authored
+            .pours
+            .retain(|p| p.cell[0] < c.width && p.cell[1] < c.height && p.cell[2] < c.depth);
+        intent.authored.net_m3 = intent.authored.pours.iter().map(|p| p.m3).sum();
+        meta.water_intent = Some(intent);
+        meta.population_intent = None;
+        meta.population_digest = None;
+        meta.refresh_keys();
+        InstallWater { stage: super::map_water::Stage::Stale, ..InstallWater::dry() }
+    }
+
+    fn prepare(&self, work: Work) -> Result<(Prepared, Current, bool, InstallWater), String> {
         self.progress(0.05, "Resolving map")?;
         match work {
             Work::Install(prepared) => {
@@ -286,7 +333,7 @@ impl MapJob {
                 let meta = MapMeta::new(&prepared.label, &prepared.world);
                 let size = size_of(&meta);
                 let current = Current { meta, size };
-                Ok((*prepared, current, true))
+                Ok((*prepared, current, true, InstallWater::dry()))
             }
             Work::Blank(value) => {
                 let spec: BlankSpec =
@@ -302,7 +349,8 @@ impl MapJob {
                 let meta = MapMeta::new("Untitled", &world);
                 let mut meta = meta;
                 meta.provenance.generator = Some("flat".into());
-                self.finish(world, exec, meta, spec.size, true)
+                let water = self.keep_water(spec.keep_water, &mut meta, &world);
+                self.finish(world, exec, meta, spec.size, true, water)
             }
             Work::Generate(value) => {
                 let spec: GenerateSpec =
@@ -317,22 +365,30 @@ impl MapJob {
                 self.progress(0.8, "Preparing editor view")?;
                 let mut meta = MapMeta::new("Untitled", &prepared.world);
                 meta.provenance.generator = Some(spec.preset);
+                let water = self.keep_water(spec.keep_water, &mut meta, &prepared.world);
                 let current = Current {
                     meta,
                     size: spec.size,
                 };
-                Ok((prepared, current, true))
+                Ok((prepared, current, true, water))
             }
             Work::Load(dir) => {
                 absolute(&dir)?;
                 self.progress(0.2, "Reading map")?;
-                let (meta, world) = map::load_map(dir).map_err(|e| format!("map_load: {e:#}"))?;
+                let (meta, world) = map::load_map(&dir).map_err(|e| format!("map_load: {e:#}"))?;
                 let size = size_of(&meta);
                 let exec = SimParams {
                     world: world.config().clone(),
                     ..SimParams::default()
                 };
-                self.finish(world, exec, meta, size, false)
+                let loaded = super::map_water::prepare_load_water(self, &dir, &meta, world)?;
+                let water = InstallWater {
+                    stage: loaded.stage,
+                    prepared: loaded.prepared,
+                    water_bin: loaded.water_bin,
+                    last: loaded.last,
+                };
+                self.finish(loaded.world, exec, meta, size, false, water)
             }
             Work::Save(..) => unreachable!("save has its own worker branch"),
         }
@@ -345,7 +401,8 @@ impl MapJob {
         meta: MapMeta,
         size: String,
         dirty: bool,
-    ) -> Result<(Prepared, Current, bool), String> {
+        water: InstallWater,
+    ) -> Result<(Prepared, Current, bool, InstallWater), String> {
         self.progress(0.8, "Preparing editor view")?;
         let params = exec
             .resolve_sets(&[])
@@ -362,6 +419,7 @@ impl MapJob {
             },
             current,
             dirty,
+            water,
         ))
     }
 
@@ -383,6 +441,8 @@ impl MapJob {
         current.meta.name = name;
         self.progress(0.1, "Reading the editor world")?;
         let snap = take_snapshot(to_sim)?;
+        // The document as the snapshot read it (its intent and inputs), under the new name.
+        current.meta = MapMeta { name: current.meta.name.clone(), ..snap.meta.clone() };
         self.progress(0.2, "Writing map")?;
         // Saving is committed before the staged replace: cancel/close cannot claim a
         // write was cancelled after its directory has already been replaced.
@@ -393,17 +453,28 @@ impl MapJob {
             }
             e.committing = true;
         }
+        // Live water is written as water.bin; stale water no longer matches its inputs.
+        let live = snap.stage == super::map_water::Stage::Live;
         map::save_map(
             dir,
             &snap.world,
             &current.meta,
             (!thumb.is_empty()).then_some(thumb.as_slice()),
+            live.then_some(&snap.world),
         )
         .map_err(|e| format!("map_save: {e:#}"))?;
         let info = map::read_info(dir).map_err(|e| format!("map_info: {e:#}"))?;
         let mut e = lock(&self.editor);
         if e.id == self.id {
-            e.current = Some(current);
+            // Only the name and the save's keys: authoring since the snapshot is kept.
+            if let Some(c) = e.current.as_mut() {
+                c.meta.name = current.meta.name;
+                if let Ok(saved) = map::load_meta(dir) {
+                    c.meta.water_bin = saved.water_bin;
+                    c.meta.terrain_digest = saved.terrain_digest;
+                    c.meta.terrain_bin_digest = saved.terrain_bin_digest;
+                }
+            }
             e.dirty = false;
             e.state = "ready";
             e.progress = 1.0;
@@ -446,8 +517,10 @@ impl Session {
 
     pub fn map_state(&self) -> Value {
         let e = lock(&self.editor);
+        let meta = e.current.as_ref().map(|c| &c.meta);
         json!({"state": e.state, "op": e.op, "progress": e.progress, "label": e.label,
-            "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty})
+            "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty,
+            "revisions": e.revisions.value(), "water": e.water.value(meta)})
     }
 
     /// Metadata only: neither this nor map_list opens terrain.bin.
@@ -544,12 +617,13 @@ impl Session {
                 let _busy = busy;
                 let result = match work {
                     Work::Save(dir, name, thumb) => job.save(&tx, &dir, name, thumb).map(Some),
-                    work => job.prepare(work).and_then(|(prepared, current, dirty)| {
+                    work => job.prepare(work).and_then(|(prepared, current, dirty, water)| {
                         job.progress(0.9, "Installing editor map")?;
                         tx.send(ToSim::InstallEditor(Box::new(EditorInstall {
                             prepared,
                             current,
                             dirty,
+                            water,
                             id: job.id,
                             editor: job.editor.clone(),
                             reply: reply.clone(),
@@ -598,6 +672,7 @@ impl Loop {
             prepared,
             current,
             dirty,
+            water,
             id,
             editor,
             reply,
@@ -618,6 +693,7 @@ impl Loop {
             e.exec = Some(exec);
             e.revisions.bump_all();
             e.water = Default::default();
+            e.water.installed(water.stage, water.prepared, water.water_bin, water.last);
             e.current = Some(current);
             e.dirty = dirty;
             e.state = "ready";
@@ -625,15 +701,33 @@ impl Loop {
             e.label = "Ready".into();
             e.error = None;
         }
+        let rebuilt = e.id == id && e.water.water_bin == "rebuilt";
         drop(e);
+        self.refresh_water(None, true);
+        if rebuilt {
+            // A load's Rebuild has no ticket of its own (contract §2).
+            self.notice(Notice::say("map_water", "rebuilt: the map's water was prepared from its intent"));
+        }
         let _ = reply.send(Ok(json!({"ok": true, "map": value})));
+    }
+
+    /// **The `map_edit` dispatcher** (contract §1): one op at this command point.
+    pub(crate) fn map_edit(&mut self, cmd: &Value) -> Result<Value, String> {
+        let op = cmd
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "map_spec: map_edit needs an `op`".to_string())?;
+        match op {
+            op if super::map_water::OPS.contains(&op) => self.water_edit(op, cmd),
+            // MAP-LIFE's arm (`life_mode`) goes here.
+            other => Err(format!("map_op: unknown map_edit op `{other}`")),
+        }
     }
 
     /// **The one way a worker's result replaces the editor world** (Add water, Rebuild,
     /// Populate): installed as an editor map (`install_mode(.., editor = true)`) with the
     /// run parameters the map was installed with. Every install bumps the revisions.
     /// `keep_run` keeps the water's run state (running, speed); otherwise it stops.
-    #[allow(dead_code)] // map editor 2 seam: used by MAP-LIFE and the rest of MAP-WATER
     pub(crate) fn install_editor_world(
         &mut self,
         world: World,
@@ -692,6 +786,7 @@ impl Loop {
             revisions: e.revisions,
             prepared: e.water.prepared.clone(),
             tick: world.tick(),
+            stage: e.water.stage,
         })
     }
 }

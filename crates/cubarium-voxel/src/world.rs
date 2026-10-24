@@ -118,6 +118,18 @@ pub enum Command {
     /// Add to (or, negative, remove from) the aquifer store. A withdrawal is capped by
     /// the stock actually there, and `apply` returns it as a negative volume.
     ChargeAquifer { volume_m3: f64 },
+    /// Take free water out of one voxel (the map editor's drain): `AddWater`'s mirror.
+    ///
+    /// Capped by the free water in that cell. `apply` returns the amount taken as a
+    /// **negative** number — the [`Command::ChargeAquifer`] withdrawal convention — and books
+    /// it as `Ledger::user_in -= taken`. Refused whole, with nothing booked, for a
+    /// non-finite or negative volume or `y`/`z` out of range; `x` wraps.
+    RemoveWater {
+        x: i64,
+        y: u32,
+        z: u32,
+        volume_m3: f64,
+    },
     /// Open or close the named outlet.
     SetOutlet { open: bool },
 }
@@ -1717,7 +1729,7 @@ impl World {
         Ok(world)
     }
 
-    fn allocate_terrain(config: Config, material: Vec<Material>) -> World {
+    pub(crate) fn allocate_terrain(config: Config, material: Vec<Material>) -> World {
         let n = config.cells();
         World {
             // Planned terrain owns its single dense material allocation.

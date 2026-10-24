@@ -47,8 +47,12 @@ Nothing the user sees here picks a look. Every look and placement inside layout 
 - `pub enum SpringSupply { Aquifer, Atmosphere, Core }` and
   `pub struct SpringSpec { pub at: (u32, u32, u32), pub rate_m3_s: f64, pub supply: SpringSupply }`.
   - `World::set_spring(&mut self, spec: Option<SpringSpec>) -> anyhow::Result<()>` validates the cell and the supply.
-    `Atmosphere` needs `closed_water_budget`, and `Core` needs the map's `core` section enabled; otherwise the call is
-    refused by name. It sets `spring_cell`, `reentry_m3_per_s` and `reentry_from_aquifer`. It acts live.
+    `Atmosphere` needs `closed_water_budget`; otherwise the call is refused by name. It sets `spring_cell`,
+    `reentry_m3_per_s` and `reentry_from_aquifer`, and `core.enabled`. It acts live.
+    - *Changed by MAP-WATER:* every resolved config carries a `core` section, on by default (`Core::default`), and
+      the Core acts only on an aquifer-fed stream (`water.rs` `reentry_deliver`). So `core.enabled` **is** the
+      supply switch: `core` turns it on, `aquifer` turns it off, `atmosphere` leaves it. `Core` is never refused for
+      a missing section; refusing it would leave every default map unable to choose `aquifer`.
   - `World::spring_report(&self) -> Option<SpringReport>`, where
     `SpringReport { at, rate_m3_s, supply, supply_left_m3, floor_head_m, seep_m3_s, stream_m3_s }`, is read-only.
     `supply_left_m3` is the store less its floor: the aquifer above `reentry_floor_head_m`, the atmosphere above
@@ -65,7 +69,8 @@ Nothing the user sees here picks a look. Every look and placement inside layout 
     is still left goes into the aquifer with `ChargeAquifer`.
   - Each negative pour is a `ChargeAquifer` withdrawal, capped by the aquifer.
   - `short_m3` is any withdrawal the aquifer could not cover, and it becomes a check error.
-  - The total changes by exactly `net_m3 − short_m3`.
+  - The total changes by exactly `net_m3 + short_m3` (*corrected by MAP-WATER*: `short_m3` is the positive,
+    uncovered part of a negative pour, which never left; `net − short` had the sign wrong).
 - Map file additions are in §4.
 
 ### Sim (`crates/cubarium-voxel-sim`)
@@ -117,7 +122,7 @@ Nothing the user sees here picks a look. Every look and placement inside layout 
 |---|---|---|---|
 | `map_add_water(spec: Dictionary) -> int` | `Session::map_add_water(&Value) -> u64` | `{}` (reserved: `water_every?`) | `{ok, water}`. Refusals: `map_wet` (already has water: use Rebuild), `map_none`, `map_busy`. Progress: op `"add_water"`, labels `"Charging the stores"`, `"Settling the water"`, `"The opening pour"` |
 | `map_rebuild_water() -> int` | `map_rebuild_water() -> u64` | — | `{ok, water, applied: {added_m3, withdrawn_m3, short_m3}}`. Steps: drain a copy, run W, run `apply_authored`, swap in on success. The editor world's layers come back empty (LIFE re-applies them, §2). Op `"rebuild_water"` |
-| `map_edit(cmd: Dictionary) -> int` | `map_edit(&Value) -> u64`, a dispatcher in `map_session.rs` that runs at a loop command point | the ops below | per op |
+| `map_edit(cmd: Dictionary) -> int` | `map_edit(&Value) -> u64`, a dispatcher in `map_session.rs` (`Loop::map_edit`) that runs at a loop command point, sent as `ToSim::MapEdit(Value, Sender)` | the ops below | per op |
 
 `map_edit` ops (WATER):
 
@@ -188,6 +193,24 @@ the job id. It never waits on the job. The bar (≤ 20 ms quiet tick, ≤ 50 ms 
 - `W#` changes on a declaration and not on a tick.
 - A session test that `water_run` advances the world tick while the fauna/flora clocks and body counts stay put.
 - The two workspace checks, and `design/parameters.md` regenerated for the new rows.
+
+### What MAP-WATER built beyond the lines above (for LIFE and UI)
+
+- `map_session::take_snapshot(&to_sim) -> Result<EditorSnapshot, String>` is the worker-side call. `EditorSnapshot`
+  also carries `stage` (the water stage at the snapshot; `map_save` writes `water.bin` only at `live`).
+- `MapJob`, `MapJob::progress` and `Session::begin_map` are crate-visible, and `Editor`'s fields are `pub(crate)`,
+  for the sibling session modules. `Editor.exec` keeps the run parameters `install_editor_world` installs with.
+- `Loop::map_edit` dispatches on `op`: the WATER ops go to `map_water`, and LIFE's arm goes beside them.
+- The hose and the session's books refresh are `[world.map_editor] hose_m3_s` and `books_refresh_ms` (registry
+  rows). `save_map` leaves that section out of `map.json` at its default, so a dry, lifeless map stays 1a-readable.
+- Add water also replays the authored water (a `keep_water` map's pours), as Rebuild does.
+- `drain` falls back to the wet run under `at` when `at` itself is dry (a pick on the water's surface).
+- Water edits are refused `map_busy` while Add water, Rebuild, Populate or a terrain operation works, not during
+  a save.
+- `found_map`'s water branch places life directly on the loaded or rebuilt water (`place_life`), without the
+  founding loop's structural and lake gates; the 1a path (no water intent) is unchanged.
+- New core API: `map::{load_water_why, load_meta, drained_with}`, `MapMeta::{water_key, refresh_keys}`,
+  `Declarations::of`, `World::spring_supply`.
 
 ## 2. MAP-LIFE (sim + session, opus-high)
 
@@ -354,7 +377,8 @@ shots run captures the Water, Life and Checks tabs as labelled PNG sheets.
   - `load_map` is unchanged, and returns dry. New: `load_water(dir, &MapMeta, &World) -> Result<Option<World>>`.
 - **`water.bin`** (optional). `map.json` names it: `water_bin: {encoding: "postcard-zstd-water-v1", digest (SHA-256
   of the file), terrain_digest, water_digest, tick}`. The content is
-  `WaterState {schema: 1, free: [(cell index u32, f64)] sparse, soil (pore buckets), aquifer_m3, reservoir_m3,
+  `WaterState {schema: 1, free: [(cell index u32, f64)] sparse, soil (pore buckets), pipe_flow (the virtual pipes'
+  saved discharges, added by MAP-WATER: they are world state), aquifer_m3, reservoir_m3,
   atmosphere_m3, cloud_m3, outlet_open, weather, ledger, tick}`. It is ignored, and W is rebuilt from intent keeping the
   total, when the digest, either key or the decode fails. It needs no capability, because an older reader skips the
   file.
@@ -408,7 +432,7 @@ A 1a map (no intent, no `water.bin`) loads as stage `dry` and mode `none`, with 
 | `cubarium-session/src/map_water.rs` | all | — | — |
 | `cubarium-session/src/{map_life,map_checks}.rs` | — | all | — |
 | `cubarium-session/src/map_session.rs` | `Editor` water fields, `Revisions`, `EditorSnapshot`, the `map_edit` dispatcher, save/load, `keep_water`; removes `Current.world` | adds `Editor.life`/`Editor.checks` (one field each), its dispatcher arm, and its `map_state` keys | — |
-| `cubarium-session/src/session.rs` | `ToSim::{MapWater, EditorSnapshot}` arms, the period's editor step | `ToSim::MapLife` arm | — |
+| `cubarium-session/src/session.rs` | `ToSim::{MapWater, MapEdit, EditorSnapshot}` arms, the period's editor step | `ToSim::MapLife` arm (or an arm in `Loop::map_edit`) | — |
 | `cubarium-godot/src/lib.rs` | a block after `map_list`: `// --- Map water` | the next block: `// --- Map life and checks` | — |
 | `crates/cubarium/examples/map_water_cost.rs` | all | — | — |
 | `game/ui/map_editor*.gd/.tscn`, `game/tests/map_session_fake.gd`, `map_editor_test.gd`, `map_editor_shots.gd`, the `game/README.md` map API table (copied from this page) | — | — | all |

@@ -226,6 +226,10 @@ pub struct Config {
     /// `[world.founding]` ([`crate::poured::Founding`], FOUNDING-FAST-B): poured from the
     /// geometry (the default) or stepped through the opening shower and the lake's rest.
     pub founding: crate::poured::Founding,
+    /// **The map editor's water tools** (`[world.map_editor]`, map editor checkpoint 2):
+    /// session settings a map carries in its resolved config. A map's `map.json` leaves the
+    /// default out (`crate::map::save_map`), so a checkpoint 1a reader still reads it.
+    pub map_editor: MapEditor,
     /// **Lakes standing above the water table** (`[[world.raised_lakes]]`, RAISED-LAKES): each
     /// founded full to its own level and kept by its bed and its feed ([`crate::raised`]).
     /// Written by a generator ([`crate::World::declare_raised_lake`]) or a hand-built world's
@@ -442,6 +446,36 @@ impl Default for WaterSleep {
     }
 }
 
+/// **The map editor's water tools** (`[world.map_editor]`, map editor 2 contract §1, §6
+/// item 4): the hose's default rate, which the editor offers a few multiples of, and how
+/// often the books are refreshed while the water runs. Execution and authoring settings,
+/// never a water rule.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapEditor {
+    /// The hose's default rate, m³ of water per second of pouring.
+    pub hose_m3_s: f64,
+    /// How often the books (every store and the ledger's residual) are refreshed while the
+    /// editor's water runs, milliseconds. They are refreshed after every authoring action
+    /// whatever this says.
+    pub books_refresh_ms: f64,
+}
+
+impl Default for MapEditor {
+    fn default() -> Self {
+        Self {
+            hose_m3_s: 0.05,
+            books_refresh_ms: 1000.0,
+        }
+    }
+}
+
+impl MapEditor {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl Default for Config {
     fn default() -> Config {
         Config {
@@ -487,6 +521,7 @@ impl Default for Config {
             materials: crate::material::Materials::DEFAULT,
             rock_founding: crate::hydrate::RockFounding::default(),
             founding: crate::poured::Founding::default(),
+            map_editor: MapEditor::default(),
             raised_lakes: Vec::new(),
             landform: Landform::Ridge,
         }

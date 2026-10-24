@@ -804,6 +804,21 @@ impl Sim {
         }
     }
 
+    /// **One water-and-weather tick** (map editor 2 contract §1): exactly
+    /// [`cubarium_voxel::water::step`] then `advance_tick` on the Sim's world, at the Sim's
+    /// water thread count — rain, weather, evaporation, the substeps, the drain, the table,
+    /// the spring and the outlet. No plant, animal or colony system runs and the animal
+    /// layer is not reconciled. Any [`LaggedWorld`] read copy is dropped, so an overlapped
+    /// tick after this can never read a stale copy (the next one makes a fresh copy).
+    pub fn step_water(&mut self) {
+        let ecs = self.fauna.ecs_mut();
+        ecs.remove_resource::<LaggedWorld>();
+        let threads = water_threads(ecs.resource::<SimConfig>(), ecs.get_resource::<WaterPool>());
+        let world = &mut ecs.resource_mut::<VoxelWorld>().into_inner().0;
+        water::step(world, threads);
+        world.advance_tick();
+    }
+
     /// Force one **static arena** tick whatever the mode: no `Begin`, `Water` or `Flora`
     /// leg, just the fauna leg and the clock. This is the static schedule's own system
     /// (the split fauna tick, `add_fauna_split`, with the arena's [`SenseField`]

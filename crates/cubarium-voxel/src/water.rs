@@ -3321,6 +3321,18 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
             world.ledger.user_in += got;
             got
         }
+        Command::RemoveWater { x, y, z, volume_m3 } => {
+            if !volume_m3.is_finite() || volume_m3 < 0.0 {
+                return 0.0;
+            }
+            if y >= world.config.height || z >= world.config.depth {
+                return 0.0;
+            }
+            let i = world.config.index(x, y, z);
+            let got = take_free(world, i, volume_m3);
+            world.ledger.user_in -= got;
+            -got
+        }
         Command::WithdrawPore { x, y, z, volume_m3 } => {
             if !volume_m3.is_finite() || volume_m3 < 0.0 {
                 return 0.0;

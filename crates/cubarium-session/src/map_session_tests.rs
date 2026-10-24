@@ -160,7 +160,7 @@ fn map_list_reads_metadata_even_when_terrain_is_missing() {
         scratch.map(),
         &p.world,
         &MapMeta::new("metadata only", &p.world),
-        None,
+        None, None,
     )
     .unwrap();
     std::fs::remove_file(scratch.map().join("terrain.bin")).unwrap();
@@ -185,7 +185,7 @@ fn founding_fixture(scratch: &Scratch) -> (World, WorldSpec) {
     config.climate.opening_min_s = 1.0;
     config.founding.water_preroll = cubarium_voxel::WaterPreroll::Direct;
     let world = World::dry(config).unwrap();
-    map::save_map(scratch.map(), &world, &MapMeta::new("Named garden", &world), Some(b"thumbnail")).unwrap();
+    map::save_map(scratch.map(), &world, &MapMeta::new("Named garden", &world), Some(b"thumbnail"), None).unwrap();
     // Placement tests use explicit counts, so tuning a lineage cannot break the fixture.
     let spec = WorldSpec {
         sets: Founder::ALL.iter().map(|f| format!("fauna.founders.{}.founding_count=0", f.name())).collect(),
@@ -308,7 +308,7 @@ fn map_refusals_name_bad_size_preset_kind_path_capability_and_missing_map() {
         scratch.map(),
         &p.world,
         &MapMeta::new("capability", &p.world),
-        None,
+        None, None,
     )
     .unwrap();
     let path = scratch.map().join("map.json");

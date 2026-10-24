@@ -324,7 +324,7 @@ fn run(cli: Cli) -> Result<()> {
                     spec.terrain.clone().unwrap_or_else(|| "config".into())
                 });
                 meta.provenance.config_path = spec.config.map(|p| p.display().to_string());
-                cubarium_voxel::map::save_map(&out, &world, &meta, None)?;
+                cubarium_voxel::map::save_map(&out, &world, &meta, None, None)?;
                 println!("{}", serde_json::to_string_pretty(&cubarium_voxel::map::read_info(out)?)?);
                 Ok(())
             }
