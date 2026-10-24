@@ -384,6 +384,10 @@ pub struct Tracker {
     free: Vec<u8>,
     pore: Vec<u8>,
     terrain_version: u64,
+    /// The runtime identity of the world `material` was last brought up to
+    /// ([`cubarium_voxel::VoxelView::terrain_cache_key`]): the terrain change record is
+    /// trusted only for the same world.
+    world_id: Option<u64>,
     wet_before: Vec<usize>,
     wet_now: Vec<usize>,
     dirty_bits: Vec<u64>,
@@ -421,6 +425,7 @@ impl Tracker {
             free,
             pore,
             terrain_version: view.terrain_version,
+            world_id: view.terrain_cache_key().map(|k| k.0),
             wet_before,
             wet_now: Vec::new(),
             dirty_bits: vec![0; chunks.div_ceil(64)],
@@ -550,16 +555,41 @@ impl Tracker {
     /// Find what moved in `world` since the last update and mark its chunks.
     pub fn update(&mut self, world: &World) {
         let view = world.view();
-        // The terrain: only when a material change was committed.
+        // The terrain: only when a material change was committed, and then only the cells
+        // the world's change record lists since the version last seen (WET-STROKE: a stroke
+        // of a few hundred cells compared every cell of a 512² world, ~11 ms). A record that
+        // cannot list them all — another world, a decoded one, edits past its ring — and the
+        // whole grid is compared as before.
         if view.terrain_version != self.terrain_version {
-            self.terrain_version = view.terrain_version;
-            for i in 0..self.material.len() {
-                let m = view.material[i] as u8;
-                if m != self.material[i] {
-                    self.material[i] = m;
-                    self.mark_cell(i);
+            let id = view.terrain_cache_key().map(|k| k.0);
+            let listed = (id.is_some() && id == self.world_id && view.material.len() == self.material.len())
+                .then(|| view.terrain_changes_since(self.terrain_version))
+                .flatten();
+            match listed {
+                Some(edits) => {
+                    for e in edits {
+                        // The material now, not the edit's: a cell edited in two batches
+                        // is listed twice.
+                        let i = e.cell as usize;
+                        let m = view.material[i] as u8;
+                        if m != self.material[i] {
+                            self.material[i] = m;
+                            self.mark_cell(i);
+                        }
+                    }
+                }
+                None => {
+                    for i in 0..self.material.len() {
+                        let m = view.material[i] as u8;
+                        if m != self.material[i] {
+                            self.material[i] = m;
+                            self.mark_cell(i);
+                        }
+                    }
                 }
             }
+            self.terrain_version = view.terrain_version;
+            self.world_id = id;
         }
         // Free water: the cells wet now and the cells that were.
         let mut now = std::mem::take(&mut self.wet_now);
@@ -582,7 +612,11 @@ impl Tracker {
             self.wet_before = before;
         }
         self.wet_now = std::mem::replace(&mut self.wet_before, now);
-        // Pore water: this update's share of the sweep, compared a slice at a time.
+        // Pore water: this update's share of the sweep, compared a slice at a time. A cell
+        // of a material with no pore space is in no soil run and reads 0 (`Soil::fill`);
+        // it is read as 0 without asking the buckets (WET-STROKE: the lookup in every cell
+        // was most of the quiet feed at 512², ~28 ms of it against ~10 ms with the skip).
+        let mats = &view.config.materials;
         let n = self.pore.len();
         let share = n.div_ceil(self.config.pore_sweep.max(1) as usize).max(1);
         let mut left = share.min(n);
@@ -591,7 +625,7 @@ impl Tracker {
             let len = left.min(n - start);
             let mut i = start;
             while i < start + len {
-                let b = pore_byte(view.pore(i));
+                let b = if mats.pore_capacity(view.material[i]) > 0.0 { pore_byte(view.pore(i)) } else { 0 };
                 if b != self.pore[i] {
                     self.pore[i] = b;
                     self.mark_cell(i);

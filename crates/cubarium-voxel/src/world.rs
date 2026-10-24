@@ -2724,6 +2724,10 @@ mod default_threads_tests {
 #[path = "world_record_tests.rs"]
 mod record_tests;
 
+#[cfg(test)]
+#[path = "wet_stroke_tests.rs"]
+mod wet_stroke_tests;
+
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for World {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
