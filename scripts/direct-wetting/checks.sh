@@ -13,7 +13,7 @@ check() {
 }
 check workspace cargo check --workspace --all-targets
 check rtx cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets
-check poured cargo nextest run -p cubarium-voxel -E 'test(/poured::/)'
+check poured cargo nextest run -p cubarium-voxel -E 'test(/poured::|direct_wetting/)'
 check founding cargo nextest run -p cubarium-voxel-sim -E 'test(/direct_founding_settles_once/)'
 (( failed == 0 )) || exit 1
 printf 'both checks and both focused test filters passed\n' > "$out/DONE"

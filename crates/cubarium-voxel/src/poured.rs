@@ -114,7 +114,7 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
     let list = basins(world);
     let perched = |b: &Basin| b.spill_y < h;
 
-    // No perched water is drained to the aquifer here, though much of what `hydrate`
+    // Soil perched over rock keeps its water here, though much of what `hydrate`
     // shares into perched and roofed basins drains within minutes: measured on `terrarium`
     // seed 1, emptying every soil-floored basin into the aquifer founded with 0.3 m³ in the
     // roofed basins against the stepped pre-roll's 8.5 (soil over rock holds a pool once it
@@ -175,9 +175,9 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
     // shower's depth, and what its ground does not keep runs off over the faces below it
     // until the ground keeps it, a perched basin catches it, or it reaches the lake
     // ([`route_shower`]). Then each perched basin's water, what it stood with plus the rain
-    // on its sky catchment, first fills the soil runs perched under its wetted floor and stands on them
-    // with the rest ([`seep_basin`]): soil over rock holds a pool once it is wet. All of
-    // the rain comes out of the sky store, scaled down together when the sky cannot pay.
+    // routed into it, first wets its floor's soil runs ([`seep_basin`]): soil over rock
+    // holds a pool once saturated; draining soil keeps field capacity and recharges the
+    // rest. All rain comes out of the sky store, scaled down together when the sky cannot pay.
     let mut poured_m3 = 0.0;
     let mut basins_poured = 0;
     let mut ground_time = std::time::Duration::ZERO;
@@ -185,9 +185,8 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
         let ground_started = std::time::Instant::now();
         let depth = opening_rain_depth_m(world);
         let routed = route_shower(world, &basin_of, lake_top_y, depth);
-        // A basin's rain is what falls on its sky catchment (FOUNDING-FAST-B's rule: the
-        // routing stops at its rim, so nothing is counted twice).
-        let catch = |k: usize| list[k].sky_catchment as f64 * c.cell_area() * depth;
+        // The routing includes both rain on the basin and runoff that reaches it, once.
+        let catch = |k: usize| routed.basins.get(&(k as u32)).copied().unwrap_or(0.0);
         let plans: Vec<(usize, BasinFloor)> = (0..list.len())
             .filter(|&k| perched(&list[k]) && !lakeside(&list[k]))
             .map(|k| (k, basin_floor(world, &list[k])))
@@ -291,6 +290,7 @@ pub fn pour(world: &mut World, rain: bool, faces: &[(u32, u32, u32)]) -> Poured 
 #[derive(Default)]
 struct Routed {
     ground: Vec<(usize, f64, bool)>,
+    basins: FxHashMap<u32, f64>,
 }
 impl Routed {
     fn ground_m3(&self) -> f64 {
@@ -392,8 +392,8 @@ fn soak(world: &mut World, i: usize, amount: f64, perched: bool) -> (f64, f64) {
 /// shower's depth; on a flat the water is kept first where it landed, then spreads from
 /// there, nearest first, into the rest of the flat's room ([`soil_room`]); what the whole
 /// flat cannot keep leaves over its edges in equal shares. The routing stops in a perched
-/// basin (its own sky-catchment rule pays its rain, [`pour`]) and at the lake (under
-/// `lake_top_y`); there, and in a hollow no perched basin holds, nothing more is kept, so
+/// basin (its full inflow is paid by [`pour`]) and at the lake (under
+/// `lake_top_y`); at the lake, and in a hollow no perched basin holds, nothing more is kept, so
 /// it stays aloft (the stepped founding sends it out of the outlet back to the sky).
 /// Nothing is placed: the caller scales a thin sky over all of it first.
 fn route_shower(
@@ -469,13 +469,6 @@ fn route_shower(
         }
         flats.push(members);
     }
-    // Where the routing stops: inside a perched basin (whose own rule pays its catchment's
-    // rain, [`pour`]) and under the lake.
-    let stops = |members: &[u32]| -> bool {
-        let y = (faces[members[0] as usize] / plane) as u32;
-        members.iter().any(|&m| basin_of.contains_key(&(faces[m as usize] + plane)))
-            || lake_top_y.is_some_and(|t| y + 1 < t)
-    };
     let mut entry = vec![0.0f64; n];
     for (s, &i) in faces.iter().enumerate() {
         if top[i % plane] == i {
@@ -494,7 +487,12 @@ fn route_shower(
         if !(inflow > 0.0) {
             continue;
         }
-        if stops(members) {
+        let y = (faces[members[0] as usize] / plane) as u32;
+        if lake_top_y.is_some_and(|t| y + 1 < t) {
+            continue;
+        }
+        if let Some(&basin) = members.iter().find_map(|&m| basin_of.get(&(faces[m as usize] + plane))) {
+            *routed.basins.entry(basin).or_default() += inflow;
             continue;
         }
         // Kept where it lands, then spread nearest first from where it landed.
@@ -567,11 +565,11 @@ fn route_shower(
     routed
 }
 
-/// A perched basin's floor: per cell of it on soil perched under the basin (lowest basin
-/// cell of its column), that run's room to saturation; the water standing in it now, and
-/// how much more the basin and those runs together hold.
+/// A basin's soil floor: each run's room (saturation when perched, field capacity when
+/// draining) and whether it is perched; standing water and total room. A draining run
+/// passes excess to the aquifer, so the basin's receiving room is unbounded.
 struct BasinFloor {
-    seep: Vec<(usize, f64)>,
+    seep: Vec<(usize, f64, bool)>,
     held_m3: f64,
     room_m3: f64,
 }
@@ -588,24 +586,27 @@ fn basin_floor(world: &World, b: &Basin) -> BasinFloor {
         if i < plane || !world.material[i - plane].is_solid() {
             continue;
         }
-        if let Some((rows, true)) = soil_run(world, i - plane) {
-            let room: f64 = rows.iter().map(|&r| (1.0 - view.pore(r)).max(0.0) * per_row).sum();
-            if room > 0.0 {
-                seep.push((i, room));
+        if let Some((rows, perched)) = soil_run(world, i - plane) {
+            let target = if perched { 1.0 } else { mats.field_capacity(crate::Material::Soil) };
+            let room: f64 = rows.iter().map(|&r| (target - view.pore(r)).max(0.0) * per_row).sum();
+            if room > 0.0 || !perched {
+                seep.push((i, room, perched));
             }
         }
     }
     let held_m3 = b.cells.iter().map(|&i| world.free[i]).sum::<f64>() * vol;
     let free_room = b.cells.iter().map(|&i| (1.0 - world.free[i]).max(0.0)).sum::<f64>() * vol;
-    let room_m3 = free_room + seep.iter().map(|s| s.1).sum::<f64>();
+    let room_m3 =
+        if seep.iter().any(|s| !s.2) { f64::INFINITY } else { free_room + seep.iter().map(|s| s.1).sum::<f64>() };
     BasinFloor { seep, held_m3, room_m3 }
 }
 
-/// **A pool on perched soil** (DIRECT-WETTING-2): basin `b`'s water — what stood in it
-/// plus `add` — rises from its floor a level at a time, and every soil run perched under a
-/// level's cells is filled to saturation ([`soak`]) before the water stands on that level;
-/// the last level reached is part filled evenly. The live world does the same thing in
-/// minutes (water on soil infiltrates, drains to the run's rock floor and perches; the pool
+/// **A pool on soil**: basin `b`'s water — what stood in it plus `add` — rises from its
+/// floor a level at a time, filling perched soil runs to saturation ([`soak`]) before
+/// water stands on that level.
+/// Draining runs fill to field capacity and pass any excess to the aquifer, leaving no
+/// water standing on that level. The last level reached is part filled evenly. The live
+/// world does the same thing in minutes (water infiltrates, drains to rock and perches; the pool
 /// stands once the soil under it is full). What was standing moves into the soil, which
 /// the books do not see; only `add` is new water. Returns the part of `add` placed.
 fn seep_basin(world: &mut World, b: &Basin, floor: &BasinFloor, add: f64) -> f64 {
@@ -615,7 +616,8 @@ fn seep_basin(world: &mut World, b: &Basin, floor: &BasinFloor, add: f64) -> f64
     for &i in &b.cells {
         world.free[i] = 0.0;
     }
-    let seep: FxHashMap<usize, f64> = floor.seep.iter().copied().collect();
+    let seep: FxHashMap<usize, (f64, bool)> =
+        floor.seep.iter().map(|&(i, room, perched)| (i, (room, perched))).collect();
     let mut cells = b.cells.clone();
     cells.sort_by_key(|&i| (c.coords(i).1, i));
     let plane = c.width as usize * c.depth as usize;
@@ -624,13 +626,19 @@ fn seep_basin(world: &mut World, b: &Basin, floor: &BasinFloor, add: f64) -> f64
         let y = c.coords(cells[k]).1;
         let end = cells[k..].iter().position(|&i| c.coords(i).1 != y).map_or(cells.len(), |n| k + n);
         let level = &cells[k..end];
-        let soil: f64 = level.iter().filter_map(|i| seep.get(i)).sum();
+        let soil: f64 = level.iter().filter_map(|i| seep.get(i)).map(|s| s.0).sum();
         let share = if soil > 0.0 { (water / soil).min(1.0) } else { 1.0 };
         for &i in level {
-            if let Some(&room) = seep.get(&i) {
-                let (kept, _) = soak(world, i - plane, room * share, true);
-                water -= kept;
+            if let Some(&(room, perched)) = seep.get(&i) {
+                let (kept, recharge) = soak(world, i - plane, room * share, perched);
+                world.aquifer_m3 += recharge;
+                water -= kept + recharge;
             }
+        }
+        if level.iter().any(|i| seep.get(i).is_some_and(|s| !s.1)) {
+            world.aquifer_m3 += water.max(0.0);
+            water = 0.0;
+            break;
         }
         let room = level.len() as f64 * vol;
         let fill = (water.max(0.0) / room).min(1.0);
@@ -1162,6 +1170,44 @@ mod tests {
 
     fn free(w: &World, x: i64, y: u32, z: u32) -> f64 {
         w.view().free_at(x, y, z)
+    }
+
+    #[test]
+    fn a_draining_basin_recharges_everything_beyond_its_floors_field_capacity() {
+        let mut w = two_bowls();
+        for x in 3..=5 {
+            for z in 0..2 {
+                w.apply(Command::SetMaterial { x, y: 0, z, material: Material::Bedrock });
+                for y in 1..=3 {
+                    w.apply(Command::SetMaterial { x, y, z, material: Material::Soil });
+                }
+            }
+        }
+        let b = basins(&w).into_iter().find(|b| b.cells.contains(&w.config().index(4, 4, 0))).unwrap();
+        let vol = w.config().voxel_volume();
+        let fc = w.config().materials.field_capacity(Material::Soil);
+        let floor = basin_floor(&w, &b);
+        let room = floor.seep.iter().map(|s| s.1).sum::<f64>();
+        assert!(room > 0.0 && floor.seep.iter().all(|s| !s.2));
+        let budget = room + b.cells.len() as f64 * vol;
+        let total = w.view().total_water_m3();
+        let aquifer = w.aquifer_m3;
+        assert!((seep_basin(&mut w, &b, &floor, budget) - budget).abs() < 1e-12);
+        assert!(b.cells.iter().all(|&i| w.free[i] == 0.0));
+        for x in 3..=5 {
+            for z in 0..2 {
+                for y in 1..=3 {
+                    assert!((w.view().pore_at(x, y, z) - fc).abs() < 1e-12);
+                }
+            }
+        }
+        assert!((w.aquifer_m3 - aquifer - (budget - room)).abs() < 1e-12);
+        assert!((w.view().total_water_m3() - total - budget).abs() < 1e-12);
+        // Already-wet draining soil must keep draining, even with no remaining pore room.
+        let floor = basin_floor(&w, &b);
+        assert!((seep_basin(&mut w, &b, &floor, budget) - budget).abs() < 1e-12);
+        assert!(b.cells.iter().all(|&i| w.free[i] == 0.0));
+        assert!((w.aquifer_m3 - aquifer - (2.0 * budget - room)).abs() < 1e-12);
     }
 
     /// **The opening shower, poured**: the open bowl stands full to its spill and no

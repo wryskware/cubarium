@@ -19,8 +19,8 @@ a = p.parse_args()
 work = Path(__file__).resolve().parents[2]
 main = Path("/home/wrysk/wryskware/cubarium")
 old = Path("/home/wrysk/.claude/jobs/56b379dc/tmp/reed-habitat")
-root = main / "runs/direct-wetting-2-2026-10-23"
-art = main / "art/gen/runs/direct-wetting-2-2026-10-23"
+root = main / "runs/direct-wetting-3-2026-10-23"
+art = main / "art/gen/runs/direct-wetting-3-2026-10-23"
 sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", a.commit + "^{commit}"], text=True).strip()
 
 
@@ -34,7 +34,7 @@ specs = {}
 for name in ["census", "stills", "parity"]:
     spec = original(name)
     spec.pop("binary", None)
-    spec.update(name=f"direct-wetting-2-{name}-{sha[:8]}", cwd=str(work),
+    spec.update(name=f"direct-wetting-3-{name}-{sha[:8]}", cwd=str(work),
                 out=str(root / name),
                 argv=["bash", str(work / "scripts/direct-wetting/run.sh"), name, sha,
                       "{out}", "{lab}/snaprun.py", "/build/labd"])
@@ -52,7 +52,7 @@ for name in ["census", "stills", "parity"]:
 
 for name, threads, mem in [("checks", 4, 20), ("probe", 4, 20)]:
     spec = copy.deepcopy(specs["census"])
-    spec.update(name=f"direct-wetting-2-{name}-{sha[:8]}", threads=threads, mem_gb=mem,
+    spec.update(name=f"direct-wetting-3-{name}-{sha[:8]}", threads=threads, mem_gb=mem,
                 est_h=1.0, timeout_h=3, out=str(root / name))
     spec["argv"][2] = name
     specs[name] = spec
@@ -60,7 +60,7 @@ for name, threads, mem in [("checks", 4, 20), ("probe", 4, 20)]:
 # The quick lane prevents focused checks waiting behind the census reservation. The
 # build lock still ensures that this package runs at most one cargo invocation at once.
 specs["checks"].update(quick=True, priority=10)
-folder = work / "runs/direct-wetting-2-specs"
+folder = work / "runs/direct-wetting-3-specs"
 folder.mkdir(parents=True, exist_ok=True)
 for name in a.only.split(","):
     spec = specs[name]
