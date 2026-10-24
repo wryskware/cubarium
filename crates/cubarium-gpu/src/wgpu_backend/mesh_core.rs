@@ -1334,6 +1334,25 @@ impl MeshPipelines {
     }
 }
 
+/// Split a dirty axis into in-bounds spans, wrapping at most one lap or clipping.
+fn tile_spans(range: &std::ops::Range<u32>, size: u32, wraps: bool) -> Vec<(u32, u32)> {
+    if size == 0 || range.start >= range.end {
+        return Vec::new();
+    }
+    if !wraps {
+        let (a, b) = (range.start.min(size), range.end.min(size));
+        return if a < b { vec![(a, b)] } else { Vec::new() };
+    }
+    let a = range.start % size;
+    let len = (range.end - range.start).min(size);
+    let first = len.min(size - a);
+    let mut spans = vec![(a, a + first)];
+    if first < len {
+        spans.push((0, len - first));
+    }
+    spans
+}
+
 impl MeshCore {
     /// Meshes for `renderer`'s world, which must have finished a frame; `bricks` are the
     /// render core's ([`super::render_core::RenderCore::bricks`]), which the sun march skips
@@ -1863,34 +1882,27 @@ impl MeshCore {
         let [w, h, d] = self.world;
         let mut chunks = Vec::new();
         for tile in tiles {
-            let (z0, z1) = (tile.z.start.min(d), tile.z.end.min(d));
-            if z0 >= z1 || tile.x.start >= tile.x.end {
-                continue;
-            }
-            let x0 = tile.x.start % w;
-            let len = (tile.x.end - tile.x.start).min(w);
-            let mut spans = vec![(x0, (x0 + len).min(w))];
-            if x0 + len > w {
-                spans.push((0, x0 + len - w));
-            }
-            for (a, b) in spans {
-                let (bytes, row) = read_volume(gpu, &self.volume, [a, 0, z0], [b - a, h, z1 - z0])?;
-                self.solid.load_region([a, 0, z0], [b - a, h, z1 - z0], &bytes, row);
-                // One cell past each side: a neighbour's face may now show or hide.
-                let cd = self.solid.chunk_dims();
-                let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
-                // z one past each side too: clipped to the strip, round the world on a torus.
-                let zs: Vec<u32> = if self.solid.wrap_z() {
-                    (i64::from(z0) - 1..=i64::from(z1)).map(|z| z.rem_euclid(i64::from(d)) as u32 / CHUNK).collect()
-                } else {
-                    (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect()
-                };
-                for &x in &xs {
-                    for &z in &zs {
-                        for y in 0..cd[1] {
-                            let i = self.chunk_index([x, y, z]);
-                            if !chunks.contains(&i) {
-                                chunks.push(i);
+            let xs = tile_spans(&tile.x, w, true);
+            for (z0, z1) in tile_spans(&tile.z, d, self.solid.wrap_z()) {
+                for &(a, b) in &xs {
+                    let (bytes, row) = read_volume(gpu, &self.volume, [a, 0, z0], [b - a, h, z1 - z0])?;
+                    self.solid.load_region([a, 0, z0], [b - a, h, z1 - z0], &bytes, row);
+                    // One cell past each side: a neighbour's face may now show or hide.
+                    let cd = self.solid.chunk_dims();
+                    let xs: Vec<u32> = (i64::from(a) - 1..=i64::from(b)).map(|x| x.rem_euclid(i64::from(w)) as u32 / CHUNK).collect();
+                    // z one past each side too: clipped to the strip, round the world on a torus.
+                    let zs: Vec<u32> = if self.solid.wrap_z() {
+                        (i64::from(z0) - 1..=i64::from(z1)).map(|z| z.rem_euclid(i64::from(d)) as u32 / CHUNK).collect()
+                    } else {
+                        (z0.saturating_sub(1)..=z1.min(d - 1)).map(|z| z / CHUNK).collect()
+                    };
+                    for &x in &xs {
+                        for &z in &zs {
+                            for y in 0..cd[1] {
+                                let i = self.chunk_index([x, y, z]);
+                                if !chunks.contains(&i) {
+                                    chunks.push(i);
+                                }
                             }
                         }
                     }
@@ -2731,6 +2743,23 @@ pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_spans_wrap_or_clip_at_the_axis_seam() {
+        for (range, wrapped, clipped) in [
+            (2..6, vec![(2, 6)], vec![(2, 6)]),
+            (8..12, vec![(8, 10), (0, 2)], vec![(8, 10)]),
+            (18..22, vec![(8, 10), (0, 2)], vec![]),
+            (10..14, vec![(0, 4)], vec![]),
+            (3..33, vec![(3, 10), (0, 3)], vec![(3, 10)]),
+            (4..4, vec![], vec![]),
+            (6..2, vec![], vec![]),
+        ] {
+            assert_eq!(tile_spans(&range, 10, true), wrapped, "wrap {range:?}");
+            assert_eq!(tile_spans(&range, 10, false), clipped, "clip {range:?}");
+        }
+        assert!(tile_spans(&(0..4), 0, true).is_empty());
+    }
 
     fn validate(source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
