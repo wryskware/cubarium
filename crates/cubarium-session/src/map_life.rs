@@ -798,3 +798,7 @@ impl Loop {
 #[cfg(test)]
 #[path = "map_life_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "map_2_indep_tests.rs"]
+mod indep_tests;
