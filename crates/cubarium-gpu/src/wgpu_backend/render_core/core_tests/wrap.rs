@@ -19,6 +19,9 @@ use super::super::{MESH_4X, Primary};
 use super::*;
 use crate::figures::{CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
 
+#[path = "wrap_diagnostic.rs"]
+mod diagnostic;
+
 /// A rig whose renderer is built for a torus (`wrap_z`).
 fn torus_rig() -> Option<Rig> {
     let gpu = match Gpu::open() {
