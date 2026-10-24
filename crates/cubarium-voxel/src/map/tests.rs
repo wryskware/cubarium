@@ -391,3 +391,19 @@ fn authored_water_changes_the_total_by_net_plus_the_uncovered_withdrawal() {
     let want = w0.view().total_water_m3() + big.net_m3 + got.short_m3;
     assert!((after - want).abs() < 1e-12, "{after} against {want} ({got:?}, aquifer {aquifer})");
 }
+
+#[test]
+fn hand_around_capability_tracks_the_automatic_entries_combination() {
+    let w = World::empty(config(Topology::Ring));
+    let mut m = MapMeta::new("hand",&w);
+    for mode in ["none","authored","automatic"] {
+        for entries in [false,true] {
+            m.population_intent = Some(serde_json::json!({"version":1,"mode":mode,"plants":if entries { vec![serde_json::json!({"id":1})] } else { vec![] }}));
+            m.refresh_keys(); m.refresh_keys();
+            assert_eq!(m.required_capabilities.iter().filter(|c| c.as_str() == POPULATION_AROUND_CAPABILITY).count(),usize::from(mode == "automatic" && entries));
+        }
+    }
+    // The named capability is the same rejection old readers use for any unknown one.
+    m.required_capabilities.push("population-around-v999".into());
+    assert!(m.validate().unwrap_err().to_string().contains("population-around-v999"));
+}

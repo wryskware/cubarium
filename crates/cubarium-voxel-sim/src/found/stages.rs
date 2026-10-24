@@ -200,6 +200,8 @@ pub enum Population {
     /// Exactly these entries, through the real placement checks; no others are placed
     /// (filling around them is checkpoint 3).
     Authored(Box<super::intent::PopulationIntent>),
+    /// Fixed authored entries plus the automatic table filled around them.
+    Around(Box<super::intent::PopulationIntent>),
 }
 
 impl Population {
@@ -219,6 +221,7 @@ impl Population {
         }
         Ok(match intent.mode {
             super::intent::Mode::None => Population::None,
+            super::intent::Mode::Automatic if intent.has_entries() => Population::Around(Box::new(intent)),
             super::intent::Mode::Automatic => Population::Automatic,
             super::intent::Mode::Authored => Population::Authored(Box::new(intent)),
         })
@@ -271,7 +274,7 @@ pub fn place_life_judged(
 ) -> TerrainFounding {
     let seed = world.config().seed;
     match population {
-        Population::Automatic => {}
+        Population::Automatic | Population::Around(_) => {}
         Population::None => {
             let (flora, fauna) = layers.layers();
             return TerrainFounding::Founded(Box::new(FoundedTerrain {
@@ -282,6 +285,7 @@ pub fn place_life_judged(
                 seed,
                 placement_seed: seed,
                 refused: Vec::new(),
+                placed: super::intent::Placed::default(),
             }));
         }
         Population::Authored(intent) => return place_authored(world, intent, layers, watcher),
@@ -295,7 +299,7 @@ pub fn place_life_judged(
     };
     let clock = habitat::FoundingClock::new(watcher);
     clock.attempt(0, tries.max(1), seed);
-    let Some((batch, accepted, rejection, attempts)) = super::place_settled(
+    let Some((batch, accepted, rejection, attempts)) = super::place_settled_around(
         world,
         seed,
         layers,
@@ -304,6 +308,7 @@ pub fn place_life_judged(
         pre,
         &clock,
         &accept,
+        match population { Population::Around(i) => Some(i.as_ref()), _ => None },
     ) else {
         return TerrainFounding::Cancelled;
     };
@@ -323,7 +328,7 @@ fn place_authored(
     let Ok(applied) = super::intent::apply(world.clone(), layers, intent, watcher) else {
         return TerrainFounding::Cancelled;
     };
-    let super::intent::Applied { world, flora, fauna, refused, .. } = applied;
+    let super::intent::Applied { world, flora, fauna, refused, ids, approximate } = applied;
     let mut seeded = habitat::Seeded {
         stands: flora.view().stands.len(),
         ..habitat::Seeded::default()
@@ -345,6 +350,7 @@ fn place_authored(
         seed,
         placement_seed: seed,
         refused: refused.iter().map(|r| format!("{} {}: {}", r.kind, r.id, r.reason)).collect(),
+        placed: super::intent::Placed { ids, refused, approximate },
     }))
 }
 

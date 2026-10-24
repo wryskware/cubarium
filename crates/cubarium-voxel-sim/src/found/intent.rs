@@ -147,7 +147,7 @@ pub struct Extra {
 }
 
 /// One authored entry, addressed by its stable editor ID.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Entry { Plant(PlantEntry), Animal(AnimalEntry), Den(DenEntry), Cover(CoverEntry), Extra(Extra) }
 impl Entry {
     pub fn id(&self) -> u64 {
@@ -223,6 +223,13 @@ pub struct EntryCounts {
 
 impl PopulationIntent {
     /// Look up an entry without changing the intent.
+    pub fn all(&self) -> Vec<Entry> {
+        self.plants.iter().cloned().map(Entry::Plant)
+            .chain(self.cover.iter().cloned().map(Entry::Cover))
+            .chain(self.dens.iter().cloned().map(Entry::Den))
+            .chain(self.animals.iter().cloned().map(Entry::Animal))
+            .chain(self.extras.iter().cloned().map(Entry::Extra)).collect()
+    }
     pub fn get(&self, id: u64) -> Option<Entry> {
         if let Some(e) = self.plants.iter().find(|e| e.id == id) { return Some(Entry::Plant(e.clone())); }
         if let Some(e) = self.animals.iter().find(|e| e.id == id) { return Some(Entry::Animal(e.clone())); }
@@ -313,6 +320,7 @@ fn site([x, y, z]: [u32; 3]) -> Site {
 /// caller knows them). Reads only.
 pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) -> Frozen {
     let _ = world;
+    let mut ids = BTreeMap::new();
     *next_id = (*next_id).max(1);
     let mut take = || {
         let id = *next_id;
@@ -326,6 +334,7 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
     for p in fauna.packs() {
         let id = take();
         packs.insert(p.id, id);
+        ids.insert(id, RuntimeId::Pack(p.id));
         out.dens.push(DenEntry { id, lineage: p.lineage.name().into(), face: face(p.den) });
     }
     for a in fv.animals {
@@ -352,8 +361,10 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
         };
         let cap = core.reserve_of(a.body);
         let fullness = (cap > 0.0).then(|| a.reserve / cap).filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+        let id = take();
+        ids.insert(id, RuntimeId::Animal(a.id));
         out.animals.push(AnimalEntry {
-            id: take(),
+            id,
             lineage: founder.name().into(),
             stage,
             at,
@@ -364,8 +375,10 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
     }
     for c in fv.clutches {
         for _ in 0..c.count {
+            let id = take();
+            ids.insert(id, RuntimeId::Eggs(c.site));
             out.animals.push(AnimalEntry {
-                id: take(),
+                id,
                 lineage: c.lineage.name().into(),
                 stage: AnimalStage::Egg,
                 at: AnimalAt::Face(face(c.site)),
@@ -378,8 +391,10 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
     let flv = flora.view();
     for s in flv.stands {
         let wood_max = flv.config.species(s.species).wood_max;
+        let id = take();
+        ids.insert(id, RuntimeId::Plant(s.id));
         out.plants.push(PlantEntry {
-            id: take(),
+            id,
             species: s.species.name().into(),
             face: face(s.site),
             stage: if s.profile_stage >= 1 { PlantStage::Mature } else { PlantStage::Seedling },
@@ -397,8 +412,10 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
         }
     }
     for ((sp, bits), faces) in patches {
+        let id = take();
+        ids.insert(id, RuntimeId::Cover(Vec::new()));
         out.cover.push(CoverEntry {
-            id: take(),
+            id,
             species: Species::ALL[sp].name().into(),
             faces,
             amount: f64::from_bits(bits),
@@ -460,27 +477,60 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
         }
     }
     out.next_id = *next_id;
-    Frozen { intent: out, ids: BTreeMap::new() }
+    Frozen { intent: out, ids }
 }
 
 /// Frozen intent and its runtime mapping (mapping supplied by MAP-HAND).
 pub struct Frozen { pub intent: PopulationIntent, pub ids: BTreeMap<u64, RuntimeId> }
 
-pub fn freeze_around(_world: &World, _flora: &Flora, _fauna: &Fauna, _fixed: &PopulationIntent,
-    _fixed_ids: &BTreeMap<u64, RuntimeId>, _next_id: &mut u64) -> Frozen {
-    Frozen { intent: PopulationIntent::default(), ids: BTreeMap::new() }
+pub fn freeze_around(world: &World, flora: &Flora, fauna: &Fauna, fixed: &PopulationIntent,
+    fixed_ids: &BTreeMap<u64, RuntimeId>, next_id: &mut u64) -> Frozen {
+    *next_id = (*next_id).max(fixed.next_id);
+    let frozen = freeze(world, flora, fauna, next_id);
+    let mut out = fixed.clone();
+    out.mode = Mode::Authored;
+    out.next_id = *next_id;
+    // Refusals are authored too. Keep them even though they have no runtime mapping.
+    let mut ids = fixed_ids.clone();
+    let mut remap = BTreeMap::new();
+    let mut by_runtime: BTreeMap<RuntimeId, std::collections::VecDeque<u64>> = BTreeMap::new();
+    let mut cover_stands: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (id, runtime) in fixed_ids {
+        if let RuntimeId::Cover(v) = runtime { cover_stands.extend(v); continue; }
+        by_runtime.entry(runtime.clone()).or_default().push_back(*id);
+    }
+    for (id, runtime) in &frozen.ids {
+        if let Some(old) = by_runtime.get_mut(runtime).and_then(|v| v.pop_front()) { remap.insert(*id, old); }
+    }
+    for mut entry in frozen.intent.all() {
+        let id = entry.id();
+        if remap.contains_key(&id) || matches!(frozen.ids.get(&id), Some(RuntimeId::Plant(p)) if cover_stands.contains(p)) { continue; }
+        // Field patches have no stand IDs; remove already-authored faces from the new patch.
+        if let Entry::Cover(c) = &mut entry {
+            c.faces.retain(|f| !fixed.cover.iter().any(|p| p.species == c.species && p.faces.contains(f)) && !fixed.plants.iter().any(|p| p.species == c.species && p.face == *f));
+            if c.faces.is_empty() { continue; }
+        }
+        if let Entry::Animal(a) = &mut entry {
+            a.pack = a.pack.map(|p| remap.get(&p).copied().unwrap_or(p));
+        }
+        if let Some(r) = runtime_for(&frozen.ids, id) { ids.insert(id, r); }
+        out.put(entry);
+    }
+    Frozen { intent: out, ids }
 }
+
+fn runtime_for(ids: &BTreeMap<u64, RuntimeId>, id: u64) -> Option<RuntimeId> { ids.get(&id).cloned() }
 
 #[derive(Default)]
 pub struct Placed { pub ids: BTreeMap<u64, RuntimeId>, pub refused: Vec<Refusal>, pub approximate: usize }
 
-pub fn place_entries(_e: &mut Edit<'_>, _entries: &[Entry], _packs: &mut BTreeMap<u64, u64>) -> Placed {
-    Placed::default()
+pub fn place_entries(e: &mut Edit<'_>, entries: &[Entry], packs: &mut BTreeMap<u64, u64>) -> Placed {
+    place_entries_watched(e, entries, packs, &()).expect("unwatched placement")
 }
 
 /// What an editor ID was placed as in this world. Never saved: runtime IDs differ between
 /// foundings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RuntimeId {
     Plant(u64),
     /// A seed planted in the face's bank.
@@ -534,6 +584,15 @@ pub fn apply(
 ) -> Result<Applied, Cancelled> {
     let (mut flora, mut fauna) = layers.layers();
     crate::habitat::install_heuristics(&mut fauna);
+    let placed = place_entries_watched(&mut Edit::new(&world, &mut flora, &mut fauna), &intent.all(), &mut BTreeMap::new(), watcher)?;
+    flora.refresh_founder_light(&world);
+    Ok(Applied { world, flora, fauna, ids: placed.ids, refused: placed.refused, approximate: placed.approximate })
+}
+
+pub(super) fn place_entries_watched(e: &mut Edit<'_>, entries: &[Entry], packs: &mut BTreeMap<u64, u64>, watcher: &dyn FoundingWatch) -> Result<Placed, Cancelled> {
+    let mut intent = PopulationIntent::default();
+    intent.next_id = entries.iter().map(Entry::id).max().unwrap_or(0).saturating_add(1).max(1);
+    for entry in entries { intent.put(entry.clone()); }
     let mut ids = BTreeMap::new();
     let mut refused = Vec::new();
     let mut approximate = 0;
@@ -543,8 +602,6 @@ pub fn apply(
         *done += 1;
         if watcher.go_on() { Ok(()) } else { Err(Cancelled) }
     };
-    {
-        let mut e = Edit::new(&world, &mut flora, &mut fauna);
         for p in &intent.plants {
             step(&mut done)?;
             let Some(sp) = species(&p.species) else {
@@ -555,7 +612,7 @@ pub fn apply(
             if let Some(frac) = p.wood_frac.filter(|_| p.stage != PlantStage::Seed) {
                 let (made, _) = e.paint(Cover::Stand(sp), &[at], frac);
                 if let Some(&id) = made.first() {
-                    ids.insert(p.id, RuntimeId::Plant(id));
+                    ids.insert(p.id, if e.flora.view().field.cell_at(at).is_some_and(|c| c.stock(sp).is_some()) { RuntimeId::Cover(Vec::new()) } else { RuntimeId::Plant(id) });
                     continue;
                 }
             }
@@ -565,7 +622,7 @@ pub fn apply(
                         approximate += 1;
                     }
                     ids.insert(p.id, match placed {
-                        PlantPlaced::Stand { id } => RuntimeId::Plant(id),
+                        PlantPlaced::Stand { id } => if e.flora.view().field.cell_at(at).is_some_and(|c| c.stock(sp).is_some()) { RuntimeId::Cover(Vec::new()) } else { RuntimeId::Plant(id) },
                         PlantPlaced::Seeds { site, .. } => RuntimeId::Seeds(site),
                     });
                 }
@@ -588,6 +645,7 @@ pub fn apply(
                 });
             }
             if !made.is_empty() {
+                let made = made.into_iter().filter(|id| e.flora.view().stands.iter().any(|s| s.id == *id)).collect();
                 ids.insert(c.id, RuntimeId::Cover(made));
             }
         }
@@ -620,6 +678,7 @@ pub fn apply(
             let [x, y, z] = d.face;
             match e.place_animal(founder, At::Face { x, y, z }, spec) {
                 Ok(FaunaPlaced::Body { id, pack: Some(pack) }) => {
+                    packs.insert(d.id, pack);
                     ids.insert(d.id, RuntimeId::Pack(pack));
                     ids.insert(breeder.id, RuntimeId::Animal(id));
                     placed_bodies.insert(breeder.id);
@@ -646,8 +705,8 @@ pub fn apply(
             };
             let group = match a.pack {
                 None => Group::Auto,
-                Some(den) => match ids.get(&den) {
-                    Some(RuntimeId::Pack(p)) => Group::Join(*p),
+                Some(den) => match packs.get(&den) {
+                    Some(p) => Group::Join(*p),
                     _ => {
                         refused.push(Refusal {
                             id: a.id,
@@ -678,9 +737,7 @@ pub fn apply(
                 Err(reason) => refused.push(Refusal { id: a.id, kind: "animal", reason }),
             }
         }
-    }
-    flora.refresh_founder_light(&world);
-    Ok(Applied { world, flora, fauna, ids, refused, approximate })
+    Ok(Placed { ids, refused, approximate })
 }
 
 /// **`P#`**: lowercase SHA-256 hex of the domain prefix and the intent's JSON, every entry

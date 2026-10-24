@@ -431,6 +431,20 @@ impl CubariumSession {
         to_variant(&self.session.map_checks()).to::<VarDictionary>()
     }
 
+    // --- Map hand life ---------------------------------------------------------------
+    #[func]
+    fn map_life_catalog(&self) -> VarDictionary {
+        to_variant(&self.session.map_life_catalog()).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_entries(&self, filter: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_entries(&to_json(&filter.to_variant()))).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_pick(&self, pick: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_pick(&to_json(&pick.to_variant()))).to::<VarDictionary>()
+    }
+
     /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
     /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
     #[func]

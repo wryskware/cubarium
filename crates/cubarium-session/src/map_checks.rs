@@ -56,13 +56,14 @@ pub(crate) struct Tagged {
 impl Tagged {
     /// `"<check>:<subject or index>"`: stable across runs of the same check.
     fn id(&self) -> String {
+        if self.row.check == "removed_by_edit" && let Some(id) = self.row.subject.as_ref().and_then(|s| s.editor_id) { return format!("removed_by_edit:txn{id}"); }
         let subject = self.row.subject.as_ref().and_then(|s| {
             s.editor_id.map(|id| id.to_string()).or_else(|| s.lineage.clone()).or_else(|| s.species.clone())
         });
         format!("{}:{}", self.row.check, subject.unwrap_or_else(|| self.index.to_string()))
     }
 
-    fn value(&self, now: Revisions) -> Value {
+    pub(crate) fn value(&self, now: Revisions) -> Value {
         let mut v = json!({
             "id": self.id(),
             "tier": self.row.tier.name(),
@@ -120,6 +121,7 @@ pub(crate) struct TierState {
 /// **The editor's checks** (`Editor.checks`).
 pub(crate) struct EditorChecks {
     pub(crate) config: EditorLifeConfig,
+    pub(crate) route_cache: Option<checks::RouteCache>,
     /// The revisions last seen, and when they last changed.
     pub(crate) seen: Option<Revisions>,
     pub(crate) changed_at: Instant,
@@ -141,6 +143,7 @@ impl Default for EditorChecks {
     fn default() -> Self {
         Self {
             config: EditorLifeConfig::default(),
+            route_cache: None,
             seen: None,
             changed_at: Instant::now(),
             quick: TierState { state: "idle", ..TierState::default() },
@@ -221,10 +224,11 @@ impl EditorChecks {
     }
 
     /// Run `run` posts a row: the tier's rows of earlier runs go, then this one is kept.
-    pub(crate) fn post(&mut self, run: u64, row: CheckRow, revisions: Revisions, tick: u64) {
+    pub(crate) fn post(&mut self, run: u64, mut row: CheckRow, revisions: Revisions, tick: u64) {
         if !self.current(run) {
             return;
         }
+        row.message = checks::row_message(&row.message);
         let tier = row.tier;
         self.rows.retain(|t| t.row.tier != tier || t.run == run);
         let index = self.rows.iter().filter(|t| t.run == run && t.row.check == row.check).count();
@@ -281,7 +285,8 @@ impl EditorChecks {
     /// An editor operation's rows for `check` (Populate, re-apply), replacing its last ones.
     pub(crate) fn set_op_rows(&mut self, check: &str, rows: Vec<CheckRow>, revisions: Revisions, tick: u64) {
         self.op_rows.retain(|t| t.row.check != check);
-        for (index, row) in rows.into_iter().enumerate() {
+        for (index, mut row) in rows.into_iter().enumerate() {
+            row.message = checks::row_message(&row.message);
             self.op_rows.push(Tagged { row, revisions, tick, run: 0, index });
         }
     }
@@ -322,6 +327,7 @@ fn label(check: &str) -> &'static str {
         "dark_food" => "Checking dark food habitat",
         "terrain_food" => "Checking terrain food",
         "founding_faces" => "Checking founding faces",
+        "dens" => "Checking dens",
         "acceptance" => "Judging the life placed",
         _ => "Checking",
     }
@@ -350,6 +356,7 @@ impl CheckWatch for Watch {
 pub(crate) struct RunInputs {
     pub(crate) layers: Option<LayerConfig>,
     pub(crate) counts: [usize; Founder::COUNT],
+    pub(crate) intent: cubarium_voxel_sim::found::intent::PopulationIntent,
 }
 
 /// **One run**, on its own thread: `tier` on `snap`, rows posted into `editor` as they come.
@@ -376,8 +383,15 @@ pub(crate) fn spawn(
                     return Err(Some("map_layers: the editor map has no layer config".to_string()));
                 };
                 let watch = Watch { editor: editor.clone(), run, cancel: cancel.clone() };
-                checks::background(&snap.world, &snap.flora, &snap.fauna, layers, inputs.counts, &watch, &mut |r| post(r))
-                    .map_err(|_| None)
+                let mut cache = checks::background_cached(&snap.world, &snap.flora, &snap.fauna, layers, inputs.counts, &inputs.intent, &watch, &mut |r| post(r)).map_err(|_| None)?;
+                cache.t = revisions.t;
+                cache.water = revisions.water;
+                let mut e = lock(&editor);
+                if e.checks.current(run) && !cancel.load(Ordering::SeqCst) {
+                    e.checks.op_rows.retain(|r| r.row.check != "route_pending");
+                    e.checks.route_cache = Some(cache);
+                }
+                Ok(())
             }
         }));
         let result = result.unwrap_or_else(|_| Err(Some("map_checks: a check failed".into())));

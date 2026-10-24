@@ -539,7 +539,7 @@ fn founding_loop_from(
             stages::Prepared::Gated(why) => {
                 let (flora, fauna) = layers.layers();
                 (FoundedTerrain { world, flora, fauna, seeded: habitat::Seeded::default(), seed,
-                    placement_seed: seed, refused: Vec::new() }, false, Some(why), None, 0)
+                    placement_seed: seed, refused: Vec::new(), placed: intent::Placed::default() }, false, Some(why), None, 0)
             }
             stages::Prepared::Ready(prepared) => {
                 let (batch, accepted, rejection, attempts) =
@@ -958,6 +958,8 @@ pub struct FoundedTerrain {
     pub placement_seed: u64,
     /// Tries refused before it, and why.
     pub refused: Vec<String>,
+    /// Authored entry placement on the accepted try (not serialised).
+    pub placed: intent::Placed,
 }
 
 /// **Found a picked terrain, keeping it**: one pre-roll, then up to `tries` placements
@@ -1019,6 +1021,14 @@ fn place_settled(
     watcher: &dyn habitat::FoundingWatch,
     accept: &impl Fn(&habitat::Seeded) -> bool,
 ) -> Option<(FoundedTerrain, bool, Option<TerrainRejection>, usize)> {
+    place_settled_around(settled, seed, layers, counts, tries, pre, watcher, accept, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts: [usize; Founder::COUNT],
+    tries: usize, pre: &habitat::PreRoll, watcher: &dyn habitat::FoundingWatch,
+    accept: &impl Fn(&habitat::Seeded) -> bool, fixed: Option<&intent::PopulationIntent>,
+) -> Option<(FoundedTerrain, bool, Option<TerrainRejection>, usize)> {
     let _profile = cubarium_voxel::profile::founding::span("place_settled");
     let mut best: Option<FoundedTerrain> = None;
     let mut refused = Vec::new();
@@ -1032,7 +1042,7 @@ fn place_settled(
         if k > 0 {
             // Settled water can remove potential habitat. Use an optimistic source
             // bound again, never one unlucky plant layout as proof of impossibility.
-            rejection = structural_refusal(settled, layers, counts);
+            rejection = if fixed.is_none() { structural_refusal(settled, layers, counts) } else { None };
             if rejection.is_some() { break; }
             watcher.attempt(k, tries.max(1), placement);
         }
@@ -1042,9 +1052,15 @@ fn place_settled(
         world.reseed(placement);
         let (mut flora, mut fauna) = layers.layers();
         stage.next("seed");
-        let seeded = habitat::seed_pre_rolled_watched(
-            &mut world, &mut flora, &mut fauna, pre, counts, watcher,
-        );
+        let mut placed = intent::Placed::default();
+        let seeded = if let Some(fixed) = fixed {
+            habitat::install_heuristics(&mut fauna);
+            placed = intent::place_entries_watched(&mut crate::edit::Edit::new(&world, &mut flora, &mut fauna), &fixed.all(), &mut std::collections::BTreeMap::new(), watcher).ok()?;
+            let reserved = habitat::Reserved::of(&flora, &fauna);
+            habitat::seed_pre_rolled_reserved(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher)
+        } else {
+            habitat::seed_pre_rolled_watched(&mut world, &mut flora, &mut fauna, pre, counts, watcher)
+        };
         if !watcher.go_on() {
             return None;
         }
@@ -1062,6 +1078,7 @@ fn place_settled(
             seed,
             placement_seed: placement,
             refused: Vec::new(),
+            placed,
         };
         if accepted {
             return Some((FoundedTerrain { refused, ..made }, true, None, k + 1));
