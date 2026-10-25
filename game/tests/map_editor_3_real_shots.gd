@@ -1031,7 +1031,8 @@ func run() -> void:
 	say("rows after the fill %s" % JSON.stringify(fill_rows))
 	check(fake or not lj.is_empty(), "the Checks tab carries an expectation row naming the lanternjaw (%s)" % JSON.stringify(lj))
 	var old_name := "chori" + "ster"
-	var texts := fill_rows.map(func(r): return JSON.stringify(r))
+	# What the editor shows: row messages and the status line (a row's lineage key may be a code identifier).
+	var texts := fill_rows.map(func(r): return str(r.get("message", "")) if r is Dictionary else str(r))
 	texts.append(editor.status_label.text)
 	var named := texts.filter(func(t): return str(t).to_lower().contains(old_name))
 	check(named.is_empty(), "no row or status text uses the pack predator's old code name (%d do)" % named.size())
@@ -1063,7 +1064,7 @@ func run() -> void:
 	await settle()
 	rows = editor.checks.get("rows", []) if editor.checks.get("rows") is Array else []
 	say("checks %s" % JSON.stringify(editor.checks))
-	var late := rows.filter(func(r): return JSON.stringify(r).to_lower().contains("chori" + "ster"))
+	var late := rows.filter(func(r): return r is Dictionary and str(r.get("message", "")).to_lower().contains("chori" + "ster"))
 	check(late.is_empty() and not editor.checks_label.text.to_lower().contains("chori" + "ster"),
 		"no Checks row after the background run uses the pack predator's old code name (%d do)" % late.size())
 	await shot("f3-checks-rows", "%d rows · %d errors · %s" % [rows.size(), editor.check_errors(), editor.checks_label.text])
