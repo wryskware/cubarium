@@ -402,6 +402,8 @@ pub(crate) struct PlantHw<'a> {
 
 struct Image {
     view: wgpu::TextureView,
+    /// Logical texture bytes, from the descriptor (driver overhead excluded).
+    bytes: u64,
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
@@ -421,6 +423,8 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, 
     });
     Image {
         view: texture.create_view(&Default::default()),
+        bytes: u64::from(size.0) * u64::from(size.1) * u64::from(samples)
+            * u64::from(format.block_copy_size(None).expect("life target has a texel byte size")),
     }
 }
 
@@ -429,6 +433,72 @@ struct Layer {
     fig: Image,
     emit: Image,
     depth: Image,
+}
+
+/// Opt-in measurement only; no changes to allocation, bindings, or drawing.
+/// The harness enters the free camera after settling the live world. Discard its
+/// first three seconds, then count every Life::record for at least sixty seconds.
+struct LayerBStudy {
+    out: std::path::PathBuf,
+    start: std::time::Instant,
+    sample_start: Option<std::time::Instant>,
+    frames: u64,
+    b_frames: u64,
+    fine_b_frames: u64,
+    animal_frames: u64,
+    max_figures: usize,
+    finished: bool,
+}
+
+impl LayerBStudy {
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            out: std::env::var_os("CUBARIUM_LAYER_B_STUDY")?.into(),
+            start: std::time::Instant::now(),
+            sample_start: None,
+            frames: 0,
+            b_frames: 0,
+            fine_b_frames: 0,
+            animal_frames: 0,
+            max_figures: 0,
+            finished: false,
+        })
+    }
+
+    fn observe(&mut self, targets: &Targets, figures: usize, has_b: bool, fine_b: bool) {
+        if self.finished || self.start.elapsed().as_secs_f64() < 3.0 {
+            return;
+        }
+        let start = *self.sample_start.get_or_insert_with(std::time::Instant::now);
+        self.frames += 1;
+        self.b_frames += u64::from(has_b);
+        self.fine_b_frames += u64::from(fine_b);
+        self.animal_frames += u64::from(figures > 0);
+        self.max_figures = self.max_figures.max(figures);
+        let elapsed = start.elapsed().as_secs_f64();
+        if elapsed < 60.0 {
+            return;
+        }
+        let b = &targets.b;
+        let bytes = b.colour.bytes + b.fig.bytes + b.emit.bytes + b.depth.bytes;
+        let bytes_per_pixel = bytes / (u64::from(targets.size.0) * u64::from(targets.size.1));
+        let fraction = self.b_frames as f64 / self.frames as f64;
+        let report = serde_json::json!({
+            "wall_s": elapsed, "frames": self.frames, "b_frames": self.b_frames,
+            "b_fraction": fraction, "fine_b_frames": self.fine_b_frames,
+            "animal_frames": self.animal_frames, "max_figures": self.max_figures,
+            "raster": targets.size, "b_descriptor_bytes": bytes,
+            "b_bytes_per_pixel": bytes_per_pixel,
+            "b_bytes_1080p": bytes_per_pixel * 1920 * 1080,
+            "b_bytes_4k": bytes_per_pixel * 3840 * 2160,
+            "stop_lazy_allocation": fraction > 0.30,
+        });
+        self.finished = true;
+        if let Err(error) = std::fs::write(&self.out, format!("{report}\n")) {
+            eprintln!("LAYER-B study write failed: {error}");
+        }
+        eprintln!("LAYER-B {report}");
+    }
 }
 
 struct Targets {
@@ -499,6 +569,7 @@ pub(super) struct Life {
     /// FINE-VOXEL trial: this frame's fine models ([`super::fine`]), drawn into the figure
     /// layers by the next [`Life::record`] (which takes it).
     pub(super) fine: Option<super::fine::FineFrame>,
+    layer_b_study: Option<LayerBStudy>,
 }
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
@@ -878,6 +949,7 @@ impl Life {
             split_shade: true,
             cull_figure_laps: true,
             fine: None,
+            layer_b_study: LayerBStudy::from_env(),
         })
     }
 
@@ -1183,6 +1255,11 @@ impl Life {
 
         // The animals (and the FINE-VOXEL trial's models, after them in the same layers).
         let packed = figures::pack_core(frame, self.s);
+        let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
+        let has_b = packed.core_has_b() || fine_b;
+        if let Some(study) = &mut self.layer_b_study {
+            study.observe(t, packed.figs.len(), has_b, fine_b);
+        }
         if !packed.figs.is_empty() || fine.is_some() {
             for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
                 if !bytes.is_empty() {
@@ -1192,7 +1269,6 @@ impl Life {
             if let Some(f) = &fine {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
-            let has_b = packed.core_has_b() || fine.as_ref().is_some_and(|f| f.has_b());
             let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
             for (layer, b) in [(&t.a, false), (&t.b, true)] {
                 if b && !has_b {

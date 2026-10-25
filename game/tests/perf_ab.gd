@@ -34,6 +34,7 @@ var settle_speed := 5.0
 var phase_s := 15.0
 var particles := ""
 var reuse_image := true
+var layer_b_frequency := false
 var rows: Array = []
 var info := {}
 
@@ -51,6 +52,7 @@ func _initialize() -> void:
 			"--phase-s": phase_s = float(args[i + 1])
 			"--particles": particles = args[i + 1]
 			"--reuse-image": reuse_image = args[i + 1] != "0"
+			"--layer-b-frequency": layer_b_frequency = true
 	if saves_dir == "" or out_path == "":
 		push_error("perf_ab: --saves DIR and --out FILE are required")
 		quit(2)
@@ -114,6 +116,15 @@ func run() -> void:
 	await until(func(): return not bool(stats().get("unlit", false)), 60.0)
 	await wait_s(3.0)
 	info["view_size"] = [view.size.x, view.size.y]
+	if layer_b_frequency:
+		view.set_free_camera(true)
+		if not await until(func(): return bool(view.get("frame_free")), 30.0):
+			finish(7)
+			return
+		# Life's opt-in CPU counter discards its first 3 s and samples 60 s.
+		await phase("layer_b_settled_free", 66.0, func(_i): pass)
+		finish(0)
+		return
 
 	# The fixed view: the whole world fitted, then 4x zoomed, still and panning round the ring.
 	await phase("fixed_fit_still", phase_s, func(_i): pass)
