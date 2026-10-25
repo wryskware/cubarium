@@ -23,9 +23,10 @@ Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
 task; a window needs hidden = true (scripts/hidden.sh, local host only).
 """
 
+import math
 from pathlib import Path
 
-from ..core import Kind, SpecError, Task, needs_pin
+from ..core import Kind, SpecError, Task, gpu_lane, needs_pin
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
@@ -76,7 +77,7 @@ def stage_files(spec, ctx):
         head, sep, value = token.partition("=")
         return head + sep + aliases[value] if sep and value in aliases else token
 
-    for key in ("argv", "prebuild"):
+    for key in ("argv", "prebuild", "timing"):
         if key in spec:
             spec[key] = [point(a) for a in spec[key]]
 
@@ -114,13 +115,28 @@ class Command(Kind):
         if any(k in spec.get("env", {}) for k in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET")):
             raise SpecError("tasks may not set display variables")
         headless_check(argv, spec.get("hidden", False))
-        if "prebuild" in spec:
-            prebuild = spec["prebuild"]
-            if not isinstance(prebuild, list) or not prebuild or not all(isinstance(a, str) for a in prebuild):
-                raise SpecError("prebuild must be a nonempty list of strings")
+        for phase in ("prebuild", "timing"):
+            if phase not in spec:
+                continue
+            command = spec[phase]
+            if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
+                raise SpecError(f"{phase} must be a nonempty list of strings")
             if not spec.get("gpu"):
-                raise SpecError("prebuild requires an explicit gpu lane (true, 5090, 5080 or 3070)")
-            headless_check(prebuild, spec.get("hidden", False))
+                raise SpecError(f"{phase} requires an explicit gpu lane (true, 5090, 5080 or 3070)")
+            headless_check(command, spec.get("hidden", False))
+        if "timing" in spec:
+            if gpu_lane(spec["gpu"]) != "5090":
+                raise SpecError("timing requires gpu = true or 5090 (the exclusive compute lane)")
+            # The work phase always shares, even if the spec omitted gpu_share.
+            fields = {k: spec[k] for k in FIELDS if k in spec}
+            fields["gpu_share"] = True
+            Task(name="probe", argv=argv, **fields)
+        if "timing_max_min" in spec:
+            limit = spec["timing_max_min"]
+            if "timing" not in spec:
+                raise SpecError("timing_max_min requires timing")
+            if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit <= 0:
+                raise SpecError("timing_max_min must be a positive finite number of minutes")
         stage_files(spec, ctx)
         argv = spec["argv"]
         binary = spec.get("binary")
@@ -146,6 +162,7 @@ class Command(Kind):
         fields = {k: spec[k] for k in FIELDS if k in spec}
         argv = list(spec["argv"])
         prebuild = list(spec["prebuild"]) if "prebuild" in spec else None
+        timing = list(spec["timing"]) if "timing" in spec else None
         binary = spec.get("binary")
         if binary:
             key = ctx.binary(binary["tree"], binary["commit"], binary["name"], arch=binary.get("arch"),
@@ -154,6 +171,8 @@ class Command(Kind):
             argv = [a.replace("{bin}", "{input:" + key + "}") for a in argv]
             if prebuild is not None:
                 prebuild = [a.replace("{bin}", "{input:" + key + "}") for a in prebuild]
+            if timing is not None:
+                timing = [a.replace("{bin}", "{input:" + key + "}") for a in timing]
             fields["inputs"] = list(fields.get("inputs", [])) + [key]
         cwd = spec.get("cwd")
         hosts = spec.get("hosts")
@@ -163,12 +182,30 @@ class Command(Kind):
             fields["cwd"] = str(ctx.path(spec, cwd))
         elif not cwd:
             fields["cwd"] = str(ctx.repo) if local else None   # remote default: {out}
-        if (cwd and "{" not in cwd) or local_paths(argv + (prebuild or []), fields.get("cwd"), fields.get("files", {})):
+        if (cwd and "{" not in cwd) or local_paths(argv + (prebuild or []) + (timing or []), fields.get("cwd"), fields.get("files", {})):
             fields["meta"] = dict(fields.get("meta", {}), local_inputs=True)   # placement: local hosts first
+        if timing is not None:
+            fields["gpu_share"] = True
         run = Task(name=spec.get("task", "run"), argv=argv, **fields)
-        if "prebuild" not in spec:
-            return [run]
-        # Two ordinary persisted tasks reuse admission, cancellation, retries and reconciliation.
+        tasks = [run]
+        if timing is not None:
+            limit_h = spec.get("timing_max_min", 15) / 60
+            timing_fields = {k: v for k, v in fields.items() if k not in (
+                "gpu_share", "timeout_h", "resume_argv", "liveness", "stdout", "stderr", "meta")}
+            timing_fields.update(gpu_share=False, timeout_h=min(run.timeout_h or limit_h, limit_h),
+                                 est_h=min(run.est_h or limit_h, run.timeout_h or limit_h, limit_h),
+                                 outputs=str(job.out / run.name), cwd=run.cwd,
+                                 stdout="{job}/" + run.name + "-timing/stdout.log",
+                                 stderr="{job}/" + run.name + "-timing/stderr.log",
+                                 meta=dict(run.meta, timing_for=run.name))
+            measure = Task(name=run.name + "-timing", argv=timing, deps=[run.name], **timing_fields)
+            # The final phase checks completion and publishes artifacts from the shared output dir.
+            run.done_marker, run.produces = None, {}
+            run.meta = dict(run.meta, timing=measure.name)
+            tasks.append(measure)
+        if prebuild is None:
+            return tasks
+        # Ordinary persisted tasks reuse admission, cancellation, retries and reconciliation.
         # The CPU phase is an explicit CPU-only contract, like gpu=false, even for --no-run tests.
         build_fields = {k: v for k, v in fields.items() if k not in (
             "gpu", "gpu_share", "vram_gb", "done_marker", "fail_marker", "liveness", "produces",
@@ -180,10 +217,11 @@ class Command(Kind):
         build = Task(name=run.name + "-prebuild", argv=prebuild, **build_fields)
         run.deps.append(build.name)
         run.meta = dict(run.meta, prebuild=build.name)
-        return [build, run]
+        return [build, *tasks]
 
     def finish(self, job, ctx):
-        view = (job.tasks.get(job.spec.get("task", "run")) if "prebuild" in job.spec
+        name = job.spec.get("task", "run") + ("-timing" if "timing" in job.spec else "")
+        view = (job.tasks.get(name) if "prebuild" in job.spec or "timing" in job.spec
                 else next(iter(job.tasks.values()), None))
         if view is None:
             return "no task"
