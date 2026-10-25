@@ -838,7 +838,7 @@ fn quantise_free(v: f32) -> u8 {
 }
 
 /// **WATER-FADE** (Wrysk, 2026-10-19): how thin water on the ground draws, by its depth,
-/// in fractions of a voxel cell (the sink converts `[light]`'s millimetres). A water cell
+/// in fractions of a voxel cell (the sink converts `[water]`'s millimetres). A water cell
 /// standing on solid ground is a film of its own depth; any other water cell (one over
 /// more water, or falling) is deep. A film darkens the top face it lies on by up to
 /// `darken`, ramping in from `wet_from` to `wet_full`; its surface (the skin colour, the

@@ -4093,19 +4093,6 @@ fn roof_into(view: &VoxelView<'_>, w: u32, h: u32, d: u32, out: &mut [u8]) {
     }
 }
 
-/// `[light]`'s thin-water millimetres ([`crate::voxel::LightConfig::water_film_wet_from_mm`]
-/// on) as the cell fractions the shader compares a cell's free water with.
-fn water_film(light: &crate::voxel::LightConfig, voxel_m: f64) -> cubarium_gpu::voxel::WaterFilm {
-    let cells = |mm: f32| (f64::from(mm.max(0.0)) / 1000.0 / voxel_m.max(1e-6)) as f32;
-    cubarium_gpu::voxel::WaterFilm {
-        wet_from: cells(light.water_film_wet_from_mm),
-        wet_full: cells(light.water_film_wet_full_mm),
-        skin_from: cells(light.water_film_skin_from_mm),
-        full: cells(light.water_film_full_mm),
-        darken: light.water_film_darken.clamp(0.0, 1.0),
-    }
-}
-
 /// [`VoxelParams`] from the presenter's own projection and constants.
 ///
 /// Every colour and every coefficient is read out of [`crate::voxel::present`]. That
@@ -4225,7 +4212,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         plants: (cfg.figures.plants == PlantDraw::Models).then(|| cfg.plants.motion()),
         drape_cords: cfg.drape.renderer(),
-        film: water_film(&cfg.light, cfg.sim.world.voxel_m),
+        film: cfg.water.depth_film(cfg.sim.world.voxel_m),
         built: cfg.built.look(),
     }
 }
@@ -4906,28 +4893,6 @@ mod tests {
         assert!(toml::from_str::<VoxelConfig>("[light]\nfog_motion = \"swirling\"\n").is_err());
     }
 
-    /// `[light] water_film_*` millimetres reach the renderer as fractions of the world's
-    /// own voxel: 5 mm is 0.02 of a 0.25 m cell and 0.04 of a 0.125 m one; the darkening
-    /// passes through as written.
-    #[test]
-    fn the_water_film_millimetres_reach_the_renderer_in_the_worlds_cells() {
-        let mut cfg: VoxelConfig = toml::from_str(
-            "[light]\nwater_film_wet_from_mm = 0.5\nwater_film_wet_full_mm = 1.5\n\
-             water_film_skin_from_mm = 5.0\nwater_film_full_mm = 40.0\nwater_film_darken = 0.35\n",
-        )
-        .unwrap();
-        for (voxel_m, skin) in [(0.25f64, 0.02f32), (0.125, 0.04)] {
-            cfg.sim.world.voxel_m = voxel_m;
-            let proj = Projection::new(cfg.tilt_degrees, 6, cfg.raster_height, &cfg.sim.world).unwrap();
-            let f = params_of(&cfg, proj, true).film;
-            let cells = |mm: f32| mm / 1000.0 / voxel_m as f32;
-            let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 * b.max(1e-3);
-            assert!(close(f.skin_from, skin), "{voxel_m} m: skin_from {}", f.skin_from);
-            assert!(close(f.wet_from, cells(0.5)) && close(f.wet_full, cells(1.5)), "{f:?}");
-            assert!(close(f.full, cells(40.0)), "{f:?}");
-            assert_eq!(f.darken, 0.35);
-        }
-    }
     #[test]
     fn the_cheap_pack_writes_the_texels_the_old_pack_wrote() {
         let c = config();

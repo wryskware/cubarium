@@ -24,6 +24,58 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::Value;
 
+/// Thin water on ground, `[water]`, for both GPU cameras. Presentation only.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WaterFilmConfig {
+    /// **Thin water** (WATER-FADE, Wrysk 2026-10-19: "thin water fades in with depth"). A
+    /// water cell standing on solid ground is a film as deep as its water; falling water and
+    /// water over water keep their full surface (the GPU tiers only; the CPU renderer draws
+    /// every water cell's surface). Its **wet darkening**: the
+    /// top face under it darkens by up to [`Self::water_film_darken`], ramping (smoothstep)
+    /// in from this depth, millimetres, to [`Self::water_film_wet_full_mm`]. Wet ground is
+    /// darker because water fills the surface pores and wraps the grains: light that would
+    /// scatter straight back out is refracted in and partly trapped by internal reflection
+    /// at the water's surface, so less diffuse light leaves. `0`: any water at all starts it.
+    pub water_film_wet_from_mm: f32,
+    /// The depth, millimetres, by which a film's wet darkening is full: about where a film
+    /// covers the grains' tops and the surface looks soaked through.
+    pub water_film_wet_full_mm: f32,
+    /// How much a fully wet film darkens the top face under it, `0..1` (it multiplies the
+    /// face by `1 − this`): wet soils keep roughly half to three quarters of their dry
+    /// albedo, and the ground here already darkens with its pore water (`present::WET`).
+    /// `0`: no darkening (the picture before WATER-FADE).
+    pub water_film_darken: f32,
+    /// The depth, millimetres, from which a film's **surface** grows in: its skin colour, its
+    /// Fresnel mirror, foam, glints and rain rings, ramping (smoothstep) to full at
+    /// [`Self::water_film_full_mm`]. Under it a film is broken by the grains and turf poking
+    /// through and has no continuous surface to reflect.
+    pub water_film_skin_from_mm: f32,
+    /// The depth, millimetres, by which a film's surface is the lake's: smooth and unbroken
+    /// enough to mirror like open water. With [`Self::water_film_skin_from_mm`] also `0`,
+    /// every water cell has its full surface (the picture before WATER-FADE).
+    pub water_film_full_mm: f32,
+}
+
+impl Default for WaterFilmConfig {
+    fn default() -> Self {
+        Self { water_film_wet_from_mm: 0.0, water_film_wet_full_mm: 0.5,
+            water_film_darken: 0.3, water_film_skin_from_mm: 2.0, water_film_full_mm: 30.0 }
+    }
+}
+
+/// The shared depth-fade knobs (WATER-FADE); their names and units match the original branch.
+pub fn water_film() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("water", vec![
+        Row::new("water.water_film_wet_from_mm", "mm", Range::nonneg(), "wet-ground darkening begins at this depth"),
+        Row::new("water.water_film_wet_full_mm", "mm", Range::nonneg(), "wet-ground darkening reaches full strength at this depth"),
+        Row::new("water.water_film_darken", "fraction", Range::closed(0.0, 1.0), "fully wet ground loses this share of its diffuse colour"),
+        Row::new("water.water_film_skin_from_mm", "mm", Range::nonneg(), "surface, refraction, mirror and ripples begin at this depth"),
+        Row::new("water.water_film_full_mm", "mm", Range::nonneg(), "full water appearance by this depth; zero with skin_from zero disables the fade"),
+    ], vec![], vec![]))
+}
+
 /// Free-camera water response, `[water.weather]`. Presentation only, never saved state.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

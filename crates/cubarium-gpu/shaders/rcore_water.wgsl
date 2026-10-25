@@ -45,13 +45,14 @@ fn rcWaterSetup() {
     WATER_ON = cam.opts2.x != 0u;
 }
 
-// Thin water on main: every water cell is deep and darkens nothing (`WaterFilm::OFF`).
-// x: how far water cell `w`'s surface (skin, mirror, foam, glints, rings) and body tint
-// have grown in; y: what it multiplies the top face of the solid under it by.
-// WATER-FADE drops in here: vec2(filmSurface(w.x, w.y, w.z, freeQ(w.x, w.y, w.z)),
-// filmDarken(w.x, w.y - 1, w.z)).
+// The same film as the fixed view (`world.wgsl`): depth is the surface cell's `v.g`
+// byte, decoded by `freeOfQ` as (q/255)^2, never the rounded raster fill or ray length.
+// x: surface/body weight; y: wet-ground multiplier. Terrain, today's traced water and
+// screen water all use this hook. Falling cells and water over water keep full water.
 fn rcThin(w: vec3<i32>) -> vec2<f32> {
-    return vec2(1.0, 1.0);
+    if (!WATER_ON) { return vec2(1.0); }
+    return vec2(filmSurface(w.x, w.y, w.z, freeQ(w.x, w.y, w.z)),
+                filmDarken(w.x, w.y - 1, w.z));
 }
 
 // The fill of an open cell as a height over its floor, voxels (0: dry).

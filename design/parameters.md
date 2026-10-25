@@ -8145,6 +8145,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
 
+**`water.*`** (thin-water depth fade, both GPU cameras)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `water.water_film_darken` | 0.30000001192092896 | fraction | [0, 1] | fully wet ground loses this share of its diffuse colour |
+| `water.water_film_full_mm` | 30.0 | mm | [0, inf) | full water appearance by this depth; zero with skin_from zero disables the fade |
+| `water.water_film_skin_from_mm` | 2.0 | mm | [0, inf) | surface, refraction, mirror and ripples begin at this depth |
+| `water.water_film_wet_from_mm` | 0.0 | mm | [0, inf) | wet-ground darkening begins at this depth |
+| `water.water_film_wet_full_mm` | 0.5 | mm | [0, inf) | wet-ground darkening reaches full strength at this depth |
+
 **`water.weather.*`** (free-camera water: wind and falling rain)
 
 | path | value | unit | range | what |
