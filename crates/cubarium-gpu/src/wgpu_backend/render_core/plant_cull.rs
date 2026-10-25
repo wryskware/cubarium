@@ -236,3 +236,151 @@ mod tests {
         assert!(ranges(0, |_| true).is_empty());
     }
 }
+
+/// PLANT-CULL independent checks. Expectations come from `rcPlantVert` / `plantBox` read by hand
+/// (`rcore_plant.wgsl`, `plant.wgsl`), not from the bound's formula: a cell at voxel `c` draws at
+/// `c + 0.5`, x moved by `tips[plant] * weight` (signed), half edge `h = 0.5 * scale <= 0.5`; a
+/// drape card (face 0, across = +x) spans `ctr.x -+ 2 h reach` when `reach > 0.5`; a lap adds
+/// `k.z W` to x and, on a torus, `k.w D` to z. The numbers below are worked from that.
+#[cfg(test)]
+mod independent_tests {
+    use super::*;
+    use crate::plants::pack_cell;
+    use crate::wgpu_backend::mesh_core::in_view;
+    use crate::wgpu_backend::render_core::Mat4;
+
+    fn cell(xyz: [u32; 3], plant: u32, weight: f32) -> [u32; 4] {
+        pack_cell(xyz, plant, weight, false, 0.0, 0)
+    }
+
+    /// The box contains the hand-worked hull (inclusive), with no reliance on its margin.
+    fn assert_holds(b: ([f32; 3], [f32; 3]), lo: [f32; 3], hi: [f32; 3], what: &str) {
+        for i in 0..3 {
+            assert!(b.0[i] <= lo[i] && b.1[i] >= hi[i], "{what}: axis {i}: box {:?}..{:?} misses hull {lo:?}..{hi:?}", b.0, b.1);
+        }
+    }
+
+    /// An orthographic view of the world box `lo..hi` (wgpu clip: x, y in -1..1, z in 0..1),
+    /// column-major as `camera::transform` reads it.
+    fn ortho(lo: [f32; 3], hi: [f32; 3]) -> Mat4 {
+        let mut m = [[0.0f32; 4]; 4];
+        for i in 0..2 {
+            m[i][i] = 2.0 / (hi[i] - lo[i]);
+            m[3][i] = -(hi[i] + lo[i]) / (hi[i] - lo[i]);
+        }
+        m[2][2] = 1.0 / (hi[2] - lo[2]);
+        m[3][2] = -lo[2] / (hi[2] - lo[2]);
+        m[3][3] = 1.0;
+        m
+    }
+
+    /// The instance ranges one lap draws, composed as `Life::record` composes them (blocks,
+    /// their bounds on the lap, `in_view`, an unboundable or missing block drawn).
+    fn drawn(cells: &[[u32; 4]], tips: &[f32], reach: f32, off: [f32; 3], vp: &Mat4) -> Vec<Range<u32>> {
+        let bs = blocks(cells);
+        let sway = Sway::of(tips);
+        ranges(cells.len() as u32, |b| {
+            bs.get(b).and_then(|b| b.bounds(off, sway, reach)).is_none_or(|(lo, hi)| in_view(vp, lo, hi))
+        })
+    }
+
+    #[test]
+    fn the_box_holds_the_extreme_sway_both_ways_and_the_cord_card_on_any_lap() {
+        // One block: A at (10, 20, 30) on plant 0, B at (12, 21, 30) on plant 2, both at the
+        // plant's top (weight 1); plant 0 has the big tip, plant 2 (the block's largest plant
+        // index) a small one of the other sign. Cord reach 3 (> 0.5, so the card widens).
+        let cells = [cell([10, 20, 30], 0, 1.0), cell([12, 21, 30], 2, 1.0)];
+        let b = blocks(&cells)[0];
+        for tips in [[-5.0f32, 0.0, 0.1], [5.0, 0.0, -0.1]] {
+            // Worked hull, scale 1 (h 0.5): A's centre x 10.5 -+ 5, its card -+ 3; B's 12.5 -+ 0.1,
+            // card -+ 3. y over both cells 20..22; z 30..31 (the card sits on the front face, z 30).
+            let x = if tips[0] < 0.0 { [10.5 - 5.0 - 3.0, 12.5 + 0.1 + 3.0] } else { [12.5 - 0.1 - 3.0, 10.5 + 5.0 + 3.0] };
+            let sway = Sway::of(&tips);
+            assert_holds(b.bounds([0.0; 3], sway, 3.0).unwrap(), [x[0], 20.0, 30.0], [x[1], 22.0, 31.0], "lap 0");
+            // Lap x 2 on a 64-wide world, z lap -1 on a 64-deep torus: +128 in x, -64 in z.
+            let got = b.bounds([128.0, 0.0, -64.0], sway, 3.0).unwrap();
+            assert_holds(got, [x[0] + 128.0, 20.0, -34.0], [x[1] + 128.0, 22.0, -33.0], "lap (2, -1)");
+            // Reach at or under 0.5 leaves every face's span 0..1: the cube itself, x ctr -+ 0.5.
+            let x = if tips[0] < 0.0 { [5.0, 13.1] } else { [11.9, 16.0] };
+            assert_holds(b.bounds([0.0; 3], sway, 0.5).unwrap(), [x[0], 20.0, 30.0], [x[1], 22.0, 31.0], "reach 0.5");
+        }
+    }
+
+    #[test]
+    fn a_block_out_of_view_at_rest_is_drawn_when_sway_cord_or_lap_bring_it_in() {
+        // The view sees x 100..200, y 0..64, z 0..64.
+        let vp = ortho([100.0, 0.0, 0.0], [200.0, 64.0, 64.0]);
+        let at = |x: u32| [cell([x, 10, 10], 0, 1.0)];
+        // Sway: a cell at x 90 with tip +12 draws at 102..103; at x 210 with -12 at 198..199.
+        assert_eq!(drawn(&at(90), &[12.0], 0.0, [0.0; 3], &vp), vec![0..1], "swayed right into view");
+        assert_eq!(drawn(&at(210), &[-12.0], 0.0, [0.0; 3], &vp), vec![0..1], "swayed left into view");
+        // Cord: at x 96, reach 6, the card spans 96.5 -+ 6 = 90.5..102.5.
+        assert_eq!(drawn(&at(96), &[0.0], 6.0, [0.0; 3], &vp), vec![0..1], "cord card reaches into view");
+        // Lap: x 5 on a 64-wide ring is at 133..134 on lap 2 and 5..6 on lap 0.
+        assert_eq!(drawn(&at(5), &[0.0], 0.0, [128.0, 0.0, 0.0], &vp), vec![0..1], "lap 2 in view");
+        assert!(drawn(&at(5), &[0.0], 0.0, [0.0; 3], &vp).is_empty(), "lap 0 is far out of view");
+        // At rest and far away (x 10, no sway, no reach): culled, so the test above is not vacuous.
+        assert!(drawn(&at(10), &[0.0], 0.0, [0.0; 3], &vp).is_empty());
+    }
+
+    #[test]
+    fn a_block_straddling_the_torus_seam_is_drawn_on_the_lap_that_shows_either_end() {
+        // One block with cells at z 0 and z 63 on a 64-deep torus, both at x 150.
+        let cells = [cell([150, 10, 0], 0, 0.0), cell([150, 10, 63], 0, 0.0)];
+        // z lap -1 puts the z 63 cell at -1..0; z lap +1 puts the z 0 cell at 64..65.
+        let before = ortho([100.0, 0.0, -0.8], [200.0, 64.0, -0.2]);
+        assert_eq!(drawn(&cells, &[0.0], 0.0, [0.0, 0.0, -64.0], &before), vec![0..2]);
+        let after = ortho([100.0, 0.0, 64.2], [200.0, 64.0, 64.8]);
+        assert_eq!(drawn(&cells, &[0.0], 0.0, [0.0, 0.0, 64.0], &after), vec![0..2]);
+        // The same view on a lap two away (z 128..192) sees neither end.
+        assert!(drawn(&cells, &[0.0], 0.0, [0.0, 0.0, 128.0], &after).is_empty());
+    }
+
+    #[test]
+    fn the_cells_either_side_of_a_block_boundary_cull_with_their_own_block() {
+        // Cells 0..255 make block 0, 256 starts block 1: cell 255 at x 150, cell 256 at x 300,
+        // the rest at x 0.
+        let mut cells = vec![cell([0, 10, 10], 0, 0.0); BLOCK + 1];
+        cells[BLOCK - 1] = cell([150, 10, 10], 0, 0.0);
+        cells[BLOCK] = cell([300, 10, 10], 0, 0.0);
+        let n = BLOCK as u32;
+        let near = ortho([100.0, 0.0, 0.0], [200.0, 64.0, 64.0]);
+        assert_eq!(drawn(&cells, &[0.0], 0.0, [0.0; 3], &near), vec![0..n], "cell 255 draws with block 0");
+        let far = ortho([250.0, 0.0, 0.0], [350.0, 64.0, 64.0]);
+        assert_eq!(drawn(&cells, &[0.0], 0.0, [0.0; 3], &far), vec![n..n + 1], "cell 256 alone in block 1");
+    }
+
+    #[test]
+    fn unboundable_blocks_are_drawn_even_far_out_of_view() {
+        let vp = ortho([100.0, 0.0, 0.0], [200.0, 64.0, 64.0]);
+        let far = [cell([10, 10, 10], 2, 1.0)];
+        // Plant 2 with exactly 2 tips uploaded reads past them; with 3 it is bounded (and culled).
+        assert_eq!(drawn(&far, &[0.0, 0.0], 0.0, [0.0; 3], &vp), vec![0..1], "plant == tips uploaded");
+        assert!(drawn(&far, &[0.0, 0.0, 0.0], 0.0, [0.0; 3], &vp).is_empty(), "plant < tips uploaded");
+        // A non-finite tip anywhere, or reach.
+        for tips in [[0.0, f32::NEG_INFINITY, 0.0], [f32::INFINITY, 0.0, 0.0], [0.0, 0.0, f32::NAN]] {
+            assert_eq!(drawn(&far, &tips, 0.0, [0.0; 3], &vp), vec![0..1], "tips {tips:?}");
+        }
+        for reach in [f32::NAN, f32::NEG_INFINITY] {
+            assert_eq!(drawn(&far, &[0.0; 3], reach, [0.0; 3], &vp), vec![0..1], "reach {reach}");
+        }
+    }
+
+    #[test]
+    fn ranges_for_every_visibility_mask_cover_its_cells_once_in_order_and_merged() {
+        for blocks_n in 1..=6usize {
+            for n in [(blocks_n - 1) * BLOCK + 1, blocks_n * BLOCK] {
+                for mask in 0u32..(1 << blocks_n) {
+                    let seen = |b: usize| mask & (1 << b) != 0;
+                    let r = ranges(n as u32, seen);
+                    let got: Vec<u32> = r.iter().flat_map(|r| r.clone()).collect();
+                    let want: Vec<u32> = (0..n as u32).filter(|&i| seen(i as usize / BLOCK)).collect();
+                    assert_eq!(got, want, "n {n} mask {mask:b}");
+                    // Each range non-empty, and a gap between neighbours (touching ones merge).
+                    assert!(r.iter().all(|r| r.start < r.end), "n {n} mask {mask:b}: {r:?}");
+                    assert!(r.windows(2).all(|w| w[0].end < w[1].start), "n {n} mask {mask:b}: {r:?}");
+                }
+            }
+        }
+    }
+}
