@@ -56,9 +56,17 @@ def quick_limit_reason(task, elapsed_s):
 def running_phase_reason(task):
     if task.meta.get("prebuild_for"):
         return "prebuild phase: CPU only; no GPU reservation"
+    if task.meta.get("timing_for"):
+        return f"timing phase: exclusive GPU; {task.timeout_h * 60:g} min cap"
+    if task.meta.get("timing"):
+        return "GPU phase: running shared work before timing"
     if task.meta.get("prebuild"):
         return "GPU phase: running"
     return None
+
+
+def timing_limit_reason(task):
+    return f"timing phase exceeded its {task.timeout_h * 60:g} min cap (timing_max_min / timeout_h)"
 
 
 TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py")
@@ -408,7 +416,7 @@ class Daemon:
         updates = []
         for item in pending:
             task = Task.from_dict(json.loads(item["spec"]))
-            if not task.gpu:
+            if not task.gpu or task.meta.get("timing_for"):
                 continue
             if (job_id, task.name) in self.staging or (item["reason"] or "").startswith(UNCERTAIN_START):
                 raise ValueError(f"{job_id}/{task.name} already launching; try again after it starts")
@@ -579,7 +587,8 @@ class Daemon:
                     task.gpu = job.spec["gpu"]
                 if task.vram_gb is None:
                     task.vram_gb = job.spec.get("vram_gb")
-                task.gpu_share = task.gpu_share or job.spec.get("gpu_share", False)
+                if not task.meta.get("timing_for"):
+                    task.gpu_share = task.gpu_share or job.spec.get("gpu_share", False)
                 validate_gpu(task.gpu, task.vram_gb, task.env, task.gpu_share)
             if not self.placeable(task):
                 raise ValueError(f"task {task.name} can never be placed ({task.threads} threads, "
@@ -787,7 +796,13 @@ class Daemon:
                 except OSError as error:
                     state, reason = "failed", f"artifact {key}: {error}"
         elapsed = rc.get("ended", self.clock()) - (row["started"] or self.clock()) - frozen_seconds(row, self.clock())
-        if task.quick and state != "done" and task.timeout_h \
+        # systemd's RuntimeMaxSec keeps counting while paused, including across daemon restarts.
+        timing_elapsed = (rc.get("ended", self.clock()) - row["started"]
+                          if row["launcher"] == "systemd" and row["started"] is not None else elapsed)
+        if task.meta.get("timing_for") and state != "done" and task.timeout_h \
+                and timing_elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
+            state, reason = "failed", timing_limit_reason(task)
+        elif task.quick and state != "done" and task.timeout_h \
                 and elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
             state, reason = "failed", quick_limit_reason(task, elapsed)  # systemd's RuntimeMaxSec got there first
         if reason is None and state != "done":
@@ -943,18 +958,18 @@ class Daemon:
                     self.handle(job, self.call(job, "progress", None))
 
     def quick_timeouts(self):
-        """Quick tasks end at their capped timeout on every launcher (setsid has no RuntimeMaxSec)."""
+        """Quick and timing tasks end at their cap on every launcher (including setsid)."""
         now = self.clock()
         for row in self.store.q("SELECT * FROM tasks WHERE state='running'"):
             task = Task.from_dict(json.loads(row["spec"]))
-            if not task.quick or not task.timeout_h or row["started"] is None:
+            if not (task.quick or task.meta.get("timing_for")) or not task.timeout_h or row["started"] is None:
                 continue
             if frozen_info(row):
                 continue  # the clock does not run while frozen
             elapsed = now - row["started"] - frozen_seconds(row, now)
             if elapsed < task.timeout_h * 3600:
                 continue
-            reason = quick_limit_reason(task, elapsed)
+            reason = timing_limit_reason(task) if task.meta.get("timing_for") else quick_limit_reason(task, elapsed)
             self.stop_task(row, "failed", reason)
             self.events.emit("task-failed", job=row["job"], task=row["name"], host=row["host"], reason=reason)
             self.after_task(row["job"], row["name"])
@@ -1311,7 +1326,9 @@ class Daemon:
                 states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
                     "SELECT name, state FROM tasks WHERE job=?", row["job"])}
             if any(states[row["job"]].get(d) != "done" for d in task.deps):
-                if task.meta.get("prebuild"):
+                if task.meta.get("timing_for"):
+                    self.store.update("tasks", key, reason=f"timing phase: waiting for {task.meta['timing_for']}")
+                elif task.meta.get("prebuild"):
                     self.store.update("tasks", key, reason=f"prebuild phase: waiting for {task.meta['prebuild']}")
                 continue
             # Most free threads first; quick tasks and tasks with local inputs try local hosts first.
@@ -1324,19 +1341,21 @@ class Daemon:
                                         row["job"], task.meta["prebuild_for"])
                 gpu_task = Task.from_dict(json.loads(target["spec"]))
                 candidates = [h for h in candidates if could_ever_fit(gpu_task, h)]
-            elif task.meta.get("prebuild"):
+            elif task.meta.get("prebuild") or task.meta.get("timing_for"):
+                previous = task.meta.get("timing_for") or task.meta["prebuild"]
                 built = self.store.one("SELECT host FROM tasks WHERE job=? AND name=?",
-                                       row["job"], task.meta["prebuild"])
+                                       row["job"], previous)
                 # Compiled files are host-local. A retry must not silently run elsewhere.
                 candidates = [h for h in candidates if h.name == built["host"]]
-                self.store.update("tasks", key, reason=f"GPU phase: waiting for admission on {built['host']}")
+                phase = "timing phase" if task.meta.get("timing_for") else "GPU phase"
+                self.store.update("tasks", key, reason=f"{phase}: waiting for admission on {built['host']}")
             closed = []
             guard_reasons = {}
             if task.gpu:
                 for h in candidates:
                     if could_ever_fit(task, h):
                         lane_key = (h.name, gpu_lane(task.gpu))
-                        reason = (f"waiting for an earlier exclusive GPU task on {h.name}"
+                        reason = (self.gpu.idle_reason(task, h) or f"waiting for an earlier exclusive GPU task on {h.name}"
                                   if task.gpu_share and lane_key in exclusive_waiters
                                   else self.gpu.admission(task, h, usage[h.name]))
                         if not task.gpu_share:
@@ -1402,7 +1421,8 @@ class Daemon:
                     self.store.update("tasks", key, reason=guard_reasons[host.name])
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
-                    self.store.update("tasks", key, reason=f"waiting for the GPU on {eligible[0].name}"
+                    self.store.update("tasks", key, reason=(self.gpu.idle_reason(task, eligible[0])
+                                      or f"waiting for the GPU on {eligible[0].name}")
                                       + (f"; {note}" if note else ""))
                 elif eligible and task.quick:
                     # Quick tasks hold no reservation: their pool turns over within the time cap.
@@ -1435,14 +1455,16 @@ class Daemon:
         # Keep the normal admission reason (VRAM, CPU, upload, hold) visible with its phase.
         # Never prefix an uncertain start: its prefix is part of crash reconciliation.
         for row, task in rows:
-            if not (task.meta.get("prebuild_for") or task.meta.get("prebuild")):
+            if not (task.meta.get("prebuild_for") or task.meta.get("prebuild")
+                    or task.meta.get("timing_for") or task.meta.get("timing")):
                 continue
             current = self.store.one("SELECT state, reason FROM tasks WHERE job=? AND name=?",
                                      row["job"], row["name"])
             reason = current["reason"] or "waiting for admission"
-            if current["state"] != "pending" or reason.startswith((UNCERTAIN_START, "prebuild phase:", "GPU phase:")):
+            if current["state"] != "pending" or reason.startswith((UNCERTAIN_START, "prebuild phase:", "GPU phase:", "timing phase:")):
                 continue
-            phase = "prebuild phase" if task.meta.get("prebuild_for") else "GPU phase"
+            phase = ("prebuild phase" if task.meta.get("prebuild_for") else
+                     "timing phase" if task.meta.get("timing_for") else "GPU phase")
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
         self.preempt.thaw_pass(self.usage)
 

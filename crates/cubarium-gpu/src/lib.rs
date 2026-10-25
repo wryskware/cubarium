@@ -30,6 +30,9 @@ pub mod fine;
 // FINE-RIG trial, Arm SKIN: rigged models' voxels bent by their skin (`fine_skin`), read from
 // the engine's rig form (`frig`).
 pub mod fine_skin;
+// FINE-RIG Arm LIVE: the posed mesh voxelised afresh every frame, its CPU reference (the GPU
+// side is `wgpu_backend::render_core::fine_live`).
+pub mod fine_live;
 pub mod frig;
 // FINE-SKIN-APP: rigged fine animals' poses from the sim (rest, walk, graze), for any drawing.
 pub mod fine_pose;

@@ -1650,6 +1650,46 @@ fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
     assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
 }
 
+/// SUMMON-READY: a world with no prey reads not ready through `query("readiness")`, its `why`
+/// naming prey, and a summon is refused with those words and lands nobody.
+#[test]
+fn readiness_query_says_why_and_a_summon_on_an_unready_world_is_refused() {
+    let session = colony_session_with(|_, _, fauna| {
+        fauna.config_mut().settlement.landing.ready.fruit_share = 0.0;
+    });
+    let r = session.query("readiness", &Value::Null).unwrap();
+    assert_eq!(r["ready"], json!(false), "{r}");
+    let why = r["why"].as_str().unwrap().to_string();
+    assert!(why.contains("prey"), "{why}");
+    let refused = colony_edit(&session, json!({"colony": {"op": "summon"}}));
+    assert!(!refused.ok && refused.count == 0, "{refused:?}");
+    assert_eq!(refused.error.as_deref(), Some(why.as_str()));
+    let reply = session.query("colony", &Value::Null).unwrap();
+    assert!(reply["colonists"].as_array().unwrap().is_empty());
+}
+
+/// SUMMON-READY: with nothing asked of the reach (no days of food) the world is ready, and a
+/// summon lands the party knob's colonists with their store and provisions at the judged site.
+#[test]
+fn a_summon_on_a_ready_world_lands_the_party_with_provisions() {
+    let session = colony_session_with(|_, _, fauna| {
+        let k = &mut fauna.config_mut().settlement.landing;
+        k.party = 2;
+        k.provisions_days = 1.0;
+        k.ready.days = 0.0;
+    });
+    let r = session.query("readiness", &Value::Null).unwrap();
+    assert_eq!(r["ready"], json!(true), "{r}");
+    assert_eq!(r["why"], json!(""));
+    let landed = colony_edit(&session, json!({"colony": {"op": "summon"}}));
+    assert!(landed.ok && landed.count == 2, "{landed:?}");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    assert_eq!(reply["colonists"].as_array().unwrap().len(), 2);
+    let stores = reply["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 1, "with its store");
+    assert!(stores[0]["lots"].as_array().unwrap().iter().any(|l| l.to_string().contains("meat")), "{stores:?}");
+}
+
 /// WRAP-APP-2: on a torus, colonists land by the corner column and a dig box straddling both
 /// seams designates, each answered at the paused loop's next command point.
 #[test]

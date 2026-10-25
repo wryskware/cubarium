@@ -230,6 +230,7 @@ fn found(a: &Args, cfg: &VoxelConfig) -> Result<(World, Flora, Fauna)> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a = args()?;
     let base = config(&a)?;
     let (world, flora, fauna) = found(&a, &base)?;

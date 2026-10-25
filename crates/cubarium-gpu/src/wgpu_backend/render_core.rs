@@ -31,6 +31,7 @@
 
 pub mod camera;
 pub mod fine;
+pub mod fine_live;
 pub mod life;
 mod layer_b;
 pub mod particles;
@@ -45,7 +46,8 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineInstance, FinePlace, FineScene, FineStats};
+pub use fine::{FineInstance, FineLive, FinePlace, FineScene, FineStats};
+pub use fine_live::{LiveCounts, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
@@ -103,6 +105,41 @@ pub enum Primary {
 
 /// The mesh primary at 4x, the architecture's pick (§1.1).
 pub const MESH_4X: Primary = Primary::Mesh { samples: 4 };
+
+/// Fully hazed laps become sky, including their MSAA edge samples.
+/// Keep the same full-haze distance for every primary and sample count.
+fn haze_cull_depth(look: CoreLook, enabled: bool, full: f32) -> f32 {
+    if enabled && look.haze { full } else { 0.0 }
+}
+
+#[cfg(test)]
+mod haze_cull_tests {
+    use super::*;
+    use crate::wgpu_backend::mesh_core::haze_reach;
+
+    #[test]
+    fn msaa_culls_only_fully_hazed_laps() {
+        for primary in [Primary::Ray, Primary::Mesh { samples: 1 }, MESH_4X, Primary::Mesh { samples: 8 }] {
+            let look = CoreLook { primary, haze: true, ..CoreLook::default() };
+            let mut view = CoreCamera::orthographic([0.0; 3], 0.0, 35.0, 32.0).view((160, 90));
+            view.eye = [0.0, 100.0, 0.0];
+            view.haze_full = haze_cull_depth(look, true, 10.0);
+            assert_eq!(view.haze_full, 10.0);
+            // Whole lap boxes: any point inside the full-haze radius keeps the lap,
+            // regardless of altitude. A fully hazed tangent is culled as before.
+            for (x, z, kept) in [(9.5, 0.0, true), (10.0, 0.0, false), (11.0, 0.0, false),
+                (7.0, 7.0, true), (8.0, 8.0, false), (-2.0, -2.0, true)] {
+                assert_eq!(haze_reach(&view, [x, -20.0, z], [x + 4.0, 200.0, z + 4.0]), kept, "{primary:?} {x},{z}");
+            }
+            for cutoff in [haze_cull_depth(look, false, 10.0),
+                haze_cull_depth(CoreLook { haze: false, ..look }, true, 10.0),
+                haze_cull_depth(look, true, 0.0)] {
+                view.haze_full = cutoff;
+                assert!(haze_reach(&view, [20.0; 3], [30.0; 3]));
+            }
+        }
+    }
+}
 
 /// What the core draws and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1453,13 +1490,6 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
-    fn cull_haze_for(&self, look: CoreLook) -> bool {
-        // MSAA resolves colours before atmosphere applies the dominant sample's
-        // haze. Even a fully distant sample can therefore colour a clear foreground
-        // pixel. Retain all copies until that resolve applies haze per sample.
-        self.cull_haze_laps && !matches!(look.primary, Primary::Mesh { samples } if samples > 1)
-    }
-
     fn haze_full(&self) -> f32 {
         sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
             self.torus_haze_start_worlds, self.torus_haze_ramp_worlds).1
@@ -1474,9 +1504,7 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: if self.cull_haze_for(look) && look.haze && self.sky_look.on {
-                self.haze_full()
-            } else { 0.0 },
+            haze_full: haze_cull_depth(look, self.cull_haze_laps && self.sky_look.on, self.haze_full()),
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -1795,6 +1823,25 @@ impl RenderCore {
         }
     }
 
+    /// FINE-RIG: how the fine pass's rig instances draw ([`FineScene::live`]): SKIN's bending
+    /// voxels (the default) or LIVE's posed mesh voxelised each frame; each instance in view
+    /// cross-fades to it over the levels' fade. Nothing changes without a rig.
+    pub fn set_fine_style(&mut self, style: crate::fine::FineStyle) {
+        if let Some(f) = &mut self.fine {
+            f.set_style(style);
+        }
+    }
+
+    /// FINE-RIG Arm LIVE: its last frame's jobs, room and GPU times (`None` until it is built).
+    pub fn fine_live_stats(&self) -> Option<LiveStats> {
+        self.fine.as_ref().and_then(|f| f.live_stats())
+    }
+
+    /// FINE-RIG Arm LIVE: the device's counts of its last frame (waits; a capture's or test's).
+    pub fn fine_live_counts(&self, gpu: &Gpu) -> Result<Option<LiveCounts>> {
+        self.fine.as_ref().map_or(Ok(None), |f| f.live_counts(gpu))
+    }
+
     /// FINE-RIG: the device bytes of the fine pass's own buffers (models, entries, bone rows).
     pub fn fine_buffer_bytes(&self) -> Option<u64> {
         self.fine.as_ref().map(|f| f.buffer_bytes())
@@ -2030,7 +2077,7 @@ impl RenderCore {
             0.0
         };
         let haze_view = CoreView {
-            haze_full: if self.cull_haze_for(look) { full_haze } else { 0.0 },
+            haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
             ..*view
         };
         let view = &haze_view;

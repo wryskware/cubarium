@@ -14,6 +14,7 @@ const Progress := preload("res://ui/neon/neon_dot_progress.gd")
 const NewWorld := preload("res://ui/new_world.gd")
 const Fake := preload("res://tests/map_session_fake.gd")
 const Brush := preload("res://ui/map_brush.gd")
+const Bindings := preload("res://ui/colony/colony_bindings.gd")
 const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply",
 	"cancel", "map_add_water", "map_rebuild_water", "map_edit", "map_populate", "map_life_apply", "map_checks_run",
 	"map_checks_cancel", "map_checks", "map_heightmap", "map_life_catalog", "map_life_entries", "map_life_pick"]
@@ -58,9 +59,10 @@ const THUMB := Vector2i(320, 180)
 ## The top-down view's largest picture (px) and its fetch interval floor (contract §6: a few a second).
 const TOPDOWN_BOX := Vector2(820, 640)
 const TOPDOWN_MIN_MS := 250
-## The heatmap's gradient: PLACEHOLDER stops for Wrysk (low → high), the common blue → red ramp.
-const HEATMAP_STOPS := [[0.0, Color("#1a2bd9")], [0.25, Color("#16b5e8")], [0.5, Color("#2fd15a")],
-	[0.75, Color("#f5d327")], [1.0, Color("#e8321f")]]
+## The heatmap's gradient, low → high, in the game's palette (Wrysk 2026-10-25, "sure go ahead"):
+## mid violet, electric cyan, magenta, the warm accent (design/art-direction/species-dossiers).
+const HEATMAP_STOPS := [[0.0, Color("#3A1A7A")], [0.34, Color("#42C5F8")], [0.67, Color("#FF2AFC")],
+	[1.0, Color("#FF9B50")]]
 ## Height bytes (u16 LE in RG8) → relief or heatmap colour; 0xFFFF (no solid) is transparent.
 const TOPDOWN_SHADER := """
 shader_type canvas_item;
@@ -205,6 +207,8 @@ var strength_choice: Control
 var material_choice: Control
 var depth_choice: Control
 var brush_water_label: Label
+## Whether the developer lines show ([method set_dev_lines]).
+var dev_lines := false
 var size_slider: Control
 var brush := Brush.new()
 var topdown_box: BaseButton
@@ -371,6 +375,16 @@ func _process(delta: float) -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if visible and history_key(event):
 		get_viewport().set_input_as_handled()
+	elif visible and Bindings.is_key("dev_menu", event):
+		set_dev_lines(not dev_lines)
+		get_viewport().set_input_as_handled()
+
+
+## The developer lines (the water's tick and file, the brush-water mode): hidden unless the dev
+## key (the colony dev menu's, F4) shows them (Wrysk 2026-10-25: dev text only in dev mode).
+func set_dev_lines(on: bool) -> void:
+	dev_lines = on
+	refresh()
 
 
 func history_key(event: InputEvent) -> bool:
@@ -1298,14 +1312,9 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	water_tick_label.text = "" if no_map else "Tick %d · water.bin %s" % [_int(water.get("tick", 0)), water.get("water_bin", "none")]
 	add_water_button.disabled = working or no_map or stage_name != "dry"
 	rebuild_button.disabled = working or not wet
-	# Rebuild prominent when stale: the kit's main button instead of the secondary one.
-	var prominent := stage_name == "stale"
-	var want: StringName = &"MainButton" if prominent else &"SecondaryButton"
-	if rebuild_button.theme_type_variation != want:
-		rebuild_button.theme_type_variation = want
-		Kit.button_text(rebuild_button).look = &"ButtonLabelMain" if prominent else &"ButtonLabelSecondary"
-		Kit.button_text(rebuild_button).pressed_look = &"ButtonLabelMainPressed" if prominent else &"ButtonLabelSecondary"
-	rebuild_note.visible = prominent
+	# Rebuild stays an ordinary button (Wrysk 2026-10-25); the note says when it is needed.
+	var stale := stage_name == "stale"
+	rebuild_note.visible = stale
 	var why: Array = water.get("stale_why", []) if water.get("stale_why") is Array else []
 	if "faded" in why:
 		rebuild_note.text = "Brushes faded %s of water · Rebuild to restore it" % _m3(_sculpt_state().get("faded_m3", 0.0))
@@ -1314,6 +1323,8 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	else:
 		rebuild_note.text = "Inputs changed · Rebuild"
 	brush_water_label.text = "Dev · brush water: %s" % str(_sculpt_state().get("brush_water", "unknown"))
+	brush_water_label.visible = dev_lines
+	water_tick_label.visible = dev_lines
 	run_button.disabled = working or not wet
 	Kit.button_text(run_button).text = " Pause " if water.get("running", false) else " Run "
 	speed_choice.disabled = working or not wet

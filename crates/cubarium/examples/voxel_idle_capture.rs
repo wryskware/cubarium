@@ -99,6 +99,7 @@ fn stage(sink: &mut VoxelGpuSink, w: &World, flora: &Flora, fauna: FaunaView<'_>
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut px = 14u32;
     let mut idle_s = 12.0f64;

@@ -129,6 +129,7 @@ fn shoot(sink: &mut VoxelGpuSink, sim: &Sim, courses: &Courses, out: &Path, minu
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("creek_stills OUT CONFIG SEED PX [THREADS] [BASE_MIN] [STORM_MIN]");

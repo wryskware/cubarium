@@ -69,6 +69,7 @@ fn world(day_s: f64) -> World {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut glyphs = false;
     let mut px = 14u32;

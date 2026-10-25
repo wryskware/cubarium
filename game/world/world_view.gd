@@ -197,6 +197,8 @@ var particles := ""
 var fine_override: Variant = null
 ## The fine detail asked for (`set_fine_detail`); "" for the config's.
 var fine_detail_override := ""
+## The rigged fine animals' style asked for (`set_fine_animal_draw`); "" for the config's.
+var fine_draw_override := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -727,6 +729,18 @@ func fine_detail() -> String:
 	return renderer.fine_detail() if renderer != null else "normal"
 
 
+func set_fine_animal_draw(draw: String) -> void:
+	fine_draw_override = draw
+	if renderer != null:
+		renderer.set_fine_animal_draw(draw)
+
+
+func fine_animal_draw() -> String:
+	if fine_draw_override != "":
+		return fine_draw_override
+	return renderer.fine_animal_draw() if renderer != null else "skin"
+
+
 func fine_enabled() -> bool:
 	if fine_override != null:
 		return bool(fine_override)
@@ -927,6 +941,8 @@ func _begin() -> void:
 			renderer.set_fine_enabled(bool(fine_override))
 		if fine_detail_override != "":
 			renderer.set_fine_detail(fine_detail_override)
+		if fine_draw_override != "":
+			renderer.set_fine_animal_draw(fine_draw_override)
 		if free_camera:
 			_apply_free()
 		# FRAME-HANDOFF: a live world's view (any view under CUBARIUM_FRAME_HANDOFF_ALL=1: a

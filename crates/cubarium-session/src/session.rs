@@ -224,6 +224,8 @@ enum ToSim {
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// SUMMON-READY: the running world's readiness report (`Sim::readiness`).
+    Readiness(Sender<Result<Value, String>>),
     /// Map editor 2: the editor world as it stands at this command point
     /// ([`map_session::EditorSnapshot`]).
     EditorSnapshot(Sender<Result<EditorSnapshot, String>>),
@@ -1148,6 +1150,7 @@ impl Session {
                 };
                 self.send(ToSim::JobsAt(JobsAtArgs { cell, animal, stand, face }, tx));
             }
+            "readiness" => self.send(ToSim::Readiness(tx)),
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1262,11 +1265,18 @@ impl Session {
     /// `change_1h` is null until a comparison row exists.
     /// `colony` and `colonist` (`{id}`) read CONTRACT’s reply types at the next command
     /// point, including edits while paused; they wait up to five seconds without a hub lock.
+    /// `readiness` (SUMMON-READY) is read the same way: the running world's readiness report
+    /// for the landing party (`cubarium_voxel_colony::readiness::Readiness`) plus `why`, its
+    /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
-                let what = if name == "jobs_at" { "jobs_at" } else { "colony" };
+                let what = match name {
+                    "jobs_at" => "jobs_at",
+                    "readiness" => "readiness",
+                    _ => "colony",
+                };
                 return rx
                     .recv_timeout(Duration::from_secs(5))
                     .map_err(|_| format!("the {what} query did not finish in time"))?;
@@ -1336,7 +1346,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at"
+                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at readiness"
                 ));
             }
         })
@@ -1605,6 +1615,7 @@ impl ToSim {
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::Readiness(..) => "a readiness read",
             ToSim::EditorSnapshot(..) => "an editor snapshot",
             ToSim::MapWater(..) => "a map water install",
             ToSim::MapEdit(..) => "a map edit",
@@ -1955,6 +1966,20 @@ impl Loop {
             ToSim::JobsAt(args, reply) => {
                 let out = self.run.as_mut().ok_or_else(|| "no world is running".to_string())
                     .map(|r| to(&colony_jobs_at(&mut r.sim, args)));
+                let _ = reply.send(out);
+            }
+            ToSim::Readiness(reply) => {
+                let out = match self.run.as_ref() {
+                    None => Err("no world is running".to_string()),
+                    Some(r) if r.editor => Err("the map editor's world has no colonists to summon".to_string()),
+                    Some(r) => {
+                        let report = r.sim.readiness();
+                        let why = report.why();
+                        let mut v = to(&report);
+                        v["why"] = json!(why);
+                        Ok(v)
+                    }
+                };
                 let _ = reply.send(out);
             }
             ToSim::Line(line) if line.trim_start().starts_with("edit ") => {
@@ -2708,61 +2733,12 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             colony::set_priority(sim.fauna_mut(), id, dots)?;
             Ok((Some(id), 1, Vec::new()))
         }
-        ColonyEdit::Spawn { at, n } => {
-            // LANDING-PROVISIONS: the landing party knob unless told otherwise.
-            let n = n.unwrap_or_else(|| sim.landing_party());
-            let c = sim.world().config();
-            if !at.iter().all(|v| v.is_finite())
-                || at[0] < 0.0
-                || at[0] >= f64::from(c.width) * c.voxel_m
-                || at[1] < 0.0
-                || at[1] >= f64::from(c.height) * c.voxel_m
-                || at[2] < 0.0
-                || at[2] >= f64::from(c.depth) * c.voxel_m
-                || n == 0
-                || u64::from(n) > u64::from(c.width) * u64::from(c.depth)
-            {
-                return Err("spawn needs an in-world point and a positive count no larger than the world's column count".into());
-            }
-            let mut first = None;
-            let mut count = 0;
-            for _ in 0..n {
-                match sim.spawn_colonist(
-                    cubarium_voxel_sim::edit::At::Point {
-                        x_m: at[0],
-                        y_m: at[1],
-                        z_m: at[2],
-                        aloft: false,
-                    },
-                    0.0,
-                ) {
-                    Ok(id) => {
-                        first.get_or_insert(id);
-                        count += 1;
-                    }
-                    Err(e) if count == 0 => return Err(e),
-                    // A valid dev request can exhaust suitable places: report the actual count.
-                    Err(_) => break,
-                }
-            }
-            // ORDERS-UI-LIVE: colonists arrive with their store, as the quicks place it (at the
-            // first colonist, `settlement.store_organic`): without one no drone can fly an
-            // order out (`Undelivered::NoDroneOrigin`) and the app has no other way to make one.
-            let mut store = colony::state(sim.fauna()).stores.0.iter().map(|s| s.id).min();
-            if let Some(id) = first.filter(|_| store.is_none()) {
-                let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied();
-                if let Some(a) = a {
-                    let (v, cap) = (sim.world().config().voxel_m, sim.fauna().config().settlement.store_organic);
-                    store = Some(colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
-                }
-            }
-            // LANDING-PROVISIONS: the landing brings its party's meals, into the store it made
-            // (or the colony's first store, the drones' origin, when one stands already).
-            if let Some(store) = store.filter(|_| count > 0) {
-                sim.provision_landing(store, count)?;
-            }
-            Ok((first, count, Vec::new()))
-        }
+        // LANDING-PROVISIONS: the landing party knob unless told otherwise, with its store and
+        // provisions (`Sim::land`). Dev: kept for tests and the dev menu.
+        ColonyEdit::Spawn { at, n } => sim.land(at, n).map(|(first, count)| (first, count, Vec::new())),
+        // SUMMON-READY: the landing party at the site the readiness check judged, refused with
+        // the check's words while the world is not ready (`Sim::summon`).
+        ColonyEdit::Summon {} => sim.summon().map(|(_, first, count)| (first, count, Vec::new())),
         ColonyEdit::Blueprint { kind, at, face, wall } => {
             colony_face(face)?;
             let c = sim.world().config();

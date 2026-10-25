@@ -335,6 +335,7 @@ fn digs(run: &mut Run, w: &mut World<'_>, x: i32, z: i32, n: i32) -> Result<()> 
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("rtx_mesh OUT CONFIG WORLD study|scale [WxH]");

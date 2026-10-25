@@ -162,6 +162,7 @@ fn humidify(sim: &mut Sim, target: Option<f64>) {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a = args()?;
     let cfg = config(&a)?;
     let threads = cubarium_voxel::default_threads();

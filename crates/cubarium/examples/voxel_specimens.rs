@@ -173,6 +173,7 @@ const SPECIMENS: [(&str, f64, u32); 10] = [
 ];
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut glyphs = false;
     let mut wilt = 0.0f64;

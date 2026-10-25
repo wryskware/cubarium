@@ -8,7 +8,7 @@
 //! fine_voxel_capture skin-models|skin-smoke|skin|skin-perf-smoke|skin-perf OUT --config TOML --save DIR --rig DIR [--n N]
 //! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
-//! fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR]
+//! fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR] [--compare styles|detail]
 //! ```
 //!
 //! The scene: the save's world and plants (the founded wide world), and `N` (300) of each of
@@ -73,6 +73,11 @@
 //!   posing exactly the herd in view, each walker's box changing frame to frame): a failed
 //!   check fails the run after the film and timing are written. `app-smoke` runs it at
 //!   160 x 90; `app-probe` (CPU only) prints the herd site and every body's 4K box.
+//!   LIVE-APP, `--compare styles` (the default; `detail` is the above): the film is SKIN
+//!   beside LIVE at normal detail (`live-app-skin-vs-live.mp4`, each frame also checked to be
+//!   drawn in its style, LIVE's room never run out), `live-app-switch.mp4` switches SKIN to LIVE
+//!   at 1 s and back at 2.5 s while running (the frames a switch fades counted), and `cost.txt`
+//!   times fine off, SKIN and LIVE at normal, LIVE's own compute submission apart.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -1010,6 +1015,13 @@ fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, sce
 }
 
 fn main() -> Result<()> {
+    // Joins the renderer's background warm-ups (the hardware sun's RTX water compile) after
+    // `run`'s renderers drop: exiting under one dies in the driver (colony-sim, 2026-10-25).
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
+    run()
+}
+
+fn run() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("synthetic-rig") {
         // The trial's synthetic rig in the engine's form: a two-bone cylinder of the
@@ -1942,6 +1954,12 @@ struct AppChecks {
     posed_seen: std::collections::BTreeSet<u32>,
     /// Per body: (frame pairs it walked through, of those the pairs its box changed in).
     moved: std::collections::BTreeMap<usize, (u32, u32)>,
+    /// LIVE-APP: the style the film asks for (`None`: a switch, not checked), frames whose fine
+    /// instances are not all drawn in it (LIVE: every one LIVE, its jobs all made; SKIN: none
+    /// LIVE), and frames a style switch was fading.
+    style: Option<cubarium::voxel::FineAnimalDraw>,
+    style_off: u32,
+    style_fading: u32,
 }
 
 impl AppChecks {
@@ -1997,11 +2015,20 @@ impl AppChecks {
         if out {
             self.outside += 1;
         }
-        let posed = sink.fine_stats().map_or(0, |s| s.bones / bones.max(1) as u32);
+        let st = sink.fine_stats().unwrap_or_default();
+        let posed = st.bones / bones.max(1) as u32;
         self.posed_seen.insert(posed);
         if posed != in_view {
             self.posed_off += 1;
         }
+        self.style_fading += u32::from(st.style_fading > 0);
+        let live_ok = |live: &cubarium_gpu::wgpu_backend::render_core::LiveStats| live.dropped == 0 && live.jobs >= st.live;
+        let ok = match self.style {
+            Some(cubarium::voxel::FineAnimalDraw::Live) => st.live == in_view && sink.fine_live_stats().is_some_and(|l| live_ok(&l)),
+            Some(cubarium::voxel::FineAnimalDraw::Skin) => st.live == 0,
+            None => sink.fine_live_stats().is_none_or(|l| live_ok(&l)),
+        };
+        self.style_off += u32::from(!ok);
     }
 
     /// One line, and whether every check held.
@@ -2009,10 +2036,10 @@ impl AppChecks {
         let moving: Vec<String> = self.moved.iter().map(|(k, (n, m))| format!("{k}: {m}/{n}")).collect();
         let slow = self.moved.values().filter(|(n, m)| f64::from(*m) < APP_MOVING_SHARE * f64::from(*n)).count();
         let walkers_seen = self.moved.len();
-        let ok = self.frames > 0 && self.missing == 0 && self.outside == 0 && self.posed_off == 0 && slow == 0;
+        let ok = self.frames > 0 && self.missing == 0 && self.outside == 0 && self.posed_off == 0 && slow == 0 && self.style_off == 0;
         (
             format!(
-                "{} frames checked; herd {} bodies; frames missing a figure {}; frames with a box outside the crop {}{}; frames whose posed fine figures differ from the herd in view {} (posed counts seen {:?}); walkers' boxes changed (pairs moved / walked) {} [{} below {:.0}%]; {}",
+                "{} frames checked; herd {} bodies; frames missing a figure {}; frames with a box outside the crop {}{}; frames whose posed fine figures differ from the herd in view {} (posed counts seen {:?}); walkers' boxes changed (pairs moved / walked) {} [{} below {:.0}%]; style {:?}: frames not drawn in it {}, frames a switch faded {}; {}",
                 self.frames,
                 h.ids.len(),
                 self.missing,
@@ -2023,6 +2050,9 @@ impl AppChecks {
                 if walkers_seen == 0 { "none checked".to_string() } else { moving.join(", ") },
                 slow,
                 APP_MOVING_SHARE * 100.0,
+                self.style.map(|s| s.name()),
+                self.style_off,
+                self.style_fading,
                 if ok { "PASS" } else { "FAIL" }
             ),
             ok,
@@ -2115,7 +2145,17 @@ fn app_main(argv: &[String]) -> Result<()> {
     }
     run.note(format!("warm in {:.1} s; sun traced {:?}; fine {:?}", warm_at.elapsed().as_secs_f64(), sink.free_core_state().map(|s| s.0), sink.fine_stats()));
 
-    // The film: normal and fine, the same 10 s each from a fresh start of the same script.
+    // The film: two arms, the same 10 s each from a fresh start of the same script. LIVE-APP
+    // (`--compare styles`, the default): SKIN beside LIVE at normal detail; FINE-SKIN-APP's
+    // (`--compare detail`): normal beside fine, both SKIN.
+    use cubarium::voxel::{FineAnimalDraw, FineDetail};
+    let by_style = flag("--compare").as_deref() != Some("detail");
+    let arms: [(FineDetail, FineAnimalDraw); 2] = if by_style {
+        [(FineDetail::Normal, FineAnimalDraw::Skin), (FineDetail::Normal, FineAnimalDraw::Live)]
+    } else {
+        [(FineDetail::Normal, FineAnimalDraw::Skin), (FineDetail::Fine, FineAnimalDraw::Skin)]
+    };
+    let arm_name = |detail: FineDetail, draw: FineAnimalDraw| if by_style { draw.name().to_string() } else { detail.name().to_string() };
     let size = run.size;
     let frames = if smoke { 6 } else { (APP_FILM_S * f64::from(FPS)).round() as u32 };
     let view = cam(size).view(size);
@@ -2124,21 +2164,27 @@ fn app_main(argv: &[String]) -> Result<()> {
     let mut cells = Vec::new();
     let mut wholes = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    for detail in [cubarium::voxel::FineDetail::Normal, cubarium::voxel::FineDetail::Fine] {
+    // A fresh fine pass (levels, styles and poses from nothing) in `draw` at `detail`.
+    let fresh = |sink: &mut VoxelGpuSink, herd: &mut AppHerd, detail: FineDetail, draw: FineAnimalDraw| -> Result<()> {
         herd.scene.animals = start.clone();
         let mut last = None;
-        // A fresh fine pass (levels and poses from nothing), at this detail.
         sink.set_fine_enabled(false);
-        app_frame(&mut sink, &mut herd, &mut last, film0, 0.0, &cam(tiny).view(tiny), tiny)?;
+        app_frame(sink, herd, &mut last, film0, 0.0, &cam(tiny).view(tiny), tiny)?;
         sink.set_fine_enabled(true);
         sink.set_fine_detail(detail);
-        let name = detail.name();
+        sink.set_fine_animal_draw(draw);
+        Ok(())
+    };
+    for (detail, draw) in arms {
+        fresh(&mut sink, &mut herd, detail, draw)?;
+        let mut last = None;
+        let name = arm_name(detail, draw);
         let crop_path = run.out.join("parts").join(format!("{name}.mkv"));
         let whole_path = run.out.join("parts").join(format!("{name}-whole.mkv"));
         let (mut a, mut b) = (Pipe::new(&crop_path, cw, ch)?, Pipe::new(&whole_path, cw, ch)?);
         let film = Instant::now();
         let mut acts = std::collections::BTreeMap::<String, u32>::new();
-        let mut checks = AppChecks::default();
+        let mut checks = AppChecks { style: Some(draw), ..AppChecks::default() };
         let mut prev: Option<Vec<u8>> = None;
         for f in 0..frames {
             let t = f64::from(f) / f64::from(FPS);
@@ -2147,12 +2193,17 @@ fn app_main(argv: &[String]) -> Result<()> {
             prev = Some(fr.rgba.clone());
             if f == 0 {
                 let (alloc, _, smi) = vram(&sink);
-                run.note(format!("{name}: device allocated {:.0} MiB, nvidia-smi {smi:?} MiB", alloc as f64 / 1048576.0));
+                let live = sink.fine_live_stats();
+                run.note(format!(
+                    "{name}: device allocated {:.0} MiB, nvidia-smi {smi:?} MiB; LIVE built in {:?} ms, its buffers {:?} MiB",
+                    alloc as f64 / 1048576.0, live.map(|l| (l.build_ms * 10.0).round() / 10.0), live.map(|l| l.buffer_bytes >> 20)
+                ));
                 ensure!(alloc <= SKIN_VRAM_BUDGET, "{name} exceeded its {} GiB device budget", SKIN_VRAM_BUDGET >> 30);
             }
             if f % 60 == 30 {
                 let st = sink.fine_stats().unwrap_or_default();
-                *acts.entry(format!("t {t:.1}: {} instances, levels {:?}, {} fading", st.instances, st.per_level, st.fading)).or_default() += 1;
+                let live = sink.fine_live_stats().map(|l| format!(", LIVE {} jobs {} vertices {} words, buffers {} MiB", l.jobs, l.vertices, l.words, l.buffer_bytes >> 20)).unwrap_or_default();
+                *acts.entry(format!("t {t:.1}: {} instances ({} LIVE), levels {:?}, {} fading{live}", st.instances, st.live, st.per_level, st.fading)).or_default() += 1;
             }
             if smoke && f + 1 == frames {
                 cubarium_gpu::target::write_png(&run.out.join(format!("{name}.png")), size.0, size.1, &fr.rgba)?;
@@ -2162,49 +2213,121 @@ fn app_main(argv: &[String]) -> Result<()> {
         }
         a.finish()?;
         b.finish()?;
+        if let Some(c) = sink.fine_live_counts()? {
+            run.note(format!("film {name}: LIVE's last frame on the device: {c:?}"));
+            if c.voxels_past_room + c.faces_past_room + c.triangles_skipped > 0 {
+                failed.push(format!("{name}: LIVE ran out of room ({c:?})"));
+            }
+        }
         run.note(format!("film {name}: {frames} frames in {:.1} s; {}", film.elapsed().as_secs_f64(), acts.keys().cloned().collect::<Vec<_>>().join("; ")));
         let (line, ok) = checks.verdict(&herd);
         run.note(format!("film {name} checks: {line}"));
         if !ok {
             failed.push(format!("{name}: {line}"));
         }
-        let px = cfg.render.fine.clone();
-        let px = cubarium::voxel::FineConfig { detail, ..px };
-        cells.push((crop_path, format!("{} detail: {:.0} px a fine voxel at 4K ({:.0} at 1080), true pixels", name.to_uppercase(), px.target_px(2160), px.target_px(1080))));
+        let px = cubarium::voxel::FineConfig { detail, ..cfg.render.fine.clone() };
+        let how = |d: FineAnimalDraw| match d {
+            FineAnimalDraw::Skin => "SKIN (bending voxels)",
+            FineAnimalDraw::Live => "LIVE (mesh voxelised each frame)",
+        };
+        let label = if by_style {
+            format!("{}, {} detail: {:.0} px a voxel at 4K, true pixels", how(draw), detail.name().to_uppercase(), px.target_px(2160))
+        } else {
+            format!("{} detail: {:.0} px a fine voxel at 4K ({:.0} at 1080), true pixels", detail.name().to_uppercase(), px.target_px(2160), px.target_px(1080))
+        };
+        cells.push((crop_path, label));
         wholes.push((whole_path, format!("{}: the whole 4K frame at half size", name.to_uppercase())));
     }
     cells.extend(wholes);
-    compose(&run.out.join("fine-skin-app-normal-vs-fine.mp4"), &cells, &run.out.join("parts"))?;
+    let film_name = if by_style { "live-app-skin-vs-live.mp4" } else { "fine-skin-app-normal-vs-fine.mp4" };
+    compose(&run.out.join(film_name), &cells, &run.out.join("parts"))?;
 
-    // One-pass timing: the same view at 4K and 1080, fine off, normal and fine (indexed
-    // quads, and normal and fine again unindexed: the cut's A/B), median of 9 after 3, the
-    // herd mid-script (walkers walking, grazers grazing).
+    // LIVE-APP: a switch while running, SKIN to LIVE at 1 s and back at 2.5 s (each animal in
+    // view cross-fades over the levels' fade), 4 s, the crop and the whole frame.
+    if by_style {
+        fresh(&mut sink, &mut herd, FineDetail::Normal, FineAnimalDraw::Skin)?;
+        let mut last = None;
+        let crop_path = run.out.join("parts").join("switch.mkv");
+        let whole_path = run.out.join("parts").join("switch-whole.mkv");
+        let (mut a, mut b) = (Pipe::new(&crop_path, cw, ch)?, Pipe::new(&whole_path, cw, ch)?);
+        let mut checks = AppChecks::default();
+        let mut prev: Option<Vec<u8>> = None;
+        let n = if smoke { 6 } else { 4 * FPS };
+        // The slowest frame's wall time (the first switch to LIVE builds it) and when.
+        let mut slowest = (0.0f64, 0.0f64);
+        for f in 0..n {
+            let t = f64::from(f) / f64::from(FPS);
+            let s = if smoke { t * 10.0 } else { t };
+            sink.set_fine_animal_draw(if (1.0..2.5).contains(&s) { FineAnimalDraw::Live } else { FineAnimalDraw::Skin });
+            let wall = Instant::now();
+            let fr = app_frame(&mut sink, &mut herd, &mut last, film0, t, &view, size)?;
+            let ms = wall.elapsed().as_secs_f64() * 1e3;
+            if ms > slowest.0 {
+                slowest = (ms, t);
+            }
+            checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
+            prev = Some(fr.rgba.clone());
+            a.put(&crop(&fr.rgba, size, cw, ch))?;
+            b.put(&half(&fr.rgba, size))?;
+        }
+        a.finish()?;
+        b.finish()?;
+        let (line, ok) = checks.verdict(&herd);
+        run.note(format!(
+            "switch: slowest frame {:.1} ms wall at t {:.2} s; LIVE built in {:?} ms; checks: {line}",
+            slowest.0, slowest.1, sink.fine_live_stats().map(|l| (l.build_ms * 10.0).round() / 10.0)
+        ));
+        if !ok || (!smoke && checks.style_fading == 0) {
+            failed.push(format!("switch: {line}"));
+        }
+        compose(&run.out.join("live-app-switch.mp4"), &[
+            (crop_path, "SKIN, LIVE at 1 s, SKIN again at 2.5 s (each fades over 0.4 s), true pixels".to_string()),
+            (whole_path, "the switch: the whole 4K frame at half size".to_string()),
+        ], &run.out.join("parts"))?;
+    }
+
+    // One-pass timing: the same view at 4K and 1080, fine off and each arm's (by style: SKIN and
+    // LIVE at normal; by detail: normal, fine, and both unindexed), median of 9 after 150, the
+    // herd mid-script (walkers walking, grazers grazing). LIVE's own compute is a submission
+    // of its own (its passes timestamped apart): `live ms` and `frame + live`.
     let sizes: [(u32, u32); 2] = if smoke { [(160, 90), (96, 54)] } else { [(3840, 2160), (1920, 1080)] };
     std::fs::write(run.out.join("pid.txt"), format!("{}\n", std::process::id()))?;
     let mut csv = String::from("label,start_unix,end_unix\n");
     let mut table = format!(
-        "FINE-SKIN-APP one-pass timing: the app's free-camera frame (sink.free_frame, the app look) of the herd ({} frondgrazers, half walking, half grazing), \
-         {APP_ACROSS} world voxels across, yaw {YAW}, pitch {PITCH}. GPU ms by pass, median of 9 after 3. animals+fine is the figure pass with the fine models in it.\n\
-         size      | arm                  | frame ms | vs 8 ms | primary | water | plants | animals+fine | fine over off | sky | bloom | fine instances | faces drawn | by level (0 finest) | bone rows | alloc MiB\n",
+        "LIVE-APP one-pass timing: the app's free-camera frame (sink.free_frame, the app look) of the herd ({} frondgrazers, half walking, half grazing), \
+         {APP_ACROSS} world voxels across, yaw {YAW}, pitch {PITCH}. GPU ms by pass, median of 9 after 150. animals+fine is the figure pass with the fine models in it; \
+         live ms is LIVE's own compute submission (skin, bits, list, colour, faces), not in frame ms.\n\
+         size      | arm                  | frame ms | live ms | frame + live | vs 8 ms | primary | water | plants | animals+fine | fine over off | sky | bloom | fine instances | LIVE | SKIN faces | by level (0 finest) | bone rows | LIVE vertices | alloc MiB\n",
         herd.ids.len()
     );
+    type TimingArm = (&'static str, bool, FineDetail, FineAnimalDraw, bool);
+    let timing_arms: Vec<TimingArm> = if by_style {
+        vec![
+            ("off", false, FineDetail::Normal, FineAnimalDraw::Skin, true),
+            ("skin, normal", true, FineDetail::Normal, FineAnimalDraw::Skin, true),
+            ("live, normal", true, FineDetail::Normal, FineAnimalDraw::Live, true),
+        ]
+    } else {
+        vec![
+            ("off", false, FineDetail::Normal, FineAnimalDraw::Skin, true),
+            ("normal", true, FineDetail::Normal, FineAnimalDraw::Skin, true),
+            ("fine", true, FineDetail::Fine, FineAnimalDraw::Skin, true),
+            ("normal, six vertices", true, FineDetail::Normal, FineAnimalDraw::Skin, false),
+            ("fine, six vertices", true, FineDetail::Fine, FineAnimalDraw::Skin, false),
+        ]
+    };
     for sz in sizes {
         let view = cam(sz).view(sz);
         let mut off_fig = f64::NAN;
-        let arms: [(&str, bool, cubarium::voxel::FineDetail, bool); 5] = [
-            ("off", false, cubarium::voxel::FineDetail::Normal, true),
-            ("normal", true, cubarium::voxel::FineDetail::Normal, true),
-            ("fine", true, cubarium::voxel::FineDetail::Fine, true),
-            ("normal, six vertices", true, cubarium::voxel::FineDetail::Normal, false),
-            ("fine, six vertices", true, cubarium::voxel::FineDetail::Fine, false),
-        ];
-        for (label, on, detail, indexed) in arms {
+        for &(label, on, detail, draw, indexed) in &timing_arms {
             herd.scene.animals = start.clone();
             let mut last = None;
             sink.set_fine_enabled(on);
             sink.set_fine_detail(detail);
+            sink.set_fine_animal_draw(draw);
             let clock = Instant::now();
             let mut all = Vec::new();
+            let mut live_ms = Vec::new();
             let mut began = None;
             // Through the first 2.5 s of the script (past the level fades), then the timed frames.
             let warm = if smoke { 3 } else { 150 };
@@ -2217,6 +2340,9 @@ fn app_main(argv: &[String]) -> Result<()> {
                 let fr = app_frame(&mut sink, &mut herd, &mut last, clock, t, &view, sz)?;
                 if let (true, Some(t)) = (f >= warm, fr.times) {
                     all.push(t);
+                    if let Some(lt) = sink.fine_live_stats().filter(|_| on && draw == FineAnimalDraw::Live).and_then(|l| l.times) {
+                        live_ms.push(lt.total());
+                    }
                 }
             }
             ensure!(!all.is_empty(), "no GPU timestamps");
@@ -2226,12 +2352,14 @@ fn app_main(argv: &[String]) -> Result<()> {
             if !on {
                 off_fig = t.figures;
             }
+            let live = if live_ms.is_empty() { 0.0 } else { median(live_ms) };
             let st = if on { sink.fine_stats().unwrap_or_default() } else { FineStats::default() };
+            let lv = sink.fine_live_stats().filter(|_| on && draw == FineAnimalDraw::Live).map_or(0, |l| l.vertices);
             let (alloc, _, _) = vram(&sink);
             table.push_str(&format!(
-                "{:9} | {label:20} | {:8.2} | {:+7.2} | {:7.2} | {:5.2} | {:6.2} | {:12.2} | {:13.2} | {:3.2} | {:5.2} | {:14} | {:11} | {:?} | {:9} | {:9.0}\n",
-                format!("{}x{}", sz.0, sz.1), t.frame(), t.frame() - 8.0, t.primary, t.water, t.plants, t.figures, t.figures - off_fig,
-                t.atmos, t.bloom, st.instances, st.faces, st.per_level, st.bones, alloc as f64 / 1048576.0
+                "{:9} | {label:20} | {:8.2} | {:7.2} | {:12.2} | {:+7.2} | {:7.2} | {:5.2} | {:6.2} | {:12.2} | {:13.2} | {:3.2} | {:5.2} | {:14} | {:4} | {:10} | {:?} | {:9} | {:13} | {:9.0}\n",
+                format!("{}x{}", sz.0, sz.1), t.frame(), live, t.frame() + live, t.frame() + live - 8.0, t.primary, t.water, t.plants, t.figures, t.figures - off_fig,
+                t.atmos, t.bloom, st.instances, st.live, st.faces, st.per_level, st.bones, lv, alloc as f64 / 1048576.0
             ));
         }
     }

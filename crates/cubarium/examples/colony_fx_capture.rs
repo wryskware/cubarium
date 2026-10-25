@@ -561,6 +561,7 @@ fn clip(
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("colony_fx_capture OUT CONFIG SAVE probe|trails|puff|swarm|trim|timing [W H]");
