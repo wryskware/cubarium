@@ -2748,6 +2748,10 @@ mod roster_tests;
 #[cfg(test)]
 mod water_config_tests;
 
+/// WATER-V2B independent `[water]` tests (wv2b-tests).
+#[cfg(test)]
+mod water_config_indep_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
