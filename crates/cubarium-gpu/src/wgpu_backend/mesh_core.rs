@@ -31,6 +31,7 @@ pub mod mesher;
 #[cfg(feature = "rtx")]
 pub mod rtx;
 pub mod water;
+mod list_probe;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -2277,7 +2278,7 @@ impl MeshCore {
         // FAR-512: the extra pass's shades within the cap planned, then shaded a texel a
         // thread; `extra` takes them (or, split off, shades them all itself as before).
         if self.split_extra {
-            gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+            gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 0, 1, 0]));
             for (label, pipe, args) in [("mesh extra plan", plan, g.list), ("mesh extra jobs", job, &g.jobs.args)] {
                 if label == "mesh extra jobs" {
                     encoder.copy_buffer_to_buffer(&g.jobs.jobs, 0, &g.jobs.args, 0, 16);
@@ -2407,7 +2408,7 @@ impl MeshCore {
         self.prev_view_proj = Some(view.view_proj);
         let prep = self.prepare(gpu, view, samples, shadows, look.stamped.then_some(false))?;
         let t = self.targets.as_ref().unwrap();
-        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let head: Vec<u8> = [0u32, 0, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
         // Its own frames take 5 stamps (0-4); the extra pass's own (5) is the core's alone.
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
@@ -2486,7 +2487,7 @@ impl MeshCore {
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
         let a = self.attached.as_ref().unwrap();
-        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let head: Vec<u8> = [0u32, 0, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&a.list, 0, &head);
         let groups = Groups {
             vis: &a.vis.view,
