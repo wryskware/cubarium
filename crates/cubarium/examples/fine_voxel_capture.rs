@@ -8,7 +8,7 @@
 //! fine_voxel_capture skin-models|skin-smoke|skin|skin-perf-smoke|skin-perf OUT --config TOML --save DIR --rig DIR [--n N]
 //! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
-//! fine_voxel_capture app|app-smoke OUT --config TOML [--rig DIR] [--models DIR]
+//! fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR]
 //! ```
 //!
 //! The scene: the save's world and plants (the founded wide world), and `N` (300) of each of
@@ -63,11 +63,16 @@
 //!   the job's `nvidia-smi` logs; and `herd-4px-vs-8px.mp4` (6 s, 4 px beside 8 px at 4K: true
 //!   pixels over the whole frame at half size). `skin-perf-smoke` runs it at a 24th the size.
 //! - `app OUT` (FINE-SKIN-APP): the app's own fine pass (`[render.fine]` on, the frondgrazer
-//!   by its rig, posed from the sim) on the config's founded world (seed 53) with a herd of 12
-//!   adult frondgrazers by the dry column nearest its middle, half walking and half cropping,
-//!   swapping at 5 s; `fine-skin-app-normal-vs-fine.mp4` (10 s at 4K, the `normal` detail beside
-//!   `fine`: true pixels over the whole frame at half size) and `cost.txt` (one-pass GPU ms at
-//!   4K and 1080: fine off, normal, fine, and both unindexed). `app-smoke` runs it at 160 x 90.
+//!   by its rig, posed from the sim) on the config's founded world (seed 53, started at 11:00)
+//!   with a herd of 12 adult frondgrazers on two rings round the site nearest the middle where
+//!   every place they stand is dry, level, seen and inside the true-pixel crop; one ring walks
+//!   round while the other crops, swapping at 5 s. `fine-skin-app-normal-vs-fine.mp4` (10 s at
+//!   4K, the `normal` detail beside `fine`: true pixels over the whole frame at half size) and
+//!   `cost.txt` (one-pass GPU ms at 4K and 1080: fine off, normal, fine, and both unindexed).
+//!   Each film frame is checked (every herd figure drawn, its box in the crop, the fine pass
+//!   posing exactly the herd in view, each walker's box changing frame to frame): a failed
+//!   check fails the run after the film and timing are written. `app-smoke` runs it at
+//!   160 x 90; `app-probe` (CPU only) prints the herd site and every body's 4K box.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -1024,7 +1029,7 @@ fn main() -> Result<()> {
         eprintln!("rig hero foot {foot:?} world voxels; metres {:?}; levelled radius 2 m; solid clearance radius 2.5 m / height 3 m; band edge >= 3.5 m", foot.map(|v| v * cfg.sim.world.voxel_m as f32));
         return Ok(());
     }
-    if argv.first().is_some_and(|m| m == "app" || m == "app-smoke") {
+    if argv.first().is_some_and(|m| m == "app" || m == "app-smoke" || m == "app-probe") {
         return app_main(&argv);
     }
     let a = args()?;
@@ -1667,81 +1672,214 @@ fn skin_perf(run: &mut Run, p: &mut SkinParts<'_>, herd: &dyn Fn(f64, usize) -> 
 
 // --- FINE-SKIN-APP: the app's own fine pass on a founded world ---------------------------
 
-/// The app mode's herd: frondgrazers in a grid round the focus, `APP_COLS x APP_ROWS`, this far
-/// apart (world voxels).
-const APP_COLS: usize = 4;
-const APP_ROWS: usize = 3;
-const APP_STEP: [f32; 2] = [9.0, 8.0];
-/// The film's length and when the two halves of the herd swap walking and grazing (seconds).
+/// The app mode's herd: two rings round the focus, [`APP_RING`] adult frondgrazers on each,
+/// [`APP_RADII`] world voxels out. One ring walks round its circle while the other crops; they
+/// swap at [`APP_SWAP_S`]. A ring walks at one speed, so its bodies keep their spacing.
+const APP_RING: usize = 6;
+const APP_RADII: [f64; 2] = [7.0, 14.0];
+/// The film's length and when the two rings swap walking and grazing (seconds).
 const APP_FILM_S: f64 = 10.0;
 const APP_SWAP_S: f64 = 5.0;
-/// The film's framing: world voxels across.
-const APP_ACROSS: f32 = 56.0;
+/// The film's framing: world voxels across the whole frame at the focus (the true-pixel crop,
+/// the frame's centre half, covers half of it).
+const APP_ACROSS: f32 = 80.0;
+/// The hour of the day clock the drive's world starts at: the film is shot in daylight.
+const APP_HOUR: f64 = 11.0;
+/// How far a herd site's ground may rise or fall from its centre (world voxels), tried in turn.
+const APP_FLAT: [u32; 3] = [2, 4, 8];
+/// A body's box for the screen checks: its rig length across (any heading) and this share of
+/// it tall, from the anchor up.
+const APP_BOX_TALL: f32 = 0.7;
+/// The checks skip the film's first half second (the fresh pass's level fades, the pose
+/// driver's speed smoothing).
+const APP_SETTLE_S: f64 = 0.5;
+/// A walker's box counts as moving between two frames when this many pixels in it changed
+/// by more than [`APP_DIFF_LEVEL`] in some channel; each walker must move in this share of
+/// the checked frame pairs.
+const APP_DIFF_PIXELS: u32 = 64;
+const APP_DIFF_LEVEL: u8 = 6;
+const APP_MOVING_SHARE: f64 = 0.9;
 
-/// The app mode's staged world: the founded world, its own animals frozen, and the scripted herd.
+/// The app mode's staged world: the founded world, its own animals frozen (no other
+/// frondgrazer), and the scripted herd.
 struct AppHerd {
     scene: Scene,
-    /// The herd's ids, the first half walking first.
+    /// The herd's ids: ring 0 (walks first), then ring 1.
     ids: Vec<u64>,
-    /// Metres a tick a walker covers.
-    step_m: f64,
+    /// The rings' centre, world voxels (x, z).
+    centre: [f64; 2],
+    /// Walking speed, world voxels a second, and each body's angle on its ring at the start.
+    speed: f64,
+    phase0: Vec<f64>,
+    /// A body's length, world voxels (the rig's).
+    length: f32,
 }
 
-/// The founded `cfg` world (seed 53) with a herd of adult frondgrazers round the dry column
-/// nearest its middle.
-fn app_herd(cfg: &VoxelConfig, walk_mps: f64) -> Result<AppHerd> {
-    let prepared = cubarium_session::prepare_new(&cfg.sim, &cubarium_session::WorldSpec { seed: Some(53), ..Default::default() })?;
+/// Body `k`'s place at film time `s`: (x, z) world voxels, heading (radians from +z toward
+/// +x) and whether it walks.
+fn ring_at(phase0: &[f64], speed: f64, centre: [f64; 2], k: usize, s: f64) -> ([f64; 2], f64, bool) {
+    let ring = k / APP_RING;
+    let walking = (ring == 0) == (s < APP_SWAP_S);
+    let walked = if ring == 0 { s.min(APP_SWAP_S) } else { (s - APP_SWAP_S).max(0.0) };
+    let r = APP_RADII[ring];
+    let th = phase0[k] + walked * speed / r;
+    // Along the circle: d/dth (sin, cos) = (sin, cos)(th + pi/2).
+    ([centre[0] + r * th.sin(), centre[1] + r * th.cos()], th + std::f64::consts::FRAC_PI_2, walking)
+}
+
+/// The world column under world point (x, z).
+fn column(world: &World, p: [f64; 2]) -> (i64, u32) {
+    let c = world.config();
+    let x = (p[0].floor() as i64).rem_euclid(i64::from(c.width));
+    let z = (p[1].floor() as i64).rem_euclid(i64::from(c.depth)) as u32;
+    (x, z)
+}
+
+/// A body's screen rectangle `[x0, y0, x1, y1]` (pixels) from its anchor (world voxels):
+/// the box `length` across round it and [`APP_BOX_TALL`] of that tall. `None` if any corner
+/// is behind the camera.
+fn body_rect(view: &CoreView, size: (u32, u32), anchor: [f32; 3], length: f32) -> Option<[f32; 4]> {
+    let h = length * 0.5;
+    let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (dx, dy, dz) in [(-h, 0.0, -h), (h, 0.0, -h), (-h, 0.0, h), (h, 0.0, h)]
+        .into_iter()
+        .flat_map(|(x, _, z)| [(x, 0.0, z), (x, length * APP_BOX_TALL, z)])
+    {
+        let q = view.project([anchor[0] + dx, anchor[1] + dy, anchor[2] + dz], size)?;
+        r = [r[0].min(q[0]), r[1].min(q[1]), r[2].max(q[0]), r[3].max(q[1])];
+    }
+    Some(r)
+}
+
+/// The true-pixel crop: the frame's centre half, `[x0, y0, x1, y1]`.
+fn crop_rect(size: (u32, u32)) -> [f32; 4] {
+    let (cw, ch) = (size.0 / 2, size.1 / 2);
+    let (x0, y0) = ((size.0 - cw) / 2, (size.1 - ch) / 2);
+    [x0 as f32, y0 as f32, (x0 + cw) as f32, (y0 + ch) as f32]
+}
+
+fn inside(r: [f32; 4], c: [f32; 4]) -> bool {
+    r[0] >= c[0] && r[1] >= c[1] && r[2] <= c[2] && r[3] <= c[3]
+}
+
+/// Whether solid ground stands between the eye and world point `p` (the last voxel and a
+/// half before `p` not counted).
+fn occluded(world: &World, eye: [f32; 3], p: [f32; 3]) -> bool {
+    let v = world.view();
+    let c = world.config();
+    let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let n = ((len - 1.5) / 0.25).max(0.0) as usize;
+    (0..n).any(|i| {
+        let t = i as f32 * 0.25 / len;
+        let q = [eye[0] + d[0] * t, eye[1] + d[1] * t, eye[2] + d[2] * t];
+        if q[1] < 0.0 || q[1] >= c.height as f32 {
+            return false;
+        }
+        let (x, z) = column(world, [f64::from(q[0]), f64::from(q[2])]);
+        v.is_solid(x, q[1] as u32, z)
+    })
+}
+
+/// The 4K film camera on focus `f`.
+fn app_camera(f: [f32; 3], size: (u32, u32)) -> CoreCamera {
+    CoreCamera::framing(f, YAW, PITCH, free_cam::FOV_Y_DEG, APP_ACROSS, size)
+}
+
+/// Whether rings round `centre` hold the herd for the whole film: every place a body stands
+/// is dry ground within `flat` of the centre's, its box inside the 4K true-pixel crop, and its
+/// middle and top seen from the eye. Returns the ground at the centre.
+fn ring_site(world: &World, phase0: &[f64], speed: f64, centre: [f64; 2], length: f32, flat: u32) -> Option<u32> {
+    let size = (3840, 2160);
+    let yc = dry(world, column(world, centre).0, column(world, centre).1)?;
+    let focus = [centre[0] as f32, yc as f32 + 1.5, centre[1] as f32];
+    let view = app_camera(focus, size).view(size);
+    let crop = crop_rect(size);
+    let steps = (APP_FILM_S * 4.0) as usize;
+    for k in 0..phase0.len() {
+        for i in 0..=steps {
+            let (p, _, _) = ring_at(phase0, speed, centre, k, i as f64 * 0.25);
+            let (x, z) = column(world, p);
+            let y = dry(world, x, z)?;
+            if y.abs_diff(yc) > flat {
+                return None;
+            }
+            let anchor = [p[0] as f32, y as f32 + 1.0, p[1] as f32];
+            if !inside(body_rect(&view, size, anchor, length)?, crop) {
+                return None;
+            }
+            for up in [0.35, APP_BOX_TALL] {
+                if occluded(world, view.eye, [anchor[0], anchor[1] + length * up, anchor[2]]) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(yc)
+}
+
+/// The founded `cfg` world (seed 53) and a herd site found for it: the rings' centre nearest
+/// the world's middle where [`ring_site`] holds, the flattest allowance first.
+fn app_herd(cfg: &VoxelConfig, walk_mps: f64, length_m: f64, run: &mut Run) -> Result<AppHerd> {
+    let mut sim = cfg.sim.clone();
+    sim.world.day.start_hour = APP_HOUR;
+    let prepared = cubarium_session::prepare_new(&sim, &cubarium_session::WorldSpec { seed: Some(53), ..Default::default() })?;
     let (world, flora, mut fauna) = (prepared.world, prepared.flora, prepared.fauna);
+    let v = world.config().voxel_m;
     let (w, d) = (world.config().width, world.config().depth);
-    let (hx, hz) = {
-        let mut best = None;
-        'find: for r in 0..(w.max(d) as i64) {
-            for dz in -r..=r {
-                for dx in -r..=r {
-                    let (x, z) = (i64::from(w / 2) + dx, i64::from(d / 2) + dz);
-                    if z < 16 || z >= i64::from(d) - 16 {
+    let speed = walk_mps / v;
+    let length = (length_m / v) as f32;
+    let mut rng = Rng(0x00F1_5E5C_1A99);
+    // Evenly round each ring, the outer half a step turned.
+    let phase0: Vec<f64> = (0..2 * APP_RING)
+        .map(|k| {
+            let step = std::f64::consts::TAU / APP_RING as f64;
+            (k % APP_RING) as f64 * step + if k >= APP_RING { step * 0.5 } else { 0.0 } + (rng.unit() - 0.5) * 0.1
+        })
+        .collect();
+    let searched = Instant::now();
+    let mut found = None;
+    'flat: for flat in APP_FLAT {
+        for r in (0..(w.min(d) as i64 / 2 - 24)).step_by(2) {
+            for dz in (-r..=r).step_by(2) {
+                for dx in (-r..=r).step_by(2) {
+                    if dx.abs() != r && dz.abs() != r {
                         continue;
                     }
-                    if dry(&world, x, z as u32).is_some() {
-                        best = Some((x, z as u32));
-                        break 'find;
+                    let centre = [f64::from(w / 2) + dx as f64 + 0.5, f64::from(d / 2) + dz as f64 + 0.5];
+                    if let Some(yc) = ring_site(&world, &phase0, speed, centre, length, flat) {
+                        found = Some((centre, yc, flat));
+                        break 'flat;
                     }
                 }
             }
         }
-        best.context("no dry column")?
-    };
-    let before: HashSet<u64> = fauna.view().animals.iter().map(|a| a.id).collect();
-    let mut rng = Rng(0x00F1_5E5C_1A99);
-    for r in 0..APP_ROWS {
-        for c in 0..APP_COLS {
-            let dx = ((c as f32 - (APP_COLS as f32 - 1.0) * 0.5) * APP_STEP[0]).round() as i64;
-            let dz = ((r as f32 - (APP_ROWS as f32 - 1.0) * 0.5) * APP_STEP[1]).round() as u32;
-            // Each nearest dry column to its grid place.
-            let at = (0..4i64).flat_map(|k| [(dx + k, 0i64), (dx - k, 0), (dx, k), (dx, -k)]).find_map(|(ox, oz)| {
-                let z = (i64::from(hz) + i64::from(dz) - (APP_STEP[1] as i64) + oz).clamp(8, i64::from(d) - 8) as u32;
-                let x = hx + ox;
-                dry(&world, x, z).map(|_| (x, z))
-            });
-            let Some((x, z)) = at else { continue };
-            // Heading along +x (the camera's left to right), a little apart.
-            let heading_rad = std::f64::consts::FRAC_PI_2 + (rng.unit() - 0.5) * 0.5;
-            fauna.apply(&world, FaunaCommand::IntroduceFounder { x, z, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad });
-        }
+    }
+    let (centre, ground, flat) = found.context("no herd site: no rings of dry, seen ground in the crop")?;
+    run.note(format!(
+        "herd site: rings {APP_RADII:?} round ({:.1}, {:.1}), ground {ground}, within {flat} of it (searched {:.1} s); {:.2} world voxels a second; body {length:.1} world voxels",
+        centre[0], centre[1], searched.elapsed().as_secs_f64(), speed
+    ));
+    let mut ids = Vec::new();
+    for k in 0..phase0.len() {
+        let (p, heading_rad, _) = ring_at(&phase0, speed, centre, k, 0.0);
+        let (x, z) = column(&world, p);
+        let before: HashSet<u64> = fauna.view().animals.iter().map(|a| a.id).collect();
+        ensure!(
+            fauna.apply(&world, FaunaCommand::IntroduceFounder { x, z, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad }),
+            "frondgrazer {k} refused at ({x}, {z})"
+        );
+        let new: Vec<u64> = fauna.view().animals.iter().map(|a| a.id).filter(|id| !before.contains(id)).collect();
+        ensure!(new.len() == 1, "frondgrazer {k}: {} bodies made", new.len());
+        ids.push(new[0]);
     }
     let adult = fauna.view().config.founder(Founder::Browser).core.body_max;
-    let mut animals = fauna.view().animals.to_vec();
-    let mut ids = Vec::new();
-    for a in animals.iter_mut().filter(|a| !before.contains(&a.id)) {
+    // The world's own frondgrazers go: the film's fine pass draws the herd alone.
+    let herd: HashSet<u64> = ids.iter().copied().collect();
+    let mut animals: Vec<Animal> = fauna.view().animals.iter().filter(|a| a.founder != Some(Founder::Browser) || herd.contains(&a.id)).cloned().collect();
+    for a in animals.iter_mut().filter(|a| herd.contains(&a.id)) {
         a.body = adult;
-        a.state = State::Resting;
-        ids.push(a.id);
     }
-    ensure!(ids.len() >= 4, "only {} frondgrazers placed", ids.len());
-    // Alternate: the first walking half is every other one.
-    let (a, b): (Vec<_>, Vec<_>) = ids.iter().enumerate().partition(|(i, _)| i % 2 == 0);
-    let ids: Vec<u64> = a.into_iter().chain(b).map(|(_, &id)| id).collect();
-    let hy = dry(&world, hx, hz).unwrap_or(0);
     let stands = flora.view().stands.to_vec();
     let scene = Scene {
         world,
@@ -1751,36 +1889,144 @@ fn app_herd(cfg: &VoxelConfig, walk_mps: f64) -> Result<AppHerd> {
         seeded: HashSet::new(),
         animals,
         fennecs: Vec::new(),
-        hero: [hx as f32 + 0.5, hy as f32 + 1.5, hz as f32 + 0.5],
+        hero: [centre[0] as f32, ground as f32 + 1.5, centre[1] as f32],
         exponent: cfg.plants.bend_exponent as f32,
         turn: cfg.plants.turn,
         walk: None,
     };
-    Ok(AppHerd { scene, ids, step_m: walk_mps / HZ })
+    let mut h = AppHerd { scene, ids, centre, speed, phase0, length };
+    app_script(&mut h, 0);
+    Ok(h)
 }
 
-/// The herd at film tick `k` (from 0): the walking half steps along its heading and stands on
-/// the ground there; the other half crops; they swap at [`APP_SWAP_S`].
+/// The herd at film tick `k` (from 0): each body on its ring at its place for that time,
+/// standing on the ground there; the walking ring walks, the other crops.
 fn app_script(h: &mut AppHerd, k: u64) {
     let s = k as f64 / HZ;
-    let half = h.ids.len().div_ceil(2);
     let v = h.scene.world.config().voxel_m;
-    let (w, d) = (h.scene.world.config().width, h.scene.world.config().depth);
     for (i, id) in h.ids.iter().enumerate() {
-        let walking = (i < half) == (s < APP_SWAP_S);
+        let (p, heading, walking) = ring_at(&h.phase0, h.speed, h.centre, i, s);
+        let (x, z) = column(&h.scene.world, p);
+        let y = h.scene.world.view().surface_y(x, z);
         let Some(a) = h.scene.animals.iter_mut().find(|a| a.id == *id) else { continue };
         a.state = if walking { State::Walking } else { State::Cropping };
-        a.speed_m_s = if walking { h.step_m * HZ } else { 0.0 };
-        if walking && k > 0 {
-            let (sh, ch) = a.pose.heading_rad.sin_cos();
-            a.pose.x = (a.pose.x + h.step_m * sh).rem_euclid(f64::from(w) * v);
-            a.pose.z = (a.pose.z + h.step_m * ch).rem_euclid(f64::from(d) * v);
-            let (x, z) = ((a.pose.x / v).floor() as i64, ((a.pose.z / v).floor() as i64).clamp(0, i64::from(d) - 1) as u32);
-            if let Some(y) = h.scene.world.view().surface_y(x.rem_euclid(i64::from(w)), z) {
-                a.site = cubarium_voxel_flora::Site { x: x.rem_euclid(i64::from(w)) as u32, y, z };
-                a.pose.y_m = (f64::from(y) + 1.0) * v;
+        a.speed_m_s = if walking { h.speed * v } else { 0.0 };
+        a.pose.x = p[0] * v;
+        a.pose.z = p[1] * v;
+        a.pose.heading_rad = heading;
+        if let Some(y) = y {
+            a.site = cubarium_voxel_flora::Site { x: x as u32, y, z };
+            a.pose.y_m = (f64::from(y) + 1.0) * v;
+        }
+    }
+}
+
+/// The herd's drawn figures in a frame: (id, anchor) from the sink's figure track.
+fn herd_figures(sink: &VoxelGpuSink, h: &AppHerd) -> Vec<(u64, [f32; 3])> {
+    let pick = sink.figure_pick();
+    h.ids.iter().filter_map(|id| pick.figures.iter().find(|f| f.id == *id).map(|f| (*id, f.pos))).collect()
+}
+
+/// The film's checks, frame by frame: every herd body drawn and inside the true-pixel crop,
+/// the fine pass posing exactly the herd in view, and each walker's box changing between
+/// consecutive frames.
+#[derive(Default)]
+struct AppChecks {
+    frames: u32,
+    /// Frames missing a herd figure, frames with a body's box outside the crop (and the first
+    /// such box), frames whose posed fine figures differ from the herd in view.
+    missing: u32,
+    outside: u32,
+    first_outside: Option<String>,
+    posed_off: u32,
+    posed_seen: std::collections::BTreeSet<u32>,
+    /// Per body: (frame pairs it walked through, of those the pairs its box changed in).
+    moved: std::collections::BTreeMap<usize, (u32, u32)>,
+}
+
+impl AppChecks {
+    #[allow(clippy::too_many_arguments)]
+    fn frame(&mut self, sink: &VoxelGpuSink, h: &AppHerd, view: &CoreView, size: (u32, u32), rgba: &[u8], prev: Option<&[u8]>, t: f64, smoke: bool, bones: usize) {
+        if t < APP_SETTLE_S && !smoke {
+            return;
+        }
+        self.frames += 1;
+        let figs = herd_figures(sink, h);
+        if figs.len() != h.ids.len() {
+            self.missing += 1;
+        }
+        let crop = crop_rect(size);
+        let frame = [0.0, 0.0, size.0 as f32, size.1 as f32];
+        let mut in_view = 0;
+        let mut out = false;
+        for (k, id) in h.ids.iter().enumerate() {
+            let Some(&(_, pos)) = figs.iter().find(|f| f.0 == *id) else { continue };
+            let Some(r) = body_rect(view, size, pos, h.length) else {
+                out = true;
+                continue;
+            };
+            if r[2] > frame[0] && r[0] < frame[2] && r[3] > frame[1] && r[1] < frame[3] {
+                in_view += 1;
+            }
+            if !inside(r, crop) {
+                out = true;
+                if self.first_outside.is_none() {
+                    self.first_outside = Some(format!("t {t:.2} body {k} box [{:.0}, {:.0}, {:.0}, {:.0}] crop {crop:?}", r[0], r[1], r[2], r[3]));
+                }
+            }
+            // A walker through this pair of frames: its box changed?
+            let dt = 1.0 / f64::from(FPS);
+            let walks = ring_at(&h.phase0, h.speed, h.centre, k, t).2 && ring_at(&h.phase0, h.speed, h.centre, k, t - dt).2;
+            if let (Some(prev), true, false) = (prev, walks, smoke) {
+                let (x0, y0) = (r[0].max(0.0) as u32, r[1].max(0.0) as u32);
+                let (x1, y1) = (r[2].min(size.0 as f32) as u32, r[3].min(size.1 as f32) as u32);
+                let mut changed = 0u32;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = ((y * size.0 + x) * 4) as usize;
+                        if (0..3).any(|c| rgba[i + c].abs_diff(prev[i + c]) > APP_DIFF_LEVEL) {
+                            changed += 1;
+                        }
+                    }
+                }
+                let e = self.moved.entry(k).or_default();
+                e.0 += 1;
+                e.1 += u32::from(changed >= APP_DIFF_PIXELS);
             }
         }
+        if out {
+            self.outside += 1;
+        }
+        let posed = sink.fine_stats().map_or(0, |s| s.bones / bones.max(1) as u32);
+        self.posed_seen.insert(posed);
+        if posed != in_view {
+            self.posed_off += 1;
+        }
+    }
+
+    /// One line, and whether every check held.
+    fn verdict(&self, h: &AppHerd) -> (String, bool) {
+        let moving: Vec<String> = self.moved.iter().map(|(k, (n, m))| format!("{k}: {m}/{n}")).collect();
+        let slow = self.moved.values().filter(|(n, m)| f64::from(*m) < APP_MOVING_SHARE * f64::from(*n)).count();
+        let walkers_seen = self.moved.len();
+        let ok = self.frames > 0 && self.missing == 0 && self.outside == 0 && self.posed_off == 0 && slow == 0;
+        (
+            format!(
+                "{} frames checked; herd {} bodies; frames missing a figure {}; frames with a box outside the crop {}{}; frames whose posed fine figures differ from the herd in view {} (posed counts seen {:?}); walkers' boxes changed (pairs moved / walked) {} [{} below {:.0}%]; {}",
+                self.frames,
+                h.ids.len(),
+                self.missing,
+                self.outside,
+                self.first_outside.as_ref().map(|s| format!(" (first: {s})")).unwrap_or_default(),
+                self.posed_off,
+                self.posed_seen,
+                if walkers_seen == 0 { "none checked".to_string() } else { moving.join(", ") },
+                slow,
+                APP_MOVING_SHARE * 100.0,
+                if ok { "PASS" } else { "FAIL" }
+            ),
+            ok,
+        )
     }
 }
 
@@ -1801,8 +2047,9 @@ fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u6
 }
 
 fn app_main(argv: &[String]) -> Result<()> {
-    let usage = "fine_voxel_capture app|app-smoke OUT --config TOML [--rig DIR] [--models DIR]";
+    let usage = "fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR]";
     let smoke = argv.first().map(String::as_str) == Some("app-smoke");
+    let probe = argv.first().map(String::as_str) == Some("app-probe");
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     let config = PathBuf::from(flag("--config").context(usage)?);
@@ -1819,13 +2066,40 @@ fn app_main(argv: &[String]) -> Result<()> {
     let rig = frig::read(&cfg.render.fine.rig_dir)?;
     let walk_mps = f64::from(rig.clip("walk").and_then(|c| c.speed_mps).unwrap_or(rig.length_m));
     run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), cfg.render.fine.rig_dir.display(), rig.bones.len(), cfg.render.fine));
-    let mut herd = app_herd(&cfg, walk_mps)?;
+    let mut herd = app_herd(&cfg, walk_mps, f64::from(rig.length_m), &mut run)?;
+    let day = herd.scene.world.view().weather;
+    run.note(format!(
+        "day: phase {:.3} (0.5 noon), daylight {:.2}, sun elevation {:.1} deg",
+        day.day_phase, day.daylight, day.sun_elevation.to_degrees()
+    ));
+    ensure!(day.daylight >= 0.9, "the film is not in daylight ({:.2})", day.daylight);
+    let hero = herd.scene.hero;
+    let cam = |size: (u32, u32)| app_camera(hero, size);
+    if probe {
+        // CPU only: the herd's boxes at every quarter second in the 4K frame.
+        let size = (3840, 2160);
+        let view = cam(size).view(size);
+        let crop = crop_rect(size);
+        for i in 0..=40 {
+            let s = i as f64 * 0.25;
+            app_script(&mut herd, (s * HZ).round() as u64);
+            let mut line = format!("t {s:5.2}:");
+            for id in &herd.ids {
+                let a = herd.scene.animals.iter().find(|a| a.id == *id).context("herd body")?;
+                let v = herd.scene.world.config().voxel_m;
+                let anchor = [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32, (a.pose.z / v) as f32];
+                let r = body_rect(&view, size, anchor, herd.length).context("behind the camera")?;
+                line.push_str(&format!(" [{:.0},{:.0} {:.0},{:.0}{}]", r[0], r[1], r[2], r[3], if inside(r, crop) { "" } else { " OUT" }));
+            }
+            run.note(line);
+        }
+        std::fs::write(run.out.join("log.txt"), &run.log)?;
+        return Ok(());
+    }
     let mut sink = new_sink(&cfg, &herd.scene.world)?;
     stage(&mut sink, &herd.scene, 1000)?;
     let p = sink.params();
-    run.note(format!("world {}x{}x{}, wrap_z {}; herd of {} at {:?} (half walking, half cropping; swap at {APP_SWAP_S} s)", p.width, p.height, p.depth, p.wrap_z, herd.ids.len(), herd.scene.hero));
-    let hero = herd.scene.hero;
-    let cam = |size: (u32, u32)| CoreCamera::framing(hero, YAW, PITCH, free_cam::FOV_Y_DEG, APP_ACROSS, size);
+    run.note(format!("world {}x{}x{}, wrap_z {}; herd of {} at {:?} (one ring walking, one cropping; swap at {APP_SWAP_S} s)", p.width, p.height, p.depth, p.wrap_z, herd.ids.len(), herd.scene.hero));
     // Warm at the bounded size: the core built and the hardware sun compiled (bounded).
     let tiny = (160u32, 90u32);
     let film0 = Instant::now();
@@ -1849,6 +2123,7 @@ fn app_main(argv: &[String]) -> Result<()> {
     let start = herd.scene.animals.clone();
     let mut cells = Vec::new();
     let mut wholes = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for detail in [cubarium::voxel::FineDetail::Normal, cubarium::voxel::FineDetail::Fine] {
         herd.scene.animals = start.clone();
         let mut last = None;
@@ -1863,9 +2138,13 @@ fn app_main(argv: &[String]) -> Result<()> {
         let (mut a, mut b) = (Pipe::new(&crop_path, cw, ch)?, Pipe::new(&whole_path, cw, ch)?);
         let film = Instant::now();
         let mut acts = std::collections::BTreeMap::<String, u32>::new();
+        let mut checks = AppChecks::default();
+        let mut prev: Option<Vec<u8>> = None;
         for f in 0..frames {
             let t = f64::from(f) / f64::from(FPS);
             let fr = app_frame(&mut sink, &mut herd, &mut last, film, t, &view, size)?;
+            checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
+            prev = Some(fr.rgba.clone());
             if f == 0 {
                 let (alloc, _, smi) = vram(&sink);
                 run.note(format!("{name}: device allocated {:.0} MiB, nvidia-smi {smi:?} MiB", alloc as f64 / 1048576.0));
@@ -1884,6 +2163,11 @@ fn app_main(argv: &[String]) -> Result<()> {
         a.finish()?;
         b.finish()?;
         run.note(format!("film {name}: {frames} frames in {:.1} s; {}", film.elapsed().as_secs_f64(), acts.keys().cloned().collect::<Vec<_>>().join("; ")));
+        let (line, ok) = checks.verdict(&herd);
+        run.note(format!("film {name} checks: {line}"));
+        if !ok {
+            failed.push(format!("{name}: {line}"));
+        }
         let px = cfg.render.fine.clone();
         let px = cubarium::voxel::FineConfig { detail, ..px };
         cells.push((crop_path, format!("{} detail: {:.0} px a fine voxel at 4K ({:.0} at 1080), true pixels", name.to_uppercase(), px.target_px(2160), px.target_px(1080))));
@@ -1936,7 +2220,8 @@ fn app_main(argv: &[String]) -> Result<()> {
                 }
             }
             ensure!(!all.is_empty(), "no GPU timestamps");
-            csv.push_str(&format!("{}x{} {label},{:.3},{:.3}\n", sz.0, sz.1, began.unwrap_or(0.0), unix_s()));
+            // The label quoted: "normal, six vertices" holds a comma.
+            csv.push_str(&format!("\"{}x{} {label}\",{:.3},{:.3}\n", sz.0, sz.1, began.unwrap_or(0.0), unix_s()));
             let t = median_times(&all);
             if !on {
                 off_fig = t.figures;
@@ -1956,6 +2241,7 @@ fn app_main(argv: &[String]) -> Result<()> {
     std::fs::write(run.out.join("rows.csv"), &csv)?;
     run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
     std::fs::write(run.out.join("log.txt"), &run.log)?;
+    ensure!(failed.is_empty(), "the film's checks failed: {}", failed.join("; "));
     std::fs::write(run.out.join("DONE"), "app film and timing written\n")?;
     Ok(())
 }
