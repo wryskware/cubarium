@@ -445,3 +445,96 @@ fn a_light_sighted_seedporter_reads_the_lures_as_the_scan_does() {
     assert!(checked(&delta, "lures") > 0, "fixture: lures read: {delta:?}");
     assert!(delta.iter().all(|r| r.2 == 0), "an index disagreed with its scan: {delta:?}");
 }
+
+/// FAUNA-GROW-3: a 48 × 48 soil plain at 0.25 m on a **torus** (a 12 m square wrapping both
+/// ways), the day clock off: the twin of the ring fixture for the z seam.
+fn torus_clock_off(seed: u64) -> World {
+    use cubarium_voxel::weather::{DayClock, DayMode};
+    let (width, depth) = (48u32, 48u32);
+    let mut w = World::empty(cubarium_voxel::Config {
+        width,
+        height: 8,
+        depth,
+        voxel_m: VOXEL_M,
+        seed,
+        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        topology: cubarium_voxel::Topology::Torus,
+        ..cubarium_voxel::Config::default()
+    });
+    for z in 0..depth {
+        for x in 0..i64::from(width) {
+            for y in 1..=SURFACE_Y {
+                w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    w
+}
+
+const TORUS_Z_M: f64 = 48.0 * VOXEL_M;
+
+/// **The loom through the window equals the scan on a torus, across both seams.** The
+/// bellwing at the front, middle and back rows and at the x seam and mid-ring; one mover at
+/// each offset in `z` (wrapped round the square) and `x`, a decoy far off besides. A mover
+/// 0.2 m behind a bellwing on row 0's edge lies across the z seam: on a ring it would be
+/// off the world, on the torus it is 0.2 m away and looms.
+#[test]
+fn the_loom_through_the_window_equals_the_scan_across_the_torus_seams() {
+    let world = torus_clock_off(606);
+    let flora = Flora::new(FloraConfig::default());
+    let view = world.view();
+    let mut seen = 0;
+    for &bx in &[0.1, 6.0, RING_M - 0.1] {
+        for &bz in &[0.1, 6.0, TORUS_Z_M - 0.1] {
+            for &dz in &[-1.3, -0.6, -0.2, 0.3, 0.7, 1.2] {
+                for &dx in &[-0.7, 0.0, 0.5] {
+                    let mut fauna = fresh(&world, &flora);
+                    let bw = bellwing_at(&mut fauna, &world, bx, bz);
+                    mover_at(&mut fauna, &world, (bx + dx).rem_euclid(RING_M), (bz + dz).rem_euclid(TORUS_Z_M));
+                    mover_at(&mut fauna, &world, (bx + 6.0).rem_euclid(RING_M), (bz + 6.0).rem_euclid(TORUS_Z_M));
+                    let scan = reading(&mut fauna, &view, bw, false);
+                    let got = reading(&mut fauna, &view, bw, true);
+                    seen += usize::from(scan.looming > 0.0);
+                    if bz < 1.0 && dz == -0.2 && dx == 0.0 {
+                        assert!(scan.looming > 0.0, "fixture: the z-seam loomer looms on a torus: {scan:?}");
+                    }
+                    assert_eq!(got, scan, "torus: bellwing ({bx}, {bz}), mover offset ({dx}, {dz})");
+                }
+            }
+        }
+    }
+    assert!(seen >= 10, "fixture: many placements loom ({seen})");
+}
+
+/// **The grazer's mates on a torus, across the z seam, to the edge of its square.** The
+/// ring case's geometry turned onto `z`: reach 1 m keeps 5 rows each way (1.25 m centre to
+/// centre), so rows 47, 43 and 5 are in, row 42 out; a mate across both seams at once
+/// (column 47, row 47) is in.
+#[test]
+fn graze_mates_through_the_window_wrap_the_torus_z_seam() {
+    let world = torus_clock_off(607);
+    let view = world.view();
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let at = |fauna: &mut Fauna, f: Founder, col: u32, row: u32| {
+        let id = introduce(fauna, &world, f, StartingStores::FULL);
+        place(fauna, id, (f64::from(col) + 0.5) * VOXEL_M, (f64::from(row) + 0.5) * VOXEL_M, 0.0);
+        id
+    };
+    let me = at(&mut fauna, Founder::Browser, 0, 0);
+    let seam = at(&mut fauna, Founder::Browser, 0, 47);
+    let south_edge = at(&mut fauna, Founder::Browser, 1, 5);
+    let _out = at(&mut fauna, Founder::Browser, 0, 42);
+    let north_edge = at(&mut fauna, Founder::Browser, 2, 43);
+    let corner = at(&mut fauna, Founder::Browser, 47, 47);
+    let _other = at(&mut fauna, Founder::Blind, 0, 1);
+    let _far = at(&mut fauna, Founder::Browser, 24, 24);
+    let site = |fauna: &Fauna, id: u64| animal(fauna, id).site;
+    let want: Vec<Site> = [seam, south_edge, north_edge, corner].iter().map(|&id| site(&fauna, id)).collect();
+    let a: Animal = animal(&fauna, me);
+    let scan = crate::near::graze_mates(&fauna, &view, &a, 1.0);
+    fauna.near_bodies.open();
+    let got = crate::near::graze_mates(&fauna, &view, &a, 1.0);
+    fauna.near_bodies.close();
+    assert_eq!(scan, want, "the scan on a torus: the mates in the square and one row, in roster order");
+    assert_eq!(got, want, "through the window: the same");
+}
