@@ -44,8 +44,16 @@ use super::super::Gpu;
 use super::super::render_core::CoreView;
 use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
 
-/// The water layer's kernels, composed after the mesh shade's source.
-pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
+/// The water layer's kernels, composed after the mesh shade's source; WATER-V2's screen water
+/// (`waterScreen`) after them.
+pub(crate) const WATER: &str = concat!(
+    include_str!("../../../shaders/rcore_water_pass.wgsl"),
+    "\n",
+    include_str!("../../../shaders/rcore_water_screen.wgsl")
+);
+/// WATER-V2: the hardware-traced water passes, one sample or multisampled: today's shade and
+/// extra, and the screen water.
+pub(crate) type WaterRtx = (wgpu::ComputePipeline, wgpu::ComputePipeline, wgpu::ComputePipeline);
 pub(crate) const RASTER: &str = include_str!("../../../shaders/mesh_water.wgsl");
 /// WATER-SPEED: the mirror's rays in hardware (`rcReflectHit` over RTX-APP's structures).
 #[cfg(feature = "rtx")]
@@ -108,6 +116,8 @@ pub(crate) const CHUNK: u32 = 16;
 /// Cells past an edit whose faces it can change (a face reads its neighbour's box; look B's
 /// field cells read their neighbours' falls).
 const EDIT_REACH: u32 = 2;
+/// The water shade's block (`MwCam`): the view-projection, `k`, `rows`, then WATER-V2's rows.
+const SHADE_BLOCK: u64 = 96 + 16 * super::super::render_core::screen_water::ROWS as u64;
 /// Records after which a read-back of the build's counts that never came back (its encoder
 /// was dropped) is given up and made anew.
 const READ_PATIENCE: u32 = 240;
@@ -132,6 +142,8 @@ pub(crate) struct WaterPipelines {
     shades: [Option<wgpu::ComputePipeline>; 2],
     tiles: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
+    /// WATER-V2: the screen water (`waterScreen`), compiled on first use.
+    screens: [Option<wgpu::ComputePipeline>; 2],
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The shade's own modules (one sample, multisampled) where it reads the core's images
     /// directly; the mesh shade's otherwise.
@@ -234,6 +246,7 @@ impl WaterPipelines {
             shades: [None, None],
             tiles: [None, None],
             extras: [None, None],
+            screens: [None, None],
             rasters: HashMap::new(),
             modules,
         })
@@ -269,7 +282,7 @@ impl MeshPipelines {
     /// rays and sun are traced over the hardware sun's structures (`rt`, group 3). Blocks for
     /// as long as the driver takes (RtxPipelines::build, off the frame path).
     #[cfg(feature = "rtx")]
-    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout) -> Result<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]> {
+    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout) -> Result<[WaterRtx; 2]> {
         let direct = self.water.modules.is_some();
         let modules = [rtx_source(false, direct)?, rtx_source(true, direct)?].map(|s| {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -278,7 +291,9 @@ impl MeshPipelines {
             })
         });
         let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        let make = |ms: bool, extra: bool| -> Result<wgpu::ComputePipeline> {
+        // `kind`: 0 today's shade, 1 its extra pass, 2 WATER-V2's screen water (the shade's group).
+        let make = |ms: bool, kind: u32| -> Result<wgpu::ComputePipeline> {
+            let extra = kind == 1;
             let group2 = if extra { &self.water.extra_layouts[usize::from(ms)] } else { &self.water.shade_layouts[usize::from(ms)] };
             let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water rtx shade"),
@@ -287,10 +302,10 @@ impl MeshPipelines {
             });
             gpu.validated("water rtx shade", || {
                 Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(if extra { "water rtx extra" } else { "water rtx shade" }),
+                    label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
                     layout: Some(&layout),
                     module: &modules[usize::from(ms)],
-                    entry_point: Some(if extra { "waterExtra" } else { "waterShade" }),
+                    entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
                         ..Default::default()
@@ -300,14 +315,14 @@ impl MeshPipelines {
             })
         };
         let built = std::thread::scope(|s| {
-            let jobs = [false, true].map(|ms| (s.spawn(move || make(ms, false)), s.spawn(move || make(ms, true))));
+            let jobs = [false, true].map(|ms| (s.spawn(move || make(ms, 0)), s.spawn(move || make(ms, 1)), s.spawn(move || make(ms, 2))));
             let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
                 j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a water rtx compile panicked")))
             };
-            jobs.map(|(a, b)| (join(a), join(b)))
+            jobs.map(|(a, b, c)| (join(a), join(b), join(c)))
         });
-        let [(a, b), (c, d)] = built;
-        Ok([(a?, b?), (c?, d?)])
+        let [(a, b, c), (d, e, f)] = built;
+        Ok([(a?, b?, c?), (d?, e?, f?)])
     }
 
     pub(crate) fn make_water_shade(&self, gpu: &Gpu, ms: bool, extra: bool) -> wgpu::ComputePipeline {
@@ -317,6 +332,12 @@ impl MeshPipelines {
             ("water shade", "waterShade", &self.water.shade_layouts)
         };
         self.water_compute(gpu, label, entry, ms, &layouts[usize::from(ms)])
+    }
+
+    /// WATER-V2's screen water (`waterScreen`), one sample or multisampled: the shade's layout,
+    /// its one sun query the march (the hardware's comes with `compile_water_rtx`).
+    pub(crate) fn make_water_screen(&self, gpu: &Gpu, ms: bool) -> wgpu::ComputePipeline {
+        self.water_compute(gpu, "water screen", "waterScreen", ms, &self.water.shade_layouts[usize::from(ms)])
     }
 
     /// W-TILES' tile pass (`waterTiles`), one sample or multisampled: the shade's layout, never
@@ -378,9 +399,9 @@ impl MeshPipelines {
         })
     }
 
-    /// The water pipelines a frame at `samples` on the mesh (`ray` false) or ray primary uses,
-    /// compiled now if they were not.
-    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool) {
+    /// The water pipelines a frame at `samples` on the mesh (`ray` false) or ray primary uses
+    /// (with WATER-V2's screen water when `screen`), compiled now if they were not.
+    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool, screen: bool) {
         if self.water.build.is_none() {
             self.water.build = Some(self.make_water_build(gpu));
         }
@@ -393,6 +414,9 @@ impl MeshPipelines {
         }
         if self.water.tiles[usize::from(ms)].is_none() {
             self.water.tiles[usize::from(ms)] = Some(self.make_water_tiles(gpu, ms));
+        }
+        if screen && self.water.screens[usize::from(ms)].is_none() {
+            self.water.screens[usize::from(ms)] = Some(self.make_water_screen(gpu, ms));
         }
         if !self.water.rasters.contains_key(&(samples, ray)) {
             let r = self.make_water_raster(gpu, samples, ray);
@@ -466,7 +490,7 @@ pub(crate) struct MeshInputs<'a> {
     pub floor_at: &'a wgpu::Buffer,
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
     /// structures (one sample, multisampled: shade, extra) and their group 3.
-    pub rt: Option<(&'a [(wgpu::ComputePipeline, wgpu::ComputePipeline); 2], &'a wgpu::BindGroup)>,
+    pub rt: Option<(&'a [WaterRtx; 2], &'a wgpu::BindGroup)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.
     pub epoch: u64,
@@ -485,6 +509,9 @@ pub(crate) struct WaterFrame<'a> {
     /// Which allocation of the core's targets these are (ASTRA D2: part of the key, so the
     /// groups rebind however many frames the water sat out while they were replaced).
     pub generation: u64,
+    /// WATER-V2: the screen water's block rows (`ScreenWater::block`) in place of today's
+    /// shade and extra passes; `None` draws today's water.
+    pub screen: Option<[[f32; 4]; super::super::render_core::screen_water::ROWS]>,
 }
 
 struct Targets {
@@ -798,7 +825,7 @@ impl WaterLayer {
             raster_cam_group,
             laps_group,
             raster_k: uniform_buffer("water raster block", 32),
-            shade_k: uniform_buffer("water shade block", 96),
+            shade_k: uniform_buffer("water shade block", SHADE_BLOCK),
             dummy_vis,
             dummy_keys,
             built: None,
@@ -1159,7 +1186,7 @@ impl WaterLayer {
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
         let rt = mesh.as_ref().and_then(|m| m.rt);
-        pipes.water_ready(gpu, f.samples, ray);
+        pipes.water_ready(gpu, f.samples, ray, f.screen.is_some());
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
         self.ensure_targets(gpu, pipes, &f, &io, mesh.as_ref());
@@ -1324,6 +1351,10 @@ impl WaterLayer {
         for x in [t.rows.0, t.rows.1, u32::from(!self.tiles), 0] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        // WATER-V2: the screen water's rows (zero, unread, for today's).
+        let rows = f.screen.unwrap_or([[0.0; 4]; super::super::render_core::screen_water::ROWS]);
+        block.extend(rows.iter().flatten().flat_map(|x| x.to_le_bytes()));
+        debug_assert_eq!(block.len() as u64, SHADE_BLOCK);
         gpu.queue.write_buffer(&self.shade_k, 0, &block);
         let extent = wgpu::Extent3d {
             width: f.size.0,
@@ -1373,12 +1404,19 @@ impl WaterLayer {
                 label: Some("water shade"),
                 timestamp_writes: None,
             });
-            match rt {
-                Some((p, g)) => {
+            // WATER-V2: the screen water over the same tiles, in place of today's shade.
+            let screen = f.screen.is_some();
+            match (rt, screen) {
+                (Some((p, g)), false) => {
                     pass.set_pipeline(&p[ms].0);
                     pass.set_bind_group(3, g, &[]);
                 }
-                None => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
+                (Some((p, g)), true) => {
+                    pass.set_pipeline(&p[ms].2);
+                    pass.set_bind_group(3, g, &[]);
+                }
+                (None, false) => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
+                (None, true) => pass.set_pipeline(pipes.water.screens[ms].as_ref().unwrap()),
             }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
@@ -1387,7 +1425,8 @@ impl WaterLayer {
             pass.dispatch_workgroups_indirect(&t.tile_args, 0);
         }
         stamp(encoder, 2);
-        {
+        // The screen water lists nothing for the extra pass: its time is 0.
+        if f.screen.is_none() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("water extra"),
                 timestamp_writes: None,

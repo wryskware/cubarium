@@ -456,6 +456,26 @@ impl WorldRenderer {
         GString::new()
     }
 
+    /// WATER-V2: the free camera's water (a look for Wrysk to pick): "today" (today's traced
+    /// water, the default) or a screen-space preset, "calm", "lake" or "lively", at the
+    /// preset's own numbers (`[water.tune]` is read once, at start-up). Returns "" or why not.
+    #[func]
+    fn free_set_water(&self, look: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater;
+        let name = look.to_string();
+        let water = match name.as_str() {
+            "today" => None,
+            other => match ScreenWater::preset(other) {
+                Some(p) => Some(p),
+                None => return GString::from(format!("no water \"{other}\" (today, calm, lake, lively)").as_str()),
+            },
+        };
+        if let Some(h) = &self.hosted {
+            h.free_edit_look(|l| l.water_screen = water);
+        }
+        GString::new()
+    }
+
     /// Study choice (APP-FRAME): the free camera tilts up to keep its eye `margin` voxels
     /// above the terrain under it (1, the default); a negative margin turns that off.
     #[func]

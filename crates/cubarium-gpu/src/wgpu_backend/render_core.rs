@@ -35,6 +35,7 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod screen_water;
 pub mod sky;
 pub mod skycut;
 
@@ -131,6 +132,9 @@ pub struct CoreLook {
     pub water_smooth: bool,
     /// How falling water is drawn: Wrysk's pick, the soft sheet, by default (RC-STREAM).
     pub stream: StreamLook,
+    /// WATER-V2: the water drawn from the frame (screen space, [`screen_water`]) with these
+    /// numbers, in place of today's traced water; `None` (the default) draws today's.
+    pub water_screen: Option<screen_water::ScreenWater>,
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
@@ -211,6 +215,7 @@ impl Default for CoreLook {
             water: true,
             water_smooth: false,
             stream: StreamLook::Sheet,
+            water_screen: None,
             sun: SunPath::March,
         }
     }
@@ -2275,6 +2280,16 @@ impl RenderCore {
                 s: renderer.params().s,
                 sky_on: sky.on,
                 generation: t.generation,
+                screen: look.water_screen.map(|w| {
+                    let p = renderer.params();
+                    w.block(&screen_water::ScreenFrame {
+                        seconds: renderer.frame_clock().seconds,
+                        breeze: p.plants.map_or_else(crate::plants::Breeze::default, |m| m.breeze),
+                        rain: renderer.look().rain,
+                        world: [p.width, p.depth],
+                        wrap_z: p.wrap_z,
+                    })
+                }),
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
