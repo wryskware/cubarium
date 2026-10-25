@@ -278,6 +278,8 @@ fn populate_without_authored_entries_still_refuses_a_foodless_automatic_pack() {
         let err = refusal(wait(&s, s.map_populate(&json!({"fill": fill, "counts": counts(&[(Founder::Chorister, 1)]), "tries": 2}))));
         eprintln!("fill {fill} refusal: {err}");
         assert!(err.starts_with("map_populate_refused"), "fill {fill}: {err}");
+        // The refusal text reaches the editor's status line: the pack predator by its display name.
+        assert!(!err.contains(Founder::Chorister.name()) && err.contains("Veilhound"), "fill {fill}: {err}");
         assert_eq!(errors(&s).len(), 2, "fill {fill}: both tries refused: {:?}", errors(&s));
         assert!(!intent_of(&s).has_entries(), "fill {fill}: nothing is committed");
     }

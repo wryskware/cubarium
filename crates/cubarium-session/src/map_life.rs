@@ -482,6 +482,8 @@ fn populate(
                 })
                 .collect();
             lock(&job.editor).checks.set_op_rows("populate_refused", rows, snap.revisions, snap.tick);
+            // The reply's text reaches the editor's status line: display names, never lineage codes.
+            let why: Vec<String> = why.iter().map(|w| cubarium_voxel_sim::found::checks::row_message(w)).collect();
             let error = format!("map_populate_refused: every placement try was refused ({})", why.join(" | "));
             return Err((error.clone(), Some(json!({"error": error, "refused": why}))));
         }
@@ -495,7 +497,7 @@ fn populate(
                 subject: None,
             };
             lock(&job.editor).checks.set_op_rows("populate_refused", vec![row], snap.revisions, snap.tick);
-            let error = format!("map_populate_rejected: {r}");
+            let error = cubarium_voxel_sim::found::checks::row_message(format!("map_populate_rejected: {r}"));
             return Err((error.clone(), Some(json!({"error": error, "rejection": r}))));
         }
     };
