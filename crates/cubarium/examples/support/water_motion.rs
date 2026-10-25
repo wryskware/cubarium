@@ -122,6 +122,7 @@ pub fn weather_sweep(out: &Path, sink: &mut VoxelGpuSink, sim: &Sim, core: &mut 
     let result = (|| -> Result<()> {
         for frame in 0..1200u32 {
             let seconds = f64::from(frame) / 30.0;
+            core.set_presentation_seconds(Some(seconds));
             let (wind, rain, rate) = if seconds < 5.0 { (0.0, Rain::Clear, 0.0) }
                 else if seconds < 11.0 { (0.35, Rain::Clear, 0.0) }
                 else if seconds < 17.0 { (1.0, Rain::Clear, 0.0) }
@@ -252,8 +253,11 @@ pub fn capture(
     let mut enc = encoder(out, path, grid)?;
     let mut input = enc.stdin.take().context("the encoder's input")?;
     let mut frame_buf = vec![0u8; (grid.0 * grid.1 * 4) as usize];
+    core.reset_water_weather();
     let result = (|| -> Result<()> {
         for frame in 0..frames {
+            // All arms in this output frame share one video timestamp.
+            core.set_presentation_seconds(Some(f64::from(frame) / 30.0));
             let t = frame as f32 / (frames - 1) as f32;
             let lerp = |a: f32, b: f32| a + (b - a) * t;
             let camera = match path {

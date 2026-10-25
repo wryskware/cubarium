@@ -1,6 +1,7 @@
-//! WATER-V2B: continuous weather mapping and frame-clock input easing. No GPU needed.
+//! WATER-V2B: continuous weather mapping and presentation-time input easing. No GPU needed.
 use super::{Breeze, LAYERS, ROWS, ScreenFrame, ScreenWater};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 /// `[water.weather]`; defaults and registry live in `cubarium_voxel::registry`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,11 +13,11 @@ pub struct WeatherInputs {
     pub wind_lake: f32,
     /// Lively breeze strength, dry packet peaks.
     pub wind_lively: f32,
-    /// Multiplier on the plants' actual packet/flutter/weather strength.
+    /// Multiplier on sustained weather wind plus the plants' packet/flutter strength.
     pub wind_gain: f32,
-    /// Exponential wind response time, frame seconds.
+    /// Exponential wind response time, seconds between frames as viewed.
     pub wind_ease_s: f32,
-    /// Exponential falling rain response time, frame seconds.
+    /// Exponential falling rain response time, seconds between frames as viewed.
     pub rain_ease_s: f32,
     /// Additional slope per unit falling rain (the rain rings' 0..1 density).
     pub rain_roughness: f32,
@@ -81,6 +82,29 @@ impl WeatherWater {
     }
 }
 
+/// Hosts supply elapsed wall time; captures supply video frame time. Standalone
+/// callers that supply neither retain a wall-clock fallback.
+pub(crate) struct PresentationClock {
+    epoch: Instant,
+    pub seconds: Option<f64>,
+}
+
+impl Default for PresentationClock {
+    fn default() -> Self {
+        Self {
+            epoch: Instant::now(),
+            seconds: None,
+        }
+    }
+}
+
+impl PresentationClock {
+    pub fn seconds(&self) -> f64 {
+        self.seconds
+            .unwrap_or_else(|| self.epoch.elapsed().as_secs_f64())
+    }
+}
+
 /// Independent of render history: resetting antialiasing must not reset the weather.
 #[derive(Default)]
 pub(crate) struct WeatherState {
@@ -90,6 +114,23 @@ pub(crate) struct WeatherState {
 }
 
 impl WeatherState {
+    /// Sample weather on the simulation clock, but ease it on the presentation clock.
+    pub(crate) fn frame(
+        &mut self,
+        k: WeatherInputs,
+        frame: &ScreenFrame,
+        ring: f64,
+        wind_override: Option<f32>,
+        rain: f32,
+        presentation_seconds: f64,
+    ) -> (f32, f32) {
+        let wind = wind_override.unwrap_or_else(|| {
+            wind_level(frame.breeze, frame.rain)
+                + wind(frame.breeze, ring, frame.seconds, frame.rain)
+        });
+        self.advance(k, presentation_seconds, wind, rain)
+    }
+
     pub(crate) fn advance(
         &mut self,
         k: WeatherInputs,
@@ -99,8 +140,8 @@ impl WeatherState {
     ) -> (f32, f32) {
         let rain = rain.clamp(0.0, 1.0);
         let wind = wind.max(0.0) * k.wind_gain;
-        if let Some(last) = self.last.filter(|last| *last <= seconds) {
-            let dt = (seconds - last) as f32;
+        if let Some(last) = self.last {
+            let dt = (seconds - last).max(0.0) as f32;
             let ease = |old: f32, target: f32, tau: f32| {
                 if dt == 0.0 {
                     old
@@ -119,6 +160,14 @@ impl WeatherState {
         self.last = Some(seconds);
         (self.wind, self.rain)
     }
+}
+
+/// Breeze has no sustained level. Use each wet weather's full dry-peak-relative
+/// strength (1 + its Breeze gain), weighted by its shower/downpour share. Drizzle
+/// and dry weather add no sustained wind; the traveling gust still adds on top.
+fn wind_level(breeze: Breeze, rain: [f32; 3]) -> f32 {
+    (f64::from(rain[1]) * (1.0 + breeze.shower_gain).max(0.0)
+        + f64::from(rain[2]) * (1.0 + breeze.storm_gain).max(0.0)) as f32
 }
 
 /// Sample the same traveling packet, peak variation, flutter and rain gains as plants,
@@ -263,6 +312,171 @@ mod tests {
         assert!(first.0 > 0.0 && first.0 < once.0 && once.0 < 5.0);
         assert!(first.1 > 0.0 && first.1 < once.1 && once.1 < 1.0);
         assert!((once.0 - twice.0).abs() < 1e-6 && (once.1 - twice.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn storm_stays_at_or_past_lively_through_a_whole_breeze_period() {
+        let w = WeatherWater {
+            inputs: WeatherInputs {
+                wind_lively: 2.0,
+                wind_lake: 1.0,
+                ..weather().inputs
+            },
+            ..weather()
+        };
+        let mut f = frame();
+        f.breeze = Breeze {
+            period_s: 30.0,
+            rise_s: 5.0,
+            hold_s: 8.0,
+            fall_s: 5.0,
+            storm_gain: 2.0,
+            ..Breeze::default()
+        };
+        f.rain = [0.0, 0.0, 1.0];
+        let mut storm = WeatherState::default();
+        let mut gust_seen = false;
+        let mut rest_seen = false;
+        for i in 0..=120 {
+            let t = f.breeze.period_s * f64::from(i) / 120.0;
+            f.seconds = t;
+            let gust = wind(f.breeze, 0.0, t, f.rain);
+            gust_seen |= gust > 0.0;
+            rest_seen |= gust == 0.0;
+            let (ew, er) = storm.frame(w.inputs, &f, 0.0, None, 1.0, t);
+            assert_eq!(w.position(ew), 2.0, "storm became calmer at {t}s");
+            let wet = w.mapped(ew, er);
+            assert!(
+                wet.ripple_tilt
+                    .iter()
+                    .zip(w.presets[2].ripple_tilt)
+                    .all(|(a, b)| *a > b)
+            );
+            assert!(wet.streak_tilt > w.presets[2].streak_tilt);
+            if gust == 0.0 {
+                let mut dry = WeatherState::default();
+                let dry_frame = ScreenFrame {
+                    rain: [0.0; 3],
+                    ..f
+                };
+                let (wind, rain) = dry.frame(w.inputs, &dry_frame, 0.0, None, 0.0, 0.0);
+                assert_eq!(w.mapped(wind, rain), w.presets[0]);
+            }
+        }
+        assert!(
+            gust_seen && rest_seen,
+            "exercise both gusts and their quiet interval"
+        );
+    }
+
+    #[test]
+    fn sustained_wind_uses_weather_shares_and_gusts_add_on_top() {
+        let b = Breeze {
+            shower_gain: 0.5,
+            storm_gain: 2.0,
+            ..Breeze::default()
+        };
+        assert_eq!(wind_level(b, [0.0; 3]), 0.0);
+        assert_eq!(wind_level(b, [1.0, 0.0, 0.0]), 0.0);
+        assert_eq!(wind_level(b, [0.0, 1.0, 0.0]), 1.5);
+        assert_eq!(wind_level(b, [0.0, 0.0, 1.0]), 3.0);
+        assert_eq!(wind_level(b, [0.0, 0.4, 0.2]), 1.2);
+        let f = ScreenFrame {
+            seconds: b.rise_s + b.hold_s / 2.0,
+            breeze: b,
+            rain: [0.0, 0.0, 1.0],
+            ..frame()
+        };
+        let mut s = WeatherState::default();
+        let gust = wind(b, 0.0, f.seconds, f.rain);
+        assert!(gust > 0.0);
+        let (ew, _) = s.frame(weather().inputs, &f, 0.0, None, 1.0, 0.0);
+        assert_eq!(ew, 3.0 + gust);
+    }
+
+    #[test]
+    fn presentation_easing_is_independent_of_simulation_speed() {
+        let k = weather().inputs;
+        let mut normal = WeatherState::default();
+        let mut fast = WeatherState::default();
+        // No gust packet: changing simulation speed cannot change the target weather.
+        let mut f = ScreenFrame {
+            breeze: Breeze {
+                period_s: 0.0,
+                ..Breeze::default()
+            },
+            ..frame()
+        };
+        normal.frame(k, &f, 0.0, None, 0.0, 0.0);
+        fast.frame(k, &f, 0.0, None, 0.0, 0.0);
+        f.rain = [0.0, 0.0, 1.0];
+        let target = wind_level(f.breeze, f.rain) * k.wind_gain;
+        for i in 1..=60 {
+            let presentation = f64::from(i) / 60.0;
+            f.seconds = presentation;
+            let a = normal.frame(k, &f, 0.0, None, 1.0, presentation);
+            f.seconds = 20.0 * presentation;
+            let b = fast.frame(k, &f, 0.0, None, 1.0, presentation);
+            assert_eq!(
+                a, b,
+                "sim speed changed the response at presentation second {presentation}"
+            );
+            let expected = (
+                target * -(-(presentation as f32) / k.wind_ease_s).exp_m1(),
+                -(-(presentation as f32) / k.rain_ease_s).exp_m1(),
+            );
+            assert!((a.0 - expected.0).abs() < 1e-6 && (a.1 - expected.1).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn slow_capture_advances_weather_by_one_video_frame() {
+        let k = weather().inputs;
+        let mut clock = PresentationClock::default();
+        let mut state = WeatherState::default();
+        let f = frame();
+        clock.seconds = Some(0.0);
+        state.frame(k, &f, 0.0, Some(0.0), 0.0, clock.seconds());
+        for frame_index in 1..=30u32 {
+            let seconds = f64::from(frame_index) / 30.0;
+            clock.seconds = Some(seconds);
+            // Model two minutes of rendering per output frame without sleeping.
+            clock.epoch =
+                Instant::now() - std::time::Duration::from_secs(120 * u64::from(frame_index));
+            assert_eq!(clock.seconds(), seconds);
+            let (wind, rain) = state.frame(k, &f, 0.0, Some(5.0), 1.0, clock.seconds());
+            assert_eq!(state.last, Some(seconds));
+            let expected_wind = 5.0 * k.wind_gain * -(-(seconds as f32) / k.wind_ease_s).exp_m1();
+            let expected_rain = -(-(seconds as f32) / k.rain_ease_s).exp_m1();
+            assert!((wind - expected_wind).abs() < 1e-6);
+            assert!((rain - expected_rain).abs() < 1e-6);
+            // Warm-up/AA redraws at this timestamp cannot advance the ease.
+            assert_eq!(
+                state.frame(k, &f, 0.0, Some(5.0), 1.0, clock.seconds()),
+                (wind, rain)
+            );
+        }
+        clock.seconds = None;
+        assert!(clock.seconds() >= 120.0 * 30.0);
+    }
+
+    #[test]
+    fn backwards_or_repeated_clock_holds_both_inputs_then_resumes() {
+        let k = weather().inputs;
+        let mut s = WeatherState::default();
+        s.advance(k, 10.0, 0.0, 0.0);
+        let before = s.advance(k, 11.0, 2.0, 0.5);
+        for clock in [10.5, 10.5] {
+            assert_eq!(s.advance(k, clock, 5.0, 1.0), before);
+        }
+        let after = s.advance(k, 11.5, 5.0, 1.0);
+        let expected = (
+            before.0 + (5.0 * k.wind_gain - before.0) * -(-1.0 / k.wind_ease_s).exp_m1(),
+            before.1 + (1.0 - before.1) * -(-1.0 / k.rain_ease_s).exp_m1(),
+        );
+        assert_eq!(after, expected);
+        assert!(after.0 > before.0 && after.0 < 5.0 * k.wind_gain);
+        assert!(after.1 > before.1 && after.1 < 1.0);
     }
 
     #[test]

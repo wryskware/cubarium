@@ -138,6 +138,8 @@ fn side(name: &'static str, cfg: &VoxelConfig, sim: &Sim, size: (u32, u32), log:
         RenderCore::new(gpu, renderer)?
     };
     let mut look = free_cam::app_look();
+    // Every redraw belongs to the same still, regardless of render duration.
+    core.set_presentation_seconds(Some(0.0));
     {
         let (gpu, renderer) = sink.renderer_parts();
         core.sync_meshes(gpu, renderer, sink.cells())?;

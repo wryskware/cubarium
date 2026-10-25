@@ -34,11 +34,11 @@ pub struct WaterWeatherConfig {
     pub wind_lake: f32,
     /// Lively breakpoint, dry packet peaks; strictly above lake. Clamp beyond it.
     pub wind_lively: f32,
-    /// Gain on plant breeze strength, including flutter and weather gains.
+    /// Gain on sustained weather wind plus plant gusts, including flutter.
     pub wind_gain: f32,
-    /// Wind exponential response time, frame-clock seconds.
+    /// Wind exponential response time, real seconds between drawn frames.
     pub wind_ease_s: f32,
-    /// Falling rain exponential response time, frame-clock seconds.
+    /// Falling rain exponential response time, real seconds between drawn frames.
     pub rain_ease_s: f32,
     /// Added fractional ripple slope at full falling rain (rings' density, 0..1).
     pub rain_roughness: f32,
@@ -59,9 +59,9 @@ pub fn water_weather() -> &'static Registry {
         Row::new("water.weather.wind_calm", "dry peak", Range::nonneg(), "calm anchor breeze strength"),
         Row::new("water.weather.wind_lake", "dry peak", Range::positive(), "lake anchor breeze strength"),
         Row::new("water.weather.wind_lively", "dry peak", Range::positive(), "lively anchor breeze strength; clamp above this"),
-        Row::new("water.weather.wind_gain", "factor", Range::nonneg(), "gain on actual plant breeze strength"),
-        Row::new("water.weather.wind_ease_s", "s", Range::positive(), "wind response time on the frame clock"),
-        Row::new("water.weather.rain_ease_s", "s", Range::positive(), "falling rain response time on the frame clock"),
+        Row::new("water.weather.wind_gain", "factor", Range::nonneg(), "gain on sustained weather wind plus plant gusts"),
+        Row::new("water.weather.wind_ease_s", "s", Range::positive(), "wind response time in presentation wall seconds"),
+        Row::new("water.weather.rain_ease_s", "s", Range::positive(), "falling rain response time in presentation wall seconds"),
         Row::new("water.weather.rain_roughness", "fraction", Range::nonneg(), "extra slope at full rain-ring density"),
         Row::new("water.weather.ring_gain", "factor", Range::nonneg(), "rain ring strength; density follows rainfall"),
     ], vec![], vec![]))
