@@ -1015,6 +1015,14 @@ fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, sce
 }
 
 fn main() -> Result<()> {
+    let r = run();
+    // Join the renderer's background warm-ups (the hardware sun's RTX water compile) after every
+    // renderer has dropped: exiting under one dies in the driver (colony-sim, 2026-10-25).
+    cubarium::sink::gpu::voxel::warm::quiesce();
+    r
+}
+
+fn run() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("synthetic-rig") {
         // The trial's synthetic rig in the engine's form: a two-bone cylinder of the
