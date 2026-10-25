@@ -2142,6 +2142,8 @@ pub(super) fn founder_feed(
     let guard = crate::colony::guard_of(fauna, &flora.view(), meal, founder);
     let deter = guard.map_or(1.0, |g| g.1);
     let (strip, handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, deter);
+    // The bite this body, this stock and this stomach's room allow.
+    let bite = gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * strip * handling, stock);
     // FORAGE-LEAVE: what this patch offers the mouth, for the giving-up rule. The offer is
     // the stand's (its stripping counts), not the picking's: a slow mouth does not make a
     // stand poorer than the one it remembers.
@@ -2158,7 +2160,8 @@ pub(super) fn founder_feed(
                 let topped = food == Food::CapTissue
                     && root.y == site_y
                     && body::mouth_crown_layers(site_y, geometry, view.config.voxel_m).contains(&(i64::from(site_y) + 1))
-                    && fv.edible_mycelium(s) > 0.0;
+                    && fv.edible_foliage(s) < bite
+                    && fv.config.species(s.species).mycelium_graze_fraction.clamp(0.0, 1.0) * s.wood.max(0.0) > 0.0;
                 if topped { 0.0 } else { s.defence.clamp(0.0, 1.0) }
             })
         }
@@ -2166,8 +2169,6 @@ pub(super) fn founder_feed(
     };
     let undefended = 1.0 - fauna.config.teachers.give_up_defence_weight.clamp(0.0, 1.0) * defence;
     forage::note_bite(fauna, i, phys, food, manifest.controller_period_s, effort * strip * undefended, stock, None);
-    // The bite this body, this stock and this stomach's room allow.
-    let bite = gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * strip * handling, stock);
     if !(bite > 0.0) {
         // Complete deterrence still costs the colony when this mouth could otherwise bite.
         if let Some((k, factor)) = guard
