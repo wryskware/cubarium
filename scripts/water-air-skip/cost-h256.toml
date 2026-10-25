@@ -1,0 +1,26 @@
+# WATER-AIR-SKIP cost arm: main's 512² terrain-stack land (config/desktop/terrain-stack-512.toml,
+# round 3; round 4's land is not on main) at height 256, to time the water step. Not a map selection.
+tilt_degrees = 30.0
+px_per_voxel = 1
+raster_height = 0
+lighting = "lit"
+vine_tiles = true
+water_every = 1
+
+[world]
+width = 512
+height = 256
+depth = 512
+voxel_m = 0.125
+topology = "torus"
+
+[world.landform]
+preset = "terrain-stack"
+
+[world.day]
+mode = "cycle"
+length_min = 120
+start_hour = 8.0
+
+[world.climate]
+preset = "tropical_jungle"
