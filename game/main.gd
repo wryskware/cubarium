@@ -43,6 +43,8 @@ const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
 const SETTINGS := "user://shell.cfg"
+## The Fine models checkbox before a viewer has ticked or cleared it (FINE-ON).
+const FINE_DEFAULT := true
 const THUMB := Vector2i(320, 160)
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
@@ -136,8 +138,7 @@ func _ready() -> void:
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
-	if settings.has_section_key("view", "fine"):
-		world_view.set_fine_enabled(settings.get_value("view", "fine", false))
+	world_view.set_fine_enabled(current_fine_enabled())
 	if settings.has_section_key("view", "fine_detail"):
 		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
 	if settings.has_section_key("view", "fine_animal_draw"):
@@ -789,9 +790,10 @@ func _on_scope_changed(enabled: bool) -> void:
 		world_view.set_scope_enabled(enabled)
 
 
-## Fine models: a stored viewer preference, else the renderer config.
+## Fine models: a stored viewer preference, else on (Wrysk 2026-10-25: "turn it on now"; the
+## renderer config's own default stays off, so captures and timing runs are unchanged).
 func current_fine_enabled() -> bool:
-	return settings.get_value("view", "fine", world_view.fine_enabled())
+	return settings.get_value("view", "fine", FINE_DEFAULT)
 
 
 func _on_fine_changed(enabled: bool) -> void:
