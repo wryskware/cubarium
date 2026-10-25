@@ -9,6 +9,7 @@
 //! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
 //! fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR] [--compare styles|detail]
+//! fine_voxel_capture app-vram OUT --config TOML --models DIR --rig DIR --arm off|skin|live --size WIDTHxHEIGHT
 //! ```
 //!
 //! The scene: the save's world and plants (the founded wide world), and `N` (300) of each of
@@ -1046,7 +1047,7 @@ fn run() -> Result<()> {
         eprintln!("rig hero foot {foot:?} world voxels; metres {:?}; levelled radius 2 m; solid clearance radius 2.5 m / height 3 m; band edge >= 3.5 m", foot.map(|v| v * cfg.sim.world.voxel_m as f32));
         return Ok(());
     }
-    if argv.first().is_some_and(|m| m == "app" || m == "app-smoke" || m == "app-probe") {
+    if argv.first().is_some_and(|m| m == "app" || m == "app-smoke" || m == "app-probe" || m == "app-vram") {
         return app_main(&argv);
     }
     let a = args()?;
@@ -2212,10 +2213,85 @@ fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u6
     sink.free_frame(view, free_cam::app_look(), size, upload)
 }
 
+// LIVE-VRAM: exact bytes for every allocation, including block membership, rather than a
+// truncated list of the largest labels. Each invocation owns exactly one arm and size.
+fn app_allocations(sink: &VoxelGpuSink, out: &Path, phase: &str, arm: &str, size: (u32, u32)) -> Result<()> {
+    let (gpu, _) = sink.renderer_parts();
+    let report = gpu.device.generate_allocator_report().context("no allocator report")?;
+    let allocations: Vec<_> = report.allocations.iter().enumerate().map(|(index, a)| {
+        serde_json::json!({ "index": index, "label": a.name, "bytes": a.size, "offset": a.offset })
+    }).collect();
+    let blocks: Vec<_> = report.blocks.iter().map(|b| {
+        serde_json::json!({ "bytes": b.size, "first_allocation": b.allocations.start, "end_allocation": b.allocations.end })
+    }).collect();
+    let fine = sink.fine_stats().map(|s| serde_json::json!({
+        "instances": s.instances, "entries": s.entries, "draws": s.draws,
+        "per_level": s.per_level, "fading": s.fading, "faces": s.faces,
+        "dropped": s.dropped, "model_bytes": s.model_bytes, "bones": s.bones,
+        "live": s.live, "style_fading": s.style_fading,
+    }));
+    let live = sink.fine_live_stats().map(|s| serde_json::json!({
+        "jobs": s.jobs, "dropped": s.dropped, "vertices": s.vertices,
+        "triangles": s.triangles, "words": s.words, "rows": s.rows,
+        "buffer_bytes": s.buffer_bytes, "off_frame": s.off_frame,
+    }));
+    let data = serde_json::json!({
+        "phase": phase, "pid": std::process::id(), "arm": arm, "size": [size.0, size.1],
+        "allocated_bytes": report.total_allocated_bytes, "reserved_bytes": report.total_reserved_bytes,
+        "nvidia_smi_mib": vram(sink).2,
+        "fine": fine, "live": live,
+        "allocations": allocations, "blocks": blocks,
+    });
+    std::fs::write(out.join(format!("{phase}-allocations.json")), serde_json::to_vec_pretty(&data)?)?;
+    Ok(())
+}
+
+fn app_vram(run: &mut Run, sink: &mut VoxelGpuSink, herd: &mut AppHerd, arm: &str) -> Result<()> {
+    let size = run.size;
+    app_allocations(sink, &run.out, "bounded-warm", arm, (160, 90))?;
+    let view = app_camera(herd.scene.hero, size).view(size);
+    let clock = Instant::now();
+    let mut last = None;
+    // Match the old table's script and warm-up, without comparing arms or sizes in this
+    // process, collecting timings, or writing films. Frames are read back as in the app probe.
+    for f in 0..159 {
+        app_frame(sink, herd, &mut last, clock, f64::from(f) / f64::from(FPS), &view, size)?;
+    }
+    let fine = sink.fine_stats();
+    match arm {
+        "off" => ensure!(fine.is_none(), "off still holds a fine pass"),
+        "skin" => ensure!(fine.is_some_and(|s| s.instances == herd.ids.len() as u32 && s.live == 0 && s.dropped == 0), "SKIN herd not drawn: {fine:?}"),
+        "live" => ensure!(fine.is_some_and(|s| s.instances == herd.ids.len() as u32 && s.live == s.instances && s.style_fading == 0 && s.dropped == 0), "LIVE herd not ready: {fine:?}"),
+        _ => unreachable!(),
+    }
+    ensure!(arm == "live" || sink.fine_live_stats().is_none(), "{arm} still holds LIVE's arm");
+    app_allocations(sink, &run.out, "drawn", arm, size)?;
+    // Separate live resources from destruction deferred until submitted work completes.
+    let (gpu, _) = sink.renderer_parts();
+    gpu.wait_off_frame(None, Duration::from_secs(30))?;
+    app_allocations(sink, &run.out, "settled", arm, size)?;
+    if arm == "live" {
+        let counts = sink.fine_live_counts()?.context("no LIVE counts")?;
+        run.note(format!("LIVE counts: {counts:?}"));
+        std::fs::write(run.out.join("live-counts.json"), serde_json::to_vec_pretty(&serde_json::json!({
+            "voxels": counts.voxels, "faces": counts.faces,
+            "voxels_past_room": counts.voxels_past_room, "faces_past_room": counts.faces_past_room,
+            "triangles_skipped": counts.triangles_skipped,
+        }))?)?;
+        ensure!(counts.voxels > 0 && counts.faces > 0, "LIVE produced no geometry: {counts:?}");
+        ensure!(counts.voxels_past_room == 0 && counts.faces_past_room == 0 && counts.triangles_skipped == 0 && sink.fine_live_stats().is_some_and(|s| s.dropped == 0), "LIVE ran out of room: {counts:?}");
+    }
+    run.note(format!("VRAM {arm} {}x{}: fine {fine:?}, LIVE {:?}", size.0, size.1, sink.fine_live_stats()));
+    std::fs::write(run.out.join("log.txt"), &run.log)?;
+    std::fs::write(run.out.join("DONE"), "fresh-process app VRAM allocations written\n")?;
+    Ok(())
+}
+
 fn app_main(argv: &[String]) -> Result<()> {
-    let usage = "fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR] [--only films|timing]";
+    let usage = "fine_voxel_capture app|app-smoke|app-probe|app-vram OUT --config TOML [--rig DIR] [--models DIR] [--only films|timing] [--arm off|skin|live --size WIDTHxHEIGHT]";
     let smoke = argv.first().map(String::as_str) == Some("app-smoke");
     let probe = argv.first().map(String::as_str) == Some("app-probe");
+    let vram_only = argv.first().map(String::as_str) == Some("app-vram");
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     let config = PathBuf::from(flag("--config").context(usage)?);
@@ -2226,7 +2302,7 @@ fn app_main(argv: &[String]) -> Result<()> {
     let only = flag("--only");
     ensure!(matches!(only.as_deref(), None | Some("films") | Some("timing")), "{usage}");
     let (do_films, do_timing) = (only.as_deref() != Some("timing"), only.as_deref() != Some("films"));
-    std::fs::create_dir_all(out.join("parts"))?;
+    std::fs::create_dir_all(if vram_only { out.clone() } else { out.join("parts") })?;
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
     cfg.figures.plants = PlantDraw::Models;
@@ -2234,8 +2310,24 @@ fn app_main(argv: &[String]) -> Result<()> {
     cfg.render.fine.enabled = true;
     if let Some(r) = flag("--rig") { cfg.render.fine.rig_dir = r.into(); }
     if let Some(m) = flag("--models") { cfg.render.fine.models_dir = m.into(); }
+    let vram_arm = if vram_only {
+        let arm = flag("--arm").context(usage)?;
+        ensure!(matches!(arm.as_str(), "off" | "skin" | "live"), "{usage}");
+        // Select before constructing the sink: off never loads fine models, SKIN never
+        // creates LIVE's arm, and LIVE never inherits a different arm's resources.
+        cfg.render.fine.enabled = arm != "off";
+        cfg.render.fine.detail = cubarium::voxel::FineDetail::Normal;
+        cfg.render.fine.animal_draw = if arm == "live" { cubarium::voxel::FineAnimalDraw::Live } else { cubarium::voxel::FineAnimalDraw::Skin };
+        Some(arm)
+    } else { None };
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
     let mut run = Run { out: out.clone(), size: if smoke { (160, 90) } else { (3840, 2160) }, look: free_cam::app_look(), log: String::new(), t0: Instant::now() };
+    if vram_only {
+        let size = flag("--size").context(usage)?;
+        let (w, h) = size.split_once('x').context(usage)?;
+        run.size = (w.parse()?, h.parse()?);
+        ensure!(run.size.0 > 0 && run.size.1 > 0, "{usage}");
+    }
     let rig = frig::read(&cfg.render.fine.rig_dir)?;
     let walk_mps = f64::from(rig.clip("walk").and_then(|c| c.speed_mps).unwrap_or(rig.length_m));
     run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), cfg.render.fine.rig_dir.display(), rig.bones.len(), cfg.render.fine));
@@ -2281,12 +2373,18 @@ fn app_main(argv: &[String]) -> Result<()> {
     let warm_at = Instant::now();
     for i in 0..600 {
         app_frame(&mut sink, &mut herd, &mut last, film0, 0.0, &cam(tiny).view(tiny), tiny)?;
-        if (!hw || sink.free_core_state().is_some_and(|s| s.0)) && i >= 3 {
+        let arm_ready = vram_arm.as_deref() != Some("live") || sink.fine_live_stats().is_some();
+        if (!hw || sink.free_core_state().is_some_and(|s| s.0)) && arm_ready && i >= 3 {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     run.note(format!("warm in {:.1} s; sun traced {:?}; fine {:?}", warm_at.elapsed().as_secs_f64(), sink.free_core_state().map(|s| s.0), sink.fine_stats()));
+    if let Some(arm) = vram_arm {
+        ensure!(!hw || sink.free_core_state().is_some_and(|s| s.0), "hardware sun did not warm up");
+        ensure!(arm != "live" || sink.fine_live_stats().is_some(), "LIVE's arm did not warm up");
+        return app_vram(&mut run, &mut sink, &mut herd, &arm);
+    }
 
     // The film: two arms, the same 10 s each from a fresh start of the same script. LIVE-APP
     // (`--compare styles`, the default): SKIN beside LIVE at normal detail; FINE-SKIN-APP's
