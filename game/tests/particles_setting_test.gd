@@ -49,7 +49,7 @@ func run() -> void:
 	none.set_value("view", "zoom_scope", true)
 	none.save(cfg_path)
 	await start()
-	check(main.world_view.particle_level() in ["", "off"], "nothing stored: no level is asked of the renderer (%s)" % main.world_view.particle_level())
+	check(main.world_view.particles == "", "nothing stored: no level is asked of the renderer (%s asked)" % main.world_view.particles)
 	var page = await open_page()
 	var in_force: String = main.current_particle_level()
 	check(page.visible and page.particle_level == in_force, "the page shows the level in force: %s (in force %s)" % [page.particle_level, in_force])
