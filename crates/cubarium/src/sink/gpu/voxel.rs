@@ -337,7 +337,11 @@ impl VoxelGpuSink<Offscreen> {
             pipelines: o.pipelines,
             ..Default::default()
         };
-        let mut sink = Self::build(cfg, proj, options, Some(warm::shared_gpu()?), |_, _| Ok(Offscreen))?;
+        // Hosted torus worlds cannot show the strip; tools can still request it later.
+        let mut sink = Self::build(
+            cfg, proj, options, Some(warm::shared_gpu()?), cfg.sim.world.wrap().wrap_z,
+            |_, _| Ok(Offscreen),
+        )?;
         if let Some(l) = sink.packer.light.as_mut() {
             match o.sky {
                 SkyBake::Now => {}
@@ -364,6 +368,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         proj: Projection,
         options: VoxelGpuSinkOptions,
         prepared_gpu: Option<std::sync::Arc<Gpu>>,
+        defer_strip: bool,
         open: impl FnOnce(&std::sync::Arc<Gpu>, &mut VoxelRenderer) -> Result<T>,
     ) -> Result<Self> {
         anyhow::ensure!(cfg.figures.supersample > 0, "figures.supersample must be positive");
@@ -399,7 +404,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let textures = load_textures(cfg, options.textures_under.as_deref(), &params);
         let textures_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms;
         let species = SpeciesFaces::of(&textures);
-        let mut renderer = VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?;
+        let mut renderer = if defer_strip {
+            VoxelRenderer::with_deferred_strip(&gpu, params, &textures, options.pipelines)?
+        } else {
+            VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?
+        };
         renderer.set_walk_skip(cfg.render.walk_skip);
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
@@ -1376,7 +1385,7 @@ impl VoxelGpuSink<GpuTarget> {
         let (gpu, window) = GpuTarget::prepare(
             kind, "cubarium — voxel strip (GPU)", (u32::from(proj.raster_w), u32::from(proj.raster_h)), cubarium_gpu::wgpu_backend::WORLD_SAMPLED_TEXTURES,
         )?;
-        Self::build(cfg, proj, options, Some(gpu), |gpu, renderer| {
+        Self::build(cfg, proj, options, Some(gpu), false, |gpu, renderer| {
             GpuTarget::open(kind, gpu, renderer, "cubarium — voxel strip (GPU)", true, window)
         })
     }
@@ -1386,7 +1395,7 @@ impl VoxelGpuSink<GpuTarget> {
     pub fn headless_on(cfg: &VoxelConfig, proj: Projection, options: VoxelGpuSinkOptions, gpu: Arc<Gpu>) -> Result<VoxelGpuSink> {
         let kind = super::GpuTargetKind::Headless;
         let options = VoxelGpuSinkOptions { target: kind, ..options };
-        Self::build(cfg, proj, options, Some(gpu), |gpu, renderer| {
+        Self::build(cfg, proj, options, Some(gpu), false, |gpu, renderer| {
             GpuTarget::open(kind, gpu, renderer, "cubarium — voxel strip (GPU)", true, None)
         })
     }
