@@ -2,7 +2,7 @@
 //! uninterrupted run exactly, a corrupted newest snapshot is skipped for the previous
 //! one, and the state directory keeps the newest eight snapshots.
 
-mod support;
+use crate::support;
 
 use support::{Scratch, parse, run, snapshot_ticks};
 

@@ -2,7 +2,7 @@
 //! neighbor header and then carries one 1,280-cell sample per `field_dump_seconds` of
 //! simulated time, on the same absolute-tick cadence rule as telemetry.
 
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::path::Path;

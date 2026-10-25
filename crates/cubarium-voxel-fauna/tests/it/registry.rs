@@ -2,7 +2,7 @@
 //! ranges, and the refusals the hand-written `SpeciesConfig` / `Reproduction` /
 //! `FaunaConfig` validators made, now driven by the table and the cross-field rules.
 
-#[path = "../../cubarium-voxel/tests/support/registry_spec.rs"]
+#[path = "../../../cubarium-voxel/tests/support/registry_spec.rs"]
 mod spec;
 
 use cubarium_voxel_fauna::{BirthMode, FaunaConfig, Founder, registry};

@@ -2,7 +2,7 @@
 //! the refusals the hand-written `Config` / `DayClock` / `Climate` validators made, now
 //! driven by the table and the cross-field rules.
 
-#[path = "support/registry_spec.rs"]
+#[path = "../support/registry_spec.rs"]
 mod spec;
 
 use cubarium_voxel::registry;

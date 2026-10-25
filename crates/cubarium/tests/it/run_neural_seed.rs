@@ -4,7 +4,7 @@
 //! right is narrow and checkable: the right number of neural animals in the world it
 //! creates, and a refusal — not a second cohort — when a later run resumes that world.
 
-mod support;
+use crate::support;
 
 use cubarium_surface::{Scale, Topology};
 use support::{Scratch, parse, run};

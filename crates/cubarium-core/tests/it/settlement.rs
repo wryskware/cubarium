@@ -3,7 +3,7 @@
 //! receives `Q · q_i / Σq`. Requests are collected after movement and settled once from the
 //! pre-transfer field", and the grazing row's `q = min(k_mouth · effort · dt, R_max − R)`.
 
-mod common;
+use crate::common;
 
 use common::total_material;
 use cubarium_core::organism::Mode;

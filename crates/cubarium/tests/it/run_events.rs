@@ -2,7 +2,7 @@
 //! host appends one line per birth and per death, and those lines account for exactly
 //! the births and deaths telemetry counted.
 
-mod support;
+use crate::support;
 
 use support::{Scratch, run};
 

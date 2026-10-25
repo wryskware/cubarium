@@ -3,7 +3,7 @@
 //! validators made, and the voxel rescale by each row's scale tag against the hand-kept
 //! list it replaced.
 
-#[path = "../../cubarium-voxel/tests/support/registry_spec.rs"]
+#[path = "../../../cubarium-voxel/tests/support/registry_spec.rs"]
 mod spec;
 
 use cubarium_voxel_flora::{FloraConfig, Species, VineConfig, registry};

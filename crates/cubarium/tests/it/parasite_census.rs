@@ -5,7 +5,7 @@
 //! The census is an example binary with no library surface, so this reads its source: a
 //! header column that is never printed is the regression this guards.
 
-const CENSUS: &str = include_str!("../examples/voxel_census.rs");
+const CENSUS: &str = include_str!("../../examples/voxel_census.rs");
 
 #[test]
 fn the_voxel_census_prints_the_parasite_columns() {
