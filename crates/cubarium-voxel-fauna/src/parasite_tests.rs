@@ -826,7 +826,7 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
                     }
                 ));
             }
-            Departure::Drowned | Departure::Desiccation | Departure::Fell | Departure::Groomed => unreachable!(),
+            Departure::Drowned | Departure::Desiccation | Departure::Fell | Departure::Groomed | Departure::Dispersed => unreachable!(),
         }
         assert!(
             s.fauna.view().animal(host).is_none(),

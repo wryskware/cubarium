@@ -3145,11 +3145,15 @@ pub enum Departure {
     Fell,
     /// An attached lanternjaw larva picked off and eaten by a troop-mate of its host.
     Groomed,
+    /// A young body left an overfull group in the closed world; its matter became litter.
+    /// Counted in `dispersed_by_founder`, never deaths or boundary removals.
+    Dispersed,
 }
 
 impl Departure {
-    pub const ALL: [Departure; 7 + Founder::COUNT] = {
-        let mut all = [Departure::Starved; 7 + Founder::COUNT];
+    pub const ALL: [Departure; 8 + Founder::COUNT] = {
+        let mut all = [Departure::Starved; 8 + Founder::COUNT];
+        all[7 + Founder::COUNT] = Departure::Dispersed;
         all[6 + Founder::COUNT] = Departure::Groomed;
         all[4 + Founder::COUNT] = Departure::Desiccation;
         all[5 + Founder::COUNT] = Departure::Fell;
@@ -3176,12 +3180,13 @@ impl Departure {
             Departure::Desiccation => 4 + Founder::COUNT,
             Departure::Fell => 5 + Founder::COUNT,
             Departure::Groomed => 6 + Founder::COUNT,
+            Departure::Dispersed => 7 + Founder::COUNT,
         }
     }
 
     /// Whether this departure left a corpse and is counted in [`FaunaLedger::deaths`].
     pub fn is_death(self) -> bool {
-        !matches!(self, Departure::Removed)
+        !matches!(self, Departure::Removed | Departure::Dispersed)
     }
 
     pub fn name(self) -> &'static str {
@@ -3193,6 +3198,7 @@ impl Departure {
             Departure::Desiccation => "desiccated",
             Departure::Fell => "fell",
             Departure::Groomed => "groomed",
+            Departure::Dispersed => "dispersed",
             Departure::Killed { by } => {
                 static NAMES: std::sync::OnceLock<[&'static str; Founder::COUNT]> =
                     std::sync::OnceLock::new();
@@ -3563,10 +3569,9 @@ pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: impl Into<cubariu
 /// and neither is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FaunaLedger {
-    /// Closed-world leavers per lineage, since load. A diagnostic only: skipped in the
-    /// positional save so old worlds load unchanged, with the counters reset to zero.
+    /// Closed-world leavers per lineage, cumulative across saves like births.
     /// Their matter is counted in `deposited_*_out`, never `removed_*_out` or deaths.
-    #[serde(skip)]
+    #[serde(default, with = "crate::keys::by_founder")]
     pub dispersed_by_founder: [u64; Founder::COUNT],
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
@@ -3656,11 +3661,14 @@ pub struct FaunaLedger {
     /// A body that is at once below `body_min` and under drowning water is booked
     /// `Starved`: the starvation clause is the one the death rule reads first, and a
     /// cause counter must name the clause that fired, not adjudicate between two.
+    /// `Dispersed` stays zero here: [`Self::departed`] reads its separate
+    /// [`Self::dispersed_by_founder`] tally, where the dispersal path books it.
     #[serde(with = "crate::keys::by_departure")]
     pub deaths_by_cause: [u64; Departure::COUNT],
     /// The same three counters restricted to bodies that carry a lineage, indexed
     /// `[founder][cause]` in [`Founder::index`] and [`Departure::index`] order. A
     /// body with no lineage appears only in the totals above.
+    /// For dispersal use [`Self::departed_founder`], which reads its separate tally.
     #[serde(with = "crate::keys::by_founder_departure")]
     pub deaths_by_founder_cause: [[u64; Departure::COUNT]; Founder::COUNT],
     /// Withdrawals that returned something.
@@ -4385,12 +4393,18 @@ pub struct FaunaLedger {
 impl FaunaLedger {
     /// How many bodies left this way, whatever lineage they carried.
     pub fn departed(&self, cause: Departure) -> u64 {
-        self.deaths_by_cause[cause.index()]
+        match cause {
+            Departure::Dispersed => self.dispersed_by_founder.iter().sum(),
+            _ => self.deaths_by_cause[cause.index()],
+        }
     }
 
     /// How many bodies of one lineage left this way.
     pub fn departed_founder(&self, founder: Founder, cause: Departure) -> u64 {
-        self.deaths_by_founder_cause[founder.index()][cause.index()]
+        match cause {
+            Departure::Dispersed => self.dispersed_by_founder[founder.index()],
+            _ => self.deaths_by_founder_cause[founder.index()][cause.index()],
+        }
     }
 
     /// The death causes, summed: equal to [`FaunaLedger::deaths`] for any ledger this

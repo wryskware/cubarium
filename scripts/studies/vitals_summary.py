@@ -102,7 +102,7 @@ def summarize_run(directory, start, stop):
     # Departure::ALL's names, including predator-specific killed_by names. The
     # census exports every founder lineage even when extinct, so zero-death
     # runs still expose all the current causes. Preserve new observed causes.
-    causes = {"starved", "drowned", "aged", "removed", "desiccated", "fell"}
+    causes = {"starved", "drowned", "aged", "removed", "desiccated", "fell", "groomed", "dispersed"}
     causes.update(f"killed_by_{lineage}" for lineage in animal_rows)
     causes.update(row["cause"] for row in lives if row["cause"])
     for lineage, rows in sorted(animal_rows.items()):

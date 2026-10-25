@@ -69,7 +69,7 @@ pub enum What {
     /// Its pack's den moved.
     DenMoved { from: [u32; 3], to: [u32; 3] },
     /// Left the world: a death cause (`starved`, `drowned`, `aged`, `killed_by_*`,
-    /// `desiccated`, `fell`), `removed`, or `unknown` when no counter explained it.
+    /// `desiccated`, `fell`), `removed`, `dispersed`, or `unknown` when no counter explained it.
     Died { cause: String, by: Option<u64> },
 }
 
@@ -212,6 +212,7 @@ impl Census {
         self.dens.clear();
         self.dens.extend(fauna.packs().iter().map(|p| (p.id, p.den)));
         self.departed.clear();
+        // Includes dispersal from the ledger's separate closed-world leaver tally.
         self.departed.extend(
             Founder::ALL
                 .into_iter()
