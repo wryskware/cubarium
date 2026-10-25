@@ -445,6 +445,8 @@ pub struct FreeFlight<M> {
     pick_floor: u64,
     /// FREE-CAM-OOM: how its frames fit the device's memory.
     pub fit: FreeFit,
+    /// FRAME-HANDOFF: where its frames go instead of being read back.
+    handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>,
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -462,6 +464,7 @@ impl<M> Default for FreeFlight<M> {
             probe_serial: 0,
             pick_floor: 0,
             fit: FreeFit::default(),
+            handoff: None,
         }
     }
 }
@@ -486,6 +489,11 @@ impl<M> FreeFlight<M> {
     /// Where the frames submitted from now on read their pick (`None`: no pick).
     pub fn set_probe(&mut self, probe: Option<ProbeAt>) {
         self.probe = probe;
+    }
+
+    /// FRAME-HANDOFF: hand the frames submitted from now on over through `handoff`.
+    pub fn set_handoff(&mut self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        self.handoff = handoff;
     }
 
     /// Forget every pick taken so far, in flight or read back: none of them is handed back
@@ -728,6 +736,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             flight.ring = Some((ring?, size));
         }
+        flight.ring.as_mut().unwrap().0.set_handoff(flight.handoff.clone());
         if !flight.ring.as_ref().unwrap().0.can_submit() {
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
@@ -792,6 +801,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        self.prepare_fine(size)?;
         let (core, _) = self.core.as_mut().unwrap();
         // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
         core.cap_plant_supersample(flight.fit.plant_cap());

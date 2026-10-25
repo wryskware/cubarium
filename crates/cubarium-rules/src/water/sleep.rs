@@ -82,7 +82,7 @@
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
-use super::host::{Exec, F64s};
+use super::host::{Exec, F64s, put_u8, put_u16, put_u32};
 use super::{Grid, Layout, NONE, has_row, mask_rows};
 
 /// The knobs, in cell units and substeps.
@@ -453,7 +453,7 @@ impl Sleep {
                 let (is_wet, a) = (n != 0, asleep[col] != 0);
                 wet_n += u64::from(is_wet);
                 asleep_n += u64::from(is_wet && a);
-                run[col].store(u8::from(is_wet && !a), Relaxed);
+                put_u8(&run[col], u8::from(is_wet && !a));
             }
             (wet_n, asleep_n, cells)
         });
@@ -478,19 +478,23 @@ impl Sleep {
                     let h = run[col] != 0
                         || (asleep[col] != 0
                             && (drifted[col] != 0 || grid.neighbours(col).iter().any(|&n| n != NONE && moving(n))));
-                    heads[col].store(u8::from(h), Relaxed);
+                    put_u8(&heads[col], u8::from(h));
                 }
             });
         } else {
-            self.heads.copy_from_slice(&self.run);
+            for (h, &r) in self.heads.iter_mut().zip(&self.run) {
+                if *h != r {
+                    *h = r;
+                }
+            }
         }
     }
 
     /// The exchange's view for this substep, after [`Sleep::check`]; its outputs cleared.
     pub fn pass(&mut self) -> SleepPass<'_> {
-        self.woke.fill(0);
-        self.gave.fill(0);
-        self.took.fill(0);
+        clear_bytes(&mut self.woke);
+        clear_bytes(&mut self.gave);
+        clear_bytes(&mut self.took);
         SleepPass {
             asleep: &self.asleep,
             heads: &self.heads,
@@ -581,7 +585,7 @@ impl Sleep {
                     let moved = gave[col] != 0 || took[col] != 0;
                     st.moved += u64::from(moved);
                     if moved {
-                        quiet[col].store(0, Relaxed);
+                        put_u16(&quiet[col], 0);
                     } else {
                         let q = quiet[col].load(Relaxed).saturating_add(1);
                         quiet[col].store(q, Relaxed);
@@ -599,7 +603,7 @@ impl Sleep {
                         }
                     }
                 } else {
-                    quiet[col].store(0, Relaxed);
+                    put_u16(&quiet[col], 0);
                 }
             }
             (st, fresh)
@@ -698,17 +702,17 @@ impl Sleep {
             exec.columns(plane, |cols| {
                 for c in cols {
                     if of[c] == NO_POOL || asleep[c] == 0 {
-                        k[c].store(0, Relaxed);
+                        put_u8(&k[c], 0);
                         continue;
                     }
                     let own = &wet[c * words..(c + 1) * words];
                     let bed = g.sky[c];
                     let (top, eta) = super::pipes::stack(grid, c, bed, own, free).unwrap_or((bed, bed as f64));
-                    d.store(c, signature(plane, c, own, free) - anchor[c]);
-                    h.store(c, eta - bed as f64 - floor_of(grid, c, g));
-                    t[c].store(top, Relaxed);
+                    d.put(c, signature(plane, c, own, free) - anchor[c]);
+                    h.put(c, eta - bed as f64 - floor_of(grid, c, g));
+                    put_u32(&t[c], top);
                     let off = heads[c] == 0 && off_edge(grid, c, eta, of, wet, free, g, edge);
-                    k[c].store(if off { 2 } else { 1 }, Relaxed);
+                    put_u8(&k[c], if off { 2 } else { 1 });
                 }
             });
         }
@@ -800,7 +804,10 @@ impl Sleep {
                 for y in mask_rows(own) {
                     sig += freev.load(y * plane + c);
                 }
-                anchor[c].store(sig.to_bits(), Relaxed);
+                let bits = sig.to_bits();
+                if anchor[c].load(Relaxed) != bits {
+                    anchor[c].store(bits, Relaxed);
+                }
                 shared += 1;
             }
             (delta, shared)
@@ -958,6 +965,16 @@ impl Sleep {
         }
         self.pools.uf = uf;
         self.pools.eta = eta;
+    }
+}
+
+/// Zero a per-column byte mask, storing only where a byte is not already zero.
+#[inline(always)]
+fn clear_bytes(bytes: &mut [u8]) {
+    for b in bytes {
+        if *b != 0 {
+            *b = 0;
+        }
     }
 }
 

@@ -334,6 +334,14 @@ impl Params {
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }
+        let table = registry::fine_render();
+        let dump = table.dump(&std::collections::BTreeMap::from([("fine", registry::FineConfig::default())]))?;
+        md.push_str("\n**`render.fine.*`** (opt-in fine-model presentation trial)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        let enabled = registry::FineConfig::default().enabled;
+        md.push_str(&format!("| `render.fine.enabled` | {enabled} | bool | false or true | draw the fine model trial in the free camera |\n"));
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         let table = registry::torus_zoom();
         let dump = table.dump(&registry::TorusZoomConfig::default())?;
         md.push_str("\n**`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");

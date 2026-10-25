@@ -12,12 +12,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS / "lab"))
+from labkit import build_cache
+
 SCRATCH = Path(os.environ.get("BUILD_SUBVOL_SCRATCH", "/build/scratch-dyntest/build-subvol"))
 
 
@@ -94,6 +98,140 @@ def fill_target(target, owner):
         (target / profile / "deps" / "libx-0123456789abcdef.rlib").write_bytes(b"rlib " + profile.encode() * 100)
         (target / profile / "incremental" / "x-1" / "s-1" / "query.bin").write_bytes(b"q" * 64)
         (target / profile / "examples" / "ex").write_bytes(b"e")
+
+
+def cache_unit(target, profile, name, key, stamp, package=None, library=False):
+    """All the entries in one Cargo hash, dated independently of the test's wall clock."""
+    package = package or name
+    paths = [target / profile / "deps" / f"{'lib' if library else ''}{name}-{key}.{'rlib' if library else 'd'}",
+             target / profile / ".fingerprint" / f"{package}-{key}" / "stamp",
+             target / profile / "build" / f"{package}-{key}" / "out" / "built"]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"unit")
+        os.utime(path, (stamp, stamp))
+    return paths
+
+
+@pytest.mark.parametrize("keep", [1, 2, 3])
+def test_owned_units_keep_newest_hashes_whole_and_preserve_external(tmp_path, monkeypatch, keep):
+    monkeypatch.setenv("WRYSK_BUILD_KEEP", str(keep))
+    target = tmp_path / "target"
+    ours = {"our_test", "our-pkg"}
+    entries = {}
+    for profile in ("debug", "release", "x86_64-unknown-linux-gnu/debug"):
+        for name in ("our_test", "external"):
+            for index in range(1, 4):
+                key = f"{index + (10 if name == 'external' else 0):016x}"
+                paths = cache_unit(target, profile, name, key, index * 10,
+                                   package="our-pkg" if name == "our_test" else name,
+                                   library=name == "external")
+                # The first hash is newest only by its fingerprint file.
+                stamp = 40 if index == 1 else index * 10
+                os.utime(paths[1], (stamp, stamp))
+                entries[profile, name, index] = paths
+    build_cache.prune(target, ours)
+    newest = [1, 3, 2][:keep]
+    for (_, name, index), paths in entries.items():
+        retained = name == "external" or index in newest
+        assert all(path.exists() == retained for path in paths)
+        if not retained:
+            assert not paths[1].parent.exists()
+            assert not paths[2].parent.parent.exists()
+
+
+def test_owned_incremental_package_names_and_build_scripts(tmp_path):
+    target = tmp_path / "target"
+    paths = {}
+    for name in ("our_test", "our_pkg", "build_script_build", "external"):
+        for index in range(1, 4):
+            path = target / "debug" / "incremental" / f"{name}-{index}abcdef" / "s-session" / "query.bin"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"query")
+            os.utime(path, (index * 10, index * 10))
+            paths[name, index] = path
+    package_units = [cache_unit(target, "debug", "our-pkg", f"{i:016x}", i * 10) for i in range(1, 4)]
+    result = build_cache.prune(target, {"our_test", "our-pkg", "build-script-build"}, keep=2)
+    assert result["units"] == 4
+    assert result["bytes"] == 3 * len(b"query") + 3 * len(b"unit")
+    for (name, index), path in paths.items():
+        assert path.exists() == (name == "external" or index > 1)
+        if name != "external" and index == 1:
+            assert not path.parent.parent.exists()
+    for index, unit_paths in enumerate(package_units, start=1):
+        assert all(path.exists() == (index > 1) for path in unit_paths)
+
+
+def test_owned_age_rules_and_dry_run_never_touch_external(tmp_path):
+    target = tmp_path / "target"
+    own = cache_unit(target, "debug", "ours", "0000000000000001", 10)
+    external = cache_unit(target, "debug", "external", "0000000000000002", 10, library=True)
+    for name in ("ours", "external"):
+        path = target / "debug" / "incremental" / f"{name}-abc" / "query.bin"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"q")
+        os.utime(path, (10, 10))
+    plan = build_cache.prune(target, {"ours"}, dry_run=True, artifact_cutoff=20, incremental_cutoff=20)
+    assert all(path.exists() for path in own + external)
+    assert (target / "debug/incremental/ours-abc/query.bin").exists()
+    removed = build_cache.prune(target, {"ours"}, artifact_cutoff=20, incremental_cutoff=20)
+    assert removed == plan
+    assert not any(path.exists() for path in own)
+    assert all(path.exists() for path in external)
+    assert not (target / "debug/incremental/ours-abc").exists()
+    assert (target / "debug/incremental/external-abc/query.bin").exists()
+
+
+def test_workspace_names_include_packages_and_every_target_kind(tmp_path):
+    (tmp_path / "Cargo.toml").write_text('''[package]
+name = "our-pkg"
+version = "0.1.0"
+edition = "2021"
+[lib]
+name = "our_lib"
+[[bin]]
+name = "our-bin"
+[[test]]
+name = "our-test"
+[[example]]
+name = "our-example"
+[[bench]]
+name = "our-bench"
+''')
+    for file in ("src/lib.rs", "src/bin/our-bin.rs", "tests/our-test.rs", "examples/our-example.rs",
+                 "benches/our-bench.rs", "build.rs"):
+        path = tmp_path / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fn main() {}\n")
+    assert build_cache.workspace_names(tmp_path) == {
+        "our_pkg", "our_lib", "our_bin", "our_test", "our_example", "our_bench", "build_script_build"}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("dry", [False, True])
+def test_sweep_latest_owned_units_in_main_and_worktree_targets(fx, linked, dry):
+    (fx.repo / "Cargo.toml").write_text('[package]\nname = "our-pkg"\nversion = "0.1.0"\n'
+                                       '[lib]\nname = "our_test"\npath = "src.rs"\n')
+    git(fx.repo, "add", "Cargo.toml")
+    git(fx.repo, "commit", "-q", "-m", "own package")
+    target = main_target(fx, subvol=False)
+    if linked:
+        owner = worktree(fx, "latest")
+        target = fx.home / "latest"
+        target.mkdir()
+        (target / ".wrysk-tree").write_text(f"{owner}\n")
+        (owner / "target").symlink_to(target)
+    entries = {}
+    now = time.time()
+    for name in ("our_test", "external"):
+        for index in range(1, 4):
+            key = f"{index + (10 if name == 'external' else 0):016x}"
+            entries[name, index] = cache_unit(
+                target, "debug", name, key, now + index if name == "our_test" else now - 30 * 86400,
+                package="our-pkg" if name == "our_test" else name, library=name == "external")
+    sweep(fx, *(["--dry-run"] if dry else []), SWEEP_MERGED="0", WRYSK_BUILD_KEEP="2")
+    for (name, index), paths in entries.items():
+        assert all(path.exists() == (dry or name == "external" or index > 1) for path in paths)
 
 
 def main_target(fx, subvol=True):

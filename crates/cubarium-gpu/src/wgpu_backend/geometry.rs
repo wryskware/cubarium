@@ -336,7 +336,9 @@ impl Figures {
         emission_format: Option<wgpu::TextureFormat>,
         weather: bool,
         spec: Specialization,
+        strip: bool,
     ) -> Result<Self> {
+        let target_raster = if strip { raster } else { (1, 1) };
         let data_layout = gpu.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("figure data"),
             entries: &(0..5).map(storage).collect::<Vec<_>>(),
@@ -389,7 +391,7 @@ impl Figures {
             Some(wgpu::CompareFunction::Greater),
             false,
         )?;
-        let atlas = (figures::ATLAS_W, figures::ATLAS_H);
+        let atlas = if strip { (figures::ATLAS_W, figures::ATLAS_H) } else { (1, 1) };
         let models = upload::buffer(
             gpu,
             "append-only figure models",
@@ -413,7 +415,7 @@ impl Figures {
             .map(|b| data_group(gpu, &data_layout, b))
             .collect();
         Ok(Self {
-            walk_depth: Plane::new(gpu, "walk depth", raster, wgpu::TextureFormat::R32Float),
+            walk_depth: Plane::new(gpu, "walk depth", target_raster, wgpu::TextureFormat::R32Float),
             sun: Plane::new(
                 gpu,
                 "figure sun",
@@ -423,14 +425,14 @@ impl Figures {
             comp_depth: Plane::new(
                 gpu,
                 "figure composite depth",
-                raster,
+                target_raster,
                 wgpu::TextureFormat::Depth32Float,
             ),
             weather_surface: weather.then(|| {
                 Plane::new(
                     gpu,
                     "figure weather",
-                    raster,
+                    target_raster,
                     wgpu::TextureFormat::Rgba16Float,
                 )
             }),
@@ -470,6 +472,20 @@ impl Figures {
             stats: FigureAtlasStats::default(),
         })
     }
+    /// Materialize the fixed view without replacing the model buffer the free camera shares.
+    pub fn build_strip_targets(&mut self, gpu: &Gpu) {
+        self.walk_depth = Plane::new(gpu, "walk depth", self.raster, wgpu::TextureFormat::R32Float);
+        self.comp_depth = Plane::new(gpu, "figure composite depth", self.raster, wgpu::TextureFormat::Depth32Float);
+        if self.weather_surface.is_some() {
+            self.weather_surface = Some(Plane::new(gpu, "figure weather", self.raster, wgpu::TextureFormat::Rgba16Float));
+        }
+        let atlas = (figures::ATLAS_W, figures::ATLAS_H);
+        self.colour = Plane::new(gpu, "figure colour", atlas, wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.emit = Plane::new(gpu, "figure emission", atlas, wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.z = Plane::new(gpu, "figure atlas z", atlas, wgpu::TextureFormat::R32Float);
+        self.tile_depth = Plane::new(gpu, "figure atlas depth", atlas, wgpu::TextureFormat::Depth32Float);
+    }
+
     pub fn put_models(&mut self, first: usize, cells: &[FigureVoxel]) -> bool {
         let Some(end) = first
             .checked_add(cells.len())
@@ -772,17 +788,20 @@ impl Plants {
         motion: PlantMotion,
         walk_depth: &wgpu::TextureView,
         staging: usize,
+        strip: bool,
     ) -> Result<Self> {
         let aa = motion.supersample.clamp(1, plants::MAX_SUPERSAMPLE);
         let layer = (raster.0 * aa, raster.1 * aa);
-        let ids = Plane::new(gpu, "plant ids", layer, wgpu::TextureFormat::R32Uint);
-        let depth = Plane::new(gpu, "plant depth", layer, wgpu::TextureFormat::Depth32Float);
-        let occluder = Plane::new(gpu, "plant occluder", raster, wgpu::TextureFormat::R32Float);
+        let target_raster = if strip { raster } else { (1, 1) };
+        let target_layer = if strip { layer } else { (1, 1) };
+        let ids = Plane::new(gpu, "plant ids", target_layer, wgpu::TextureFormat::R32Uint);
+        let depth = Plane::new(gpu, "plant depth", target_layer, wgpu::TextureFormat::Depth32Float);
+        let occluder = Plane::new(gpu, "plant occluder", target_raster, wgpu::TextureFormat::R32Float);
         let weather_surface = weather.then(|| {
             Plane::new(
                 gpu,
                 "plant weather",
-                raster,
+                target_raster,
                 wgpu::TextureFormat::Rgba16Float,
             )
         });
@@ -864,6 +883,22 @@ impl Plants {
             shade_pipeline,
         })
     }
+    /// Keep staged cells, tips and their buffers; only the fixed-view attachments change.
+    pub fn build_strip_targets(&mut self, gpu: &Gpu, walk_depth: &wgpu::TextureView) {
+        self.ids = Plane::new(gpu, "plant ids", self.layer, wgpu::TextureFormat::R32Uint);
+        self.depth = Plane::new(gpu, "plant depth", self.layer, wgpu::TextureFormat::Depth32Float);
+        self.occluder = Plane::new(gpu, "plant occluder", self.raster, wgpu::TextureFormat::R32Float);
+        if self.weather_surface.is_some() {
+            self.weather_surface = Some(Plane::new(gpu, "plant weather", self.raster, wgpu::TextureFormat::Rgba16Float));
+        }
+        let layout = image_layout(gpu, &[
+            wgpu::TextureSampleType::Uint,
+            wgpu::TextureSampleType::Depth,
+            wgpu::TextureSampleType::Float { filterable: false },
+        ]);
+        self.images = image_group(gpu, &layout, &[&self.ids.view, &self.depth.view, walk_depth]);
+    }
+
     pub fn motion(&self) -> PlantMotion {
         self.motion
     }

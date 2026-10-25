@@ -1,0 +1,656 @@
+//! FINE-VOXEL trial (2026-10-23): fine voxel models drawn from their level chains
+//! ([`crate::fine`]) at a constant on-screen voxel size, from the free camera
+//! (`shaders/rcore_fine.wgsl`). Off unless [`super::RenderCore::set_fine`] hands it a scene.
+//!
+//! **Into the figures' layers.** The pass draws into the figure pass's two multisampled layers
+//! inside [`super::life::Life::record`], after today's figures, and the figures' composite
+//! takes both: an instance changing level draws the level it leaves into layer A and the one it
+//! reaches into layer B, and the composite mixes them by the arriving level's weight, as it
+//! mixes a figure's two tiles. So the fine models test against the terrain and the plants as
+//! figures do, sit under the water, cost no targets of their own, and a covered pixel names
+//! the figure an animal follows in the surface output (picking).
+//!
+//! **Instances.** An animal follows today's figure ([`FinePlace::Figure`]): its anchor, axes,
+//! bones and fade; the figure itself is then not drawn. A plant stands at its root and sways
+//! with its plant-pass plant's tip ([`FinePlace::Plant`]). A colonist stands where it is put
+//! ([`FinePlace::Free`]). Each picks its level by [`crate::fine::LodState`] on the pass's clock
+//! ([`FinePass::set_clock`]), culled per lap of the ring.
+//!
+//! **Skinned models** (FINE-RIG Arm SKIN, [`crate::fine_skin`]): a level with skin records draws
+//! each voxel moved by its bones' blend, its cube turned by the blend's rotation and its faces
+//! widened where the bones pull apart, for an instance that brings its own skinning rows
+//! ([`FinePlace::Posed`], rows from [`FinePass::set_poses`]); without rows it draws at rest.
+//!
+//! **Indexed quads** (FINE-SKIN-APP): each face is drawn from four vertices through a shared
+//! index buffer (two triangles, the same corners as six unindexed vertices), so the GPU's vertex
+//! reuse skins a face's voxel about four times instead of six; [`FinePass::set_indexed`] off
+//! draws the six (a capture's A/B).
+#![forbid(unsafe_code)]
+
+use anyhow::{Result, ensure};
+
+use super::super::Gpu;
+use super::super::shader::{self, Specialization};
+use super::super::voxel::VoxelRenderer;
+use super::CoreView;
+use super::camera::transform;
+use super::life;
+use crate::fine::{LodBook, LodLook, LodState, Model, ideal_level};
+use crate::figures;
+
+const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
+
+/// The pass's WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes'), the shared
+/// block, then `rcore_fine.wgsl`.
+pub fn fine_source() -> Result<String> {
+    Ok(format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, FINE))
+}
+
+/// Where an instance stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FinePlace {
+    /// Today's figure with this id (`FigureInstance::id`): its anchor, axes, bones and fade.
+    /// The figure is not drawn while a fine instance follows it. `pose`: its own skinning
+    /// rows (`count` from row `first` of [`FinePass::set_poses`], as [`FinePlace::Posed`]'s) in
+    /// place of the figure's bones (FINE-SKIN-APP: a rigged model posed from the sim).
+    Figure { id: u64, pose: Option<(u32, u32)> },
+    /// A plant whose root cell's low corner is `root` (world voxels), turned by `quarter`
+    /// quarter turns as today's stamp turns its model (`cubarium::voxel::model::turn`, about the
+    /// root cell's middle): it sways along +x with plant `plant` of the plant pass's list (its
+    /// tip; `None` stands still), each voxel by its height's share, `(h / top)^exponent`,
+    /// `h` the voxel's middle over the root less a half and `top` the plant's highest cell
+    /// over its root (today's `PlantConfig::weight`, which takes a cell at its index).
+    Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
+    /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
+    Free { pos: [f32; 3], heading: f32 },
+    /// As `Free`, posed by its own skinning rows: `count` bones from row `first` of the pass's
+    /// pose list ([`FinePass::set_poses`]), model frame (world voxels). A skinned model's
+    /// voxels follow them; a model without skin moves each voxel by its face's bone, rigidly.
+    Posed { pos: [f32; 3], heading: f32, first: u32, count: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineInstance {
+    /// Its identity from frame to frame (its level and fade are kept by it).
+    pub key: u64,
+    /// Its model, an index into [`FineScene::models`].
+    pub model: usize,
+    pub place: FinePlace,
+}
+
+/// What the pass draws.
+#[derive(Clone, Debug, Default)]
+pub struct FineScene {
+    pub models: Vec<Model>,
+    pub instances: Vec<FineInstance>,
+    pub look: LodLook,
+    /// Every instance at this level (no pick, no fade): a study arm, e.g. the world's voxel.
+    pub level: Option<u8>,
+}
+
+/// What the last frame drew.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FineStats {
+    /// Instances drawn (in view on some lap), entries (instance-laps-layers) and draws.
+    pub instances: u32,
+    pub entries: u32,
+    pub draws: u32,
+    /// Instances in view by the level they show, and how many were mid-fade.
+    pub per_level: [u32; 8],
+    pub fading: u32,
+    /// Faces submitted (entries times their level's faces).
+    pub faces: u64,
+    /// Instances left out: figures not in this frame, or past the figure buffer's room.
+    pub dropped: u32,
+    /// The device bytes of every model's faces, skin and palette.
+    pub model_bytes: u64,
+    /// Bone rows this frame uploaded (48 B each).
+    pub bones: u32,
+}
+
+const ENTRY_BYTES: u64 = 7 * 16;
+/// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
+/// chunks, each from its first vertex.
+const QUAD_CHUNK: u32 = 1 << 16;
+const MAX_ENTRIES: usize = 16384;
+const MAX_FINE_BONES: usize = 32768;
+/// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
+const CULL_MARGIN: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct EntryGpu {
+    pos: [f32; 4],
+    ax: [f32; 4],
+    ay: [f32; 4],
+    az: [f32; 4],
+    origin: [f32; 4],
+    sway: [f32; 4],
+    k: [i32; 4],
+}
+
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct FinePush {
+    k: [i32; 4],
+}
+
+struct ModelGpu {
+    /// Per level: its first face in the pass's face buffer, its face count, and its first skin
+    /// record in the skin buffer (-1: not skinned).
+    levels: Vec<(u32, u32, i32)>,
+    palette: u32,
+}
+
+/// One draw: a level's faces for its entries in one layer.
+#[derive(Clone, Copy, Debug)]
+struct Draw {
+    b: bool,
+    first_face: u32,
+    faces: u32,
+    skin: i32,
+    first: u32,
+    count: u32,
+}
+
+/// One frame of the pass, made by [`FinePass::prepare`] and drawn by `life.rs`.
+pub(super) struct FineFrame {
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    draws: Vec<Draw>,
+    /// The quads' index buffer, when drawn indexed.
+    quads: Option<wgpu::Buffer>,
+    /// The composite's figure records for the fine instances (`figures::FigGpu`'s layout:
+    /// anchor (-, -, layer B's weight, fade), tiles (-1, -1, the followed figure's frame index
+    /// or -1, -), k (highlight, -, -, -)), after the frame's own.
+    figs: Vec<[u32; 12]>,
+    /// The frame's figures a fine instance stands in for (by frame index).
+    hidden: Vec<bool>,
+    has_b: bool,
+    pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
+}
+
+impl FineFrame {
+    /// Whether anything draws.
+    pub(super) fn draws_any(&self) -> bool {
+        !self.draws.is_empty()
+    }
+    /// Whether any instance draws into layer B (a change of level fading).
+    pub(super) fn has_b(&self) -> bool {
+        self.has_b
+    }
+    /// Whether frame figure `index` is drawn by a fine instance instead.
+    pub(super) fn hides(&self, index: usize) -> bool {
+        self.hidden.get(index).copied().unwrap_or(false)
+    }
+    /// The figure records' bytes, written after the frame's `before` records.
+    pub(super) fn fig_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.figs)
+    }
+    /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
+    /// after the frame's `before` figure records.
+    pub(super) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        b: bool,
+        world: &wgpu::BindGroup,
+        cam: &wgpu::BindGroup,
+        images: &wgpu::BindGroup,
+        before: u32,
+    ) {
+        if !self.draws.iter().any(|d| d.b == b) {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, world, &[0]);
+        pass.set_bind_group(1, &self.group, &[]);
+        pass.set_bind_group(2, cam, &[]);
+        pass.set_bind_group(3, images, &[]);
+        if let Some(q) = &self.quads {
+            pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        for d in self.draws.iter().filter(|d| d.b == b) {
+            let push = FinePush { k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())] };
+            pass.set_immediates(0, bytemuck::bytes_of(&push));
+            if self.quads.is_some() {
+                let mut at = 0;
+                while at < d.faces {
+                    let n = (d.faces - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            } else {
+                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
+            }
+        }
+    }
+}
+
+pub(super) struct FinePass {
+    pipeline: wgpu::RenderPipeline,
+    data_layout: wgpu::BindGroupLayout,
+    faces: wgpu::Buffer,
+    palette: wgpu::Buffer,
+    entries: wgpu::Buffer,
+    bones: wgpu::Buffer,
+    still_tips: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    quads: wgpu::Buffer,
+    indexed: bool,
+    models: Vec<ModelGpu>,
+    scene: FineScene,
+    /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
+    poses: Vec<[[f32; 4]; 3]>,
+    book: LodBook,
+    now: f64,
+    debug_levels: bool,
+    pub(super) stats: FineStats,
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(a: [f32; 3]) -> Option<[f32; 3]> {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    (l > 1e-6).then(|| [a[0] / l, a[1] / l, a[2] / l])
+}
+
+/// Pixels one world voxel spans at world point `p` across the view (perpendicular to its
+/// forward direction): 0 behind the camera.
+pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
+    let side = unit(cross(view.forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
+    let a = transform(&view.view_proj, p, 1.0);
+    let q = [p[0] + side[0], p[1] + side[1], p[2] + side[2]];
+    let b = transform(&view.view_proj, q, 1.0);
+    if a[3] <= 1e-6 || b[3] <= 1e-6 {
+        return 0.0;
+    }
+    let dx = (b[0] / b[3] - a[0] / a[3]) * 0.5 * size.0 as f32;
+    let dy = (b[1] / b[3] - a[1] / a[3]) * 0.5 * size.1 as f32;
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.max(16),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl FinePass {
+    /// Compile the pass for `renderer`'s world (its layout and effect switches) and upload
+    /// `scene`'s models.
+    pub(super) fn new(gpu: &Gpu, renderer: &VoxelRenderer, scene: FineScene) -> Result<FinePass> {
+        use wgpu::TextureFormat as F;
+        use wgpu::TextureSampleType as T;
+        let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
+        let data_layout = life::layout(gpu, "core fine data", &(0..6).map(life::storage_entry).collect::<Vec<_>>());
+        let cam_layout = life::cam_layout(gpu);
+        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
+        let pipeline = gpu.validated("core fine pipeline", || {
+            let source = fine_source()?;
+            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
+            let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("core fine"),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+            Ok(life::render_pipeline(
+                gpu,
+                "core fine layer",
+                &[Some(renderer.world_layout()), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
+                16,
+                (&module, "rcFineVert", &constants),
+                (&module, "rcFineFrag", &constants),
+                &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
+                true,
+                life::FIG_SAMPLES,
+            ))
+        })?;
+        let mut faces = Vec::new();
+        let mut skin: Vec<[u32; 4]> = Vec::new();
+        let mut palette: Vec<[f32; 8]> = Vec::new();
+        let mut models = Vec::new();
+        for m in &scene.models {
+            let mut levels = Vec::new();
+            for l in &m.levels {
+                ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
+                let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
+                levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
+                faces.extend_from_slice(&l.faces);
+                skin.extend_from_slice(&l.skin);
+            }
+            models.push(ModelGpu { levels, palette: palette.len() as u32 });
+            palette.extend(m.palette.iter().map(|c| {
+                let e = c.emit.unwrap_or([0.0; 3]);
+                [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
+            }));
+        }
+        ensure!(palette.len() < (1 << 20), "too many fine palette entries");
+        let face_bytes = (faces.len() * 8) as u64;
+        let pal_bytes = (palette.len() * 32) as u64;
+        let faces_buf = storage(gpu, "core fine faces", face_bytes);
+        let palette_buf = storage(gpu, "core fine palette", pal_bytes);
+        let skin_bytes = (skin.len() * 16) as u64;
+        let skin_buf = storage(gpu, "core fine skin", skin_bytes);
+        if !skin.is_empty() {
+            gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
+        }
+        if !faces.is_empty() {
+            gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
+        }
+        if !palette.is_empty() {
+            gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
+        }
+        let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
+        let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
+        let still_tips = storage(gpu, "core fine still tips", 16);
+        let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
+        let quads = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core fine quads"),
+            size: (quad_indices.len() * 4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
+        gpu.check_alive()?;
+        Ok(FinePass {
+            pipeline,
+            data_layout,
+            faces: faces_buf,
+            palette: palette_buf,
+            entries,
+            bones,
+            still_tips,
+            skin: skin_buf,
+            quads,
+            indexed: true,
+            models,
+            scene,
+            poses: Vec::new(),
+            book: LodBook::default(),
+            now: 0.0,
+            debug_levels: false,
+            stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
+        })
+    }
+
+    /// Draw faces as indexed quads (the default) or six unindexed vertices each.
+    pub(super) fn set_indexed(&mut self, on: bool) {
+        self.indexed = on;
+    }
+
+    pub(super) fn set_debug_levels(&mut self, on: bool) {
+        self.debug_levels = on;
+    }
+
+    /// The frame clock (seconds) the next frame's picks and fades run on.
+    pub(super) fn set_clock(&mut self, seconds: f64) {
+        self.now = seconds;
+    }
+
+    /// A new list of instances (and look), keeping each key's level and fade.
+    pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
+        self.scene.instances = instances;
+        self.scene.look = look;
+        self.scene.level = level;
+    }
+
+    /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
+    pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
+        self.poses = rows;
+    }
+
+    /// The device bytes of the pass's own buffers: the models' (faces, skin, palette), the
+    /// entries and the bone rows.
+    pub(super) fn buffer_bytes(&self) -> u64 {
+        self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+    }
+
+    /// Forget every instance's level (the next frame picks afresh, with no fades).
+    pub(super) fn forget_levels(&mut self) {
+        self.book.clear();
+    }
+
+    /// Pick, cull and upload this frame's entries for `view`.
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32)) -> Result<FineFrame> {
+        let (frame, _, plant_pass) = renderer.life_inputs();
+        let p = renderer.params();
+        let (w, h, d) = (p.width, p.height, p.depth);
+        let wf = w as f32;
+        let look = self.scene.look;
+        let now = self.now;
+        let by_id: std::collections::HashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        let mut hidden = vec![false; frame.figures.len()];
+        let room = figures::MAX_FIGS.saturating_sub(frame.figures.len());
+        let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
+        let mut keyed: Vec<((usize, u8, bool), EntryGpu)> = Vec::new();
+        let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
+        let mut figs: Vec<[u32; 12]> = Vec::new();
+        let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
+        for inst in &self.scene.instances {
+            let Some(model) = self.scene.models.get(inst.model) else { continue };
+            let gpu_model = &self.models[inst.model];
+            let levels = model.levels.len().min(255) as u8;
+            let mut posed: Option<(u32, u32)> = None;
+            let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
+                FinePlace::Figure { id, pose } => {
+                    posed = pose;
+                    let Some(&fi) = by_id.get(&id) else {
+                        stats.dropped += 1;
+                        continue;
+                    };
+                    let f = &frame.figures[fi];
+                    let t = match f.b {
+                        Some(b) if f.weight_b >= 0.5 => b,
+                        _ => f.a,
+                    };
+                    (t.pos, t.axes, t.bones, f.alpha, f.highlight, fi as i32, [0.0; 4])
+                }
+                FinePlace::Plant { root, quarter, plant, exponent, top } => {
+                    let sway = match plant {
+                        Some(k) => [k as f32, exponent, 1.0, top],
+                        None => [0.0; 4],
+                    };
+                    // `turn`'s (dx, dz) -> (dz, -dx) a quarter: the model's x and z in the world.
+                    let (ax, az) = match quarter & 3 {
+                        0 => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                        1 => ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+                        2 => ([-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+                        _ => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+                    };
+                    let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
+                    (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
+                }
+                FinePlace::Free { pos, heading } => {
+                    let fwd = [heading.sin(), 0.0, heading.cos()];
+                    let up = [0.0, 1.0, 0.0];
+                    (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
+                }
+                FinePlace::Posed { pos, heading, first, count } => {
+                    let fwd = [heading.sin(), 0.0, heading.cos()];
+                    let up = [0.0, 1.0, 0.0];
+                    posed = Some((first, count));
+                    (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
+                }
+            };
+            if figs.len() >= room {
+                stats.dropped += 1;
+                continue;
+            }
+            // The level, from the voxel the instance's anchor sees.
+            let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
+            let (a, b) = match self.scene.level {
+                Some(l) => (l.min(levels.saturating_sub(1)), None),
+                None => {
+                    let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
+                    s.draw(now, &look)
+                }
+            };
+            // Its sphere, round the ring's laps in view.
+            let c = model.centre;
+            let centre = [0, 1, 2].map(|k| pos[k] + axes[0][k] * c[0] + axes[1][k] * c[1] + axes[2][k] * c[2]);
+            let r = model.radius + CULL_MARGIN;
+            let base_x = pos[0] - wf * (pos[0] / wf).floor();
+            let shift0 = base_x - pos[0];
+            let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
+            let in_laps: Vec<(f32, f32)> = laps.iter()
+                .map(|&(x, z)| (shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
+                .filter(|&(dx, dz)| {
+                    let (x, z) = (centre[0] + dx, centre[2] + dz);
+                    super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
+                }).collect();
+            if in_laps.is_empty() {
+                continue;
+            }
+            if frame_index >= 0 { hidden[frame_index as usize] = true; }
+            stats.instances += 1;
+            stats.per_level[(b.map_or(a, |b| b.0) as usize).min(7)] += 1;
+            stats.fading += u32::from(b.is_some());
+            let local = figs.len() as i32;
+            let weight_b = b.map_or(0.0, |b| b.1);
+            figs.push([
+                0f32.to_bits(),
+                0f32.to_bits(),
+                weight_b.to_bits(),
+                alpha.clamp(0.0, 1.0).to_bits(),
+                (-1i32) as u32,
+                (-1i32) as u32,
+                frame_index as u32,
+                0,
+                highlight.to_bits(),
+                0,
+                0,
+                0,
+            ]);
+            let bone_base = match bone_span {
+                Some((first, n)) if posed.is_none() && model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
+                    let (first, n) = (first as usize, n as usize);
+                    match frame.bones.get(first..first + n) {
+                        Some(rows) => {
+                            let at = bones.len() as i32;
+                            bones.extend_from_slice(rows);
+                            at
+                        }
+                        None => -1,
+                    }
+                }
+                _ => match posed {
+                    Some((first, n)) if bones.len() + n as usize <= MAX_FINE_BONES => {
+                        match self.poses.get(first as usize..(first + n) as usize) {
+                            Some(rows) => {
+                                let at = bones.len() as i32;
+                                bones.extend_from_slice(rows);
+                                at
+                            }
+                            None => -1,
+                        }
+                    }
+                    _ => -1,
+                },
+            };
+            let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+            for (dx, dz) in in_laps {
+                for (level, layer_b) in [(a, false)].into_iter().chain(b.map(|b| (b.0, true))) {
+                    let lv = &model.levels[level as usize];
+                    keyed.push((
+                        (inst.model, level, layer_b),
+                        EntryGpu {
+                            pos: v([pos[0] + dx, pos[1], pos[2] + dz], lv.size),
+                            ax: v(axes[0], 0.0),
+                            ay: v(axes[1], 0.0),
+                            az: v(axes[2], 0.0),
+                            origin: v(lv.origin, model.top),
+                            sway,
+                            k: [bone_base, local, gpu_model.palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                        },
+                    ));
+                }
+            }
+        }
+        keyed.truncate(MAX_ENTRIES);
+        keyed.sort_by_key(|(k, _)| *k);
+        let mut draws: Vec<Draw> = Vec::new();
+        for (i, ((m, level, b), _)) in keyed.iter().enumerate() {
+            let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
+            match draws.last_mut() {
+                Some(dr) if dr.b == *b && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
+                _ => draws.push(Draw { b: *b, first_face, faces, skin, first: i as u32, count: 1 }),
+            }
+        }
+        draws.retain(|d| d.faces > 0);
+        let entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
+        if !entries.is_empty() {
+            gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
+        }
+        if !bones.is_empty() {
+            gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
+        }
+        let tips = plant_pass.and_then(|p| p.core_buffers()).map_or(&self.still_tips, |(_, tips)| tips);
+        let group = life::group(gpu, "core fine data", &self.data_layout, &[
+            (0, self.faces.as_entire_binding()),
+            (1, self.entries.as_entire_binding()),
+            (2, self.palette.as_entire_binding()),
+            (3, self.bones.as_entire_binding()),
+            (4, tips.as_entire_binding()),
+            (5, self.skin.as_entire_binding()),
+        ]);
+        stats.entries = entries.len() as u32;
+        stats.bones = bones.len() as u32;
+        stats.draws = draws.len() as u32;
+        stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        let has_b = draws.iter().any(|d| d.b);
+        self.stats = stats;
+        let _ = sub;
+        // Filter only the core's plant inputs; the fixed view and volume shadows keep
+        // their normal cells. The original tips retain their stable plant indices.
+        let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
+            match i.place { FinePlace::Plant { plant, .. } => plant, _ => None }
+        }).collect();
+        let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty()).map(|(list, _)| {
+            let cells: Vec<[u32; 4]> = list.cells.iter().copied()
+                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1)).collect();
+            let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
+            if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
+            (buffer, cells.len() as u32)
+        });
+        let quads = self.indexed.then(|| self.quads.clone());
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, plant_cells })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::camera::CoreCamera;
+    use super::*;
+
+    #[test]
+    fn the_fine_shader_validates() {
+        let source = fine_source().unwrap();
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
+
+    #[test]
+    fn a_voxel_twice_as_far_spans_half_the_pixels() {
+        // The focus 60 voxels out; along the view from it, 60 more (twice as far) and 120 back
+        // (behind the eye).
+        let size = (1920, 1080);
+        let focus = [320.0, 40.0, 48.0];
+        let view = CoreCamera::perspective(focus, 0.0, 30.0, 35.0, 60.0).view(size);
+        let at = |t: f32| [0, 1, 2].map(|k| focus[k] + view.forward[k] * t);
+        let (a, b) = (px_per_voxel(&view, size, at(0.0)), px_per_voxel(&view, size, at(60.0)));
+        assert!(a > 0.0 && b > 0.0);
+        assert!((a / b - 2.0).abs() < 0.02, "{a} {b}");
+        assert_eq!(px_per_voxel(&view, size, at(-120.0)), 0.0);
+    }
+}

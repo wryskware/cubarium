@@ -20,6 +20,10 @@ extends SceneTree
 ## frame: the root viewport's measured render time on the GPU and the CPU, the frame setup
 ## CPU ms, and the world view's own `_process` ms), `bridge_ms_per_frame` (the world view's
 ## Image + ImageTexture.update per frame it took), and the free camera far and close.
+## FRAME-HANDOFF adds `info.frame_path`, `info.handoff_state`/`handoff_probe`, per phase
+## `handoff` (frames that came through the GPU handoff, and the verify mode's comparisons:
+## the same bytes or not) and `info.handoff_end` (the same at the end, with the probe of both
+## devices). `CUBARIUM_FRAME_HANDOFF=cpu|gpu|verify` picks the path (gpu is the default).
 
 const MainScene := preload("res://main.tscn")
 
@@ -34,6 +38,7 @@ var settle_speed := 5.0
 var phase_s := 15.0
 var particles := ""
 var fixed_only := false
+var reuse_image := true
 var rows: Array = []
 var info := {}
 
@@ -51,6 +56,7 @@ func _initialize() -> void:
 			"--phase-s": phase_s = float(args[i + 1])
 			"--particles": particles = args[i + 1]
 			"--fixed-only": fixed_only = true
+			"--reuse-image": reuse_image = args[i + 1] != "0"
 	if saves_dir == "" or out_path == "":
 		push_error("perf_ab: --saves DIR and --out FILE are required")
 		quit(2)
@@ -95,6 +101,8 @@ func run() -> void:
 		return
 	info["founded_ms"] = Time.get_ticks_msec() - t0
 	view = main.world_view
+	view.reuse_image = reuse_image
+	info["reuse_image"] = reuse_image
 	if not await until(func(): return view.frames_shown > 0, 120.0):
 		say("no live frame")
 		finish(6)
@@ -112,6 +120,10 @@ func run() -> void:
 	await until(func(): return not bool(stats().get("unlit", false)), 60.0)
 	await wait_s(3.0)
 	info["view_size"] = [view.size.x, view.size.y]
+	info["frame_path"] = str(view.get("frame_path")) if view.get("frame_path") != null else "cpu"
+	if view.get("handoff_state") != null:
+		info["handoff_state"] = str(view.handoff_state)
+		info["handoff_probe"] = view.renderer.handoff_probe() if view.renderer.has_method("handoff_probe") else {}
 
 	# The fixed view: the whole world fitted, then 4x zoomed, still and panning round the ring.
 	await phase("fixed_fit_still", phase_s, func(_i): pass)
@@ -166,8 +178,9 @@ func stats() -> Dictionary:
 ## Frame times and renderer stats over `seconds` while `step(frame_index)` drives the camera.
 func phase(name: String, seconds: float, step: Callable) -> void:
 	var s0 := stats()
-	var up0: float = view.upload_ms
 	var take0: float = float(view.get("take_ms")) if view.get("take_ms") != null else 0.0
+	var up0: float = view.upload_ms
+	var ho0 := handoff_counts()
 	var shown0: int = view.frames_shown
 	var vp := root.get_viewport_rid()
 	var g := {"render_gpu_ms": 0.0, "render_cpu_ms": 0.0, "setup_cpu_ms": 0.0, "view_process_ms": 0.0}
@@ -214,7 +227,13 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["godot_frames_taken"] = shown
 	row["take_ms_per_frame"] = (take1 - take0) / maxf(float(shown), 1.0)
 	row["bridge_ms_per_frame"] = (float(view.upload_ms) - up0) / maxf(float(shown), 1.0)
+	row["bridge_total_ms_per_frame"] = row["take_ms_per_frame"] + row["bridge_ms_per_frame"]
 	row["raster"] = [view.raster_size.x, view.raster_size.y]
+	# FRAME-HANDOFF: frames that came through the GPU handoff, and the verify mode's
+	# comparisons of each with its own read-back (the same bytes, or not).
+	var ho1 := handoff_counts()
+	row["handoff"] = {"frames": ho1[0] - ho0[0], "same": ho1[1] - ho0[1], "differ": ho1[2] - ho0[2],
+		"state": str(view.get("handoff_state"))}
 	# FREE-WATER: the free camera's zoom (voxels: the eye's distance) at the phase's end.
 	if view.renderer != null and view.renderer.free_on():
 		var cam_now: Dictionary = view.renderer.free_camera()
@@ -258,6 +277,9 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["pack_ms_per_pack"] = d.call("pack_ms") / maxf(d.call("packs"), 1.0)
 	row["uploads"] = d.call("uploads")
 	row["upload_bytes"] = d.call("upload_bytes")
+	if s1.has("bridge_resizes"):
+		row["bridge_resizes"] = int(d.call("bridge_resizes"))
+		row["bridge_in_place"] = int(d.call("bridge_in_place"))
 	print("PERF " + JSON.stringify(row))
 	rows.append(row)
 
@@ -306,8 +328,24 @@ func until(cond: Callable, timeout_s: float) -> bool:
 	return true
 
 
+func handoff_counts() -> Array:
+	if view == null or view.get("handoff_frames") == null:
+		return [0, 0, 0]
+	return [int(view.handoff_frames), int(view.verify_same), int(view.verify_differ)]
+
+
 func finish(code: int) -> void:
 	info["exit"] = code
+	if view != null and view.get("handoff_state") != null:
+		info["handoff_end"] = {"state": str(view.handoff_state), "frames": int(view.handoff_frames),
+			"same": int(view.verify_same), "differ": int(view.verify_differ),
+			"first_differ": view.verify_first_differ, "stats": {}}
+		if view.renderer != null and view.renderer.has_method("handoff_probe"):
+			info["handoff_end"]["probe"] = view.renderer.handoff_probe()
+		var st := stats()
+		for k in st.keys():
+			if str(k).begins_with("handoff"):
+				info["handoff_end"]["stats"][str(k)] = st[k]
 	var f := FileAccess.open(out_path, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify({"info": info, "phases": rows}, "  "))

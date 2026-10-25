@@ -70,6 +70,8 @@ pub struct VoxelRenderer {
     timing: super::timing::Timing,
     params: VoxelParams,
     raster: Plane,
+    /// False until a fixed-view draw needs its attachments. ABI stand-ins are one texel.
+    strip_ready: bool,
     walk_diag: Option<super::walk_diag::WalkDiag>,
     /// WALK-SKIP: the volume's column heights, kept on the GPU, and whether the walk starts
     /// past the empty air they bound (`[render] walk_skip`; the picture is the same either way).
@@ -669,7 +671,21 @@ impl VoxelRenderer {
         pipelines: Pipelines,
     ) -> Result<Self> {
         gpu.validated("voxel renderer construction", || {
-            Self::build_with_pipelines(gpu, params, textures, pipelines)
+            Self::build_with_pipelines(gpu, params, textures, pipelines, true)
+        })
+    }
+
+    /// World uploads and life data for a free-only host. The shared world ABI needs valid
+    /// image bindings, so unused strip attachments start at one texel. A fixed-view record
+    /// materializes them without changing the volumes, model buffers or staging state.
+    pub fn with_deferred_strip(
+        gpu: &Gpu,
+        params: VoxelParams,
+        textures: &VoxelTextures,
+        pipelines: Pipelines,
+    ) -> Result<Self> {
+        gpu.validated("voxel upload renderer construction", || {
+            Self::build_with_pipelines(gpu, params, textures, pipelines, false)
         })
     }
 
@@ -678,6 +694,7 @@ impl VoxelRenderer {
         params: VoxelParams,
         textures: &VoxelTextures,
         pipelines: Pipelines,
+        strip: bool,
     ) -> Result<Self> {
         gpu.check_alive()?;
         params.validate()?;
@@ -699,12 +716,15 @@ impl VoxelRenderer {
         let p = &params;
         let raster_size = (p.raster_w, p.raster_h);
         let volume = (p.width, p.height, p.depth);
+        let target_size = if strip { (p.raster_w, p.raster_h, 1) } else { (1, 1, 1) };
         let raster_format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let walk_diag = super::shader::walk_diag_enabled().then(|| super::walk_diag::WalkDiag::new(gpu, raster_size));
+        let walk_diag = super::shader::walk_diag_enabled().then(|| {
+            super::walk_diag::WalkDiag::new(gpu, if strip { raster_size } else { (1, 1) })
+        });
         let raster = plane(
             gpu,
             "voxel raster",
-            (p.raster_w, p.raster_h, 1),
+            target_size,
             wgpu::TextureDimension::D2,
             raster_format,
             true,
@@ -713,7 +733,7 @@ impl VoxelRenderer {
             gpu,
             "sky backdrop",
             if p.lit {
-                (p.raster_w, p.raster_h, 1)
+                target_size
             } else {
                 (1, 1, 1)
             },
@@ -790,7 +810,7 @@ impl VoxelRenderer {
             "canopy",
             (cw, ch, 1),
             wgpu::TextureDimension::D2,
-            wgpu::TextureFormat::Rgba8Uint,
+            wgpu::TextureFormat::Rgba16Uint,
         );
         add(
             "glow",
@@ -894,16 +914,17 @@ impl VoxelRenderer {
         }
         spec.0[10] = p.plants.is_some();
         spec.0[11] = true;
-        let bloom = p.lit.then(|| Bloom::new(gpu, p)).transpose()?;
+        let bloom = (strip && p.lit).then(|| Bloom::new(gpu, p)).transpose()?;
         let mut figures = Figures::new(
             gpu,
             &world_layout,
             raster_size,
             volume,
             raster_format,
-            bloom.as_ref().map(|_| raster_format),
+            p.lit.then_some(raster_format),
             p.lit,
             spec,
+            strip,
         )?;
         // Stamped plants use the walk's depth directly; model plants replace
         // this input below. Establish it even when there is no model-plant pass.
@@ -917,12 +938,13 @@ impl VoxelRenderer {
                     raster_size,
                     volume,
                     raster_format,
-                    bloom.as_ref().map(|_| raster_format),
+                    p.lit.then_some(raster_format),
                     p.lit,
                     spec,
                     motion,
                     &figures.walk_depth.view,
                     STAGING_RING,
+                    strip,
                 )?;
                 figures.set_occluder(gpu, &plants.occluder.view);
                 Some(plants)
@@ -1074,6 +1096,7 @@ impl VoxelRenderer {
             timing: Default::default(),
             params,
             raster,
+            strip_ready: strip,
             walk_diag,
             walk_skip,
             walk_skip_on: super::walk_skip::env_override().unwrap_or(true),
@@ -1149,6 +1172,40 @@ impl VoxelRenderer {
         gpu.check_alive()?;
         Ok(renderer)
     }
+    /// A tool may still request the fixed view after a free-only construction.
+    pub fn ensure_strip_targets(&mut self, gpu: &Gpu) -> Result<()> {
+        if self.strip_ready {
+            return Ok(());
+        }
+        let p = &self.params;
+        let size = (p.raster_w, p.raster_h, 1);
+        // Build the fallible bloom before replacing any shared bindings.
+        let bloom = p.lit.then(|| Bloom::new(gpu, p)).transpose()?;
+        self.raster = plane(
+            gpu, "voxel raster", size, wgpu::TextureDimension::D2,
+            wgpu::TextureFormat::Rgba8UnormSrgb, true,
+        );
+        self.backdrop = plane(
+            gpu, "sky backdrop", if p.lit { size } else { (1, 1, 1) },
+            wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba16Float, true,
+        );
+        self.walk_diag = super::shader::walk_diag_enabled()
+            .then(|| super::walk_diag::WalkDiag::new(gpu, (p.raster_w, p.raster_h)));
+        self.bloom = bloom;
+        self.figures.build_strip_targets(gpu);
+        let walk_depth = self.figures.walk_depth.view.clone();
+        self.figures.set_occluder(gpu, &walk_depth);
+        if let Some(plants) = &mut self.plants {
+            plants.build_strip_targets(gpu, &walk_depth);
+            self.figures.set_occluder(gpu, &plants.occluder.view);
+        }
+        self.world_groups = (0..STAGING_RING)
+            .map(|slot| self.make_world_groups(gpu, slot)).collect();
+        self.strip_ready = true;
+        self.raster_current = false;
+        Ok(())
+    }
+
     fn make_world_groups(&self, gpu: &Gpu, slot: usize) -> [wgpu::BindGroup; 6] {
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -1547,6 +1604,9 @@ impl VoxelRenderer {
             "renderer is at frame capacity"
         );
         ensure!(self.staged, "VoxelRenderer::record before first stage");
+        if !self.upload_only {
+            self.ensure_strip_targets(gpu)?;
+        }
         let timing = self.timing.begin(gpu, 12);
         if let Some(t) = &timing {
             t.stamp(encoder, 0);
@@ -1739,7 +1799,7 @@ impl VoxelRenderer {
                     self.params.lit && slow[PLANE_CANOPY],
                     7,
                     (cw, ch, 1),
-                    4,
+                    8,
                     &b.canopy,
                 ),
                 (
@@ -2248,3 +2308,7 @@ impl VoxelRenderer {
             + self.mapped_upload_bytes()
     }
 }
+
+#[cfg(test)]
+#[path = "strip_lazy_tests.rs"]
+mod strip_lazy_tests;

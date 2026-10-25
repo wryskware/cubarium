@@ -85,6 +85,10 @@ mod hosted_frame_tests;
 #[path = "free_fit_tests.rs"]
 mod free_fit_tests;
 
+#[cfg(test)]
+#[path = "strip_lazy_study.rs"]
+mod strip_lazy_study;
+
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
 /// FIGURE-PICK: how far behind the surface under the cursor (voxels, view depth) a figure's
@@ -638,6 +642,9 @@ pub struct HostedFrame {
     /// is the picture the app asked for, shown one to one; the raster fields above are the
     /// overview's.
     pub free: bool,
+    /// FRAME-HANDOFF: the shared slot the picture is in, finished on the GPU (`rgba` is then
+    /// empty unless the handoff verifies); dropping the frame unshown gives the slot back.
+    pub handoff: Option<Arc<cubarium_gpu::handoff::SlotTicket>>,
 }
 
 /// What the presenter has spent, cumulatively.
@@ -697,6 +704,8 @@ pub struct HostedStats {
     pub free_water_listed: u64,
     pub free_water_tiles: u64,
     pub walk_diag: Option<cubarium_gpu::wgpu_backend::WalkDiagSample>,
+    /// FRAME-HANDOFF: frames handed over in a shared slot (the rest were read back).
+    pub handoff_frames: u64,
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -821,6 +830,9 @@ struct Controls {
     /// The particle level a viewer picked ([`Hosted::set_particle_level`]); `None`: the
     /// config's `[particles]` as they are.
     particles: Option<ParticleLevel>,
+    fine: Option<bool>,
+    /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
+    fine_detail: Option<crate::voxel::FineDetail>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -875,7 +887,7 @@ struct FreeMeta {
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
 /// is dropped first: it waits for its frames, then the sink frees the device.
 struct SinkState {
-    ring: ReadbackRing,
+    ring: Option<ReadbackRing>,
     sink: VoxelGpuSink<Offscreen>,
     generation: u64,
     /// The lit tier's sky plane has arrived (or the flat tier, which has none): frames may
@@ -887,7 +899,7 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64)>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail))>,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -916,7 +928,9 @@ struct SinkState {
 
 impl Drop for SinkState {
     fn drop(&mut self) {
-        if let Err(error) = self.ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {}) {
+        if let Some(ring) = &mut self.ring
+            && let Err(error) = ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {})
+        {
             eprintln!("cubarium: hosted readback completion failed: {error:#}");
         }
         if let Err(error) = self.sink.free_drop(&mut self.free_flight) {
@@ -981,6 +995,8 @@ struct Shared {
     /// The render core's pipelines to compile on a thread of their own (RCG-WARM): claimed
     /// by the presenter ([`warm::claim_core`]), started by its loop.
     core_job: Mutex<Option<CoreJob>>,
+    /// FRAME-HANDOFF: where frames go instead of being read back ([`Hosted::set_handoff`]).
+    handoff: Mutex<Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -1029,7 +1045,11 @@ impl Shared {
 
     /// Install a renderer for a world just staged into it. Returns its generation.
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool) -> Result<u64> {
-        let ring = ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?;
+        let ring = if sink.renderer.params().wrap_z {
+            None
+        } else {
+            Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
+        };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1166,6 +1186,12 @@ impl Shared {
     /// [`VoxelGpuSink::set_particles`] ignores the same knobs). Both the pack (before the feed
     /// observes a tick) and the presenter (a paused world still fades) apply it.
     fn apply_particles(&self, sink: &mut VoxelGpuSink<Offscreen>) {
+        if let Some(enabled) = self.controls.lock().ok().and_then(|c| c.fine) {
+            sink.set_fine_enabled(enabled);
+        }
+        if let Some(detail) = self.controls.lock().ok().and_then(|c| c.fine_detail) {
+            sink.set_fine_detail(detail);
+        }
         if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
             sink.set_particles(level.config(&self.cfg.particles));
         }
@@ -1177,14 +1203,21 @@ impl Shared {
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let Some(st) = guard.as_mut() else { return Ok(false) };
         self.apply_particles(&mut st.sink);
+        // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
+        let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
+        // The strip ring exists only once a strip is drawn (STRIP-LAZY); each pass sets it again.
+        if let Some(ring) = st.ring.as_mut() {
+            ring.set_handoff(handoff.clone());
+        }
+        st.free_flight.set_handoff(handoff);
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
         let gpu = st.sink.gpu.clone();
-        {
+        if let Some(ring) = &mut st.ring {
             let flight = &mut st.flight;
             let (trace, traced) = (st.trace, &mut st.traced);
-            st.ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
+            ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
                 let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
                 buf.clear();
@@ -1198,6 +1231,7 @@ impl Shared {
                             traced.1 |= meta.lighting_ready;
                         }
                         meta.rgba = std::mem::take(&mut buf);
+                        meta.handoff = bytes.handoff.cloned();
                         out.push(meta);
                         break;
                     }
@@ -1241,8 +1275,10 @@ impl Shared {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
             drop(out);
-            if st.ring.in_flight() > 0 {
-                st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring
+                && ring.in_flight() > 0
+            {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
                 st.flight.clear();
             }
             st.drawn_version = None;
@@ -1265,6 +1301,10 @@ impl Shared {
                 }
             }
             return Ok(busy);
+        }
+        // There is no fixed picture to show while the torus core is warming.
+        if torus {
+            return Ok(false);
         }
         if st.free_held {
             // Off the free camera: its frames still in flight are not shown, and what the core
@@ -1295,14 +1335,16 @@ impl Shared {
         let p = st.sink.renderer.params();
         if due && st.ready && (factor != st.factor || u32::from(target.raster_w) != p.raster_w || u32::from(target.raster_h) != p.raster_h) {
             // Retire readbacks before replacing their renderer resources.
-            st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            }
             st.flight.clear();
             let mut next = st.sink.projected_renderer(&self.cfg, target)?;
             let ring = match ReadbackRing::new(&gpu, next.raster_size(), RING) {
                 Ok(ring) => ring,
                 Err(e) => { next.destroy(&gpu); return Err(e.into()); }
             };
-            drop(std::mem::replace(&mut st.ring, ring));
+            drop(st.ring.replace(ring));
             st.sink.replace_renderer(next);
             st.proj = proj; st.factor = factor;
             st.drawn_version = None; st.highlight_drawn = None;
@@ -1313,7 +1355,11 @@ impl Shared {
                 *map = Some(Arc::new(new));
             }
         }
-        if due && st.ready && st.ring.can_submit_source(&st.sink.renderer) {
+        // Normally eager on a ring. Keep this lazy fallback for any later fixed-view request.
+        if due && st.ready && st.ring.is_none() {
+            st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
+        }
+        if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
             let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
             let (view_x, highlight, motion) =
                 self.controls.lock().map(|c| (c.view_x, c.highlight, c.motion)).unwrap_or((0, None, None));
@@ -1361,7 +1407,7 @@ impl Shared {
                     sv.frame(st.sink.clock_s, st.sink.renderer.params().sun, &mut st.sink.renderer);
                 }
                 let tag = st.sink.frames;
-                if st.ring.submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
                     // APP-CACHE: what this frame compiled reaches the disk even on a kill.
                     warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
@@ -1381,7 +1427,7 @@ impl Shared {
                 }
             }
         }
-        let busy = st.ring.in_flight() > 0;
+        let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
             s.copy_ms += copy_ms;
@@ -1421,7 +1467,7 @@ impl Shared {
             let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
             rows.copy_into(&mut buf);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
-            done.push((meta, buf, times, latency));
+            done.push((meta, buf, times, latency, rows.handoff.cloned()));
         })?;
         // ASTRA D4: the picks read with those frames (or between them), each published with
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
@@ -1464,7 +1510,7 @@ impl Shared {
             }
         }
         let n = done.len();
-        for (meta, buf, times, latency) in done {
+        for (meta, buf, times, latency, handoff) in done {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 s.frames += 1;
@@ -1494,7 +1540,7 @@ impl Shared {
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
-            out.push(HostedFrame { rgba: buf, ..meta.frame });
+            out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -1572,9 +1618,11 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
-        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision());
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail));
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
-        if st.free_drawn != Some(key) {
+        // A level fading, or a rigged fine animal walking, grazing or changing clip.
+        let fine_fading = st.sink.fine_animating();
+        if st.free_drawn != Some(key) || fine_fading {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
@@ -1875,6 +1923,10 @@ impl Hosted {
         let pins = cfg.figures.apply_env_overrides()?;
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
+        cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
+        if !cfg.render.fine.rig_dir.as_os_str().is_empty() {
+            cfg.render.fine.rig_dir = rooted(&cfg.render.fine.rig_dir);
+        }
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let shared = Arc::new(Shared {
             options,
@@ -1884,7 +1936,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None }),
+            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -1903,6 +1955,7 @@ impl Hosted {
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
+            handoff: Mutex::new(None),
         });
         let presenter = {
             let shared = shared.clone();
@@ -1985,7 +2038,21 @@ impl Hosted {
 
     /// The newest frame not yet taken.
     pub fn take_frame(&self) -> Option<HostedFrame> {
-        self.shared.mailbox.take()
+        let frame = self.shared.mailbox.take();
+        if frame.as_ref().is_some_and(|f| f.handoff.is_some())
+            && let Ok(mut s) = self.shared.stats.lock()
+        {
+            s.handoff_frames += 1;
+        }
+        frame
+    }
+
+    /// FRAME-HANDOFF: hand frames over through `handoff` from the next frame on (`None`: read
+    /// them back, the default).
+    pub fn set_handoff(&self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        if let Ok(mut h) = self.shared.handoff.lock() {
+            *h = handoff;
+        }
     }
 
     /// Give a taken frame's buffer back for reuse.
@@ -2253,6 +2320,27 @@ impl Hosted {
     pub fn particle_level(&self) -> ParticleLevel {
         self.shared.controls.lock().ok().and_then(|c| c.particles)
             .unwrap_or_else(|| ParticleLevel::of(&self.shared.cfg.particles))
+    }
+
+    /// The Settings checkbox overrides the config in this and subsequent worlds.
+    pub fn set_fine_enabled(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine = Some(enabled); }
+    }
+
+    pub fn fine_enabled(&self) -> bool {
+        self.shared.controls.lock().ok().and_then(|c| c.fine)
+            .unwrap_or(self.shared.cfg.render.fine.enabled)
+    }
+
+    /// The Settings page's fine detail ("normal" or "fine": a fine voxel's 1080-row pixels)
+    /// over the config's, in this and subsequent worlds.
+    pub fn set_fine_detail(&self, detail: crate::voxel::FineDetail) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine_detail = Some(detail); }
+    }
+
+    pub fn fine_detail(&self) -> crate::voxel::FineDetail {
+        self.shared.controls.lock().ok().and_then(|c| c.fine_detail)
+            .unwrap_or(self.shared.cfg.render.fine.detail)
     }
 
     /// Draw animal `id` highlighted, or none.

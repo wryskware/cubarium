@@ -133,6 +133,10 @@ func _ready() -> void:
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
+	if settings.has_section_key("view", "fine"):
+		world_view.set_fine_enabled(settings.get_value("view", "fine", false))
+	if settings.has_section_key("view", "fine_detail"):
+		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
 	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
 	# config's [particles]; never picked, the config's stand.
 	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
@@ -141,6 +145,10 @@ func _ready() -> void:
 	# yet: `ray_queries = false` under [view] in the settings file keeps it marched).
 	if world_view.has_method("set_ray_queries"):
 		world_view.set_ray_queries(settings.get_value("view", "ray_queries", true))
+	# FRAME-HANDOFF: frames handed to the view on the GPU where it can run (no Settings control
+	# yet: `frame_handoff = false` under [view] in the settings file keeps them on the CPU path).
+	if world_view.has_method("set_frame_handoff"):
+		world_view.set_frame_handoff(settings.get_value("view", "frame_handoff", true))
 
 	open_menu()
 	if start_new:
@@ -251,6 +259,8 @@ func _build_ui() -> void:
 	settings_page.changed.connect(_on_motion_changed)
 	settings_page.scope_changed.connect(_on_scope_changed)
 	settings_page.particles_changed.connect(_on_particles_changed)
+	settings_page.fine_changed.connect(_on_fine_changed)
+	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -717,6 +727,28 @@ func _on_scope_changed(enabled: bool) -> void:
 	settings.save(settings_path)
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(enabled)
+
+
+## Fine models: a stored viewer preference, else the renderer config.
+func current_fine_enabled() -> bool:
+	return settings.get_value("view", "fine", world_view.fine_enabled())
+
+
+func _on_fine_changed(enabled: bool) -> void:
+	settings.set_value("view", "fine", enabled)
+	settings.save(settings_path)
+	world_view.set_fine_enabled(enabled)
+
+
+## Fine detail ("normal" or "fine"): a stored viewer preference, else the renderer config.
+func current_fine_detail() -> String:
+	return settings.get_value("view", "fine_detail", world_view.fine_detail())
+
+
+func _on_fine_detail_changed(detail: String) -> void:
+	settings.set_value("view", "fine_detail", detail)
+	settings.save(settings_path)
+	world_view.set_fine_detail(detail)
 
 
 ## The particle level in force: the viewer's stored one, else what the renderer's config

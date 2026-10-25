@@ -16,8 +16,8 @@
 
 use core::marker::PhantomData;
 use core::ops::Range;
-use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
 use super::column::{self, Cells, Ground, Rows, Sets, Store, Table, Words};
 use super::sleep::SleepPass;
@@ -97,9 +97,6 @@ struct Scratch {
     /// The parallel driver's columns that proposed this substep, per chunk.
     #[cfg_attr(not(feature = "par"), allow(dead_code))]
     gave: Vec<Vec<u32>>,
-    /// The parallel driver's columns proposed into this substep.
-    #[cfg_attr(not(feature = "par"), allow(dead_code))]
-    took: Vec<u8>,
     /// Set when the buffers are (re)made: the next exchange computes every wet column's heads,
     /// since a sleeper's are only kept, never recomputed, while it sleeps.
     fresh: bool,
@@ -266,6 +263,7 @@ fn serial_exchange<L: Layout>(
             continue;
         }
         let [d0, d1] = drive;
+        // These per-cell outputs are cheaper to store than to load and compare first.
         column_heads_words(grid, layout, col, w, fm, free, |i, h| {
             head[i] = h;
             d0[i] = h;
@@ -290,7 +288,7 @@ fn serial_exchange<L: Layout>(
             for col in 0..plane {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
-                        dst[i] = h
+                        dst[i] = h;
                     });
                 }
             }
@@ -411,6 +409,27 @@ fn zero(v: &mut f64) {
     }
 }
 
+#[inline(always)]
+pub(super) fn put_u32(a: &AtomicU32, v: u32) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u16(a: &AtomicU16, v: u16) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u8(a: &AtomicU8, v: u8) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
 /// Whether sleeper `col` is **looked at** this substep: beside an awake wet column (the heads
 /// mask) or holding confined rows.
 #[inline(always)]
@@ -513,7 +532,16 @@ impl<'a> F64s<'a> {
     pub(super) fn store(&self, i: usize, v: f64) {
         self.0[i].store(v.to_bits(), Relaxed)
     }
+    /// Entry `i` set to `v`, stored only when its bits are not already `v.to_bits()`.
+    #[inline(always)]
+    pub(super) fn put(&self, i: usize, v: f64) {
+        let b = v.to_bits();
+        if self.0[i].load(Relaxed) != b {
+            self.0[i].store(b, Relaxed);
+        }
+    }
     /// Entry `i` set to `+0.0`, stored only when it is not already (see [`zero`]).
+    #[cfg_attr(not(feature = "par"), allow(dead_code))]
     #[inline(always)]
     pub(super) fn clear(&self, i: usize) {
         if self.0[i].load(Relaxed) != 0 {
@@ -1278,15 +1306,15 @@ pub use par::{Parallel, pool};
 
 #[cfg(feature = "par")]
 mod par {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
     use super::{
         ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
-        SleepPass, Stride, awake, column_credits_words, column_drive_pass, column_edges,
-        clear_words, column_heads_words, commit, flip_wet, looked, moved, on,
+        SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
+        column_edges, column_heads_words, commit, flip_wet, looked, moved, on,
     };
 
     /// The process's water pool of `threads` workers: built on the first call for that
@@ -1412,7 +1440,6 @@ mod par {
             delta,
             edges,
             gave: gave_lists,
-            took: took_buf,
             confined,
             ..
         } = sc;
@@ -1435,6 +1462,7 @@ mod par {
                             clear_words(cm);
                         } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
                             // Otherwise a wet column keeps what it had (as Serial).
+                            // Store each visited cell directly; comparing adds three loads.
                             column_heads_words(grid, layout, col, w, fm, free, |i, v| {
                                 h.store(i, v);
                                 d0.store(i, v);
@@ -1462,7 +1490,7 @@ mod par {
                         .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
                         .map(|col| {
                             column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.store(i, v)
+                                dst.store(i, v);
                             })
                         })
                         .reduce(|| false, |a, b| a | b);
@@ -1554,17 +1582,20 @@ mod par {
             }
             // D: commit, keeping each chunk's wet words and counting its flips.
             let (fr, d, pr) = (F64s::new(free), F64s::new(delta), F64s::new(proposed));
-            let woke: Option<&[u8]> = out.as_ref().map(|(w, _, _)| &**w);
-            took_buf.resize(plane, 0);
+            let (woke, took) = match out.as_mut() {
+                Some((w, _, t)) => (Some(&**w), Some(&*AtomicU8::from_mut_slice(*t))),
+                None => (None, None),
+            };
             let counts: Vec<isize> = touched
                 .par_chunks_mut(grain * words)
                 .zip(wet.par_chunks_mut(grain * words))
-                .zip(took_buf.par_chunks_mut(grain))
                 .enumerate()
-                .map(|(c, ((tch, wt), tk))| {
+                .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
-                    for (j, t) in tch.chunks(words).enumerate() {
-                        tk[j] = u8::from(t.iter().any(|&m| m != 0));
+                    if let Some(tk) = took {
+                        for (j, t) in tch.chunks(words).enumerate() {
+                            tk[c * grain + j].store(u8::from(t.iter().any(|&m| m != 0)), Ordering::Relaxed);
+                        }
                     }
                     for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
                         let col = c * grain + k / words;
@@ -1597,9 +1628,6 @@ mod par {
                     count
                 })
                 .collect();
-            if let Some((_, _, took)) = out.as_mut() {
-                took.copy_from_slice(took_buf);
-            }
             counts.into_iter().sum()
         })
     }

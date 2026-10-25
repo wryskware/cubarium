@@ -76,11 +76,11 @@ done
 stage=checks
 cargo_bounded check.log check --workspace --all-targets
 cargo_bounded check-rtx.log check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets
-cargo_bounded test-build-gpu.log test -p cubarium-gpu --lib --test shader_inline --no-run
+cargo_bounded test-build-gpu.log test -p cubarium-gpu --lib --test it --no-run
 cargo_bounded test-build-host.log test -p cubarium --lib --no-run
 stage=tests
-timeout 900 cargo nextest run -p cubarium-gpu --lib --test shader_inline --no-fail-fast \
-    -E '(binary(shader_inline) & !test(/^subject::/)) | (kind(lib) & (test(/walk_skip::/) | test(/walk_diag/) | test(/inline_tests/) | test(/inline_spirv_tests/) | test(/inline_gpu_tests/) | test(/still_pipelines/) | test(/upload_ring/) | test(/sky_planes_upload/) | test(/upload_stats/) | test(/fog_occlude/) | test(/cord_tests/) | test(/shader::tests/)))' \
+timeout 900 cargo nextest run -p cubarium-gpu --lib --test it --no-fail-fast \
+    -E '(kind(test) & test(/^shader_inline::/) & !test(/^shader_inline::subject::/)) | (kind(lib) & (test(/walk_skip::/) | test(/walk_diag/) | test(/inline_tests/) | test(/inline_spirv_tests/) | test(/inline_gpu_tests/) | test(/still_pipelines/) | test(/upload_ring/) | test(/sky_planes_upload/) | test(/upload_stats/) | test(/fog_occlude/) | test(/cord_tests/) | test(/shader::tests/)))' \
     > "$R/tests-gpu.log" 2>&1 || echo "tests-gpu: FAILED (see tests-gpu.log)" >> "$R/parity.txt"
 timeout 600 cargo nextest run -p cubarium --lib -E 'test(/voxel::/) & !test(/sink::gpu::/)' \
     > "$R/tests-host.log" 2>&1 || echo "tests-host: FAILED (see tests-host.log)" >> "$R/parity.txt"

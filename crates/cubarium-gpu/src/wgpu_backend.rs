@@ -943,6 +943,9 @@ pub struct ReadbackRows<'a> {
     pub stride: usize,
     pub row_bytes: usize,
     pub height: usize,
+    /// FRAME-HANDOFF: the slot the frame was handed over in (no rows are read back then,
+    /// unless the handoff verifies: `height` 0 means none).
+    pub handoff: Option<&'a Arc<crate::handoff::SlotTicket>>,
 }
 impl ReadbackRows<'_> {
     pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
@@ -971,6 +974,11 @@ struct ReadbackSlot {
     ready: MapReply,
     tag: u64,
     submission: Option<wgpu::SubmissionIndex>,
+    /// The frame's bytes were copied into `buffer` and it is mapping (false: handed over in
+    /// a slot alone).
+    read_back: bool,
+    /// FRAME-HANDOFF: the slot the frame went into, done once our GPU finished it.
+    handoff: Option<Arc<crate::handoff::SlotTicket>>,
 }
 
 /// Ordered asynchronous readback. A mapped slot is reusable only after poll has
@@ -981,6 +989,8 @@ pub struct ReadbackRing {
     size: (u32, u32),
     stride: u32,
     tight: Vec<u8>,
+    /// FRAME-HANDOFF: where frames go instead of (or, verifying, as well as) the read-back.
+    handoff: Option<Arc<dyn crate::handoff::FrameHandoff>>,
 }
 
 impl ReadbackRing {
@@ -1003,6 +1013,8 @@ impl ReadbackRing {
                 ready: Arc::new(Mutex::new(None)),
                 tag: 0,
                 submission: None,
+                read_back: false,
+                handoff: None,
             })
             .collect();
         Ok(Self {
@@ -1011,14 +1023,21 @@ impl ReadbackRing {
             size,
             stride,
             tight: Vec::new(),
+            handoff: None,
         })
+    }
+
+    /// FRAME-HANDOFF: hand frames over through `handoff` from the next submit (`None`: read
+    /// every frame back).
+    pub fn set_handoff(&mut self, handoff: Option<Arc<dyn crate::handoff::FrameHandoff>>) {
+        self.handoff = handoff;
     }
 
     pub fn in_flight(&self) -> usize {
         self.flight.len()
     }
     pub fn can_submit(&self) -> bool {
-        self.flight.len() < self.slots.len()
+        self.flight.len() < self.slots.len() && self.handoff.as_ref().is_none_or(|h| h.has_room(self.size))
     }
 
     pub fn can_submit_source<S: FrameSource>(&self, source: &S) -> bool {
@@ -1158,33 +1177,67 @@ impl ReadbackRing {
         let i = (0..self.slots.len())
             .find(|i| !self.flight.contains(i))
             .expect("free readback slot");
+        // FRAME-HANDOFF: the frame into a slot when the handoff takes it (its copy submitted
+        // after this encoder, in the same submission: `HandedCopy::submit`); read back
+        // otherwise, and also when it verifies.
+        let handed = self.handoff.as_ref().and_then(|h| h.begin(gpu, texture));
+        let read_back = handed.is_none() || self.handoff.as_ref().is_some_and(|h| h.also_read_back());
         let slot = &mut self.slots[i];
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &slot.buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.stride),
-                    rows_per_image: Some(self.size.1),
+        if read_back {
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &slot.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(self.stride),
+                        rows_per_image: Some(self.size.1),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width: self.size.0,
-                height: self.size.1,
-                depth_or_array_layers: 1,
-            },
-        );
+                wgpu::Extent3d {
+                    width: self.size.0,
+                    height: self.size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let commands = encoder.finish();
-        check()?;
+        if let Err(e) = check() {
+            // Nothing is submitted: a slot begun for this frame is free again at once.
+            if let Some((_, ticket)) = handed {
+                ticket.unsubmitted();
+            }
+            return Err(e);
+        }
+        let submission = match handed {
+            Some((copy, ticket)) => {
+                // Our GPU's side of the hand-over: the slot is offered once this finishes.
+                let done = ticket.clone();
+                match copy.submit(commands, move || done.mark_done()) {
+                    Ok(submission) => {
+                        slot.handoff = Some(ticket);
+                        submission
+                    }
+                    Err(e) => {
+                        // Refused whole: nothing of it reached our GPU.
+                        ticket.unsubmitted();
+                        return Err(e);
+                    }
+                }
+            }
+            None => gpu.queue.submit([commands]),
+        };
         slot.tag = tag;
-        slot.submission = Some(gpu.queue.submit([commands]));
-        let ready = slot.ready.clone();
-        slot.buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                *ready.lock().expect("readback callback mutex") = Some(result);
-            });
+        slot.read_back = read_back;
+        slot.submission = Some(submission);
+        if read_back {
+            let ready = slot.ready.clone();
+            slot.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    *ready.lock().expect("readback callback mutex") = Some(result);
+                });
+        }
         self.flight.push_back(i);
         Ok(true)
     }
@@ -1214,23 +1267,37 @@ impl ReadbackRing {
         let mut count = 0;
         while let Some(&i) = self.flight.front() {
             let slot = &mut self.slots[i];
-            let Some(result) = slot.ready.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            // A frame handed over is ready once our GPU finished its copy (FRAME-HANDOFF).
+            if slot.handoff.as_ref().is_some_and(|t| !t.done()) {
                 break;
-            };
-            let delivered = result.context("map readback buffer").and_then(|_| {
-                let view = slot.buffer.slice(..).get_mapped_range()?;
-                done(
-                    slot.tag,
-                    ReadbackRows {
-                        data: &view,
-                        stride: self.stride as usize,
-                        row_bytes: self.size.0 as usize * 4,
-                        height: self.size.1 as usize,
-                    },
-                );
+            }
+            let row_bytes = self.size.0 as usize * 4;
+            let delivered = if slot.read_back {
+                let Some(result) = slot.ready.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                    break;
+                };
+                let delivered = result.context("map readback buffer").and_then(|_| {
+                    let view = slot.buffer.slice(..).get_mapped_range()?;
+                    done(
+                        slot.tag,
+                        ReadbackRows {
+                            data: &view,
+                            stride: self.stride as usize,
+                            row_bytes,
+                            height: self.size.1 as usize,
+                            handoff: slot.handoff.as_ref(),
+                        },
+                    );
+                    Ok(())
+                });
+                slot.buffer.unmap();
+                delivered
+            } else {
+                let rows = ReadbackRows { data: &[], stride: row_bytes, row_bytes, height: 0, handoff: slot.handoff.as_ref() };
+                done(slot.tag, rows);
                 Ok(())
-            });
-            slot.buffer.unmap();
+            };
+            slot.handoff = None;
             slot.submission = None;
             self.flight.pop_front();
             delivered?;
@@ -1269,9 +1336,13 @@ impl ReadbackRing {
     fn cancel(&mut self) {
         for i in self.flight.drain(..) {
             let slot = &mut self.slots[i];
-            slot.buffer.unmap();
+            if slot.read_back {
+                slot.buffer.unmap();
+            }
             slot.ready = Arc::new(Mutex::new(None));
             slot.submission = None;
+            // A slot whose copy may still be running is never reused (`SlotRing::dropped`).
+            slot.handoff = None;
         }
     }
 }

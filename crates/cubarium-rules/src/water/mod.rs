@@ -409,8 +409,10 @@ pub fn column_heads_words<L: Layout>(
     free: &[f64],
     mut head: impl FnMut(usize, f64),
 ) {
-    if layout.words() == 1 {
-        full[0] = column_heads(grid, col, wet[0], free, head);
+    if layout.words() == 1 || wet[1..].iter().all(|&m| m == 0) {
+        let f = column_heads(grid, col, wet[0], free, head);
+        full[0] = f;
+        full[1..].fill(0);
         return;
     }
     full.fill(0);
@@ -446,20 +448,29 @@ pub fn column_heads_words<L: Layout>(
 /// never came to rest. `void` and `full` are one column's words; `out` gets the mask.
 #[inline]
 pub fn confined_words<L: Layout>(grid: Grid, layout: L, void: &[u128], full: &[u128], out: &mut [u128]) {
-    if layout.words() == 1 {
-        let (f, v) = (full[0], void[0]);
-        let mut m = f;
+    if layout.words() == 1 || full[1..].iter().all(|&m| m == 0) {
+        let f = full[0];
         let mut c = 0u128;
-        while m != 0 {
-            let y = m.trailing_zeros() as usize;
-            let run = (m >> y).trailing_ones() as usize;
-            let r = y + run;
-            if r >= grid.height || r >= MASK_ROWS || (v >> r) & 1 == 0 {
-                c |= run_bits(y, run);
+        if f != 0 {
+            let v = void[0];
+            let mut m = f;
+            while m != 0 {
+                let y = m.trailing_zeros() as usize;
+                let run = (m >> y).trailing_ones() as usize;
+                let r = y + run;
+                let solid = if r < MASK_ROWS {
+                    (v >> r) & 1 == 0
+                } else {
+                    !has_row(void, r)
+                };
+                if r >= grid.height || solid {
+                    c |= run_bits(y, run);
+                }
+                m &= !run_bits(y, run);
             }
-            m &= !run_bits(y, run);
         }
         out[0] = c;
+        out[1..].fill(0);
         return;
     }
     out.fill(0);
