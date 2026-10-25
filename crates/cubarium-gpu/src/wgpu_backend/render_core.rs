@@ -1802,6 +1802,16 @@ impl RenderCore {
         self.life.cull_figure_laps = on;
     }
 
+    /// VRAM-LAYER-A: draw layer A full screen for reference comparisons (default off).
+    pub fn set_full_layer_a(&mut self, on: bool) {
+        self.life.full_layer_a = on;
+    }
+
+    /// Layer A's screen origin, allocation size and bytes after the last life frame.
+    pub fn layer_a(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.life.layer_a()
+    }
+
     /// LAYER-B-RECT: draw the animals' cross-fades into the full-screen layer B, as before
     /// (the same picture; off by default: B covers only the cross-fading figures' rect).
     pub fn set_full_layer_b(&mut self, on: bool) {

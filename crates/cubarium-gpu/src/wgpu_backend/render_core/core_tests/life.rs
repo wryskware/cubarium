@@ -597,9 +597,9 @@ fn same_as_full(rig: &Rig, rect: &mut RenderCore, full: &mut RenderCore, view: &
     let (a, ca) = b_shot(rig, rect, view);
     let (b, cb) = b_shot(rig, full, view);
     let differ = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).filter(|(p, q)| p != q).count();
-    assert!(a.rgba == b.rgba, "{what}: {differ} picture pixels differ from the full-screen layer B's");
-    assert!(a.surface == b.surface, "{what}: the surface differs from the full-screen layer B's");
-    assert!(ca == cb, "{what}: the final colour differs from the full-screen layer B's");
+    assert!(a.rgba == b.rgba, "{what}: {differ} picture pixels differ from the full-screen layers'");
+    assert!(a.surface == b.surface, "{what}: the surface differs from the full-screen layers'");
+    assert!(ca == cb, "{what}: the final colour differs from the full-screen layers'");
     assert!(a.surface.iter().any(|s| kind(*s) == 3), "{what}: no animal drawn (an idle check)");
 }
 
@@ -700,6 +700,165 @@ fn layer_b_takes_a_placeholder_without_a_fade_its_rect_for_one_and_the_screen_pa
     rig.r.set_figures(fades(&corners, plain, 0.5));
     rig.shot(&mut core, &view, life());
     assert_eq!(core.layer_b().expect("layer B").2, screen, "fades over the picture");
+    rig.no_errors();
+}
+
+// --- VRAM-LAYER-A -------------------------------------------------------------------------------
+
+fn a_cores(rig: &Rig) -> (RenderCore, RenderCore) {
+    let rect = rig.core();
+    let mut full = rig.core();
+    full.set_full_layer_a(true);
+    (rect, full)
+}
+
+#[test]
+fn layer_a_at_each_edge_and_corner_matches_full_screen() {
+    let Some(mut rig) = life_rig(false) else {
+        return;
+    };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = a_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    for (x, y) in [
+        (1.0, 1.0),
+        (w / 2.0, 1.0),
+        (w - 1.0, 1.0),
+        (1.0, h / 2.0),
+        (w - 1.0, h / 2.0),
+        (1.0, h - 1.0),
+        (w / 2.0, h - 1.0),
+        (w - 1.0, h - 1.0),
+    ] {
+        rig.r.set_figures(fades(&[], floor_at(&view, [x, y]), 0.0));
+        same_as_full(
+            &rig,
+            &mut rect,
+            &mut full,
+            &view,
+            &format!("layer A at {x}, {y}"),
+        );
+        let (origin, size, _) = rect.layer_a().unwrap();
+        assert!(size.0 * size.1 < PIC.0 * PIC.1);
+        assert!(origin.0 as f32 <= x && x < (origin.0 + size.0) as f32);
+        assert!(origin.1 as f32 <= y && y < (origin.1 + size.1) as f32);
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn layer_a_grows_for_a_moving_herd_through_a_fade_without_changing_pixels() {
+    let Some(mut rig) = life_rig(false) else {
+        return;
+    };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = a_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let still = floor_at(&view, [0.3 * w, 0.5 * h]);
+    let mut sizes = Vec::new();
+    for step in 0..6 {
+        let moving = floor_at(
+            &view,
+            [
+                (0.3 + 0.1 * step as f32) * w,
+                (0.5 + 0.06 * step as f32) * h,
+            ],
+        );
+        rig.r
+            .set_figures(fades(&[moving], still, step as f32 / 5.0));
+        same_as_full(
+            &rig,
+            &mut rect,
+            &mut full,
+            &view,
+            &format!("layer A herd step {step}"),
+        );
+        sizes.push(rect.layer_a().unwrap().1);
+    }
+    assert!(
+        sizes.windows(2).any(|s| s[1].0 * s[1].1 > s[0].0 * s[0].1),
+        "never grew: {sizes:?}"
+    );
+    rig.r.set_figures(fades(&[], still, 0.0));
+    same_as_full(&rig, &mut rect, &mut full, &view, "layer A after fade");
+    rig.no_errors();
+}
+
+#[test]
+fn layer_a_full_screen_fallback_matches_and_never_exceeds_screen_bytes() {
+    let Some(mut rig) = life_rig(false) else {
+        return;
+    };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = a_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let corners: Vec<_> = [
+        (2.0, 2.0),
+        (w - 2.0, 2.0),
+        (2.0, h - 2.0),
+        (w - 2.0, h - 2.0),
+    ]
+    .iter()
+    .map(|&(x, y)| floor_at(&view, [x, y]))
+    .collect();
+    rig.r
+        .set_figures(fades(&corners, floor_at(&view, [0.5 * w, 0.5 * h]), 0.5));
+    same_as_full(
+        &rig,
+        &mut rect,
+        &mut full,
+        &view,
+        "layer A herd over screen",
+    );
+    assert_eq!(
+        rect.layer_a().unwrap(),
+        (
+            (0, 0),
+            PIC,
+            B_BYTES_PER_PX * u64::from(PIC.0) * u64::from(PIC.1)
+        )
+    );
+    rig.no_errors();
+}
+
+#[test]
+fn layer_a_placeholder_small_herd_and_offscreen_frame_have_the_right_bytes_and_no_stale_pixels() {
+    let Some(mut rig) = life_rig(false) else {
+        return;
+    };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = a_cores(&rig);
+    let view = b_view();
+    rig.r.set_figures(FigureFrame::default());
+    rig.shot(&mut rect, &view, life());
+    assert_eq!(rect.layer_a().unwrap().2, B_BYTES_PER_PX);
+    rig.r.set_figures(fades(
+        &[],
+        floor_at(&view, [PIC.0 as f32 * 0.25, PIC.1 as f32 * 0.25]),
+        0.0,
+    ));
+    same_as_full(&rig, &mut rect, &mut full, &view, "layer A small herd");
+    let (_, size, bytes) = rect.layer_a().unwrap();
+    assert_eq!(
+        bytes,
+        B_BYTES_PER_PX * u64::from(size.0) * u64::from(size.1)
+    );
+    assert!(bytes > B_BYTES_PER_PX && bytes < B_BYTES_PER_PX * u64::from(PIC.0) * u64::from(PIC.1));
+    rig.r
+        .set_figures(fades(&[], floor_at(&view, [-1000.0, -1000.0]), 0.0));
+    let (a, ca) = b_shot(&rig, &mut rect, &view);
+    let (b, cb) = b_shot(&rig, &mut full, &view);
+    assert_eq!(a.rgba, b.rgba, "offscreen herd left stale layer A pixels");
+    assert_eq!(a.surface, b.surface);
+    assert_eq!(ca, cb);
+    assert!(!a.surface.iter().any(|s| kind(*s) == 3));
     rig.no_errors();
 }
 

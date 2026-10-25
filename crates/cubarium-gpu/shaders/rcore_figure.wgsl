@@ -242,10 +242,13 @@ const FIG_SAMPLES = 4;
 @group(3) @binding(28) var layerBEmit: texture_multisampled_2d<f32>;
 
 // `pc.k.x`: whether any figure drew tile B this frame; `pc.k.yz` (LAYER-B-RECT): the screen
-// pixel layer B's texel (0, 0) stands for. Outside the layer no pixel had a B fragment.
+// pixel layer B's texel (0, 0) stands for. `pc.k.w` enables A at `pc.atlas.xy`.
+// Outside either layer no pixel had a fragment; do not read outside its rect.
 @fragment
 fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(fragCoord.xy);
+    let pa = px - vec2<i32>(pc.atlas.xy);
+    let useA = pc.k.w != 0 && all(pa >= vec2(0)) && all(pa < vec2<i32>(textureDimensions(layerAFig)));
     let pb = px - pc.k.yz;
     let useB = pc.k.x != 0 && all(pb >= vec2(0)) && all(pb < vec2<i32>(textureDimensions(layerBFig)));
     var sum = vec4(0.0);
@@ -253,13 +256,14 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
     var nearest = 2.0;
     var nearFig = 0u;
     for (var s = 0; s < FIG_SAMPLES; s++) {
-        let ia = textureLoad(layerAFig, px, s).r;
+        var ia = 0u;
+        if (useA) { ia = textureLoad(layerAFig, pa, s).r; }
         var ib = 0u;
         if (useB) { ib = textureLoad(layerBFig, pb, s).r; }
         if (ia == 0u && ib == 0u) { continue; }
         var za = 2.0;
         var zb = 2.0;
-        if (ia != 0u) { za = textureLoad(layerADepth, px, s); }
+        if (ia != 0u) { za = textureLoad(layerADepth, pa, s); }
         if (ib != 0u) { zb = textureLoad(layerBDepth, pb, s); }
         var col: vec3<f32>;
         var em: vec3<f32>;
@@ -268,15 +272,15 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
         var z: f32;
         if (ia != 0u && ia == ib) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
-            col = mix(textureLoad(layerAColour, px, s).rgb, textureLoad(layerBColour, pb, s).rgb, wb);
-            em = mix(textureLoad(layerAEmit, px, s).rgb, textureLoad(layerBEmit, pb, s).rgb, wb);
+            col = mix(textureLoad(layerAColour, pa, s).rgb, textureLoad(layerBColour, pb, s).rgb, wb);
+            em = mix(textureLoad(layerAEmit, pa, s).rgb, textureLoad(layerBEmit, pb, s).rgb, wb);
             a = 1.0;
             id = ia;
             z = min(za, zb);
         } else if (ia != 0u && za <= zb) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
-            col = textureLoad(layerAColour, px, s).rgb * (1.0 - wb);
-            em = textureLoad(layerAEmit, px, s).rgb * (1.0 - wb);
+            col = textureLoad(layerAColour, pa, s).rgb * (1.0 - wb);
+            em = textureLoad(layerAEmit, pa, s).rgb * (1.0 - wb);
             a = 1.0 - wb;
             id = ia;
             z = za;

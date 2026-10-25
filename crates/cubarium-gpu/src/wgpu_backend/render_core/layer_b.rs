@@ -1,4 +1,5 @@
-//! LAYER-B-RECT (2026-10-25): the animals' layer B (a cross-fade's second tile, `life.rs`)
+//! Shared animal-layer rect planner (LAYER-B-RECT and VRAM-LAYER-A, 2026-10-25).
+//! Originally LAYER-B-RECT: the animals' layer B (a cross-fade's second tile, `life.rs`)
 //! covers only the screen rect of the figures cross-fading this frame, not the whole picture.
 //!
 //! - **The rect.** Each B tile's cells lie in spheres worked from its own frame record (its
@@ -31,10 +32,10 @@ pub(super) const CAP: f32 = 0.25;
 /// Frames after which the layer shrinks to fit the largest need since (none: 1 x 1).
 pub(super) const QUIET_FRAMES: u32 = 240;
 
-/// What layer B must cover this frame.
+/// What an animal layer must cover this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Need {
-    /// No B fragment can reach the screen.
+    /// No fragment can reach the screen.
     None,
     /// Pixels `x0..x1`, `y0..y1`.
     Rect([u32; 4]),
@@ -134,7 +135,7 @@ pub(super) fn tile_spheres(t: &FigureTile, bones: &[[[f32; 4]; 3]], base: [f32; 
     }
 }
 
-/// Layer B's allocation over the frames: what it holds and how it grows and shrinks.
+/// An animal layer's allocation over the frames: what it holds and how it grows and shrinks.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Plan {
     /// The layer's size, pixels.
@@ -211,6 +212,26 @@ mod tests {
 
     fn covers(plan: &Plan, origin: (u32, u32), [x0, y0, x1, y1]: [u32; 4]) -> bool {
         origin.0 <= x0 && origin.1 <= y0 && origin.0 + plan.alloc.0 >= x1 && origin.1 + plan.alloc.1 >= y1
+    }
+
+    /// Translation only moves the origin; an empty quiet window eventually frees the layer.
+    #[test]
+    fn a_moving_herd_reuses_its_allocation_and_empty_frames_release_it_after_quiet() {
+        let mut plan = Plan::new();
+        let rect = [10, 10, 30, 30];
+        assert!(plan.step(SCREEN, Need::Rect(rect)).0.is_some());
+        let alloc = plan.alloc;
+        for x in 20..40 {
+            let rect = [x, 40, x + 20, 60];
+            let (made, origin) = plan.step(SCREEN, Need::Rect(rect));
+            assert_eq!(made, None, "translation alone must not reallocate");
+            assert_eq!(plan.alloc, alloc);
+            assert!(covers(&plan, origin, rect));
+        }
+        for _ in 0..2 * QUIET_FRAMES {
+            plan.step(SCREEN, Need::None);
+        }
+        assert_eq!(plan.alloc, (1, 1));
     }
 
     /// No fade allocates nothing past the placeholder; a small rect allocates no more than
