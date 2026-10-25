@@ -389,6 +389,13 @@ pub(crate) fn upkeep(f: &Ctx<'_>, state: &mut ColonyState, seats: &[Seat]) {
                 Some(_) => None,
             };
             if let Some(why) = why {
+                // A holder its body calls away (to eat or sleep) puts the gear back (Wrysk's shape:
+                // "put back when the need is met or the holder is tired/hungry"), so the post goes
+                // to the next free colonist at once. The kit is abstract for now, so it is back on
+                // the rack the moment the holder leaves.
+                if matches!(why, LeftWhy::Ate | LeftWhy::Slept) {
+                    p.kit = Kit::Rack;
+                }
                 p.holder = None;
                 p.left = Some(Left { by: h, why, tick });
                 p.refused.clear();
