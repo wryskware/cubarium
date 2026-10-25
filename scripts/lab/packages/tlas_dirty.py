@@ -89,7 +89,7 @@ def prebuild(source, out, tip):
 
 def compare(out):
     from PIL import Image
-    lines, differs = [], False
+    lines, differs, noise = [], False, []
     for resolution in ('1080p', '4k'):
         for example, group, count in [('free_water_capture', 'frames', 9), ('wrap_capture', 'panels', 10)]:
             left = out / 'base1' / resolution / example / group
@@ -100,7 +100,15 @@ def compare(out):
                 right = out / arm / resolution / example / group
                 if names != {p.name for p in right.glob('*.png')}:
                     raise ValueError(f'{right}: panel set differs')
-                for name in sorted(names):
+            for name in sorted(names):
+                baseline_unstable = ((left / name).read_bytes() !=
+                                     (out / 'base2' / resolution / example / group / name).read_bytes())
+                ignored = (resolution == '4k' and example == 'wrap_capture' and
+                           name in ('whole-ring.png', 'whole-torus.png') and baseline_unstable)
+                if ignored:
+                    noise.append(f'{resolution}/{example}/{name}')
+                for arm in ('tip', 'base2'):
+                    right = out / arm / resolution / example / group
                     a, b = (left / name).read_bytes(), (right / name).read_bytes()
                     same = a == b
                     pixels = 0
@@ -108,11 +116,13 @@ def compare(out):
                         aa = Image.open(left / name).convert('RGBA').tobytes()
                         bb = Image.open(right / name).convert('RGBA').tobytes()
                         pixels = sum(aa[i:i+4] != bb[i:i+4] for i in range(0, len(aa), 4))
-                    differs |= not same
-                    lines.append(f'{arm}/{resolution}/{example}/{name}: {"IDENTICAL" if same else "DIFFER"} differing_pixels={pixels} png_bytes_equal={same}')
+                    differs |= not same and not ignored
+                    note = ' NOISE (base1 != base2 on this allowed 4K whole panel; excluded from parity gate)' if ignored else ''
+                    lines.append(f'{arm}/{resolution}/{example}/{name}: {"IDENTICAL" if same else "DIFFER"} differing_pixels={pixels} png_bytes_equal={same}{note}')
     (out / 'compare.txt').write_text('\n'.join(lines) + '\n')
     if differs:
         raise ValueError('PNG parity failed: read compare.txt; do not merge')
+    return noise
 
 
 def capture(source, out):
@@ -150,8 +160,11 @@ def capture(source, out):
                         env=env, log=dest / 'capture.log')
                     filename = 'times.txt' if example == 'free_water_capture' else 'wrap.txt'
                     timings += [f'\n{arm}/{res}/{example}', (dest / filename).read_text()]
-        compare(out)
-        (out / 'DONE').write_text('All PNG bytes identical, including partial terrain updates; base/tip/base timings recorded.\n')
+        noise = compare(out)
+        summary = 'All gated PNG bytes identical, including partial terrain updates; base/tip/base timings recorded.\n'
+        if noise:
+            summary += 'Baseline noise excluded: ' + ', '.join(noise) + '; see compare.txt.\n'
+        (out / 'DONE').write_text(summary)
         (out / 'run').mkdir(exist_ok=True)
         (out / 'run/DONE').write_text('TLAS-DIRTY verification complete\n')
     finally:

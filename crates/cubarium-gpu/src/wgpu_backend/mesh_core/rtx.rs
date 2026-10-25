@@ -93,6 +93,8 @@ pub struct RtxBuild {
     pub wall_ms: f64,
     /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
     pub built: bool,
+    /// A new TLAS object was made (including the first build): cached bindings must follow.
+    pub tlas_recreated: bool,
 }
 
 /// Slot ownership includes empty geometry: removals must clear the same slots as additions.
@@ -387,15 +389,6 @@ impl MeshRtx {
     /// (the frame path: queue order puts it before the frame that reads it). From now on
     /// `mesh` notes the chunks it remeshes for [`Self::sync`].
     pub fn with_pipelines(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool) -> Result<(Self, RtxBuild)> {
-        Self::with_encoder(gpu, mesh, pipes, wait, None)
-    }
-
-    /// First build recorded ahead of shading in the caller's frame encoder.
-    pub(crate) fn with_frame_encoder(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, encoder: &mut wgpu::CommandEncoder) -> Result<(Self, RtxBuild)> {
-        Self::with_encoder(gpu, mesh, pipes, false, Some(encoder))
-    }
-
-    fn with_encoder(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool, encoder: Option<&mut wgpu::CommandEncoder>) -> Result<(Self, RtxBuild)> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries (Gpu::ray_queries)");
         ensure!(pipes.fits(gpu, &mesh.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
         ensure!(
@@ -428,7 +421,7 @@ impl MeshRtx {
             layout: None,
             instances: 0,
             opts,
-            // Placeholder until the TLAS build has been recorded.
+            // Placeholder until the TLAS build has been submitted.
             group: group(gpu, "mesh rtx placeholder", &layout(gpu, "empty", &[]), &[]),
             probe_layout: layout_probe(gpu),
             pipes,
@@ -439,7 +432,7 @@ impl MeshRtx {
         };
         mesh.rt_track = true;
         mesh.rt_dirty = (0..n).collect();
-        let built = rtx.build(gpu, mesh, wait, true, encoder)?;
+        let built = rtx.build(gpu, mesh, wait, true)?;
         rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
         gpu.check_alive()?;
@@ -474,7 +467,7 @@ impl MeshRtx {
         self.chunks.iter_mut().for_each(|c| *c = None);
         self.stops.iter_mut().for_each(|s| *s = None);
         mesh.rt_dirty = (0..mesh.slots.len()).collect();
-        self.build(gpu, mesh, true, true, None)
+        self.build(gpu, mesh, true, true)
     }
 
     /// Bring the acceleration structures up to the chunks `mesh` remeshed since the last
@@ -482,15 +475,16 @@ impl MeshRtx {
     /// changed a new stop BLAS, and the TLAS is rebuilt when either did (a dig's cost, or a
     /// sim tick's). Waited on and timed.
     pub fn sync(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
-        self.build(gpu, mesh, true, false, None)
+        self.build(gpu, mesh, true, false)
     }
 
-    /// [`Self::sync`] recorded into the frame before its shade passes, without a submission.
-    pub fn sync_frame(&mut self, gpu: &Gpu, mesh: &mut MeshCore, encoder: &mut wgpu::CommandEncoder) -> Result<RtxBuild> {
-        self.build(gpu, mesh, false, false, Some(encoder))
+    /// [`Self::sync`] on the frame path: nothing waited on (the frame's submission follows
+    /// the build's), the GPU time the last timed build's.
+    pub fn sync_frame(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
+        self.build(gpu, mesh, false, false)
     }
 
-    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool, encoder: Option<&mut wgpu::CommandEncoder>) -> Result<RtxBuild> {
+    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
         let started = Instant::now();
         let layout = TlasLayout::of(mesh);
         let previous = self.layout;
@@ -510,7 +504,8 @@ impl MeshRtx {
         if all { dirty = (0..layout.chunks).collect(); }
         dirty.sort_unstable();
         dirty.dedup();
-        let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances, slots_total: layout.slots(), ..Default::default() };
+        let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances,
+            slots_total: layout.slots(), tlas_recreated: previous != Some(layout), ..Default::default() };
         if dirty.is_empty() && !all {
             return Ok(out);
         }
@@ -644,33 +639,32 @@ impl MeshRtx {
                 }]),
             }
         }));
-        let mut owned = encoder.is_none().then(|| gpu.encoder("mesh rtx build"));
-        let encoder = encoder.unwrap_or_else(|| owned.as_mut().unwrap());
+        // Submit independently: dropping a later frame encoder must never lose these builds.
+        let mut encoder = gpu.encoder("mesh rtx build");
         // The last build's stamps are read now (one behind on the frame path).
         if !wait {
             self.build_timing.retire();
         }
         let timing = self.build_timing.begin(gpu, 2);
         if let Some(t) = &timing {
-            t.stamp(encoder, 0);
+            t.stamp(&mut encoder, 0);
         }
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&self.tlas));
         if let Some(t) = timing {
-            t.stamp(encoder, 1);
-            self.build_timing.finish(encoder, t);
+            t.stamp(&mut encoder, 1);
+            self.build_timing.finish(&mut encoder, t);
         }
-        if let Some(owned) = owned {
-            let submission = gpu.queue.submit([owned.finish()]);
-            if wait {
-                gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
-            }
-        }
+        let submission = gpu.queue.submit([encoder.finish()]);
         if wait {
+            gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
             self.build_timing.retire();
             gpu.check_alive()?;
         }
         if previous.is_some_and(|p| p != layout) {
             self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
+            if let Some(shade) = mesh.rt_shade.as_mut() {
+                shade.group = self.group.clone();
+            }
         }
         out.gpu_ms = self.build_timing.stamps().map_or(f64::NAN, |t| {
             t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
