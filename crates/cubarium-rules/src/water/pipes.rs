@@ -68,7 +68,7 @@
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU8, AtomicU32};
 
-use super::host::{Exec, F64s};
+use super::host::{Exec, F64s, put_u8, put_u32};
 use super::sleep::SleepPass;
 use super::{Grid, MASK_ROWS, NONE, has_row, is_full};
 use crate::math;
@@ -388,7 +388,7 @@ pub fn step(
         if k > 0 {
             scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
         }
-        let fast = faces(exec, grid, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
+        let fast = faces(exec, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
         rep.speed = rep.speed.max(fast);
         limit(exec, grid, sc, p, sub);
         apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep);
@@ -396,9 +396,18 @@ pub fn step(
     rep
 }
 
-/// **Scan**: every column's supported surface, its water over retention, its floor's
-/// material, and whether it takes part this step (it holds supported water or has a face
-/// flowing, and is awake or looked at). Returns the deepest active column's depth, cells.
+/// Whether column `c`'s sky-open floor `b` rests on a soil cell (`1`) or rock (`0`).
+#[inline(always)]
+fn floor_mat(soil: &[u128], words: usize, c: usize, b: u32) -> u8 {
+    u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1))
+}
+
+/// **Scan**: every active column's supported surface, its water over retention, its floor's
+/// material, and whether each column takes part this step (it holds supported water or has a
+/// face flowing, and is awake or looked at). Only active columns (`on == 1`) write their
+/// surface, available depth and material: an inactive sky-open column (`on == 0`) is dry at
+/// `sky[c]`, so its scratch lines and `soil` mask words stay untouched unless it takes part
+/// (PIPES-SCAN). Returns the deepest active column's depth, cells.
 #[allow(clippy::too_many_arguments)]
 fn scan(
     exec: &Exec<'_>,
@@ -426,27 +435,33 @@ fn scan(
             // part and no face of it is computed (`DORMANT`): its water is a fixed point of its
             // faces, or shared by its pool (LAKE-SLEEP), so its stack is not even read.
             if sleep.is_some_and(|sp| sp.asleep[c] != 0 && sp.heads[c] == 0) {
-                on[c].store(DORMANT, Relaxed);
+                put_u8(&on[c], DORMANT);
                 continue;
             }
             let b = sky[c];
             let Some((t, e)) = stack(grid, c, b, &wet[c * words..(c + 1) * words], free) else {
-                on[c].store(0, Relaxed);
+                put_u8(&on[c], 0);
                 continue;
             };
-            let m = u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1));
             let depth = e - b as f64;
             let (_, w) = east_west(width, c);
             let s = grid.south(c);
-            let live = depth > 0.0 || qx[c] != 0.0 || qx[w] != 0.0 || qz[c] != 0.0 || (s != NONE && qz[s] != 0.0);
-            let allowed = sleep.is_none_or(|sp| sp.asleep[c] == 0 || sp.heads[c] != 0);
-            let active = live && allowed;
-            eta.store(c, e);
-            avail.store(c, (depth - p.retain[m as usize]).max(0.0));
-            top[c].store(t, Relaxed);
-            mat[c].store(m, Relaxed);
-            on[c].store(u8::from(active), Relaxed);
-            if active && depth > deepest {
+            let active = depth > 0.0
+                || qx[c] != 0.0
+                || qx[w] != 0.0
+                || qz[c] != 0.0
+                || (s != NONE && qz[s] != 0.0);
+            if !active {
+                put_u8(&on[c], 0);
+                continue;
+            }
+            let m = floor_mat(soil, words, c, b);
+            eta.put(c, e);
+            avail.put(c, (depth - p.retain[m as usize]).max(0.0));
+            put_u32(&top[c], t);
+            put_u8(&mat[c], m);
+            put_u8(&on[c], 1);
+            if depth > deepest {
                 deepest = depth;
             }
         }
@@ -461,6 +476,7 @@ fn scan(
 fn faces(
     exec: &Exec<'_>,
     grid: Grid,
+    soil: &[u128],
     sky: &[u32],
     qx: &[f64],
     qz: &[f64],
@@ -469,7 +485,7 @@ fn faces(
     dt: f64,
     stir: bool,
 ) -> f64 {
-    let (plane, width, height) = (grid.plane(), grid.width, grid.height as u32);
+    let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height as u32);
     let PipeScratch {
         eta, mat, on, nx, nz, sx, sz, ..
     } = sc;
@@ -478,20 +494,24 @@ fn faces(
     let nz = F64s::new(nz);
     let sx: &[AtomicU8] = AtomicU8::from_mut_slice(sx);
     let sz: &[AtomicU8] = AtomicU8::from_mut_slice(sz);
+    let eta_of = |c: usize| if on[c] == 1 { eta[c] } else { sky[c] as f64 };
     // A face stirs unless its surfaces (each clamped to the sill, as the face sees them) are
     // within the still head and its flow within the still speed (LAKE-SLEEP).
     let stirs = |a: usize, b: usize, q: f64, h: f64| {
         let zf = sky[a].max(sky[b]) as f64;
-        let d = (eta[a].max(zf) - eta[b].max(zf)).abs();
+        let d = (eta_of(a).max(zf) - eta_of(b).max(zf)).abs();
         let awake = d > p.still_head || q.abs() > p.still_speed * h;
         let k = p.still_wake.max(1.0);
         let asleep = d > k * p.still_head || q.abs() > k * p.still_speed * h;
         u8::from(awake) | (u8::from(asleep) << 1)
     };
-    let side = |c: usize| Side {
-        bed: sky[c],
-        eta: eta[c],
-        mat: mat[c],
+    let side = |c: usize| {
+        let b = sky[c];
+        Side {
+            bed: b,
+            eta: if on[c] == 1 { eta[c] } else { b as f64 },
+            mat: if on[c] == 1 { mat[c] } else { floor_mat(soil, words, c, b) },
+        }
     };
     let speed = |q: f64, h: f64| if h > 0.0 { q.abs() / h + math::sqrt(GRAVITY * h) } else { 0.0 };
     let parts = exec.columns(plane, |cols| {
@@ -505,8 +525,8 @@ fn faces(
                 st = if stir && qn != 0.0 { stirs(c, e, qn, h) } else { 0 };
                 fastest = fastest.max(speed(qn, h));
             }
-            nx.store(c, q);
-            sx[c].store(st, Relaxed);
+            nx.put(c, q);
+            put_u8(&sx[c], st);
             let (mut q, mut st) = (0.0, 0u8);
             // The +z face, to the next row: on a torus the last row's is the seam face to row 0,
             // and its in-line faces (the second-order fit) are read across the seam too, so the
@@ -523,8 +543,8 @@ fn faces(
                     fastest = fastest.max(speed(qn, h));
                 }
             }
-            nz.store(c, q);
-            sz[c].store(st, Relaxed);
+            nz.put(c, q);
+            put_u8(&sz[c], st);
         }
         fastest
     });
@@ -580,8 +600,8 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
                 out -= nz[s];
             }
             let vol = out * k;
-            let l = if vol > avail[c] { avail[c] / vol } else { 1.0 };
-            lam.store(c, l);
+            let l = if out > 0.0 && vol > avail[c] { avail[c] / vol } else { 1.0 };
+            lam.put(c, l);
         }
     });
 }
@@ -670,7 +690,7 @@ fn apply(
 ) {
     let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
-    let (eta, top, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
+    let (eta, top, on, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.on[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
     let (sx, sz) = (&sc.sx[..], &sc.sz[..]);
     let free = F64s::new(free);
     let qx = F64s::new(qx);
@@ -700,9 +720,10 @@ fn apply(
                 Some((asleep, ..)) if asleep[c] != 0 => 2u8,
                 _ => 1u8,
             };
+            let ec = if on[c] == 1 { eta[c] } else { sky[c] as f64 };
             let inflow = |v: f64, from: usize, lips: &mut [(u32, f64); 4], nl: &mut usize, surf: &mut f64| {
                 let zf = sky[c].max(sky[from]);
-                if eta[c] >= zf as f64 {
+                if ec >= zf as f64 {
                     *surf += v;
                 } else {
                     lips[*nl] = (zf, v);
@@ -773,11 +794,12 @@ fn apply(
                 col: c,
             };
             let net = surf - out;
+            let tc = if on[c] == 1 { top[c] } else { sky[c] };
             let mut left = 0.0;
             if net > 0.0 {
-                left += col.add(top[c], net);
+                left += col.add(tc, net);
             } else if net < 0.0 {
-                col.take(top[c], sky[c], -net);
+                col.take(tc, sky[c], -net);
             }
             for &(row, v) in &lips[..nl] {
                 left += col.add(row, v);

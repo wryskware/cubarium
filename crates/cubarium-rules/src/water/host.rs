@@ -16,8 +16,8 @@
 
 use core::marker::PhantomData;
 use core::ops::Range;
-use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
 use super::column::{self, Cells, Ground, Rows, Sets, Store, Table, Words};
 use super::sleep::SleepPass;
@@ -97,9 +97,6 @@ struct Scratch {
     /// The parallel driver's columns that proposed this substep, per chunk.
     #[cfg_attr(not(feature = "par"), allow(dead_code))]
     gave: Vec<Vec<u32>>,
-    /// The parallel driver's columns proposed into this substep.
-    #[cfg_attr(not(feature = "par"), allow(dead_code))]
-    took: Vec<u8>,
     /// Set when the buffers are (re)made: the next exchange computes every wet column's heads,
     /// since a sleeper's are only kept, never recomputed, while it sleeps.
     fresh: bool,
@@ -267,9 +264,9 @@ fn serial_exchange<L: Layout>(
         }
         let [d0, d1] = drive;
         column_heads_words(grid, layout, col, w, fm, free, |i, h| {
-            head[i] = h;
-            d0[i] = h;
-            d1[i] = h;
+            put(&mut head[i], h);
+            put(&mut d0[i], h);
+            put(&mut d1[i], h);
         });
         super::confined_words(grid, layout, layout.column(void, col), fm, cm);
         any_confined |= cm.iter().any(|&m| m != 0);
@@ -290,7 +287,7 @@ fn serial_exchange<L: Layout>(
             for col in 0..plane {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
-                        dst[i] = h
+                        put(&mut dst[i], h);
                     });
                 }
             }
@@ -358,7 +355,10 @@ fn serial_exchange<L: Layout>(
     for col in 0..plane {
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
         if let Some((_, _, took)) = out.as_mut() {
-            took[col] = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
+            let v = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
+            if took[col] != v {
+                took[col] = v;
+            }
         }
         for k in 0..words {
             let at = col * words + k;
@@ -408,6 +408,36 @@ fn clear_words(words: &mut [u128]) {
 fn zero(v: &mut f64) {
     if v.to_bits() != 0 {
         *v = 0.0;
+    }
+}
+
+/// Set one scratch float to `new`, storing only when its bits change: the value ends with the
+/// exact bits `*v = new` leaves, without dirtying a line that already holds them.
+#[inline(always)]
+fn put(v: &mut f64, new: f64) {
+    if v.to_bits() != new.to_bits() {
+        *v = new;
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u32(a: &AtomicU32, v: u32) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u16(a: &AtomicU16, v: u16) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u8(a: &AtomicU8, v: u8) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
     }
 }
 
@@ -513,7 +543,16 @@ impl<'a> F64s<'a> {
     pub(super) fn store(&self, i: usize, v: f64) {
         self.0[i].store(v.to_bits(), Relaxed)
     }
+    /// Entry `i` set to `v`, stored only when its bits are not already `v.to_bits()`.
+    #[inline(always)]
+    pub(super) fn put(&self, i: usize, v: f64) {
+        let b = v.to_bits();
+        if self.0[i].load(Relaxed) != b {
+            self.0[i].store(b, Relaxed);
+        }
+    }
     /// Entry `i` set to `+0.0`, stored only when it is not already (see [`zero`]).
+    #[cfg_attr(not(feature = "par"), allow(dead_code))]
     #[inline(always)]
     pub(super) fn clear(&self, i: usize) {
         if self.0[i].load(Relaxed) != 0 {
@@ -1278,15 +1317,15 @@ pub use par::{Parallel, pool};
 
 #[cfg(feature = "par")]
 mod par {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
     use super::{
         ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
-        SleepPass, Stride, awake, column_credits_words, column_drive_pass, column_edges,
-        clear_words, column_heads_words, commit, flip_wet, looked, moved, on,
+        SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
+        column_edges, column_heads_words, commit, flip_wet, looked, moved, on, put_u8,
     };
 
     /// The process's water pool of `threads` workers: built on the first call for that
@@ -1412,7 +1451,6 @@ mod par {
             delta,
             edges,
             gave: gave_lists,
-            took: took_buf,
             confined,
             ..
         } = sc;
@@ -1436,9 +1474,9 @@ mod par {
                         } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
                             // Otherwise a wet column keeps what it had (as Serial).
                             column_heads_words(grid, layout, col, w, fm, free, |i, v| {
-                                h.store(i, v);
-                                d0.store(i, v);
-                                d1.store(i, v);
+                                h.put(i, v);
+                                d0.put(i, v);
+                                d1.put(i, v);
                             });
                             super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
                             if cm.iter().any(|&m| m != 0) {
@@ -1462,7 +1500,7 @@ mod par {
                         .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
                         .map(|col| {
                             column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.store(i, v)
+                                dst.put(i, v);
                             })
                         })
                         .reduce(|| false, |a, b| a | b);
@@ -1554,17 +1592,20 @@ mod par {
             }
             // D: commit, keeping each chunk's wet words and counting its flips.
             let (fr, d, pr) = (F64s::new(free), F64s::new(delta), F64s::new(proposed));
-            let woke: Option<&[u8]> = out.as_ref().map(|(w, _, _)| &**w);
-            took_buf.resize(plane, 0);
+            let (woke, took) = match out.as_mut() {
+                Some((w, _, t)) => (Some(&**w), Some(&*AtomicU8::from_mut_slice(*t))),
+                None => (None, None),
+            };
             let counts: Vec<isize> = touched
                 .par_chunks_mut(grain * words)
                 .zip(wet.par_chunks_mut(grain * words))
-                .zip(took_buf.par_chunks_mut(grain))
                 .enumerate()
-                .map(|(c, ((tch, wt), tk))| {
+                .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
-                    for (j, t) in tch.chunks(words).enumerate() {
-                        tk[j] = u8::from(t.iter().any(|&m| m != 0));
+                    if let Some(tk) = took {
+                        for (j, t) in tch.chunks(words).enumerate() {
+                            put_u8(&tk[c * grain + j], u8::from(t.iter().any(|&m| m != 0)));
+                        }
                     }
                     for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
                         let col = c * grain + k / words;
@@ -1597,9 +1638,6 @@ mod par {
                     count
                 })
                 .collect();
-            if let Some((_, _, took)) = out.as_mut() {
-                took.copy_from_slice(took_buf);
-            }
             counts.into_iter().sum()
         })
     }
