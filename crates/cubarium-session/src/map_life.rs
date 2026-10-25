@@ -53,7 +53,7 @@ pub(crate) struct EditorLife {
 }
 
 enum Kind {
-    Populate { frozen: intent::Frozen, refused: Vec<Refusal>, approximate: usize },
+    Populate { frozen: intent::Frozen, refused: Vec<Refusal>, approximate: usize, expectations: Vec<CheckRow> },
     Apply { refused: Vec<Refusal>, approximate: usize, ids: BTreeMap<u64, RuntimeId> },
 }
 
@@ -460,7 +460,10 @@ fn populate(
         counts,
         tries,
         &watch,
-        |s: &cubarium_voxel_sim::habitat::Seeded| accept.map_or(s.acceptance.accepted, |f| f(s)),
+        |s: &cubarium_voxel_sim::habitat::Seeded| {
+            let verdict = if spec.fill { s.fill_acceptance() } else { &s.acceptance };
+            accept.map_or(verdict.accepted, |f| f(s))
+        },
     );
     let f = match founded {
         TerrainFounding::Founded(f) => f,
@@ -479,6 +482,8 @@ fn populate(
                 })
                 .collect();
             lock(&job.editor).checks.set_op_rows("populate_refused", rows, snap.revisions, snap.tick);
+            // The reply's text reaches the editor's status line: display names, never lineage codes.
+            let why: Vec<String> = why.iter().map(|w| cubarium_voxel_sim::found::checks::row_message(w)).collect();
             let error = format!("map_populate_refused: every placement try was refused ({})", why.join(" | "));
             return Err((error.clone(), Some(json!({"error": error, "refused": why}))));
         }
@@ -492,7 +497,7 @@ fn populate(
                 subject: None,
             };
             lock(&job.editor).checks.set_op_rows("populate_refused", vec![row], snap.revisions, snap.tick);
-            let error = format!("map_populate_rejected: {r}");
+            let error = cubarium_voxel_sim::found::checks::row_message(format!("map_populate_rejected: {r}"));
             return Err((error.clone(), Some(json!({"error": error, "rejection": r}))));
         }
     };
@@ -508,9 +513,10 @@ fn populate(
         water_digest: snap.meta.water_digest.clone(),
         tick: snap.tick,
     });
+    let expectations = f.seeded.fill_verdict.map(|v| v.expectations).unwrap_or_default();
     let found::FoundedTerrain { world, flora, fauna, placed, .. } = *f;
     Ok(Commit {
-        kind: Kind::Populate { frozen, refused: placed.refused, approximate: placed.approximate },
+        kind: Kind::Populate { frozen, refused: placed.refused, approximate: placed.approximate, expectations },
         world,
         flora,
         fauna,
@@ -645,7 +651,7 @@ impl Loop {
         let mut e = lock(&editor);
         let rev = e.revisions;
         let (value, notice) = match kind {
-            Kind::Populate { frozen, refused, approximate } => {
+            Kind::Populate { frozen, refused, approximate, expectations } => {
                 let placed = frozen.intent.entries();
                 e.life.intent = frozen.intent;
                 e.life.applied = true;
@@ -658,6 +664,7 @@ impl Loop {
                 e.dirty = true;
                 sync_meta(&mut e);
                 e.checks.set_op_rows("populate_refused", Vec::new(), rev, tick);
+                e.checks.set_op_rows("fill_acceptance", expectations, rev, tick);
                 let rows = refusal_rows(&e.life.intent, &e.life.refused);
                 e.checks.set_op_rows("placement_refused", rows, rev, tick);
                 e.checks.set_op_rows("removed_by_edit", Vec::new(), rev, tick);

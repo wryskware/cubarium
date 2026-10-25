@@ -73,6 +73,8 @@ fn recipe() -> StackRecipe {
         spill_width_m: 1.0,
         tarn_feed_m3_per_s: 2.5e-3,
         aquifer_draw_m: 0.25,
+        // Round 5's landmarks need a world over 24.5 m; this 16 m world tests round 3's stack.
+        landmarks: [0, 0],
         ..StackRecipe::default()
     }
 }
@@ -189,6 +191,7 @@ fn hand_field(c: &Config, ground: impl Fn([f64; 2]) -> f64, mass: impl Fn([f64; 
         loose: vec![0.0; n],
         slabs: vec![[[0.0; 2]; K]; n],
         mass_of: (0..n).map(|i| if mass(g.local(i)) { 0 } else { u16::MAX }).collect(),
+        sheer: vec![0.0; n],
         spire: vec![false; n],
         protect: vec![false; n],
         course: Vec::new(),

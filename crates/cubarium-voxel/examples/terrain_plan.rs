@@ -91,6 +91,7 @@ fn main() -> anyhow::Result<()> {
             stack.undercut_cells,
             stack.spring_drop_m
         );
+        println!("spread: {}", stack.spread());
         match &stack.tarn {
             Some(t) => println!(
                 "tarn centre_m={:?} toward={:?} sill_m={:.2} drop_m={:.2} sheer_m={:.2} area_m2={:.2} volume_m3={:.3} feed_m3_per_s={} raised={:?}",

@@ -1057,7 +1057,9 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
             habitat::install_heuristics(&mut fauna);
             placed = intent::place_entries_watched(&mut crate::edit::Edit::new(&world, &mut flora, &mut fauna), &fixed.all(), &mut std::collections::BTreeMap::new(), watcher).ok()?;
             let reserved = habitat::Reserved::of(&flora, &fauna);
-            habitat::seed_pre_rolled_reserved(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher)
+            let mut seeded = habitat::seed_pre_rolled_reserved(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher);
+            seeded.fill_verdict = Some(habitat::fill_verdict(&world, &flora, &fauna, &seeded.acceptance, &placed.ids));
+            seeded
         } else {
             habitat::seed_pre_rolled_watched(&mut world, &mut flora, &mut fauna, pre, counts, watcher)
         };

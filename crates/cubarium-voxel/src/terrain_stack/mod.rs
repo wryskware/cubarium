@@ -5,8 +5,12 @@
 //!
 //! - **Compose** ([`compose`]): per composition cell, in metres: one irregular lake, the
 //!   **arms** of a branched lowland leaving it, and broad, overlapping **uplands** round it,
-//!   each only a crest height over a soft footprint (shoulders, a few high accents); a spire
-//!   on the tallest.
+//!   each only a crest height over a soft footprint (low shoulders under the crest floor,
+//!   shoulders, a few high accents) and a sheerness (round 4: some uplands stand soft and
+//!   rounded, others sheer and blocky); a spire on the tallest. Round 5: one or two
+//!   **landmarks** per cell, the uplands with the most room to climb (never a low shoulder,
+//!   the arch's gate or the upland round 4's tarn stood on), whose core rises to a summit of
+//!   20-24 m over the land round 4 laid; their rims, and every other upland, are unchanged.
 //! - **Stack** ([`stack`]): the dry land as one profile rising from the lowland over a
 //!   drifting reach to the uplands' crest field, cut into terraces by the terrarium's own law
 //!   ([`crate::terrarium::terrace`]: storey height, level offset, tread climb and riser share
@@ -130,12 +134,57 @@ pub struct StackRecipe {
     pub accent_crest_m: [f64; 2],
     /// Crest of the other uplands (the shoulders), range, m.
     pub shoulder_crest_m: [f64; 2],
+    /// Low shoulders per cell, drawn among the uplands that are neither accents nor the
+    /// arch's gate (as many as there are, up to this).
+    pub low_shoulders: u32,
+    /// Crest of a low shoulder, range, m: under `crest_floor_m` it lowers the crest over its
+    /// footprint where no taller upland stands.
+    pub low_crest_m: [f64; 2],
+    /// Landmark uplands per cell, a seeded range (round 5): this many of the uplands that are
+    /// neither low shoulders nor the arch's gate (accents first) stand to `landmark_crest_m`,
+    /// drawn per cell and per upland by hash off the layout stream, so every other upland is
+    /// as round 4 drew it. A landmark keeps its own sheerness. On by default, so the default
+    /// recipe needs a world taller than `landmark_max_m` (the 512² preset is 32 m tall).
+    pub landmarks: [u32; 2],
+    /// Summit of a landmark, range, m: its core rises until its land meets this cap.
+    pub landmark_crest_m: [f64; 2],
+    /// Highest a landmark's summit may be drawn, m (it bounds `landmark_crest_m`, and the
+    /// world must stand taller). Each landmark caps its core's land at its own summit, the
+    /// cap rising from `max_top_m` by its core weight, so land away from every landmark
+    /// keeps `max_top_m`.
+    pub landmark_max_m: f64,
+    /// Depth inside a landmark's outline, m, from where its rise begins to where it is full:
+    /// the rim keeps the land round 4 laid (its treads, the tarn's sites), the core stands up.
+    pub landmark_core_m: [f64; 2],
+    /// The least room a landmark's rise is aimed with, 0..1: its rise is what lifts a
+    /// summit's worth of its ground over the summit at the room the profile leaves it (the
+    /// share of the climb its core reaches), but never aimed as if under this, which bounds
+    /// how steep it stands; a landmark with less room falls short of its summit.
+    pub landmark_aim_floor: f64,
     /// The crest between and beyond the uplands, m: the dry land rises at least this far.
     pub crest_floor_m: f64,
     /// Relief of the crest, ± m.
     pub crest_relief_m: f64,
     /// Wavelength of that relief, m.
     pub crest_relief_wavelength_m: f64,
+    /// The span the uplands' sheerness is spread over, 0..1: of each cell's masses over the
+    /// crest floor the softest takes the first, the sheerest the second, the rest between; a
+    /// low shoulder draws its own within it (0 is the soft, rounded country).
+    pub sheer_spread: [f64; 2],
+    /// Weight of open land (outside every upland footprint) in the blend of sheerness, which
+    /// leans it to the soft: against an upland's full footprint weight of 1.
+    pub sheer_open_weight: f64,
+    /// Storey height on fully sheer land, a multiple of the drifting storey: taller faces.
+    pub sheer_storey_scale: f64,
+    /// Riser share on fully sheer land, a multiple of the drifting share: steeper risers.
+    pub sheer_riser_scale: f64,
+    /// Profile reach on fully sheer land, a multiple of the drifting reach: a shorter climb,
+    /// the storeys stacked into one sheer face.
+    pub sheer_reach_scale: f64,
+    /// Caprock depth on fully sheer land, m (`erosion_cap_m` on the soft).
+    pub sheer_cap_m: f64,
+    /// Hardness of the plain rock on fully sheer land, 0..1 (`erosion_rock_hardness` on the soft).
+    pub sheer_rock_hardness: f64,
     /// The span of the profile's reach, m: how far from the lowland the land climbs to its
     /// crest (short is a sheer multi-storey face, long a broad stair of shelves).
     pub reach_m: [f64; 2],
@@ -341,9 +390,23 @@ impl Default for StackRecipe {
             accents: 2,
             accent_crest_m: [12.5, 14.5],
             shoulder_crest_m: [8.5, 11.0],
+            low_shoulders: 2,
+            low_crest_m: [5.0, 6.5],
+            landmarks: [1, 2],
+            landmark_crest_m: [20.0, 24.0],
+            landmark_max_m: 24.5,
+            landmark_core_m: [1.5, 6.0],
+            landmark_aim_floor: 0.6,
             crest_floor_m: 7.0,
             crest_relief_m: 0.75,
             crest_relief_wavelength_m: 10.0,
+            sheer_spread: [0.0, 1.0],
+            sheer_open_weight: 0.1,
+            sheer_storey_scale: 1.4,
+            sheer_riser_scale: 0.3,
+            sheer_reach_scale: 0.5,
+            sheer_cap_m: 1.25,
+            sheer_rock_hardness: 0.85,
             reach_m: [3.0, 10.0],
             reach_wavelength_m: 18.0,
             lead_m: [-1.5, 2.5],
@@ -450,6 +513,10 @@ impl StackRecipe {
             ("upland_aspect", self.upland_aspect),
             ("accent_crest_m", self.accent_crest_m),
             ("shoulder_crest_m", self.shoulder_crest_m),
+            ("low_crest_m", self.low_crest_m),
+            ("landmark_crest_m", self.landmark_crest_m),
+            ("landmark_core_m", self.landmark_core_m),
+            ("sheer_spread", self.sheer_spread),
             ("reach_m", self.reach_m),
             ("lead_m", self.lead_m),
             ("storey_m", self.storey_m),
@@ -465,6 +532,22 @@ impl StackRecipe {
         ensure!(self.accents <= self.uplands, "more accents than uplands");
         ensure!(self.arms <= self.uplands, "stack.arms must not exceed the uplands (they leave between them)");
         ensure!(self.spires <= self.uplands, "more spires than uplands");
+        ensure!(self.low_shoulders <= self.uplands, "more low shoulders than uplands");
+        ensure!(self.low_crest_m[0] > 0.0, "stack.low_crest_m must be positive");
+        ensure!(self.landmarks[0] <= self.landmarks[1], "stack.landmarks must be ordered");
+        ensure!(self.landmarks[1] <= self.uplands, "more landmarks than uplands");
+        ensure!(
+            self.landmark_core_m[0] >= 0.0 && self.landmark_core_m[0] < self.landmark_core_m[1],
+            "stack.landmark_core_m must be non-negative and rising (where the rise begins, then where it is full)"
+        );
+        ensure!((0.05..=1.0).contains(&self.landmark_aim_floor), "stack.landmark_aim_floor must be in 0.05..=1");
+        ensure!(self.sheer_spread[0] >= 0.0 && self.sheer_spread[1] <= 1.0, "stack.sheer_spread must be in 0..=1");
+        ensure!(self.sheer_open_weight > 0.0, "stack.sheer_open_weight must be positive");
+        ensure!(
+            self.sheer_storey_scale > 0.0 && self.sheer_riser_scale > 0.0 && self.sheer_riser_scale * self.riser[1] <= 1.0 && self.sheer_reach_scale > 0.0,
+            "stack.sheer_storey_scale, sheer_riser_scale and sheer_reach_scale must be positive (and keep the riser share at most 1)"
+        );
+        ensure!(self.sheer_cap_m >= 0.0 && (0.0..=1.0).contains(&self.sheer_rock_hardness), "invalid sheer caprock");
         ensure!((0.1..=1.0).contains(&self.arch_gate_share), "stack.arch_gate_share must be in 0.1..=1");
         ensure!((1..=16).contains(&self.arch_tries), "stack.arch_tries must be 1..=16");
         ensure!(self.warp_octaves <= 6 && self.plan_warp_octaves <= 6, "warp octaves must be at most 6");
@@ -488,6 +571,18 @@ impl StackRecipe {
         let ceiling = (c.height as f64 - 3.0) * c.voxel_m;
         ensure!(self.max_top_m > top && self.max_top_m < ceiling, "max_top_m must clear the foot and the world ceiling");
         ensure!(self.spire_max_m < ceiling, "spires must stay under the world ceiling");
+        if self.landmarks[1] > 0 {
+            ensure!(
+                self.crest_floor_m <= self.landmark_crest_m[0] && self.landmark_crest_m[1] <= self.landmark_max_m && self.max_top_m <= self.landmark_max_m,
+                "stack.landmark_crest_m must stand over the crest floor and under landmark_max_m (itself at least max_top_m)"
+            );
+            ensure!(
+                self.landmark_max_m < ceiling,
+                "landmarks must stay under the world ceiling: landmark_max_m {} m needs [world] height over {} voxels (or landmarks = [0, 0])",
+                self.landmark_max_m,
+                (self.landmark_max_m / c.voxel_m).ceil() + 3.0
+            );
+        }
         ensure!(self.table_m - self.lake_shelf_m - self.lake_depth_m - self.lowland_relief_m >= 2.0 * c.voxel_m,
             "the lake bed must stay above the floor");
         ensure!(self.hall_size_m.iter().all(|&v| v > 0.0), "hall size must be positive");
@@ -540,6 +635,17 @@ pub struct StackReport {
     pub storeys: Vec<u32>,
     /// Top of each upland, m.
     pub mass_top_m: Vec<f64>,
+    /// Each upland's median ground over the columns it owns, m (its body's height, where
+    /// the top is its highest column).
+    pub mass_median_m: Vec<f64>,
+    /// Each upland's designed crest and sheerness (0 soft .. 1 sheer).
+    pub crest_m: Vec<f64>,
+    pub upland_sheer: Vec<f64>,
+    /// Which uplands are landmarks.
+    pub landmark: Vec<bool>,
+    /// Share of the upland ground (columns some upland stands on) whose blended sheerness is
+    /// under 1/3, between, and over 2/3.
+    pub sheer_shares: [f64; 3],
     /// Columns on each upland's top tread (spires excluded), for the route readout.
     pub top_columns: Vec<Vec<u32>>,
     /// The area-share water table, m (the water's top row boundary).
@@ -566,6 +672,11 @@ impl std::fmt::Debug for StackReport {
         f.debug_struct("StackReport")
             .field("storeys", &self.storeys)
             .field("mass_top_m", &self.mass_top_m)
+            .field("mass_median_m", &self.mass_median_m)
+            .field("crest_m", &self.crest_m)
+            .field("upland_sheer", &self.upland_sheer)
+            .field("landmark", &self.landmark)
+            .field("sheer_shares", &self.sheer_shares)
             .field("top_columns", &self.top_columns.iter().map(Vec::len).collect::<Vec<_>>())
             .field("table_m", &self.table_m)
             .field("water_share", &self.water_share)
@@ -582,6 +693,21 @@ impl std::fmt::Debug for StackReport {
 }
 
 impl StackReport {
+    /// The spread of upland heights and sheerness, for the readout lines: each upland's
+    /// median ground, top and sheerness, and the soft / mid / sheer shares of the upland
+    /// ground.
+    pub fn spread(&self) -> String {
+        let per: Vec<String> = (0..self.mass_top_m.len())
+            .map(|i| {
+                let (m, s) = (self.mass_median_m.get(i).copied().unwrap_or(0.0), self.upland_sheer.get(i).copied().unwrap_or(0.0));
+                let mark = if self.landmark.get(i).copied().unwrap_or(false) { "*" } else { "" };
+                format!("{m:.1}/{:.1}@{s:.2}{mark}", self.mass_top_m[i])
+            })
+            .collect();
+        let [a, b, c] = self.sheer_shares.map(|v| v * 100.0);
+        format!("uplands median/top m @sheer (*landmark): {} | ground soft/mid/sheer {a:.0}/{b:.0}/{c:.0}%", per.join(" "))
+    }
+
     /// Whether each upland's top tread is in the largest component of the step graph at
     /// `step_m`, on the finished voxels: a readout (not every top needs a way up).
     pub fn mass_routes(&self, volume: &crate::generate::Volume, step_m: f64) -> Vec<bool> {
@@ -716,12 +842,29 @@ pub fn prepare(
         report.stages_s.push((name, clock.elapsed().as_secs_f64()));
         clock = Instant::now();
     };
-    let comp = compose::compose(c, r, &s.streams);
-    mark(&mut report, "compose");
     let origin = c.wrap_m().canon(p.origin_m[0], p.origin_m[1]).unwrap_or((0.0, 0.0));
+    let geology = s.streams.geology ^ c.seed;
+    // Landmarks spare the upland the tarn would take without them (round 4's), and the tarn
+    // is never sited on a landmark, so the tarn and its fall stay where they were: the map is
+    // stacked and weathered once without the landmarks to find that upland.
+    let spare: Vec<usize> = if r.landmarks[1] > 0 {
+        let plain = StackRecipe { landmarks: [0, 0], ..r.clone() };
+        let comp = compose::compose(c, &plain, &s.streams);
+        let mut field = stack::build(c, &plain, &comp, [origin.0, origin.1]);
+        erode::weather(&mut field, &plain, geology);
+        let table_m = stack::table_row(&field, c, &plain) as f64 * c.voxel_m;
+        stack::find_tarn(&field, &plain, table_m, &[])
+            .map(|t| usize::from(field.mass_of[field.geo.col(t.centre)]))
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    mark(&mut report, "spare");
+    let comp = compose::compose_sparing(c, r, &s.streams, &spare);
+    mark(&mut report, "compose");
     let mut field = stack::build(c, r, &comp, [origin.0, origin.1]);
     mark(&mut report, "stack");
-    let geology = s.streams.geology ^ c.seed;
     let eroded = erode::weather(&mut field, r, geology);
     stack::upland_tops(&mut field);
     mark(&mut report, "weather");
@@ -730,7 +873,8 @@ pub fn prepare(
     let g = field.geo;
     // The tarn and its fall; failing a site, the spring rises on the tallest upland's top
     // and runs straight for its lake.
-    let tarn = stack::find_tarn(&field, r, table_m);
+    let landmarks: Vec<bool> = comp.uplands.iter().map(|u| u.landmark).collect();
+    let tarn = stack::find_tarn(&field, r, table_m, &landmarks);
     match &tarn {
         Some(t) => {
             stack::lay_tarn(&mut field, r, t);
@@ -873,6 +1017,22 @@ pub fn prepare(
     report.stack = Some(StackReport {
         storeys: field.mass_top_m.iter().map(|&h| 1 + ((h - foot) / storey).floor().max(0.0) as u32).collect(),
         mass_top_m: field.mass_top_m.clone(),
+        mass_median_m: (0..comp.uplands.len())
+            .map(|m| {
+                let mut h: Vec<f64> = (0..plane).filter(|&i| usize::from(field.mass_of[i]) == m).map(|i| field.ground[i]).collect();
+                h.sort_by(f64::total_cmp);
+                h.get(h.len() / 2).copied().unwrap_or(0.0)
+            })
+            .collect(),
+        crest_m: comp.uplands.iter().map(|u| u.top_crest_m()).collect(),
+        upland_sheer: comp.uplands.iter().map(|u| u.sheer).collect(),
+        landmark: comp.uplands.iter().map(|u| u.landmark).collect(),
+        sheer_shares: {
+            let on: Vec<f64> = (0..plane).filter(|&i| field.mass_of[i] != u16::MAX).map(|i| field.sheer[i]).collect();
+            let k = on.len().max(1) as f64;
+            let share = |f: &dyn Fn(f64) -> bool| on.iter().filter(|&&s| f(s)).count() as f64 / k;
+            [share(&|s| s < 1.0 / 3.0), share(&|s| (1.0 / 3.0..=2.0 / 3.0).contains(&s)), share(&|s| s > 2.0 / 3.0)]
+        },
         top_columns: field.top_columns.clone(),
         table_m,
         water_share: wet.iter().filter(|&&v| v).count() as f64 / plane as f64,
@@ -976,9 +1136,23 @@ pub(crate) fn rows() -> Vec<crate::registry::Row> {
         ("accents", "count", Range::closed(0.0, 12.0), "high accents per cell among the uplands"),
         ("accent_crest_m.*", "m", p, "crest of a high accent, range"),
         ("shoulder_crest_m.*", "m", p, "crest of the other uplands, range"),
+        ("low_shoulders", "count", Range::closed(0.0, 12.0), "low shoulders per cell (not accents, not the arch's gate)"),
+        ("low_crest_m.*", "m", p, "crest of a low shoulder, range (under the crest floor it lowers the crest)"),
+        ("landmarks.*", "count", Range::closed(0.0, 12.0), "landmark uplands per cell, seeded range (most room first; never a low shoulder, the arch's gate or the tarn's upland)"),
+        ("landmark_crest_m.*", "m", p, "summit of a landmark upland, range (its core's land is capped there)"),
+        ("landmark_core_m.*", "m", n, "depth inside a landmark's outline where its rise begins / is full"),
+        ("landmark_aim_floor", "fraction", Range::closed(0.05, 1.0), "least room a landmark's rise is aimed with (bounds its steepness)"),
+        ("landmark_max_m", "m", p, "highest a landmark's summit may be drawn (bounds landmark_crest_m; the world must stand taller)"),
         ("crest_floor_m", "m", p, "crest between and beyond the uplands"),
         ("crest_relief_m", "m", n, "crest relief"),
         ("crest_relief_wavelength_m", "m", p, "crest relief wavelength"),
+        ("sheer_spread.*", "fraction", f, "span of the uplands' sheerness: each cell's softest mass to its sheerest (low shoulders draw within it)"),
+        ("sheer_open_weight", "ratio", p, "weight of open land in the sheerness blend (leans it soft)"),
+        ("sheer_storey_scale", "ratio", p, "storey height multiple on fully sheer land"),
+        ("sheer_riser_scale", "ratio", p, "riser share multiple on fully sheer land"),
+        ("sheer_reach_scale", "ratio", p, "profile reach multiple on fully sheer land"),
+        ("sheer_cap_m", "m", n, "caprock depth on fully sheer land"),
+        ("sheer_rock_hardness", "fraction", f, "plain rock hardness on fully sheer land"),
         ("reach_m.*", "m", p, "span of the profile's reach from the lowland to the crest"),
         ("reach_wavelength_m", "m", p, "reach drift wavelength"),
         ("lead_m.*", "m", a, "span of the profile's lead out from the lowland's edge (negative: a face out of the water)"),
