@@ -145,9 +145,9 @@ pub(crate) fn walk_diag_source(mut source: String) -> String {
     for (from, to) in [
         ("    @location(2) depth: f32,", "    @location(2) depth: f32,\n    @location(3) walkDiag: vec2<u32>,"),
         ("    var z = 0;", "    var diagSteps = 0u;\n    var diagPrefix = 0u;\n    var diagOccupied = false;\n    var z = 0;"),
-        ("    for (; z < D; z++) {", "    for (; z < D; z++) {\n        diagSteps++;"),
+        ("    for (; z < D; z++) {", "    let diagSkipped = u32(max(z, 0));\n    for (; z < D; z++) {\n        diagSteps++;"),
         ("        let r = q - level * S;\n\n        // The band's own voxel,", "        let r = q - level * S;\n        if (!diagOccupied) {\n            var occupied = false;\n            if (level < H) { occupied = any(at(x, level, z) != vec4<u32>(0u)); }\n            if (r < RISE && level > 0 && level - 1 < H) {\n                occupied = occupied || any(at(x, level - 1, z) != vec4<u32>(0u));\n            }\n            diagOccupied = occupied;\n            if (!occupied) { diagPrefix++; }\n        }\n\n        // The band's own voxel,"),
-        ("    out.depth = select(zHit, zHit - 1.0, plantBehind);", "    out.depth = select(zHit, zHit - 1.0, plantBehind);\n    out.walkDiag = vec2(diagSteps, diagPrefix);"),
+        ("    out.depth = select(zHit, zHit - 1.0, plantBehind);", "    out.depth = select(zHit, zHit - 1.0, plantBehind);\n    out.walkDiag = vec2(diagSteps, (diagSkipped << 16u) | min(diagPrefix, 0xffffu));"),
     ] {
         assert_eq!(source.matches(from).count(), 1, "walk diagnostic anchor: {from}");
         source = source.replace(from, to);

@@ -639,6 +639,11 @@ impl VoxelRenderer {
     pub fn figure_atlas_stats(&self) -> crate::figures::FigureAtlasStats {
         self.figures.atlas_stats()
     }
+
+    /// The latest fixed-walk step diagnostic sample when `CUBARIUM_WALK_DIAG=1`.
+    pub fn walk_diag_sample(&self) -> Option<super::walk_diag::WalkDiagSample> {
+        self.walk_diag.as_ref().and_then(|d| d.latest())
+    }
 }
 impl VoxelRenderer {
     pub fn new(gpu: &Gpu, params: VoxelParams, textures: &VoxelTextures) -> Result<Self> {

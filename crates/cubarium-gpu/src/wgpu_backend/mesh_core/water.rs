@@ -1365,6 +1365,18 @@ impl WaterLayer {
         Ok(())
     }
 
+    /// Copy `water_listed` (`list[12..16]`) and `water_tiles` (`tiles[12..16]`) into the 8-byte
+    /// auxiliary slot at `offset` in `dst` so `RenderCore::timed_retired` can read them back with
+    /// the frame's timestamps without an extra map.
+    pub(crate) fn copy_counts(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64) {
+        if let Some(t) = &self.targets {
+            encoder.copy_buffer_to_buffer(&t.list, 12, dst, offset, 4);
+            encoder.copy_buffer_to_buffer(&t.tiles, 12, dst, offset + 4, 4);
+        } else {
+            encoder.clear_buffer(dst, offset, Some(8));
+        }
+    }
+
     /// How many pixels the last frame's extra pass took, and how many tiles its shade did (a
     /// read-back after the frame).
     pub(crate) fn listed(&self, gpu: &Gpu) -> Result<(u32, u32)> {
