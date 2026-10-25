@@ -39,6 +39,9 @@ pub(crate) struct Stroke {
     kind: &'static str,
     steps: u64,
     cells_changed: usize,
+    /// Whether a step has opened the stroke's undo transaction. Until one does (every step
+    /// so far owed less than a whole cell), the stroke goes on with no transaction open.
+    opened: bool,
     residual: FxHashMap<(u32, u32), f32>,
     painted: FxHashSet<(u32, u32)>,
     target_y: Option<u32>,
@@ -342,6 +345,10 @@ impl Loop {
                 }
                 let ours = e.undo.open().is_some_and(|t| t.stroke == Some(stroke));
                 let (txn, trimmed) = if ours { close_open(&mut e) } else { (None, 0) };
+                // A stroke that changed nothing opened no transaction: it ends here too.
+                if e.sculpt.stroke.as_ref().is_some_and(|st| st.id == stroke) {
+                    e.sculpt.stroke = None;
+                }
                 drop(e);
                 self.trimmed_notice(trimmed);
                 Ok(json!({"ok": true, "txn": txn}))
@@ -466,9 +473,17 @@ impl Loop {
                 cfg.max_columns_per_step
             ));
         }
-        // The stroke (contract §1.4): another stroke, or another tool, closes the open one.
-        let same = e.sculpt.stroke.as_ref().is_some_and(|st| st.id == s.stroke && st.label == s.label)
-            && e.undo.open().is_some_and(|t| t.stroke == Some(s.stroke));
+        // The stroke (contract §1.4): another stroke, or another tool, closes the open one. A
+        // stroke whose steps have changed nothing yet has no transaction open, and keeps its
+        // owed fractions: fast small steps add up to whole cells (strength × held time).
+        let same = e.sculpt.stroke.as_ref().is_some_and(|st| {
+            st.id == s.stroke
+                && st.label == s.label
+                && match e.undo.open() {
+                    Some(t) => t.stroke == Some(s.stroke),
+                    None => !st.opened,
+                }
+        });
         let mut trimmed = 0;
         if !same {
             if e.undo.open().is_some() {
@@ -486,6 +501,7 @@ impl Loop {
                 kind: s.kind,
                 steps: 0,
                 cells_changed: 0,
+                opened: false,
                 residual: FxHashMap::default(),
                 painted: FxHashSet::default(),
                 target_y,
@@ -608,6 +624,7 @@ impl Loop {
             let st = e.sculpt.stroke.as_mut().expect("stroke set");
             st.steps += 1;
             st.cells_changed += committed.changed;
+            st.opened |= touched;
             st.steps
         };
         e.sculpt.last_step = Some(Instant::now());
