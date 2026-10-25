@@ -211,6 +211,15 @@ var still_lighting := "refined"
 var take_ms := 0.0
 ## Milliseconds spent turning frames into the texture (create/set_data + upload), cumulative.
 var upload_ms := 0.0
+var _last_take_ms := 0.0
+var _last_upload_ms := 0.0
+var _last_handoff_service_ms := 0.0
+var _last_handoff_upload_ms := 0.0
+var _last_cpu_upload_ms := 0.0
+var _last_took := false
+var _last_frame_path := ""
+var _frame_log: FileAccess
+var _frame_log_prev := {}
 ## FRAME-HANDOFF: how a live world's frames reach the texture this view draws, chosen once
 ## when the renderer starts: "gpu" (the default where it can run: they come in images shared
 ## with the renderer's GPU device and are copied into the texture on the GPU, once the first
@@ -311,6 +320,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
 
@@ -621,6 +631,7 @@ func attach(p_session) -> void:
 
 
 func detach() -> void:
+	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
 	session = null
@@ -855,11 +866,20 @@ func perf_line() -> String:
 
 func _process(delta: float) -> void:
 	var started := Time.get_ticks_usec()
+	_last_took = false
+	_last_frame_path = ""
+	_last_take_ms = 0.0
+	_last_upload_ms = 0.0
+	_last_handoff_service_ms = 0.0
+	_last_handoff_upload_ms = 0.0
+	_last_cpu_upload_ms = 0.0
 	if not _pending.is_empty() and size.x >= 1.0 and size.y >= 1.0:
 		_begin()
 	if renderer != null:
 		if _tick.is_valid():
+			var servicing := Time.get_ticks_usec()
 			_handoff_service()
+			_last_handoff_service_ms = (Time.get_ticks_usec() - servicing) / 1000.0
 		_take_frame()
 	_input_pan(delta)
 	_follow()
@@ -879,6 +899,8 @@ func _process(delta: float) -> void:
 	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
+	if _frame_log != null:
+		_write_frame_log(delta)
 
 
 ## Start the renderer (once, at this view's size) and hand it what to draw.
@@ -919,6 +941,7 @@ func _begin() -> void:
 	match what[0]:
 		"live":
 			renderer.attach(what[1])
+			_open_frame_log()
 		"candidate":
 			if input_enabled:
 				renderer.show_candidate(what[1], what[2])
@@ -926,16 +949,102 @@ func _begin() -> void:
 				renderer.show_thumbnail(what[1], what[2])
 
 
-func _take_frame() -> void:
-	var asked := Time.get_ticks_usec()
-	var f = renderer.take_frame()
-	if f == null:
+func _open_frame_log() -> void:
+	var path := OS.get_environment("CUBARIUM_FRAME_LOG").strip_edges()
+	if path == "" or _static or _frame_log != null:
 		return
+	_frame_log = FileAccess.open(path, FileAccess.WRITE)
+	if _frame_log != null:
+		_frame_log_prev = renderer.stats() if renderer != null else {}
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+
+
+func _close_frame_log() -> void:
+	if _frame_log != null:
+		_frame_log.flush()
+		_frame_log.close()
+		_frame_log = null
+	_frame_log_prev = {}
+
+
+func _write_frame_log(delta: float) -> void:
+	var s1: Dictionary = renderer.stats() if renderer != null else {}
+	var s0 := _frame_log_prev
+	_frame_log_prev = s1
+	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
+	var nf: float = d.call("pass_fixed_n")
+	var nfree: float = d.call("pass_free_n")
+	var passes := {}
+	for k in s1.keys():
+		var key := str(k)
+		if key.begins_with("pass_") and key.ends_with("_ms"):
+			var n := nf if key.begins_with("pass_fixed_") else nfree
+			if n > 0.0:
+				passes[key.trim_prefix("pass_").trim_suffix("_ms")] = d.call(key) / n
+	var vp := get_viewport().get_viewport_rid()
+	var line := {
+		"t_ms": Time.get_ticks_msec(),
+		"frame_ms": delta * 1000.0,
+		"fps": Performance.get_monitor(Performance.TIME_FPS),
+		"process_ms": Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+		"view_process_ms": _process_ms,
+		"took": _last_took,
+		"frame_path": _last_frame_path,
+		"handoff_mode": frame_path,
+		"handoff_state": handoff_state,
+		"handoff_frames": d.call("handoff_frames"),
+		"handoff_service_ms": _last_handoff_service_ms,
+		"handoff_upload_ms": _last_handoff_upload_ms,
+		"cpu_upload_ms": _last_cpu_upload_ms,
+		"take_ms": _last_take_ms,
+		"upload_ms": _last_upload_ms,
+		"bridge_ms": _last_handoff_service_ms + _last_take_ms + _last_upload_ms,
+		"raster": [raster_size.x, raster_size.y],
+		"free": frame_free,
+		"zoom": _zoom,
+		"godot": {
+			"render_gpu_ms": RenderingServer.viewport_get_measured_render_time_gpu(vp),
+			"render_cpu_ms": RenderingServer.viewport_get_measured_render_time_cpu(vp),
+			"setup_cpu_ms": RenderingServer.get_frame_setup_time_cpu(),
+		},
+		"renderer_frames": d.call("frames"),
+		"gpu_ms": d.call("gpu_ms"),
+		"record_ms": d.call("record_ms"),
+		"copy_ms": d.call("copy_ms"),
+		"free_gpu_ms": d.call("free_gpu_ms"),
+		"free_wall_ms": d.call("free_wall_ms"),
+		"free_latency_ms": d.call("free_latency_ms"),
+		"free_water_listed": d.call("free_water_listed") / maxf(nfree, 1.0) if nfree > 0.0 else 0.0,
+		"passes": passes,
+	}
+	_frame_log.store_line(JSON.stringify(line))
+
+
+func _take_frame() -> void:
+	_last_frame_path = ""
+	_last_handoff_upload_ms = 0.0
+	_last_cpu_upload_ms = 0.0
+	var t0 := Time.get_ticks_usec()
+	var f = renderer.take_frame()
+	var t_take := (Time.get_ticks_usec() - t0) / 1000.0
+	if f == null:
+		_last_took = false
+		_last_take_ms = 0.0
+		_last_upload_ms = 0.0
+		return
+	take_ms += t_take
+	_last_took = true
+	_last_take_ms = t_take
 	var at := Time.get_ticks_usec()
-	take_ms += (at - asked) / 1000.0
 	var w := int(f["width"])
 	var h := int(f["height"])
-	if not _handoff_upload(f, w, h):
+	var handoff_before := handoff_frames
+	var handed := _handoff_upload(f, w, h)
+	if handoff_frames > handoff_before:
+		_last_frame_path = "gpu"
+	_last_handoff_upload_ms = (Time.get_ticks_usec() - at) / 1000.0
+	if not handed:
+		var uploading := Time.get_ticks_usec()
 		# The CPU way: one Image reused through set_data (BRIDGE-REUSE), a fresh one after a
 		# GPU frame (that left _image null) or when reuse is off.
 		if _image == null or not reuse_image:
@@ -947,7 +1056,10 @@ func _take_frame() -> void:
 		else:
 			(_texture as ImageTexture).update(_image)
 		last_frame_path = "cpu"
-	upload_ms += (Time.get_ticks_usec() - at) / 1000.0
+		_last_frame_path = "cpu"
+		_last_cpu_upload_ms = (Time.get_ticks_usec() - uploading) / 1000.0
+	_last_upload_ms = (Time.get_ticks_usec() - at) / 1000.0
+	upload_ms += _last_upload_ms
 	var fresh := int(f["generation"]) != frame_generation or baseline_size == Vector2i.ZERO
 	raster_size = Vector2i(w, h)
 	baseline_size = Vector2i(int(f.get("ring_width", w)), int(f.get("full_height", h)))

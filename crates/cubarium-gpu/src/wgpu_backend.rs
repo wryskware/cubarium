@@ -28,6 +28,7 @@ pub use texel_probe::TexelProbe;
 pub(crate) mod upload;
 pub mod voxel;
 mod walk_diag;
+pub use walk_diag::WalkDiagSample;
 pub mod walk_skip;
 pub mod window;
 

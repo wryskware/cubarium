@@ -153,6 +153,9 @@ fn main(@builtin(position) fragCoord: vec4<f32>) -> WalkOut {
     }
 
     // The slab the walk ends in outlives the walk: the light shafts stop there.
+    // PERF-MEASURE: when `CUBARIUM_WALK_DIAG=1` (`shader::walk_diag_source`, `walk_diag.rs`),
+    // `diagSteps` (and `diagSkipped` / `diagPrefix`) are spliced into this loop and written to
+    // `@location(3) walkDiag: vec2<u32>`. Off by default: zero instructions and identical SPIR-V.
     var z = 0;
     // WALK-SKIP: past the empty air in front of the first cell the ray can meet.
     if (u.camera.w != 0) { z = walkStart(x, BASE - px.y - 1); }

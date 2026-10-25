@@ -529,6 +529,9 @@ impl WorldRenderer {
         d.set("zoom", f64::from(c.zoom));
         d.set("perspective", matches!(c.projection, Projection::Perspective { .. }));
         d.set("slice", c.slice.map_or(-1, i64::from));
+        if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
+            d.set("drawn_zoom", f64::from(shown.zoom));
+        }
         d
     }
 
@@ -715,6 +718,17 @@ impl WorldRenderer {
             }
             d.set("pass_fixed_n", s.pass_fixed_n as i64);
             d.set("pass_free_n", s.pass_free_n as i64);
+            d.set("free_water_listed", s.free_water_listed as i64);
+            d.set("free_water_tiles", s.free_water_tiles as i64);
+            if let Some(wd) = s.walk_diag {
+                d.set("walk_steps_mean", wd.mean_steps);
+                d.set("walk_steps_p50", i64::from(wd.p50_steps));
+                d.set("walk_steps_p95", i64::from(wd.p95_steps));
+                d.set("walk_steps_p99", i64::from(wd.p99_steps));
+                d.set("walk_empty_prefix_mean", wd.mean_empty_prefix);
+                d.set("walk_unskipped_steps_mean", wd.unskipped_mean_steps);
+                d.set("walk_unskipped_steps_p99", i64::from(wd.unskipped_p99_steps));
+            }
             d.set("handoff_frames", s.handoff_frames as i64);
         }
         if let Some(p) = &self.handoff {

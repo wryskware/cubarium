@@ -2503,6 +2503,11 @@ impl RenderCore {
         match self.record(gpu, encoder, renderer, view, look, size, frame.as_ref()) {
             Ok(()) => {
                 if let Some(f) = frame {
+                    if self.drew_water {
+                        self.water_layer.copy_counts(encoder, f.read_buffer(), f.aux_offset());
+                    } else {
+                        encoder.clear_buffer(f.read_buffer(), f.aux_offset(), Some(8));
+                    }
                     self.timing.finish(encoder, f);
                 }
                 Ok(())
@@ -2516,12 +2521,16 @@ impl RenderCore {
 
     /// The oldest [`Self::record_timed`] frame (drawn with the mesh primary when `mesh`) has
     /// finished: its passes' GPU times, when the device stamps them (`refined` is not read
-    /// back on this path: 0, nor `water_listed`).
+    /// back on this path: 0; `water_listed` and `water_tiles` ride in the timing readback).
     pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
         self.timing.retire();
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let parts = self.particles.stats;
-        self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, 0, 0, parts))
+        self.timing.stamps_and_aux().map(|(t, [water_listed, water_tiles])| {
+            let mut times = CoreTimes::from_stamps(&t, period, mesh, 0, water_listed, parts);
+            times.water_tiles = water_tiles;
+            times
+        })
     }
 }
 
