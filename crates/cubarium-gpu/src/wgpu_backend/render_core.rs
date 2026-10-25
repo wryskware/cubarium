@@ -433,11 +433,16 @@ struct Targets {
     surface: Image,
     motion: Image,
     srgb: Image,
-    list: wgpu::Buffer,
+    ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
+    resolve_group: wgpu::BindGroup,
+}
+
+/// The adaptive ray primary's work list and its bindings; absent for the mesh primary.
+struct RayTargets {
+    list: wgpu::Buffer,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
-    resolve_group: wgpu::BindGroup,
 }
 
 struct Bricks {
@@ -1770,12 +1775,6 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw | U::COPY_DST);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
-        let list = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core refine list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -1784,19 +1783,6 @@ impl RenderCore {
             (1, wgpu::BindingResource::TextureView(&depth.view)),
             (2, wgpu::BindingResource::TextureView(&surface.view)),
             (3, wgpu::BindingResource::TextureView(&motion.view)),
-        ]);
-        let refine_group = group(gpu, "core refine", &self.refine_layout, &[
-            (4, list.as_entire_binding()),
-            (5, tv(&final_)),
-            (6, tv(&colour)),
-            (7, tv(&surface)),
-        ]);
-        let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&colour)),
-            (1, tv(&final_)),
-            (2, list.as_entire_binding()),
-            (3, self.post_buffer.as_entire_binding()),
-            (4, tv(&water)),
         ]);
         let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
         self.target_generation += 1;
@@ -1814,13 +1800,47 @@ impl RenderCore {
             surface,
             motion,
             srgb,
-            list,
+            ray: None,
             primary_group,
-            refine_group,
-            flag_group,
             resolve_group,
         });
         true
+    }
+
+    /// Keep the refine allocation only while a ray primary needs it.
+    fn ensure_ray_targets(&mut self, gpu: &Gpu, ray: bool) {
+        let t = self.targets.as_mut().unwrap();
+        if !ray {
+            t.ray = None;
+            return;
+        }
+        if t.ray.is_some() {
+            return;
+        }
+        let size = t.size;
+        let list = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core refine list"),
+            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        fn tv(i: &Image) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::TextureView(&i.view)
+        }
+        let refine_group = group(gpu, "core refine", &self.refine_layout, &[
+            (4, list.as_entire_binding()),
+            (5, tv(&t.final_)),
+            (6, tv(&t.colour)),
+            (7, tv(&t.surface)),
+        ]);
+        let flag_group = group(gpu, "core flag", &self.flag_layout, &[
+            (0, tv(&t.colour)),
+            (1, tv(&t.final_)),
+            (2, list.as_entire_binding()),
+            (3, self.post_buffer.as_entire_binding()),
+            (4, tv(&t.water)),
+        ]);
+        t.ray = Some(RayTargets { list, refine_group, flag_group });
     }
 
     /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
@@ -1882,6 +1902,7 @@ impl RenderCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         let rebuilt = self.ensure_targets(gpu, size);
+        self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
@@ -1971,8 +1992,9 @@ impl RenderCore {
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
         }
         let t = self.targets.as_ref().unwrap();
-        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
-        gpu.queue.write_buffer(&t.list, 0, &head);
+        if let Some(ray) = &t.ray {
+            gpu.queue.write_buffer(&ray.list, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+        }
         self.prev_view_proj = Some(view.view_proj);
 
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
@@ -2028,7 +2050,7 @@ impl RenderCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.flag);
-            pass.set_bind_group(0, &t.flag_group, &[]);
+            pass.set_bind_group(0, &t.ray.as_ref().unwrap().flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 2);
@@ -2040,8 +2062,8 @@ impl RenderCore {
             pass.set_pipeline(&self.refine);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.refine_group, &[]);
-            pass.dispatch_workgroups_indirect(&t.list, 0);
+            pass.set_bind_group(2, &t.ray.as_ref().unwrap().refine_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.ray.as_ref().unwrap().list, 0);
         }
         stamp(encoder, 3);
         // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
@@ -2193,7 +2215,9 @@ impl RenderCore {
             pass.draw(0..3, 0..1);
         }
         stamp(encoder, 10);
-        encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
+        if let Some(ray) = &t.ray {
+            encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
+        }
         Ok(())
     }
 
@@ -2217,7 +2241,9 @@ impl RenderCore {
         gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.timing.retire();
         gpu.check_alive()?;
-        let refined = {
+        let refined = if mesh {
+            0
+        } else {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
             gpu.wait(None, std::time::Duration::from_secs(10))?;
