@@ -562,8 +562,12 @@ def prepare_slot(args, lease, log):
         note += "; " + seed(args, slot, log)
         (slot / "target" / ".wrysk-tree").write_text(f"{slot}\n")
     # Still exclusive here: run_in_slot only shares the lease after prepare_slot returns.
-    result = build_cache.prune(slot / "target", build_cache.workspace_names(slot))
-    log.write(build_cache.summary(result) + f" in {slot / 'target'}\n")
+    # Pruning is housekeeping: a tree cargo can't describe still builds (or fails) on its own.
+    try:
+        result = build_cache.prune(slot / "target", build_cache.workspace_names(slot))
+        log.write(build_cache.summary(result) + f" in {slot / 'target'}\n")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.write(f"build cache prune skipped in {slot / 'target'}: {e}\n")
     log.flush()
     previous = slot_state(lease.slots, lease.k)
     write_slot_state(lease.slots, lease.k, sha=commit, ready=True, used=previous.get("used", time.time()))
