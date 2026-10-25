@@ -2156,6 +2156,9 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             self.hardware_sun_frame(gpu, look.sun)?;
         }
+        if let Some(mesh) = self.mesh.as_mut() {
+            mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
+        }
         // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {
             Antialias::Everywhere { samples } if mesh_samples.is_none() => samples.max(1) | 1,
@@ -2414,6 +2417,7 @@ impl RenderCore {
             self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
             // Downstream passes read these outputs directly, preserving the dry inputs.
         } else {
+            self.water_layer.release_targets();
             stamp(encoder, 19);
             stamp(encoder, 6);
             stamp(encoder, 13);
