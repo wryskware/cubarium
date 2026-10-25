@@ -73,6 +73,8 @@ fn recipe() -> StackRecipe {
         spill_width_m: 1.0,
         tarn_feed_m3_per_s: 2.5e-3,
         aquifer_draw_m: 0.25,
+        // Round 5's landmarks need a world over 24.5 m; this 16 m world tests round 3's stack.
+        landmarks: [0, 0],
         ..StackRecipe::default()
     }
 }
