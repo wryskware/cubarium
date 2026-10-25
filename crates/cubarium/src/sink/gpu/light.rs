@@ -900,7 +900,7 @@ struct Disc {
 /// through.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Step {
-    cell: u8,
+    cell: u16,
     t: f32,
 }
 
@@ -996,7 +996,7 @@ impl Canopy {
                 // Only whole squared offsets are ever compared with it, so its floor
                 // reaches exactly the cells `r²` does, and moves only when they do.
                 r2: (r * r).floor(),
-                cell: i64::from(layer.cell.min(255) as u8),
+                cell: i64::from(layer.cell.min(i64::from(u16::MAX)) as u16),
                 t: t as f32,
             });
         }
@@ -1056,7 +1056,7 @@ impl Canopy {
             self.slot_of.push(k as u32);
             let (w, d, wz) = (self.width, self.depth, self.wrap_z);
             for disc in &scratch {
-                let (cell, t) = (disc.cell as u8, disc.t);
+                let (cell, t) = (disc.cell as u16, disc.t);
                 Canopy::each_column(w, d, wz, disc, |col| self.add(col, cell, t));
             }
             self.discs[k].clone_from(&scratch);
@@ -1137,7 +1137,7 @@ impl Canopy {
             for &slot in &slots {
                 for i in 0..self.discs[slot as usize].len() {
                     let disc = self.discs[slot as usize][i];
-                    let (cell, t) = (disc.cell as u8, disc.t);
+                    let (cell, t) = (disc.cell as u16, disc.t);
                     for _ in 0..Canopy::hits(self.width, &disc, col) {
                         self.add(col, cell, t);
                     }
@@ -1274,7 +1274,7 @@ impl Canopy {
         pass << 4 | nibble(canopy)
     }
 
-    fn add(&mut self, col: usize, cell: u8, t: f32) {
+    fn add(&mut self, col: usize, cell: u16, t: f32) {
         let steps = &mut self.steps[col];
         let n = self.count[col] as usize;
         if let Some(s) = steps[..n].iter_mut().find(|s| s.cell == cell) {
@@ -1309,14 +1309,14 @@ impl Canopy {
         let n = self.count[col] as usize;
         let mut through = 1.0f32;
         for (k, step) in steps[..CANOPY_STEPS].iter().enumerate() {
-            let at = ((z * per_row + k / 2) * w + x) * 4 + (k % 2) * 2;
+            let at = ((z * per_row + k / 2) * w + x) * 8 + (k % 2) * 4;
             if k < n {
                 through *= step.t;
-                out[at] = step.cell;
-                out[at + 1] = quantise(f64::from(through));
+                out[at..at + 2].copy_from_slice(&step.cell.to_le_bytes());
+                out[at + 2..at + 4]
+                    .copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
             } else {
-                out[at] = 0;
-                out[at + 1] = 0;
+                out[at..at + 4].fill(0);
             }
         }
     }
@@ -1328,11 +1328,12 @@ impl Canopy {
         let (w, per_row) = (width as usize, CANOPY_STEPS / 2);
         let mut t = 1.0;
         for k in 0..CANOPY_STEPS {
-            let at = ((z as usize * per_row + k / 2) * w + x as usize) * 4 + (k % 2) * 2;
-            if u32::from(plane[at]) <= y {
+            let at = ((z as usize * per_row + k / 2) * w + x as usize) * 8 + (k % 2) * 4;
+            let cell = u16::from_le_bytes([plane[at], plane[at + 1]]);
+            if u32::from(cell) <= y {
                 break;
             }
-            t = f32::from(plane[at + 1]) / 255.0;
+            t = f32::from(u16::from_le_bytes([plane[at + 2], plane[at + 3]])) / 255.0;
         }
         t
     }
@@ -2495,7 +2496,7 @@ mod tests {
         );
         let view = flora.view();
         let mut canopy = Canopy::new(c.width, c.depth);
-        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
         canopy.build(view, &mut plane);
 
         // What the shade model would multiply for a receiver on the ground at (x, z).
@@ -2581,7 +2582,7 @@ mod tests {
         );
         let view = flora.view();
         let mut canopy = Canopy::new(c.width, c.depth);
-        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
         canopy.build(view, &mut plane);
         // The model's product over the layers of every stand but `skip` above `y`.
         let model = |skip: Option<usize>, x: i64, z: i64, y: i64| -> f64 {
@@ -2625,21 +2626,110 @@ mod tests {
     #[test]
     fn a_column_under_more_layers_than_steps_keeps_the_grounds_product() {
         let mut canopy = Canopy::new(1, 1);
-        let layers = [(30u8, 0.9f32), (10, 0.8), (20, 0.7), (5, 0.6), (25, 0.5)];
+        let layers = [(30u16, 0.9f32), (10, 0.8), (20, 0.7), (5, 0.6), (25, 0.5)];
         for (cell, t) in layers {
             canopy.add(0, cell, t);
         }
-        let mut plane = vec![0u8; CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; CANOPY_STEPS * 4];
         canopy.write(&mut plane);
         let all: f32 = layers.iter().map(|l| l.1).product();
         assert!((Canopy::read(&plane, 1, 0, 0, 1) - all).abs() <= 1.0 / 255.0);
         assert!((Canopy::read(&plane, 1, 0, 0, 26) - 0.9).abs() <= 1.0 / 255.0);
         assert!((Canopy::read(&plane, 1, 0, 0, 21) - 0.45).abs() <= 1.0 / 255.0);
         assert_eq!(Canopy::read(&plane, 1, 0, 0, 30), 1.0);
-        let cells: Vec<u8> = (0..CANOPY_STEPS)
-            .map(|k| plane[(k / 2) * 4 + (k % 2) * 2])
+        let cells: Vec<u16> = (0..CANOPY_STEPS)
+            .map(|k| {
+                let at = (k / 2) * 8 + (k % 2) * 4;
+                u16::from_le_bytes([plane[at], plane[at + 1]])
+            })
             .collect();
         assert!(cells.windows(2).all(|p| p[0] > p[1]), "{cells:?}");
+    }
+
+    /// A crown above row 255 in a 320-row world lands in its own row rather than wrapping
+    /// or clamping to 255, and a world within 256 rows keeps the same `(cell, transmission)`
+    /// entries as the old byte plane.
+    #[test]
+    fn a_crown_above_row_255_in_a_tall_world_lands_in_its_own_row() {
+        let c = Config {
+            width: 16,
+            height: 320,
+            depth: 16,
+            ..Config::default()
+        };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                for y in 0..=254 {
+                    set(
+                        &mut world,
+                        x,
+                        y,
+                        z,
+                        if y == 254 { Material::Soil } else { Material::Bedrock },
+                    );
+                }
+            }
+        }
+        let flora = flora(&world, &[(8, 8, Species::Umbrellafrond)]);
+        let view = flora.view();
+        let high = view
+            .stands
+            .iter()
+            .flat_map(|s| view.layers(s))
+            .filter(|l| (-l.optical_depth).exp() < 1.0)
+            .map(|l| l.cell)
+            .max()
+            .expect("the stand has a shading foliage layer");
+        assert!(high > 255 && high < 320, "crown cell {high} is above row 255 in a 320-row world");
+
+        let mut built = Canopy::new(c.width, c.depth);
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
+        built.build(view, &mut plane);
+
+        let mut updated = Canopy::new(c.width, c.depth);
+        let mut inc_plane = vec![0u8; plane.len()];
+        updated.update(view, &mut inc_plane);
+        assert_eq!(plane, inc_plane, "update and build write the same tall-world canopy plane");
+
+        let model_at = |y: i64| -> f64 {
+            view.stands
+                .iter()
+                .flat_map(|s| view.layers(s))
+                .filter(|l| l.cell > y)
+                .map(|l| (-l.optical_depth).exp())
+                .product()
+        };
+        let under = (high - 1) as u32;
+        let want_under = model_at(i64::from(under));
+        assert!(want_under < 0.99, "row {under} is under the crown");
+        for y in [254u32, 255, under] {
+            let want = model_at(i64::from(y));
+            let got = Canopy::read(&plane, c.width, 8, 8, y);
+            assert!(
+                (f64::from(got) - want).abs() <= 1.0 / 255.0,
+                "row {y}: plane reads {got}, model {want}"
+            );
+            assert_eq!(
+                built.plant_byte(None, false, 8, y, 8) & 15,
+                nibble(want as f32),
+                "row {y}: non-owner plant byte"
+            );
+            assert_eq!(
+                built.plant_byte(Some(0), false, 8, y, 8) & 15,
+                15,
+                "row {y}: own stand does not shade itself"
+            );
+        }
+        assert_eq!(
+            Canopy::read(&plane, c.width, 8, 8, high as u32),
+            1.0,
+            "the highest crown cell is not under itself"
+        );
+        // Every non-zero step cell in the column sits above row 254 (none wrapped to 0..254).
+        let at_col = ((8 * (CANOPY_STEPS / 2)) * c.width as usize + 8) * 8;
+        let top_cell = u16::from_le_bytes([plane[at_col], plane[at_col + 1]]);
+        assert_eq!(i64::from(top_cell), high);
     }
 }
 

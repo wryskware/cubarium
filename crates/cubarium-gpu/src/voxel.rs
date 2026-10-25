@@ -1182,11 +1182,11 @@ impl VoxelParams {
         if self.lit { self.voxel_count() } else { 0 }
     }
 
-    /// The canopy plane's bytes: [`CANOPY_STEPS`] `(cell, transmission)` pairs per column
-    /// in the lit tier, none in the flat one.
+    /// The canopy plane's bytes: [`CANOPY_STEPS`] `u16` `(cell, transmission)` pairs per
+    /// column in the lit tier, none in the flat one.
     pub fn canopy_bytes(&self) -> usize {
         if self.lit {
-            self.width as usize * self.depth as usize * CANOPY_STEPS * 2
+            self.width as usize * self.depth as usize * CANOPY_STEPS * 4
         } else {
             0
         }
@@ -1216,7 +1216,7 @@ impl VoxelParams {
         }
     }
 
-    /// The canopy image's extent: two RGBA8 texels per column, `(x, 2z)` and `(x, 2z+1)`.
+    /// The canopy image's extent: two RGBA16Uint texels per column, `(x, 2z)` and `(x, 2z+1)`.
     pub(crate) fn canopy_extent(&self) -> (u32, u32) {
         if self.lit {
             (self.width, self.depth * (CANOPY_STEPS as u32 / 2))
@@ -1670,9 +1670,9 @@ pub struct VoxelStaging<'a> {
     /// `sky_visibility` of the cell under it (the fan from the foot of the open cell), at
     /// 255 for open sky. Empty in the flat tier.
     pub sky: &'a mut [u8],
-    /// The lit tier's canopy plane: per column `(x, z)`, [`CANOPY_STEPS`] pairs of
-    /// `(cell, cumulative transmission)`, highest cell first, at byte
-    /// `((z · 2 + k / 2) · width + x) · 4 + (k % 2) · 2`. A face of a voxel at height `y`
+    /// The lit tier's canopy plane: per column `(x, z)`, [`CANOPY_STEPS`] little-endian `u16`
+    /// pairs of `(cell, cumulative transmission)`, highest cell first, at byte
+    /// `((z · 2 + k / 2) · width + x) · 8 + (k % 2) · 4`. A face of a voxel at height `y`
     /// takes the transmission of the last step whose cell is above `y`; a cell of 0 ends
     /// the list. A slow plane ([`PLANE_CANOPY`]). Empty in the flat tier.
     pub canopy: &'a mut [u8],
