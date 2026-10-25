@@ -511,7 +511,7 @@ const FIGURE_CULL_MARGIN: f32 = 16.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LifeDraws {
     /// The plant cells (instances a lap), the laps they were drawn on, and the instances
-    /// drawn in all (cells x laps).
+    /// drawn in all (PLANT-CULL: on each lap only the blocks of cells that can be in view).
     pub plant_cells: u32,
     pub plant_laps: u32,
     pub plant_instances: u64,
@@ -1098,13 +1098,33 @@ impl Life {
                     pass.set_pipeline(counting.unwrap_or(&pl.vis));
                     drew.plant_cells = n;
                     drew.plant_laps = laps.len() as u32;
-                    drew.plant_instances = u64::from(n) * laps.len() as u64;
                     pass.set_bind_group(0, world, &[0]);
                     pass.set_bind_group(1, data, &[]);
                     pass.set_bind_group(2, &self.cam_group, &[]);
+                    // PLANT-CULL: on each lap only the blocks whose box can be in view, in the
+                    // cells' order (the fine trial's own filtered cells have no blocks: all).
+                    let blocks = plants_in.core_blocks().filter(|_| override_cells.is_none());
+                    let (wf, df) = (w as f32, d as f32);
                     for &lap in &laps {
+                        let ranges = match blocks {
+                            Some((blocks, sway)) => {
+                                let off = [lap.0 as f32 * wf, 0.0, if wrap_z { lap.1 as f32 * df } else { 0.0 }];
+                                super::plant_cull::ranges(n, |b| {
+                                    blocks.get(b).and_then(|b| b.bounds(off, sway, self.cord_reach)).is_none_or(
+                                        |(lo, hi)| crate::wgpu_backend::mesh_core::in_view(&view.view_proj, lo, hi),
+                                    )
+                                })
+                            }
+                            None => vec![0..n],
+                        };
+                        if ranges.is_empty() {
+                            continue;
+                        }
                         pass.set_immediates(0, bytemuck::bytes_of(&push(lap)));
-                        pass.draw(0..36, 0..n);
+                        for r in ranges {
+                            drew.plant_instances += u64::from(r.end - r.start);
+                            pass.draw(0..36, r);
+                        }
                     }
                 }
             }

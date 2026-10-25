@@ -33,6 +33,7 @@ pub mod camera;
 pub mod fine;
 pub mod life;
 pub mod particles;
+pub mod plant_cull;
 pub mod sky;
 pub mod skycut;
 
