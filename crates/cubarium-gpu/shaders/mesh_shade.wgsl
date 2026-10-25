@@ -48,6 +48,12 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
     h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 16u) != 0u);
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    if (WRAP_Z) {
+        // A torus (TORUS-VIS): 12-bit slot in v.w[8..15] | cell[28..31] << 8, cell in 10+8+10 bits.
+        let slot = i32((v.w >> 8u) | ((cell >> 28u) << 8u));
+        let laps = rcLapsOf(slot);
+        h.c = vec3(i32(cell & 0x3FFu) + laps.x * W, i32((cell >> 10u) & 0xFFu), i32((cell >> 18u) & 0x3FFu) + laps.y * D);
+    }
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
@@ -74,7 +80,7 @@ fn msDecode(v: vec4<u32>) -> MsHit {
 }
 
 fn msCell(c: vec3<i32>) -> u32 {
-    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(wrapZ(c.z)) << 21u);
 }
 
 // A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).

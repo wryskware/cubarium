@@ -78,7 +78,8 @@ static WARM: Warm = Warm {
 /// The app's headless/hosted device. Window surfaces select their own device.
 static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
 
-pub(crate) fn shared_gpu() -> Result<Arc<Gpu>> {
+/// The shared headless/hosted device, opened on first use and kept for the process.
+pub fn shared_gpu() -> Result<Arc<Gpu>> {
     let mut stored = GPU.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(gpu) = stored.as_ref() {
         return Ok(gpu.clone());
@@ -152,12 +153,40 @@ fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_faile
 /// (ASTRA R1), all before the stores are cleared, so none fills them again afterwards. For
 /// the app's unload.
 pub fn stop() {
-    stop_then(clear_stores);
+    stop_then(let_device_go);
+}
+
+/// **Let the shared device go, in order** (WRAP-APP-2): the warm-up, the fallback warm-ups
+/// and the cache saves joined, then the stores cleared and the shared device dropped once it
+/// is idle, so a process that ends next has no compile in the driver and no device for its
+/// libraries' exit to tear down under a driver thread. (A test process that returned with
+/// the device kept crashed on its way out in NVIDIA's SPIR-V compiler, in a driver thread a
+/// renderer's core build had started, 2026-10-23.) Unlike [`stop`], later renderers may open
+/// the device and compile again. Call it once every renderer is dropped; one still running
+/// keeps its own handle on the device, which then goes with it.
+pub fn quiesce() {
+    join_then(let_device_go);
+}
+
+/// Clear the stores, then drop the shared device once its queue is idle (bounded): the
+/// stores' pipelines first, so the device is the last of it to go.
+fn let_device_go() {
+    let gpu = GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
+    clear_stores();
+    if let Some(gpu) = gpu {
+        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+        drop(gpu);
+    }
 }
 
 /// [`stop`], with `clear` run once every warm-up thread has been joined.
 fn stop_then(clear: impl FnOnce()) {
     STOPPING.store(true, Ordering::SeqCst);
+    join_then(clear);
+}
+
+/// Join the warm-up, the fallback warm-ups and the cache saves, then run `clear`.
+fn join_then(clear: impl FnOnce()) {
     let thread = THREAD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(t) = thread {
         let _ = t.join();
@@ -166,6 +195,8 @@ fn stop_then(clear: impl FnOnce()) {
     for t in fallbacks {
         let _ = t.join();
     }
+    // The frames' cache saves ([`save_soon`]) too: none may outlive the extension.
+    cubarium_gpu::pipeline_cache::join_saves();
     clear();
 }
 
@@ -189,6 +220,43 @@ pub fn key_of(config: &Path, root: &Path) -> String {
 
 fn timing(what: std::fmt::Arguments<'_>) {
     super::super::pack_timer::render_timing(what);
+}
+
+// --- the disk pipeline cache, saved as pipelines compile (APP-CACHE) -----------------------
+
+/// Save the disk pipeline cache on this thread when pipelines were created since the last
+/// save began, so a process killed afterwards keeps them. Off the frame path only: it
+/// serialises the whole cache (~7 MB, 2026-10-22).
+fn save_now(gpu: &Gpu, after: &str) {
+    if cubarium_gpu::pipeline_cache::unsaved(gpu) {
+        save_here(gpu, after);
+    }
+}
+
+/// Save the disk pipeline cache on this thread (written only when it grew), with a
+/// `CUBARIUM_RENDER_TIMING` line either way.
+pub(crate) fn save_here(gpu: &Gpu, after: &str) {
+    let at = Instant::now();
+    report_save(cubarium_gpu::pipeline_cache::save(gpu), at.elapsed(), after);
+}
+
+/// After a frame: save the disk pipeline cache on a thread of its own when the frame (or
+/// anything since the last save began) created pipelines; otherwise two atomic loads.
+/// [`stop`] joins the save.
+pub(crate) fn save_soon(gpu: &Gpu, after: &'static str) {
+    cubarium_gpu::pipeline_cache::save_soon(gpu, move |saved, took| report_save(saved, took, after));
+}
+
+fn report_save(saved: Result<cubarium_gpu::pipeline_cache::Saved>, took: Duration, after: &str) {
+    match saved {
+        Ok(s) => timing(format_args!(
+            "pipeline cache save after {after}: {} bytes, {} in {:.0} ms",
+            s.bytes,
+            if s.written { "written" } else { "not grown, unwritten" },
+            took.as_secs_f64() * 1e3
+        )),
+        Err(e) => eprintln!("cubarium: save pipeline cache (after {after}): {e:#}"),
+    }
 }
 
 /// Start compiling `cfg`'s pipelines in the background, Still first, unless a warm-up has
@@ -327,6 +395,7 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
                 r.destroy(&gpu)
             });
             done(kind, made);
+            save_now(&gpu, if kind == Pipelines::Still { "the warm-up's Still" } else { "the warm-up's All" });
             if let Some(layout) = layout.filter(|_| !core_started)
                 && !STOPPING.load(Ordering::SeqCst)
             {
@@ -345,8 +414,22 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), kinds: &[Pipelines], mut done:
             }
         }
     });
-    cubarium_gpu::pipeline_cache::save(&gpu)?;
+    // Each phase and the core saved as they ended; this catches anything left.
+    save_now(&gpu, "the warm-up");
     Ok(())
+}
+
+/// The warm-up's compile on the calling thread, to its end: the walk's [`Pipelines::All`],
+/// the render core's beside them, then the disk cache saved. For tools that measure a
+/// renderer apart from its compile (`examples/mem_audit.rs`); the app warms with [`start`].
+pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
+    let mut failed = None;
+    compile(cfg, screen, &[Pipelines::All], |kind, made| {
+        if let Err(e) = made {
+            failed = Some(e.context(format!("warm {kind:?} pipelines")));
+        }
+    })?;
+    failed.map_or(Ok(()), Err)
 }
 
 // --- the render core's pipelines (RCG-WARM) ------------------------------------------------
@@ -364,9 +447,10 @@ pub(crate) enum CoreWarm {
     Failed,
 }
 
-/// What one build is for: the world layout (shared by entries on a device), the effects, and
-/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE).
-type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool);
+/// What one build is for: the world layout (shared by entries on a device), the effects,
+/// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE), and
+/// whether the world wraps in z too (a torus, WRAP-RENDER: `WRAP_Z` set).
+type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool, bool);
 
 struct CoreStore {
     ready: Vec<CorePipelines>,
@@ -380,7 +464,7 @@ struct CoreStore {
 static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
 
 fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
-    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params))
+    (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params), params.wrap_z)
 }
 
 /// Where `renderer`'s render core pipelines stand. Never blocks on a build.
@@ -428,7 +512,7 @@ pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams)
 }
 
 fn core_key_of(p: &CorePipelines) -> CoreKey {
-    (p.world_layout().clone(), p.spec(), p.plant_models())
+    (p.world_layout().clone(), p.spec(), p.plant_models(), p.wrap_z())
 }
 
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
@@ -466,6 +550,7 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
         }
     };
     drop(store);
+    save_now(gpu, "the render core's build");
     // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
     // meanwhile).
     #[cfg(feature = "rtx")]
@@ -579,6 +664,8 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
             store.failed.push((gpu.id(), mesh.clone()));
         }
     }
+    drop(store);
+    save_now(gpu, "the hardware sun's build");
 }
 
 #[cfg(test)]

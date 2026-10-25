@@ -343,25 +343,22 @@ fn release(w: &mut World, volume: f64) {
 
 // ---------------------------------------------------------------- geometry helpers
 
-/// The six face neighbours. `x` wraps; `y` and `z` stop at the walls.
+/// The six face neighbours. `x` wraps, and `z` on a torus; `y` stops at the floor and the
+/// ceiling, and `z` at a ring's walls.
 fn neighbours(c: &Config, i: usize) -> [Option<usize>; 6] {
     let (x, y, z) = c.coords(i);
-    let x = x as i64;
+    let (x, z) = (i64::from(x), i64::from(z));
     let mut out = [None; 6];
-    out[0] = Some(c.index(x - 1, y, z));
-    out[1] = Some(c.index(x + 1, y, z));
+    out[0] = Some(c.index(x - 1, y, z as u32));
+    out[1] = Some(c.index(x + 1, y, z as u32));
     if y > 0 {
-        out[2] = Some(c.index(x, y - 1, z));
+        out[2] = Some(c.index(x, y - 1, z as u32));
     }
     if y + 1 < c.height {
-        out[3] = Some(c.index(x, y + 1, z));
+        out[3] = Some(c.index(x, y + 1, z as u32));
     }
-    if z > 0 {
-        out[4] = Some(c.index(x, y, z - 1));
-    }
-    if z + 1 < c.depth {
-        out[5] = Some(c.index(x, y, z + 1));
-    }
+    out[4] = c.index_at(x, y, z - 1);
+    out[5] = c.index_at(x, y, z + 1);
     out
 }
 
@@ -627,11 +624,7 @@ pub fn evaporate(w: &mut World) {
 /// like any other change and wakes the column once it passes `eps`. `drawn` is per column
 /// `(cells taken off the surface cell, whether that was the whole draw)`.
 fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let words = grid.mask_words();
     let Some(masks) = w.wet.columns() else {
         return;
@@ -788,16 +781,17 @@ pub fn fall(w: &mut World, threads: usize) {
 // ---------------------------------------------------------------- the column phases
 
 /// Every material, in the order of its discriminant: what [`grounds`] is indexed by.
-const MATERIALS: [Material; 6] = Material::ALL;
+const MATERIALS: [Material; 8] = Material::ALL;
 const _: () = {
     assert!(Material::Air as usize == 0 && Material::Bedrock as usize == 1);
     assert!(Material::Rock as usize == 2 && Material::Soil as usize == 3);
-    assert!(Material::Wall as usize == 4 && Material::Door as usize == 5);
+    assert!(Material::StoneWall as usize == 4 && Material::Door as usize == 5);
+    assert!(Material::TimberWall as usize == 6 && Material::EarthWall as usize == 7);
 };
 
 /// What the column phases read about each material, with every flux over `dt`: the
 /// per-column rules' view of [`Material`] and [`pore_flux_m3`].
-fn grounds(c: &Config, dt: f64) -> [Ground; 6] {
+fn grounds(c: &Config, dt: f64) -> [Ground; 8] {
     MATERIALS.map(|m| Ground {
         solid: m.is_solid(),
         bedrock: m == Material::Bedrock,
@@ -843,11 +837,7 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
     let sleeping = sleep_begin(w);
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     let table = grounds(&w.config, dt);
     let voxel = w.config.voxel_volume();
@@ -909,11 +899,7 @@ pub(crate) struct SleepCache {
 /// Wake the sleeping water column of cell `i` and its four neighbours before the next fall: a
 /// terrain change the solidity record does not carry (a solid-to-solid soil edit).
 pub(crate) fn wake_column(w: &mut World, i: usize) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     w.water_sleep.wake_column(grid, i % grid.plane());
 }
 
@@ -964,11 +950,7 @@ fn sleep_begin(w: &mut World) -> bool {
         }
         return false;
     }
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     cache.state.ensure(plane);
     let version = w.solid_log.version();
@@ -1324,10 +1306,10 @@ struct Scratch {
     accept: Vec<f64>,
     delta: Vec<f64>,
     /// Per column: its four horizontal neighbours' columns in the exchange's face order
-    /// — `x - 1`, `x + 1`, `z - 1`, `z + 1` — with `u32::MAX` past a `z` wall. The same
+    /// — `x - 1`, `x + 1`, `z - 1`, `z + 1` — with `u32::MAX` past a ring's `z` wall. The same
     /// row's neighbour cell is `y * plane + nbr[col][k]`: no `coords`, no `rem_euclid`.
     nbr: Vec<[u32; 4]>,
-    nbr_dims: (usize, usize),
+    nbr_wrap: Option<cubarium_rules::wrap::Wrap>,
     /// Measurement only: the substep's stamp on every cell an edge actually moved water
     /// into or out of, for the census's no-edge count.
     #[cfg(feature = "profile")]
@@ -1336,7 +1318,7 @@ struct Scratch {
 
 #[cfg(test)]
 impl Scratch {
-    fn ensure(&mut self, n: usize, plane: usize, width: usize, depth: usize) {
+    fn ensure(&mut self, n: usize, plane: usize, wrap: cubarium_rules::wrap::Wrap) {
         if self.head.len() != n {
             self.head = vec![0.0; n];
             self.drive = vec![0.0; n];
@@ -1358,9 +1340,9 @@ impl Scratch {
             self.col_stamp = vec![0; plane];
             self.stamp = 0;
         }
-        if self.nbr_dims != (width, depth) {
-            self.nbr = neighbour_columns(width, depth);
-            self.nbr_dims = (width, depth);
+        if self.nbr_wrap != Some(wrap) {
+            self.nbr = neighbour_columns(wrap);
+            self.nbr_wrap = Some(wrap);
         }
     }
 
@@ -1489,30 +1471,13 @@ impl std::fmt::Debug for ExchangeScratch {
 }
 
 /// Every column's four horizontal neighbour columns, in the exchange's face order: `x`
-/// wraps, `z` stops at the walls (`u32::MAX`). A column is `z * width + x`.
+/// wraps, `z` wraps on a torus and stops at a ring's walls (`u32::MAX`). A column is
+/// `z * width + x`.
 #[cfg(test)]
-fn neighbour_columns(width: usize, depth: usize) -> Vec<[u32; 4]> {
-    let mut out = Vec::with_capacity(width * depth);
-    for z in 0..depth {
-        for x in 0..width {
-            let row = z * width;
-            out.push([
-                (row + (x + width - 1) % width) as u32,
-                (row + (x + 1) % width) as u32,
-                if z > 0 {
-                    (row - width + x) as u32
-                } else {
-                    u32::MAX
-                },
-                if z + 1 < depth {
-                    (row + width + x) as u32
-                } else {
-                    u32::MAX
-                },
-            ]);
-        }
-    }
-    out
+fn neighbour_columns(wrap: cubarium_rules::wrap::Wrap) -> Vec<[u32; 4]> {
+    (0..wrap.columns())
+        .map(|col| wrap.neighbours4(col).map(|n| if n == cubarium_rules::wrap::NONE { u32::MAX } else { n as u32 }))
+        .collect()
 }
 
 /// The `y` of every cell of an **ascending** index list, by walking the rows alongside it:
@@ -1649,7 +1614,9 @@ fn exchange_run(
 ) {
     ensure_sets(w);
     let pipes_on = w.config.pipes.enabled;
-    let spring_cols = if pipes_on { spring_substep(w) } else { Vec::new() };
+    let spring_cols = crate::voxel_phase!(ExchangeSpring, {
+        if pipes_on { spring_substep(w) } else { Vec::new() }
+    });
     if w.wet.len() == 0 {
         if pipes_on {
             w.pipe_flow.clear();
@@ -1666,11 +1633,7 @@ fn exchange_run(
         width * depth * height.div_ceil(MASK_ROWS)
     );
     w.ensure_void_runs();
-    let grid = cubarium_rules::water::Grid {
-        width,
-        depth,
-        height,
-    };
+    let grid = w.config.water_grid();
     let p = cubarium_rules::water::Params {
         min_spread: MIN_SPREAD_DEPTH_M / w.config.voxel_m,
         transfer_cap: w.config.free_transfer_cap,
@@ -1688,7 +1651,7 @@ fn exchange_run(
     // pipes look again (a stack read through such a gap would see the column's water above it
     // as falling, and a shaft over a cave would never level).
     if pipes_on {
-        pipes_phase(w, pipes, threads, sleeping);
+        crate::voxel_phase!(ExchangePipes, { pipes_phase(w, pipes, threads, sleeping) });
         if sleeping {
             for &c in &spring_cols {
                 w.water_sleep.state.took(c);
@@ -1699,6 +1662,8 @@ fn exchange_run(
     let sp = sleep_params(&w.config);
     // The pipes own every face between two sky-open cells; the exchange makes no offer there.
     let sky: &[u32] = if pipes_on { &w.void_runs.sky_floor } else { &[] };
+    #[cfg(feature = "profile")]
+    let rule_timer = crate::profile::start(crate::profile::Phase::ExchangeRule);
     let delta = if sleeping {
         // The pipes cleared this substep's marks; the exchange adds its own to theirs.
         let mut pass = if pipes_on { w.water_sleep.state.pass_more() } else { w.water_sleep.state.pass() };
@@ -1716,7 +1681,11 @@ fn exchange_run(
         backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None)
     };
     w.wet.adjust(delta);
+    #[cfg(feature = "profile")]
+    drop(rule_timer);
     if sleeping {
+        #[cfg(feature = "profile")]
+        let sleep_timer = crate::profile::start(crate::profile::Phase::ExchangeSleep);
         let masks = w.wet.columns().expect("water sets use column masks");
         let threads = w.water_sleep.threads;
         let (free, void, state) = (&w.free, &w.void_runs.mask, &mut w.water_sleep.state);
@@ -1728,6 +1697,8 @@ fn exchange_run(
                 state.update(&exec, grid, layout, free, masks, void, &sp);
             }
         });
+        #[cfg(feature = "profile")]
+        drop(sleep_timer);
         // LAKE-SLEEP: the sleeping pools share what reached them since the last substep.
         if pipes_on {
             let retain = [w.config.film_retention_rock_m / w.config.voxel_m, w.config.film_retention_soil_m / w.config.voxel_m];
@@ -1750,7 +1721,9 @@ fn exchange_run(
             let threads = water_sleep.threads;
             let state = &mut water_sleep.state;
             let wet = wet.columns_mut().expect("water sets use column masks");
-            let d = with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp));
+            let d = crate::voxel_phase!(ExchangeShare, {
+                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp))
+            });
             w.wet.adjust(d);
         }
     }
@@ -1818,11 +1791,7 @@ fn pipes_phase(
     threads: usize,
     sleeping: bool,
 ) {
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let plane = grid.plane();
     w.ensure_void_runs();
     w.pipe_flow.ensure(plane);
@@ -1960,7 +1929,7 @@ fn exchange_dense(w: &mut World) {
         let sc = &mut *dense;
         #[cfg(feature = "profile")]
         let mut lap = crate::profile::start(crate::profile::Phase::ExchangeSet);
-        sc.ensure(n, plane, width, depth);
+        sc.ensure(n, plane, w.config.wrap());
         sc.next_stamp();
         let stamp = sc.stamp;
         // ---- the active set: the wet cells, ascending, and the columns they and their
@@ -2546,6 +2515,14 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
         crate::profile::add(crate::profile::Count::InfiltrateCells, w.wet.len() as u64);
         ensure_sets(w);
         let flux = MATERIALS.map(|m| pore_flux_m3(m, &w.config, dt));
+        // RAISED-LAKES: water standing in a sealed raised lake is never offered to its bed.
+        // No sealed lake, no rows, and nothing below changes.
+        let seal = if w.config.raised_lakes.is_empty() {
+            crate::raised::Seal::default()
+        } else {
+            std::mem::take(&mut w.raised_seal).ensure(w)
+        };
+        let sealed: &[(u16, u16)] = &seal.cols;
         let delta: isize = bucket_columns(w, threads, |b| {
             let mut delta = 0isize;
             for j in 0..b.chunk.columns() {
@@ -2561,7 +2538,7 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
                     while bits != 0 {
                         let y = k * MASK_ROWS + bits.trailing_zeros() as usize;
                         bits &= bits - 1;
-                        if y == 0 {
+                        if y == 0 || (!sealed.is_empty() && crate::raised::Seal::holds(sealed, col, y)) {
                             continue;
                         }
                         let Some(r) = runs.clone().find(|&r| usize::from(b.chunk.slots[r].run.hi) == y - 1)
@@ -2598,6 +2575,9 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
         .into_iter()
         .sum();
         w.wet.adjust(delta);
+        if !w.config.raised_lakes.is_empty() {
+            w.raised_seal = seal;
+        }
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
@@ -2829,6 +2809,7 @@ pub fn spring(w: &mut World) {
         } else {
             aquifer_seep(w, 1.0);
             reentry(w);
+            raised_feed(w, 1.0, &mut Vec::new());
         }
     });
     #[cfg(feature = "profile")]
@@ -2845,7 +2826,33 @@ fn spring_substep(w: &mut World) -> Vec<usize> {
     aquifer_seep_into(w, frac, &mut cols);
     let got = reentry_volume(w, frac, &mut cols);
     w.spring_tick_m3 += got;
+    raised_feed(w, frac, &mut cols);
     cols
+}
+
+/// **The raised lakes' own springs** (RAISED-LAKES, [`crate::raised::RaisedLake::feed_m3_per_s`]):
+/// `frac` of a tick's feed for each declared lake, out of the aquifer above the stream's floor
+/// ([`crate::Config::reentry_floor_head_m`], the floor the aquifer-fed stream keeps), delivered
+/// at the lake's declared cell over its pool as the spring's is. An internal transfer, as the
+/// head-driven seep is; what could not be placed stays in the aquifer. The volume placed.
+fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    let mut placed = 0.0;
+    for k in 0..w.config.raised_lakes.len() {
+        let lake = w.config.raised_lakes[k];
+        if !(lake.feed_m3_per_s > 0.0) {
+            continue;
+        }
+        let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
+        let spare = w.aquifer_m3 - floor;
+        if !(spare > 0.0) {
+            break;
+        }
+        let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
+        let got = spring_emerge(w, lake.cell(), want, cols);
+        w.aquifer_m3 -= got;
+        placed += got;
+    }
+    placed
 }
 
 /// The head-driven part: water the aquifer pushes up while its table stands over the cell,
@@ -2855,24 +2862,31 @@ fn aquifer_seep(w: &mut World, frac: f64) {
 }
 
 fn aquifer_seep_into(w: &mut World, frac: f64, cols: &mut Vec<usize>) {
+    aquifer_seep_deliver(w, frac, cols, &mut spring_emerge);
+}
+
+type SpringDelivery<'a> = dyn FnMut(&mut World, (u32, u32, u32), f64, &mut Vec<usize>) -> f64 + 'a;
+
+fn aquifer_seep_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let Some((x, y, z)) = w.spring_cell else {
-        return;
+        return 0.0;
     };
     if w.aquifer_m3 <= 0.0 || w.config.spring_k_m2_per_s <= 0.0 {
-        return;
+        return 0.0;
     }
     if y >= w.config.height || z >= w.config.depth {
-        return;
+        return 0.0;
     }
     let head = w.config.aquifer_head_m(w.aquifer_m3);
     let h_spring = y as f64 * w.config.voxel_m;
     let drive = (head - h_spring).max(0.0);
     if drive <= 0.0 {
-        return;
+        return 0.0;
     }
     let want = (w.config.spring_k_m2_per_s * drive * w.water_dt() * frac).min(w.aquifer_m3);
-    let got = spring_emerge(w, (x, y, z), want, cols);
+    let got = deliver(w, (x, y, z), want, cols);
     w.aquifer_m3 -= got;
+    got
 }
 
 /// The spring's delivery: into its pool with the pipes ([`emerge_pool`]), else [`emerge`]
@@ -2898,11 +2912,7 @@ fn emerge_pool(w: &mut World, (x, y, z): (u32, u32, u32), want: f64, cols: &mut 
     }
     w.ensure_void_runs();
     begin(w);
-    let grid = cubarium_rules::water::Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let (plane, words) = (grid.plane(), grid.mask_words());
     let col = z as usize * grid.width + x as usize;
     let Some(masks) = w.wet.columns() else {
@@ -2992,6 +3002,10 @@ pub fn reentry(w: &mut World) {
 
 /// What [`reentry`] delivers over `frac` of a tick, booked; the volume, m³.
 fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    reentry_deliver(w, frac, cols, &mut spring_emerge)
+}
+
+fn reentry_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     {
         if w.config.reentry_m3_per_s <= 0.0 {
             return 0.0;
@@ -3007,18 +3021,16 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
         // every drop of its own store. It stops at the floor the world set, so it cannot
         // pump the water table out from under the lake.
         if w.config.reentry_from_aquifer && w.config.core.enabled {
-            return core_pump(w, (x, y, z), frac, cols);
+            return core_pump(w, (x, y, z), frac, cols, deliver);
         }
         if w.config.reentry_from_aquifer {
-            let floor = w
-                .config
-                .aquifer_volume_for_head(w.config.reentry_floor_head_m);
+            let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
             let spare = w.aquifer_m3 - floor;
             if spare <= 0.0 {
                 return 0.0;
             }
             let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
-            let got = spring_emerge(w, (x, y, z), want, cols);
+            let got = deliver(w, (x, y, z), want, cols);
             w.aquifer_m3 -= got;
             return got;
         }
@@ -3031,7 +3043,7 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
             return 0.0;
         }
         let want = (stream_m3_per_s(w) * w.water_dt() * frac).min(spare);
-        let got = spring_emerge(w, (x, y, z), want, cols);
+        let got = deliver(w, (x, y, z), want, cols);
         if got > 0.0 {
             w.atmosphere_m3 -= got;
             w.ledger.atmosphere_out += got;
@@ -3054,7 +3066,7 @@ fn reentry_volume(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
 ///
 /// `frac` of a tick's seep and pump (PIPES: every substep's share, delivered over the
 /// spring's pool by [`spring_emerge`]); what the pump placed, m³.
-fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usize>) -> f64 {
+fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let dt = w.water_dt() * frac;
@@ -3073,23 +3085,76 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     }
 
     // The pump.
-    let swollen = stream_m3_per_s(w);
-    let rate = if season {
-        core.dry_pump_share * swollen
-    } else {
-        let over = w.reservoir_m3 - set;
-        let band = core.surge_band_s * base;
-        let surge = if over > 0.0 && band > 0.0 { (over / band).min(1.0) } else if over > 0.0 { 1.0 } else { 0.0 };
-        swollen + core.surge_per_pump * base * surge
-    };
+    let rate = core_pump_rate(w);
     let want = (rate * dt).min(w.reservoir_m3);
     if !(want > 0.0) {
         return 0.0;
     }
-    let got = spring_emerge(w, cell, want, cols);
+    let got = deliver(w, cell, want, cols);
     w.reservoir_m3 -= got;
     w.ledger.core_pumped += got;
     got
+}
+
+/// The Core's instantaneous pump rate, shared by live delivery and the geometric pour.
+fn core_pump_rate(w: &World) -> f64 {
+    let core = w.config.core;
+    let base = w.config.reentry_m3_per_s;
+    let swollen = stream_m3_per_s(w);
+    if w.config.climate.in_dry_season(&w.config.day, w.tick) {
+        core.dry_pump_share * swollen
+    } else {
+        let over = w.reservoir_m3 - core.reservoir_set_s * base;
+        let band = core.surge_band_s * base;
+        let surge = if over > 0.0 && band > 0.0 { (over / band).min(1.0) } else if over > 0.0 { 1.0 } else { 0.0 };
+        swollen + core.surge_per_pump * base * surge
+    }
+}
+
+/// Charge a geometric founding course with the spring's own supply over `seconds`.
+/// No clock or water phase is stepped. The ordinary delivery functions keep their source,
+/// floor, Core and ledger rules; only the destination is the caller's course.
+pub(crate) fn founding_stream_take(w: &mut World, seconds: f64, budget: f64) -> f64 {
+    let mut left = budget;
+    let mut collect = |_: &mut World, _: (u32, u32, u32), want: f64, _: &mut Vec<usize>| {
+        let got = want.min(left.max(0.0));
+        left -= got;
+        got
+    };
+    let frac = seconds / w.water_dt();
+    let mut cols = Vec::new();
+    let seep = aquifer_seep_deliver(w, frac, &mut cols, &mut collect);
+    seep + reentry_deliver(w, frac, &mut cols, &mut collect)
+}
+
+/// Instantaneous source rate used to size the founded course. Availability and all actual
+/// withdrawals are checked by `founding_stream_take` (a thin source scales the course).
+pub(crate) fn founding_stream_rate(w: &World) -> f64 {
+    let Some((_, y, z)) = w.spring_cell else {
+        return 0.0;
+    };
+    if y >= w.config.height || z >= w.config.depth {
+        return 0.0;
+    }
+    let c = &w.config;
+    let seep = c.spring_k_m2_per_s.max(0.0) * (c.aquifer_head_m(w.aquifer_m3) - f64::from(y) * c.voxel_m).max(0.0);
+    let reentry = if c.reentry_from_aquifer {
+        let floor = c.aquifer_volume_for_head(c.reentry_floor_head_m);
+        if w.aquifer_m3 > floor || (c.core.enabled && w.reservoir_m3 > 0.0) {
+            if c.core.enabled {
+                core_pump_rate(w)
+            } else {
+                stream_m3_per_s(w)
+            }
+        } else {
+            0.0
+        }
+    } else if c.closed_water_budget && w.atmosphere_m3 > w.stream_floor_m3() {
+        stream_m3_per_s(w)
+    } else {
+        0.0
+    };
+    seep + reentry.max(0.0)
 }
 
 /// The stream's asked-for flow: [`crate::Config::reentry_m3_per_s`] swollen by the storm
@@ -3196,11 +3261,7 @@ pub fn outlet(w: &mut World) {
                 at(i + plane),
                 at(c.index(x as i64 - 1, y, z)),
                 at(c.index(x as i64 + 1, y, z)),
-                if z + 1 < c.depth {
-                    at(c.index(x as i64, y, z + 1))
-                } else {
-                    0.0
-                },
+                c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
             );
         }
         // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
@@ -3271,6 +3332,18 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
             let got = add_free(world, i, volume_m3);
             world.ledger.user_in += got;
             got
+        }
+        Command::RemoveWater { x, y, z, volume_m3 } => {
+            if !volume_m3.is_finite() || volume_m3 < 0.0 {
+                return 0.0;
+            }
+            if y >= world.config.height || z >= world.config.depth {
+                return 0.0;
+            }
+            let i = world.config.index(x, y, z);
+            let got = take_free(world, i, volume_m3);
+            world.ledger.user_in -= got;
+            -got
         }
         Command::WithdrawPore { x, y, z, volume_m3 } => {
             if !volume_m3.is_finite() || volume_m3 < 0.0 {
@@ -3409,7 +3482,9 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     w.soil.column_water(&mats, soil_col, &mut rows);
     let held = free_m3(w, i) + rows[y];
     rows[y] = 0.0;
-    w.material[i] = material;
+    if w.material[i] != material {
+        std::sync::Arc::make_mut(&mut w.material)[i] = material;
+    }
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
     w.free[i] = 0.0;
@@ -3481,14 +3556,17 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
 /// share; a cell with no room takes nothing and its share goes back to the others at
 /// that same distance; only once a whole shell is full does the next shell get anything.
 /// Equal shares are the tie rule — nothing here depends on index order.
+///
+/// The cells it has reached are kept in a set of their own (WET-STROKE): the search usually
+/// ends within a shell or two, and a mark per world cell cost a whole-world allocation —
+/// 33.5 MB at 512 × 128 × 512 — for every cell an edit spilled from.
 fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
     let c = w.config.clone();
-    let mut seen = vec![false; c.cells()];
-    seen[from] = true;
+    let mut seen: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+    seen.insert(from);
     let mut shell: Vec<usize> = Vec::new();
     for nb in neighbours(&c, from).into_iter().flatten() {
-        if !seen[nb] && !w.material[nb].is_solid() {
-            seen[nb] = true;
+        if !w.material[nb].is_solid() && seen.insert(nb) {
             shell.push(nb);
         }
     }
@@ -3513,8 +3591,7 @@ fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
         let mut next: Vec<usize> = Vec::new();
         for &i in &shell {
             for nb in neighbours(&c, i).into_iter().flatten() {
-                if !seen[nb] && !w.material[nb].is_solid() {
-                    seen[nb] = true;
+                if !w.material[nb].is_solid() && seen.insert(nb) {
                     next.push(nb);
                 }
             }
@@ -3530,15 +3607,11 @@ fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
 #[cfg(any(test, feature = "profile"))]
 pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
     use cubarium_rules::water::{
-        Field, Grid, Params, Stride, column_drive_pass, column_edges, column_heads_words,
+        Field, Params, Stride, column_drive_pass, column_edges, column_heads_words,
     };
     begin(w);
     w.ensure_void_runs();
-    let grid = Grid {
-        width: w.config.width as usize,
-        depth: w.config.depth as usize,
-        height: w.config.height as usize,
-    };
+    let grid = w.config.water_grid();
     let (n, plane) = (grid.cells(), grid.plane());
     let wet = w.wet.columns().expect("row masks").to_vec();
     let words = grid.mask_words();
@@ -4470,6 +4543,7 @@ mod exchange_geometry_tests {
                 width: 1,
                 depth: 1,
                 height: height as usize,
+                wrap_z: false,
             };
             let mut expected_mask = vec![0u128; grid.mask_words()];
             for y in 0..height as usize {
@@ -4553,6 +4627,7 @@ mod exchange_geometry_tests {
             width: 1,
             depth: 1,
             height: 8,
+            wrap_z: false,
         };
         let found = cubarium_rules::water::column_heads(grid, 0, wet, &w.free, |i, h| {
             masked[i] = h;
@@ -4648,7 +4723,7 @@ mod exchange_geometry_tests {
     fn assert_offer_paths_match(w: &World, y: usize, q: f64) {
         let height = w.config.height as usize;
         let mut reference = Scratch::default();
-        reference.ensure(height, 1, 1, 1);
+        reference.ensure(height, 1, cubarium_rules::wrap::Wrap::ring(1, 1));
         scan_column(
             &w.free,
             1,
@@ -4674,6 +4749,7 @@ mod exchange_geometry_tests {
                 width: 1,
                 depth: 1,
                 height,
+                wrap_z: false,
             },
             layout: cubarium_rules::water::Stride(height.div_ceil(MASK_ROWS)),
             free: &w.free,

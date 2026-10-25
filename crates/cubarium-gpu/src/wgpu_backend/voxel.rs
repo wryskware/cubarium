@@ -29,8 +29,26 @@ struct Plane {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
+/// **The staging store** (UPLOAD-RING): what the next frame uploads, written by a pack and
+/// copied into the frame's mapped ring slot when the frame is recorded. One store serves both
+/// ring buffers ([`StagingRing`]): a frame is only ever recorded from the newest pack (a pack
+/// waiting goes into the waiting buffer, and a displaced frame is recorded again only when no
+/// pack came after it), and the GPU never reads the store, so no frame needs an older pack's
+/// bytes. What stays per buffer is small: what it carries ([`Carried`]), its pose and curve
+/// tables, its plant list.
+///
+/// `voxels` holds what the pack carries up — the owed bricks, or the whole volume on a full
+/// upload — and gives a whole volume's room back once nothing can record it again. The roof
+/// and sky planes are whole: they are the slow planes' copy ([`SlowPlanes`], keyed as one
+/// buffer), written only where their keys move, and what a displaced frame's planes go up
+/// from again.
+///
+/// `held` (UPLOAD-RING-2) is the pack a recorded, unretired frame carries once a newer pack
+/// took `voxels` (swapped, not copied): if that frame is dropped, its bricks join the waiting
+/// pack ([`carry_displaced`]); once it retires its bytes go.
 struct Staging {
     voxels: Vec<VoxelTexel>,
+    held: Vec<VoxelTexel>,
     roof: Vec<u8>,
     styles: Vec<VoxelStyle>,
     glyphs: Vec<u8>,
@@ -52,6 +70,13 @@ pub struct VoxelRenderer {
     timing: super::timing::Timing,
     params: VoxelParams,
     raster: Plane,
+    /// False until a fixed-view draw needs its attachments. ABI stand-ins are one texel.
+    strip_ready: bool,
+    walk_diag: Option<super::walk_diag::WalkDiag>,
+    /// WALK-SKIP: the volume's column heights, kept on the GPU, and whether the walk starts
+    /// past the empty air they bound (`[render] walk_skip`; the picture is the same either way).
+    walk_skip: super::walk_skip::WalkSkip,
+    walk_skip_on: bool,
     backdrop: Plane,
     dummy_colour: Plane,
     dummy_depth: Plane,
@@ -75,12 +100,21 @@ pub struct VoxelRenderer {
     linear: wgpu::Sampler,
     present: HashMap<wgpu::TextureFormat, PresentPass>,
     present_frames: std::collections::VecDeque<Option<wgpu::TextureFormat>>,
-    staging: Vec<Staging>,
+    staging: Staging,
+    /// The ring buffer whose pack left a whole volume in `staging.voxels`, while it does.
+    staging_whole: Option<usize>,
+    /// UPLOAD-RING-2: the ring buffer whose pack `staging.voxels` holds, and the one whose
+    /// pack `staging.held` holds while a recorded frame still carries it.
+    store_of: Option<usize>,
+    held_of: Option<usize>,
     ring: StagingRing,
     slow: SlowPlanes,
     owed: BrickOwed,
     carried: Vec<Carried>,
     last_upload: usize,
+    /// UPLOAD-RING: the CPU ms the last recorded frame spent writing its uploads
+    /// (from taking its ring slot to handing the copies to the encoder).
+    last_upload_ms: f64,
     upload_totals: (u64, u64),
     frame_uploads: Vec<(u64, u64)>,
     dirty: bool,
@@ -421,6 +455,26 @@ impl VoxelRenderer {
         self.ring.for_pack().is_some()
     }
 
+    /// **WALK-SKIP** (`[render] walk_skip`): start each pixel's walk past the empty air in
+    /// front of the first cell its ray can meet, or at slab 0. The same picture either way;
+    /// only the walk's cost differs. `CUBARIUM_WALK_SKIP=0|1` wins over this (diagnostics).
+    pub fn set_walk_skip(&mut self, on: bool) {
+        let on = super::walk_skip::env_override().unwrap_or(on);
+        if self.walk_skip_on != on {
+            self.walk_skip_on = on;
+            self.raster_current = false;
+        }
+    }
+
+    pub fn walk_skip(&self) -> bool {
+        self.walk_skip_on
+    }
+
+    /// The skip map as the GPU holds it (tests and diagnostics; waits for the device).
+    pub fn read_walk_skip_map(&self, gpu: &Gpu) -> Result<Vec<u32>> {
+        self.walk_skip.read_map(gpu)
+    }
+
     /// RC-GODOT: while on, a recorded frame carries the world's uploads and draws nothing
     /// (no sky, walk, plants, figures, weather or bloom): what the free camera's render core
     /// needs to stay current. Turning it off redraws the walk's raster on the next frame.
@@ -435,6 +489,19 @@ impl VoxelRenderer {
         self.timing.retire();
         self.present_frames.pop_front();
         if let Some(frame) = self.ring.retire() {
+            // A whole volume nothing can record again (its frame ran, and no pack is
+            // waiting to be recorded from the store) gives its room back.
+            if frame.staging.is_some()
+                && frame.staging == self.staging_whole
+                && !self.ring.for_pack_waiting()
+            {
+                self.staging.voxels = Vec::new();
+                self.staging_whole = None;
+            }
+            // Nothing can drop this frame any more: the pack it carried need not be held.
+            if frame.staging.is_some() && frame.staging == self.held_of {
+                self.release_held();
+            }
             self.uploads.retire();
             self.figures.retired(frame.slot);
             if self.plant_recorded[frame.slot] {
@@ -454,6 +521,8 @@ impl VoxelRenderer {
     /// never reach the GPU, because recording cleared the dirty flag.
     pub fn discard_frame(&mut self) {
         self.timing.discard();
+        // Its map pass never ran, nor perhaps its copies: rebuild the whole map next frame.
+        self.walk_skip.invalidate();
         if let Some(Some(format)) = self.present_frames.pop_back() {
             if let Some(p) = self.present.get(&format) {
                 p.discarded();
@@ -485,8 +554,24 @@ impl VoxelRenderer {
             self.dirty = true;
             // Its slow planes never reached the images either, nor its bricks.
             self.slow.forget_images();
-            self.owed
-                .returned(&self.carried[frame.staging.expect("checked above")]);
+            let i = frame.staging.expect("checked above");
+            self.owed.returned(&self.carried[i]);
+            // A newer pack waits (the dropped frame's pack is held, not in the store): the
+            // next frame carries the dropped frame's bricks too, from the pack that wrote them.
+            if self.held_of == Some(i) {
+                if let Some(j) = self.ring.waiting() {
+                    let p = self.params;
+                    let (held, carried) = (&mut self.staging.held, &mut self.carried);
+                    let displaced = carried[i].clone();
+                    carry_displaced(held, &displaced, &mut self.staging.voxels, &mut carried[j], p.width, p.height, p.depth);
+                    if self.carried[j].full {
+                        self.staging_whole = Some(j);
+                    }
+                    let (copy, boxes) = self.slow.would_upload_regions(STORE);
+                    self.last_upload = image_upload_bytes(&p, &self.carried[j], copy, &boxes);
+                }
+                self.release_held();
+            }
             // Its upload never ran, so the raster is not what that frame would have made
             // it: the next frame must draw the world again.
             self.raster_current = false;
@@ -496,6 +581,12 @@ impl VoxelRenderer {
     /// What the last pack will upload when its frame runs, bytes.
     pub fn last_upload_bytes(&self) -> usize {
         self.last_upload
+    }
+
+    /// UPLOAD-RING: the CPU ms the last recorded frame spent writing its uploads into
+    /// mapped memory (diagnostics).
+    pub fn last_upload_ms(&self) -> f64 {
+        self.last_upload_ms
     }
 
     /// Cumulative image-upload bytes and staged batches recorded for submission.
@@ -556,6 +647,11 @@ impl VoxelRenderer {
     pub fn figure_atlas_stats(&self) -> crate::figures::FigureAtlasStats {
         self.figures.atlas_stats()
     }
+
+    /// The latest fixed-walk step diagnostic sample when `CUBARIUM_WALK_DIAG=1`.
+    pub fn walk_diag_sample(&self) -> Option<super::walk_diag::WalkDiagSample> {
+        self.walk_diag.as_ref().and_then(|d| d.latest())
+    }
 }
 impl VoxelRenderer {
     pub fn new(gpu: &Gpu, params: VoxelParams, textures: &VoxelTextures) -> Result<Self> {
@@ -581,7 +677,21 @@ impl VoxelRenderer {
         pipelines: Pipelines,
     ) -> Result<Self> {
         gpu.validated("voxel renderer construction", || {
-            Self::build_with_pipelines(gpu, params, textures, pipelines)
+            Self::build_with_pipelines(gpu, params, textures, pipelines, true)
+        })
+    }
+
+    /// World uploads and life data for a free-only host. The shared world ABI needs valid
+    /// image bindings, so unused strip attachments start at one texel. A fixed-view record
+    /// materializes them without changing the volumes, model buffers or staging state.
+    pub fn with_deferred_strip(
+        gpu: &Gpu,
+        params: VoxelParams,
+        textures: &VoxelTextures,
+        pipelines: Pipelines,
+    ) -> Result<Self> {
+        gpu.validated("voxel upload renderer construction", || {
+            Self::build_with_pipelines(gpu, params, textures, pipelines, false)
         })
     }
 
@@ -590,6 +700,7 @@ impl VoxelRenderer {
         params: VoxelParams,
         textures: &VoxelTextures,
         pipelines: Pipelines,
+        strip: bool,
     ) -> Result<Self> {
         gpu.check_alive()?;
         params.validate()?;
@@ -611,11 +722,15 @@ impl VoxelRenderer {
         let p = &params;
         let raster_size = (p.raster_w, p.raster_h);
         let volume = (p.width, p.height, p.depth);
+        let target_size = if strip { (p.raster_w, p.raster_h, 1) } else { (1, 1, 1) };
         let raster_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let walk_diag = super::shader::walk_diag_enabled().then(|| {
+            super::walk_diag::WalkDiag::new(gpu, if strip { raster_size } else { (1, 1) })
+        });
         let raster = plane(
             gpu,
             "voxel raster",
-            (p.raster_w, p.raster_h, 1),
+            target_size,
             wgpu::TextureDimension::D2,
             raster_format,
             true,
@@ -624,7 +739,7 @@ impl VoxelRenderer {
             gpu,
             "sky backdrop",
             if p.lit {
-                (p.raster_w, p.raster_h, 1)
+                target_size
             } else {
                 (1, 1, 1)
             },
@@ -701,7 +816,7 @@ impl VoxelRenderer {
             "canopy",
             (cw, ch, 1),
             wgpu::TextureDimension::D2,
-            wgpu::TextureFormat::Rgba8Uint,
+            wgpu::TextureFormat::Rgba16Uint,
         );
         add(
             "glow",
@@ -793,6 +908,8 @@ impl VoxelRenderer {
             .create_sampler(&wgpu::SamplerDescriptor::default());
         let linear = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
+            // WRAP-RENDER: a torus's glow volume wraps in z as the ring's does in x.
+            address_mode_w: if p.wrap_z { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge },
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -803,16 +920,17 @@ impl VoxelRenderer {
         }
         spec.0[10] = p.plants.is_some();
         spec.0[11] = true;
-        let bloom = p.lit.then(|| Bloom::new(gpu, p)).transpose()?;
+        let bloom = (strip && p.lit).then(|| Bloom::new(gpu, p)).transpose()?;
         let mut figures = Figures::new(
             gpu,
             &world_layout,
             raster_size,
             volume,
             raster_format,
-            bloom.as_ref().map(|_| raster_format),
+            p.lit.then_some(raster_format),
             p.lit,
             spec,
+            strip,
         )?;
         // Stamped plants use the walk's depth directly; model plants replace
         // this input below. Establish it even when there is no model-plant pass.
@@ -826,24 +944,28 @@ impl VoxelRenderer {
                     raster_size,
                     volume,
                     raster_format,
-                    bloom.as_ref().map(|_| raster_format),
+                    p.lit.then_some(raster_format),
                     p.lit,
                     spec,
                     motion,
                     &figures.walk_depth.view,
                     STAGING_RING,
+                    strip,
                 )?;
                 figures.set_occluder(gpu, &plants.occluder.view);
                 Some(plants)
             }
             None => None,
         };
+        let walk_skip = super::walk_skip::WalkSkip::new(gpu, &world[0].view, volume);
+        // The walk's passes (its variants, the sky, the weather: one module) read the skip
+        // map in group 1; every other pass keeps the world group alone.
         let layout = gpu.cached_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world passes"),
-            bind_group_layouts: &[Some(&world_layout)],
+            bind_group_layouts: &[Some(&world_layout), Some(walk_skip.layout())],
             immediate_size: 0,
         });
-        let targets = if p.lit {
+        let mut targets = if p.lit {
             vec![
                 Some(raster_format),
                 Some(raster_format),
@@ -856,6 +978,9 @@ impl VoxelRenderer {
                 Some(wgpu::TextureFormat::R32Float),
             ]
         };
+        if walk_diag.is_some() {
+            targets.push(Some(wgpu::TextureFormat::Rg32Uint));
+        }
         let (walk, sky_pipeline, weather_pipeline) = std::thread::scope(|scope| -> Result<_> {
             let all = pipelines == Pipelines::All;
             let jobs: Vec<_> = (0..8)
@@ -931,17 +1056,16 @@ impl VoxelRenderer {
             };
             Ok((walk, sky, weather))
         })?;
-        let staging = (0..STAGING_RING)
-            .map(|_| Staging {
-                voxels: vec![VoxelTexel::default(); p.voxel_count()],
-                roof: vec![0; p.voxel_count()],
-                styles: vec![VoxelStyle::default(); MAX_STYLES],
-                glyphs: vec![0; p.glyph_bytes()],
-                sky: vec![0; p.sky_bytes()],
-                canopy: vec![0; p.canopy_bytes()],
-                glow: vec![0; p.glow_bytes()],
-            })
-            .collect();
+        let staging = Staging {
+            voxels: Vec::new(),
+            held: Vec::new(),
+            roof: vec![0; p.voxel_count()],
+            styles: vec![VoxelStyle::default(); MAX_STYLES],
+            glyphs: vec![0; p.glyph_bytes()],
+            sky: vec![0; p.sky_bytes()],
+            canopy: vec![0; p.canopy_bytes()],
+            glow: vec![0; p.glow_bytes()],
+        };
         let uniform_stride =
             (std::mem::size_of::<VoxelUniforms>() as u64).div_ceil(u64::from(
                 gpu.device.limits().min_uniform_buffer_offset_alignment,
@@ -962,26 +1086,7 @@ impl VoxelRenderer {
                 )
             })
             .collect();
-        let (bw, bh, bd) = brick_dims(p.width, p.height, p.depth);
-        let brick_capacity = u64::from(bw * bh * bd).div_ceil(4) * u64::from(BRICK * BRICK * 256);
-        let full_capacity = upload::texture_bytes(extent(volume), 4);
-        let upload_capacity = full_capacity.max(brick_capacity)
-            + world
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !matches!(i, 0 | 4 | 5))
-                .map(|(_, t)| {
-                    upload::texture_bytes(
-                        t.texture.size(),
-                        t.texture.format().block_copy_size(None).unwrap(),
-                    )
-                })
-                .sum::<u64>()
-            + upload::texture_bytes(extent(volume), 2)
-            + super::geometry::upload_capacity()
-            + (EMIT_TABLE * 16) as u64
-            + uniform_stride
-            + 4096;
+        let upload_capacity = ring_slot_bytes(&p, &world, uniform_stride);
         let uploads = UploadRing::new(gpu, upload_capacity, STAGING_RING);
         let mut renderer = Self {
             device_id: gpu.id(),
@@ -997,6 +1102,10 @@ impl VoxelRenderer {
             timing: Default::default(),
             params,
             raster,
+            strip_ready: strip,
+            walk_diag,
+            walk_skip,
+            walk_skip_on: super::walk_skip::env_override().unwrap_or(true),
             backdrop,
             dummy_colour,
             dummy_depth,
@@ -1019,11 +1128,16 @@ impl VoxelRenderer {
             present: HashMap::new(),
             present_frames: Default::default(),
             staging,
+            staging_whole: None,
+            store_of: None,
+            held_of: None,
             ring: StagingRing::new(STAGING_RING),
-            slow: SlowPlanes::new(STAGING_RING),
+            // One store holds the slow planes for both buffers ([`Staging`]).
+            slow: SlowPlanes::new(1),
             owed: BrickOwed::new(p.width, p.height, p.depth),
             carried: vec![Carried::default(); STAGING_RING],
             last_upload: 0,
+            last_upload_ms: 0.0,
             upload_totals: (0, 0),
             frame_uploads: vec![(0, 0); STAGING_RING],
             dirty: false,
@@ -1064,6 +1178,40 @@ impl VoxelRenderer {
         gpu.check_alive()?;
         Ok(renderer)
     }
+    /// A tool may still request the fixed view after a free-only construction.
+    pub fn ensure_strip_targets(&mut self, gpu: &Gpu) -> Result<()> {
+        if self.strip_ready {
+            return Ok(());
+        }
+        let p = &self.params;
+        let size = (p.raster_w, p.raster_h, 1);
+        // Build the fallible bloom before replacing any shared bindings.
+        let bloom = p.lit.then(|| Bloom::new(gpu, p)).transpose()?;
+        self.raster = plane(
+            gpu, "voxel raster", size, wgpu::TextureDimension::D2,
+            wgpu::TextureFormat::Rgba8UnormSrgb, true,
+        );
+        self.backdrop = plane(
+            gpu, "sky backdrop", if p.lit { size } else { (1, 1, 1) },
+            wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba16Float, true,
+        );
+        self.walk_diag = super::shader::walk_diag_enabled()
+            .then(|| super::walk_diag::WalkDiag::new(gpu, (p.raster_w, p.raster_h)));
+        self.bloom = bloom;
+        self.figures.build_strip_targets(gpu);
+        let walk_depth = self.figures.walk_depth.view.clone();
+        self.figures.set_occluder(gpu, &walk_depth);
+        if let Some(plants) = &mut self.plants {
+            plants.build_strip_targets(gpu, &walk_depth);
+            self.figures.set_occluder(gpu, &plants.occluder.view);
+        }
+        self.world_groups = (0..STAGING_RING)
+            .map(|slot| self.make_world_groups(gpu, slot)).collect();
+        self.strip_ready = true;
+        self.raster_current = false;
+        Ok(())
+    }
+
     fn make_world_groups(&self, gpu: &Gpu, slot: usize) -> [wgpu::BindGroup; 6] {
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -1210,6 +1358,14 @@ impl VoxelRenderer {
     pub fn upload_segments(&self) -> usize {
         self.uploads.segments()
     }
+    /// UPLOAD-RING: one ring slot's mapped bytes.
+    pub fn upload_slot_bytes(&self) -> u64 {
+        self.uploads.slot_bytes()
+    }
+    /// UPLOAD-RING: the one-shot buffers frames have taken past their ring slots.
+    pub fn upload_spills(&self) -> super::upload::Spilled {
+        self.uploads.spilled()
+    }
     pub fn params(&self) -> VoxelParams {
         self.params
     }
@@ -1223,8 +1379,19 @@ impl VoxelRenderer {
         let Some(into) = self.ring.for_pack() else {
             return false;
         };
-        let (write, regions) = self.slow.pack_regions(into, keys);
-        let b = &mut self.staging[into];
+        // UPLOAD-RING-2: the store holds a pack a recorded frame carries, and that frame may
+        // still be dropped: hold its bytes (a swap, no copy) until it retires.
+        if let Some(j) = self.store_of
+            && j != into
+            && self.ring.read_by_frame(j)
+        {
+            debug_assert!(self.held_of.is_none(), "one held pack: both buffers are never read and packed at once");
+            std::mem::swap(&mut self.staging.voxels, &mut self.staging.held);
+            self.held_of = Some(j);
+        }
+        self.store_of = Some(into);
+        let (write, regions) = self.slow.pack_regions(STORE, keys);
+        let b = &mut self.staging;
         self.pose_tables[into] = PoseTable::EMPTY;
         self.emit_curve_tables[into].fill(0);
         self.carried[into] = Carried::default();
@@ -1246,8 +1413,22 @@ impl VoxelRenderer {
             carried: &mut self.carried[into],
             styles_key: &mut styles_key,
         });
-        self.slow.restamp(into, PLANE_STYLES, styles_key);
-        let (copy, boxes) = self.slow.would_upload_regions(into);
+        self.slow.restamp(STORE, PLANE_STYLES, styles_key);
+        let (copy, boxes) = self.slow.would_upload_regions(STORE);
+        let v = &mut self.staging.voxels;
+        if self.carried[into].full {
+            self.staging_whole = Some(into);
+        } else {
+            self.staging_whole = None;
+            // A whole volume's room, once a pack carries bricks again.
+            if v.capacity() > 4 * v.len().max(STAGING_KEEP) {
+                v.shrink_to(2 * v.len().max(STAGING_KEEP));
+            }
+        }
+        if self.carried[into].full {
+            // A whole newer pack leaves a dropped frame nothing to add.
+            self.release_held();
+        }
         self.last_upload = image_upload_bytes(&self.params, &self.carried[into], copy, &boxes);
         self.ring.packed(into);
         self.dirty = true;
@@ -1256,6 +1437,52 @@ impl VoxelRenderer {
         self.version += 1;
         true
     }
+}
+impl VoxelRenderer {
+    /// UPLOAD-RING-2: the held pack's bytes go; a brick store's room stays for the next swap,
+    /// a whole volume's goes back.
+    fn release_held(&mut self) {
+        self.held_of = None;
+        let h = &mut self.staging.held;
+        h.clear();
+        if h.capacity() > 2 * STAGING_KEEP {
+            *h = Vec::new();
+        }
+    }
+}
+/// The [`SlowPlanes`] buffer the one staging store is ([`Staging`]).
+const STORE: usize = 0;
+/// Texels of brick room the staging store keeps however few bricks a pack carries: 4 MiB.
+const STAGING_KEEP: usize = 1 << 20;
+/// UPLOAD-RING: a ring slot holds this share of the volume's bricks (packed tight,
+/// [`super::upload::Upload::bricks`]) and of each one-byte volume plane's texels (the roof's
+/// and the sky's changed boxes). More than that in one frame — past a quarter of the bricks a
+/// pack carries the whole volume anyway — goes through one-shot buffers.
+const RING_SHARE: u64 = 16;
+
+/// One ring slot's bytes (UPLOAD-RING): what a frame usually uploads.
+/// - a sixteenth of the volume's bricks, and of the roof's and the sky's texels;
+/// - the small planes whole: styles, glyphs, canopy and glow;
+/// - the figures' and plants' geometry, the emitter table and the uniform block.
+///
+/// Not the whole volume, the whole roof or sky, nor the sun visibility volume: a frame that
+/// carries one of those (the first frame, a load, a resize, a terrain change the notes cannot
+/// box, a sun bake) takes one-shot buffers past its slot ([`super::upload::UploadRing`]).
+fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64) -> u64 {
+    let (bw, bh, bd) = brick_dims(p.width, p.height, p.depth);
+    let bricks = u64::from(bw * bh * bd).div_ceil(RING_SHARE);
+    let plane = |i: usize| {
+        let t = &world[i].texture;
+        upload::texture_bytes(t.size(), t.format().block_copy_size(None).unwrap())
+    };
+    upload::bricks_bytes(bricks, BRICK, 4)
+        + (plane(1) + if p.lit { plane(6) } else { 0 }).div_ceil(RING_SHARE)
+        + [2, 3, 7, 8].into_iter().map(plane).sum::<u64>()
+        + super::geometry::upload_capacity()
+        + (EMIT_TABLE * 16) as u64
+        + uniform_stride
+        + super::walk_skip::WalkSkip::list_bytes((p.width, p.height, p.depth))
+        + 4096
 }
 fn extent(size: (u32, u32, u32)) -> wgpu::Extent3d {
     wgpu::Extent3d {
@@ -1301,16 +1528,25 @@ fn fullscreen(
         label: Some("fullscreen"),
         source: wgpu::ShaderSource::Wgsl(Shader::Fullscreen.runtime_source().into()),
     });
-    let source = shader.runtime_source();
-    let owned_constants = shader.runtime_constants(spec)?;
+    // WGPU-WALK-GAP diagnostic: an offline-optimised module in place of the WGSL, when one
+    // is supplied (`shader::spirv_override`); it has no overrides left to set.
+    // SHADER-INLINE: an inlined module is specialised already and sets no constants either.
+    let spirv = super::shader::spirv_override(shader, spec);
+    let (fragment, set_constants) = match spirv {
+        Some(words) => (
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(shader.name()),
+                source: wgpu::ShaderSource::SpirV(words.into()),
+            }),
+            false,
+        ),
+        None => gpu.fragment_module(shader, spec),
+    };
+    let owned_constants = if set_constants { shader.runtime_constants(spec)? } else { Vec::new() };
     let constants: Vec<_> = owned_constants
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
-    let fragment = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(shader.name()),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     let targets: Vec<_> = formats
         .iter()
         .map(|&format| {
@@ -1374,6 +1610,9 @@ impl VoxelRenderer {
             "renderer is at frame capacity"
         );
         ensure!(self.staged, "VoxelRenderer::record before first stage");
+        if !self.upload_only {
+            self.ensure_strip_targets(gpu)?;
+        }
         let timing = self.timing.begin(gpu, 12);
         if let Some(t) = &timing {
             t.stamp(encoder, 0);
@@ -1386,13 +1625,14 @@ impl VoxelRenderer {
         self.plant_recorded[frame.slot] = false;
         self.frame_uploads[frame.slot] = (0, 0);
         self.present_frames.push_back(None);
+        let upload_started = std::time::Instant::now();
         let mut writer = self.uploads.begin(gpu, frame.slot)?;
         let upload = self.dirty && frame.staging.is_some();
         self.dirty = false;
         // Which of the roof and the atlas this upload carries: only the ones the images
         // do not already hold.
         let (slow, boxes) = match frame.staging {
-            Some(i) if upload => self.slow.upload_regions(i),
+            Some(_) if upload => self.slow.upload_regions(STORE),
             _ => ([false; SLOW_PLANES], Default::default()),
         };
         if upload && let Some(i) = frame.staging {
@@ -1431,7 +1671,7 @@ impl VoxelRenderer {
         }
         block.vol[3] = self.sunvis.fade();
         block.view[0] = self.view_x;
-        block.camera = [self.view_y, self.projection_height as i32, 0, 0];
+        block.camera = [self.view_y, self.projection_height as i32, 0, i32::from(self.walk_skip_on)];
         if let Some(h) = &self.highlight {
             let (lo, hi, count, cells) = h.block(self.params.width);
             block.hi_min = lo;
@@ -1500,8 +1740,12 @@ impl VoxelRenderer {
         }
         if upload && redraw {
             let i = frame.staging.unwrap();
-            let b = &self.staging[i];
+            let b = &self.staging;
             let carried = &self.carried[i];
+            ensure!(
+                b.voxels.len() >= if carried.full { self.params.voxel_count() } else { carried.bricks.len() * BRICK_TEXELS },
+                "the staging store does not hold what its frame carries"
+            );
             if carried.full {
                 writer.texture(
                     encoder,
@@ -1513,25 +1757,27 @@ impl VoxelRenderer {
                 )?;
             } else {
                 let (bw, bh, _) = brick_dims(w, h, dd);
-                for (k, &brick) in carried.bricks.iter().enumerate() {
-                    let (x, y, z) = (
-                        (brick % bw) * BRICK,
-                        ((brick / bw) % bh) * BRICK,
-                        (brick / (bw * bh)) * BRICK,
-                    );
-                    let size = ((w - x).min(BRICK), (h - y).min(BRICK), (dd - z).min(BRICK));
-                    let slot = &b.voxels[k * BRICK_TEXELS..(k + 1) * BRICK_TEXELS];
-                    writer.texture_rows(
-                        encoder,
-                        &self.world[0].texture,
-                        wgpu::Origin3d { x, y, z },
-                        extent(size),
-                        4,
-                        bytemuck::cast_slice(slot),
-                        BRICK * 4,
-                        BRICK,
-                    )?;
-                }
+                let boxes: Vec<_> = carried
+                    .bricks
+                    .iter()
+                    .map(|&brick| {
+                        let (x, y, z) = (
+                            (brick % bw) * BRICK,
+                            ((brick / bw) % bh) * BRICK,
+                            (brick / (bw * bh)) * BRICK,
+                        );
+                        let size = ((w - x).min(BRICK), (h - y).min(BRICK), (dd - z).min(BRICK));
+                        (wgpu::Origin3d { x, y, z }, extent(size))
+                    })
+                    .collect();
+                writer.bricks(
+                    encoder,
+                    &self.world[0].texture,
+                    4,
+                    BRICK,
+                    &boxes,
+                    bytemuck::cast_slice(&b.voxels[..carried.bricks.len() * BRICK_TEXELS]),
+                )?;
             }
             let (cw, ch) = self.params.canopy_extent();
             let planes: [(bool, usize, (u32, u32, u32), u32, &[u8]); 6] = [
@@ -1559,7 +1805,7 @@ impl VoxelRenderer {
                     self.params.lit && slow[PLANE_CANOPY],
                     7,
                     (cw, ch, 1),
-                    4,
+                    8,
                     &b.canopy,
                 ),
                 (
@@ -1599,6 +1845,17 @@ impl VoxelRenderer {
                 }
             }
         }
+        // WALK-SKIP: the map follows the volume. A frame that writes the volume rebuilds the
+        // columns it wrote (all of them while the map is stale); an upload-only frame (the free
+        // camera's) leaves it stale for the next walking frame instead.
+        let written = (upload && redraw).then(|| frame.staging.map(|i| &self.carried[i])).flatten();
+        if self.upload_only {
+            if written.is_some() {
+                self.walk_skip.invalidate();
+            }
+        } else {
+            self.walk_skip.stage(&mut writer, encoder, written)?;
+        }
         if redraw {
             self.sunvis
                 .record_upload(&mut writer, encoder, frame.slot)?;
@@ -1625,6 +1882,10 @@ impl VoxelRenderer {
             self.emit_written[frame.slot] = self.emit_version;
         }
         writer.finish(encoder);
+        self.last_upload_ms = upload_started.elapsed().as_secs_f64() * 1e3;
+        if !draw {
+            self.walk_skip.record(encoder);
+        }
         let [
             world,
             sky_world,
@@ -1639,6 +1900,7 @@ impl VoxelRenderer {
                     encoder,
                     pipeline,
                     &sky_world,
+                    self.walk_skip.group(),
                     &[colour(&self.backdrop.view, true)],
                 );
             }
@@ -1646,6 +1908,8 @@ impl VoxelRenderer {
             if let Some(t) = &timing {
                 t.stamp(encoder, 8);
             }
+            // Its cost is the walk's (stamps 8 to 4).
+            self.walk_skip.record(encoder);
             let weather =
                 self.weather_pipeline.is_some() && weather_drawn(&self.look, &self.params);
             let plant_light = block.view[3] as u32 & EMIT_PLANTS != 0;
@@ -1655,11 +1919,17 @@ impl VoxelRenderer {
             let mut attachments = vec![colour(&self.raster.view, true)];
             attachments.push(emission.and_then(|v| colour(v, true)));
             attachments.push(colour(&self.figures.walk_depth.view, true));
+            if let Some(diag) = &self.walk_diag {
+                attachments.push(colour(&diag.view, true));
+            }
             let walk = self.walk[index]
                 .as_ref()
                 .or_else(|| self.walk[index & 2].as_ref())
                 .expect("plain walk exists for this depth mode");
-            draw_fullscreen(encoder, walk, &walk_world, &attachments);
+            draw_fullscreen(encoder, walk, &walk_world, self.walk_skip.group(), &attachments);
+            if let Some(diag) = &mut self.walk_diag {
+                diag.record(encoder, (self.view_x, self.view_y), self.params.s);
+            }
             if let Some(t) = &timing {
                 t.stamp(encoder, 4);
             }
@@ -1713,6 +1983,7 @@ impl VoxelRenderer {
                     encoder,
                     self.weather_pipeline.as_ref().unwrap(),
                     &world,
+                    self.walk_skip.group(),
                     &[colour(&self.raster.view, false)],
                 );
             }
@@ -1783,7 +2054,19 @@ impl VoxelRenderer {
         self.walk.clear();
         self.sky_pipeline = None;
         self.weather_pipeline = None;
-        self.staging.clear();
+        self.staging = Staging {
+            voxels: Vec::new(),
+            held: Vec::new(),
+            roof: Vec::new(),
+            styles: Vec::new(),
+            glyphs: Vec::new(),
+            sky: Vec::new(),
+            canopy: Vec::new(),
+            glow: Vec::new(),
+        };
+        self.staging_whole = None;
+        self.store_of = None;
+        self.held_of = None;
     }
 }
 fn colour(view: &wgpu::TextureView, clear: bool) -> Option<wgpu::RenderPassColorAttachment<'_>> {
@@ -1805,6 +2088,7 @@ fn draw_fullscreen(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     world: &wgpu::BindGroup,
+    skip: &wgpu::BindGroup,
     attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>],
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1815,6 +2099,7 @@ fn draw_fullscreen(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, world, &[0]);
+    pass.set_bind_group(1, skip, &[]);
     pass.draw(0..3, 0..1);
 }
 impl FrameSource for VoxelRenderer {
@@ -1874,6 +2159,17 @@ impl VoxelRenderer {
         let t = self.timing.stamps()?;
         Some(t[5].wrapping_sub(t[4]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6)
     }
+    /// APP-PERF-4K (a measurement only): the fixed view's sky and sun (slot 1 to 8), its
+    /// figures (7 to 5) and its bloom (11 to 2), from the last retired frame's stamps.
+    pub fn stage_gpu_ms(&self, gpu: &Gpu) -> Option<[f64; 3]> {
+        let t = self.timing.stamps()?;
+        let ns = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        Some([
+            t[8].wrapping_sub(t[1]) as f64 * ns,
+            t[5].wrapping_sub(t[7]) as f64 * ns,
+            t[2].wrapping_sub(t[11]) as f64 * ns,
+        ])
+    }
     pub fn weather_gpu_ms(&self, gpu: &Gpu) -> Option<f64> {
         let t = self.timing.stamps()?;
         Some(t[11].wrapping_sub(t[10]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6)
@@ -1884,7 +2180,7 @@ impl VoxelRenderer {
         Some((
             t[4].wrapping_sub(t[8]) as f64 * ns,
             if self.plants.is_some() {
-                (t[6].wrapping_sub(t[4]) + t[7].wrapping_sub(t[9])) as f64 * ns
+                t[6].wrapping_sub(t[4]).wrapping_add(t[7].wrapping_sub(t[9])) as f64 * ns
             } else {
                 0.0
             },
@@ -1897,6 +2193,16 @@ impl VoxelRenderer {
 #[path = "voxel_sky_planes_upload_tests.rs"]
 mod sky_planes_upload_tests;
 
+/// UPLOAD-RING: the one staging store and the frame-sized ring on a device.
+#[cfg(test)]
+#[path = "voxel_upload_ring_tests.rs"]
+mod upload_ring_tests;
+
+/// UPLOAD-RING-TESTS: independent tests of the ring and the one store on a device.
+#[cfg(test)]
+#[path = "voxel_upload_ring_indep_tests.rs"]
+mod upload_ring_indep_tests;
+
 impl VoxelRenderer {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
@@ -1907,7 +2213,6 @@ impl VoxelRenderer {
             &self.plant_recorded,
         );
         crate::memory::vec(visit, &format!("{path}.walk"), &self.walk);
-        crate::memory::vec(visit, &format!("{path}.staging"), &self.staging);
         crate::memory::vec(visit, &format!("{path}.carried"), &self.carried);
         crate::memory::vec(visit, &format!("{path}.frame_uploads"), &self.frame_uploads);
         crate::memory::vec(visit, &format!("{path}.pose_tables"), &self.pose_tables);
@@ -1939,9 +2244,8 @@ impl VoxelRenderer {
             .cpu_heap_bytes(&format!("{path}.uploads"), visit);
         self.figures
             .cpu_heap_bytes(&format!("{path}.figures"), visit);
-        for stage in &self.staging {
-            stage.cpu_heap_bytes(&format!("{path}.staging.items"), visit);
-        }
+        self.staging
+            .cpu_heap_bytes(&format!("{path}.staging"), visit);
         for c in &self.carried {
             c.cpu_heap_bytes(&format!("{path}.carried.items"), visit);
         }
@@ -1970,6 +2274,7 @@ impl Staging {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
         crate::memory::vec(visit, &format!("{path}.voxels"), &self.voxels);
+        crate::memory::vec(visit, &format!("{path}.held"), &self.held);
         crate::memory::vec(visit, &format!("{path}.roof"), &self.roof);
         crate::memory::vec(visit, &format!("{path}.styles"), &self.styles);
         crate::memory::vec(visit, &format!("{path}.glyphs"), &self.glyphs);
@@ -2005,6 +2310,11 @@ impl VoxelRenderer {
         }).sum();
         texture_bytes + self.uniforms.size()
             + self.emit_buffers.iter().map(wgpu::Buffer::size).sum::<u64>()
+            + self.walk_skip.bytes()
             + self.mapped_upload_bytes()
     }
 }
+
+#[cfg(test)]
+#[path = "strip_lazy_tests.rs"]
+mod strip_lazy_tests;

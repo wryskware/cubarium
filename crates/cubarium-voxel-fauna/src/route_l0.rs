@@ -47,6 +47,9 @@ pub(crate) const MAX_LINEAGES: usize = 16;
 pub(crate) struct Columns {
     width: u32,
     depth: u32,
+    /// WRAP-FAUNA: whether `z` wraps (a torus): the chunks of the first and last rows are
+    /// then neighbours across the seam, as the first and last columns' are across x.
+    wrap_z: bool,
     /// Chunks across the ring.
     nx: u32,
     /// Chunk `cz · nx + cx`; each behind an `Arc`, so a patched table (PATH-S3) shares the
@@ -114,7 +117,8 @@ impl ChunkCols {
 
 impl Columns {
     /// The table of the faces `ys(x, z)` gives for each column (ascending layers).
-    fn build(width: u32, depth: u32, mut ys: impl FnMut(u32, u32) -> Vec<u32>) -> Columns {
+    fn build(wrap: cubarium_voxel::Wrap, mut ys: impl FnMut(u32, u32) -> Vec<u32>) -> Columns {
+        let (width, depth) = (wrap.width, wrap.depth);
         let (nx, nz) = (width.div_ceil(CHUNK), depth.div_ceil(CHUNK));
         assert!(CHUNK * CHUNK <= u32::from(u16::MAX), "a chunk's columns fit a u16");
         let mut chunks = Vec::with_capacity((nx * nz) as usize);
@@ -123,7 +127,7 @@ impl Columns {
                 chunks.push(Arc::new(ChunkCols::build(width, depth, cx, cz, &mut ys)));
             }
         }
-        let mut cols = Columns { width, depth, nx, chunks, base: Vec::new() };
+        let mut cols = Columns { width, depth, wrap_z: wrap.wrap_z, nx, chunks, base: Vec::new() };
         cols.rebase();
         cols
     }
@@ -147,14 +151,42 @@ impl Columns {
     /// faces a door-passing lineage stands on too ([`faces_in_column`]).
     pub(crate) fn of_terrain(view: &VoxelView<'_>) -> Columns {
         let open = view.may_hold_doors().then(|| view.doors_open());
-        Columns::build(view.config.width, view.config.depth, |x, z| faces_in_column(view, open.as_ref(), x, z))
+        let wrap = view.config.wrap();
+        let (width, depth) = (wrap.width, wrap.depth);
+        let (nx, nz) = (width.div_ceil(CHUNK), depth.div_ceil(CHUNK));
+        assert!(CHUNK * CHUNK <= u32::from(u16::MAX), "a chunk's columns fit a u16");
+        let n = (nx * nz) as usize;
+        let threads = cubarium_voxel::default_threads();
+        let chunks = {
+            let open = open.as_ref();
+            let jobs: Vec<crate::par::Job<'_, Arc<ChunkCols>>> = (0..n)
+                .map(|k| -> crate::par::Job<'_, Arc<ChunkCols>> {
+                    let (cx, cz) = (k as u32 % nx, k as u32 / nx);
+                    Box::new(move || {
+                        Arc::new(ChunkCols::build(width, depth, cx, cz, &mut |x, z| {
+                            faces_in_column(view, open, x, z)
+                        }))
+                    })
+                })
+                .collect();
+            crate::par::run(threads, jobs)
+        };
+        let mut cols = Columns { width, depth, wrap_z: wrap.wrap_z, nx, chunks, base: Vec::new() };
+        cols.rebase();
+        cols
     }
 
-    /// The table of `faces` (any order, no repeats).
+    /// The table of `faces` (any order, no repeats) on a ring `width` round and `depth` deep
+    /// ([`Columns::of_sites_on`] on a ring).
     pub(crate) fn of_sites(width: u32, depth: u32, faces: &[Site]) -> Columns {
+        Columns::of_sites_on(cubarium_voxel::Wrap::ring(width, depth), faces)
+    }
+
+    /// WRAP-FAUNA: the table of `faces` (any order, no repeats) on the columns `wrap`.
+    pub(crate) fn of_sites_on(wrap: cubarium_voxel::Wrap, faces: &[Site]) -> Columns {
         let mut by: Vec<(u32, u32, u32)> = faces.iter().map(|f| (f.z, f.x, f.y)).collect();
         by.sort_unstable();
-        Columns::build(width, depth, |x, z| {
+        Columns::build(wrap, |x, z| {
             // Columns are asked in chunk order, not (z, x) order: find the column's run.
             let lo = by.partition_point(|&(fz, fx, _)| (fz, fx) < (z, x));
             by[lo..].iter().take_while(|&&(fz, fx, _)| (fz, fx) == (z, x)).map(|&(_, _, y)| y).collect()
@@ -203,6 +235,11 @@ impl Columns {
     /// The ring's width and the map's depth, in columns.
     pub(crate) fn dims(&self) -> (u32, u32) {
         (self.width, self.depth)
+    }
+
+    /// WRAP-FAUNA: the table's columns as a [`cubarium_voxel::Wrap`].
+    pub(crate) fn wrap(&self) -> cubarium_voxel::Wrap {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }
     }
 
     /// PATH-EXPORT: chunk `k`'s first flat id, each local column's first face (`col`, one
@@ -444,8 +481,8 @@ impl SharedL0 {
     }
 
     /// **PATH-S3: the chunks the flipped `cells` dirty** (plan §3.2), in chunk order, or `None`
-    /// past `limit` of them: every chunk with a column within `R` (wrapped in x) of a flipped
-    /// cell's column, `R` the largest [`Lineage::reach`] annotated.
+    /// past `limit` of them: every chunk with a column within `R` (wrapped in x, and in z on a
+    /// torus) of a flipped cell's column, `R` the largest [`Lineage::reach`] annotated.
     ///
     /// Why rebuilding those chunks whole is exact: a chunk's annotation is its faces' node
     /// bits and the edges they own, and each of those tests reads only columns within `R` of
@@ -457,21 +494,30 @@ impl SharedL0 {
         let cols = &*self.cols;
         assert_eq!((config.width, config.depth), (cols.width, cols.depth), "the L0's terrain");
         let r = self.lineages.iter().map(|l| l.reach(self.voxel_m)).max().unwrap_or(1);
-        let nz = cols.depth.div_ceil(CHUNK);
+        let wrap = cols.wrap();
         let mut dirty = vec![false; cols.chunks.len()];
         let mut count = 0usize;
-        let mut cxs: Vec<u32> = Vec::new();
-        for cell in cells {
-            let (x, _, z) = config.coords(cell);
-            cxs.clear();
-            for dx in -i64::from(r)..=i64::from(r) {
-                let cx = (i64::from(x) + dx).rem_euclid(i64::from(cols.width)) as u32 / CHUNK;
-                if !cxs.contains(&cx) {
-                    cxs.push(cx);
+        let (mut cxs, mut czs): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+        // The chunks a span of columns (or rows) meets, each once: a span crossing a seam
+        // is two runs.
+        let chunks_of = |span: cubarium_voxel::Span, out: &mut Vec<u32>| {
+            out.clear();
+            for run in span.runs() {
+                if run.is_empty() {
+                    continue;
+                }
+                for k in run.start / CHUNK..=(run.end - 1) / CHUNK {
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
                 }
             }
-            let (z0, z1) = (z.saturating_sub(r) / CHUNK, (z + r).min(cols.depth - 1) / CHUNK);
-            for cz in z0..=z1.min(nz - 1) {
+        };
+        for cell in cells {
+            let (x, _, z) = config.coords(cell);
+            chunks_of(wrap.x_span(x as u32, r), &mut cxs);
+            chunks_of(wrap.z_span(z, r), &mut czs);
+            for &cz in &czs {
                 for &cx in &cxs {
                     let k = (cz * cols.nx + cx) as usize;
                     if !dirty[k] {
@@ -683,17 +729,18 @@ impl SharedL0 {
         changed
     }
 
-    /// Chunk `k`'s four neighbours (x wrapped over the seam; none past the depth edges).
+    /// Chunk `k`'s four neighbours (x wrapped over the seam; z too on a torus, where the
+    /// first and last rows of chunks meet; none past a ring's depth edges).
     fn neighbours(&self, k: usize) -> Vec<usize> {
         let cols = &*self.cols;
         let (nx, nz) = (cols.nx as usize, cols.depth.div_ceil(CHUNK) as usize);
         let (cx, cz) = (k % nx, k / nx);
+        let chunks = cubarium_voxel::Wrap { width: nx as u32, depth: nz as u32, wrap_z: cols.wrap_z };
         let mut out = vec![cz * nx + (cx + 1) % nx, cz * nx + (cx + nx - 1) % nx];
-        if cz + 1 < nz {
-            out.push((cz + 1) * nx + cx);
-        }
-        if cz > 0 {
-            out.push((cz - 1) * nx + cx);
+        for dz in [1, -1] {
+            if let Some(nz) = chunks.z(cz as i64 + dz) {
+                out.push(nz as usize * nx + cx);
+            }
         }
         out
     }
@@ -724,14 +771,15 @@ impl SharedL0 {
 
     /// **PATH-EXPORT: face `f`'s row in lineage `slot`'s graph, as faces** (its lines' row
     /// with `line`), in the order [`SharedL0::export`] pushes it: every edge it has, step
-    /// edges then climbs, each band by [`crate::encounter::row_entry_key`]. Into `out` as
-    /// (the far face, whether a climb). `f` must be a node of the lineage and the ring at
-    /// least 3 columns wide (its `+x` and `-x` neighbours apart).
+    /// edges then climbs, each band by [`row_key`] ([`crate::encounter::row_entry_key`] on a
+    /// ring). Into `out` as (the far face, whether a climb). `f` must be a node of the
+    /// lineage and the ring at least 3 columns wide (its `+x` and `-x` neighbours apart), as
+    /// a torus is deep ([`cubarium_voxel::TORUS_MIN_DEPTH`]).
     pub(crate) fn row_of(&self, f: Site, slot: usize, line: bool, out: &mut Vec<(Site, bool)>) {
         out.clear();
         let bit = 1u16 << slot;
         let cols = &*self.cols;
-        let (w, d) = (cols.width, cols.depth);
+        let wrap = cols.wrap();
         let pick = |e: &Edge| if line { e.line & bit != 0 } else { e.mask & bit != 0 };
         let Some(g) = cols.get(f) else { return };
         let (k, c) = cols.locate(f.x, f.z);
@@ -762,11 +810,12 @@ impl SharedL0 {
                 }
             }
         };
-        into((f.x + w - 1) % w, f.z, &[0], false, &mut steps);
-        if f.z > 0 {
-            into(f.x, f.z - 1, &[1], false, &mut steps);
+        for (dx, dz, dir) in [(-1, 0, 0u8), (0, -1, 1)] {
+            if let Some((ox, oz)) = wrap.step(f.x, f.z, dx, dz) {
+                into(ox, oz, &[dir], false, &mut steps);
+            }
         }
-        let key = |climb: bool| move |e: &(Site, bool)| crate::encounter::row_entry_key(f, e.0, w, climb);
+        let key = |climb: bool| move |e: &(Site, bool)| row_key(f, e.0, wrap, climb);
         steps.sort_unstable_by_key(key(false));
         // Climbs from it as the foot, then onto it as the top from each neighbour's feet.
         let mut climbs: Vec<(Site, bool)> = Vec::new();
@@ -776,12 +825,10 @@ impl SharedL0 {
             }
         }
         for (dir, &(dx, dz)) in WALL_DIRS.iter().enumerate() {
-            let oz = i64::from(f.z) - dz;
-            if oz < 0 || oz >= i64::from(d) {
+            let Some((ox, oz)) = wrap.step(f.x, f.z, -dx, -dz) else {
                 continue;
-            }
-            let ox = (i64::from(f.x) - dx).rem_euclid(i64::from(w)) as u32;
-            into(ox, oz as u32, &[dir as u8], true, &mut climbs);
+            };
+            into(ox, oz, &[dir as u8], true, &mut climbs);
         }
         climbs.sort_unstable_by_key(key(true));
         out.extend(steps);
@@ -941,10 +988,10 @@ impl RouteL0 {
         Self::build(view, &lins, threads)
     }
 
-    /// Annotate one more lineage; its slot.
-    pub(crate) fn annotate_one(&mut self, view: &VoxelView<'_>, lineage: Lineage) -> usize {
+    /// Annotate one more lineage on the pool when `threads > 1`; its slot.
+    pub(crate) fn annotate_one(&mut self, view: &VoxelView<'_>, lineage: Lineage, threads: usize) -> usize {
         debug_assert_eq!(view.solid_cache_key(), self.key, "the L0's terrain");
-        let s = self.l0.annotate(view, &[lineage], 1)[0];
+        let s = self.l0.annotate(view, &[lineage], threads)[0];
         self.changed_at.push(self.key.map_or(0, |k| k.1));
         s
     }
@@ -1081,8 +1128,9 @@ fn faces_in_column(view: &VoxelView<'_>, open: Option<&VoxelView<'_>>, x: u32, z
 }
 
 /// Chunk `k`'s node and line bits for the lineages `new` (slot, lineage): each face's
-/// `RouteGraph::raw` node tests (standable: support, the water, headroom; inside the depth
-/// edges; the disc clear at its centre) and, on a node, the line disc's.
+/// `RouteGraph::raw` node tests (standable: support, the water, headroom; inside a ring's
+/// depth edges, which a torus has not; the disc clear at its centre) and, on a node, the line
+/// disc's.
 fn nodes_of(view: &VoxelView<'_>, cols: &Columns, k: usize, new: &[(usize, Lineage)]) -> (Vec<u16>, Vec<u16>) {
     let ch = &cols.chunks[k];
     let n = ch.len() as usize;
@@ -1101,9 +1149,10 @@ fn node_bits(views: &Views<'_, '_>, f: Site, new: &[(usize, Lineage)]) -> (u16, 
     let (mut node, mut wide) = (0u16, 0u16);
     let (x, cx, cz) = (i64::from(f.x), (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
     let mut water: Option<f64> = None;
+    let edges = !c.topology.wraps_z();
     for &(slot, l) in new {
         let view = views.of(&l);
-        if !(cz + 1e-9 >= l.r0 && cz <= f64::from(c.depth) * v - l.r0 + 1e-9) {
+        if edges && !(cz + 1e-9 >= l.r0 && cz <= f64::from(c.depth) * v - l.r0 + 1e-9) {
             continue;
         }
         // DOOR-ROUTE: the face set holds the faces of both readings; a door-passing
@@ -1299,13 +1348,15 @@ fn edges_owned(
         }
         let f = ch.site(p);
         let pw = a.wide[p as usize];
+        let wrap = cols.wrap();
         for (dir, &(dx, dz)) in STEP_DIRS.iter().enumerate() {
-            let nz = i64::from(f.z) + dz;
-            if nz >= i64::from(c.depth) {
+            // The owner's `+x` (round the ring) or `+z` neighbour (across a torus's seam;
+            // none past a ring's back). The midpoint and the far centre below stay unwrapped,
+            // as across the x seam: the disc tests wrap what they read.
+            let Some((nx, nz)) = wrap.step(f.x, f.z, dx, dz) else {
                 continue;
-            }
-            let nx = (i64::from(f.x) + dx).rem_euclid(i64::from(c.width)) as u32;
-            let (fk, fc) = cols.locate(nx, nz as u32);
+            };
+            let (fk, fc) = cols.locate(nx, nz);
             let fch = &cols.chunks[fk];
             let fa = &ann[fk];
             let (mx, mz) = ((f64::from(f.x) + 0.5 + dx as f64 / 2.0) * v, (f64::from(f.z) + 0.5 + dz as f64 / 2.0) * v);
@@ -1379,12 +1430,10 @@ fn edges_owned(
                 let crate::Face::Climb(top) = crate::wall_ascent(views.of(&l), i64::from(f.x), f.y, f.z, d, l.room, l.step.up) else {
                     continue;
                 };
-                let tz = i64::from(f.z) + d.1;
-                if tz < 0 || tz >= i64::from(c.depth) {
+                let Some((tx, tz)) = wrap.step(f.x, f.z, d.0, d.1) else {
                     continue;
-                }
-                let tx = (i64::from(f.x) + d.0).rem_euclid(i64::from(c.width)) as u32;
-                let Some(g) = cols.get(Site { x: tx, y: top, z: tz as u32 }) else {
+                };
+                let Some(g) = cols.get(Site { x: tx, y: top, z: tz }) else {
                     continue;
                 };
                 let fk = cols.base.partition_point(|&b| b <= g) - 1;
@@ -1432,10 +1481,11 @@ fn slot_view(cols: &Columns, a: &ChunkAnn, k: usize, bit: u16, near: Option<&[u1
     (nodes, edges)
 }
 
-/// The columns within `r` (Chebyshev, wrapped in x) of a column of `cells`: a
-/// `width × depth` map (`z · width + x`).
+/// The columns within `r` (Chebyshev, wrapped in x, and in z on a torus) of a column of
+/// `cells`: a `width × depth` map (`z · width + x`).
 pub(crate) fn near_map(config: &cubarium_voxel::Config, cells: &[usize], r: u32) -> Vec<bool> {
     let (w, d) = (config.width, config.depth);
+    let wrap = config.wrap();
     let mut near = vec![false; (w * d) as usize];
     let mut columns: Vec<(u32, u32)> = cells.iter().map(|&cell| {
         let (x, _, z) = config.coords(cell);
@@ -1443,19 +1493,12 @@ pub(crate) fn near_map(config: &cubarium_voxel::Config, cells: &[usize], r: u32)
     }).collect();
     columns.sort_unstable();
     columns.dedup();
-    let r = i64::from(r);
     for (z, x) in columns {
-        for zz in i64::from(z) - r..=i64::from(z) + r {
-            if zz < 0 || zz >= i64::from(d) {
-                continue;
-            }
+        let xs = wrap.x_span(x as u32, r);
+        for zz in wrap.z_span(z, r).iter() {
             let row = zz as usize * w as usize;
-            if 2 * r + 1 >= i64::from(w) {
-                near[row..row + w as usize].fill(true);
-                continue;
-            }
-            for xx in i64::from(x) - r..=i64::from(x) + r {
-                near[row + xx.rem_euclid(i64::from(w)) as usize] = true;
+            for run in xs.runs() {
+                near[row + run.start as usize..row + run.end as usize].fill(true);
             }
         }
     }
@@ -1466,23 +1509,54 @@ pub(crate) fn near_map(config: &cubarium_voxel::Config, cells: &[usize], r: u32)
 pub(crate) fn near_list(config: &cubarium_voxel::Config, cells: &[usize], r: u32) -> (Vec<bool>, Vec<(u32, u32)>) {
     let near = near_map(config, cells, r);
     let (w, d) = (config.width as usize, config.depth as usize);
-    let (mut z0, mut z1) = (d, 0usize);
+    let wrap = config.wrap();
+    // The rows within `r` of a flipped cell's (across a torus's seam too), each once.
+    let mut rows = vec![false; d];
     for &cell in cells {
         let (_, _, z) = config.coords(cell);
-        z0 = z0.min(z as usize);
-        z1 = z1.max(z as usize);
+        for run in wrap.z_span(z, r).runs() {
+            rows[run.start as usize..run.end as usize].fill(true);
+        }
     }
     let mut list = Vec::new();
-    if z0 <= z1 {
-        for z in z0.saturating_sub(r as usize)..=(z1 + r as usize).min(d - 1) {
-            for x in 0..w {
-                if near[z * w + x] {
-                    list.push((x as u32, z as u32));
-                }
+    for z in (0..d).filter(|&z| rows[z]) {
+        for x in 0..w {
+            if near[z * w + x] {
+                list.push((x as u32, z as u32));
             }
         }
     }
     (near, list)
+}
+
+/// **WRAP-FAUNA: [`crate::encounter::row_entry_key`] on the columns `wrap`**: the key an entry
+/// `n` of row `i` was pushed under, where the `+z` neighbour of the last row is the first on a
+/// torus (the seam's step edges are owned by the last row's faces, its climbs keyed `+z`
+/// from a foot there). The same key as `row_entry_key` on a ring.
+pub(crate) fn row_key(i: Site, n: Site, wrap: cubarium_voxel::Wrap, climb: bool) -> (u64, u8, u32) {
+    let next_x = |a: u32| (a + 1) % wrap.width.max(1);
+    let next_z = |a: u32| if wrap.wrap_z { (a + 1) % wrap.depth.max(1) } else { a + 1 };
+    let key = crate::encounter::site_key;
+    if climb {
+        let (p, q) = if i.y < n.y { (i, n) } else { (n, i) };
+        let dir = if q.z == p.z {
+            if q.x == next_x(p.x) { 0 } else { 1 }
+        } else if q.z == next_z(p.z) {
+            2
+        } else {
+            3
+        };
+        return (key(p), dir, 0);
+    }
+    if n.z == i.z && n.x == next_x(i.x) {
+        (key(i), 0, n.y)
+    } else if n.x == i.x && n.z == next_z(i.z) {
+        (key(i), 1, n.y)
+    } else if i.z == n.z && i.x == next_x(n.x) {
+        (key(n), 0, i.y)
+    } else {
+        (key(n), 1, i.y)
+    }
 }
 
 /// Two edge lists sorted by key, one list: an edge in both carries both's bits.
@@ -1539,3 +1613,11 @@ crate::memory::owner!(ChunkCols { vectors [col, ys, colof] maps [] fields [] });
 crate::memory::owner!(ChunkAnn { vectors [node, wide, steps, step_off, climbs, climb_off] maps [] fields [] });
 crate::memory::owner!(SharedL0 { vectors [order, lineages] maps [] fields [cols, ann] });
 crate::memory::owner!(RouteL0 { vectors [changed_at] maps [] fields [l0] });
+
+#[cfg(test)]
+#[path = "wrap_route_tests.rs"]
+mod wrap_route_tests;
+
+#[cfg(test)]
+#[path = "wrap_fauna_tests.rs"]
+mod wrap_fauna_tests;

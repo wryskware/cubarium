@@ -134,6 +134,8 @@ struct ModelSig {
     /// are then [`Band::ANY`] (the state model is drawn whole), and a fade restamps every
     /// rebuild its blend moves.
     state: Option<model::FoliageTrack>,
+    /// The fruit dressed on (BLOOMCROWN-FRUIT), quantised: a restamp per quantum.
+    crop: Option<crate::voxel::fruit::FruitDraw>,
 }
 
 /// A model's identity: the library slice it is.
@@ -180,6 +182,7 @@ impl ModelSig {
             quarter,
             over: over.map(|(c, q)| (model_id(c), q)),
             state: inp.state.map(|s| s.track),
+            crop: inp.crop,
         }
     }
 
@@ -194,6 +197,7 @@ impl ModelSig {
             && self.cured == inp.cured
             && self.ripe_at == (inp.ripe >= model::RIPE_AT)
             && self.state == inp.state.map(|s| s.track)
+            && self.crop == inp.crop
             && self
                 .foliage
                 .iter()
@@ -363,9 +367,9 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
-            s.grid[i as usize] = Part::None;
+            s.grid.set(i as usize, Part::None);
             if !s.owner.is_empty() {
-                s.owner[i as usize] = 0;
+                s.owner.set(i as usize, 0);
             }
         }
         inc.dirty.extend(s.stamped.drain(..));
@@ -559,7 +563,7 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
                 let style = s.new_style(StyleId::Stand(stand.id), style_of(flora, stand));
                 let claims = match style {
                     Some(style) => collect(s, |s| {
-                        for (cell, part) in parts_of(flora, stand, style) {
+                        for (cell, part) in parts_of_in(flora, stand, style, torus_depth(view)) {
                             s.place(view, cell, part);
                         }
                     }),
@@ -824,9 +828,9 @@ fn resolve(s: &mut Stands) {
         }
         let i = cell as usize;
         let (part, owner) = best.map_or((Part::None, 0), |(_, p, o)| (p, o));
-        s.grid[i] = part;
+        s.grid.set(i, part);
         if !s.owner.is_empty() {
-            s.owner[i] = owner;
+            s.owner.set(i, owner);
         }
         match (part != Part::None, inc.stamp_pos.get(&cell).copied()) {
             (true, None) => {

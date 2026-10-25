@@ -1,0 +1,183 @@
+{
+  "orders": {
+    "levels": 5,
+    "normal": 3
+  },
+  "colonists": [
+    {
+      "id": 9001,
+      "job": "haul",
+      "phase": "deliver",
+      "blocked": null,
+      "carry": {
+        "id": 61,
+        "item": "wood",
+        "items": 1.5
+      },
+      "hunger": 0.25,
+      "rest": 0.0,
+      "fear": 0.0,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
+      ]
+    },
+    {
+      "id": 9002,
+      "job": "dig",
+      "phase": "travel",
+      "blocked": "unreachable",
+      "carry": null,
+      "hunger": 0.5,
+      "rest": 0.0,
+      "fear": 0.5,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": []
+    }
+  ],
+  "designations": [
+    {
+      "id": 57,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
+      "kind": "dig",
+      "status": "claimed",
+      "by": 9002,
+      "cells": 30,
+      "blocked": null,
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": []
+    },
+    {
+      "id": 58,
+      "at": [
+        19.375,
+        8.375,
+        10.375
+      ],
+      "kind": "fell",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": "no_colonist_free",
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": []
+    },
+    {
+      "id": 59,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
+      "kind": "hunt",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": null,
+      "priority": 2,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "at": [
+        18.5,
+        5.25,
+        12.0
+      ],
+      "kind": "gather",
+      "status": "open",
+      "by": null,
+      "cells": 4,
+      "blocked": null,
+      "priority": 4,
+      "not_delivered": {
+        "reason": "en_route",
+        "eta_tick": 72040,
+        "eta_s": 1.0,
+        "from": [
+          17.5,
+          5.25,
+          12.0
+        ],
+        "launched_tick": 71960
+      },
+      "interrupted": null,
+      "refused": []
+    }
+  ],
+  "stores": [
+    {
+      "id": 12,
+      "building": 11,
+      "capacity": 40.0,
+      "held_items": 7.0,
+      "lots": [
+        {
+          "id": 30,
+          "item": "fruit",
+          "items": 4.0
+        },
+        {
+          "id": 31,
+          "item": "stone",
+          "items": 3.0
+        }
+      ]
+    }
+  ],
+  "loose": [
+    {
+      "id": 64,
+      "item": "spoil",
+      "items": 0.375
+    }
+  ],
+  "backlog": {
+    "ops": 3,
+    "next_flush_tick": 72020
+  }
+}

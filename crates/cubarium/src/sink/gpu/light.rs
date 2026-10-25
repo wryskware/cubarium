@@ -207,7 +207,12 @@ fn gpu_plane(
 ) -> anyhow::Result<bool> {
     anyhow::ensure!(cfg!(target_endian = "little"), "the solid bits go up as little-endian words");
     let fan = fan_steps(config).ok_or_else(|| anyhow::anyhow!("this world's sky fan has no whole-cell steps"))?;
-    let tables = cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables { steps: &fan.steps, rays: &fan.rays, lut: &fan.lut };
+    let tables = cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables {
+        steps: &fan.steps,
+        rays: &fan.rays,
+        lut: &fan.lut,
+        wrap_z: config.wrap().wrap_z,
+    };
     let words: &[u32] = bytemuck::cast_slice(solid);
     let n = config.cells();
     baker.bake(gpu, (config.width, config.height, config.depth), &words[..n.div_ceil(32)], top_row(config, solid), &tables, out, cancel)
@@ -216,7 +221,7 @@ fn gpu_plane(
 /// [`FanSteps::of`] for this shape, kept for the next plane of it (the tables are a function of
 /// the shape alone; a few tens of milliseconds to build at 512²).
 fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
-    static KEPT: Mutex<Vec<((u32, u32, u32), Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
+    static KEPT: Mutex<Vec<(PlaneShape, Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
     let dims = dims_of(config);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, f)) = kept.iter().find(|(d, _)| *d == dims) {
@@ -375,8 +380,13 @@ impl LocalSky {
                 continue;
             }
             let r = cubarium_voxel::edit_log::sky_reach(b.4 - fy);
-            let (z0, z1) = ((b.2 - r).max(0), (b.3 + r).min(d - 1));
-            if !(z0..=z1).contains(&i64::from(z)) {
+            // WRAP-RENDER: on a torus the cone's rows wrap round the depth (a ring's are clipped).
+            let in_rows = if config.wrap().wrap_z {
+                2 * r + b.3 - b.2 + 1 >= d || (i64::from(z) - (b.2 - r)).rem_euclid(d) <= b.3 - b.2 + 2 * r
+            } else {
+                ((b.2 - r).max(0)..=(b.3 + r).min(d - 1)).contains(&i64::from(z))
+            };
+            if !in_rows {
                 continue;
             }
             let xs = (b.1 - b.0 + 1 + 2 * r).min(w);
@@ -553,7 +563,7 @@ static PLANES: Mutex<VecDeque<KnownPlane>> = Mutex::new(VecDeque::new());
 const PLANE_CACHE_BYTES: usize = 64 << 20;
 
 struct KnownPlane {
-    dims: (u32, u32, u32),
+    dims: PlaneShape,
     solid: Vec<u64>,
     plane: Arc<Vec<u8>>,
 }
@@ -569,12 +579,16 @@ fn solid_bits(material: &[Material]) -> Vec<u64> {
     bits
 }
 
-fn dims_of(c: &Config) -> (u32, u32, u32) {
-    (c.width, c.height, c.depth)
+/// A world's shape as far as its sky plane goes: width, height, depth and, WRAP-RENDER,
+/// whether it wraps in z (a torus's rays wrap round the depth, a ring's leave through it).
+type PlaneShape = (u32, u32, u32, bool);
+
+fn dims_of(c: &Config) -> PlaneShape {
+    (c.width, c.height, c.depth, c.wrap().wrap_z)
 }
 
 /// The sky plane of a terrain computed before, if it is still kept.
-fn known_plane(dims: (u32, u32, u32), solid: &[u64]) -> Option<Arc<Vec<u8>>> {
+fn known_plane(dims: PlaneShape, solid: &[u64]) -> Option<Arc<Vec<u8>>> {
     let mut known = PLANES.lock().unwrap_or_else(|e| e.into_inner());
     let at = known.iter().position(|k| k.dims == dims && k.solid == solid)?;
     // The newest at the back.
@@ -585,7 +599,7 @@ fn known_plane(dims: (u32, u32, u32), solid: &[u64]) -> Option<Arc<Vec<u8>>> {
 }
 
 /// Keep a whole sky plane for its terrain, dropping the oldest past [`PLANE_CACHE_BYTES`].
-fn keep_plane(dims: (u32, u32, u32), solid: Vec<u64>, plane: Arc<Vec<u8>>) {
+fn keep_plane(dims: PlaneShape, solid: Vec<u64>, plane: Arc<Vec<u8>>) {
     let mut known = PLANES.lock().unwrap_or_else(|e| e.into_inner());
     known.retain(|k| !(k.dims == dims && k.solid == solid));
     known.push_back(KnownPlane { dims, solid, plane });
@@ -694,7 +708,7 @@ impl SkyWorker {
                 // ([`LocalSky`]). Jobs are taken one at a time and every plane handed out is
                 // whole for its own terrain, so edits that came while a plane was baking are
                 // the next job's difference from it: a plane never mixes two terrains.
-                let mut last: Option<((u32, u32, u32), Vec<u64>, Vec<u8>)> = None;
+                let mut last: Option<(PlaneShape, Vec<u64>, Vec<u8>)> = None;
                 let mut baker: Option<cubarium_gpu::wgpu_backend::sky_bake::GpuSkyBake> = None;
                 while let Ok(mut job) = inbox.recv() {
                     while let Ok(newer) = inbox.try_recv() {
@@ -886,7 +900,7 @@ struct Disc {
 /// through.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Step {
-    cell: u8,
+    cell: u16,
     t: f32,
 }
 
@@ -907,6 +921,8 @@ struct Step {
 pub(crate) struct Canopy {
     width: u32,
     depth: u32,
+    /// WRAP-RENDER: the world wraps in z too (a torus): a disc's rows wrap round the depth.
+    wrap_z: bool,
     steps: Vec<[Step; CANOPY_STEPS + 1]>,
     count: Vec<u8>,
     /// Every stand's foliage discs, by slot, and each stand's slot by its index in
@@ -940,11 +956,18 @@ struct CanopyInc {
 }
 
 impl Canopy {
+    /// WRAP-RENDER: this canopy's discs wrap round the depth (a torus) or are clipped at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> Canopy {
+        self.wrap_z = wrap_z;
+        self
+    }
+
     pub(crate) fn new(width: u32, depth: u32) -> Canopy {
         let n = width as usize * depth as usize;
         Canopy {
             width,
             depth,
+            wrap_z: false,
             steps: vec![[Step::default(); CANOPY_STEPS + 1]; n],
             count: vec![0; n],
             discs: Vec::new(),
@@ -973,7 +996,7 @@ impl Canopy {
                 // Only whole squared offsets are ever compared with it, so its floor
                 // reaches exactly the cells `r²` does, and moves only when they do.
                 r2: (r * r).floor(),
-                cell: i64::from(layer.cell.min(255) as u8),
+                cell: i64::from(layer.cell.min(i64::from(u16::MAX)) as u16),
                 t: t as f32,
             });
         }
@@ -981,11 +1004,13 @@ impl Canopy {
 
     /// Every column a disc reaches, with each `(dx, dz)` that lands on it, in the full
     /// build's order.
-    fn each_column(width: u32, depth: u32, disc: &Disc, mut f: impl FnMut(usize)) {
+    fn each_column(width: u32, depth: u32, wrap_z: bool, disc: &Disc, mut f: impl FnMut(usize)) {
         let (w, d) = (i64::from(width), i64::from(depth));
         for dz in -disc.reach..=disc.reach {
-            let z = disc.z + dz;
-            if z < 0 || z >= d {
+            let mut z = disc.z + dz;
+            if wrap_z {
+                z = z.rem_euclid(d);
+            } else if z < 0 || z >= d {
                 continue;
             }
             for dx in -disc.reach..=disc.reach {
@@ -1029,10 +1054,10 @@ impl Canopy {
         for (k, stand) in flora.stands.iter().enumerate() {
             Canopy::stand_discs(flora, stand, &mut scratch);
             self.slot_of.push(k as u32);
-            let (w, d) = (self.width, self.depth);
+            let (w, d, wz) = (self.width, self.depth, self.wrap_z);
             for disc in &scratch {
-                let (cell, t) = (disc.cell as u8, disc.t);
-                Canopy::each_column(w, d, disc, |col| self.add(col, cell, t));
+                let (cell, t) = (disc.cell as u16, disc.t);
+                Canopy::each_column(w, d, wz, disc, |col| self.add(col, cell, t));
             }
             self.discs[k].clone_from(&scratch);
         }
@@ -1112,7 +1137,7 @@ impl Canopy {
             for &slot in &slots {
                 for i in 0..self.discs[slot as usize].len() {
                     let disc = self.discs[slot as usize][i];
-                    let (cell, t) = (disc.cell as u8, disc.t);
+                    let (cell, t) = (disc.cell as u16, disc.t);
                     for _ in 0..Canopy::hits(self.width, &disc, col) {
                         self.add(col, cell, t);
                     }
@@ -1137,7 +1162,7 @@ impl Canopy {
         }
         let mut foot: Vec<u32> = Vec::new();
         for disc in new {
-            Canopy::each_column(self.width, self.depth, disc, |col| foot.push(col as u32));
+            Canopy::each_column(self.width, self.depth, self.wrap_z, disc, |col| foot.push(col as u32));
         }
         foot.sort_unstable();
         foot.dedup();
@@ -1249,7 +1274,7 @@ impl Canopy {
         pass << 4 | nibble(canopy)
     }
 
-    fn add(&mut self, col: usize, cell: u8, t: f32) {
+    fn add(&mut self, col: usize, cell: u16, t: f32) {
         let steps = &mut self.steps[col];
         let n = self.count[col] as usize;
         if let Some(s) = steps[..n].iter_mut().find(|s| s.cell == cell) {
@@ -1284,14 +1309,14 @@ impl Canopy {
         let n = self.count[col] as usize;
         let mut through = 1.0f32;
         for (k, step) in steps[..CANOPY_STEPS].iter().enumerate() {
-            let at = ((z * per_row + k / 2) * w + x) * 4 + (k % 2) * 2;
+            let at = ((z * per_row + k / 2) * w + x) * 8 + (k % 2) * 4;
             if k < n {
                 through *= step.t;
-                out[at] = step.cell;
-                out[at + 1] = quantise(f64::from(through));
+                out[at..at + 2].copy_from_slice(&step.cell.to_le_bytes());
+                out[at + 2..at + 4]
+                    .copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
             } else {
-                out[at] = 0;
-                out[at + 1] = 0;
+                out[at..at + 4].fill(0);
             }
         }
     }
@@ -1303,11 +1328,12 @@ impl Canopy {
         let (w, per_row) = (width as usize, CANOPY_STEPS / 2);
         let mut t = 1.0;
         for k in 0..CANOPY_STEPS {
-            let at = ((z as usize * per_row + k / 2) * w + x as usize) * 4 + (k % 2) * 2;
-            if u32::from(plane[at]) <= y {
+            let at = ((z as usize * per_row + k / 2) * w + x as usize) * 8 + (k % 2) * 4;
+            let cell = u16::from_le_bytes([plane[at], plane[at + 1]]);
+            if u32::from(cell) <= y {
                 break;
             }
-            t = f32::from(plane[at + 1]) / 255.0;
+            t = f32::from(u16::from_le_bytes([plane[at + 2], plane[at + 3]])) / 255.0;
         }
         t
     }
@@ -1326,9 +1352,12 @@ impl Canopy {
 /// when either moved, and bumps [`Glow::key`], the key the plane is uploaded under.
 pub(crate) struct Glow {
     dims: (u32, u32, u32),
-    /// Per glow cell: its voxels inside the world, and how many of them are air.
-    total: Vec<u16>,
-    air: Vec<u16>,
+    /// WRAP-RENDER: the world wraps in z too (a torus): the light spreads round the depth.
+    wrap_z: bool,
+    /// Per glow cell: its voxels inside the world, and how many of them are air. Shared
+    /// across a [`GlowSet`]'s grids, which all see the one terrain (R3-PACKER).
+    total: Arc<Vec<u16>>,
+    air: Arc<Vec<u16>>,
     /// Bumped when the terrain changes.
     terrain: u64,
     /// The terrain and sources the volume was last built from.
@@ -1344,6 +1373,12 @@ pub(crate) struct Glow {
 }
 
 impl Glow {
+    /// WRAP-RENDER: this grid's light spreads round the depth (a torus) or stops at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> Glow {
+        self.wrap_z = wrap_z;
+        self
+    }
+
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> Glow {
         let dims = (
             width.div_ceil(GLOW_CELL),
@@ -1353,8 +1388,9 @@ impl Glow {
         let n = dims.0 as usize * dims.1 as usize * dims.2 as usize;
         Glow {
             dims,
-            total: vec![0; n],
-            air: vec![0; n],
+            wrap_z: false,
+            total: Arc::new(vec![0; n]),
+            air: Arc::new(vec![0; n]),
             terrain: 0,
             built: None,
             bytes: vec![0; n * 4],
@@ -1369,24 +1405,39 @@ impl Glow {
     /// The glow cell of voxel `(x, y, z)`, in the plane's order.
     #[inline]
     fn cell_of(&self, x: u32, y: u32, z: u32) -> u32 {
+        Glow::cell_in(self.dims, x, y, z)
+    }
+
+    #[inline]
+    fn cell_in(dims: (u32, u32, u32), x: u32, y: u32, z: u32) -> u32 {
         let (cx, cy, cz) = (x / GLOW_CELL, y / GLOW_CELL, z / GLOW_CELL);
-        (cz * self.dims.1 + cy) * self.dims.0 + cx
+        (cz * dims.1 + cy) * dims.0 + cx
+    }
+
+    /// Give up this grid's share of the terrain counts, so the grid that keeps them can
+    /// change them in place ([`GlowSet`]).
+    fn drop_terrain(&mut self) {
+        self.total = Arc::default();
+        self.air = Arc::default();
     }
 
     /// Count each cell's air from `material` (the world's `(y · depth + z) · width + x`
     /// order). Called when the terrain moves.
     pub(crate) fn set_terrain(&mut self, config: &Config, material: &[Material]) {
         let (w, h, d) = (config.width, config.height, config.depth);
-        self.total.fill(0);
-        self.air.fill(0);
+        let dims = self.dims;
+        let total = Arc::make_mut(&mut self.total);
+        let air = Arc::make_mut(&mut self.air);
+        total.fill(0);
+        air.fill(0);
         for y in 0..h {
             for z in 0..d {
                 let row = ((y * d + z) * w) as usize;
                 for x in 0..w {
-                    let c = self.cell_of(x, y, z) as usize;
-                    self.total[c] += 1;
+                    let c = Glow::cell_in(dims, x, y, z) as usize;
+                    total[c] += 1;
                     if !material[row + x as usize].is_solid() {
-                        self.air[c] += 1;
+                        air[c] += 1;
                     }
                 }
             }
@@ -1398,12 +1449,14 @@ impl Glow {
     /// whose solidity flipped: their cells' air counts move by one each, as a whole
     /// [`Self::set_terrain`] of the new terrain would count them.
     pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
+        let dims = self.dims;
+        let counts = Arc::make_mut(&mut self.air);
         for &(x, y, z, air) in flips {
-            let c = self.cell_of(x, y, z) as usize;
+            let c = Glow::cell_in(dims, x, y, z) as usize;
             if air {
-                self.air[c] += 1;
+                counts[c] += 1;
             } else {
-                self.air[c] -= 1;
+                counts[c] -= 1;
             }
         }
         self.terrain += 1;
@@ -1494,6 +1547,7 @@ impl Glow {
                     (x, y, z - 1),
                     (x, y, z + 1),
                 ] {
+                    let nz = if self.wrap_z { nz.rem_euclid(dd) } else { nz };
                     if !(0..dh).contains(&ny) || !(0..dd).contains(&nz) {
                         continue;
                     }
@@ -1572,11 +1626,17 @@ impl GlowSet {
 }
 
 impl GlowSet {
+    /// WRAP-RENDER: every grid's light spreads round the depth (a torus) or stops at it.
+    pub(crate) fn wrapping_z(mut self, wrap_z: bool) -> GlowSet {
+        self.grids = self.grids.into_iter().map(|g| g.wrapping_z(wrap_z)).collect();
+        self
+    }
+
     pub(crate) fn new(width: u32, height: u32, depth: u32) -> GlowSet {
         let n = usize::from(crate::voxel::candle::CLASSES) + 1;
         let grids: Vec<Glow> = (0..n).map(|_| Glow::new(width, height, depth)).collect();
         let cells = grids[0].light.len();
-        GlowSet {
+        let mut set = GlowSet {
             bytes: vec![0; cells * 4],
             key: 0,
             grids,
@@ -1597,29 +1657,42 @@ impl GlowSet {
             anim_in: vec![false; cells],
             anim_cells: Vec::new(),
             anim_prev: Vec::new(),
-        }
+        };
+        set.share_terrain();
+        set
     }
 
     /// DIG-PATH: [`Glow::edit_terrain`] on every grid; every grid spreads again at its next
     /// update, as after [`Self::set_terrain`].
     pub(crate) fn edit_terrain(&mut self, flips: &[(u32, u32, u32, bool)]) {
-        for g in &mut self.grids {
-            g.edit_terrain(flips);
+        for g in &mut self.grids[1..] {
+            g.drop_terrain();
         }
+        self.grids[0].edit_terrain(flips);
+        self.share_terrain();
         self.stale = true;
     }
 
     /// The terrain moved: every grid spreads again at its next update.
     pub(crate) fn set_terrain(&mut self, config: &Config, material: &[Material]) {
-        self.grids[0].set_terrain(config, material);
-        let (total, air, terrain) = (self.grids[0].total.clone(), self.grids[0].air.clone(), self.grids[0].terrain);
         for g in &mut self.grids[1..] {
-            g.total.clone_from(&total);
-            g.air.clone_from(&air);
-            g.terrain = terrain;
+            g.drop_terrain();
         }
+        self.grids[0].set_terrain(config, material);
+        self.share_terrain();
         // An unlit grid stays unlit whatever the terrain; a lit one spreads again.
         self.stale = true;
+    }
+
+    /// Every grid reads grid 0's terrain counts (one copy, not one per grid: R3-PACKER) and
+    /// its terrain number.
+    fn share_terrain(&mut self) {
+        let (first, rest) = self.grids.split_at_mut(1);
+        for g in rest {
+            g.total = Arc::clone(&first[0].total);
+            g.air = Arc::clone(&first[0].air);
+            g.terrain = first[0].terrain;
+        }
     }
 
     /// This tick's emitters, each a voxel, its candle curve (0 steady) and its emissive
@@ -1843,6 +1916,7 @@ impl GlowSet {
                 (x, y, z - 1),
                 (x, y, z + 1),
             ] {
+                let nz = if g.wrap_z { nz.rem_euclid(dd) } else { nz };
                 if !(0..dh).contains(&ny) || !(0..dd).contains(&nz) {
                     continue;
                 }
@@ -1876,6 +1950,11 @@ mod sky_planes_tests;
 #[cfg(test)]
 #[path = "light_sky_planes_indep_tests.rs"]
 mod sky_planes_indep_tests;
+
+/// R3-PACKER-TESTS: the glow set's shared terrain counts.
+#[cfg(test)]
+#[path = "light_r3_tests.rs"]
+mod r3_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2417,7 +2496,7 @@ mod tests {
         );
         let view = flora.view();
         let mut canopy = Canopy::new(c.width, c.depth);
-        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
         canopy.build(view, &mut plane);
 
         // What the shade model would multiply for a receiver on the ground at (x, z).
@@ -2503,7 +2582,7 @@ mod tests {
         );
         let view = flora.view();
         let mut canopy = Canopy::new(c.width, c.depth);
-        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
         canopy.build(view, &mut plane);
         // The model's product over the layers of every stand but `skip` above `y`.
         let model = |skip: Option<usize>, x: i64, z: i64, y: i64| -> f64 {
@@ -2547,21 +2626,110 @@ mod tests {
     #[test]
     fn a_column_under_more_layers_than_steps_keeps_the_grounds_product() {
         let mut canopy = Canopy::new(1, 1);
-        let layers = [(30u8, 0.9f32), (10, 0.8), (20, 0.7), (5, 0.6), (25, 0.5)];
+        let layers = [(30u16, 0.9f32), (10, 0.8), (20, 0.7), (5, 0.6), (25, 0.5)];
         for (cell, t) in layers {
             canopy.add(0, cell, t);
         }
-        let mut plane = vec![0u8; CANOPY_STEPS * 2];
+        let mut plane = vec![0u8; CANOPY_STEPS * 4];
         canopy.write(&mut plane);
         let all: f32 = layers.iter().map(|l| l.1).product();
         assert!((Canopy::read(&plane, 1, 0, 0, 1) - all).abs() <= 1.0 / 255.0);
         assert!((Canopy::read(&plane, 1, 0, 0, 26) - 0.9).abs() <= 1.0 / 255.0);
         assert!((Canopy::read(&plane, 1, 0, 0, 21) - 0.45).abs() <= 1.0 / 255.0);
         assert_eq!(Canopy::read(&plane, 1, 0, 0, 30), 1.0);
-        let cells: Vec<u8> = (0..CANOPY_STEPS)
-            .map(|k| plane[(k / 2) * 4 + (k % 2) * 2])
+        let cells: Vec<u16> = (0..CANOPY_STEPS)
+            .map(|k| {
+                let at = (k / 2) * 8 + (k % 2) * 4;
+                u16::from_le_bytes([plane[at], plane[at + 1]])
+            })
             .collect();
         assert!(cells.windows(2).all(|p| p[0] > p[1]), "{cells:?}");
+    }
+
+    /// A crown above row 255 in a 320-row world lands in its own row rather than wrapping
+    /// or clamping to 255, and a world within 256 rows keeps the same `(cell, transmission)`
+    /// entries as the old byte plane.
+    #[test]
+    fn a_crown_above_row_255_in_a_tall_world_lands_in_its_own_row() {
+        let c = Config {
+            width: 16,
+            height: 320,
+            depth: 16,
+            ..Config::default()
+        };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                for y in 0..=254 {
+                    set(
+                        &mut world,
+                        x,
+                        y,
+                        z,
+                        if y == 254 { Material::Soil } else { Material::Bedrock },
+                    );
+                }
+            }
+        }
+        let flora = flora(&world, &[(8, 8, Species::Umbrellafrond)]);
+        let view = flora.view();
+        let high = view
+            .stands
+            .iter()
+            .flat_map(|s| view.layers(s))
+            .filter(|l| (-l.optical_depth).exp() < 1.0)
+            .map(|l| l.cell)
+            .max()
+            .expect("the stand has a shading foliage layer");
+        assert!(high > 255 && high < 320, "crown cell {high} is above row 255 in a 320-row world");
+
+        let mut built = Canopy::new(c.width, c.depth);
+        let mut plane = vec![0u8; c.width as usize * c.depth as usize * CANOPY_STEPS * 4];
+        built.build(view, &mut plane);
+
+        let mut updated = Canopy::new(c.width, c.depth);
+        let mut inc_plane = vec![0u8; plane.len()];
+        updated.update(view, &mut inc_plane);
+        assert_eq!(plane, inc_plane, "update and build write the same tall-world canopy plane");
+
+        let model_at = |y: i64| -> f64 {
+            view.stands
+                .iter()
+                .flat_map(|s| view.layers(s))
+                .filter(|l| l.cell > y)
+                .map(|l| (-l.optical_depth).exp())
+                .product()
+        };
+        let under = (high - 1) as u32;
+        let want_under = model_at(i64::from(under));
+        assert!(want_under < 0.99, "row {under} is under the crown");
+        for y in [254u32, 255, under] {
+            let want = model_at(i64::from(y));
+            let got = Canopy::read(&plane, c.width, 8, 8, y);
+            assert!(
+                (f64::from(got) - want).abs() <= 1.0 / 255.0,
+                "row {y}: plane reads {got}, model {want}"
+            );
+            assert_eq!(
+                built.plant_byte(None, false, 8, y, 8) & 15,
+                nibble(want as f32),
+                "row {y}: non-owner plant byte"
+            );
+            assert_eq!(
+                built.plant_byte(Some(0), false, 8, y, 8) & 15,
+                15,
+                "row {y}: own stand does not shade itself"
+            );
+        }
+        assert_eq!(
+            Canopy::read(&plane, c.width, 8, 8, high as u32),
+            1.0,
+            "the highest crown cell is not under itself"
+        );
+        // Every non-zero step cell in the column sits above row 254 (none wrapped to 0..254).
+        let at_col = ((8 * (CANOPY_STEPS / 2)) * c.width as usize + 8) * 8;
+        let top_cell = u16::from_le_bytes([plane[at_col], plane[at_col + 1]]);
+        assert_eq!(i64::from(top_cell), high);
     }
 }
 
@@ -2610,6 +2778,14 @@ impl cubarium_voxel::memory::HeapBytes for Glow {
         use cubarium_voxel::memory::child;
         r.vec(&child(path, "total"), &self.total);
         r.vec(&child(path, "air"), &self.air);
+        self.own_bytes(r, path);
+    }
+}
+
+impl Glow {
+    /// Everything but the terrain counts, which a [`GlowSet`]'s grids share.
+    fn own_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
         r.vec(&child(path, "bytes"), &self.bytes);
         r.vec(&child(path, "light"), &self.light);
         r.vec(&child(path, "sources"), &self.sources);
@@ -2641,8 +2817,12 @@ impl cubarium_voxel::memory::HeapBytes for GlowSet {
             &child(path, "footprints.payload_lower_bound"),
             &self.footprints,
         );
-        for v in &self.grids {
-            v.heap_bytes(r, &child(path, "grids.items"));
+        for (k, v) in self.grids.iter().enumerate() {
+            if k == 0 {
+                v.heap_bytes(r, &child(path, "grids.items"));
+            } else {
+                v.own_bytes(r, &child(path, "grids.items"));
+            }
         }
         for v in &self.support {
             r.vec(&child(path, "support.items"), v);

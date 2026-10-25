@@ -1,0 +1,27 @@
+{
+  "colony": {
+    "op": "designate",
+    "kind": "gather",
+    "box": {
+      "x": [
+        77,
+        1
+      ],
+      "y": [
+        33,
+        33
+      ],
+      "z": [
+        41,
+        1
+      ]
+    },
+    "layer": "top",
+    "face": [
+      0,
+      1,
+      0
+    ],
+    "priority": 4
+  }
+}

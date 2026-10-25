@@ -88,7 +88,7 @@ fn geometry(view: &VoxelView<'_>) -> (f64, f64, f64) {
 
 fn near_of(px: f64, pz: f64, r: f64, ring: f64) -> impl Fn(f64, f64) -> bool {
     move |x, z| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         dx * dx + dz * dz <= r * r
     }
 }
@@ -101,14 +101,14 @@ fn by_scan(f: &Fauna, view: &VoxelView<'_>, me: u64, l: Founder, px: f64, pz: f6
 /// The grid built now, on this layer, asked directly.
 fn by_grid(f: &Fauna, view: &VoxelView<'_>, me: u64, l: Founder, px: f64, pz: f64, r: f64) -> u64 {
     let (ring, voxel, depth) = geometry(view);
-    NestIndex::build(f, ring, voxel, depth).count(f, me, l, px, pz, r, &near_of(px, pz, r, ring))
+    NestIndex::build(f, ring, voxel, depth, view.config.topology.wraps_z()).count(f, me, l, px, pz, r, &near_of(px, pz, r, ring))
 }
 
 /// Whether the open window holds a grid that is current for this view, so [`count`]
 /// answered from it.
 fn grid_answers(f: &Fauna, view: &VoxelView<'_>) -> bool {
     let (ring, voxel, _) = geometry(view);
-    f.nest.open && f.nest.index.get().is_some_and(|ix| ix.current(f, ring, voxel))
+    f.nest.open && f.nest.index.get().is_some_and(|ix| ix.current(f, ring, voxel, view.config.topology.wraps_z()))
 }
 
 /// [`count`] in a fresh window; asserts the window's grid answered.

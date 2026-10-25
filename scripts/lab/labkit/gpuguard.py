@@ -29,17 +29,22 @@ Signals:
 Watchdog (`GpuGuard.tick`, every daemon step): the local kernel log (`journalctl -k -f -n 0`, else
 `/dev/kmsg`; `[lab] gpu_watch` = auto | journal | kmsg | off, env LABD_GPU_WATCH overrides) for
 `NVRM: Xid`, and every running local GPU task's stdout, stderr and top-level `{out}/*.log` for
-device-loss lines. The first one stops every GPU task on that host (SIGTERM, SIGKILL after
-`[lab] gpu_stop_grace_s`) and holds the host's GPU lane closed until `lab gpu resume`. CPU tasks keep
-running. The hold lives in the store (kv `gpu-hold`), so it survives a labd restart.
+device-loss lines. Faults stop tasks on the affected named device and hold that lane until
+`lab gpu resume HOST-DEVICE`. Unidentified kernel faults close all host lanes. CPU tasks keep
+running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
+5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
+free-VRAM watchdog that kills its unit below 1.5 GiB.
 """
 
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+
+from .core import gpu_lane, validate_gpu
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
@@ -377,6 +382,9 @@ def task_signals(task, ctx):
 def apply_spec(spec, ctx):
     """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
     Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
+    validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"), spec.get("gpu_share", False))
+    if gpu_lane(spec.get("gpu")) == "3070":
+        spec["gpu_share"] = True
     if "_gpu" in spec:
         return None
     declared = spec.get("gpu")
@@ -398,6 +406,7 @@ def apply_spec(spec, ctx):
             raise ValueError(f"this job touches the GPU ({', '.join(signals)}) but its hosts {hosts} have no GPU "
                              "slot; run it on a GPU host, or set gpu = false if it really never uses the GPU")
     spec["gpu"] = True
+    validate_gpu(True, env=spec.get("env"))
     spec["_gpu"] = dict(source="inferred", signals=signals)
     return f"gpu = true set by labd (one GPU task at a time; set gpu = false to opt out): {', '.join(signals)}"
 
@@ -449,6 +458,39 @@ class JournalSource:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.proc = None
+
+
+class SshJournalSource:
+    """Bounded, cursor-based kernel reads over the host's existing SSH transport."""
+    name = "ssh journalctl -k"
+
+    def __init__(self, transport, cursor=None):
+        self.transport = transport
+        self.cursor = cursor
+
+    def open(self):
+        if self.cursor is None:
+            self._read(tail=True)  # Start at the current tail, never replay historical faults.
+
+    def _read(self, tail=False):
+        args = ["journalctl", "-k", "-q", "--no-pager", "-o", "cat", "--show-cursor"]
+        args += ["-n", "1"] if tail else ["--after-cursor", self.cursor, "-n", "+256"]
+        done = self.transport.run(shlex.join(args) + "\n", timeout=5)
+        if done.returncode:
+            raise OSError(done.stderr.strip() or "remote kernel journal unavailable")
+        lines = done.stdout.splitlines()
+        cursor = next((line.removeprefix("-- cursor: ") for line in reversed(lines)
+                       if line.startswith("-- cursor: ")), None)
+        if not cursor:
+            raise OSError("remote kernel journal returned no cursor (check journal permissions)")
+        self.cursor = cursor
+        return [] if tail else [line for line in lines if not line.startswith("-- cursor: ")]
+
+    def read(self):
+        return self._read()
+
+    def close(self):
+        pass
 
 
 class KmsgSource:
@@ -557,6 +599,27 @@ class GpuGuard:
         self.kernel = kernel if kernel is not None else KernelWatch(mode, float(daemon.inv.get("gpu_watch_retry_s", 60)))
         self.offsets = daemon.store.kv_get(SCAN_KEY, {})
         self.reported = None
+        self.last_vram = None
+        self.remote_kernels = {}
+        self.remote_sources = {}
+
+    def remote_tick(self):
+        for host in self.d.hosts():
+            if host.kind != "ssh" or "3070" not in host.gpu_names or not host.up or not host.enabled:
+                continue
+            if host.name not in self.remote_kernels:
+                source = SshJournalSource(self.d.transports[host.name],
+                                         self.d.store.kv_get(f"gpu-cursor:{host.name}"))
+                self.remote_sources[host.name] = source
+                self.remote_kernels[host.name] = KernelWatch(sources=[lambda source=source: source])
+            watch = self.remote_kernels[host.name]
+            for line in watch.poll(self.d.clock()):
+                if XID.search(line):
+                    self.trip(self.lane_key(host.name, "3070"), "ssh kernel", line)
+            source = self.remote_sources[host.name]
+            if source.cursor:
+                self.d.store.kv_set(f"gpu-cursor:{host.name}", source.cursor)
+            self.d.store.kv_set(f"{WATCH_KEY}:{host.name}", dict(watch.state(), at=self.d.clock()))
 
     # ---- state
     def holds(self):
@@ -571,14 +634,117 @@ class GpuGuard:
             return None
         return f"GPU lane held on {host_name} since a GPU fault ({hold['source']}: {hold['line'][:120]}); lab gpu resume"
 
+    @staticmethod
+    def lane_key(host_name, lane):
+        # Preserve existing 5090 holds across daemon upgrades.
+        return host_name if lane == "5090" else f"{host_name}-{lane}"
+
+    def task_key(self, host_name, task):
+        return self.lane_key(host_name, gpu_lane(task.gpu))
+
+    @staticmethod
+    def free_vram(lane="5080"):
+        """MiB from nvidia-smi converted to GiB. Errors close admission."""
+        done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
+                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
+        if done.returncode:
+            raise ValueError(done.stderr.strip() or "nvidia-smi failed")
+        value = float(done.stdout.strip()) / 1024
+        if not 0 <= value < float("inf"):
+            raise ValueError("invalid free VRAM reading")
+        return value
+
+    def host_free_vram(self, host, lane):
+        if host.kind == "local":
+            return self.free_vram(lane)
+        done = self.d.transports[host.name].run(
+            "nvidia-smi --query-gpu=memory.free -i 0 --format=csv,noheader,nounits\n", timeout=5)
+        if done.returncode:
+            raise ValueError(done.stderr.strip() or "remote nvidia-smi failed")
+        free = float(done.stdout.strip()) / 1024
+        if not 0 <= free < float("inf"):
+            raise ValueError("invalid remote free VRAM reading")
+        return free
+
+    @staticmethod
+    def game_running():
+        # run-game.sh execs godot/godot4 (or Godot_v*) with --path <repo>/game.
+        pattern = r"(^|/)(godot[^ /]*|Godot[^ /]*)([[:space:]]|$).*--path[ =]([^ ]*/)?game([[:space:]]|$)"
+        done = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True, timeout=3)
+        if done.returncode not in (0, 1):
+            raise ValueError(done.stderr.strip() or "pgrep failed")
+        return done.returncode == 0
+
+    def admission(self, task, host, usage=None):
+        if not task.gpu:
+            return None
+        key = self.task_key(host.name, task)
+        if self.held(key):
+            return self.reason(key)
+        lane = gpu_lane(task.gpu)
+        if lane != "5080" and not task.gpu_share:
+            return None
+        if host.kind != "local" and not (host.kind == "ssh" and lane == "3070"):
+            return f"waiting: the guarded {lane} lane requires a local host"
+        if host.kind == "ssh":
+            watch = self.remote_kernels.get(host.name)
+            if watch is None or watch.state()["state"] != "watching":
+                return "waiting for 3070 guard probes: remote kernel journal unavailable"
+        usage = usage if usage is not None else self.d.usage()[host.name]
+        budget = task.vram_gb
+        if task.gpu_share:
+            from .hosts import gpu_waiting
+            if gpu_waiting(task, host, usage):
+                return f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
+            # Reserve full declared peaks, including tasks not yet allocating VRAM. Comparing
+            # against live free space is deliberately conservative when peers already allocate.
+            budget += sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
+        try:
+            if lane == "5080" and self.game_running():
+                return "waiting for the Godot app to exit (5080 display GPU)"
+            free = self.host_free_vram(host, lane)
+            if free - budget < 3:
+                return f"waiting for {lane} VRAM: {free:.2f} GiB free; {budget:g} GiB budget + 3 GiB reserve"
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            return f"waiting for {lane} guard probes: {error}"
+        return None
+
+    def watchdog(self):
+        now = self.d.clock()
+        if self.last_vram is not None and now - self.last_vram < 2:
+            return
+        self.last_vram = now
+        rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running'")
+                if (gpu_lane(json.loads(r["spec"]).get("gpu")) == "5080"
+                    or json.loads(r["spec"]).get("gpu_share", False))
+                and getattr(self.d.host(r["host"]), "kind", None) in ("local", "ssh")]
+        lanes = {(r["host"], gpu_lane(json.loads(r["spec"]).get("gpu"))) for r in rows}
+        for host_name, lane in sorted(lanes):
+            try:
+                free = self.host_free_vram(self.d.host(host_name), lane)
+                if free >= 1.5:
+                    continue
+                reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                reason = f"{lane} VRAM watchdog: cannot sample free VRAM: {error}"
+            self.stop_gpu_tasks(self.lane_key(host_name, lane),
+                                dict(source="watchdog", line=reason), reason=reason)
+
     # ---- loop
     def tick(self):
+        self.remote_tick()
         local = [h for h in self.d.hosts() if h.kind == "local" and h.gpu_slots > 0]
         if local:
             for line in self.kernel.poll(self.d.clock()):
                 if XID.search(line):
                     for host in local:
-                        self.trip(host.name, "kernel", line)
+                        pci = re.search(r"PCI:([0-9a-fA-F:.]+)", line)
+                        bus = pci.group(1).lower() if pci else None
+                        lanes = [name for name, address in host.gpu_pci_buses.items()
+                                 if bus and address.lower().removesuffix(".0") == bus.removesuffix(".0")]
+                        # An unidentified fault closes all lanes; known faults stay on their device.
+                        for lane in lanes or host.gpu_names:
+                            self.trip(self.lane_key(host.name, lane), "kernel", line)
         state = self.kernel.state() if local else dict(state="off", source=None, error="no local GPU host")
         if state != self.reported:
             self.reported = state
@@ -588,6 +754,7 @@ class GpuGuard:
                 self.d.log(f"gpu watch: kernel log unavailable: {state['error']}")
             elif state["state"] == "watching":
                 self.d.events.emit("gpu-watch", source=state["source"])
+        self.watchdog()
         self.scan_logs()
 
     def launched(self, job_id, name, spec, out):
@@ -621,7 +788,8 @@ class GpuGuard:
             changed = True
         tripped = set()
         for row in rows:
-            if row["host"] in tripped:
+            lane_key = self.lane_key(row["host"], gpu_lane(json.loads(row["spec"]).get("gpu")))
+            if lane_key in tripped:
                 continue   # its GPU tasks were just stopped
             key = f"{row['job']}/{row['name']}"
             try:
@@ -659,8 +827,8 @@ class GpuGuard:
                 hit = next((line for line in data[:end].decode(errors="replace").splitlines()
                             if DEVICE_LOST.search(line)), None)
                 if hit is not None:
-                    self.trip(row["host"], f"{key} {path.name}", hit, job=row["job"], task=row["name"])
-                    tripped.add(row["host"])
+                    self.trip(lane_key, f"{key} {path.name}", hit, job=row["job"], task=row["name"])
+                    tripped.add(lane_key)
                     break
         if changed:
             self.d.store.kv_set(SCAN_KEY, self.offsets)
@@ -696,13 +864,16 @@ class GpuGuard:
         self.d.log(f"GPU fault on {host_name} ({source}): {line}; stopped {stopped}; GPU lane held "
                    "until `lab gpu resume`")
 
-    def stop_gpu_tasks(self, host_name, hold):
+    def stop_gpu_tasks(self, host_name, hold, reason=None):
         from .preempt import frozen_info
-        rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running' AND host=?", host_name)
-                if self.is_gpu(r)]
+        physical_host = next((host.name for host in self.d.hosts()
+                              if any(self.lane_key(host.name, lane) == host_name for lane in host.gpu_names)),
+                             host_name)
+        rows = [r for r in self.d.store.q("SELECT * FROM tasks WHERE state='running' AND host=?", physical_host)
+                if self.is_gpu(r) and self.lane_key(physical_host, gpu_lane(json.loads(r["spec"]).get("gpu"))) == host_name]
         if not rows:
             return []
-        launcher = self.d.launchers.get(host_name)
+        launcher = self.d.launchers.get(physical_host)
         grace = float(self.d.inv.get("gpu_stop_grace_s", 10))
         entries = [(r["unit"], self.d.lab_dir(r)) for r in rows]
         failure = None
@@ -714,9 +885,13 @@ class GpuGuard:
                     launcher.stop(unit, lab_dir)
         except Exception as error:  # noqa: BLE001
             failure = str(error)
-        reason = f"stopped: GPU fault on {host_name} ({hold['source']}: {hold['line'][:160]})"
+        reason = reason or f"stopped: GPU fault on {host_name} ({hold['source']}: {hold['line'][:160]})"
         if failure:
             reason += f"; stop failed: {failure}"
+            for row in rows:
+                self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=reason)
+            self.d.log(reason)  # retain occupancy until a later successful kill/poll
+            return []
         stopped = []
         for row in rows:
             self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), state="failed",
@@ -735,6 +910,8 @@ class GpuGuard:
 
     def resume(self, host_name=None):
         """`lab gpu resume [HOST]`: reopen the GPU lane (every held host when none is named)."""
+        if host_name and host_name.endswith("-5090"):
+            host_name = host_name.removesuffix("-5090")
         holds = self.holds()
         names = [host_name] if host_name else list(holds)
         if host_name and host_name not in holds:
@@ -747,3 +924,5 @@ class GpuGuard:
 
     def close(self):
         self.kernel.close()
+        for watch in self.remote_kernels.values():
+            watch.close()

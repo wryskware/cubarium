@@ -181,14 +181,21 @@ pub struct LifeConfig {
     pub twilight_hi: f64,
     /// How often an animal voids its gut onto its own face, seconds.
     pub gut_void_s: f64,
-    /// A lifespan draw is uniform on `[lifespan_draw_min, lifespan_draw_min +
-    /// lifespan_draw_span] × median`: the lowest multiple of the median.
+    /// **The lifespan law's shape** (LIFESPAN-SPREAD, [`crate::lifespan_multiple`]): the
+    /// Weibull shape `k` of a newborn's lifespan around its kind's median. Larger is
+    /// tighter: 6 spreads about ±19 % (one standard deviation), with a longer early tail
+    /// than late one, as senescence does.
+    pub lifespan_shape: f64,
+    /// The shortest lifespan a draw takes, in medians (at most 1): no old-age death in
+    /// infancy.
     pub lifespan_draw_min: f64,
-    /// The width of that interval, in medians.
-    pub lifespan_draw_span: f64,
-    /// An **arriving** body (an introduced founder) has lived part of its life: its
-    /// remaining span is a uniform `[arriving_share_min, 1)` share of such a draw.
-    pub arriving_share_min: f64,
+    /// The longest lifespan a draw takes, in medians (at least 1): no immortals.
+    pub lifespan_draw_max: f64,
+    /// An **arriving** body (an introduced founder) arrives at a steady population's age,
+    /// but at least this old, in medians of its kind: the stand-in for its age at
+    /// maturity (maturity itself is reached by mass), so a founder is never a youngster
+    /// by age ([`crate::draw_lifespan_ticks`]).
+    pub arriving_age_min: f64,
     /// **Wall slide** (crag fix 4, 2026-10-02): the share of a walking request's
     /// along-wall component a wall takes away, `[0, 1]`. 0 slides the disc along the wall
     /// at the full tangential share of the request; 1 is the old motor, which stops at
@@ -229,9 +236,10 @@ impl Default for LifeConfig {
             twilight_lo: 0.05,
             twilight_hi: 0.95,
             gut_void_s: 30.0,
-            lifespan_draw_min: 0.8,
-            lifespan_draw_span: 0.4,
-            arriving_share_min: 0.5,
+            lifespan_shape: 6.0,
+            lifespan_draw_min: 0.5,
+            lifespan_draw_max: 1.4,
+            arriving_age_min: 0.1,
             wall_friction: 0.0,
             shallows_search_m: 8.0,
             ecological_day_s: 7200.0,
@@ -870,6 +878,25 @@ pub struct HuntConfig {
     /// cues and weighted by this, so a boom's scent draws it. 0 reads no scent. 1.
     #[serde(default = "patch_scent_weight")]
     pub patch_scent_weight: f64,
+    /// **Follow the carrion scent** (SCENT-CARRION, Wrysk 2026-10-22: "definitely connect the
+    /// smell sense"). On, a hungry hunter that eats carrion and smells
+    /// ([`crate::perception::follows_carrion`]) reads the carrion channel the ground's carrion
+    /// lays: a Veilhound off a hunt, with no usable carcass in its carcass scan, walks up the
+    /// carrion gradient it smells (at its `smell_min` or above) until its scan finds the
+    /// carcass, as it would go to one it knows (a carcass before a new hunt); a patrolling
+    /// lanternjaw counts it among its patch cues ([`HuntConfig::patch_scent_weight`]). Off,
+    /// main's rule: no rule reads the carrion channel. A switch.
+    pub carrion_scent: bool,
+    /// A carrion trail (SCENT-CARRION) that has not brought its scan to a carcass after this
+    /// long is given up and its place remembered fruitless for
+    /// [`HuntConfig::fruitless_memory_s`] (a smell it cannot reach: a carcass up a ledge, or
+    /// carrion under its carcass record's cut-off, which no mouth takes), seconds. 60 s, the
+    /// patrol's give-up: a full carcass is smelled from ~17 m, about 15 s at a Veilhound's cruise.
+    pub carrion_trail_give_up_s: f64,
+    /// A given-up carrion trail is not taken again while the hunter, or the point it would step
+    /// to, is within this of where it gave up, metres. 3 m, the carcass scan: closer, the scan
+    /// would have found what it smelled.
+    pub carrion_trail_shun_m: f64,
 }
 
 fn patch_scent_weight() -> f64 {
@@ -908,6 +935,9 @@ impl Default for HuntConfig {
             success_memory_s: 1800.0,
             success_boost: 1.0,
             patch_scent_weight: 1.0,
+            carrion_scent: true,
+            carrion_trail_give_up_s: 60.0,
+            carrion_trail_shun_m: 3.0,
         }
     }
 }
@@ -1014,7 +1044,10 @@ pub struct ScentConfig {
     pub nectar_per_s: f64,
     /// Nectar units held by a full flower: its scent rate is `nectar_per_s` times
     /// its nectar divided by this reference. When not positive, every flower gives
-    /// the full rate. Defaults to the bloomcrown's default nectar capacity.
+    /// the full rate. 0.02, the bloomcrown's first nectar capacity: a fixed unit, so
+    /// smell and near-IR per unit of nectar stay what they were when a plant's cap moves
+    /// (POLLINATION, 2026-10-22: the bloomcrown's cap went to 0.005 and its flower reads at
+    /// a quarter, as the lanternberry's does).
     pub nectar_full: f64,
 }
 
@@ -1029,7 +1062,7 @@ impl Default for ScentConfig {
             carrion_per_s: 1.0,
             step_m: 0.5,
             nectar_per_s: 2.25,
-            nectar_full: cubarium_voxel_flora::FloraConfig::default().bloomcrown.nectar_cap,
+            nectar_full: 0.02,
         }
     }
 }

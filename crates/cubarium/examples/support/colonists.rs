@@ -23,6 +23,9 @@
 //! min_m = 0.5       # dry land at least this far from the lake's open water...
 //! max_m = 6.0       # ...and within this of it
 //! spacing_m = 1.0   # colonists at least this far apart
+//! arrive_reserve = 1.0  # COLONY-QUICKS: the reserve's share of its cap at placement (default full)
+//! arrive_stomach = 1.0  # ...and the stomach's share of its capacity (default full; 0 = a hungry
+//!                       # arrival, a quick's fixture: `Sim::spawn_colonist_arriving`)
 //! ```
 //!
 //! `colonists_out=FILE` (default `colonists.csv`) gets one row per colonist per minute from the
@@ -49,6 +52,12 @@ pub struct Spec {
     pub max_m: f64,
     #[serde(default = "one")]
     pub spacing_m: f64,
+    /// The reserve's share of its cap at placement, `0..=1` (default 1: the god tool's full).
+    #[serde(default = "one")]
+    pub arrive_reserve: f64,
+    /// The stomach's share of its capacity at placement, `0..=1` (default 1).
+    #[serde(default = "one")]
+    pub arrive_stomach: f64,
 }
 
 fn half() -> f64 {
@@ -133,6 +142,10 @@ impl Colonists {
         let spec: Spec = toml::from_str(&text).unwrap_or_else(|e| panic!("colonists={path}: {e}"));
         assert!(spec.count > 0, "colonists={path}: count must be at least one");
         assert!(spec.min_m >= 0.0 && spec.max_m > spec.min_m, "colonists={path}: needs 0 <= min_m < max_m");
+        assert!(
+            [spec.arrive_reserve, spec.arrive_stomach].iter().all(|f| (0.0..=1.0).contains(f)),
+            "colonists={path}: arrive_reserve and arrive_stomach are shares within 0..=1"
+        );
         let out_path = args.iter().find_map(|a| a.strip_prefix("colonists_out=")).unwrap_or("colonists.csv").to_string();
         let kept = if resumed {
             std::fs::read_to_string(&out_path)
@@ -150,8 +163,17 @@ impl Colonists {
         };
         let mut out = std::fs::File::create(&out_path).unwrap_or_else(|e| panic!("colonists_out={out_path}: {e}"));
         write!(out, "{HEADER}\n{kept}").expect("colonists header");
-        eprintln!("colonists: {} at minute {} from {path}, rows to {out_path}", spec.count, spec.at_min);
+        eprintln!(
+            "colonists: {} at minute {} from {path} (arriving reserve {:.2}, stomach {:.2}), rows to {out_path}",
+            spec.count, spec.at_min, spec.arrive_reserve, spec.arrive_stomach
+        );
         Some(Colonists { spec, out, out_path, placed: false, tallies: Vec::new(), deaths: Vec::new(), eaten0: [0.0; Food::COUNT] })
+    }
+
+    /// Arrive at `minute` instead of the spec's `at_min` (QUICK-CKPT: a quick's colonists
+    /// arrive at the first dawn at or after it, `cubarium_voxel_sim::grown::first_dawn_min`).
+    pub fn arrive_at(&mut self, minute: u64) {
+        self.spec.at_min = minute;
     }
 
     /// A resumed or loaded run past the placement: follow the colonists standing (their
@@ -174,9 +196,9 @@ impl Colonists {
         self.sample(sim);
     }
 
-    /// **The dry land near the lake** (module note): support faces with no standing water over
-    /// them, between `min_m` and `max_m` of the lake's nearest open-water column, nearest
-    /// first, ties by column.
+    /// **The dry land by the lake** (module note): top support faces with no standing water over
+    /// them, at least `min_m` from the lake's nearest open-water column, nearest first, ties by
+    /// column. The shore is those within `max_m`; the rest are the fallback ground's.
     fn shore(&self, sim: &Sim) -> Vec<(f64, u32, u32, u32)> {
         let world = sim.world();
         let c = world.config();
@@ -212,7 +234,7 @@ impl Colonists {
                         dx.min(ring - dx).hypot(cz - wz)
                     })
                     .fold(f64::INFINITY, f64::min);
-                if d >= self.spec.min_m && d <= self.spec.max_m {
+                if d >= self.spec.min_m {
                     out.push((d, x, s.y, z));
                 }
             }
@@ -222,15 +244,34 @@ impl Colonists {
     }
 
     /// Place the colonists: shore faces in a seeded order, each at least `spacing_m` from those
-    /// placed; a face the god tool refuses is skipped.
+    /// placed; a face the god tool refuses is skipped. COLONY-REACH-GATES: all on one walking
+    /// component ([`cubarium_voxel_sim::colony_start::choose`]): the largest among the shore's
+    /// that fits `count`, else the world's largest, on its dry faces nearest the lake.
     fn place(&mut self, sim: &mut Sim, minute: u64) {
-        let mut faces = self.shore(sim);
+        let all = self.shore(sim);
+        let mut faces: Vec<(f64, u32, u32, u32)> = all.iter().copied().filter(|f| f.0 <= self.spec.max_m).collect();
         for i in (1..faces.len()).rev() {
             let j = (mix(self.spec.seed ^ (i as u64).wrapping_mul(0x9E37)) % (i as u64 + 1)) as usize;
             faces.swap(i, j);
         }
         let v = sim.world().config().voxel_m;
         let ring = f64::from(sim.world().config().width) * v;
+        let site = |&(_, x, y, z): &(f64, u32, u32, u32)| cubarium_voxel_flora::Site { x, y, z };
+        let walk = sim.colonist_walk();
+        let near: Vec<_> = faces.iter().map(site).collect();
+        let ground = cubarium_voxel_sim::colony_start::choose(&walk, &near, self.spec.count, self.spec.spacing_m, ring);
+        let shore_n = faces.len();
+        if let Some(g) = ground {
+            let pool = if g.near { faces } else { all };
+            faces = pool.into_iter().filter(|f| g.holds(&walk, site(f))).collect();
+            eprintln!(
+                "colonists: the colony's ground: a walking component of {} nodes ({}; largest {})",
+                g.size,
+                if g.near { "the largest by the shore that fits them" } else { "none by the shore fits them: the world's largest" },
+                walk.sizes().values().copied().max().unwrap_or(0)
+            );
+        }
+        drop(walk);
         let mut taken: Vec<(f64, f64)> = Vec::new();
         let mut ids = Vec::new();
         let mut refused = 0usize;
@@ -246,7 +287,7 @@ impl Colonists {
                 continue;
             }
             let heading = (mix(self.spec.seed.wrapping_add(ids.len() as u64)) % 6283) as f64 / 1000.0;
-            match sim.spawn_colonist(At::Face { x, y, z }, heading) {
+            match sim.spawn_colonist_arriving(At::Face { x, y, z }, heading, self.spec.arrive_reserve, self.spec.arrive_stomach) {
                 Ok(id) => {
                     taken.push((cx, cz));
                     ids.push(id);
@@ -255,7 +296,7 @@ impl Colonists {
             }
         }
         eprintln!(
-            "colonists: placed {} of {} at minute {minute} ({} shore faces, {refused} refused): ids {ids:?}",
+            "colonists: placed {} of {} at minute {minute} ({shore_n} shore faces, {} on the ground, {refused} refused): ids {ids:?}",
             ids.len(),
             self.spec.count,
             faces.len()

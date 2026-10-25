@@ -1,8 +1,9 @@
 //! MAT-BUILT look candidates (colony P1, 2026-10-22): a small test scene with a shelter of
 //! built walls, a roof and two doors, drawn headless (never a window) by the free camera's
 //! render core for every pairing of the three **interim** wall looks and the three
-//! **interim** door looks (`[built] wall`, `[built] door`). None of them is decided: they are
-//! the candidates for Wrysk's pick (`design/colony-p1-plan-2026-10-21.md` §8 Q3).
+//! **interim** door looks (`[built] door`). WALL-MATERIALS: the walls are of the three wall
+//! materials, each wearing its own candidate (row `wall<i>` is the shelter built of
+//! `Material::WALLS[i]`: timber, stone, earth). None of them is decided.
 //!
 //! `built_looks_capture OUT [W H]` writes `OUT/panels/wall<i>-door<j>.png` (W x H, default
 //! 640 x 360) and `OUT/panels.txt` (each panel's look names); `art/gen/tools/built_looks_sheet.py`
@@ -30,7 +31,7 @@ const GROUND: u32 = 3;
 /// thick and ten high, a roof, a doorway four wide and eight high in the front wall, a second
 /// in the right-hand wall), a free-standing wall run beside it and a pool against its left
 /// wall. A colonist is 8 voxels tall.
-fn scene(c: &Config) -> World {
+fn scene(c: &Config, wall: Material) -> World {
     let mut world = World::empty(c.clone());
     let mut edits = Vec::new();
     let mut put = |x: u32, y: u32, z: u32, material: Material| edits.push(CellEdit { x: i64::from(x), y, z, material });
@@ -58,10 +59,10 @@ fn scene(c: &Config) -> World {
             let edge = x == x0 || x == x1 || z == z0 || z == z1;
             if edge {
                 for y in GROUND + 1..=top {
-                    put(x, y, z, Material::Wall);
+                    put(x, y, z, wall);
                 }
             }
-            put(x, top + 1, z, Material::Wall);
+            put(x, top + 1, z, wall);
         }
     }
     // The front door: x 30..=33 in the wall z = z0, eight high, a lintel above.
@@ -79,7 +80,7 @@ fn scene(c: &Config) -> World {
     // A free-standing wall run, six high, with a doorway in it.
     for x in 45..=60 {
         for y in GROUND + 1..=GROUND + 6 {
-            put(x, y, 16, if (51..=53).contains(&x) { Material::Door } else { Material::Wall });
+            put(x, y, 16, if (51..=53).contains(&x) { Material::Door } else { wall });
         }
     }
     world.apply_batch(&edits);
@@ -105,20 +106,20 @@ fn main() -> Result<()> {
     };
     std::fs::create_dir_all(out.join("panels"))?;
     let c = Config { width: 72, height: 28, depth: 32, ..Config::default() };
-    let world = scene(&c);
     let (flora, fauna) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
     let look = CoreLook { sun: SunPath::March, ..free_cam::app_look() };
     let cam = CoreCamera::framing([34.0, 9.0, 16.0], 25.0, 28.0, free_cam::FOV_Y_DEG, 64.0, size);
     let view = cam.view(size);
     let mut list = String::new();
     for wall in 0..BuiltLook::WALL_LOOKS.len() as u32 {
+        let world = scene(&c, Material::WALLS[wall as usize]);
         for door in 0..BuiltLook::DOOR_LOOKS.len() as u32 {
             let mut cfg = VoxelConfig {
                 px_per_voxel: 4,
                 textures: false,
                 vine_tiles: false,
                 lighting: Lighting::Lit,
-                built: BuiltConfig { wall, door },
+                built: BuiltConfig { door },
                 ..VoxelConfig::default()
             };
             cfg.sim.world = c.clone();

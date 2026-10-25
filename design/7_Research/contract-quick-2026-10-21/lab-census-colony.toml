@@ -1,0 +1,17 @@
+# 20 sim-min on wide, six colonists, greedy manager. submit pins census-colony at its HEAD.
+# Task stdout is the census CSV; run/status and run/DONE or run/FAILED hold liveness.
+# Jobs still stubbed in this commit remain open and report settlement_job_ready_*=0.
+kind = "command"
+name = "census-colony-wide"
+quick = true
+argv = ["{bin}", "0.3333333333333333", "config=/home/wrysk/wryskware/cubarium/.claude/worktrees/census-colony/config/desktop/terrarium-wide.toml", "seed=1", "threads=4", "colony=/home/wrysk/wryskware/cubarium/.claude/worktrees/census-colony/design/7_Research/contract-quick-2026-10-21/census-greedy.toml", "run={out}/run", "check_min=3", "segment_min=20", "keep=1"]
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/census-colony", commit = "census-colony", name = "voxel_census" }
+threads = 4
+mem_gb = 8
+l3 = true
+hosts = ["desktop"]
+done_marker = "run/DONE"
+fail_marker = "run/FAILED"
+liveness = { stall_min = 10, paths = ["run/status"] }
+est_h = 0.2
+timeout_h = 0.25

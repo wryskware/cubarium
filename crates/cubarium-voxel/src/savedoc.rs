@@ -52,10 +52,33 @@ pub fn from_doc_renamed<T: Serialize + DeserializeOwned>(
     base: &T,
     renames: &[(&str, &str)],
 ) -> Result<(T, Vec<String>)> {
+    from_doc_full(doc, base, renames, &[])
+}
+
+/// [`from_doc`] for a config with **skipped fields**: a field written only when it is not
+/// its default (`#[serde(skip_serializing_if = ...)]`, the world's `topology`, WRAP-CORE)
+/// is missing from the base's own document, so the overlay would take a saved value of it
+/// for a knob this build does not know. A saved field named in `skipped` is kept, at any
+/// depth, as if the base had it.
+pub fn from_doc_skipping<T: Serialize + DeserializeOwned>(
+    doc: &[u8],
+    base: &T,
+    skipped: &[&str],
+) -> Result<(T, Vec<String>)> {
+    from_doc_full(doc, base, &[], skipped)
+}
+
+fn from_doc_full<T: Serialize + DeserializeOwned>(
+    doc: &[u8],
+    base: &T,
+    renames: &[(&str, &str)],
+    skipped: &[&str],
+) -> Result<(T, Vec<String>)> {
     let saved: Value = ciborium::from_reader(doc).context("the saved config is not a CBOR document")?;
     let base = Value::serialized(base).context("serializing the default config")?;
     let mut ignored = Vec::new();
-    let merged = overlay_in(base, saved, String::new(), &[], renames, &mut ignored);
+    let keys = Keys { renames, skipped };
+    let merged = overlay_in(base, saved, String::new(), &[], &keys, &mut ignored);
     let cfg = merged
         .deserialized::<T>()
         .map_err(|e| anyhow::anyhow!("the saved config does not read as this build's: {e}"))?;
@@ -171,16 +194,17 @@ fn key_name(k: &Value) -> String {
 /// The overlay of `saved` on `base`, with the elements of the array `base` sits in
 /// (`siblings`, empty outside an array): a field whose base is `None` and whose saved value is
 /// a struct takes a sibling's struct as its base (one lineage's `hunter` over another's), so
-/// its missing knobs get a real default of the same type rather than none. `renames` as in
-/// [`from_doc_renamed`].
+/// its missing knobs get a real default of the same type rather than none. `keys`: the
+/// renames of [`from_doc_renamed`] and the skipped fields of [`from_doc_skipping`].
 fn overlay_in(
     base: Value,
     saved: Value,
     path: String,
     siblings: &[Value],
-    renames: &[(&str, &str)],
+    keys: &Keys<'_>,
     ignored: &mut Vec<String>,
 ) -> Value {
+    let renames = keys.renames;
     match (base, saved) {
         (Value::Map(mut b), Value::Map(s)) => {
             // An externally tagged enum switched to another variant: `{"A": ..}` over
@@ -215,7 +239,10 @@ fn overlay_in(
                                 old = borrowed;
                             }
                         }
-                        *bv = overlay_in(old, sv, at, &[], renames, ignored);
+                        *bv = overlay_in(old, sv, at, &[], keys, ignored);
+                    }
+                    None if matches!(&k, Value::Text(name) if keys.skipped.contains(&name.as_str())) => {
+                        b.push((k, sv));
                     }
                     None => ignored.push(at),
                 }
@@ -229,12 +256,18 @@ fn overlay_in(
             Value::Array(
                 s.into_iter()
                     .enumerate()
-                    .map(|(i, sv)| overlay_in(b[i.min(last)].clone(), sv, format!("{path}[{i}]"), &b, renames, ignored))
+                    .map(|(i, sv)| overlay_in(b[i.min(last)].clone(), sv, format!("{path}[{i}]"), &b, keys, ignored))
                     .collect(),
             )
         }
         (_, saved) => saved,
     }
+}
+
+/// The field names an overlay treats specially.
+struct Keys<'a> {
+    renames: &'a [(&'a str, &'a str)],
+    skipped: &'a [&'a str],
 }
 
 /// The first non-null value of field `key` among the struct elements `siblings`.

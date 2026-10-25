@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use cubarium_gpu::voxel::{
     BrickOwed, Carried, MAX_STYLES, PLANE_CANOPY, PLANE_GLOW, PLANE_GLYPHS, PLANE_ROOF,
     PLANE_SKY, PLANE_STYLES, PoseTable, Recorded, SLOW_PLANES, SlowPlanes, StagingRing,
-    VoxelParams, VoxelStaging, VoxelStyle, VoxelTexel, apply_upload,
+    VoxelParams, VoxelStaging, VoxelStyle, VoxelTexel, apply_upload, carry_displaced,
 };
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_fauna::FaunaView;
@@ -371,6 +371,12 @@ impl PackOracle {
         if let Some(i) = rec.staging {
             self.owed.returned(&self.carried[i]);
             self.slow.forget_images();
+            // A newer pack waits: it takes the dropped frame's bricks, as the renderer's does.
+            if let Some(j) = self.ring.waiting().filter(|&j| j != i) {
+                let p = self.params;
+                let (mut from, displaced) = (self.buffers[i].voxels.clone(), self.carried[i].clone());
+                carry_displaced(&mut from, &displaced, &mut self.buffers[j].voxels, &mut self.carried[j], p.width, p.height, p.depth);
+            }
         }
     }
 

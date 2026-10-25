@@ -267,7 +267,7 @@ fn sees(f: &mut Fauna, me: u64, bodies: &[(u64, u8, bool)]) {
 
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8, moving: bool) -> Track {
     let (m, o) = (animal(f, me), animal(f, id));
-    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     Track {
         known: true,
         id,

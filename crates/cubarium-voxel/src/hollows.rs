@@ -16,6 +16,11 @@
 //! The camera is a 30° elevated orthographic section through `z = 0`, so a hollow nobody
 //! can see is not kept. [`floor_is_visible`] is the same arithmetic as
 //! [`crate::generate::visibility_pass`], read the other way round.
+//!
+//! **On a torus** there is no fixed view (Wrysk 2026-10-23: square worlds are free camera
+//! only), so there is no camera rule: every floor counts as seen, no shaft is sealed for
+//! hiding what is behind it, and a hollow is kept by the other rule alone — it must reach the
+//! sky ([`connect_or_fill`]). `z` wraps for every walk here, as `x` does (WRAP-TERRAIN).
 
 use crate::generate::{Heightfield, Volume, allowed_drop};
 use crate::noise::{ring_cells, ring_noise, ring_noise_3d};
@@ -71,7 +76,52 @@ pub fn floor_is_visible(world: &World, x: i64, y: u32, z: u32) -> bool {
     visible_in(world.config(), &world.material, x, y, z)
 }
 
+/// Exact fixed-camera visibility for many queries on one immutable material array.
+/// `minimum_y` is max(top(near) - allowed_drop(z - near)), over near < z.
+/// The two newest columns have drop zero; every older column drops one over two
+/// depth steps. This recurrence avoids rescanning every nearer skyline per query.
+pub(crate) struct FloorVisibility {
+    minimum_y: Vec<i32>,
+    width: usize,
+}
+
+impl FloorVisibility {
+    pub(crate) fn new(world: &World) -> Self {
+        let c = world.config();
+        if c.topology.wraps_z() {
+            return Self { minimum_y: Vec::new(), width: c.width as usize };
+        }
+        let w = c.width as usize;
+        let d = c.depth as usize;
+        let mut tops = vec![i32::MIN; w * d];
+        for (col, top) in tops.iter_mut().enumerate() {
+            *top = skyline(c, &world.material, (col % w) as i64, (col / w) as u32)
+                .map_or(i32::MIN, |y| y as i32);
+        }
+        let mut minimum_y = vec![i32::MIN; w * d];
+        for z in 1..d {
+            for x in 0..w {
+                let i = z * w + x;
+                minimum_y[i] = tops[i - w];
+                if z >= 2 {
+                    minimum_y[i] = minimum_y[i]
+                        .max(tops[i - 2 * w])
+                        .max(minimum_y[i - 2 * w].saturating_sub(1));
+                }
+            }
+        }
+        Self { minimum_y, width: w }
+    }
+
+    pub(crate) fn visible(&self, x: u32, y: u32, z: u32) -> bool {
+        self.minimum_y.is_empty() || y as i32 >= self.minimum_y[z as usize * self.width + x as usize]
+    }
+}
+
 fn visible_in(c: &Config, material: &[Material], x: i64, y: u32, z: u32) -> bool {
+    if c.topology.wraps_z() {
+        return true;
+    }
     (0..z).all(|near| match skyline(c, material, x, near) {
         Some(top) => top as i32 <= y as i32 + allowed_drop(z - near),
         None => true,
@@ -417,7 +467,7 @@ pub fn section(config: &Config) -> Hollows {
     match &config.landform {
         Landform::Ridge => Hollows::NONE,
         Landform::Staged(r) => r.hollows,
-        Landform::Terrarium(_) => Hollows::NONE,
+        Landform::Terrarium(_) | Landform::Planned(_) => Hollows::NONE,
     }
 }
 
@@ -430,7 +480,8 @@ fn skyline(c: &Config, material: &[Material], x: i64, z: u32) -> Option<u32> {
         .find(|&y| material[c.index(x, y, z)].is_solid())
 }
 
-/// The six face neighbours, `x` wrapped, `y` and `z` clipped to the world.
+/// The six face neighbours, `x` wrapped, `y` clipped to the world, `z` clipped on a ring and
+/// wrapped on a torus.
 fn neighbours(c: &Config, i: usize) -> Vec<usize> {
     let (x, y, z) = c.coords(i);
     let x = x as i64;
@@ -441,11 +492,10 @@ fn neighbours(c: &Config, i: usize) -> Vec<usize> {
     if y + 1 < c.height {
         out.push(c.index(x, y + 1, z));
     }
-    if z > 0 {
-        out.push(c.index(x, y, z - 1));
-    }
-    if z + 1 < c.depth {
-        out.push(c.index(x, y, z + 1));
+    for nz in [i64::from(z) - 1, i64::from(z) + 1] {
+        if let Some(nb) = c.index_at(x, y, nz) {
+            out.push(nb);
+        }
     }
     out
 }
@@ -528,7 +578,7 @@ fn scan(c: &Config, material: &[Material], clearance_m: f64) -> Vec<Hollow> {
         let mut meets_front = false;
         for &i in &body {
             let (x, y, z) = c.coords(i);
-            if z == 0 {
+            if z == 0 && !c.topology.wraps_z() {
                 meets_front = true;
             }
             // A mouth: a face that opens onto the sky's own air.
@@ -902,7 +952,7 @@ mod tests {
         for z in 0..depth {
             for x in 0..width as i64 {
                 for y in 1..height - 4 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -911,7 +961,7 @@ mod tests {
 
     fn air(world: &mut World, x: i64, y: u32, z: u32) {
         let i = world.config().index(x, y, z);
-        world.material[i] = Material::Air;
+        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Air;
     }
 
     /// A slot `cells` tall at `(x, y0, z)`, and the columns beside it left solid.
@@ -935,13 +985,13 @@ mod tests {
         }
         Volume {
             config: c.clone(),
-            material: world.material.clone(),
+            material: world.material.as_ref().clone(),
             surface,
         }
     }
 
     fn install(world: &mut World, volume: &Volume) {
-        world.material = volume.material.clone();
+        world.material = std::sync::Arc::new(volume.material.clone());
         world.rebuild_active_sets();
     }
 
@@ -1051,7 +1101,7 @@ mod tests {
         // Put a wall back up in front of it and it is gone.
         for y in 5..10u32 {
             let i = world.config().index(3, y, 0);
-            world.material[i] = Material::Rock;
+            std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         }
         assert!(
             !floor_is_visible(&world, 3, 7, 2),
@@ -1158,7 +1208,7 @@ mod tests {
                     for y in 1..=top {
                         // Hard cap from y = 9 up, soft rock under it.
                         let hard = layered && (9..=10).contains(&y);
-                        world.material[config.index(x, y, z)] = if hard || y < 2 {
+                        std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = if hard || y < 2 {
                             Material::Bedrock
                         } else {
                             Material::Rock
@@ -1234,7 +1284,7 @@ mod tests {
             for x in 0..w as i64 {
                 for y in 1..=12 {
                     // A soft band from y = 5 to 9 inside hard rock.
-                    world.material[config.index(x, y, z)] = if (5..=9).contains(&y) {
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = if (5..=9).contains(&y) {
                         Material::Rock
                     } else {
                         Material::Bedrock
@@ -1316,7 +1366,7 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=5 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
@@ -1324,14 +1374,14 @@ mod tests {
         for z in 0..config.depth {
             for x in 4..=8i64 {
                 for y in 4..=6 {
-                    world.material[config.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
                 }
             }
             for y in 4..=6 {
-                world.material[config.index(3, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(3, y, z)] = Material::Air;
             }
             for x in 4..=8i64 {
-                world.material[config.index(x, 7, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 7, z)] = Material::Rock;
             }
         }
         world.rebuild_active_sets();

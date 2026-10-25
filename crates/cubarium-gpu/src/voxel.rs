@@ -262,10 +262,15 @@ pub const MAX_GLYPHS: usize = 64;
 
 /// Plant part classes, as the texel's `part` field carries them.
 pub const PART_NONE: u8 = 0;
-/// A built wall's kind in its terrain texel's style byte ([`VoxelTexel::pack_built`]).
+/// A built dressed-stone wall's kind in its terrain texel's style byte
+/// ([`VoxelTexel::pack_built`]; MAT-BUILT's one wall).
 pub const BUILT_WALL: u8 = 1;
 /// A built door's kind.
 pub const BUILT_DOOR: u8 = 2;
+/// A built timber wall's kind (WALL-MATERIALS).
+pub const BUILT_TIMBER: u8 = 3;
+/// A built packed-earth wall's kind (WALL-MATERIALS).
+pub const BUILT_EARTH: u8 = 4;
 pub const PART_TRUNK: u8 = 1;
 pub const PART_CROWN: u8 = 2;
 pub const PART_CROWN_HEART: u8 = 3;
@@ -718,25 +723,32 @@ impl VoxelTexel {
         Self::pack_glyph(material, part, 0, free, dry, pore, style)
     }
 
-    /// A built cell (colony P1, MAT-BUILT): `material` is `Material as u8`. The texel has two
-    /// material bits, so a wall (4) or a door (5) packs as rock's code (2) — solid, edged and
-    /// lit as terrain — with its kind in the style byte ([`BUILT_WALL`], [`BUILT_DOOR`]),
+    /// A built cell (colony P1, MAT-BUILT; WALL-MATERIALS): `material` is `Material as u8`. The
+    /// texel has two material bits, so a stone wall (4), a door (5), a timber wall (6) or an
+    /// earth wall (7) packs as rock's code (2) — solid, edged and lit as terrain — with its kind
+    /// in the style byte ([`BUILT_WALL`], [`BUILT_DOOR`], [`BUILT_TIMBER`], [`BUILT_EARTH`]),
     /// which a terrain texel with no part leaves unread. Any other material packs as
     /// [`VoxelTexel::pack_glyph`] does. `style` is kept for a cell with a part in it.
     pub fn pack_built(material: u8, part: u8, glyph: u8, free: f32, dry: bool, pore: f32, style: u8) -> VoxelTexel {
-        match material {
-            4 | 5 if part == PART_NONE && glyph == 0 => {
-                Self::pack_glyph(2, part, 0, free, dry, pore, if material == 4 { BUILT_WALL } else { BUILT_DOOR })
-            }
-            4 | 5 => Self::pack_glyph(2, part, glyph, free, dry, pore, style),
-            m => Self::pack_glyph(m, part, glyph, free, dry, pore, style),
+        let kind = match material {
+            4 => BUILT_WALL,
+            5 => BUILT_DOOR,
+            6 => BUILT_TIMBER,
+            7 => BUILT_EARTH,
+            m => return Self::pack_glyph(m, part, glyph, free, dry, pore, style),
+        };
+        if part == PART_NONE && glyph == 0 {
+            Self::pack_glyph(2, part, 0, free, dry, pore, kind)
+        } else {
+            Self::pack_glyph(2, part, glyph, free, dry, pore, style)
         }
     }
 
-    /// A built terrain texel's kind: [`BUILT_WALL`], [`BUILT_DOOR`] or `0` (natural ground,
-    /// or a cell with a part in it), as the shaders' `builtOf` reads it.
+    /// A built terrain texel's kind: [`BUILT_WALL`], [`BUILT_DOOR`], [`BUILT_TIMBER`],
+    /// [`BUILT_EARTH`] or `0` (natural ground, or a cell with a part in it), as the shaders'
+    /// `builtOf` reads it.
     pub fn built(self) -> u8 {
-        if self.0[0] & 0x1F == 2 && (self.0[3] == BUILT_WALL || self.0[3] == BUILT_DOOR) { self.0[3] } else { 0 }
+        if self.0[0] & 0x1F == 2 && (BUILT_WALL..=BUILT_EARTH).contains(&self.0[3]) { self.0[3] } else { 0 }
     }
 
     #[inline]
@@ -910,6 +922,13 @@ pub struct VoxelParams {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// WRAP-RENDER (`design/wrap-both-ways-plan-2026-10-23.md` §3.1): the world wraps in `z`
+    /// as well as `x` (a torus, the voxel config's `Topology::Torus`); `false` is the ring,
+    /// with a front and a back wall. The free camera's passes are compiled for it (the
+    /// shaders' `WRAP_Z` override; off, they are the ring's). The fixed view ignores it: a
+    /// torus is drawn by the free camera only (his call, 2026-10-23). Fixed for a
+    /// renderer's life.
+    pub wrap_z: bool,
     pub raster_w: u32,
     pub raster_h: u32,
     pub haze: f32,
@@ -954,6 +973,26 @@ pub struct VoxelParams {
     /// `flat` tier) the pipeline runs the flat shader code and neither plane exists.
     /// Fixed for a renderer's life.
     pub lit: bool,
+    /// Clear horizontal distance from the torus camera eye, in larger world-widths. CPU setting only.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame zoom limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of haze-start radius available to steep-view ground corners.
+    pub torus_zoom_haze_fraction: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
+    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
+    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_under_px: f32,
+    /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
+    /// as one box (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_plants_under_px: f32,
     /// The lit tier's ambient: what full light is worth (`ambient_gain`), the darkest
     /// rung as a fraction of it (`ambient_floor`), how many rungs the ladder has
     /// (`light_levels`: 0 or 1 for smooth, continuous light; 2 or more for a ladder), and
@@ -1033,19 +1072,19 @@ pub struct VoxelParams {
     pub built: BuiltLook,
 }
 
-/// **How a built wall and a built door are drawn** (colony P1, MAT-BUILT). Interim until
-/// Wrysk picks: each candidate pattern is named in [`BuiltLook::WALL_LOOKS`] and
-/// [`BuiltLook::DOOR_LOOKS`], and its base colour comes from the presenter's constants
-/// (`crates/cubarium/src/voxel/present.rs`), like every other colour here.
+/// **How the built walls and a built door are drawn** (colony P1, MAT-BUILT; WALL-MATERIALS).
+/// Interim until the art pass: each wall material wears its own MAT-BUILT candidate (timber
+/// the planks, stone the dressed stone, earth the packed earth: [`BuiltLook::WALL_LOOKS`]),
+/// the door one of [`BuiltLook::DOOR_LOOKS`], and each base colour comes from the presenter's
+/// constants (`crates/cubarium/src/voxel/present.rs`), like every other colour here.
 ///
 /// A built cell rides in its texel as rock's material code with its kind in the style byte
 /// ([`VoxelTexel::pack_built`]): solid, edged and lit as terrain, coloured by this.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct BuiltLook {
-    /// The wall's base colour, linear light.
-    pub wall: [f32; 3],
-    /// Which wall pattern (an index into [`BuiltLook::WALL_LOOKS`]).
-    pub wall_look: u32,
+    /// Each wall material's base colour, linear light, in [`BuiltLook::WALL_LOOKS`]' order
+    /// (timber, stone, earth); each wears the pattern of its own index.
+    pub walls: [[f32; 3]; 3],
     /// The door's base colour, linear light.
     pub door: [f32; 3],
     /// Which door pattern (an index into [`BuiltLook::DOOR_LOOKS`]).
@@ -1058,11 +1097,12 @@ impl BuiltLook {
     /// The interim door patterns, by index.
     pub const DOOR_LOOKS: [&'static str; 3] = ["board door", "neon panel", "hide curtain"];
 
-    /// The uniform's two rows: colour and pattern index each.
-    pub(crate) fn rows(&self) -> [[f32; 4]; 2] {
-        let w = self.wall_look.min(Self::WALL_LOOKS.len() as u32 - 1) as f32;
+    /// The uniform's four rows, colour and pattern index each: `wallC` (the stone wall),
+    /// `doorC`, `timberC`, `earthC`.
+    pub(crate) fn rows(&self) -> [[f32; 4]; 4] {
         let d = self.door_look.min(Self::DOOR_LOOKS.len() as u32 - 1) as f32;
-        [[self.wall[0], self.wall[1], self.wall[2], w], [self.door[0], self.door[1], self.door[2], d]]
+        let row = |k: usize| [self.walls[k][0], self.walls[k][1], self.walls[k][2], k as f32];
+        [row(1), [self.door[0], self.door[1], self.door[2], d], row(0), row(2)]
     }
 }
 
@@ -1079,6 +1119,21 @@ pub const CANOPY_STEPS: usize = 4;
 
 impl VoxelParams {
     pub(crate) fn validate(&self) -> Result<()> {
+        if !self.torus_haze_start_worlds.is_finite() || self.torus_haze_start_worlds < 0.0 {
+            bail!("torus_haze_start_worlds must be finite and nonnegative");
+        }
+        if !self.torus_haze_ramp_worlds.is_finite() || self.torus_haze_ramp_worlds <= 0.0 {
+            bail!("torus_haze_ramp_worlds must be finite and positive");
+        }
+        if !self.torus_haze_curve.is_finite() || self.torus_haze_curve <= 0.0 {
+            bail!("torus_haze_curve must be finite and positive");
+        }
+        if !self.torus_zoom_low_pitch_deg.is_finite() || !(5.0..90.0).contains(&self.torus_zoom_low_pitch_deg)
+            || !self.torus_zoom_steep_pitch_deg.is_finite() || self.torus_zoom_steep_pitch_deg > 90.0
+            || self.torus_zoom_steep_pitch_deg <= self.torus_zoom_low_pitch_deg
+            || !self.torus_zoom_haze_fraction.is_finite() || self.torus_zoom_haze_fraction <= 0.0 || self.torus_zoom_haze_fraction > 1.0 {
+            bail!("invalid torus zoom pitch or haze fraction settings");
+        }
         if self.s == 0 || self.rise == 0 || self.rise > self.s {
             bail!(
                 "px_per_voxel {} and rise {} are not a projection",
@@ -1133,11 +1188,11 @@ impl VoxelParams {
         if self.lit { self.voxel_count() } else { 0 }
     }
 
-    /// The canopy plane's bytes: [`CANOPY_STEPS`] `(cell, transmission)` pairs per column
-    /// in the lit tier, none in the flat one.
+    /// The canopy plane's bytes: [`CANOPY_STEPS`] `u16` `(cell, transmission)` pairs per
+    /// column in the lit tier, none in the flat one.
     pub fn canopy_bytes(&self) -> usize {
         if self.lit {
-            self.width as usize * self.depth as usize * CANOPY_STEPS * 2
+            self.width as usize * self.depth as usize * CANOPY_STEPS * 4
         } else {
             0
         }
@@ -1167,7 +1222,7 @@ impl VoxelParams {
         }
     }
 
-    /// The canopy image's extent: two RGBA8 texels per column, `(x, 2z)` and `(x, 2z+1)`.
+    /// The canopy image's extent: two RGBA16Uint texels per column, `(x, 2z)` and `(x, 2z+1)`.
     pub(crate) fn canopy_extent(&self) -> (u32, u32) {
         if self.lit {
             (self.width, self.depth * (CANOPY_STEPS as u32 / 2))
@@ -1526,8 +1581,8 @@ pub(crate) struct VoxelUniforms {
     /// [`crate::weather::Look::rain_haze`]).
     pub(crate) rain_h: [f32; 4],
     pub(crate) camera: [i32; 4],
-    /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`.
-    pub(crate) built: [[f32; 4]; 2],
+    /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`, `timberC`, `earthC`.
+    pub(crate) built: [[f32; 4]; 4],
 }
 
 /// The most cells a highlight names one by one; a larger body is highlighted by its box.
@@ -1609,8 +1664,10 @@ pub struct VoxelStaging<'a> {
     /// plants are models: the pack writes the whole list every time.
     pub plants: Option<&'a mut crate::plants::PlantList>,
     /// The voxels this buffer carries up ([`VoxelStaging::carried`]): the whole volume in
-    /// texture order, or the owed bricks one after another ([`write_upload`]).
-    pub voxels: &'a mut [VoxelTexel],
+    /// texture order, or the owed bricks one after another ([`write_upload`]). Its length is
+    /// what it carries (UPLOAD-RING: the store holds no more than one frame's upload); a pack
+    /// that writes texels itself sizes it first ([`whole_volume`]).
+    pub voxels: &'a mut Vec<VoxelTexel>,
     pub roof: &'a mut [u8],
     pub styles: &'a mut [VoxelStyle],
     /// `s × (s + rise)` face texels per glyph: front rows followed by cap rows.
@@ -1619,9 +1676,9 @@ pub struct VoxelStaging<'a> {
     /// `sky_visibility` of the cell under it (the fan from the foot of the open cell), at
     /// 255 for open sky. Empty in the flat tier.
     pub sky: &'a mut [u8],
-    /// The lit tier's canopy plane: per column `(x, z)`, [`CANOPY_STEPS`] pairs of
-    /// `(cell, cumulative transmission)`, highest cell first, at byte
-    /// `((z · 2 + k / 2) · width + x) · 4 + (k % 2) · 2`. A face of a voxel at height `y`
+    /// The lit tier's canopy plane: per column `(x, z)`, [`CANOPY_STEPS`] little-endian `u16`
+    /// pairs of `(cell, cumulative transmission)`, highest cell first, at byte
+    /// `((z · 2 + k / 2) · width + x) · 8 + (k % 2) · 4`. A face of a voxel at height `y`
     /// takes the transmission of the last step whose cell is above `y`; a cell of 0 ends
     /// the list. A slow plane ([`PLANE_CANOPY`]). Empty in the flat tier.
     pub canopy: &'a mut [u8],
@@ -1878,22 +1935,23 @@ mod upload_stats_tests {
 
 /// Write what `owed` says the images lack from `master` (texture order) into a staging
 /// buffer's `voxels`, and say what it carries in `carried`. The whole volume when it is
-/// owed, when the owed bricks are over a quarter of them, or when they do not fit.
+/// owed, or when the owed bricks are over a quarter of them. `voxels` ends as long as what
+/// it carries: the volume, or one [`BRICK_TEXELS`] slot per owed brick.
 pub fn write_upload(
     master: &[VoxelTexel],
     width: u32,
     height: u32,
     depth: u32,
     owed: &BrickOwed,
-    voxels: &mut [VoxelTexel],
+    voxels: &mut Vec<VoxelTexel>,
     carried: &mut Carried,
 ) {
-    let n = master.len();
     let whole = owed.full()
         || owed.list().len() * 4 > owed.bricks()
-        || owed.list().len() * BRICK_TEXELS > voxels.len();
+        || owed.list().len() * BRICK_TEXELS > master.len();
+    voxels.clear();
     if whole {
-        voxels[..n].copy_from_slice(master);
+        voxels.extend_from_slice(master);
         carried.full = true;
         carried.bricks.clear();
         return;
@@ -1901,6 +1959,7 @@ pub fn write_upload(
     carried.full = false;
     carried.bricks.clear();
     carried.bricks.extend_from_slice(owed.list());
+    voxels.resize(owed.list().len() * BRICK_TEXELS, VoxelTexel::default());
     let (bw, bh, _) = brick_dims(width, height, depth);
     let (w, h) = (width as usize, height as usize);
     for (k, &b) in owed.list().iter().enumerate() {
@@ -1952,8 +2011,62 @@ pub fn apply_upload(
     }
 }
 
+/// UPLOAD-RING-2: a frame that carried `displaced` (its bytes in `from`, as its pack wrote
+/// them) was dropped while a newer pack waits (`waiting`, its bytes in `voxels`): the
+/// waiting pack takes the dropped frame's bricks it does not carry itself, so the next frame
+/// leaves nothing of the dropped one missing.
+///
+/// The dropped frame's copy of a brick the waiting pack lacks is the newest: the waiting pack
+/// carries every brick owed when it was packed, and every brick changed since the dropped
+/// frame took its pack was owed again ([`BrickOwed::taken`], marks only come with a pack). A
+/// brick both carry goes up from the waiting pack's newer copy. A dropped whole volume makes
+/// the waiting pack whole: `from` (taken) with the waiting bricks over it.
+pub fn carry_displaced(
+    from: &mut Vec<VoxelTexel>,
+    displaced: &Carried,
+    voxels: &mut Vec<VoxelTexel>,
+    waiting: &mut Carried,
+    width: u32,
+    height: u32,
+    depth: u32,
+) {
+    if waiting.full {
+        return;
+    }
+    if displaced.full {
+        let n = width as usize * height as usize * depth as usize;
+        let mut whole = std::mem::take(from);
+        debug_assert!(whole.len() >= n, "a dropped whole frame's store holds the volume");
+        whole.truncate(n);
+        apply_upload(voxels, waiting, width, height, depth, &mut whole);
+        *voxels = whole;
+        waiting.full = true;
+        waiting.bricks.clear();
+        return;
+    }
+    let mut have = waiting.bricks.clone();
+    have.sort_unstable();
+    for (k, &b) in displaced.bricks.iter().enumerate() {
+        if have.binary_search(&b).is_err() {
+            voxels.extend_from_slice(&from[k * BRICK_TEXELS..(k + 1) * BRICK_TEXELS]);
+            waiting.bricks.push(b);
+        }
+    }
+}
+
+/// Size a staging buffer's `voxels` for a whole volume of `n` texels and say so in `carried`,
+/// for a pack that writes every texel itself (texture order, [`VoxelStaging::index`]).
+pub fn whole_volume<'v>(voxels: &'v mut Vec<VoxelTexel>, n: usize, carried: &mut Carried) -> &'v mut [VoxelTexel] {
+    voxels.clear();
+    voxels.resize(n, VoxelTexel::default());
+    carried.full = true;
+    carried.bricks.clear();
+    voxels
+}
+
 impl VoxelStaging<'_> {
-    /// The index of `(x, y, z)` in [`VoxelStaging::voxels`] and [`VoxelStaging::roof`].
+    /// The index of `(x, y, z)` in a whole volume's [`VoxelStaging::voxels`] and in
+    /// [`VoxelStaging::roof`].
     #[inline]
     pub fn index(width: u32, height: u32, x: u32, y: u32, z: u32) -> usize {
         (z as usize * height as usize + y as usize) * width as usize + x as usize
@@ -2056,14 +2169,24 @@ impl StagingRing {
 
     /// The newest recorded frame will never be submitted — a fresher one displaced it.
     /// Its buffer is free again and the upload it carried is owed again: it goes up as
-    /// the waiting pack, unless a newer pack already waits. That one stays, and the
-    /// displaced frame's bricks, given back to [`BrickOwed`], go up with the pack after.
+    /// the waiting pack, unless a newer pack already waits. That one stays and takes the
+    /// displaced frame's bricks into its own upload ([`carry_displaced`], the caller's part).
     pub fn discard(&mut self) -> Option<Recorded> {
         let frame = self.recorded.pop_back()?;
         if frame.staging.is_some() && self.packed.is_none() {
             self.packed = frame.staging;
         }
         Some(frame)
+    }
+
+    /// The buffer of the pack waiting for a frame, if one waits.
+    pub fn waiting(&self) -> Option<usize> {
+        self.packed
+    }
+
+    /// Whether a recorded frame that has not retired uploads buffer `i`.
+    pub fn read_by_frame(&self, i: usize) -> bool {
+        self.recorded.iter().any(|f| f.staging == Some(i))
     }
 
     /// How many frames are recorded and not yet retired.
@@ -2376,6 +2499,7 @@ pub(crate) mod tests {
             width: 128,
             height: 48,
             depth: 24,
+            wrap_z: false,
             raster_w: 512,
             raster_h: 240,
             haze: 0.55,
@@ -2418,6 +2542,15 @@ pub(crate) mod tests {
             ambient_floor: 0.2,
             light_levels: 4,
             ao_strength: 0.5,
+            torus_haze_start_worlds: 1.25,
+            torus_haze_ramp_worlds: 1.0,
+            torus_haze_curve: 2.0,
+            torus_zoom_low_pitch_deg: 35.0,
+            torus_zoom_steep_pitch_deg: 75.0,
+            torus_zoom_haze_fraction: 0.9,
+            torus_haze_enabled: true,
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.0,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],
             sun_tint: 0.0,
@@ -2730,6 +2863,57 @@ pub(crate) mod tests {
                     "A's brick 1 is still owed; 2 and 3 went up with B"
                 );
             }
+        }
+    }
+
+    /// UPLOAD-RING-2: a frame dropped behind a newer pack. The waiting pack's upload, applied
+    /// to the image the dropped frame never reached, gives the newest master: the dropped
+    /// frame's bricks the newer pack lacks come along, a brick both carry is the newer one's,
+    /// and a dropped whole volume makes the upload whole.
+    #[test]
+    fn a_waiting_pack_takes_a_dropped_frames_bricks() {
+        let (w, h, d) = (20, 12, 10); // partial far bricks in every axis
+        let n = (w * h * d) as usize;
+        let texel = |s: u8, i: usize| VoxelTexel([s, i as u8, (i >> 8) as u8, 1]);
+        for first_full in [false, true] {
+            let old: Vec<VoxelTexel> = (0..n).map(|i| texel(0, i)).collect();
+            let mut owed = BrickOwed::new(w, h, d);
+            if !first_full {
+                let mut c = Carried::default();
+                write_upload(&old, w, h, d, &owed, &mut Vec::new(), &mut c);
+                owed.taken(&c);
+            }
+            let (bw, bh, _) = brick_dims(w, h, d);
+            let mut master = old.clone();
+            let change = |master: &mut Vec<VoxelTexel>, owed: &mut BrickOwed, b: u32, s: u8| {
+                for (i, t) in master.iter_mut().enumerate() {
+                    let (x, y, z) = (i as u32 % w, i as u32 / w % h, i as u32 / (w * h));
+                    if brick_of(w, h, x, y, z) == b {
+                        *t = texel(s, i);
+                    }
+                }
+                owed.mark(b);
+            };
+            // Pack A (bricks 0, 3 and the far corner), recorded; then pack B (3 again and 5).
+            let far = bw * bh * 2 - 1;
+            for b in [0, 3, far] {
+                change(&mut master, &mut owed, b, 1);
+            }
+            let (mut a_vox, mut a) = (Vec::new(), Carried::default());
+            write_upload(&master, w, h, d, &owed, &mut a_vox, &mut a);
+            assert_eq!(a.full, first_full);
+            owed.taken(&a);
+            for b in [3, 5] {
+                change(&mut master, &mut owed, b, 2);
+            }
+            let (mut b_vox, mut b) = (Vec::new(), Carried::default());
+            write_upload(&master, w, h, d, &owed, &mut b_vox, &mut b);
+            assert!(!b.full);
+            carry_displaced(&mut a_vox, &a, &mut b_vox, &mut b, w, h, d);
+            assert_eq!(b.full, first_full, "a dropped whole volume makes the waiting upload whole");
+            let mut image = old.clone();
+            apply_upload(&b_vox, &b, w, h, d, &mut image);
+            assert!(image == master, "first_full {first_full}: the next frame leaves the newest master");
         }
     }
 

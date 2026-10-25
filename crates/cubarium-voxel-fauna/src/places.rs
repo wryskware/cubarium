@@ -179,8 +179,8 @@ impl Sight {
         if !(self.range_m > 0.0) {
             return false;
         }
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
-        let (dx, dz) = crate::pose::wrapped_delta(self.origin.0, self.origin.2, p.x, p.z, ring);
+        let ring = view.config.wrap_m();
+        let (dx, dz) = ring.delta((self.origin.0, self.origin.2), (p.x, p.z));
         if let Some(r) = self.contact_radius_m {
             // Exact overlap with the support column under the footprint, not vision
             // borrowed from a tremor/hearing range. Only its own support height is felt.
@@ -227,8 +227,8 @@ fn visits(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 .map(|p| p.den)
             {
                 let p = Point::site(view, den);
-                let ring = f64::from(view.config.width) * view.config.voxel_m;
-                let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, p.x, p.z, ring);
+                let ring = view.config.wrap_m();
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.x, p.z));
                 if a.site.y == den.y
                     && dx.hypot(dz)
                         <= phys.body_at(a.body).footprint_radius() + 0.5 * view.config.voxel_m

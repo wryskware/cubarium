@@ -1465,6 +1465,12 @@ pub fn specs(
 /// The emitting cells of a tick's figures and their colours (linear): the glow volume's
 /// share of the animals.
 pub fn emitters(models: &FigureModels, specs: &[Spec], width: u32, height: u32, depth: u32) -> Vec<((u32, u32, u32), [f32; 3])> {
+    emitters_in(models, specs, width, height, depth, false)
+}
+
+/// [`emitters`] in a world that wraps in z too (`wrap_z`, a torus, WRAP-RENDER): a cell past
+/// either end of the depth wraps round it.
+pub fn emitters_in(models: &FigureModels, specs: &[Spec], width: u32, height: u32, depth: u32, wrap_z: bool) -> Vec<((u32, u32, u32), [f32; 3])> {
     let mut out = Vec::new();
     for s in specs {
         if s.palette.iter().all(|p| p.emit.is_none()) {
@@ -1477,7 +1483,10 @@ pub fn emitters(models: &FigureModels, specs: &[Spec], width: u32, height: u32, 
             let o = v.offset().map(f64::from);
             let local = [o[0], o[1] + 0.5, o[2]];
             let w = [0, 1, 2].map(|i| s.pos[i] + ax[0][i] * local[0] + ax[1][i] * local[1] + ax[2][i] * local[2]);
-            let (y, z) = (w[1].floor(), w[2].floor());
+            let (y, mut z) = (w[1].floor(), w[2].floor());
+            if wrap_z {
+                z = z.rem_euclid(f64::from(depth.max(1)));
+            }
             if y < 0.0 || z < 0.0 || y >= f64::from(height) || z >= f64::from(depth) {
                 continue;
             }
@@ -1558,8 +1567,15 @@ pub const GLIDE_MIN_VOXELS: f64 = 1.0;
 /// Where a figure is at `u` of the way from its last tick's spec `a` to this tick's `b`:
 /// position along the short way round the ring, orientation along the shorter arc.
 pub fn between(a: &Spec, b: &Spec, u: f64, width: f64) -> ([f64; 3], [[f64; 3]; 3]) {
+    between_in(a, b, u, width, 0.0)
+}
+
+/// [`between`] round a torus too (WRAP-RENDER): `depth` the depth z wraps round, voxels (0:
+/// a ring, z does not wrap). A position past the seam is left there (the passes draw it on
+/// its lap).
+pub fn between_in(a: &Spec, b: &Spec, u: f64, width: f64, depth: f64) -> ([f64; 3], [[f64; 3]; 3]) {
     let dx = ring_delta(a.pos[0], b.pos[0], width);
-    let d = [dx, b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]];
+    let d = [dx, b.pos[1] - a.pos[1], ring_delta(a.pos[2], b.pos[2], depth)];
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > JUMP_VOXELS {
         return (b.pos, b.orient.axes());
     }
@@ -1645,6 +1661,8 @@ struct Snap {
 pub struct FigureTrack {
     cfg: FigureConfig,
     width: f64,
+    /// WRAP-RENDER: the depth a torus wraps round, voxels (0 on a ring: z does not wrap).
+    depth: f64,
     prev: Option<Snap>,
     cur: Option<Snap>,
     live: FxHashMap<(u64, u8), Live>,
@@ -1658,11 +1676,21 @@ pub struct PickFigure {
     pub count: u32,
     pub pos: [f32; 3],
     pub axes: [[f32; 3]; 3],
+    /// A sphere round every cell (its tile's), in the model's frame.
+    pub centre: [f32; 3],
+    pub radius: f32,
 }
 
 impl FigureTrack {
     pub fn new(cfg: FigureConfig, width: u32) -> FigureTrack {
         FigureTrack { cfg, width: f64::from(width), ..FigureTrack::default() }
+    }
+
+    /// WRAP-RENDER: figures glide the short way round the depth too (`torus_depth`, a
+    /// torus's), not across the world, when a move crosses the z seam.
+    pub fn wrapping_z(mut self, torus_depth: Option<u32>) -> FigureTrack {
+        self.depth = torus_depth.map_or(0.0, f64::from);
+        self
     }
 
     /// The live settings it draws with.
@@ -1714,7 +1742,7 @@ impl FigureTrack {
                         l.swap = Some((l.model, l.last.palette.clone(), now_s));
                         l.model = s.model;
                         let (a, b) = (l.last.pos, s.pos);
-                        let d = [ring_delta(a[0], b[0], self.width), b[1] - a[1], b[2] - a[2]];
+                        let d = [ring_delta(a[0], b[0], self.width), b[1] - a[1], ring_delta(a[2], b[2], self.depth)];
                         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > GLIDE_MIN_VOXELS {
                             l.glide = Some((a, now_s));
                         }
@@ -1772,7 +1800,7 @@ impl FigureTrack {
         };
         let td = tp + (tc - tp) * u;
         let cfg = self.cfg.clone();
-        let width = self.width;
+        let (width, depth) = (self.width, self.depth);
         let mut keys: Vec<(u64, u8)> = self.live.keys().copied().collect();
         keys.sort_unstable();
         for key in keys {
@@ -1783,7 +1811,7 @@ impl FigureTrack {
             let (spec, pos, axes, alpha) = match (now, l.gone) {
                 (Some(b), None) => {
                     let (pos, axes) = match before {
-                        Some(a) => between(a, b, u, width),
+                        Some(a) => between_in(a, b, u, width, depth),
                         None => (b.pos, b.orient.axes()),
                     };
                     let alpha = l.born.map_or(1.0, |born| blend_weight(now_s - born, cfg.fade_s));
@@ -1807,7 +1835,7 @@ impl FigureTrack {
                     [
                         from[0] + w * ring_delta(from[0], pos[0], width),
                         from[1] + w * (pos[1] - from[1]),
-                        from[2] + w * (pos[2] - from[2]),
+                        from[2] + w * ring_delta(from[2], pos[2], depth),
                     ]
                 }
                 _ => pos,
@@ -1933,7 +1961,15 @@ impl FigureTrack {
                 (None, None) => (tile_of(spec.model, &spec.palette, axes, &mut frame), None, 0.0),
             };
             let shown = b.unwrap_or(a);
-            picks.push(PickFigure { id: key.0, first: shown.first, count: shown.count, pos: shown.pos, axes: shown.axes });
+            picks.push(PickFigure {
+                id: key.0,
+                first: shown.first,
+                count: shown.count,
+                pos: shown.pos,
+                axes: shown.axes,
+                centre: shown.centre,
+                radius: shown.radius,
+            });
             frame.figures.push(FigureInstance {
                 id: key.0,
                 a,
@@ -2030,13 +2066,88 @@ impl FigurePick {
         best.map(|(_, id)| id)
     }
 
-    /// Each cell's centre of figure `f` in world raster pixels.
-    fn cell_points<'a>(&'a self, f: &'a PickFigure) -> impl Iterator<Item = (f32, f32)> + 'a {
+    /// FIGURE-PICK: the free camera's small-target pick, for a cursor that is near a figure
+    /// but not on a pixel the figure pass names (a figure only a few pixels big, or the
+    /// cursor just off its edge): the figure with a cell whose centre `project` puts nearest
+    /// picture point `q`, within `reach(depth)` pixels of it, among the cells where
+    /// `in_front(depth)` holds (not behind the surface under the cursor); its anchor half a
+    /// voxel up (where the free camera shows the animal is, inside its body's footprint)
+    /// counts as one of its cells. `project` maps a
+    /// world point (voxels) to its picture point and view depth (`None`: behind the
+    /// camera); each figure is taken on the lap of the ring nearest `focus_x`, and only when
+    /// `may_reach` holds for its sphere (world centre, radius in voxels: a cheap cull that
+    /// must hold for every figure a cell of which could pass). Ties go to
+    /// the cell nearer the camera. Cells as the frame's tile places them (its anchor and
+    /// axes); the pose's settle and the rig's bones are left out, a fraction of a voxel.
+    pub fn near_on_screen(
+        &self,
+        focus_x: f32,
+        q: (f32, f32),
+        project: impl Fn([f32; 3]) -> Option<([f32; 2], f32)>,
+        reach: impl Fn(f32) -> f32,
+        in_front: impl Fn(f32) -> bool,
+        may_reach: impl Fn([f32; 3], f32) -> bool,
+    ) -> Option<u64> {
+        self.near_on_screen_in([focus_x, 0.0, 0.0], 0, q, project, reach, in_front, may_reach)
+    }
+
+    /// [`Self::near_on_screen`] on a world that may wrap in z too (WRAP-APP): each figure taken
+    /// at its lap nearest `focus`, in x always and in z when `depth` is a torus's (0: a ring's
+    /// z, taken as it is).
+    #[allow(clippy::too_many_arguments)]
+    pub fn near_on_screen_in(
+        &self,
+        focus: [f32; 3],
+        depth: u32,
+        q: (f32, f32),
+        project: impl Fn([f32; 3]) -> Option<([f32; 2], f32)>,
+        reach: impl Fn(f32) -> f32,
+        in_front: impl Fn(f32) -> bool,
+        may_reach: impl Fn([f32; 3], f32) -> bool,
+    ) -> Option<u64> {
+        let w = self.width.max(1) as f32;
+        let focus_x = focus[0];
+        let mut best: Option<(f32, f32, u64)> = None;
+        for f in &self.figures {
+            let dx = f.pos[0] - focus_x;
+            let z = if depth > 0 {
+                let (d, dz) = (depth as f32, f.pos[2] - focus[2]);
+                focus[2] + dz - d * (dz / d).round()
+            } else {
+                f.pos[2]
+            };
+            let pos = [focus_x + dx - w * (dx / w).round(), f.pos[1], z];
+            let c = f.centre;
+            let centre = [0, 1, 2].map(|i| pos[i] + f.axes[0][i] * c[0] + f.axes[1][i] * c[1] + f.axes[2][i] * c[2]);
+            let anchor = [pos[0], pos[1] + 0.5, pos[2]];
+            let to_anchor = (0..3).map(|i| (anchor[i] - centre[i]).powi(2)).sum::<f32>().sqrt();
+            if !may_reach(centre, f.radius.max(to_anchor)) {
+                continue;
+            }
+            for p in self.cell_centres(f, pos).chain([anchor]) {
+                let Some((s, depth)) = project(p) else { continue };
+                let d = ((s[0] - q.0).powi(2) + (s[1] - q.1).powi(2)).sqrt();
+                if d <= reach(depth) && in_front(depth) && best.is_none_or(|(bd, bz, _)| d < bd || (d == bd && depth < bz)) {
+                    best = Some((d, depth, f.id));
+                }
+            }
+        }
+        best.map(|(_, _, id)| id)
+    }
+
+    /// Each cell's centre of figure `f` in the world, voxels, its anchor at `pos`.
+    fn cell_centres<'a>(&'a self, f: &'a PickFigure, pos: [f32; 3]) -> impl Iterator<Item = [f32; 3]> + 'a {
         let cells = self.voxels.get(f.first as usize..(f.first + f.count) as usize).unwrap_or(&[]);
         cells.iter().map(move |v| {
             let c = v.offset().map(f32::from);
             let l = [c[0], c[1] + 0.5, c[2]];
-            let w = [0, 1, 2].map(|i| f.pos[i] + f.axes[0][i] * l[0] + f.axes[1][i] * l[1] + f.axes[2][i] * l[2]);
+            [0, 1, 2].map(|i| pos[i] + f.axes[0][i] * l[0] + f.axes[1][i] * l[1] + f.axes[2][i] * l[2])
+        })
+    }
+
+    /// Each cell's centre of figure `f` in world raster pixels.
+    fn cell_points<'a>(&'a self, f: &'a PickFigure) -> impl Iterator<Item = (f32, f32)> + 'a {
+        self.cell_centres(f, f.pos).map(move |w| {
             let p = cubarium_gpu::figures::project(self.s, self.rise, self.base, w);
             (p[0], p[1])
         })
@@ -2355,6 +2466,80 @@ mod tests {
         assert_eq!(pick.hit(17 + 64, 23).map(|h| h.1), Some(9), "round the ring");
         assert_eq!(pick.nearest(22, 24, 5.0), Some(9));
         assert_eq!(pick.nearest(30, 24, 5.0), None);
+    }
+
+    /// FIGURE-PICK: a pick of `specs` (each a one-cell figure at its spec's place, or with
+    /// `cells` its model's cells) on a ring `width` wide, and a projector looking along +z:
+    /// 10 px a voxel, x from picture x 50, y up from picture y 100, depth = z.
+    fn screen_pick(cells: &[[i32; 3]], specs: &[(u64, [f64; 3], f64)], width: u32) -> FigurePick {
+        let mut models = FigureModels::default();
+        let cells: Vec<Cell> = cells
+            .iter()
+            .map(|&offset| Cell { offset, paint: Paint::Flat, class: CLASS_NONE, head: false, glyph: 0, bone: 0 })
+            .collect();
+        let m = models.intern(77, || (cells, 0)).unwrap();
+        let mut track = FigureTrack::new(FigureConfig::default(), width);
+        let specs: Vec<Spec> = specs.iter().map(|&(id, pos, h)| spec(id, m, pos, h)).collect();
+        track.push(0, &specs, 0.0);
+        let (_, figures) = track.frame(0.0, None, &models);
+        FigurePick { s: 4, rise: 2, base: 40, width, figures, voxels: models.voxels() }
+    }
+
+    fn along_z(p: [f32; 3]) -> Option<([f32; 2], f32)> {
+        Some(([50.0 + p[0] * 10.0, 100.0 - p[1] * 10.0], p[2]))
+    }
+
+    /// A cursor on a body cell far from the anchor picks the figure; one between two cells,
+    /// further than the reach from each, picks nothing; a cell behind the surface does not pick.
+    #[test]
+    fn a_screen_pick_takes_any_body_cell_within_reach_and_none_behind_the_surface() {
+        // Facing +x (a quarter turn from +z): cells at the anchor and four voxels ahead.
+        let pick = screen_pick(&[[0, 0, 0], [4, 0, 0]], &[(5, [10.0, 2.0, 5.0], std::f64::consts::FRAC_PI_2)], 64);
+        let reach = |_: f32| 6.0;
+        let all = |_: f32| true;
+        // The far cell's centre: (14, 2.5, 5) → (190, 75).
+        assert_eq!(pick.near_on_screen(10.0, (190.0, 75.0), along_z, reach, all, |_, _| true), Some(5));
+        assert_eq!(pick.near_on_screen(10.0, (195.0, 78.0), along_z, reach, all, |_, _| true), Some(5), "within the reach");
+        assert_eq!(pick.near_on_screen(10.0, (170.0, 75.0), along_z, reach, all, |_, _| true), None, "two voxels from each cell");
+        assert_eq!(pick.near_on_screen(10.0, (190.0, 75.0), along_z, reach, |d| d <= 4.0, |_, _| true), None, "behind the surface at depth 4");
+        assert_eq!(pick.near_on_screen(10.0, (190.0, 75.0), |_| None, reach, all, |_, _| true), None, "behind the camera");
+        // The cull sees the figure's sphere in the world, round both its cells.
+        let around = |c: [f32; 3], r: f32| {
+            for cell in [[10.0f32, 2.5, 5.0], [14.0, 2.5, 5.0]] {
+                let d = (0..3).map(|i| (cell[i] - c[i]).powi(2)).sum::<f32>().sqrt();
+                assert!(d <= r + 1e-3, "the sphere ({c:?}, {r}) misses the cell {cell:?}");
+            }
+            true
+        };
+        assert_eq!(pick.near_on_screen(10.0, (190.0, 75.0), along_z, reach, all, around), Some(5));
+        assert_eq!(pick.near_on_screen(10.0, (190.0, 75.0), along_z, reach, all, |_, _| false), None, "culled");
+        // Legs either side of the anchor and none on it: the anchor itself still picks.
+        let legs = screen_pick(&[[3, 0, 0], [-3, 0, 0]], &[(6, [10.0, 2.0, 5.0], std::f64::consts::FRAC_PI_2)], 64);
+        assert_eq!(legs.near_on_screen(10.0, (150.0, 75.0), along_z, reach, all, |_, _| true), Some(6), "at the anchor");
+        assert_eq!(legs.near_on_screen(10.0, (165.0, 75.0), along_z, reach, all, |_, _| true), None, "between the anchor and a leg");
+    }
+
+    /// Of two figures within reach, the one whose cell lands nearer the cursor; at the same
+    /// picture point, the one nearer the camera.
+    #[test]
+    fn a_screen_pick_takes_the_nearest_cell_then_the_nearer_figure() {
+        let pick = screen_pick(&[[0, 0, 0]], &[(1, [10.0, 2.0, 9.0], 0.0), (2, [10.0, 2.0, 5.0], 0.0), (3, [11.0, 2.0, 12.0], 0.0)], 64);
+        let (reach, all) = (|_: f32| 12.0, |_: f32| true);
+        // Figures 1 and 2 both land on (150, 75); figure 3 on (160, 75).
+        assert_eq!(pick.near_on_screen(10.0, (150.0, 75.0), along_z, reach, all, |_, _| true), Some(2), "the nearer of two at one point");
+        assert_eq!(pick.near_on_screen(10.0, (158.0, 75.0), along_z, reach, all, |_, _| true), Some(3), "the cell nearer the cursor");
+    }
+
+    /// Round the ring: a figure just across the seam from the focus is taken on the focus's
+    /// lap, so it lands beside the focus, not a ring away.
+    #[test]
+    fn a_screen_pick_takes_each_figure_on_the_lap_nearest_the_focus() {
+        let pick = screen_pick(&[[0, 0, 0]], &[(4, [15.5, 2.0, 5.0], 0.0)], 16);
+        let (reach, all) = (|_: f32| 3.0, |_: f32| true);
+        // Seen from x 0.5, its lap is at x −0.5: picture x 45.
+        assert_eq!(pick.near_on_screen(0.5, (45.0, 75.0), along_z, reach, all, |_, _| true), Some(4));
+        assert_eq!(pick.near_on_screen(0.5, (205.0, 75.0), along_z, reach, all, |_, _| true), None, "not on the far lap");
+        assert_eq!(pick.near_on_screen(15.0, (205.0, 75.0), along_z, reach, all, |_, _| true), Some(4), "seen from its own side");
     }
 }
 

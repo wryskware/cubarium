@@ -267,13 +267,9 @@ fn plan(
             if sc.clonal_share > 0.0 {
                 faces.push(home);
                 let reach = i64::from(sc.runner_reach);
-                for dz in -reach..=reach {
-                    let z = i64::from(home.z) + dz;
-                    if z < 0 || z >= i64::from(ctx.view.config.depth) {
-                        continue;
-                    }
+                for z in ctx.view.config.wrap().z_span(home.z, reach as u32).iter() {
                     for dx in -reach..=reach {
-                        if dx == 0 && dz == 0 {
+                        if dx == 0 && z == home.z {
                             continue;
                         }
                         if let Some(site) = support_near(ctx.view, i64::from(home.x) + dx, z as u32, home.y)

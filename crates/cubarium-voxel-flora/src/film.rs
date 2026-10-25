@@ -145,9 +145,7 @@ pub fn shore_band(view: &VoxelView<'_>, band_m: f64, x: i64, y: u32, z: u32) -> 
     let k = (r + 1e-9).floor() as i64;
     for dz in -k..=k {
         let zz = i64::from(z) + dz;
-        if zz < 0 || zz >= i64::from(cfg.depth) {
-            continue;
-        }
+        let Some(zz) = cfg.wrap().z(zz) else { continue };
         for dx in -k..=k {
             if ((dx * dx + dz * dz) as f64) > r * r + 1e-9 {
                 continue;
@@ -342,16 +340,14 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
         return;
     }
     let rate = c.film_spread_per_s * dt;
-    let depth_n = view.config.depth;
+    let wrap = view.config.wrap();
     let mut moves: Vec<(Site, Site, f64)> = Vec::new();
     for &(from, f) in &sources {
-        for (dx, dz) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-            let z = i64::from(from.z) + dz;
-            if z < 0 || z >= i64::from(depth_n) {
-                continue;
-            }
+        for col in wrap.neighbours4(from.z as usize * wrap.width as usize + from.x as usize) {
+            if col == usize::MAX { continue; }
+            let (x, z) = (col % wrap.width as usize, col / wrap.width as usize);
             let Some(to) =
-                crate::seeds::support_near(&view, i64::from(from.x) + dx, z as u32, from.y)
+                crate::seeds::support_near(&view, x as i64, z as u32, from.y)
             else {
                 continue;
             };

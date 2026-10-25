@@ -74,13 +74,15 @@ fn rcSpan(o: vec3<f32>, d: vec3<f32>, tStart: f32, reach: f32) -> vec3<f32> {
         if (min(a, b) > t0) { t0 = min(a, b); axis = 1.0; }
         t1 = min(t1, max(a, b));
     }
-    if (abs(d.z) < 1e-7) {
-        if (o.z < 0.0 || o.z > f32(D)) { return vec3(1.0, 0.0, 0.0); }
-    } else {
-        let a = (0.0 - o.z) / d.z;
-        let b = (f32(D) - o.z) / d.z;
-        if (min(a, b) > t0) { t0 = min(a, b); axis = 2.0; }
-        t1 = min(t1, max(a, b));
+    if (!WRAP_Z) {
+        if (abs(d.z) < 1e-7) {
+            if (o.z < 0.0 || o.z > f32(D)) { return vec3(1.0, 0.0, 0.0); }
+        } else {
+            let a = (0.0 - o.z) / d.z;
+            let b = (f32(D) - o.z) / d.z;
+            if (min(a, b) > t0) { t0 = min(a, b); axis = 2.0; }
+            t1 = min(t1, max(a, b));
+        }
     }
     return vec3(t0, t1, axis);
 }
@@ -125,7 +127,7 @@ fn rcFallsV(v: vec4<u32>, below: vec4<u32>, y: i32) -> bool {
 }
 
 fn rcFallsCell(x: i32, y: i32, z: i32) -> bool {
-    if (y < 1 || y >= TOP || z < 0 || z >= D) { return false; }
+    if (y < 1 || y >= TOP || offZ(z)) { return false; }
     return rcFallsV(at(x, y, z), at(x, y - 1, z), y);
 }
 
@@ -151,7 +153,7 @@ fn rcNearFalls(c: vec3<i32>) -> bool {
 
 // The values of cells (x, y, z) and (x, y + 1, z), from three loads.
 fn rcStreamPair(x: i32, y: i32, z: i32) -> vec2<f32> {
-    if (z < 0 || z >= D || y + 1 < 0 || y >= TOP) { return vec2(0.0); }
+    if (offZ(z) || y + 1 < 0 || y >= TOP) { return vec2(0.0); }
     let a = at(x, clamp(y - 1, 0, TOP - 1), z);
     let b = at(x, clamp(y, 0, TOP - 1), z);
     let c = at(x, clamp(y + 1, 0, TOP - 1), z);
@@ -196,7 +198,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     var cur: Cursor;
     cur.c = vec3<i32>(floor(o + d * (span.x + 1e-4)));
     cur.c.y = clamp(cur.c.y, 0, TOP - 1);
-    cur.c.z = clamp(cur.c.z, 0, D - 1);
+    if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
     cur.t = span.x;
     cur.axis = i32(span.z);
     var tMax = rcBounds(o, d, rcp, st, cur.c);
@@ -223,7 +225,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     let tauSkin = -log(max(1.0 - skinAlpha, 1e-3));
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
+        if (cur.t > t1 || c.y < 0 || c.y >= TOP || offZ(c.z)) { break; }
         RC_WSTEPS += 1u;
         if (SKIP) {
             // Bricks with neither water nor terrain are skipped (terrain ends the walk).
@@ -381,7 +383,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                     ec = c;
                     en = select(rcNormal(cur.axis, st), vec3(0, 1, 0), a > cur.t + 1e-5);
                     let falling = fallingAt(c.x, c.y, c.z);
-                    let edge = (en.z < 0 && c.z == 0) || (en.z > 0 && c.z == D - 1);
+                    let edge = !WRAP_Z && ((en.z < 0 && c.z == 0) || (en.z > 0 && c.z == D - 1));
                     mode = select(select(WM_LIT, WM_FLAT, edge), WM_FALLING, falling);
                     // The surface over the entry: its own top, or up the column a side
                     // belongs to.
@@ -485,7 +487,7 @@ fn rcWaterFresnel(tr: RcTerms, d: vec3<f32>) -> f32 {
 // The texel key of a walk's entry (`rcKey`'s packing): what its terms depend on.
 fn rcWaterKey(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> vec2<u32> {
     let f = rcFrame(w.ec, w.en, o + d * w.t);
-    let cell = u32(wrapX(w.ec.x)) | (u32(w.ec.y) << 12u) | (u32(w.ec.z) << 21u);
+    let cell = u32(wrapX(w.ec.x)) | (u32(w.ec.y) << 12u) | (u32(wrapZ(w.ec.z)) << 21u);
     return vec2(cell, u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u));
 }
 
@@ -519,7 +521,8 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool) -> RcTerms 
         if (w.mode == WM_FALLING) {
             // A fall's streaks: the surface colour, a third of the face's texel columns,
             // moving down.
-            let across = select(pe.x, pe.z, en.x != 0);
+            var across = select(pe.x, pe.z, en.x != 0);
+            if (WRAP_Z && en.x != 0) { across = pe.z - f32(D) * floor(pe.z / f32(D)); }
             let col = i32(floor(across * f32(S)));
             let row = i32(floor(-pe.y * f32(S)));
             tr.streak = select(0.0, 1.0, fallStreak(col, row, u.clock.y));
@@ -596,7 +599,7 @@ fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms
 // RC-STREAM B: the water surface in column (x, z) next to a surface at level y: the highest
 // wet open cell of y - 1 ..= y + 1 there, its top at its fill; `own` where none is.
 fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
-    if (z < 0 || z >= D) { return own; }
+    if (offZ(z)) { return own; }
     for (var k = 1; k >= -1; k--) {
         let yy = y + k;
         if (yy < 0 || yy >= TOP) { continue; }
@@ -672,19 +675,28 @@ fn rcRainRing(w: vec2<f32>, copy: i32) -> f32 {
     let phase = fract(tt);
     let cellsX = max(1, i32(f32(W) / RAIN_CELL + 0.5));
     let cellW = f32(W) / f32(cellsX);
-    let g = vec2(w.x / cellW, w.y / RAIN_CELL) + 0.5 * f32(copy);
+    // A torus: a whole number of cells round z too, so the rings meet themselves at the z seam.
+    var cellsZ = 0;
+    var cellD = RAIN_CELL;
+    if (WRAP_Z) {
+        cellsZ = max(1, i32(f32(D) / RAIN_CELL + 0.5));
+        cellD = f32(D) / f32(cellsZ);
+    }
+    let g = vec2(w.x / cellW, w.y / cellD) + 0.5 * f32(copy);
     let cell = vec2<i32>(floor(g));
-    let h = cellHash(wrapI(cell.x, cellsX), cell.y, slot, 90 + copy);
+    var cz = cell.y;
+    if (WRAP_Z) { cz = wrapI(cell.y, cellsZ); }
+    let h = cellHash(wrapI(cell.x, cellsX), cz, slot, 90 + copy);
     let chance = min(u.rainK.w, 0.98);
     let hv = f32(h & 0xFFFFu) / 65535.0;
     if (hv >= chance) { return 0.0; }
     let margin = clamp((chance - hv) / 0.06, 0.0, 1.0);
     let age = (phase - f32((h >> 16u) & 0xFFu) / 255.0 * (1.0 - RING_LIFE)) / RING_LIFE;
     if (age <= 0.0 || age >= 1.0) { return 0.0; }
-    let m = vec2(RING_RADIUS / cellW, RING_RADIUS / RAIN_CELL);
+    let m = vec2(RING_RADIUS / cellW, RING_RADIUS / cellD);
     let spot = vec2(f32((h >> 24u) & 0xFu), f32((h >> 28u) & 0xFu)) / 15.0;
     let centre = m + spot * (1.0 - 2.0 * m);
-    let e = (g - floor(g) - centre) * vec2(cellW, RAIN_CELL);
+    let e = (g - floor(g) - centre) * vec2(cellW, cellD);
     let r = RING_RADIUS * (1.0 - (1.0 - age) * (1.0 - age));
     let texels = abs(length(e) - r) * f32(S);
     let edge = max(1.0 - texels / 0.8, 0.0);

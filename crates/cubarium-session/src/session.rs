@@ -26,7 +26,8 @@ use cubarium_observatory::{Cadence, Controls, History, HistoryConfig, LifeBook, 
 use cubarium_voxel::World;
 use cubarium_voxel_fauna::{Fauna, Founder};
 use cubarium_voxel_flora::Flora;
-use cubarium_voxel_sim::Sim;
+use cubarium_voxel_sim::{Sim, colony};
+use colony::query::{ColonyEdit, EditEnvelope, EditReply};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,8 +39,15 @@ use crate::founding::{Busy, FoundingInfo, Job, Outcome, TERRAIN_TRIES, found_pic
 use crate::hook::{HookClock, LoopHook};
 use crate::founders::founder_recipes;
 use crate::params::{SimParams, VitalsConfig, WorldSpec};
+use crate::replies::{Lost, Reply, Source, Tickets};
 use crate::store::{self, SaveMeta};
 use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
+
+#[path = "map_session.rs"]
+mod map_session;
+use map_session::{Editor, EditorInstall, EditorSnapshot};
+#[path = "map_water.rs"]
+pub(crate) mod map_water;
 
 /// How a session runs.
 #[derive(Clone, Debug)]
@@ -123,7 +131,7 @@ impl Notice {
 /// The run as it stands, read without waiting on anything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// A world is installed (running or paused).
+    /// A living world is installed (running or paused); editor maps are excluded.
     pub running: bool,
     pub paused: bool,
     pub speed: f64,
@@ -203,6 +211,7 @@ struct Candidates {
 
 enum ToSim {
     Install(Box<Prepared>, Option<PathBuf>),
+    InstallEditor(Box<EditorInstall>),
     Load(PathBuf, Option<PathBuf>, Option<Sender<Result<(), String>>>),
     Line(String),
     Save(PathBuf, Option<Sender<Result<SaveMeta, String>>>),
@@ -213,6 +222,25 @@ enum ToSim {
     /// A world edit (`cubarium_voxel_sim::edit::command`); its JSON reply to the sender, or
     /// as an `edit` notice when there is none.
     Edit(Value, Option<Sender<Value>>),
+    ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
+    JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// Map editor 2: the editor world as it stands at this command point
+    /// ([`map_session::EditorSnapshot`]).
+    EditorSnapshot(Sender<Result<EditorSnapshot, String>>),
+    /// Map editor 2: Add water's or Rebuild's result to commit ([`map_water::WaterInstall`]).
+    MapWater(Box<map_water::WaterInstall>),
+    /// Map editor 2: one `map_edit` op for the dispatcher (`Loop::map_edit`).
+    MapEdit(Value, Sender<Result<Value, String>>),
+}
+
+/// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
+/// plant stand and the face number it hit (`free_pick`'s `stand` and `face`).
+#[derive(Clone, Copy, Debug)]
+struct JobsAtArgs {
+    cell: [i64; 3],
+    animal: Option<u64>,
+    stand: Option<u64>,
+    face: Option<u8>,
 }
 
 enum ToReader {
@@ -282,6 +310,7 @@ impl Hub {
 }
 
 struct Shared {
+    editor: Arc<Mutex<Editor>>,
     hub: Mutex<Hub>,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
@@ -300,6 +329,8 @@ struct Shared {
     feed_updates: AtomicU64,
     vitals_ns: AtomicU64,
     vitals_peak_ns: AtomicU64,
+    /// [`LoopStages`]: nanoseconds the loop spent in each [`LoopStage`], over the session.
+    stages: [AtomicU64; LoopStage::ALL.len()],
     /// Where the running world was last loaded from or saved into through
     /// [`Session::load`] / [`Session::save`], with the generation it holds for: a world
     /// installed since (founded, loaded from elsewhere, closed) has none.
@@ -359,6 +390,9 @@ pub struct Session {
     workers: Arc<AtomicUsize>,
     terrain_tries: usize,
     placement_tries: usize,
+    /// Replies sent for and not yet taken ([`Session::edit_send`], [`crate::replies`]).
+    tickets: Mutex<Tickets>,
+    editor: Arc<Mutex<Editor>>,
     #[cfg(test)]
     accept: Option<fn(&cubarium_voxel_sim::habitat::Seeded) -> bool>,
 }
@@ -378,6 +412,7 @@ struct Threads {
     /// Their stop flags: the batch's and the founding's.
     candidates: Arc<Mutex<Candidates>>,
     job: Arc<Mutex<Option<Arc<Job>>>>,
+    editor: Arc<Mutex<Editor>>,
 }
 
 impl Threads {
@@ -395,6 +430,7 @@ impl Threads {
 
     /// Stop and join; returns whether anything was still to stop. Idempotent.
     fn stop(&self) -> bool {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
         }
@@ -489,7 +525,9 @@ impl Session {
         let (terrain_tries, placement_tries) = (options.terrain_tries, options.placement_tries);
         #[cfg(test)]
         let accept = options.accept;
+        let editor = Arc::new(Mutex::new(Editor::default()));
         let shared = Arc::new(Shared {
+            editor: editor.clone(),
             hub: Mutex::new(Hub::new()),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
@@ -506,6 +544,7 @@ impl Session {
             feed_updates: AtomicU64::new(0),
             vitals_ns: AtomicU64::new(0),
             vitals_peak_ns: AtomicU64::new(0),
+            stages: Default::default(),
             home: Mutex::new(None),
         });
         let (to_sim, sim_rx) = mpsc::channel();
@@ -534,6 +573,7 @@ impl Session {
                 workers: Mutex::new(Vec::new()),
                 candidates: candidates.clone(),
                 job: job.clone(),
+                editor: editor.clone(),
             }),
             to_sim,
             shared,
@@ -542,6 +582,8 @@ impl Session {
             workers: Arc::new(AtomicUsize::new(0)),
             terrain_tries,
             placement_tries,
+            tickets: Mutex::new(Tickets::default()),
+            editor,
             #[cfg(test)]
             accept,
         }
@@ -786,6 +828,79 @@ impl Session {
         Ok(())
     }
 
+    /// Found a saved map asynchronously, with today's ecology from `spec` and a separate
+    /// world home. Geometry, climate and water come exclusively from the map, never spec.
+    /// Follow through `founding()` and stop through `cancel()`, as for a candidate.
+    pub fn found_map_into(&self, dir: &Path, spec: &WorldSpec, home: Option<PathBuf>) -> Result<(), String> {
+        if !dir.is_absolute() {
+            return Err("map_path: expected an absolute map directory".into());
+        }
+        if home.as_ref().is_some_and(|h| h.starts_with(dir)) {
+            return Err("map_home: the world's home must be outside the source map".into());
+        }
+        let mut slot = self.job.lock().map_err(|_| "the founding is poisoned")?;
+        if slot.as_ref().is_some_and(|j| j.info.lock().is_ok_and(|i| i.state == "founding")) {
+            return Err("a world is already being founded".into());
+        }
+        let tries = self.placement_tries.max(1);
+        let job = Arc::new(Job {
+            info: Mutex::new(FoundingInfo { state: "founding".into(), attempts: tries,
+                ..FoundingInfo::default() }),
+            cancel: AtomicBool::new(false), started: Instant::now(),
+            shower_typical: shower_typical(&SimParams::default()), accept: None,
+        });
+        *slot = Some(job.clone());
+        drop(slot);
+        let dir = dir.to_path_buf();
+        let spec = spec.clone();
+        let list = self.candidates.clone();
+        let batch = list.lock().map_err(|_| "the candidate list is poisoned")?.batch;
+        let to_sim = self.to_sim.clone();
+        let busy = Busy::start(&self.workers);
+        let h = std::thread::Builder::new().name("cubarium-map-founding".into()).spawn(move || {
+            let _busy = busy;
+            let name = cubarium_voxel::map::read_info(&dir).map(|i| i.name)
+                .unwrap_or_else(|_| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            let outcome = crate::founding::found_saved(&dir, &spec, tries, &job);
+            let Ok(mut info) = job.info.lock() else { return };
+            info.elapsed_s = job.started.elapsed().as_secs_f64();
+            if info.state != "founding" || job.cancel.load(Ordering::SeqCst) {
+                info.state = "cancelled".into();
+                return;
+            }
+            match outcome {
+                Outcome::Founded(p) => {
+                    let Ok(mut c) = list.lock() else { return };
+                    if c.batch != batch {
+                        info.state = "cancelled".into();
+                        return;
+                    }
+                    c.cancel.store(true, Ordering::SeqCst);
+                    c.list.clear();
+                    c.batch += 1;
+                    drop(c);
+                    info.state = "done".into();
+                    info.progress = 1.0;
+                    info.terrain = Some(format!("{:016x}", p.world.terrain_hash()));
+                    info.label = Some(p.label.clone());
+                    let _ = to_sim.send(ToSim::Install(p, home));
+                }
+                Outcome::Refused(why) | Outcome::Failed(why) => {
+                    info.state = "failed".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                }
+                Outcome::Rejected(why) => {
+                    info.state = "rejected".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                    info.terrain_rejection = Some(why);
+                }
+                Outcome::Cancelled => info.state = "cancelled".into(),
+            }
+        }).map_err(|e| format!("spawning the map founding: {e}"))?;
+        self.threads.track(h);
+        Ok(())
+    }
+
     /// The picked candidate's founding: `state` `idle` before any, else `founding`,
     /// `done`, `failed` (with `error`) or `cancelled`, and while founding its stage,
     /// progress and placement try ([`FoundingInfo`]).
@@ -807,6 +922,7 @@ impl Session {
     /// `cancelled`; ready ones stay) and the founding in flight (`cancelled`, nothing
     /// installed). Their threads stop at the next draw or the next tick.
     pub fn cancel(&self) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(mut c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
             for cand in c.list.iter_mut().filter(|x| x.info.state == "generating") {
@@ -837,6 +953,7 @@ impl Session {
 
     /// Install a world made elsewhere (a tool, a test) in place of whatever was running.
     pub fn install(&self, prepared: Prepared) {
+        self.drop_tickets(Lost::Replaced);
         self.send(ToSim::Install(Box::new(prepared), None));
     }
 
@@ -850,6 +967,7 @@ impl Session {
 
     /// Load a snapshot while attaching its world's persistent home in the same install.
     pub fn load_with_home(&self, dir: &Path, home: &Path) {
+        self.drop_tickets(Lost::Replaced);
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None));
     }
@@ -857,6 +975,7 @@ impl Session {
     /// [`Session::load`], waiting up to `timeout` for the outcome.
     pub fn load_blocking(&self, dir: &Path, timeout: Duration) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
+        self.drop_tickets(Lost::Replaced);
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the load did not finish in time".to_string())?
@@ -897,6 +1016,7 @@ impl Session {
 
     /// Stop and drop the running world; the session stays, empty.
     pub fn close(&self) {
+        self.drop_tickets(Lost::Closed);
         self.send(ToSim::Close);
     }
 
@@ -930,10 +1050,107 @@ impl Session {
     /// lift, set down and move animals and plants, paint and clear cover, thin, populate,
     /// pick), applied at the loop's next command point, waiting up to `timeout` for its JSON
     /// reply: `{"ok": true, …ids}` or `{"ok": false, "refused": reason}`.
+    /// Colony edits use CONTRACT’s `EditEnvelope` and return `EditReply` instead.
     pub fn edit(&self, cmd: &Value, timeout: Duration) -> Result<Value, String> {
         let (tx, rx) = mpsc::channel();
         self.send(ToSim::Edit(cmd.clone(), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the edit did not finish in time".to_string())
+    }
+
+    /// [`Session::edit`] without the wait, for a caller on a frame clock: the edit goes to
+    /// the loop now and its reply is taken later with [`Session::take_reply`]. Returns the
+    /// ticket at once. See [`crate::replies`] for how long a ticket lives.
+    pub fn edit_send(&self, cmd: &Value) -> u64 {
+        let (tx, rx) = mpsc::channel();
+        self.send(ToSim::Edit(cmd.clone(), Some(tx)));
+        self.tickets().wait(Source::Edit(rx))
+    }
+
+    /// [`Session::query`] without the wait: the loop-bound reads (`colony`, `colonist`,
+    /// `jobs_at`) go to the loop now; any other read is answered at once and its ticket is
+    /// ready on the first take. A refusal (bad arguments, or `pick`, which is an edit: send
+    /// it with [`Session::edit_send`]) is the ticket's ready `Err`. Returns the ticket.
+    pub fn query_send(&self, name: &str, args: &Value) -> u64 {
+        if name == "pick" {
+            return self.tickets().ready(Err("`pick` is an edit: send {\"op\": \"pick\", …} with edit_send".into()));
+        }
+        match self.loop_read(name, args) {
+            Ok(Some(rx)) => self.tickets().wait(Source::Read(rx)),
+            Ok(None) => {
+                let reply = self.query(name, args);
+                self.tickets().ready(reply)
+            }
+            Err(e) => self.tickets().ready(Err(e)),
+        }
+    }
+
+    /// The reply for a ticket from [`Session::edit_send`] or [`Session::query_send`]:
+    /// [`Reply::Pending`] until the loop has answered, then the answer once; a ticket that
+    /// will never be answered is [`Reply::Lost`] once. Never waits.
+    pub fn take_reply(&self, ticket: u64) -> Reply {
+        self.tickets().take(ticket)
+    }
+
+    fn tickets(&self) -> std::sync::MutexGuard<'_, Tickets> {
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn drop_tickets(&self, why: Lost) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.tickets().drop_waiting(why);
+    }
+
+    /// Age every ticket (tests of the lifetime rule).
+    #[cfg(test)]
+    pub(crate) fn age_tickets(&self, by: Duration) {
+        self.tickets().age(by);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ticket_count(&self) -> usize {
+        self.tickets().len()
+    }
+
+    /// Send a loop-bound read (`colony`, `colonist`, `jobs_at`) and return where its answer
+    /// will come; `None` for any other name; `Err` for bad arguments (nothing sent).
+    fn loop_read(&self, name: &str, args: &Value) -> Result<Option<Receiver<Result<Value, String>>>, String> {
+        let (tx, rx) = mpsc::channel();
+        match name {
+            "colony" | "colonist" => {
+                let id = if name == "colonist" {
+                    Some(
+                        args.get("id")
+                            .and_then(Value::as_u64)
+                            .ok_or("`colonist` wants {\"id\": N}")?,
+                    )
+                } else {
+                    None
+                };
+                self.send(ToSim::ColonyQuery(id, tx));
+            }
+            "jobs_at" => {
+                let cell = serde_json::from_value::<[i64; 3]>(args.get("cell").cloned().ok_or("`jobs_at` wants {cell: [x,y,z], animal: id or -1}")?)
+                    .map_err(|e| format!("invalid jobs_at cell: {e}"))?;
+                // An id, or −1 / absent for none.
+                let id_or_none = |key: &str| -> Result<Option<u64>, String> {
+                    match args.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) if v.as_i64() == Some(-1) => Ok(None),
+                        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("jobs_at {key} must be an id or -1")),
+                    }
+                };
+                let animal = id_or_none("animal")?;
+                let stand = id_or_none("stand")?;
+                let face = match id_or_none("face")? {
+                    None => None,
+                    Some(f) if f <= 5 => Some(f as u8),
+                    Some(_) => return Err("jobs_at face must be 0..=5 or -1".into()),
+                };
+                self.send(ToSim::JobsAt(JobsAtArgs { cell, animal, stand, face }, tx));
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(rx))
     }
 
     // --- Reading --------------------------------------------------------------------
@@ -941,6 +1158,12 @@ impl Session {
     /// The run as it stands.
     pub fn status(&self) -> Status {
         self.shared.status()
+    }
+
+    /// **The loop's time by stage** (WRAP-APP-4), over the session, read without waiting on
+    /// the loop: what a probe differences to see where a tick's wall time goes beside the step.
+    pub fn loop_stages(&self) -> LoopStages {
+        LoopStages(std::array::from_fn(|i| self.shared.stages[i].load(Ordering::Relaxed)))
     }
 
     /// The chunks that changed since the last take — every chunk on the first take after a
@@ -1037,8 +1260,17 @@ impl Session {
     /// seen in the box, including the asked lineage, counting samples with each present
     /// over the comparison hour, not unique animals or proven meals.
     /// `change_1h` is null until a comparison row exists.
+    /// `colony` and `colonist` (`{id}`) read CONTRACT’s reply types at the next command
+    /// point, including edits while paused; they wait up to five seconds without a hub lock.
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
+            "colony" | "colonist" | "jobs_at" => {
+                let rx = self.loop_read(name, args)?.expect("a loop-bound read");
+                let what = if name == "jobs_at" { "jobs_at" } else { "colony" };
+                return rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|_| format!("the {what} query did not finish in time"))?;
+            }
             "patch" => {
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
                 let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
@@ -1104,7 +1336,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch"
+                     snapshot animals animal history vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at"
                 ));
             }
         })
@@ -1160,6 +1392,7 @@ fn spec_info(args: &Value) -> Result<Value, String> {
         cubarium_voxel::Landform::Terrarium(t) => ("terrarium", Some(t.water_level_m)),
         cubarium_voxel::Landform::Staged(_) => ("staged", None),
         cubarium_voxel::Landform::Ridge => ("ridge", None),
+        cubarium_voxel::Landform::Planned(_) => ("planned", None),
     };
     let steps: Vec<Value> = crate::params::WATER_LEVELS
         .iter()
@@ -1187,7 +1420,10 @@ impl Drop for Session {
 
 /// Found a new world from a spec, seeded and driven, ready to run.
 pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepared> {
+    let _profile = cubarium_voxel::profile::founding::span("prepare_new");
+    let mut stage = cubarium_voxel::profile::founding::span("resolve_sets");
     let p = params.resolve_sets(&spec.sets)?;
+    stage.next("founder_recipes");
     let recipes = founder_recipes(&[], &[])?;
     let founder_counts = p.fauna.founder_counts();
     let start = StartSpec {
@@ -1197,7 +1433,9 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
         empty: spec.empty,
         founder_counts,
     };
+    stage.next("load_or_create");
     let (world, label, resumed, layers) = create::load_or_create_world(&p, &start)?;
+    stage.next("populate");
     let (world, flora, fauna) = create::populate(
         world,
         resumed,
@@ -1205,6 +1443,7 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
         &p,
         &Populate { recipes: &recipes, introductions: &[], empty: spec.empty, founder_counts, no_egg_bank: false },
     )?;
+    stage.next("prepared");
     Ok(Prepared { world, flora, fauna, label, exec: params.clone() })
 }
 
@@ -1250,6 +1489,7 @@ struct Run {
     /// What world edits hold off this world (WORLD-EDIT); a save writes copies back at
     /// their lift spots. Dropped with the world.
     held: cubarium_voxel_sim::edit::HeldTable,
+    editor: bool,
 }
 
 struct Loop {
@@ -1276,6 +1516,101 @@ struct Loop {
 }
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
+/// The longest one command point drains messages before the clock gets its turn
+/// ([`Loop::commands`]): one clock period, so commands and ticks share a loaded loop.
+const COMMAND_BUDGET: Duration = PERIOD;
+
+/// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
+/// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
+/// vitals recorder, the feed, the loop hook, publications and the status store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStage {
+    Commands,
+    Step,
+    Observer,
+    Vitals,
+    Feed,
+    Hook,
+    Publish,
+    Status,
+}
+
+impl LoopStage {
+    pub const ALL: [LoopStage; 8] = [
+        LoopStage::Commands,
+        LoopStage::Step,
+        LoopStage::Observer,
+        LoopStage::Vitals,
+        LoopStage::Feed,
+        LoopStage::Hook,
+        LoopStage::Publish,
+        LoopStage::Status,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LoopStage::Commands => "commands",
+            LoopStage::Step => "step",
+            LoopStage::Observer => "observer",
+            LoopStage::Vitals => "vitals",
+            LoopStage::Feed => "feed",
+            LoopStage::Hook => "hook",
+            LoopStage::Publish => "publish",
+            LoopStage::Status => "status",
+        }
+    }
+}
+
+/// Nanoseconds the loop spent in each [`LoopStage`] ([`LoopStage::ALL`] order), cumulative.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoopStages(pub [u64; LoopStage::ALL.len()]);
+
+impl LoopStages {
+    pub fn get(&self, stage: LoopStage) -> u64 {
+        self.0[stage as usize]
+    }
+}
+
+/// A loop stage that holds the loop this long is reported on stderr ([`slow`]): edits and
+/// colony reads wait for the loop's next command point, so a stage this long shows as a
+/// reply that comes late (WRAP-APP-2).
+const SLOW_STAGE: Duration = Duration::from_secs(1);
+
+/// Report on stderr a loop stage `what`, begun `at`, that took [`SLOW_STAGE`] or more. A debug
+/// build says so on the line (WRAP-APP-4): its ticks run the PATH-S7 route oracles beside every
+/// route search (`RouteGraph::distances`, `path`, `reaches`) at opt-level 1, tens of times
+/// slower than a release build on a 512² world, so its slow lines say nothing of the app's.
+fn slow(what: &str, at: Instant, tick: Option<u64>) {
+    let took = at.elapsed();
+    if took >= SLOW_STAGE {
+        let tick = tick.map_or(String::new(), |t| format!(" at tick {t}"));
+        let build = if cfg!(debug_assertions) { " (a debug build)" } else { "" };
+        eprintln!("cubarium session: {what} held the loop {:.1} s{tick}{build}", took.as_secs_f64());
+    }
+}
+
+impl ToSim {
+    /// What the message is, for [`slow`].
+    fn name(&self) -> &'static str {
+        match self {
+            ToSim::Install(..) => "an install",
+            ToSim::InstallEditor(..) => "an editor install",
+            ToSim::Load(..) => "a load",
+            ToSim::Line(..) => "a console line",
+            ToSim::Save(..) => "a save",
+            ToSim::Snapshot(..) => "a snapshot save",
+            ToSim::Close => "a close",
+            ToSim::Shutdown => "the shutdown",
+            ToSim::Hook(..) => "a hook change",
+            ToSim::Edit(..) => "an edit",
+            ToSim::ColonyQuery(..) => "a colony read",
+            ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::EditorSnapshot(..) => "an editor snapshot",
+            ToSim::MapWater(..) => "a map water install",
+            ToSim::MapEdit(..) => "a map edit",
+        }
+    }
+}
 
 impl Loop {
     fn new(options: SessionOptions, out: Sender<ToReader>, shared: Arc<Shared>) -> Loop {
@@ -1327,25 +1662,49 @@ impl Loop {
         if !self.commands(rx, first) {
             return false;
         }
+        // Map editor 2 (MAP-LIFE): life commits, the automatic re-apply and the check worker,
+        // at this command point.
+        self.map_life_poll();
+        self.map_sculpt_poll();
         if self.run.is_some() && Instant::now() >= self.next {
             return self.period(rx);
         }
         true
     }
 
-    /// Drain even when no blocking receive was needed (including while catching up).
+    /// Drain even when no blocking receive was needed (including while catching up), for at
+    /// most [`COMMAND_BUDGET`] after the first message: what is left waits for the next
+    /// command point. MAP-2-FIX: a client sending faster than the loop answers (the map
+    /// editor's hose, a send each frame at ~30 ms a send on a 512² map) kept the queue from
+    /// ever emptying, so the drain never returned and the world took 28 ticks in 300 s.
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
+        let start = Instant::now();
         if let Some(m) = first {
-            if !self.handle(m) {
+            if !self.timed_handle(m) {
                 return false;
             }
         }
-        while let Ok(m) = rx.try_recv() {
-            if !self.handle(m) {
+        while start.elapsed() < COMMAND_BUDGET {
+            let Ok(m) = rx.try_recv() else { break };
+            if !self.timed_handle(m) {
                 return false;
             }
         }
         true
+    }
+
+    /// [`Loop::handle`], with a [`slow`] line when it held the loop past [`SLOW_STAGE`].
+    fn timed_handle(&mut self, m: ToSim) -> bool {
+        let (what, at) = (m.name(), Instant::now());
+        let go_on = self.handle(m);
+        slow(what, at, self.run.as_ref().map(|r| r.sim.world().tick()));
+        self.stage(LoopStage::Commands, at);
+        go_on
+    }
+
+    /// Book the time since `at` to `stage` ([`Session::loop_stages`]).
+    fn stage(&self, stage: LoopStage, at: Instant) {
+        self.shared.stages[stage as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// One clock period: the ticks it owes, the feed, a publication if one is due.
@@ -1360,6 +1719,19 @@ impl Loop {
         let Some(r) = self.run.as_mut() else {
             return true;
         };
+        if r.editor {
+            // Map editor 2: the editor's water runs on its own switch (`water_run`,
+            // `water_step`), never the console's, and only at a stage that steps.
+            let mut e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+            let steps = e.water.steps_now();
+            r.console.paused = !(steps && e.water.running);
+            r.console.speed = e.water.speed;
+            if steps {
+                r.console.pending_steps = r.console.pending_steps.saturating_add(std::mem::take(&mut e.water.pending_steps));
+            } else {
+                r.console.pending_steps = 0;
+            }
+        }
         r.pacer.begin(&mut r.console);
         let mut stepped = 0u64;
         loop {
@@ -1371,17 +1743,27 @@ impl Loop {
                 break;
             }
             let at = Instant::now();
-            r.sim.step();
+            if r.editor {
+                r.sim.step_water();
+            } else {
+                r.sim.step();
+            }
+            slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
+            self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
             r.step_ns += ns;
             r.steps += 1;
+            let at = Instant::now();
             r.observer.after_tick(r.sim.world(), r.sim.fauna(), ns);
             r.events.extend(r.observer.take_events());
+            self.shared.stages[LoopStage::Observer as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let at = Instant::now();
             if let Some(v) = r.vitals.as_mut()
                 && let Some(m) = v.tick(&r.sim)
             {
                 let _ = self.out.send(ToReader::Vitals(Box::new(m)));
             }
+            self.shared.stages[LoopStage::Vitals as usize].fetch_add(at.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.shared
                 .tick
                 .store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1394,10 +1776,33 @@ impl Loop {
                 hook(r.sim.world().tick());
             }
         }
+        // Running water refreshes the books at most every `books_refresh_ms`; a step taken
+        // while paused (`water_step`) always refreshes them, so a Step shows its tick.
+        if stepped > 0
+            && self.run.as_ref().is_some_and(|r| r.editor)
+            && {
+                let e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+                !e.water.running || e.water.books_due(Instant::now())
+            }
+        {
+            self.refresh_water(None, false);
+        }
+        let tick = self.run.as_ref().map(|r| r.sim.world().tick());
+        let at = Instant::now();
         self.feed();
+        slow("the feed", at, tick);
+        self.stage(LoopStage::Feed, at);
+        let at = Instant::now();
         self.call_hook(stepped);
+        slow("the loop hook", at, tick);
+        self.stage(LoopStage::Hook, at);
+        let at = Instant::now();
         self.publish(false);
+        slow("a publication", at, tick);
+        self.stage(LoopStage::Publish, at);
+        let at = Instant::now();
         self.store_status();
+        self.stage(LoopStage::Status, at);
         true
     }
 
@@ -1470,7 +1875,7 @@ impl Loop {
         let s = &self.shared;
         match &self.run {
             Some(r) => {
-                s.running.store(true, Ordering::SeqCst);
+                s.running.store(!r.editor, Ordering::SeqCst);
                 s.paused.store(r.console.paused, Ordering::SeqCst);
                 s.speed_bits.store(r.console.speed.to_bits(), Ordering::SeqCst);
                 s.tick.store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1495,7 +1900,10 @@ impl Loop {
         match m {
             ToSim::Shutdown => return false,
             ToSim::Install(p, home) => self.install_at(*p, 0, home),
+            ToSim::InstallEditor(install) => self.install_editor(*install),
             ToSim::Load(dir, home, reply) => {
+                // A grown-world cache is never a home: an autosave never writes into it.
+                let home = home.filter(|h| !store::loads_as_grown(h));
                 let made = prepare_loaded(&self.options.exec, &dir);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
@@ -1521,6 +1929,7 @@ impl Loop {
                 self.hook_installed();
             }
             ToSim::Close => {
+                self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.run = None;
                 if let Some(h) = self.hook.as_mut() {
                     h.closed();
@@ -1530,6 +1939,24 @@ impl Loop {
                 self.store_status();
             }
             ToSim::Edit(cmd, reply) => self.edit(&cmd, reply),
+            ToSim::EditorSnapshot(reply) => {
+                let _ = reply.send(self.editor_snapshot());
+            }
+            ToSim::MapWater(install) => self.install_water(*install),
+            ToSim::MapEdit(cmd, reply) => self.map_edit_reply(&cmd, reply),
+            ToSim::ColonyQuery(id, reply) => {
+                let out = self
+                    .run
+                    .as_ref()
+                    .ok_or_else(|| "no world is running".to_string())
+                    .and_then(|r| colony_query(&r.sim, id));
+                let _ = reply.send(out);
+            }
+            ToSim::JobsAt(args, reply) => {
+                let out = self.run.as_mut().ok_or_else(|| "no world is running".to_string())
+                    .map(|r| to(&colony_jobs_at(&mut r.sim, args)));
+                let _ = reply.send(out);
+            }
             ToSim::Line(line) if line.trim_start().starts_with("edit ") => {
                 let text = line.trim_start()["edit ".len()..].trim();
                 match serde_json::from_str::<Value>(text) {
@@ -1542,6 +1969,10 @@ impl Loop {
                     self.notice(Notice::say("console", "no world is running"));
                     return true;
                 };
+                if r.editor {
+                    self.notice(Notice::say("console", "editor_map: gameplay commands require a living world"));
+                    return true;
+                }
                 let Run { sim, console, pacer, observer, .. } = r;
                 sim.with_layers_mut(|world, flora, fauna| console.handle(world, flora, fauna, &line));
                 let _ = self.out.send(ToReader::Guide(Box::new(crate::guide::guide_table(sim.flora().config(), sim.fauna().config()))));
@@ -1571,11 +2002,22 @@ impl Loop {
 
     /// A world edit at this command point: the reply to `reply`, or an `edit` notice.
     fn edit(&mut self, cmd: &Value, reply: Option<Sender<Value>>) {
+        if self.run.as_ref().is_some_and(|r| r.editor) {
+            let value = json!({"error": "editor_map: gameplay edits require a living world"});
+            if let Some(tx) = reply { let _ = tx.send(value); }
+            else { self.notice(Notice::say("edit", value.to_string())); }
+            return;
+        }
         let out = match self.run.as_mut() {
+            None if cmd.get("colony").is_some() => colony_reply(Err("no world is running".into())),
             None => json!({ "ok": false, "refused": "no world is running" }),
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
-                let out = sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd));
+                let out = if cmd.get("colony").is_some() {
+                    colony_edit_value(sim, cmd)
+                } else {
+                    sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
+                };
                 observer.request();
                 r.moved = true;
                 self.hook_moved = true;
@@ -1597,17 +2039,23 @@ impl Loop {
     }
 
     fn install_at(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>) {
+        self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.install_mode(p, segment, home, false);
+    }
+
+    fn install_mode(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>, editor: bool) {
         if let Some(r) = &self.run {
             self.speed = r.console.speed;
             self.paused = r.console.paused;
         }
+        if editor { self.paused = true; }
         self.run = None;
         let c = p.world.config();
         let dims = (c.width, c.height, c.depth);
         let voxel_m = c.voxel_m;
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
-        create::open_closed_outlet(&mut sim);
+        if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
@@ -1662,6 +2110,7 @@ impl Loop {
             feed_updates: 0,
             vitals,
             held: Default::default(),
+            editor,
         });
         self.shared.set_home(self.generation, home);
         self.shared.generation.store(self.generation, Ordering::SeqCst);
@@ -1691,6 +2140,10 @@ impl Loop {
             refuse("no world is running".into(), self);
             return;
         };
+        if r.editor {
+            refuse("editor_map: use map_save for an editor map".into(), self);
+            return;
+        }
         if self.save_in_flight() {
             refuse("the last save is still writing; ask again".into(), self);
             return;
@@ -1810,6 +2263,754 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
             }
         }
     }
+}
+
+// Colony commands are planned and validated before the first write. They run only at the
+// session command point; job/world writes remain the colony Commit phase's responsibility.
+/// **A colony edit applied to `sim` directly**, as the loop applies one at its command point
+/// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
+/// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
+pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
+    colony_reply(
+        serde_json::from_value::<EditEnvelope>(cmd.clone())
+            .map_err(|e| format!("invalid colony edit: {e}"))
+            .and_then(|e| colony_edit(sim, e.colony)),
+    )
+}
+
+fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
+    to(&match result {
+        Ok((id, count, ids)) => EditReply {
+            ok: true,
+            id,
+            count,
+            ids,
+            error: None,
+        },
+        Err(error) => EditReply {
+            ok: false,
+            id: None,
+            count: 0,
+            ids: Vec::new(),
+            error: Some(error),
+        },
+    })
+}
+
+fn colony_face(face: [i8; 3]) -> Result<(), String> {
+    if face.iter().map(|&v| i16::from(v).abs()).sum::<i16>() != 1 {
+        return Err("face must be an axis unit normal".into());
+    }
+    Ok(())
+}
+
+fn colony_cells(
+    world: &World,
+    bounds: colony::query::BoxSel,
+    layer: colony::query::Layer,
+    kind: colony::query::DesignateKind,
+) -> Result<Vec<colony::Cell>, String> {
+    use colony::query::{DesignateKind, Layer};
+    let c = world.config();
+    // x and z canonical intervals (z crosses its seam only on a torus), y inside.
+    let region = bounds.region(c.wrap(), c.height)?;
+    if layer == Layer::Slice && bounds.y[0] != bounds.y[1] {
+        return Err("a slice needs y0 == y1".into());
+    }
+    let mut cells = Vec::new();
+    region.for_each_col(|x, z| {
+        let y = match layer {
+            Layer::Slice => Some(region.y.0),
+            Layer::Top => world.view().surface_y(i64::from(x), z).and_then(|y| {
+                // Spoil occupies the open cell above the ground; the other tools
+                // target the surface itself. A ceiling column has no dump cell.
+                if kind == DesignateKind::Dump {
+                    y.checked_add(1).filter(|&above| above < c.height)
+                } else {
+                    Some(y)
+                }
+            }),
+        };
+        if let Some(y) = y {
+            cells.push([x, y, z]);
+        }
+    });
+    cells.sort_unstable();
+    Ok(cells)
+}
+
+/// Store resolved orders exactly as a box designation does, returning all new ids.
+fn colony_orders(
+    sim: &mut Sim,
+    orders: Vec<colony::DesignationKind>,
+    priority: Option<u8>,
+    instant: bool,
+) -> Result<(Option<u64>, u32, Vec<u64>), String> {
+    use colony::{ColonyState, Designation, DesignationKind as K};
+    if orders.is_empty() {
+        return Err("no targets in the selection".into());
+    }
+    let count = orders
+        .iter()
+        .map(|o| match o {
+            K::Dig { cells } | K::Dump { cells } => cells.len() as u32,
+            K::Gather { sites } => sites.len() as u32,
+            _ => 1,
+        })
+        .sum();
+    let tick = sim.world().tick();
+    let knobs = sim.fauna().config().settlement.orders;
+    let dots = knobs.dots(priority.unwrap_or(knobs.normal));
+    let c = sim.world().config();
+    let (voxel_m, wrap) = (c.voxel_m, c.wrap_m());
+    let poses: Vec<_> = sim
+        .fauna()
+        .view()
+        .animals
+        .iter()
+        .map(|a| (a.id, [a.pose.x, a.pose.y_m, a.pose.z]))
+        .collect();
+    let mut state = sim.ecs().resource_mut::<ColonyState>();
+    let mut ids = Vec::with_capacity(orders.len());
+    for kind in orders {
+        let id = state.ids.take();
+        ids.push(id);
+        let mut d = Designation::new(id, kind, tick, dots, colony::Delivery::Instant);
+        if !instant {
+            let place = d.place(
+                voxel_m,
+                |a| {
+                    poses
+                        .binary_search_by_key(&a, |p| p.0)
+                        .ok()
+                        .map(|k| poses[k].1)
+                },
+                |b| state.buildings.get(b).map(|b| b.origin),
+            );
+            d.delivery_from = colony::designate::drone_origin(&state);
+            d.delivery = colony::designate::drone(&state, place, &knobs, tick, wrap);
+        }
+        state.designations.push(d);
+    }
+    Ok((ids.first().copied(), count, ids))
+}
+
+/// Validate the whole stroke before resolving anything; union discs on the horizontal ring.
+fn colony_brush_columns(
+    world: &World,
+    at: &[[i64; 3]],
+    radius: f64,
+) -> Result<Vec<(u32, u32)>, String> {
+    let c = world.config();
+    if !radius.is_finite() || radius < 0.0 {
+        return Err("paint radius must be finite and nonnegative".into());
+    }
+    for p in at {
+        if p[0] < 0
+            || p[0] >= i64::from(c.width)
+            || p[1] < 0
+            || p[1] >= i64::from(c.height)
+            || p[2] < 0
+            || p[2] >= i64::from(c.depth)
+        {
+            return Err("paint cell is outside the world".into());
+        }
+    }
+    let mut columns = std::collections::BTreeSet::new();
+    let wrap = c.wrap();
+    // Clip the integer search extent to the world before converting even a huge radius: half
+    // an axis that wraps (x, and z on a torus), the whole depth of a ring's.
+    let rx = radius.ceil().min(f64::from(c.width / 2)) as i64;
+    let rz = radius.ceil().min(f64::from(if wrap.wrap_z { c.depth / 2 } else { c.depth })) as i64;
+    let samples: std::collections::BTreeSet<_> = at.iter().map(|p| (p[0], p[2])).collect();
+    for (sx, sz) in samples {
+        for dz in -rz..=rz {
+            // z wraps on a torus; past a ring's walls there is nothing.
+            let Some(z) = wrap.z(sz + dz) else { continue };
+            for dx in -rx..=rx {
+                if (dx as f64).hypot(dz as f64) <= radius {
+                    columns.insert(((sx + dx).rem_euclid(i64::from(c.width)) as u32, z));
+                }
+            }
+        }
+    }
+    Ok(columns.into_iter().collect())
+}
+
+fn colony_hunt_target(fauna: &Fauna, id: u64) -> Option<&cubarium_voxel_fauna::Animal> {
+    colony::jobs::hunt::target(fauna, id).filter(|a| a.founder != Some(Founder::Colonist))
+}
+
+fn colony_paint(
+    sim: &mut Sim,
+    kind: colony::query::BrushKind,
+    at: &[[i64; 3]],
+    radius: f64,
+    animals: &[u64],
+    picked_stands: &[u64],
+) -> Result<Vec<colony::DesignationKind>, String> {
+    use colony::DesignationKind as K;
+    use colony::query::BrushKind;
+    if at.is_empty() && animals.is_empty() && picked_stands.is_empty() {
+        return Err("paint needs picked cells, animals or stands".into());
+    }
+    let columns = colony_brush_columns(sim.world(), at, radius)?;
+    let mut sites: Vec<_> = columns
+        .iter()
+        .filter_map(|&(x, z)| {
+            sim.world()
+                .view()
+                .surface_y(i64::from(x), z)
+                .map(|y| cubarium_voxel_flora::Site { x, y, z })
+        })
+        .collect();
+    sites.sort_unstable();
+    let mut orders = Vec::new();
+    match kind {
+        BrushKind::Fell => {
+            // BRUSH-TARGET: the verb comes from a standing stand carrying the fellable role;
+            // who can take the order is assignment's business.
+            let mut stands: Vec<_> = sim
+                .flora()
+                .view()
+                .stands
+                .iter()
+                .filter(|s| sites.binary_search(&s.site).is_ok() || picked_stands.contains(&s.id))
+                .map(|s| (s.id, s.site))
+                .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                .collect();
+            stands.sort_unstable_by_key(|s| s.0);
+            orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
+        }
+        BrushKind::Gather => {
+            // PICK-STAND: the picked stands' own sites (a crown pick names its tree, whose
+            // fruit is booked on its site) and the vine-bearing wall cells the stroke picked
+            // (a vine hangs below its column's top, which the footprint alone never reaches).
+            let flora = sim.flora().view();
+            sites.extend(flora.stands.iter().filter(|s| picked_stands.contains(&s.id)).map(|s| s.site));
+            sites.extend(at.iter().filter_map(|&cell| colony_vine_site(sim.world(), sim.flora(), cell, None)));
+            sites.sort_unstable();
+            sites.dedup();
+            let sites: Vec<_> = sites
+                .into_iter()
+                .filter(|&s| colony::jobs::gather::available(sim.flora(), s))
+                .collect();
+            if !sites.is_empty() {
+                orders.push(K::Gather { sites });
+            }
+        }
+        BrushKind::Hunt => {
+            let mut ids: std::collections::BTreeSet<_> = sim
+                .fauna()
+                .view()
+                .animals
+                .iter()
+                .filter(|a| columns.binary_search(&(a.site.x, a.site.z)).is_ok())
+                .map(|a| a.id)
+                .collect();
+            ids.extend(animals.iter().copied());
+            orders.extend(
+                ids.into_iter()
+                    .filter(|&id| colony_hunt_target(sim.fauna(), id).is_some())
+                    .map(|animal| K::Hunt { animal }),
+            );
+        }
+    }
+    if orders.is_empty() {
+        return Err("no targets in the selection".into());
+    }
+    Ok(orders)
+}
+
+/// A species as `jobs_at` shows it: the field guide's name, or the id when the guide lacks it.
+fn shown_species(id: &str) -> String {
+    crate::guide::display_name(id).unwrap_or(id).to_string()
+}
+
+/// **The vine-bearing wall voxel a pick names** (PICK-STAND), as gather's sites are: the
+/// solid voxel `cell` itself when a covered face of it is the one hit (`face`, the pick's face
+/// number: 0 −z, 2 +z, 3 −x, 4 +x, 5 −y; any of its covered faces when `None`), or, for a
+/// pick on a stamped vine cell (the vine drawn as voxels: the air cell in front of its
+/// face), the wall voxel behind it whose covered face looks into `cell`.
+fn colony_vine_site(
+    world: &World,
+    flora: &cubarium_voxel_flora::Flora,
+    cell: [i64; 3],
+    face: Option<u8>,
+) -> Option<cubarium_voxel_flora::Site> {
+    use cubarium_voxel_flora::{Face, FaceDir, Site};
+    let c = world.config();
+    if cell[0] < 0
+        || cell[0] >= i64::from(c.width)
+        || cell[1] < 0
+        || cell[1] >= i64::from(c.height)
+        || cell[2] < 0
+        || cell[2] >= i64::from(c.depth)
+    {
+        return None;
+    }
+    let [x, y, z] = cell.map(|v| v as u32);
+    let cover = flora.view().cover;
+    let covered = |s: (u32, u32, u32), dir| cover.face(Face::new(s.0, s.1, s.2, dir)).is_some();
+    if world.view().material_at(cell[0], y, z).is_solid() {
+        let dirs: &[FaceDir] = match face {
+            None => &FaceDir::ALL,
+            Some(0) => &[FaceDir::NegZ],
+            Some(2) => &[FaceDir::PosZ],
+            Some(3) => &[FaceDir::NegX],
+            Some(4) => &[FaceDir::PosX],
+            Some(5) => &[FaceDir::Down],
+            // The top face carries no vine.
+            Some(_) => &[],
+        };
+        return dirs.iter().any(|&d| covered((x, y, z), d)).then_some(Site { x, y, z });
+    }
+    FaceDir::ALL.iter().find_map(|&d| {
+        let (dx, dy, dz) = d.offset();
+        let (wx, wy) = (cell[0] - dx, cell[1] - dy);
+        // The wall voxel behind: z across the seam on a torus, none past a ring's wall.
+        let wz = c.wrap().z(cell[2] - dz)?;
+        if wy < 0 || wy >= i64::from(c.height) {
+            return None;
+        }
+        let w = (wx.rem_euclid(i64::from(c.width)) as u32, wy as u32, wz);
+        covered(w, d).then_some(Site { x: w.0, y: w.1, z: w.2 })
+    })
+}
+
+fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply {
+    let JobsAtArgs { cell, animal, stand, face } = args;
+    use colony::query::{BrushKind as J, BrushTarget as T, JobsAtReply};
+    let mut reply = JobsAtReply {
+        jobs: Vec::new(),
+        target: T::None,
+        species: None,
+    };
+    if let Some(id) = animal {
+        if let Some(a) = colony::jobs::hunt::target(sim.fauna(), id) {
+            reply.target = T::Animal;
+            reply.species = a.founder.map(|f| shown_species(f.name()));
+            if colony_hunt_target(sim.fauna(), id).is_some() {
+                reply.jobs.push(J::Hunt);
+            }
+        }
+        return reply;
+    }
+    if colony_brush_columns(sim.world(), &[cell], 0.0).is_err() {
+        return reply;
+    }
+    let [x, y, z] = cell.map(|v| v as u32);
+    let site = cubarium_voxel_flora::Site { x, y, z };
+    // PICK-STAND: the stand the pick drew (a crown or trunk cell above its root names it by
+    // id); else one rooted on the picked cell, when its top was hit (or no face is given): a
+    // side of that cell is the wall, and maybe its vine.
+    let flora = sim.flora().view();
+    let on_top = face.is_none_or(|f| f == 1);
+    let picked = stand
+        .and_then(|id| flora.stands.iter().find(|s| s.id == id))
+        .or_else(|| flora.stand_at(site).or_else(|| flora.fungus_at(site)).filter(|_| on_top));
+    if let Some(st) = picked {
+        let (id, site) = (st.id, st.site);
+        reply.target = T::Stand;
+        reply.species = Some(shown_species(st.species.name()));
+        // BRUSH-TARGET: target-only, as `paint` filters it.
+        if colony::jobs::fell::target(sim.flora(), id, site) {
+            reply.jobs.push(J::Fell);
+        }
+        if colony::jobs::gather::available(sim.flora(), site) {
+            reply.jobs.push(J::Gather);
+        }
+    } else if let Some(wall) = colony_vine_site(sim.world(), sim.flora(), cell, face) {
+        reply.target = T::Vine;
+        reply.species = Some(shown_species(crate::guide::LATTICEVINE));
+        if colony::jobs::gather::available(sim.flora(), wall) {
+            reply.jobs.push(J::Gather);
+        }
+    } else if sim
+        .world()
+        .view()
+        .material_at(i64::from(x), y, z)
+        .is_solid()
+    {
+        reply.target = T::Ground;
+    }
+    reply
+}
+
+fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec<u64>), String> {
+    use colony::query::DesignateKind;
+    use colony::{ColonyState, DesignationKind as K};
+    let result = match edit {
+        ColonyEdit::Designate {
+            kind,
+            bounds,
+            layer,
+            face,
+            priority,
+            instant,
+        } => {
+            colony_face(face)?;
+            let cells = colony_cells(sim.world(), bounds, layer, kind)?;
+            let sites: Vec<_> = cells
+                .iter()
+                .map(|&[x, y, z]| cubarium_voxel_flora::Site { x, y, z })
+                .collect();
+            let mut orders = Vec::new();
+            match kind {
+                DesignateKind::Dig => orders.push(K::Dig { cells }),
+                DesignateKind::Dump => orders.push(K::Dump { cells }),
+                DesignateKind::Gather => orders.push(K::Gather { sites }),
+                DesignateKind::Fell => {
+                    // BRUSH-REASON: the brush's fell rule (`fell::target`: a standing stand that
+                    // carries the fellable role), shared with paint and jobs_at.
+                    let mut stands: Vec<_> = sim
+                        .flora()
+                        .view()
+                        .stands
+                        .iter()
+                        .filter(|s| sites.binary_search(&s.site).is_ok())
+                        .map(|s| (s.id, s.site))
+                        .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                        .collect();
+                    stands.sort_unstable_by_key(|s| s.0);
+                    orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
+                }
+                DesignateKind::Hunt => {
+                    orders.extend(
+                        sim.fauna()
+                            .view()
+                            .animals
+                            .iter()
+                            .filter(|a| {
+                                a.founder != Some(Founder::Colonist)
+                                    && sites.binary_search(&a.site).is_ok()
+                            })
+                            .map(|a| K::Hunt { animal: a.id }),
+                    );
+                }
+            }
+            orders.retain(|o| match o {
+                K::Dig { cells } | K::Dump { cells } => !cells.is_empty(),
+                K::Gather { sites } => !sites.is_empty(),
+                _ => true,
+            });
+            if orders.is_empty() {
+                return Err("no targets in the selection".into());
+            }
+            colony_orders(sim, orders, priority, instant)
+        }
+        ColonyEdit::Paint { kind, at, radius, animals, stands, priority, instant } => {
+            let orders = colony_paint(sim, kind, &at, radius, &animals, &stands)?;
+            colony_orders(sim, orders, priority, instant)
+        }
+        ColonyEdit::Cancel { id } => colony_cancel(sim, id).map(|(id, count)| (id, count, Vec::new())),
+        ColonyEdit::Priority { id, dots } => {
+            colony::set_priority(sim.fauna_mut(), id, dots)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::Spawn { at, n } => {
+            // LANDING-PROVISIONS: the landing party knob unless told otherwise.
+            let n = n.unwrap_or_else(|| sim.landing_party());
+            let c = sim.world().config();
+            if !at.iter().all(|v| v.is_finite())
+                || at[0] < 0.0
+                || at[0] >= f64::from(c.width) * c.voxel_m
+                || at[1] < 0.0
+                || at[1] >= f64::from(c.height) * c.voxel_m
+                || at[2] < 0.0
+                || at[2] >= f64::from(c.depth) * c.voxel_m
+                || n == 0
+                || u64::from(n) > u64::from(c.width) * u64::from(c.depth)
+            {
+                return Err("spawn needs an in-world point and a positive count no larger than the world's column count".into());
+            }
+            let mut first = None;
+            let mut count = 0;
+            for _ in 0..n {
+                match sim.spawn_colonist(
+                    cubarium_voxel_sim::edit::At::Point {
+                        x_m: at[0],
+                        y_m: at[1],
+                        z_m: at[2],
+                        aloft: false,
+                    },
+                    0.0,
+                ) {
+                    Ok(id) => {
+                        first.get_or_insert(id);
+                        count += 1;
+                    }
+                    Err(e) if count == 0 => return Err(e),
+                    // A valid dev request can exhaust suitable places: report the actual count.
+                    Err(_) => break,
+                }
+            }
+            // ORDERS-UI-LIVE: colonists arrive with their store, as the quicks place it (at the
+            // first colonist, `settlement.store_organic`): without one no drone can fly an
+            // order out (`Undelivered::NoDroneOrigin`) and the app has no other way to make one.
+            let mut store = colony::state(sim.fauna()).stores.0.iter().map(|s| s.id).min();
+            if let Some(id) = first.filter(|_| store.is_none()) {
+                let a = sim.fauna().view().animals.iter().find(|a| a.id == id).copied();
+                if let Some(a) = a {
+                    let (v, cap) = (sim.world().config().voxel_m, sim.fauna().config().settlement.store_organic);
+                    store = Some(colony::place_store(sim.fauna_mut(), [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
+                }
+            }
+            // LANDING-PROVISIONS: the landing brings its party's meals, into the store it made
+            // (or the colony's first store, the drones' origin, when one stands already).
+            if let Some(store) = store.filter(|_| count > 0) {
+                sim.provision_landing(store, count)?;
+            }
+            Ok((first, count, Vec::new()))
+        }
+        ColonyEdit::Blueprint { kind: _, at, face, wall: _ } => {
+            colony_face(face)?;
+            let c = sim.world().config();
+            if at[0] < 0
+                || at[0] >= i64::from(c.width)
+                || at[1] < 0
+                || at[1] >= i64::from(c.height)
+                || at[2] < 0
+                || at[2] >= i64::from(c.depth)
+            {
+                return Err("blueprint origin is outside the world".into());
+            }
+            Err("blueprint templates are not available yet (J-DIG-BUILD)".into())
+        }
+        ColonyEdit::Unlock { what: _ } => {
+            Err("unlock state is not available in the colony contract yet".into())
+        }
+    };
+    if result.is_ok() {
+        // Publish commands while paused too, without advancing the simulation or committing jobs.
+        let units = sim.fauna().config().settlement.units;
+        let voxel_m = sim.world().config().voxel_m;
+        let ecs = sim.ecs();
+        let fresh = colony::marks::of(ecs.resource::<ColonyState>(), &units, voxel_m);
+        let mut published = ecs.resource_mut::<colony::marks::PublishedMarks>();
+        if !published.0.same_content(&fresh) {
+            published.0 = Arc::new(colony::ColonyMarks {
+                version: published.0.version.wrapping_add(1),
+                ..fresh
+            });
+        }
+    }
+    result
+}
+
+fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
+    use colony::{ColonyState, DesignationKind as K};
+    let state = colony::state(sim.fauna());
+    let designation = state.designations.get(id);
+    let building =
+        state
+            .buildings
+            .get(id)
+            .map(|b| b.id)
+            .or_else(|| match designation.map(|d| &d.kind) {
+                Some(K::Build { blueprint }) => Some(*blueprint),
+                _ => None,
+            });
+    if designation.is_none() && building.is_none() {
+        return Err(format!("no designation or blueprint {id}"));
+    }
+    let ids: Vec<_> = state
+        .designations
+        .list
+        .iter()
+        .filter(|d| {
+            d.id == id || matches!(d.kind, K::Build { blueprint } if Some(blueprint) == building)
+        })
+        .map(|d| d.id)
+        .collect();
+    let workers: Vec<_> = colony::colonists(sim.fauna()).into_iter().filter_map(|(id, _)| {
+        let (_, job, _, _) = colony::colonist(sim.fauna(), id)?;
+        (job.designation.is_some_and(|d| ids.contains(&d))
+            || matches!(job.dest, Some(colony::Dest::Blueprint { building: b, .. }) if Some(b) == building))
+            .then_some(id)
+    }).collect();
+    let ops: Vec<_> = state.ops.0.values().filter(|op| op.colonist.is_some_and(|c| workers.contains(&c))
+        || matches!(op.request, colony::Request::Build { blueprint, .. } | colony::Request::Supply { blueprint, .. }
+            if Some(blueprint) == building)).map(|op| op.id).collect();
+    sim.with_layers_mut(|world, _, fauna| {
+        for op in ops {
+            colony::cancel(fauna, op)?;
+        }
+        for worker in workers {
+            colony::set_job(fauna, worker, colony::Job::idle())?;
+        }
+        let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+        for id in ids {
+            state.designations.remove(id);
+        }
+        if let Some(id) = building {
+            let b = state.buildings.get_mut(id).ok_or("blueprint disappeared")?;
+            let supplied = b.take_supplied(world.config().voxel_m);
+            b.cells.retain(|c| c.built);
+            b.complete = true;
+            let remove = b.cells.is_empty();
+            let store_id = b.store;
+            for (held, at) in supplied {
+                state.put_loose(held, at);
+            }
+            if remove {
+                if let Some(sid) = store_id {
+                    if let Some(k) = state.stores.0.iter().position(|s| s.id == sid) {
+                        let store = state.stores.0.remove(k);
+                        for lot in store.lots {
+                            state.put_loose(lot, store.at);
+                        }
+                    }
+                }
+                state.buildings.0.retain(|b| b.id != id);
+            }
+        }
+        Ok((Some(id), 1))
+    })
+}
+
+fn colony_worker(
+    fauna: &Fauna,
+    state: &colony::ColonyState,
+    id: u64,
+) -> Result<colony::query::ColonistReply, String> {
+    use colony::{Dest, Target};
+    let (interrupted, refused) = colony::query::colonist_offers(state, id);
+    let (_, job, carry, needs) =
+        colony::colonist(fauna, id).ok_or_else(|| format!("no colonist {id}"))?;
+    let view = fauna.view();
+    let body = view
+        .animals
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| format!("no living colonist {id}"))?;
+    let units = &fauna.config().settlement.units;
+    Ok(colony::query::ColonistReply {
+        colonist: colony::query::ColonistRow {
+            id,
+            job: job.kind.name().into(),
+            phase: job.phase.name().into(),
+            blocked: job.blocked.map(|b| b.name().into()),
+            carry: carry.load.as_ref().map(|h| colony_stock(h, units)),
+            hunger: needs.hunger,
+            rest: needs.rest,
+            fear: needs.fear,
+            at: [body.pose.x, body.pose.y_m, body.pose.z],
+            interrupted,
+            refused,
+        },
+        designation: job.designation,
+        target: job.target.map(|t| match t {
+            Target::Animal(id) => format!("animal {id}"),
+            Target::Plant(id) => format!("plant {id}"),
+            Target::Item(id) => format!("item {id}"),
+            Target::Designation(id) => format!("designation {id}"),
+            Target::Site(c) => format!("site {},{},{}", c[0], c[1], c[2]),
+        }),
+        dest: job.dest.map(|d| match d {
+            Dest::Store(id) => format!("store {id}"),
+            Dest::Shelter(id) => format!("shelter {id}"),
+            Dest::Blueprint { building, cell } => {
+                format!("blueprint {building} {},{},{}", cell[0], cell[1], cell[2])
+            }
+            Dest::Dump(c) => format!("dump {},{},{}", c[0], c[1], c[2]),
+            Dest::Column { x, z } => format!("column {x},{z}"),
+        }),
+        op: job.op,
+        progress: job.progress,
+    })
+}
+
+fn colony_stock(
+    held: &colony::Held,
+    units: &cubarium_voxel_fauna::ItemUnits,
+) -> colony::query::StockRow {
+    colony::query::StockRow {
+        id: held.id,
+        item: held.stock.item(),
+        items: held.stock.items(units),
+    }
+}
+
+fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
+    use colony::DesignationKind as K;
+    use colony::query::{Backlog, ColonyReply, DesignationRow, StoreRow};
+    let fauna = sim.fauna();
+    let state = colony::state(fauna);
+    if let Some(id) = id {
+        return colony_worker(fauna, &state, id).map(|r| to(&r));
+    }
+    let tick = sim.world().tick();
+    let units = &fauna.config().settlement.units;
+    let colonists = colony::colonists(fauna)
+        .into_iter()
+        .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
+        .collect();
+    let designations = state
+        .designations
+        .list
+        .iter()
+        .map(|d| {
+            let (status, by) = match d.status {
+                colony::Status::Open => ("open", None),
+                colony::Status::Claimed(by) => ("claimed", Some(by)),
+                colony::Status::Done => ("done", None),
+            };
+            let cells = match &d.kind {
+                K::Dig { cells } | K::Dump { cells } => cells.len(),
+                K::Gather { sites } => sites.len(),
+                K::Build { blueprint } => {
+                    state.buildings.get(*blueprint).map_or(0, |b| b.cells.len())
+                }
+                _ => 1,
+            };
+            DesignationRow {
+                id: d.id,
+                at: d.place(
+                    sim.world().config().voxel_m,
+                    |id| fauna.view().animals.iter().find(|a| a.id == id).map(|a| [a.pose.x, a.pose.y_m, a.pose.z]),
+                    |id| state.buildings.get(id).map(|b| b.origin),
+                ),
+                kind: d.kind.name().into(),
+                status: status.into(),
+                by,
+                cells: cells as u32,
+                blocked: d.blocked.map(|b| b.name().into()),
+                priority: d.priority,
+                not_delivered: colony::query::not_delivered(d, tick),
+                interrupted: colony::query::interrupted(d),
+                refused: colony::query::refused(d),
+            }
+        })
+        .collect();
+    let stores = state
+        .stores
+        .0
+        .iter()
+        .map(|s| StoreRow {
+            id: s.id,
+            building: s.building,
+            capacity: s.capacity,
+            held_items: s.held_items(units),
+            lots: s.lots.iter().map(|h| colony_stock(h, units)).collect(),
+        })
+        .collect();
+    Ok(to(&ColonyReply {
+        orders: colony::query::OrderLevels { levels: fauna.config().settlement.orders.levels, normal: fauna.config().settlement.orders.normal },
+        colonists,
+        designations,
+        stores,
+        loose: state
+            .items
+            .0
+            .iter()
+            .map(|i| colony_stock(&i.stock, units))
+            .collect(),
+        backlog: Backlog {
+            ops: state.pending.queue.len() as u32,
+            next_flush_tick: state.pending.next_flush_tick,
+        },
+    }))
 }
 
 #[cfg(test)]
@@ -2275,8 +3476,13 @@ mod surface_union_tests {
             tx.send(ToReader::Feed { chunks: t.take_dirty(), frame: None, events: Vec::new() }).unwrap();
         }
         // Remove the first log after it was queued, before the reader takes anything.
+        // The per-cell ground is saved compact (SAVE-FORMAT): edited as its bytes.
+        use cubarium_voxel::statecodec::compact;
         let mut state = toml::Value::try_from(&f).unwrap();
-        state["ground"][0]["dead_wood"] = toml::Value::Float(0.0);
+        let bytes: Vec<u8> = state["ground"].clone().try_into().unwrap();
+        let mut ground: Vec<cubarium_voxel_flora::Ground> = compact::decode(&bytes).unwrap();
+        ground[0].dead_wood = 0.0;
+        state["ground"] = toml::Value::try_from(compact::encode(&ground)).unwrap();
         f = state.try_into().unwrap();
         t.update_surfaces(&w, &f);
         tx.send(ToReader::Feed { chunks: t.take_dirty(), frame: None, events: Vec::new() }).unwrap();
@@ -2410,3 +3616,7 @@ mod watch_session_tests {
 #[cfg(test)]
 #[path = "watch_reset_tests.rs"]
 mod watch_reset_tests;
+
+#[cfg(test)]
+#[path = "wrap_app_tests.rs"]
+mod wrap_app_tests;

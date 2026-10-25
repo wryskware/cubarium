@@ -458,7 +458,7 @@ fn the_trip_passes_over_a_crowded_nest_for_a_free_shore_face() {
         (f64::from(taken.z) + 0.5) * V,
         (f64::from(c.site.x) + 0.5) * V,
         (f64::from(c.site.z) + 0.5) * V,
-        ring,
+        cubarium_voxel::WrapM::ring(ring, f64::INFINITY),
     );
     assert!((dx * dx + dz * dz).sqrt() > radius, "outside the taken nest: {:?} against {:?}", c.site, taken);
     let am = v.config.founder(SNAIL).amphibious.unwrap();

@@ -95,9 +95,9 @@ pub fn save(dir: &Path, world: &World, flora: &Flora, fauna: &Fauna, minute: u64
     let _ = std::fs::remove_dir_all(&partial);
     std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
     let put = |name: &str, bytes: &[u8]| std::fs::write(partial.join(name), bytes).map_err(|e| format!("{}: {e}", partial.join(name).display()));
-    put("world.bin", &world.save())?;
-    put("flora.bin", &cubarium_voxel_flora::snapshot::encode(flora))?;
-    put("fauna.bin", &fauna.save())?;
+    put("world.bin", &cubarium_voxel::savefile::compress(&world.save()))?;
+    put("flora.bin", &cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)))?;
+    put("fauna.bin", &cubarium_voxel::savefile::compress(&fauna.save()))?;
     put("minute", minute.to_string().as_bytes())?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

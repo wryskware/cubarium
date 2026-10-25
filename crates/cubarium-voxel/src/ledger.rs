@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct Ledger {
     pub rain_in: f64,
     /// Water the user's commands put in, **signed**: an `AddWater` or a positive
-    /// `ChargeAquifer` adds, a `ChargeAquifer` withdrawal subtracts. Refused amounts are
-    /// never booked here.
+    /// `ChargeAquifer` adds, a `ChargeAquifer` withdrawal or a `RemoveWater` subtracts.
+    /// Refused amounts are never booked here.
     pub user_in: f64,
     /// Water lifted off open free-water surfaces. In the **open** budget it leaves the
     /// world; in the closed one it is the flow *into* [`crate::World::atmosphere_m3`]

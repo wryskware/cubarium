@@ -1,125 +1,129 @@
-//! **The colony layer's slot** (ECS-S9, `design/fauna-ecs-plan-2026-10-19.md` §5 Phase C;
-//! `design/colony-sim-roadmap-2026-10-19.md` §4 and §8 Q1).
+//! **The colony layer** (ECS-S9, COLONY-BRIDGE; colony P1 CONTRACT,
+//! `design/colony-p1-plan-2026-10-21.md` §2, §3.1).
 //!
-//! A colonist is a **real animal**: a body in the animal layer, with its lineage's body,
-//! gut, senses and rules, plus the colony's components on the same entity ([`Colonist`],
-//! [`Job`], [`Carry`], [`Needs`]). Its food, predators and corpse are the ecology's. The
-//! colony's own state (loose [`Items`], [`Stores`], [`Buildings`], [`Claims`]) is resources in
-//! the same bevy world, the animal layer's ([`Fauna::ecs`]).
+//! A colonist is a **real animal**: a body in the animal layer (the colonist lineage,
+//! `Founder::Colonist`, or a placeholder founder body), with its lineage's body, gut, senses and
+//! rules, plus the colony's components on the same entity ([`Colonist`], [`jobs::Job`],
+//! [`Carry`], [`Needs`]). Its food, predators and corpse are the ecology's. The colony's own
+//! state is one resource in the same bevy world, the animal layer's: [`ColonyState`] — the
+//! stocks and their owners, designations, buildings, claims and reservations, pending ops and
+//! receipts, the terrain queue and the ledger — saved inside the animal layer's snapshot
+//! ([`cubarium_voxel_fauna::ext`], name [`SAVE_NAME`], [`COLONY_SCHEMA`]).
 //!
-//! What exists so far is the slot, not the colony:
-//! - the components and resources, saved and loaded with the bodies inside the animal layer's
-//!   snapshot ([`cubarium_voxel_fauna::ext`], name [`SAVE_NAME`]) and carried by its `Clone`;
-//! - the dev op [`make_colonist`]: the placeholder colonist is an existing founder body that
-//!   keeps its lineage's body and rules (real colonists are a later lineage, roadmap Q1, and
-//!   take the same place);
-//! - **the colony boundary** ([`ColonyParam::boundary`], COLONY-BRIDGE; Astra's Phase C review
-//!   R1 and R2): the one point of the tick where colony jobs run, between the controllers'
-//!   decisions (the animals' reads) and the act, on every schedule and thread count;
-//! - two **probe jobs** behind the dev op [`set_job`] ([`Job::WalkTo`], [`Job::Take`]), which
-//!   exercise the boundary. They are not gameplay: real jobs are later packages.
+//! **The shared contract** (CONTRACT owns these files; each job slice fills in only its own
+//! `jobs/<kind>.rs`):
+//! - [`stock`]: stocks in the sim's own units, one owner each, exact split and merge;
+//! - [`ledger`]: the colony's books, for the staged audit;
+//! - [`ops`]: requests, ops, receipts and the terrain queue (the transaction rule);
+//! - [`commit`]: the Commit phase's dispatcher and the terrain flush;
+//! - [`codec`]: the save (`COLONY_SCHEMA` 7, by field name), validated before any write;
+//! - [`designate`], [`assign`], [`route`], [`needs`], [`buildings`]: designations and blocked
+//!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
+//!   blueprints and stores;
+//! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
+//! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
+//! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
+//! - [`boundary`]: the colony boundary, one point of every driver's tick.
 //!
-//! # The boundary
+//! **The tick** (§2.1): the boundary (after the animals' reads, before their act) assigns,
+//! plans and applies; every write beyond claims, carries and held actions is a request,
+//! committed at `TickPhase::Commit`, after the barrier and before the clock and the observers.
 //!
-//! **One driver, one point.** Every colony job is a stage of [`ColonyParam::boundary`], never
-//! a system of its own: the sim calls the boundary inline in its one-thread overlapped tick
-//! (whose animal tick runs whole before the water) and as the one system of
-//! `TickPhase::Colony` on the others, each time after `FaunaParam::read_tick` and before
-//! `FaunaParam::finish_tick`. A job added there runs at the same point of the same tick on
-//! every driver.
-//!
-//! **Plan, then one apply** (the animals' write discipline, plan §1): each colonist that may
-//! take a job — standing in the layer with an entity ([`ExtView::body`]: not removed this
-//! tick, not an anchored body set aside, not a pending spawn) and carrying [`Colonist`] — plans
-//! from the frozen view alone (the bodies as the act will start from them, its own colony
-//! components, the items and claims as the boundary found them) and returns outputs
-//! ([`Out`]). The outputs are applied serially, in `(colonist id, sequence)` order, in **one**
-//! animal-layer lane for the whole batch ([`FaunaParam::ext_lane`]): a held action is written
-//! on the body there, which leaves the components ahead, so the act's frozen point gathers it
-//! before the motion pass reads it. Shared reservations resolve in that order (a claim goes to
-//! the lowest id that asks; a colonist whose claim fails drops the rest of its outputs and its
-//! job), and a stock moves as one value (a loose item into a carry), so mass is conserved
-//! exactly. Nothing depends on the query's order or the thread count: the colonists are sorted
-//! by id before they plan.
-//!
-//! Determinism: everything saved is written in id order (bodies by animal id, records by
-//! their own ids, claims by target); nothing is keyed by `Entity`.
+//! **Determinism** (§2.1.5): colonists by id, requests by `(colonist, sequence)` (op-id order),
+//! designations and ops by id, cells canonical with `x` wrapped. Nothing is keyed by `Entity`,
+//! worker completion or wall time; everything saved is written in id order.
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+pub mod assign;
+pub mod blueprints;
+pub mod boundary;
+pub mod buildings;
+pub mod codec;
+pub mod commit;
+pub mod designate;
+pub mod jobs;
+pub mod ledger;
+pub mod marks;
+pub mod needs;
+pub mod offer;
+pub mod ops;
+pub mod query;
+pub mod route;
+pub mod stock;
+pub(crate) mod trip;
+pub mod wear;
+
 use std::sync::Arc;
 
-use bevy_ecs::prelude::{Component, Entity, Resource, With};
-use bevy_ecs::system::{Query, ResMut, SystemParam};
-use bevy_ecs::world::World as EcsWorld;
-use cubarium_voxel::World;
-use cubarium_voxel_fauna::ecs::{AnimalId, Body, IdIndex, Roster};
-use cubarium_voxel_fauna::{Actions, Animal, ExtView, Fauna, FaunaParam, SaveExt};
+use bevy_ecs::prelude::{Component, Resource};
+use cubarium_voxel::Material;
+use cubarium_voxel_fauna::ecs::IdIndex;
+use cubarium_voxel_fauna::{Fauna, TICK_HZ};
 use serde::{Deserialize, Serialize};
+
+pub use assign::{Claims, Reservation, Reservations, Target};
+pub use boundary::ColonyParam;
+pub use buildings::{Building, BuildingKind, Buildings, SiteCell, Store, Stores};
+pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designations, Interrupt, Interruption, Refusal, Refuse, Status, Undelivered};
+pub use jobs::{ARRIVE_VOXELS, Dest, Job, JobKind, Phase};
+pub use ledger::{ColonyLedger, Holdings};
+pub use marks::ColonyMarks;
+pub use ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject, Request};
+pub use route::{RouteCache, RouteCounters};
+pub use stock::{BioFood, Cell, Held, Item, Lot, LotKey, Owner, Stock, StockId};
 
 /// The name the colony's state is saved under in the animal layer's snapshot.
 pub const SAVE_NAME: &str = "colony";
 
 /// The colony save's own layout tag. Another is refused: always fresh, never migrate.
-pub const COLONY_SCHEMA: u32 = 1;
+/// 2: colony P1 CONTRACT — stocks with one owner each, ops, receipts, designations, buildings,
+/// the terrain queue and the ledger (schema-1 saves are refused).
+/// 3: continuous blocked duration, no-reachable-store reason, modulo flush clock.
+/// 4: TRAVEL-ARRIVE — the travel watchdog's record on the job, the `no_progress` reason, the
+/// shunned work.
+/// 5: TRAVEL-ARRIVE-2 — the watchdog keys on target and destination across phases.
+/// 6: FOOD-STAPLE — a store's capacity in organic units with its own cells and m³ capacities;
+/// meat cut and haul loads are body shares (no conversion: pre-0.1 saves start fresh).
+/// 7: SAVE-FORMAT (2026-10-22, main's colony 2 merged onto 6) — written by field name
+/// ([`cubarium_voxel::statecodec`]): every struct a map by field name, every enum variant by
+/// name, a designation's `reasons` a map by [`Blocked`] name. Schemas 1–6 (positional postcard)
+/// are refused by name, not converted (no conversion: pre-0.1).
+///
+/// From 7, a field added with `#[serde(default)]`, removed, or renamed with `#[serde(alias)]`,
+/// and a new enum variant (an item, a job, a building kind, a blocked reason), are not new
+/// versions. Bump only when what a saved field means changes (or for a change those rules
+/// cannot read: a field retyped). Before 0.1 a bump without a converter says "no conversion" in
+/// its commit; from 0.1 a converter is required.
+///
+/// WALL-MATERIALS (on 7): a building cell's wear and worn-in-place mark (`SiteCell::wear`,
+/// `SiteCell::worn`) are `#[serde(default)]` fields, and the wall cells' three materials are
+/// variants by name (`StoneWall` reads the old `Wall`): not a bump.
+/// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
+/// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
+pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
 pub const PLACEHOLDER_COLONY: u64 = 0;
 
 // ------------------------------------------------------------------ per body
 
-/// **This body is a colonist** of colony `colony`. Sparse: few bodies have one, and adding it
-/// leaves the body's table row where it is.
+/// **This body is a colonist** of colony `colony`. Sparse: few bodies have one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
-#[require(Job, Carry, Needs)]
+#[require(Job, Carry, Needs, Wary)]
 pub struct Colonist {
     pub colony: u64,
 }
 
-/// A colonist's current job. P1 brings fell, gather, hunt, dig, haul, build, craft, eat and
-/// sleep (roadmap §5); until then a colonist is idle and its lineage's rules drive it, unless
-/// a dev op gave it a **probe** (COLONY-BRIDGE: [`set_job`]), which exercises the colony
-/// boundary and is not gameplay. A job that ends sets it back to [`Job::Idle`].
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[component(storage = "SparseSet")]
-pub enum Job {
-    #[default]
-    Idle,
-    /// **Probe: walk to the centre of column `(x, z)`.** Each tick it holds the body's actions
-    /// (forward and turn toward the centre, no feeding) for that tick's act; idle on arrival,
-    /// within [`ARRIVE_VOXELS`] of the centre.
-    WalkTo { x: u32, z: u32 },
-    /// **Probe: take loose item `item`** (one item from a finite stock). It claims the item,
-    /// walks to it and, within [`REACH_VOXELS`] with empty hands, picks it up into its
-    /// [`Carry`] (the item's whole load: the stock moves as one value). Idle once carried, and
-    /// when the item is gone, claimed by another colonist, or its hands are full.
-    Take { item: u64 },
-}
-
-/// [`Job::WalkTo`]'s arrival: this many voxels from the column's centre, horizontally.
-pub const ARRIVE_VOXELS: f64 = 0.5;
-
-/// [`Job::Take`]'s reach: this many voxels from the item, horizontally.
-pub const REACH_VOXELS: f64 = 2.0;
-
-/// What a colonist carries: at most one load.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What a colonist carries: at most one stock (a merge of one kind).
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
 pub struct Carry {
-    pub load: Option<Load>,
+    pub load: Option<Held>,
 }
 
-/// A mass of one item.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Load {
-    pub item: Item,
-    pub kg: f64,
-}
-
-/// The colony's reading of a colonist's state, each in `[0, 1]`: hunger from its gut, rest
-/// from its sleep, fear from its flight (roadmap §5 P1: needs come from the body). Nothing
-/// fills it yet; it reads zero.
+/// The colony's reading of a colonist's state, each in `[0, 1]` ([`needs`]): hunger from its
+/// gut, rest from its sleep, fear from its flight. Written each boundary.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
 pub struct Needs {
@@ -128,104 +132,167 @@ pub struct Needs {
     pub fear: f64,
 }
 
-/// An item: a named mass of a real stock (roadmap §5 P1). Water, a volume, comes with P1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Item {
-    Fruit,
-    Wood,
-    Stone,
-    Meat,
-    Meal,
+/// **FLEE-SITE: the places a colonist fled from**, its own memory (`crate::offer`'s danger
+/// reads it). Each flight its body makes adds one: the point it fled (where it last knew the
+/// threat when the flight began) and the flight's first and latest ticks. A place is forgotten
+/// `fauna.settlement.orders.fled_memory_s` after its flight ended. Written each boundary from
+/// the flight that actually happened ([`cubarium_voxel_fauna::ecs::ExtView::flight`]); never
+/// shared with other colonists. A save without it loads with no memory.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[component(storage = "SparseSet")]
+pub struct Wary {
+    /// Oldest first.
+    #[serde(default)]
+    pub fled: Vec<FledFrom>,
 }
 
-// ------------------------------------------------------------------ the colony's resources
+/// One place a colonist fled from ([`Wary`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FledFrom {
+    /// The point it fled, metres.
+    pub x: f64,
+    pub z: f64,
+    /// The tick the flight began (it names the flight) and the last tick it was fleeing.
+    pub since: u64,
+    pub last: u64,
+}
 
-/// The next id for the colony's records (items, stores, buildings). Ids only rise.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl Wary {
+    /// Its memory at `tick`: a flight `flight` (`(x, z, began)`, [`ExtView::flight`]) while it
+    /// flees — a new place, or the same flight's latest tick — and every place whose flight
+    /// ended more than `memory` ticks ago forgotten.
+    ///
+    /// [`ExtView::flight`]: cubarium_voxel_fauna::ecs::ExtView::flight
+    pub fn note(&mut self, flight: Option<(f64, f64, u64)>, tick: u64, memory: u64) {
+        if let Some((x, z, since)) = flight {
+            match self.fled.last_mut() {
+                Some(f) if f.since == since => f.last = tick,
+                _ => self.fled.push(FledFrom { x, z, since, last: tick }),
+            }
+        }
+        self.fled.retain(|f| tick.saturating_sub(f.last) <= memory);
+    }
+}
+
+// ------------------------------------------------------------------ the colony's state
+
+/// The next id for the colony's records (stocks, ops, designations, buildings, stores): one
+/// counter, so ids are unique across them. Ids only rise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColonyIds {
     pub next: u64,
 }
 
-/// An item lying loose in the world.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+impl ColonyIds {
+    /// The next id.
+    pub fn take(&mut self) -> u64 {
+        let id = self.next;
+        self.next = id.checked_add(1).expect("the colony's record ids are spent");
+        id
+    }
+}
+
+/// A stock lying loose in the world.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LooseItem {
-    pub id: u64,
-    pub load: Load,
+    pub stock: Held,
     /// Where it lies, metres.
     pub at: [f64; 3],
 }
 
-/// The loose items, sorted by id.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The loose items, sorted by stock id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Items(pub Vec<LooseItem>);
 
-/// A colony's store: what it holds, by item, in kilograms.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Store {
-    pub id: u64,
-    pub colony: u64,
-    /// The building it is in ([`Buildings`]).
-    pub building: u64,
-    pub held: BTreeMap<Item, f64>,
-}
-
-/// The stores, sorted by id.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Stores(pub Vec<Store>);
-
-/// What a building is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BuildingKind {
-    Store,
-    Workbench,
-    Shelter,
-}
-
-/// A building of a colony.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Building {
-    pub id: u64,
-    pub colony: u64,
-    pub kind: BuildingKind,
-    /// Its origin, metres.
-    pub at: [f64; 3],
-}
-
-/// The buildings, sorted by id.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Buildings(pub Vec<Building>);
-
-/// What a job can claim, so two colonists never take the same target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Target {
-    Animal(u64),
-    Plant(u64),
-    Item(u64),
-    /// A voxel, `(x, y, z)`.
-    Site([u32; 3]),
-}
-
-/// The claims: each target's claiming colonist (its animal id).
-///
-/// A claim is a **live reservation** (ASTRA-FIX-2 D1): it lasts while its claimant and its
-/// animal target stand. When a body leaves the animal layer (a death, a removal, a lift), every
-/// claim it holds and every claim on it ([`Target::Animal`]) is released, before a save or a
-/// clone can see the layer ([`SaveExt::departed`]); a lifted colonist comes back without them.
-/// (Records that only remember a body — a mother, a lineage — are not claims, and stay.)
-#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Claims(pub BTreeMap<Target, u64>);
-
-impl Claims {
-    /// Every claim colonist `by` holds released.
-    fn release_by(&mut self, by: u64) {
-        self.0.retain(|_, holder| *holder != by);
+impl Items {
+    /// Loose item `id`.
+    pub fn get(&self, id: StockId) -> Option<&LooseItem> {
+        self.0.binary_search_by_key(&id, |i| i.stock.id).ok().map(|k| &self.0[k])
     }
 
-    /// Every claim held by, or on, one of `ids` (rising) released.
-    fn release(&mut self, ids: &[u64]) {
-        let has = |id: u64| ids.binary_search(&id).is_ok();
-        self.0.retain(|t, by| !has(*by) && !matches!(*t, Target::Animal(a) if has(a)));
+    /// Take loose item `id` out.
+    pub fn take(&mut self, id: StockId) -> Option<LooseItem> {
+        let k = self.0.binary_search_by_key(&id, |i| i.stock.id).ok()?;
+        Some(self.0.remove(k))
     }
+
+    /// Lay `item` (its place by id).
+    pub fn put(&mut self, item: LooseItem) {
+        let k = self.0.binary_search_by_key(&item.stock.id, |i| i.stock.id).unwrap_or_else(|k| k);
+        self.0.insert(k, item);
+    }
+}
+
+/// **The colony's whole saved state** (module note), one resource.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ColonyState {
+    pub ids: ColonyIds,
+    pub items: Items,
+    pub stores: Stores,
+    pub buildings: Buildings,
+    pub claims: Claims,
+    pub reservations: Reservations,
+    pub designations: Designations,
+    pub ops: Ops,
+    pub receipts: Receipts,
+    pub pending: PendingEdits,
+    pub ledger: ColonyLedger,
+    /// Implicit haul diagnostics, refreshed by assignment.
+    pub haul_blocked: std::collections::BTreeMap<StockId, designate::Blocked>,
+    /// **Shunned work** (TRAVEL-ARRIVE): `(colonist, claim target)` → the tick before which the
+    /// assignment pass does not hand that colonist that target again (its travel was dropped for
+    /// no progress).
+    pub shunned: std::collections::BTreeMap<(u64, Target), u64>,
+}
+
+impl ColonyState {
+    /// Whether it holds nothing at all (a world with no colony).
+    pub fn is_empty(&self) -> bool {
+        *self == ColonyState::default()
+    }
+
+    /// Lay `held` loose at `at`.
+    pub fn put_loose(&mut self, held: Held, at: [f64; 3]) {
+        self.items.put(LooseItem { stock: held, at });
+    }
+
+    /// Every stock the state holds (not the carries: those are on the colonists), each once.
+    pub fn stocks(&self) -> impl Iterator<Item = (Owner, &Held)> {
+        let loose = self.items.0.iter().map(|i| (Owner::Loose(i.stock.id), &i.stock));
+        let lots = self.stores.0.iter().flat_map(|s| s.lots.iter().map(move |h| (Owner::StoreLot { store: s.id, key: h.stock.key() }, h)));
+        let cells = self.buildings.0.iter().flat_map(|b| {
+            b.cells.iter().filter_map(move |c| {
+                let h = c.stock.as_ref()?;
+                Some((if c.built { Owner::Embodied { building: b.id, cell: c.cell } } else { Owner::Supplied { building: b.id, cell: c.cell } }, h))
+            })
+        });
+        let ops = self.ops.0.values().filter_map(|o| o.stock.as_ref().map(|h| (Owner::Op(o.id), h)));
+        loose.chain(lots).chain(cells).chain(ops)
+    }
+}
+
+/// **Where the colony boundary's wall time goes** (WRAP-APP-3), nanoseconds summed over this
+/// session's boundaries, stage by stage: measurement only — no rule reads it, it is never
+/// saved, and it costs eight clock reads a boundary. A probe reads it between ticks
+/// ([`times`]) and differences it tick to tick.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColonyTimes {
+    /// Boundaries timed.
+    pub runs: u64,
+    /// The seats, their needs and their flight memories (step 1).
+    pub seats_ns: u64,
+    /// The lineages' walking graphs fetched from the animal layer and set as epochs (step 2).
+    pub routes_ns: u64,
+    /// The scavenge pass (step 3).
+    pub scavenge_ns: u64,
+    /// The assignment pass (step 3).
+    pub assign_ns: u64,
+    /// The goals resolved and their fields prepared (step 4).
+    pub goals_ns: u64,
+    /// The plans and the travel watchdog (step 4).
+    pub plans_ns: u64,
+    /// The one serial apply (step 5).
+    pub apply_ns: u64,
 }
 
 /// What the colony boundary saw and did, the last time it ran. Session state, not saved.
@@ -233,274 +300,251 @@ impl Claims {
 pub struct ColonyPass {
     /// Boundaries run in this session (one a tick).
     pub runs: u64,
-    /// Colonists the last boundary read (a body the tick removed before it still counts
-    /// until the barrier despawns it).
+    /// Colonists the last boundary read.
     pub colonists: u32,
-    /// Of them, the colonists that could take a job ([`ExtView::body`]: standing in the
-    /// layer with an entity).
+    /// Of them, the colonists that could take a job (standing in the layer with an entity).
     pub eligible: u32,
-    /// Held actions the last boundary wrote on bodies.
+    /// Held actions it wrote on bodies.
     pub held: u32,
-    /// Claims it refused (the target held by another colonist, or gone): each drops its
-    /// colonist's job.
+    /// Claims it refused: each drops its colonist's job.
     pub lost: u32,
     /// Loose items it moved into a carry.
     pub taken: u32,
-    /// Colonist records the load dropped because their bodies no longer stand (a colonist
-    /// that died while no colony codec was installed: the parent's call, ASTRA-FIX-1).
+    /// Jobs the assignment pass handed out.
+    pub assigned: u32,
+    /// Requests it made (ops).
+    pub requested: u32,
+    /// Colonist records loads dropped because their bodies no longer stand.
     pub dropped_on_load: u32,
+    /// Of them, those whose carry was set down at the record's saved pose.
+    pub orphans_on_load: u32,
 }
 
-// ------------------------------------------------------------------ the boundary
+// ------------------------------------------------------------------ the boundary's writes
 
-/// **The colony boundary's reads and writes**: the colonists' colony components, the loose
-/// items, the claims and the boundary's record. It holds no animal component and no animal
-/// resource (the bodies come through the [`FaunaParam`] it is handed), so a system may take it
-/// beside [`FaunaParam`]. The sim's one-thread overlapped tick calls [`ColonyParam::boundary`]
-/// inline at the point where `TickPhase::Colony` runs it on the other schedules.
-#[derive(SystemParam)]
-pub struct ColonyParam<'w, 's> {
-    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry), With<Colonist>>,
-    items: ResMut<'w, Items>,
-    claims: ResMut<'w, Claims>,
-    pass: ResMut<'w, ColonyPass>,
-}
-
-/// One colonist's output of its plan, applied in `(colonist id, sequence)` order in the
-/// boundary's one serial apply.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Out {
-    /// Hold these actions on its body for this tick's act.
-    Hold(Actions),
-    /// Claim this target. It fails when another colonist holds it, or when it is gone (an
-    /// item no longer loose, an animal no longer standing); a failed claim drops the
-    /// colonist's remaining outputs this tick and its job.
-    Claim(Target),
-    /// Pick loose item `id` up into its carry: it must hold the item's claim and have empty
-    /// hands. The item's whole load moves; its claim goes with it (the item is no longer
-    /// loose). The job ends either way.
-    PickUp(u64),
-    /// Its job is done: idle, its claims released.
-    Done,
-}
-
-/// One colonist as the boundary found it.
-#[derive(Clone, Copy)]
-struct Seat {
-    id: u64,
-    entity: Entity,
-    job: Job,
-    carry: Carry,
-}
-
-/// What a colonist's plan reads: the frozen view, and the colony as the boundary found it.
-struct Frozen<'a> {
-    view: ExtView<'a>,
-    items: &'a Items,
-    claims: &'a Claims,
-    voxel_m: f64,
-    /// The `x` ring's length, metres.
-    ring_m: f64,
-}
-
-impl ColonyParam<'_, '_> {
-    /// **The colony boundary** (COLONY-BRIDGE; module note): every colony job, at the one point
-    /// of every driver — after the animals' reads ([`FaunaParam::read_tick`]) and before their
-    /// act ([`FaunaParam::finish_tick`]) of the same tick. Each colonist that may take a job
-    /// plans from the frozen view; then one serial apply, in `(id, sequence)` order, in one
-    /// animal-layer lane for every colonist, writes the bodies ([`FaunaParam::ext_lane`]) and
-    /// the colony's state. With no colonist it touches nothing of the animal layer; with no
-    /// output it opens no lane. `world` is the world the animals read this tick.
-    pub fn boundary(&mut self, fauna: &mut FaunaParam, world: &World) {
-        let pass = &mut *self.pass;
-        *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, ..ColonyPass::default() };
-        let mut seats: Vec<Seat> =
-            self.colonists.iter().map(|(entity, id, job, carry)| Seat { id: id.0, entity, job: *job, carry: *carry }).collect();
-        pass.colonists = seats.len() as u32;
-        if seats.is_empty() {
-            return;
-        }
-        // Id order, whatever order the query found them in.
-        seats.sort_unstable_by_key(|s| s.id);
-        let config = world.config();
-        let plans: Vec<(Seat, Vec<Out>)> = {
-            let f = Frozen {
-                view: fauna.ext_view(),
-                items: &self.items,
-                claims: &self.claims,
-                voxel_m: config.voxel_m,
-                ring_m: f64::from(config.width) * config.voxel_m,
-            };
-            seats
-                .into_iter()
-                .filter_map(|seat| {
-                    let body = f.view.body(seat.id)?;
-                    let mut out = Vec::new();
-                    plan(&seat, body, &f, &mut out);
-                    Some((seat, out))
-                })
-                .collect()
-        };
-        pass.eligible = plans.len() as u32;
-        if plans.iter().all(|(_, out)| out.is_empty()) {
-            return;
-        }
-        let (items, claims, colonists) = (&mut *self.items, &mut *self.claims, &mut self.colonists);
-        fauna.ext_lane(|lane| {
-            for (seat, outs) in plans {
-                // Checked again where it writes (nothing in the boundary removes a body).
-                if lane.body(seat.id).is_none() {
-                    continue;
-                }
-                let Ok((_, _, mut job, mut carry)) = colonists.get_mut(seat.entity) else { continue };
-                for out in outs {
-                    match out {
-                        Out::Hold(held) => {
-                            if lane.hold(seat.id, held) {
-                                pass.held += 1;
-                            }
-                        }
-                        Out::Claim(target) => {
-                            let stands = |a: u64| lane.body(a).is_some();
-                            if !claim(claims, items, &stands, target, seat.id) {
-                                pass.lost += 1;
-                                claims.release_by(seat.id);
-                                *job = Job::Idle;
-                                break;
-                            }
-                        }
-                        Out::PickUp(item) => {
-                            if pick_up(items, claims, &mut carry, item, seat.id) {
-                                pass.taken += 1;
-                            }
-                            claims.release_by(seat.id);
-                            *job = Job::Idle;
-                        }
-                        Out::Done => {
-                            claims.release_by(seat.id);
-                            *job = Job::Idle;
-                        }
-                    }
-                }
-            }
-        });
-    }
-}
-
-/// One colonist's plan: what its job does this tick, from the frozen view alone.
-fn plan(me: &Seat, body: &Animal, f: &Frozen<'_>, out: &mut Vec<Out>) {
-    match me.job {
-        Job::Idle => {}
-        Job::WalkTo { x, z } => {
-            let to = ((f64::from(x) + 0.5) * f.voxel_m, (f64::from(z) + 0.5) * f.voxel_m);
-            match steer(body, to, ARRIVE_VOXELS * f.voxel_m, f.ring_m) {
-                Some(held) => out.push(Out::Hold(held)),
-                None => {
-                    out.push(Out::Hold(Actions::REST));
-                    out.push(Out::Done);
-                }
-            }
-        }
-        Job::Take { item } => {
-            let Ok(k) = f.items.0.binary_search_by_key(&item, |i| i.id) else {
-                out.push(Out::Done);
-                return;
-            };
-            let by = f.claims.0.get(&Target::Item(item)).copied();
-            if me.carry.load.is_some() || by.is_some_and(|by| by != me.id) {
-                out.push(Out::Done);
-                return;
-            }
-            if by.is_none() {
-                out.push(Out::Claim(Target::Item(item)));
-            }
-            let at = f.items.0[k].at;
-            match steer(body, (at[0], at[2]), REACH_VOXELS * f.voxel_m, f.ring_m) {
-                Some(held) => out.push(Out::Hold(held)),
-                None => {
-                    out.push(Out::Hold(Actions::REST));
-                    out.push(Out::PickUp(item));
-                }
-            }
-        }
-    }
-}
-
-/// The actions that take `body` toward `to` (metres, `(x, z)`; `x` wraps on a ring of
-/// `ring_m`): turn toward it (full turn at a quarter turn off or more) and walk at cruise ×
-/// the cosine of the heading error (none while facing away). `None` within `arrive_m`.
-fn steer(body: &Animal, to: (f64, f64), arrive_m: f64, ring_m: f64) -> Option<Actions> {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
-    let p = body.pose;
-    let mut dx = to.0 - p.x;
-    if ring_m > 0.0 && ring_m.is_finite() {
-        dx = dx.rem_euclid(ring_m);
-        if dx > 0.5 * ring_m {
-            dx -= ring_m;
-        }
-    }
-    let dz = to.1 - p.z;
-    if dx.hypot(dz) <= arrive_m {
-        return None;
-    }
-    // The heading is from +z toward +x, and a positive turn raises it.
-    let err = (dx.atan2(dz) - p.heading_rad + PI).rem_euclid(TAU) - PI;
-    Some(Actions { forward: err.cos().max(0.0), turn: (err / FRAC_PI_2).clamp(-1.0, 1.0), feed: 0.0 })
-}
-
-/// Claim `target` for colonist `by` (it keeps a claim it holds already). Refused when another
-/// colonist holds it, or when it is gone: an item no longer loose, an animal not standing.
-fn claim(claims: &mut Claims, items: &Items, stands: &dyn Fn(u64) -> bool, target: Target, by: u64) -> bool {
+/// Claim `target` for colonist `by` (it keeps a claim it holds). Refused when another colonist
+/// holds it, or when it is gone: an item no longer loose, an animal not standing.
+pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, target: Target, by: u64) -> bool {
     let there = match target {
-        Target::Item(id) => items.0.binary_search_by_key(&id, |i| i.id).is_ok(),
+        Target::Item(id) => state.items.get(id).is_some(),
         Target::Animal(id) => stands(id),
+        Target::Designation(id) => state.designations.get(id).is_some(),
         Target::Plant(_) | Target::Site(_) => true,
     };
-    if !there {
-        return false;
-    }
-    match claims.0.get(&target) {
-        Some(&holder) => holder == by,
-        None => {
-            claims.0.insert(target, by);
-            true
-        }
-    }
+    there && state.claims.take(target, by)
 }
 
-/// Loose item `item` into colonist `by`'s empty `carry`, when `by` holds its claim: the
-/// item's record leaves [`Items`] and its load, the same value, is the carry's.
-fn pick_up(items: &mut Items, claims: &Claims, carry: &mut Carry, item: u64, by: u64) -> bool {
-    if carry.load.is_some() || claims.0.get(&Target::Item(item)) != Some(&by) {
+/// Every claim and reservation colonist `by` holds released.
+pub(crate) fn release(state: &mut ColonyState, by: u64) {
+    state.claims.release_by(by);
+    state.reservations.0.remove(&by);
+}
+
+/// Loose item `item` into colonist `by`'s carry, when `by` holds its claim and has room (empty
+/// hands, or a stock of the same kind: merged). The item's claim goes with it.
+pub(crate) fn pick_up(state: &mut ColonyState, carry: &mut Carry, item: StockId, by: u64) -> bool {
+    if state.claims.holder(Target::Item(item)) != Some(by) {
         return false;
     }
-    let Ok(k) = items.0.binary_search_by_key(&item, |i| i.id) else { return false };
-    carry.load = Some(items.0.remove(k).load);
+    let Some(loose) = state.items.get(item) else { return false };
+    if carry.load.as_ref().is_some_and(|h| h.stock.key() != loose.stock.stock.key()) {
+        return false;
+    }
+    let loose = state.items.take(item).expect("checked");
+    state.claims.0.remove(&Target::Item(item));
+    match carry.load.as_mut() {
+        None => carry.load = Some(loose.stock),
+        Some(h) => h.stock.merge(loose.stock.stock).expect("one key"),
+    }
     true
 }
 
-// ------------------------------------------------------------------ install, dev op, reads
+/// Whether a loose item is a wood lot (FOOD-STAPLE-3: a haul fills its hands from such lots).
+fn wood_lot(i: &LooseItem) -> bool {
+    i.stock.stock.key() == crate::stock::LotKey::Bio(crate::stock::BioFood::Wood)
+}
+
+/// **FOOD-STAPLE-3: a wood haul's bundle**, organic units: `item` and, while the sum stays within
+/// `cap`, whole unclaimed wood lots lying where it lies (a felled stand's stump lots, in id
+/// order). `item`'s own quantity alone when it is not wood.
+pub(crate) fn haul_bundle(state: &ColonyState, item: &LooseItem, cap: f64) -> f64 {
+    let mut total = item.stock.stock.qty();
+    if !wood_lot(item) {
+        return total;
+    }
+    for i in state.items.0.iter().filter(|i| i.stock.id != item.stock.id && i.at == item.at && wood_lot(i)) {
+        if state.claims.holder(Target::Item(i.stock.id)).is_none() && total + i.stock.stock.qty() <= cap + 1e-12 {
+            total += i.stock.stock.qty();
+        }
+    }
+    total
+}
+
+/// **FOOD-STAPLE-3: fill the hands from the stump.** After a haul picks up its wood lot at `at`,
+/// it takes the other unclaimed wood lots lying there whole, in id order, while its load stays
+/// within `cap` (its carried load and the store room it reserved). Each lot moves whole into the
+/// carry (parcels merge exactly). Returns how many it took.
+pub(crate) fn pick_up_more(state: &mut ColonyState, carry: &mut Carry, at: [f64; 3], cap: f64) -> u32 {
+    let Some(held) = carry.load.as_mut() else { return 0 };
+    if held.stock.key() != crate::stock::LotKey::Bio(crate::stock::BioFood::Wood) {
+        return 0;
+    }
+    let ids: Vec<StockId> = state.items.0.iter().filter(|i| i.at == at && wood_lot(i) && state.claims.holder(Target::Item(i.stock.id)).is_none()).map(|i| i.stock.id).collect();
+    let mut n = 0;
+    for id in ids {
+        let q = state.items.get(id).map_or(f64::INFINITY, |i| i.stock.stock.qty());
+        if held.stock.qty() + q > cap + 1e-12 {
+            continue;
+        }
+        let loose = state.items.take(id).expect("listed");
+        held.stock.merge(loose.stock.stock).expect("one key");
+        n += 1;
+    }
+    n
+}
+
+/// **A request made into an op** (the transaction rule): its id from the colony's counter, the
+/// carry moved into it when the request takes it (or, for a cell fill, the supply), a terrain op
+/// into the queue — refused at once with `CellBusy` when its cell has one pending, its stock
+/// back in the carry — and any other into this tick's requests. Returns the op's id.
+pub(crate) fn request(
+    state: &mut ColonyState,
+    requests: &mut ColonyRequests,
+    carry: &mut Carry,
+    by: Option<(u64, u32)>,
+    mut request: Request,
+    width: u32,
+    at: [f64; 3],
+    tick: u64,
+) -> OpId {
+    let id = state.ids.take();
+    canonical_request(&mut request, width);
+    let fill = matches!(request, Request::Cell { to, .. } if to.is_solid());
+    let stock = if request.takes_carry() || fill { carry.load.take() } else { None };
+    let (colonist, generation) = by.map_or((None, 0), |(c, g)| (Some(c), g));
+    let op = Op { id, colonist, generation, request: request.clone(), at, stock, tick, deferred_since: None };
+    if request.is_terrain() {
+        let cell = request.cell().expect("a terrain op has a cell");
+        if state.pending.by_cell.contains_key(&cell) {
+            carry.load = op.stock;
+            state.receipts.0.insert(id, Receipt { op: id, colonist, tick, outcome: Outcome::Rejected(Reject::CellBusy) });
+            return id;
+        }
+        state.pending.queue.push(id);
+        state.pending.by_cell.insert(cell, id);
+    } else {
+        requests.0.push(id);
+    }
+    state.ops.0.insert(id, op);
+    id
+}
+
+/// World dimensions for between-ticks colony tools. Installed by the sim, never saved.
+#[derive(Resource, Clone, Copy)]
+pub struct Geometry {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    /// The voxel edge, metres (ORDERS-SIM-A: where a drone flies).
+    pub voxel_m: f64,
+    /// Whether z wraps too (a torus world; WRAP-APP).
+    pub wrap_z: bool,
+}
+
+impl Geometry {
+    pub fn new(config: &cubarium_voxel::Config) -> Self {
+        Self { width: config.width, height: config.height, depth: config.depth, voxel_m: config.voxel_m, wrap_z: config.topology.wraps_z() }
+    }
+
+    /// The world's topology in columns.
+    pub fn wrap(self) -> cubarium_voxel::Wrap {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }
+    }
+
+    /// The same in metres.
+    pub fn wrap_m(self) -> cubarium_voxel::WrapM {
+        self.wrap().metres(self.voxel_m)
+    }
+
+    fn cell(self, mut cell: Cell) -> Result<Cell, String> {
+        if self.width == 0 || cell[1] >= self.height || cell[2] >= self.depth {
+            return Err(format!("cell {cell:?} is out of range"));
+        }
+        cell[0] %= self.width;
+        Ok(cell)
+    }
+}
+
+fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
+    fauna.ecs().get_resource::<Geometry>().copied().ok_or_else(|| "colony tools need the world's Geometry resource".into())
+}
+
+fn canonical_request(request: &mut Request, width: u32) {
+    match request {
+        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } => cell[0] %= width.max(1),
+        Request::Take { site, .. } | Request::Butcher { site } | Request::Return { site } => site.x %= width.max(1),
+        _ => {}
+    }
+}
+
+/// **Cancel op `op` before it commits**: out of the queue, its stock back to `carry` (when given
+/// and with room) or loose at the op's site, one receipt (`Cancelled`). `false` when it is not
+/// pending.
+pub(crate) fn cancel_op(state: &mut ColonyState, requests: &mut ColonyRequests, carry: &mut Carry, op: OpId, tick: u64) -> bool {
+    let Some(mut o) = state.ops.0.remove(&op) else { return false };
+    state.pending.dequeue(op);
+    requests.0.retain(|&r| r != op);
+    if let Some(held) = o.stock.take() {
+        match carry.load.as_mut() {
+            None => carry.load = Some(held),
+            Some(h) if h.stock.key() == held.stock.key() => h.stock.merge(held.stock).expect("one key"),
+            Some(_) => state.put_loose(held, o.at),
+        }
+    }
+    state.receipts.0.insert(op, Receipt { op, colonist: o.colonist, tick, outcome: Outcome::Rejected(Reject::Cancelled) });
+    true
+}
+
+impl PendingEdits {
+    /// Op `op` out of the queue and the cell index.
+    pub fn dequeue(&mut self, op: OpId) {
+        self.queue.retain(|&q| q != op);
+        self.by_cell.retain(|_, &mut o| o != op);
+    }
+
+    /// The cell index rebuilt from the queue and the ops (a load).
+    pub fn reindex(&mut self, ops: &Ops) {
+        self.by_cell = self.queue.iter().filter_map(|id| ops.0.get(id).and_then(|o| o.request.cell().map(|c| (c, *id)))).collect();
+    }
+}
+
+// ------------------------------------------------------------------ install, dev ops, reads
 
 /// **Give `fauna` the colony layer**: its save codec, which reads any colony state a load left
-/// pending, and its resources (when missing). Idempotent. Refuses colony bytes it cannot read
-/// or whose state is invalid (another [`COLONY_SCHEMA`], damaged bytes, a record that breaks
-/// its type's rules); a colonist whose body is gone is dropped, not refused
-/// ([`ColonyPass::dropped_on_load`]). A refusal
-/// installs nothing (no codec, no resources, no components) and leaves the bytes pending.
+/// pending, and its resources (when missing). Idempotent. Refuses colony bytes it cannot read or
+/// whose state is invalid (another [`COLONY_SCHEMA`], damaged bytes, a record that breaks its
+/// type's rules, a cross-reference that does not resolve); a colonist whose body is gone is
+/// dropped, its carry set down at its saved pose, not refused. A refusal installs nothing and
+/// leaves the bytes pending.
 pub fn install(fauna: &mut Fauna) -> anyhow::Result<()> {
     if !fauna.has_save_ext(SAVE_NAME) {
-        fauna.install_save_ext(Arc::new(ColonyCodec))?;
+        fauna.install_save_ext(Arc::new(codec::ColonyCodec))?;
     }
-    // The resources every time: a layer cloned from one with the colony layer has the codec
-    // (and what it loaded) but not, when it held nothing, the resources.
     let world = fauna.ecs_mut();
-    world.init_resource::<ColonyIds>();
-    world.init_resource::<Items>();
-    world.init_resource::<Stores>();
-    world.init_resource::<Buildings>();
-    world.init_resource::<Claims>();
+    world.init_resource::<ColonyState>();
     world.init_resource::<ColonyPass>();
+    world.init_resource::<ColonyTimes>();
+    world.init_resource::<ColonyRequests>();
+    world.init_resource::<RouteCache>();
+    world.init_resource::<CommitPass>();
+    world.init_resource::<marks::PublishedMarks>();
     Ok(())
+}
+
+/// The colony's state, mutably (installing the layer first). Between ticks only.
+fn state_mut(fauna: &mut Fauna) -> Result<bevy_ecs::world::Mut<'_, ColonyState>, String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    Ok(fauna.ecs_mut().resource_mut::<ColonyState>())
 }
 
 /// **Dev op: make body `id` a colonist** of the placeholder colony. It must be a standing
@@ -515,7 +559,6 @@ pub fn make_colonist(fauna: &mut Fauna, id: u64) -> Result<(), String> {
     if founder.is_none() {
         return Err(format!("animal {id} is not a founder lineage's body"));
     }
-    // A body placed since the last tick gets its entity first.
     fauna.reconcile();
     let world = fauna.ecs_mut();
     let entity = world.resource::<IdIndex>().get(id).ok_or_else(|| format!("animal {id} has no entity"))?;
@@ -526,55 +569,302 @@ pub fn make_colonist(fauna: &mut Fauna, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// **Dev op (COLONY-BRIDGE): set colonist `id`'s job** — a probe ([`Job::WalkTo`],
-/// [`Job::Take`]) or [`Job::Idle`]; not gameplay. The claims it held go with the job it had.
-/// Between ticks only.
-pub fn set_job(fauna: &mut Fauna, id: u64, job: Job) -> Result<(), String> {
+/// **Dev op: set colonist `id`'s job** (a probe, a haul, or idle); not gameplay. Its generation
+/// rises; the claims and reservations it held go with the job it had. Between ticks only.
+pub fn set_job(fauna: &mut Fauna, id: u64, mut job: Job) -> Result<(), String> {
+    if let Some(Target::Site(cell)) = &mut job.target {
+        *cell = geometry(fauna)?.cell(*cell)?;
+    }
+    if let Some(dest) = &mut job.dest {
+        match dest {
+            jobs::Dest::Blueprint { cell, .. } | jobs::Dest::Dump(cell) => *cell = geometry(fauna)?.cell(*cell)?,
+            jobs::Dest::Column { x, z } => {
+                *x = geometry(fauna)?.cell([*x, 0, *z])?[0];
+            }
+            _ => {}
+        }
+    }
     install(fauna).map_err(|e| format!("{e:#}"))?;
     fauna.reconcile();
+    let tick = fauna.tick();
     let world = fauna.ecs_mut();
     let entity = world.resource::<IdIndex>().get(id).ok_or_else(|| format!("no animal {id}"))?;
     if world.get::<Colonist>(entity).is_none() {
         return Err(format!("animal {id} is not a colonist"));
     }
-    *world.get_mut::<Job>(entity).ok_or_else(|| format!("colonist {id} has no job component"))? = job;
-    world.resource_mut::<Claims>().release_by(id);
+    let mut slot = world.get_mut::<Job>(entity).ok_or_else(|| format!("colonist {id} has no job component"))?;
+    let generation = slot.generation.wrapping_add(1);
+    *slot = Job { generation, since: tick, ..job };
+    release(&mut world.resource_mut::<ColonyState>(), id);
     Ok(())
 }
 
-/// **Dev op (COLONY-BRIDGE): lay a loose item** of `load` at `at` (metres) for the probes, with
-/// the colony's next record id, which it returns. It makes matter (a god tool's), so it is never
-/// gameplay. Refuses a mass below zero or not finite, and a place not finite. Between ticks only.
-pub fn place_item(fauna: &mut Fauna, load: Load, at: [f64; 3]) -> Result<u64, String> {
-    if !mass_ok(load.kg) || !at.iter().all(|c| c.is_finite()) {
-        return Err(format!("an item of {} kg at {at:?}", load.kg));
+/// **Dev op: lay `stock` loose at `at`** (metres), booked `granted_in` (a god tool's stock, an
+/// explicit external source), with the colony's next id, which it returns. Refuses a stock that
+/// breaks its rules or a place not finite. Between ticks only.
+pub fn place_item(fauna: &mut Fauna, stock: Stock, at: [f64; 3]) -> Result<StockId, String> {
+    stock.validate()?;
+    if !at.iter().all(|c| c.is_finite()) {
+        return Err(format!("an item at {at:?}"));
     }
-    install(fauna).map_err(|e| format!("{e:#}"))?;
-    let world = fauna.ecs_mut();
-    let id = {
-        let mut ids = world.resource_mut::<ColonyIds>();
-        let id = ids.next;
-        ids.next = id.checked_add(1).ok_or("the colony's record ids are spent")?;
-        id
-    };
-    // Ids only rise, so the new item goes last: the list stays in id order.
-    world.resource_mut::<Items>().0.push(LooseItem { id, load, at });
+    let flora_free = stock.taken(&cubarium_voxel_flora::FloraConfig::default());
+    let mut state = state_mut(fauna)?;
+    let id = state.ids.take();
+    grant(&mut state.ledger, &stock, flora_free);
+    state.put_loose(Held { id, stock }, at);
     Ok(id)
+}
+
+/// **Dev op: put `stock` in colonist `id`'s empty hands**, booked `granted_in` like
+/// [`place_item`], with the colony's next id, which it returns. Between ticks only.
+pub fn give_carry(fauna: &mut Fauna, id: u64, stock: Stock) -> Result<StockId, String> {
+    stock.validate()?;
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    fauna.reconcile();
+    let flora_free = stock.taken(&cubarium_voxel_flora::FloraConfig::default());
+    let world = fauna.ecs_mut();
+    let entity = world.resource::<IdIndex>().get(id).ok_or_else(|| format!("no animal {id}"))?;
+    match world.get::<Carry>(entity) {
+        None => return Err(format!("animal {id} is not a colonist")),
+        Some(c) if c.load.is_some() => return Err(format!("colonist {id}'s hands are full")),
+        Some(_) => {}
+    }
+    let sid = {
+        let mut state = world.resource_mut::<ColonyState>();
+        let sid = state.ids.take();
+        grant(&mut state.ledger, &stock, flora_free);
+        sid
+    };
+    world.get_mut::<Carry>(entity).expect("checked").load = Some(Held { id: sid, stock });
+    Ok(sid)
+}
+
+/// `stock` booked as granted.
+fn grant(ledger: &mut ColonyLedger, stock: &Stock, taken: cubarium_voxel_flora::Taken) {
+    ledger.grant(taken);
+    if let Some((m, n)) = stock.cell_count() {
+        ledger.cells_granted_in[m as usize] += u64::from(n);
+    }
+    ledger.water_granted_in_m3 += stock.m3();
+}
+
+/// **Dev op: place a building** of `kind` with origin `origin` (a cell) and these cells (its
+/// blueprint; none: complete at once), for the placeholder colony; a store building gets a store
+/// of `capacity` organic units at the origin (FOOD-STAPLE; its cells and m³ capacities are
+/// `fauna.settlement.store_cells` and `store_m3`). Its id. Between ticks only.
+pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells: Vec<SiteCell>, capacity: f64) -> Result<u64, String> {
+    let geometry = geometry(fauna)?;
+    let origin = geometry.cell(origin)?;
+    let cells = cells
+        .into_iter()
+        .map(|mut c| {
+            c.cell = geometry.cell(c.cell)?;
+            Ok(c)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let knobs = fauna.config().settlement;
+    let mut state = state_mut(fauna)?;
+    let id = state.ids.take();
+    let mut cells = cells;
+    cells.sort_by_key(|c| c.cell);
+    if cells.windows(2).any(|w| w[0].cell == w[1].cell) {
+        return Err("a blueprint lists a cell twice".into());
+    }
+    let complete = cells.iter().all(|c| c.built);
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind, origin, cells, complete, store: None };
+    if kind == BuildingKind::Store {
+        let sid = state.ids.take();
+        b.store = Some(sid);
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
+    }
+    state.buildings.0.push(b);
+    Ok(id)
+}
+
+/// **Dev op: a store** at `at` (metres; its origin cell from `voxel_m`) of `capacity` organic
+/// units (a complete store building with no cells; cells and m³ as [`place_building`]). Its store id. Between ticks only.
+pub fn place_store(fauna: &mut Fauna, at: [f64; 3], voxel_m: f64, capacity: f64) -> Result<u64, String> {
+    if !at.iter().all(|c| c.is_finite()) || !(capacity >= 0.0) {
+        return Err(format!("a store of {capacity} at {at:?}"));
+    }
+    let cell = [(at[0] / voxel_m).floor().max(0.0) as u32, (at[1] / voxel_m).floor().max(0.0) as u32, (at[2] / voxel_m).floor().max(0.0) as u32];
+    let b = place_building(fauna, BuildingKind::Store, cell, Vec::new(), capacity)?;
+    let mut state = state_mut(fauna)?;
+    let sid = state.buildings.get(b).and_then(|b| b.store).expect("a store building has its store");
+    state.stores.get_mut(sid).expect("placed").at = at;
+    Ok(sid)
+}
+
+/// **LANDING-PROVISIONS: meat one colonist eats in a world day** of `day_s` seconds, organic
+/// units: its awake upkeep (`maintenance_per_s × body_max`) over the day, at its gut's yield of
+/// meat (`yield_by_food[Carrion]`). The awake-at-rest rate is the food budget's planning mean
+/// (`design/7_Research/colonist-food-2026-10-21/budget.md` §2: ~16 raw an hour): sleep's saving
+/// pays for the walking. Zero for a yield of zero.
+pub fn provisions_per_colonist(config: &cubarium_voxel_fauna::FaunaConfig, day_s: f64) -> f64 {
+    let phys = config.founder(cubarium_voxel_fauna::Founder::Colonist);
+    let y = phys.yield_by_food[cubarium_voxel_fauna::Food::Carrion.index()];
+    if !(y > 0.0) || !(day_s > 0.0) {
+        return 0.0;
+    }
+    (phys.core.maintenance_per_s * phys.core.body_max * day_s / y).max(0.0)
+}
+
+/// **LANDING-PROVISIONS: a landing's meals into store `store`** for a party of `party`
+/// colonists: `landing.provisions_days` world days of `day_s` seconds of
+/// [`provisions_per_colonist`], as meat (the colony's staple, FOOD-STAPLE) with the mineral and
+/// energy of the colonist lineage's own tissue (`n_tissue`, `energy_density`), at most the
+/// store's free organic room. It comes from off the world: booked `landed_in` (an import, apart
+/// from the dev grants). What it put in (zero for none). Between ticks only.
+pub fn provision(fauna: &mut Fauna, store: u64, party: u32, day_s: f64) -> Result<cubarium_voxel_flora::Taken, String> {
+    let config = fauna.config();
+    let days = config.settlement.landing.provisions_days.max(0.0);
+    let core = config.founder(cubarium_voxel_fauna::Founder::Colonist).core;
+    let want = provisions_per_colonist(config, day_s) * days * f64::from(party);
+    let mut state = state_mut(fauna)?;
+    if state.stores.get(store).is_none() {
+        return Err(format!("no store {store}"));
+    }
+    let organic = want.min(assign::store_room(&state, store, None, stock::Measure::Organic).max(0.0));
+    if !(organic > 0.0) {
+        return Ok(cubarium_voxel_flora::Taken::default());
+    }
+    let taken = cubarium_voxel_flora::Taken { organic, mineral: core.n_tissue.max(0.0) * organic, energy: core.energy_density.max(0.0) * organic };
+    let id = state.ids.take();
+    state.ledger.landed(taken);
+    let meat = Stock::bio(BioFood::Meat, taken);
+    let s = state.stores.get_mut(store).expect("checked");
+    match s.lots.binary_search_by_key(&meat.key(), |h| h.stock.key()) {
+        Ok(k) => s.lots[k].stock.merge(meat).expect("one key"),
+        Err(k) => s.lots.insert(k, Held { id, stock: meat }),
+    }
+    Ok(taken)
+}
+
+/// **Dev op: a generic cell op with no job** (tests, the quick): `cell` (x wrapped) from
+/// `expect` to `to`, queued for the next flush. A solid `to` is filled from loose item `supply`
+/// (moved into the op; it must be cells of `to`). Its op id (a `CellBusy` is refused at once,
+/// in its receipt). Between ticks only.
+pub fn request_cell(fauna: &mut Fauna, cell: Cell, expect: Material, to: Material, supply: Option<StockId>) -> Result<OpId, String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    let tick = fauna.tick();
+    let width = geometry(fauna)?.width;
+    let world = fauna.ecs_mut();
+    world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, ColonyRequests>| {
+        let mut state = world.resource_mut::<ColonyState>();
+        let mut carry = Carry::default();
+        let mut at = [0.0; 3];
+        if let Some(s) = supply {
+            let item = state.items.take(s).ok_or_else(|| format!("no loose item {s}"))?;
+            at = item.at;
+            carry.load = Some(item.stock);
+        }
+        let r = Request::Cell { cell, expect, to };
+        let id = request(&mut state, &mut requests, &mut carry, None, r, width, at, tick);
+        if let Some(back) = carry.load.take() {
+            state.put_loose(back, at);
+        }
+        Ok(id)
+    })
+}
+
+/// **Place an order** (ORDERS-SIM-A) of `kind` for the placeholder colony with `dots` priority
+/// dots (normal when `None`; held to the levels). `instant` is the explicit dev/test flag: the
+/// order opens at once. Otherwise a drone flies it from the colony's first store
+/// ([`designate::drone`]) and it opens when the drone arrives; with no store, or no place to fly
+/// to, it is never delivered (its reason kept). Its id. Between ticks only.
+pub fn offer(fauna: &mut Fauna, kind: DesignationKind, dots: Option<u8>, instant: bool) -> Result<u64, String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    let geometry = geometry(fauna).ok();
+    let knobs = fauna.config().settlement.orders;
+    let tick = fauna.tick();
+    let animal_at = |id: u64| {
+        let view = fauna.view();
+        view.animals.binary_search_by_key(&id, |a| a.id).ok().map(|k| {
+            let p = view.animals[k].pose;
+            [p.x, p.y_m, p.z]
+        })
+    };
+    let delivery = if instant {
+        Delivery::Instant
+    } else {
+        let g = geometry.ok_or_else(|| "a drone needs the world's Geometry resource".to_string())?;
+        let state = fauna.ecs().resource::<ColonyState>();
+        let probe = Designation::new(0, kind.clone(), tick, 0, Delivery::Instant);
+        let place = probe.place(g.voxel_m, animal_at, |b| state.buildings.get(b).map(|b| b.origin));
+        designate::drone(state, place, &knobs, tick, g.wrap_m())
+    };
+    let priority = knobs.dots(dots.unwrap_or(knobs.normal));
+    let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+    let id = state.ids.take();
+    state.designations.push(Designation::new(id, kind, tick, priority, delivery));
+    Ok(id)
+}
+
+/// **Set order `id`'s priority dots** (ORDERS-SIM-A: the wheel on what you point at), held to
+/// 1..=levels; the dots it now has. Between ticks only.
+pub fn set_priority(fauna: &mut Fauna, id: u64, dots: u8) -> Result<u8, String> {
+    let dots = fauna.config().settlement.orders.dots(dots);
+    let mut state = state_mut(fauna)?;
+    let d = state.designations.get_mut(id).ok_or_else(|| format!("no designation {id}"))?;
+    d.priority = dots;
+    Ok(dots)
+}
+
+/// **Dev op: cancel pending op `op`**: its stock back to its colonist's hands (standing, with
+/// room) or loose at its site; one `Cancelled` receipt. Between ticks only.
+pub fn cancel(fauna: &mut Fauna, op: OpId) -> Result<(), String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    let tick = fauna.tick();
+    let world = fauna.ecs_mut();
+    let pending = world.resource::<ColonyState>().ops.0.get(&op).ok_or_else(|| format!("op {op} is not pending"))?;
+    let (colonist, at) = (pending.colonist, pending.at);
+    let entity = colonist.and_then(|c| world.resource::<IdIndex>().get(c)).filter(|&e| world.get::<Carry>(e).is_some());
+    let mut carry = entity.and_then(|e| world.get_mut::<Carry>(e).map(|mut c| std::mem::take(&mut *c))).unwrap_or_default();
+    world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, ColonyRequests>| {
+        cancel_op(&mut world.resource_mut::<ColonyState>(), &mut requests, &mut carry, op, tick);
+    });
+    match entity {
+        Some(e) => *world.get_mut::<Carry>(e).expect("taken above") = carry,
+        None => {
+            if let Some(held) = carry.load.take() {
+                world.resource_mut::<ColonyState>().put_loose(held, at);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// **Dev op: read op `op`'s receipt once** (a second read finds nothing).
+pub fn take_receipt(fauna: &mut Fauna, op: OpId) -> Option<Receipt> {
+    fauna.ecs_mut().get_resource_mut::<ColonyState>()?.receipts.0.remove(&op)
+}
+
+/// The colony's state (empty with no colony layer).
+pub fn state(fauna: &Fauna) -> ColonyState {
+    fauna.ecs().get_resource::<ColonyState>().cloned().unwrap_or_default()
 }
 
 /// The loose items, in id order.
 pub fn items(fauna: &Fauna) -> Vec<LooseItem> {
-    fauna.ecs().get_resource::<Items>().map(|i| i.0.clone()).unwrap_or_default()
+    fauna.ecs().get_resource::<ColonyState>().map(|s| s.items.0.clone()).unwrap_or_default()
 }
 
 /// The claims, `(target, claimant)`, in target order.
 pub fn claims(fauna: &Fauna) -> Vec<(Target, u64)> {
-    fauna.ecs().get_resource::<Claims>().map(|c| c.0.iter().map(|(&t, &by)| (t, by)).collect()).unwrap_or_default()
+    fauna.ecs().get_resource::<ColonyState>().map(|s| s.claims.0.iter().map(|(&t, &by)| (t, by)).collect()).unwrap_or_default()
 }
 
 /// Every colonist standing in the roster, `(animal id, colonist)`, in id order.
 pub fn colonists(fauna: &Fauna) -> Vec<(u64, Colonist)> {
-    body_records(fauna.ecs()).into_iter().map(|r| (r.id, r.colonist)).collect()
+    codec::body_records(fauna.ecs()).into_iter().map(|r| (r.id, r.colonist)).collect()
+}
+
+/// **FLEE-SITE: colonist `id`'s memory of the places it fled from** ([`Wary`]), if it is one.
+pub fn wary(fauna: &Fauna, id: u64) -> Option<Wary> {
+    let world = fauna.ecs();
+    let entity = world.get_resource::<IdIndex>()?.get(id)?;
+    world.get::<Colonist>(entity)?;
+    world.get::<Wary>(entity).cloned()
 }
 
 /// Body `id`'s colony components, when it is a colonist.
@@ -582,294 +872,49 @@ pub fn colonist(fauna: &Fauna, id: u64) -> Option<(Colonist, Job, Carry, Needs)>
     let world = fauna.ecs();
     let entity = world.resource::<IdIndex>().get(id)?;
     let e = world.entity(entity);
-    Some((*e.get::<Colonist>()?, *e.get::<Job>()?, *e.get::<Carry>()?, *e.get::<Needs>()?))
+    Some((*e.get::<Colonist>()?, *e.get::<Job>()?, e.get::<Carry>()?.clone(), *e.get::<Needs>()?))
 }
 
-// ------------------------------------------------------------------ save
-
-/// One colonist's components, by its animal id.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct BodyRecord {
-    id: u64,
-    colonist: Colonist,
-    job: Job,
-    carry: Carry,
-    needs: Needs,
+/// The newest published marks (version 0: none yet).
+pub fn marks(fauna: &Fauna) -> Arc<ColonyMarks> {
+    fauna.ecs().get_resource::<marks::PublishedMarks>().map(|m| m.0.clone()).unwrap_or_default()
 }
 
-#[derive(Serialize)]
-struct ColonySave {
-    schema: u32,
-    bodies: Vec<BodyRecord>,
-    ids: ColonyIds,
-    items: Items,
-    stores: Stores,
-    buildings: Buildings,
-    claims: Claims,
+/// **What the colony holds**, every owner summed (the carries on the colonists included), at the
+/// plants' energy densities in `flora`.
+pub fn holdings(fauna: &Fauna, flora: &cubarium_voxel_flora::FloraConfig) -> Holdings {
+    let world = fauna.ecs();
+    let Some(state) = world.get_resource::<ColonyState>() else { return Holdings::default() };
+    let carries: Vec<Held> = codec::body_records(world).into_iter().filter_map(|r| r.carry.load).collect();
+    ledger::held(state.stocks().map(|(_, h)| &h.stock).chain(carries.iter().map(|h| &h.stock)), flora)
 }
 
-/// [`ColonySave`] as read (its layout: postcard writes a map as its entries in order), with
-/// each map still a list of entries, so a key written twice or out of order is seen and
-/// refused ([`ColonySaveIn::validate`]) rather than collapsed to its last value.
-#[derive(Deserialize)]
-struct ColonySaveIn {
-    _schema: u32,
-    bodies: Vec<BodyRecord>,
-    ids: ColonyIds,
-    items: Items,
-    stores: Vec<StoreIn>,
-    buildings: Buildings,
-    claims: Vec<(Target, u64)>,
+/// The colony's ledger (zero with no colony layer).
+pub fn ledger(fauna: &Fauna) -> ColonyLedger {
+    fauna.ecs().get_resource::<ColonyState>().map(|s| s.ledger).unwrap_or_default()
 }
 
-/// [`Store`] as read: its `held` a list of entries.
-#[derive(Deserialize)]
-struct StoreIn {
-    id: u64,
-    colony: u64,
-    building: u64,
-    held: Vec<(Item, f64)>,
+/// The last boundary's record.
+pub fn pass(fauna: &Fauna) -> ColonyPass {
+    fauna.ecs().get_resource::<ColonyPass>().copied().unwrap_or_default()
 }
 
-/// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
-/// roster since the last barrier is not saved: its components go with it at the barrier.)
-fn body_records(world: &EcsWorld) -> Vec<BodyRecord> {
-    let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs)>() else { return Vec::new() };
-    let roster = world.resource::<Roster>().animals();
-    let mut out: Vec<BodyRecord> = q
-        .iter(world)
-        .filter(|(id, ..)| roster.binary_search_by_key(&id.0, |a| a.id).is_ok())
-        .map(|(id, &colonist, &job, &carry, &needs)| BodyRecord { id: id.0, colonist, job, carry, needs })
-        .collect();
-    out.sort_by_key(|r| r.id);
-    out
+/// The colony boundary's stage times so far (zero with no colony layer).
+pub fn times(fauna: &Fauna) -> ColonyTimes {
+    fauna.ecs().get_resource::<ColonyTimes>().copied().unwrap_or_default()
 }
 
-/// A mass, a need or a coordinate as read back: finite, and a mass not below zero.
-fn mass_ok(kg: f64) -> bool {
-    kg.is_finite() && kg >= 0.0
+/// The last Commit's record.
+pub fn commit_pass(fauna: &Fauna) -> CommitPass {
+    fauna.ecs().get_resource::<CommitPass>().copied().unwrap_or_default()
 }
 
-fn unit_ok(x: f64) -> bool {
-    (0.0..=1.0).contains(&x)
+/// The route cache's counters.
+pub fn route_counters(fauna: &Fauna) -> RouteCounters {
+    fauna.ecs().get_resource::<RouteCache>().map(|r| r.counters).unwrap_or_default()
 }
 
-/// `ids` strictly rising (each once, in order).
-fn rising(ids: impl IntoIterator<Item = u64>) -> bool {
-    let mut last: Option<u64> = None;
-    ids.into_iter().all(|id| {
-        let ok = last.is_none_or(|l| l < id);
-        last = Some(id);
-        ok
-    })
-}
-
-impl ColonySaveIn {
-    /// **The state's rules** (ASTRA-FIX-1 R2), checked on a read before anything is
-    /// installed: one record per colonist in id order; carried and held masses finite and not
-    /// below zero; needs in `[0, 1]`; places finite; items, stores and buildings each in id
-    /// order, their ids unique across all three (they share [`ColonyIds`]) and below
-    /// `ids.next`; a store's items and the claims' targets each once, in order; a store's
-    /// building one of the buildings; a claim's claimant one of the colonists and a claimed
-    /// item one of the loose items. (Animal and plant targets name other layers' records and
-    /// are not checked here. A colonist whose body no longer stands is dropped by the codec,
-    /// not refused.)
-    fn validate(&self) -> Result<(), String> {
-        if !rising(self.bodies.iter().map(|r| r.id)) {
-            return Err("its colonists are not each once in id order".into());
-        }
-        for r in &self.bodies {
-            if let Some(l) = r.carry.load.filter(|l| !mass_ok(l.kg)) {
-                return Err(format!("colonist {} carries {} kg", r.id, l.kg));
-            }
-            let n = r.needs;
-            if !(unit_ok(n.hunger) && unit_ok(n.rest) && unit_ok(n.fear)) {
-                return Err(format!("colonist {}'s needs {n:?} are not each in [0, 1]", r.id));
-            }
-        }
-        let place_ok = |at: &[f64; 3]| at.iter().all(|c| c.is_finite());
-        if !rising(self.items.0.iter().map(|i| i.id)) {
-            return Err("its loose items are not each once in id order".into());
-        }
-        for i in &self.items.0 {
-            if !mass_ok(i.load.kg) || !place_ok(&i.at) {
-                return Err(format!("item {} is {} kg at {:?}", i.id, i.load.kg, i.at));
-            }
-        }
-        if !rising(self.buildings.0.iter().map(|b| b.id)) {
-            return Err("its buildings are not each once in id order".into());
-        }
-        if let Some(b) = self.buildings.0.iter().find(|b| !place_ok(&b.at)) {
-            return Err(format!("building {} is at {:?}", b.id, b.at));
-        }
-        if !rising(self.stores.iter().map(|s| s.id)) {
-            return Err("its stores are not each once in id order".into());
-        }
-        for s in &self.stores {
-            if let Some(w) = s.held.windows(2).find(|w| w[0].0 >= w[1].0) {
-                return Err(format!("store {} holds {:?} twice or out of order", s.id, w[1].0));
-            }
-            if let Some(&(item, kg)) = s.held.iter().find(|&&(_, kg)| !mass_ok(kg)) {
-                return Err(format!("store {} holds {kg} kg of {item:?}", s.id));
-            }
-            if self.buildings.0.binary_search_by_key(&s.building, |b| b.id).is_err() {
-                return Err(format!("store {} is in building {}, which is not one of the colony's", s.id, s.building));
-            }
-        }
-        let mut ids: Vec<u64> = self.items.0.iter().map(|i| i.id).chain(self.stores.iter().map(|s| s.id)).chain(self.buildings.0.iter().map(|b| b.id)).collect();
-        ids.sort_unstable();
-        if !rising(ids.iter().copied()) {
-            return Err("two of its items, stores and buildings share an id".into());
-        }
-        if let Some(&top) = ids.last().filter(|&&top| top >= self.ids.next) {
-            return Err(format!("its next id {} is not above id {top}, which is in use", self.ids.next));
-        }
-        if let Some(w) = self.claims.windows(2).find(|w| w[0].0 >= w[1].0) {
-            return Err(format!("{:?} is claimed twice or out of order", w[1].0));
-        }
-        for &(target, by) in &self.claims {
-            if self.bodies.binary_search_by_key(&by, |r| r.id).is_err() {
-                return Err(format!("{target:?} is claimed by {by}, which is not a colonist"));
-            }
-            if let Target::Item(id) = target
-                && self.items.0.binary_search_by_key(&id, |i| i.id).is_err()
-            {
-                return Err(format!("item {id} is claimed but is not one of the loose items"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The colony's save codec ([`SaveExt`]).
-struct ColonyCodec;
-
-impl SaveExt for ColonyCodec {
-    fn name(&self) -> &'static str {
-        SAVE_NAME
-    }
-
-    fn save(&self, world: &EcsWorld) -> Option<Vec<u8>> {
-        let bodies = body_records(world);
-        let ids = world.get_resource::<ColonyIds>().copied().unwrap_or_default();
-        let items = world.get_resource::<Items>().cloned().unwrap_or_default();
-        let stores = world.get_resource::<Stores>().cloned().unwrap_or_default();
-        let buildings = world.get_resource::<Buildings>().cloned().unwrap_or_default();
-        let mut claims = world.get_resource::<Claims>().cloned().unwrap_or_default();
-        // ASTRA-FIX-2 D1: only claims whose claimant is a saved colonist (the departure hook
-        // released the others already; a body out of the roster but not yet despawned is not
-        // saved, nor are its claims).
-        claims.0.retain(|_, by| bodies.binary_search_by_key(by, |r| r.id).is_ok());
-        let empty = bodies.is_empty()
-            && ids == ColonyIds::default()
-            && items.0.is_empty()
-            && stores.0.is_empty()
-            && buildings.0.is_empty()
-            && claims.0.is_empty();
-        if empty {
-            return None;
-        }
-        let save = ColonySave { schema: COLONY_SCHEMA, bodies, ids, items, stores, buildings, claims };
-        Some(postcard::to_stdvec(&save).expect("the colony state always serializes"))
-    }
-
-    fn load(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let (schema, _): (u32, &[u8]) = postcard::take_from_bytes(bytes).map_err(|e| anyhow::anyhow!("not a colony save: {e}"))?;
-        if schema != COLONY_SCHEMA {
-            anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world");
-        }
-        let save: ColonySaveIn = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
-        // Every check before the first write, so a refusal leaves the world as it was.
-        save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
-        // A colonist whose body no longer stands died while no colony codec was installed (a
-        // tool that loaded and stepped the world without the colony layer saves its bytes back
-        // unchanged): a dead colonist. Its record and its claims are dropped, and counted
-        // (`ColonyPass::dropped_on_load`), not refused (the parent's call, ASTRA-FIX-1).
-        let mut placed = Vec::with_capacity(save.bodies.len());
-        let mut gone = Vec::new();
-        for r in &save.bodies {
-            match world.resource::<IdIndex>().get(r.id) {
-                Some(e) => placed.push((r, e)),
-                None => gone.push(r.id),
-            }
-        }
-        if !gone.is_empty() {
-            eprintln!("colony: dropped {} colonist records whose bodies no longer stand ({gone:?}), and their claims", gone.len());
-        }
-        for (r, e) in placed {
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));
-        }
-        world.get_resource_or_insert_with(ColonyPass::default).dropped_on_load += gone.len() as u32;
-        world.insert_resource(save.ids);
-        world.insert_resource(save.items);
-        world.insert_resource(Stores(
-            save.stores.into_iter().map(|s| Store { id: s.id, colony: s.colony, building: s.building, held: s.held.into_iter().collect() }).collect(),
-        ));
-        world.insert_resource(save.buildings);
-        // A claim on an animal that no longer stands (one that died while no codec was
-        // installed) is released too (ASTRA-FIX-2 D1: a claim is a live reservation).
-        let stands = |id: u64| world.resource::<IdIndex>().get(id).is_some();
-        let claims: BTreeMap<Target, u64> =
-            save.claims.into_iter().filter(|&(t, by)| !gone.contains(&by) && !matches!(t, Target::Animal(a) if !stands(a))).collect();
-        world.insert_resource(Claims(claims));
-        Ok(())
-    }
-
-    /// ASTRA-FIX-2 D1: the claims of, and on, bodies that left.
-    fn departed(&self, world: &mut EcsWorld, ids: &[u64]) {
-        if let Some(mut claims) = world.get_resource_mut::<Claims>() {
-            claims.release(ids);
-        }
-    }
-
-    /// ECS-C-TESTS-6 (Astra's Phase C note: a departure hands the carry to a stock that stays):
-    /// a colonist leaving for good with a load sets it down where it stood, a loose item with
-    /// the colony's next record id, so the items' mass is kept. A lift keeps its carry instead.
-    fn leaving(&self, world: &mut EcsWorld, ids: &[u64]) {
-        let set_down: Vec<(Load, [f64; 3])> = {
-            let index = world.resource::<IdIndex>();
-            ids.iter()
-                .filter_map(|&id| {
-                    let e = world.entity(index.get(id)?);
-                    let load = e.get::<Carry>()?.load?;
-                    let p = e.get::<Body>()?.0.pose;
-                    Some((load, [p.x, p.y_m, p.z]))
-                })
-                .collect()
-        };
-        for (load, at) in set_down {
-            let id = {
-                let mut ids = world.get_resource_or_insert_with(ColonyIds::default);
-                let id = ids.next;
-                ids.next = id.checked_add(1).expect("the colony's record ids are spent");
-                id
-            };
-            // Ids only rise, so the item goes last: the list stays in id order.
-            world.get_resource_or_insert_with(Items::default).0.push(LooseItem { id, load, at });
-        }
-    }
-
-    /// ASTRA-FIX-2 D2: a lifted colonist's components (its claims are released when it
-    /// departs: it is off the world).
-    fn lift(&self, world: &EcsWorld, ids: &[u64]) -> Option<Vec<u8>> {
-        let index = world.resource::<IdIndex>();
-        let records: Vec<BodyRecord> = ids
-            .iter()
-            .filter_map(|&id| {
-                let e = world.entity(index.get(id)?);
-                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: *e.get::<Carry>()?, needs: *e.get::<Needs>()? })
-            })
-            .collect();
-        (!records.is_empty()).then(|| postcard::to_stdvec(&records).expect("colonist records always serialize"))
-    }
-
-    /// ASTRA-FIX-2 D2: the lifted colonists' components back on their entities.
-    fn reenter(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        let records: Vec<BodyRecord> = postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
-        for r in records {
-            let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs));
-        }
-        Ok(())
-    }
+/// Ticks in `s` seconds.
+pub fn ticks(s: f64) -> u64 {
+    cubarium_voxel_fauna::SettlementConfig::ticks(s, TICK_HZ)
 }

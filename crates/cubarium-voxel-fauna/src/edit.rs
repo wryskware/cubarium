@@ -103,13 +103,17 @@ pub struct BodySpec {
     /// fraction of its capacity, `0..=1`. `None`: the founding arrival
     /// (`founding.arrival_reserve` and `founding.arrival_stomach`).
     pub fullness: Option<f64>,
+    /// Its stomach alone as a fraction of its capacity, `0..=1`, over `fullness`'s (a dev
+    /// placement's fixture: COLONY-QUICKS's hungry arrival). `None`: as `fullness` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stomach: Option<f64>,
     pub group: Group,
     pub heading_rad: f64,
 }
 
 impl Default for BodySpec {
     fn default() -> BodySpec {
-        BodySpec { stage: BodyStage::Adult, fullness: None, group: Group::Auto, heading_rad: 0.0 }
+        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0 }
     }
 }
 
@@ -281,7 +285,7 @@ impl FaunaCore {
                 }
                 let r = shape.footprint_radius();
                 let zc = (f64::from(site.z) + 0.5) * v;
-                if zc + 1e-9 < r || zc > f64::from(c.depth) * v - r + 1e-9 {
+                if !c.topology.wraps_z() && (zc + 1e-9 < r || zc > f64::from(c.depth) * v - r + 1e-9) {
                     return Err("too near the world's edge for its body".into());
                 }
                 if !crate::disc_clear_on_face(view, &shape, site, phys.step_limits(v)) {
@@ -323,13 +327,13 @@ impl FaunaCore {
             Group::New => Ok(Some(None)),
             Group::Auto => {
                 let v = view.config.voxel_m;
-                let ring = f64::from(view.config.width) * v;
+                let ring = view.config.wrap_m();
                 let (sx, sz) = crate::pack_centre(site, v);
                 let mut best: Option<(f64, u64)> = None;
                 for p in self.packs.iter().filter(|p| p.lineage == founder) {
                     let (dx, dz) = {
                         let (px, pz) = crate::pack_centre(p.den, v);
-                        crate::pose::wrapped_delta(sx, sz, px, pz, ring)
+                        ring.delta((sx, sz), (px, pz))
                     };
                     let d = dx.hypot(dz);
                     if best.is_none_or(|(b, bid)| d < b || (d == b && p.id < bid)) {
@@ -355,7 +359,8 @@ impl crate::live::Cx<'_> {
     }
 
     /// **The host a rider placed near `(x, z)` would hold** (the hatching rule, module note).
-    fn host_near(&self, lineage: Founder, rider_body: f64, (x, z): (f64, f64), ring: f64) -> Option<u64> {
+    fn host_near(&self, lineage: Founder, rider_body: f64, (x, z): (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<u64> {
+        let ring = ring.into();
         let radius = self.config.parasite_attach_radius_m;
         let most = self.config.parasite_max_per_host as usize;
         let mut best: Option<(f64, u64)> = None;
@@ -363,7 +368,7 @@ impl crate::live::Cx<'_> {
             if a.founder == Some(lineage) || a.attached.is_some() {
                 continue;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(x, z, a.pose.x, a.pose.z, ring);
+            let (dx, dz) = ring.delta((x, z), (a.pose.x, a.pose.z));
             let d = dx.hypot(dz);
             if d > radius || best.is_some_and(|(b, _)| d >= b) {
                 continue;
@@ -391,6 +396,11 @@ impl crate::live::Cx<'_> {
         {
             return Err(format!("fullness {f} is not within 0..=1"));
         }
+        if let Some(f) = spec.stomach
+            && !(f.is_finite() && (0.0..=1.0).contains(&f))
+        {
+            return Err(format!("stomach {f} is not within 0..=1"));
+        }
         if !spec.heading_rad.is_finite() {
             return Err("the heading is not finite".into());
         }
@@ -417,8 +427,8 @@ impl crate::live::Cx<'_> {
             (BodyStage::Rider, Spot::Aloft(_)) => return Err("a rider is placed near its host's face".into()),
             _ => self.stance(&view, founder, body, spot, spec.heading_rad)?,
         };
-        let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let _v = view.config.voxel_m;
+        let ring = view.config.wrap_m();
         let host = if spec.stage == BodyStage::Rider {
             Some(self.host_near(founder, body, (stance.pose.x, stance.pose.z), ring).ok_or_else(|| {
                 format!(
@@ -436,7 +446,7 @@ impl crate::live::Cx<'_> {
             return Err("the layer refused the body".into());
         }
         let id = self.ledger.births - 1;
-        self.set_arrival_stomach(id, full.unwrap_or(self.config.founding.arrival_stomach));
+        self.set_arrival_stomach(id, spec.stomach.or(full).unwrap_or(self.config.founding.arrival_stomach));
         let host_pose = host.and_then(|h| self.index_of(h)).map(|i| (self.animals[i].site, self.animals[i].pose));
         let i = self.index_of(id).expect("just placed");
         let a = &mut self.animals[i];
@@ -506,7 +516,7 @@ impl crate::live::Cx<'_> {
             Some(p) => Group::Join(p.pack),
             None => Group::Auto,
         };
-        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, group, heading_rad: m.pose.heading_rad };
+        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {
             unreachable!("a juvenile is a body");
         };
@@ -994,19 +1004,14 @@ impl FaunaCore {
         let (fx, fz) = host.pose.forward();
         // Left, right, behind, in front of the heading, as (dx, dz) unit vectors.
         let sides = [(fz, -fx), (-fz, fx), (-fx, -fz), (fx, fz)];
-        let ring = f64::from(c.width) * v;
+        let ring = c.wrap_m();
         let mut d = start.max(v);
         while d <= DROP_OFF_REACH_M.max(start) + 1e-9 {
             for (sx, sz) in sides {
-                let x = (host.pose.x + sx * d).rem_euclid(ring);
+                let x = (host.pose.x + sx * d).rem_euclid(ring.x_m);
                 let z = host.pose.z + sz * d;
-                if !(z >= 0.0) {
-                    continue;
-                }
+                let Some((x, z)) = c.wrap_m().canon(x, z) else { continue };
                 let (cx, cz) = ((x / v).floor() as i64, (z / v).floor() as u32);
-                if cz >= c.depth {
-                    continue;
-                }
                 let Ok(cx) = u32::try_from(cx.rem_euclid(i64::from(c.width))) else {
                     continue;
                 };

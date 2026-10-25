@@ -1,13 +1,21 @@
-//! Save/load the way [`cubarium_voxel::snapshot`] does it: the animal layer's **state** as
-//! postcard bytes behind a schema tag, its **config** beside it as a named-field document
-//! ([`cubarium_voxel::savedoc`]). A different state tag is refused as another version.
+//! Save/load the way [`cubarium_voxel::snapshot`] does it: the animal layer's **state** behind a
+//! schema tag, its **config** beside it as a named-field document ([`cubarium_voxel::savedoc`]).
 //!
-//! `always-fresh-never-migrate` holds for the state and for meaning: a new state schema
-//! refuses old worlds and nothing is synthesized or re-anchored. A config knob added or
-//! dropped since the save is not a new version: the missing knob takes its default, the
-//! unknown one is dropped with a note. A saved animal layer whose [`crate::FaunaConfig`] no animal
-//! can live under is refused too, for the reason [`crate::Fauna::new`] panics on one: it is
-//! not a runtime condition.
+//! **SAVE-FORMAT (schema 98, 2026-10-22)**: the state is written by field name
+//! ([`cubarium_voxel::statecodec`]: MessagePack, structs as maps, enum variants by name, the
+//! per-founder / per-food / per-cause arrays as maps by the key's name). A routine change to a
+//! saved struct is not a new version: a field added loads older saves at its
+//! `#[serde(default)]`, a field removed is ignored, a field renamed reads through
+//! `#[serde(alias)]`, a new variant or a new founder breaks nothing. **Bump [`SCHEMA`] only when
+//! what a saved field means changes** (or a change those rules cannot read: a field retyped).
+//! Before 0.1 a bump that does not convert says so in its commit (`no conversion: fauna schema
+//! N refuses N-1 saves`); from 0.1 a converter from the previous schema is required. Saves from
+//! before this codec (positional postcard, schemas up to 97) are refused by name, not migrated.
+//!
+//! A config knob added or dropped since the save is not a new version either: the missing knob
+//! takes its default, the unknown one is dropped with a note. A saved animal layer whose
+//! [`crate::FaunaConfig`] no animal can live under is refused, for the reason
+//! [`crate::Fauna::new`] panics on one: it is not a runtime condition.
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -16,15 +24,15 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 
 /// The animal layer's state format.
 ///
-/// **What needs a bump** (Wrysk, 2026-10-08): a change to the *state's* layout (a serialized
-/// field of `Fauna` or anything it holds, other than its config, added, removed, reordered or
-/// retyped — the ledger's lines and the percept records included), or a change to what a saved
-/// field or knob *means*. **What does not:** adding, removing or retuning a config knob
-/// (`FaunaConfig` and everything inside it: the founders' physiology, `TeacherConfig`,
-/// `HuntConfig`, …) — the document carries names, so an older save takes the new knob's
-/// default. Schemas 69–71 below would not have been bumps.
+/// **What needs a bump** (SAVE-FORMAT, Wrysk 2026-10-22; module note): a change to what a
+/// saved field *means*, or a change the named codec cannot read (a field retyped, a field added
+/// without a default). **What does not:** a field added with `#[serde(default)]`, removed, or
+/// renamed with `#[serde(alias)]`; a new enum variant; a new founder, food or departure cause
+/// (the per-key arrays are maps by name); any config knob. Before 0.1 a bump without a
+/// converter is flagged "no conversion" in its commit; from 0.1 a converter is required.
 ///
-/// Before 72 the config sat inside the positional state and every knob was a bump:
+/// Up to 97 the state was positional postcard and every layout change was a bump (from 72 the
+/// config was already a named document beside it). Before 72 every knob was a bump too:
 // 28: F1 (tests-first stubs) — `Pose::y_m`, `Mobility::{mode, perch}`, `Animal::last_bloom`,
 // `FounderPhysiology::flight`, the bellwing lineage and the nectar food class.
 // 29: F1 — `Perch::anchor`, `Mobility::falling`, `FounderState::lift`, `Flight::lift_speed_fraction`,
@@ -240,11 +248,22 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 97: COLONIST-BODY — `Founder::Colonist` (every per-founder array, the ledger's and the
 //     departures', gains an entry: a state layout change). Schema-96 worlds are refused:
 //     always fresh. `Reproduction::breeds` is named config.
-pub const SCHEMA: u32 = 97;
+// 98: SAVE-FORMAT — the state written by field name ([`cubarium_voxel::statecodec`]): the
+//     envelope, the bodies and their side state, the brains' memories and the extension
+//     trailer are named MessagePack, the per-key arrays maps by name. The positional saves
+//     (97 and before) are refused by name: no conversion (Wrysk: "dont worry about migrating
+//     any saves from before we make this change"). Colony P1 CONTRACT's
+//     `FaunaLedger::swallowed_colony` (the colony's feeding inflow) is a `#[serde(default)]`
+//     field under the same schema, not a bump (the colony line's own positional 98 is gone).
+//     WALL-MATERIALS' `FounderState::sleep_cover` (a shelter's saving on its sleeper's upkeep)
+//     is a `#[serde(default)]` field under 98 too, not a bump.
+pub const SCHEMA: u32 = 98;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
+    /// First, so [`cubarium_voxel::statecodec::head`] reads it without the rest.
     schema: u32,
+    #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
     fauna: &'a FaunaCore,
     /// ECS-S7a: each body's record, in id order: its `Animal` and its saved side state.
@@ -255,7 +274,9 @@ struct EnvelopeOut<'a> {
 
 #[derive(Deserialize)]
 struct EnvelopeIn {
+    #[serde(rename = "schema")]
     _schema: u32,
+    #[serde(with = "cubarium_voxel::statecodec::bytes")]
     config: Vec<u8>,
     fauna: FaunaCore,
     bodies: Vec<(crate::Animal, crate::side::SavedSides)>,
@@ -281,14 +302,31 @@ pub fn encode(fauna: &Fauna) -> Vec<u8> {
 pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
     let fauna = &fauna.see();
     assert!(fauna.anchored_aside.is_empty(), "cannot save fauna during an unfinished tick: anchored bodies are set aside");
-    postcard::to_stdvec(&EnvelopeOut {
+    cubarium_voxel::statecodec::encode(&EnvelopeOut {
         schema: SCHEMA,
         config: cubarium_voxel::savedoc::to_doc(&*fauna.config),
         fauna: fauna.core(),
         bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
         brains: fauna.controllers.memories(),
     })
-    .expect("a Fauna always serializes")
+}
+
+/// The extension trailer as written: each extension's name and its bytes (a binary entry).
+type TrailerOut<'a> = Vec<(&'a str, &'a cubarium_voxel::statecodec::bytes::Bytes)>;
+/// The extension trailer as read.
+type TrailerIn = Vec<(String, cubarium_voxel::statecodec::bytes::ByteBuf)>;
+
+/// The save extensions' trailer (`exts`, by name in order) as [`encode_with_exts`] appends it
+/// after the envelope: for tests and tools that build a save around a hand-made extension.
+pub fn trailer(exts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let t: TrailerOut = exts.iter().map(|(n, b)| (n.as_str(), cubarium_voxel::statecodec::bytes::Bytes::new(b))).collect();
+    cubarium_voxel::statecodec::encode(&t)
+}
+
+/// What [`trailer`] wrote, read back: `None` when `bytes` is not one trailer.
+pub fn read_trailer(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let t: TrailerIn = cubarium_voxel::statecodec::decode(bytes).ok()?;
+    Some(t.into_iter().map(|(n, b)| (n, b.into_vec())).collect())
 }
 
 /// [`encode_core_only`], then the save extensions' bytes (`crate::ext`) as a trailer when there
@@ -297,20 +335,21 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
     let fauna = &fauna.see();
     let mut out = encode_core_only(fauna);
     if !exts.is_empty() {
-        out.extend(postcard::to_stdvec(exts).expect("extension bytes always serialize"));
+        out.extend(trailer(exts));
     }
     out
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
-    let (tag, _): (u32, &[u8]) =
-        postcard::take_from_bytes(bytes).context("not a voxel fauna snapshot")?;
-    let mut fauna = match tag {
-        SCHEMA => {
-            let (env, rest): (EnvelopeIn, &[u8]) = postcard::take_from_bytes(bytes).with_context(|| {
+    use cubarium_voxel::statecodec::{Head, head};
+    let decoded = cubarium_voxel::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
+    let mut fauna = match head(bytes) {
+        Some(Head::Named(SCHEMA)) => {
+            let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {
                 format!(
                     "the voxel fauna state does not read as schema {SCHEMA} (a damaged file, or a \
-                     build that changed the state layout without bumping the schema)"
+                     build that changed what the state holds without a default or a bump)"
                 )
             })?;
             let (config, ignored) =
@@ -333,11 +372,12 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
             clear_dust(&mut rows);
             let mut fauna = Fauna::from_parts(core, crate::live::Roster::of(rows, table));
             if !rest.is_empty() {
-                let (exts, tail): (Vec<(String, Vec<u8>)>, &[u8]) =
-                    postcard::take_from_bytes(rest).context("the voxel fauna snapshot's extension trailer")?;
+                let (exts, tail): (TrailerIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(rest)
+                    .context("the voxel fauna snapshot's extension trailer")?;
                 if !tail.is_empty() {
                     bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
                 }
+                let exts: Vec<(String, Vec<u8>)> = exts.into_iter().map(|(n, b)| (n, b.into_vec())).collect();
                 // ASTRA-FIX-1 R2: a save writes each extension once, by name in order; two
                 // under one name would otherwise keep the last silently.
                 if let Some(w) = exts.windows(2).find(|w| w[0].0 >= w[1].0) {
@@ -347,10 +387,12 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
             }
             fauna
         }
-        found => bail!(
+        Some(Head::Named(found)) => bail!(
             "voxel fauna snapshot schema {found} is not {SCHEMA}: made by another version of \
-             Cubarium whose animal state has another layout; start a fresh world"
+             Cubarium whose animal state means something else; start a fresh world"
         ),
+        Some(Head::Positional(tag)) => bail!("{}", cubarium_voxel::statecodec::positional_refusal("voxel fauna", tag)),
+        None => bail!("not a voxel fauna snapshot"),
     };
     if let Err(e) = fauna.config().validate() {
         bail!("invalid voxel fauna snapshot — {e}");
@@ -550,7 +592,7 @@ fn validate(fauna: &Fauna) -> Result<(), String> {
         if let Some(st) = a.strike {
             let hunter = a
                 .founder
-                .and_then(|f| fauna.config().founder(f).hunter)
+                .and_then(|f| crate::settlement::saved_strike_hunter(fauna.config(), f))
                 .ok_or_else(|| format!("animal #{} is striking and is no hunter", a.id))?;
             let most = match st.phase {
                 crate::StrikePhase::Windup => crate::Hunter::ticks(hunter.windup_s),
@@ -812,8 +854,9 @@ mod tests {
     /// The controllers themselves do **not** come back: a mind is session state, and a
     /// loaded layer's founders rest until a driver installs controllers again.
     ///
-    /// The refusal is checked by rewriting the leading schema tag, which is one postcard
-    /// varint byte. No hash is pinned and no old bytes are kept in the tree.
+    /// The refusal is checked by rewriting the envelope's schema entry
+    /// ([`cubarium_voxel::statecodec::retag`]). No hash is pinned and no old bytes are kept in
+    /// the tree.
     #[test]
     fn the_current_schema_round_trips_a_founder_world_and_refuses_an_older_one() {
         let mut body = animal(0, 0.02);
@@ -856,9 +899,7 @@ mod tests {
             "a loaded layer's founders rest until a driver installs controllers again"
         );
 
-        let mut older = bytes.clone();
-        assert_eq!(older[0], SCHEMA as u8, "the tag is the leading varint byte");
-        older[0] = SCHEMA as u8 - 2; // older than the one-version legacy reader covers
+        let older = cubarium_voxel::statecodec::retag(&bytes, SCHEMA - 2).expect("a named envelope");
         let err = format!("{:#}", decode(&older).expect_err("an older world"));
         assert!(err.contains("start a fresh world"), "{err}");
         assert!(err.contains(&format!("is not {SCHEMA}")), "{err}");
@@ -870,19 +911,19 @@ mod tests {
         a.fuel = layer(Vec::new(), 0).config.frondgrazer.fuel_cap * a.body;
         a.fuel_energy = a.fuel * a.energy / (a.body + a.reserve);
         let fauna = layer(vec![a], 1);
-        let mut bytes = encode(&fauna);
+        let bytes = encode(&fauna);
         let back = decode(&bytes).expect("fuel world round trip");
         assert_eq!(back.animals()[0].fuel, a.fuel);
         assert_eq!(back.animals()[0].fuel_energy, a.fuel_energy);
         assert_eq!(back.view().energy(), fauna.view().energy());
-        bytes[0] = 77;
+        let bytes = cubarium_voxel::statecodec::retag(&bytes, 77).expect("a named envelope");
         let err = format!("{:#}", decode(&bytes).expect_err("schema 77 refused"));
         assert!(err.contains("start a fresh world"), "{err}");
     }
 
     fn with_doc(fauna: &Fauna, doc: Vec<u8>) -> Vec<u8> {
         let bodies = fauna.animals().iter().map(|a| (a, fauna.side().saved_of(a.id))).collect();
-        postcard::to_stdvec(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() }).unwrap()
+        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, config: doc, fauna, bodies, brains: Vec::new() })
     }
 
     /// The config document as a CBOR tree, edited by `f`.

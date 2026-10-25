@@ -349,7 +349,7 @@ class GuardTests(GuardCase):
                 "--hosts", str(self.paths.hosts), "gpu"]
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main([*argv, "status"]), 0)
-        self.assertIn("desktop: HELD", out.getvalue())
+        self.assertIn("desktop-5090: HELD", out.getvalue())
         self.assertIn("NVRM: Xid", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main([*argv, "resume"]), 0)

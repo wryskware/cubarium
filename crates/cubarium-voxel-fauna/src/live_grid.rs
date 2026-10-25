@@ -21,6 +21,7 @@
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
 //! read the same). Exact: no knob.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use cubarium_voxel::VoxelView;
@@ -90,14 +91,17 @@ impl Slab {
             && (self.x_m.to_bits(), self.z_m.to_bits(), self.r2.to_bits()) == (o.x_m.to_bits(), o.z_m.to_bits(), o.r2.to_bits())
     }
 
-    /// Every column `(x wrapped, z)` the slab fills, as [`Band::lay_bodies`] walks them.
+    /// Every column `(x wrapped, z)` the slab fills, as [`Band::lay_bodies`] walks them: `z`
+    /// wrapped too on a torus, cut at a ring's walls. The disc test reads the unwrapped
+    /// column, as across the x seam.
     fn for_each_column(&self, c: &cubarium_voxel::Config, mut f: impl FnMut(i64, i64)) {
         let v = c.voxel_m;
+        let wrap = c.wrap();
         for dz in -self.span..=self.span {
             let z = self.az + dz;
-            if z < 0 || z >= i64::from(c.depth) {
+            let Some(zw) = wrap.z(z) else {
                 continue;
-            }
+            };
             for dx in -self.span..=self.span {
                 let x = self.ax + dx;
                 if dx != 0 || dz != 0 {
@@ -107,7 +111,7 @@ impl Slab {
                         continue;
                     }
                 }
-                f(x.rem_euclid(i64::from(c.width)), z);
+                f(x.rem_euclid(i64::from(c.width)), i64::from(zw));
             }
         }
     }
@@ -124,8 +128,8 @@ impl Slab {
 /// re-lays only the bodies that moved.
 #[derive(Clone, Debug, Default)]
 struct Bodies {
-    /// Per cell, how many of these bodies fill it; empty until the first lay.
-    count: Vec<u8>,
+    /// Nonempty cells only; the dense occupancy byte remains the query path.
+    count: HashMap<usize, u8>,
     /// Sorted by id (the animals are).
     slabs: Vec<Slab>,
     /// Scratch: the stage's slabs.
@@ -135,7 +139,7 @@ struct Bodies {
 impl Bodies {
     /// Forget every body, for a grid laid from zero.
     fn reset(&mut self) {
-        self.count.fill(0);
+        self.count.clear();
         self.slabs.clear();
     }
 
@@ -185,7 +189,7 @@ impl Bodies {
     ) {
         let count = &mut self.count;
         slab.column_cells(c, col, |cell| {
-            let n = &mut count[cell];
+            let n = count.entry(cell).or_default();
             *n = if add { n.saturating_add(1) } else { n.saturating_sub(1) };
             let b = &mut cells[cell];
             *b &= !(body | multi);
@@ -194,6 +198,9 @@ impl Bodies {
             }
             if *n >= 2 {
                 *b |= multi;
+            }
+            if *n == 0 {
+                count.remove(&cell);
             }
         });
     }
@@ -266,7 +273,7 @@ impl PoolIndex {
 #[derive(Default)]
 pub(crate) struct LiveGrid {
     built: bool,
-    shape: (u64, u32, u32, u32, u64, u64),
+    shape: (u64, u32, u32, u32, bool, u64, u64),
     cells: Vec<u8>,
     stands: Vec<Laid>,
     discs: Vec<LayerDisc>,
@@ -436,6 +443,8 @@ impl LiveGrid {
             c.width,
             c.height,
             c.depth,
+            // The topology (WRAP-CORE): a ring's grid is never patched onto a torus.
+            c.topology.wraps_z(),
             c.voxel_m.to_bits(),
             density.to_bits(),
         );
@@ -474,6 +483,7 @@ impl LiveGrid {
             flavour,
             width: c.width,
             depth: c.depth,
+            wrap_z: c.topology.wraps_z(),
             voxel_m: c.voxel_m,
         }
     }
@@ -559,7 +569,8 @@ impl LiveGrid {
     /// instead (left as it was).
     fn patch(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> bool {
         let c = view.config;
-        let (width, depth) = (i64::from(c.width), i64::from(c.depth));
+        let width = i64::from(c.width);
+        let wrap = c.wrap();
         let plane = c.width as usize * c.depth as usize;
         // The stands: in place when the list kept its shape (the usual stage: bites and a
         // plant step's growth), else re-recorded whole. Either way the records are the
@@ -580,9 +591,11 @@ impl LiveGrid {
                 dirty.push(col);
             }
         };
+        // A box's rows: wrapped on a torus (once each, however wide), cut at a ring's walls.
+        let rows = |z: i64, span: i64| wrap.z_interval(z - span, z + span).into_iter().flat_map(|s| s.iter());
         for &(x, z, span) in &boxes {
             let (x0, xn) = if 2 * span + 1 >= width { (0, width) } else { (x - span, 2 * span + 1) };
-            for zz in (z - span).max(0)..=(z + span).min(depth - 1) {
+            for zz in rows(z, span) {
                 for xx in x0..x0 + xn {
                     mark(&mut self.mask, zz as usize * width as usize + xx.rem_euclid(width) as usize, &mut dirty);
                 }
@@ -602,7 +615,7 @@ impl LiveGrid {
             if site.x < c.width && site.z < c.depth {
                 let (x, z, span) = (i64::from(site.x), i64::from(site.z), reach);
                 let (x0, xn) = if 2 * span + 1 >= width { (0, width) } else { (x - span, 2 * span + 1) };
-                for zz in (z - span).max(0)..=(z + span).min(depth - 1) {
+                for zz in rows(z, span) {
                     for xx in x0..x0 + xn {
                         mark(&mut self.mask, zz as usize * width as usize + xx.rem_euclid(width) as usize, &mut dirty);
                     }
@@ -936,11 +949,6 @@ impl LiveGrid {
             Flavour::Flat => &mut self.flat,
             Flavour::Volume => &mut self.volume,
         };
-        if bodies.count.len() != self.cells.len() {
-            // The grid was laid from zero at a new size: nothing of these bodies is in it.
-            bodies.count = vec![0; self.cells.len()];
-            bodies.slabs.clear();
-        }
         let mut next = std::mem::take(&mut bodies.next);
         next.clear();
         let height = i64::from(c.height);
@@ -1015,21 +1023,21 @@ fn ground_keys(fv: &FloraView<'_>) -> Vec<(Site, u64)> {
 /// [`super::for_each_disc_cell`] walks them.
 fn lay_disc_in(c: &cubarium_voxel::Config, d: &LayerDisc, mask: &[bool], cells: &mut [u8]) {
     let (width, depth) = (i64::from(c.width), i64::from(c.depth));
+    let wrap = c.wrap();
     let plane = (width * depth) as usize;
     let (y0, y1) = (d.rows.0.max(1), d.rows.1.min(i64::from(c.height) - 1));
     if y0 > y1 {
         return;
     }
     for dz in -d.span..=d.span {
-        let z = d.z + dz;
-        if z < 0 || z >= depth {
+        let Some(z) = wrap.z(d.z + dz) else {
             continue;
-        }
+        };
         for dx in -d.span..=d.span {
             if (dx * dx + dz * dz) as f64 > d.r2 {
                 continue;
             }
-            let col = (z * width + (d.x + dx).rem_euclid(width)) as usize;
+            let col = (i64::from(z) * width + (d.x + dx).rem_euclid(width)) as usize;
             if !mask[col] {
                 continue;
             }
@@ -1074,6 +1082,8 @@ pub(crate) struct LiveView<'a> {
     flavour: Flavour,
     width: u32,
     depth: u32,
+    /// WRAP-FAUNA: whether `z` wraps (a torus).
+    wrap_z: bool,
     voxel_m: f64,
 }
 
@@ -1092,15 +1102,17 @@ impl LiveView<'_> {
 }
 
 impl Slab {
-    /// Whether `(x, y, z)` (x wrapped) is in this body's slab, by the lay's own test.
-    fn contains(&self, x: i64, y: i64, z: i64, width: i64, v: f64) -> bool {
+    /// Whether `(x, y, z)` (x wrapped, and z on a torus) is in this body's slab, by the lay's
+    /// own test.
+    fn contains(&self, x: i64, y: i64, z: i64, wrap: cubarium_voxel::Wrap, v: f64) -> bool {
         if y < self.from || y >= self.to {
             return false;
         }
-        let dz = z - self.az;
+        let dz = wrap.dz(self.az, z);
         if dz.abs() > self.span {
             return false;
         }
+        let width = i64::from(wrap.width);
         let mut dx = (x - self.ax).rem_euclid(width);
         if dx > width / 2 {
             dx -= width;
@@ -1144,7 +1156,8 @@ impl CellOccupancy for LiveView<'_> {
         let (w, d) = (self.width as usize, self.depth as usize);
         let (x, rest) = (cell % w, cell / w);
         let (z, y) = (rest % d, rest / d);
-        !slabs[k].contains(x as i64, y as i64, z as i64, i64::from(self.width), self.voxel_m)
+        let wrap = cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z };
+        !slabs[k].contains(x as i64, y as i64, z as i64, wrap, self.voxel_m)
     }
 
     #[inline]
@@ -1173,6 +1186,67 @@ impl CellOccupancy for LiveView<'_> {
     }
 }
 
-crate::memory::owner!(Bodies { vectors [count, slabs, next] maps [] fields [] });
+crate::memory::owner!(Bodies { vectors [slabs, next] maps [count] fields [] });
 crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot] maps [] fields [] });
 crate::memory::owner!(LiveGrid { vectors [cells, stands, discs, ground, mask] maps [] fields [pools, flat, volume] });
+
+/// **WRAP-FAUNA: a body's slab and a crown's disc across the z seam** (plan §2.5, "spatial
+/// grids"): on a torus they fill the rows across the seam as they fill the columns across the
+/// x seam; on a ring they stop at the walls. Expectations from the geometry: a slab of span 2
+/// on row 0 reaches rows `d - 2 ..= 2`, and a cell of row `d - 1` beside it is its own.
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+    use cubarium_voxel::{Topology, fixture};
+
+    fn slab(az: i64, x_m: f64, z_m: f64) -> Slab {
+        Slab { id: 1, ax: 3, az, x_m, z_m, r2: 0.6 * 0.6, span: 2, from: 1, to: 3 }
+    }
+
+    #[test]
+    fn a_slab_on_the_first_row_fills_the_rows_across_the_seam_on_a_torus_only() {
+        let (w, h, d) = (12u32, 6u32, 10u32);
+        for topology in [Topology::Torus, Topology::Ring] {
+            let c = fixture::config(w, h, d, topology);
+            let v = c.voxel_m;
+            let s = slab(0, 3.5 * v, 0.5 * v);
+            let mut rows: Vec<i64> = Vec::new();
+            s.for_each_column(&c, |x, z| {
+                assert!((0..i64::from(w)).contains(&x) && (0..i64::from(d)).contains(&z), "{topology:?}: a column on the map ({x}, {z})");
+                rows.push(z);
+            });
+            rows.sort_unstable();
+            rows.dedup();
+            let want: Vec<i64> = if topology == Topology::Torus { vec![0, 1, 2, 8, 9] } else { vec![0, 1, 2] };
+            assert_eq!(rows, want, "{topology:?}: the slab's rows");
+            let wrap = c.wrap();
+            assert_eq!(s.contains(3, 1, i64::from(d) - 1, wrap, v), topology == Topology::Torus, "{topology:?}: the cell of row d - 1 beside it");
+            assert!(s.contains(3, 1, 1, wrap, v), "{topology:?}: the cell of row 1 beside it");
+            // Every column it fills holds a cell it owns, and none it does not fill.
+            let mut cols: Vec<(i64, i64)> = Vec::new();
+            s.for_each_column(&c, |x, z| cols.push((x, z)));
+            for z in 0..i64::from(d) {
+                for x in 0..i64::from(w) {
+                    assert_eq!(s.contains(x, 1, z, wrap, v), cols.contains(&(x, z)), "{topology:?}: column ({x}, {z})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crown_disc_on_the_first_row_lays_cells_across_the_seam_on_a_torus_only() {
+        let (w, h, d) = (12u32, 6u32, 10u32);
+        for topology in [Topology::Torus, Topology::Ring] {
+            let c = fixture::config(w, h, d, topology);
+            let plane = (w * d) as usize;
+            let disc = LayerDisc { x: 0, z: 0, rows: (2, 2), span: 1, r2: 1.0, code: super::super::ENV_FOLIAGE, stand: 0, layer: 0 };
+            let mask = vec![true; plane];
+            let mut cells = vec![0u8; plane * h as usize];
+            lay_disc_in(&c, &disc, &mask, &mut cells);
+            let at = |x: u32, z: u32| cells[2 * plane + (z * w + x) as usize] != 0;
+            assert!(at(0, 0) && at(1, 0) && at(w - 1, 0) && at(0, 1), "{topology:?}: the disc's own row and the x seam");
+            assert_eq!(at(0, d - 1), topology == Topology::Torus, "{topology:?}: row d - 1 across the z seam");
+            assert!(!at(1, d - 1) && !at(1, 1), "{topology:?}: the disc's corners lie outside it");
+        }
+    }
+}

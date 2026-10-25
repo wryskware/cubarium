@@ -2,6 +2,8 @@
 //!
 //! ```text
 //! fauna_model laws    [config=FILE]                   every founder's numbers as the model reads them
+//! fauna_model lifespan [config=FILE] [scale=X]        the lifespan law's budget: mean life, steady
+//!                                                     old-age rate, a founding's first-day old-age deaths
 //! fauna_model young   [founder=littershredder] [hours=10] [set=P=V ...]
 //!                     one hatchling at the gut ceiling (the young_budget probe's plain)
 //! fauna_model fit     gen=DIR lj=DIR                  the fitted rates from the D1b and D2b logs
@@ -36,6 +38,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("laws") => laws_cmd(&args),
+        Some("lifespan") => lifespan_cmd(&args),
         Some("young") => young(&args),
         Some("fit") => fit_cmd(&args),
         Some("d1b") => d1b_cmd(&args),
@@ -58,6 +61,68 @@ fn main() {
         Some(other) => panic!("unknown command {other}"),
         None => panic!("usage: fauna_model laws|young|fit|d1b|d2b|answers"),
     }
+}
+
+/// **The lifespan law's budget** (LIFESPAN-SPREAD): per founder with a lifespan and a
+/// founding, the newborn law's mean and spread, the steady old-age death rate of a
+/// population all of which dies old (`N / E[L]`, per 100 bodies an hour), and the founding
+/// cohort's old-age deaths hour by hour over the first day (`scale` × `founding_count`
+/// bodies, at `body_max`'s organic), under [`laws::lifespan_survival`] and, for comparison,
+/// the law before (uniform `[0.8, 1.2]` medians; a founder keeps a uniform `[0.5, 1)` share).
+fn lifespan_cmd(args: &[String]) {
+    let cfg = arg(args, "config=").unwrap_or("config/desktop/terrarium-wide.toml");
+    let scale: f64 = arg(args, "scale=").map_or(1.0, |s| s.parse().unwrap());
+    let p = config::scenario(cfg, &sets(args)).expect("config");
+    let life = p.fauna.life;
+    let old_newborn = |x: f64| ((1.2 - x) / 0.4).clamp(0.0, 1.0);
+    let old_arriving = |x: f64| (0..256).map(|k| old_newborn(x / (0.5 + 0.5 * (k as f64 + 0.5) / 256.0))).sum::<f64>() / 256.0;
+    let (mut tot_old, mut tot_new) = ([0.0f64; 24], [0.0f64; 24]);
+    println!("founder,median_h,n0,mean_life_h(old/new),sd_h(old/new),steady_aged_per_100_per_h(old/new),day1_aged(old/new),day1_peak_h(old/new),day1_carrion_organic(old/new)");
+    for f in Founder::ALL {
+        let ph = p.fauna.founder(f);
+        let sc = ph.core;
+        if ph.founding_count == 0 || !(sc.lifespan_median_s > 0.0) {
+            continue;
+        }
+        let m = sc.lifespan_median_s;
+        let n0 = scale * ph.founding_count as f64;
+        // Mean and sd of the newborn law, from its survival: E[L] = ∫S, E[L²] = 2∫tS.
+        let (mut e1, mut e2) = (0.0, 0.0);
+        let steps = 4000;
+        let dx = 2.0 / steps as f64;
+        for i in 0..steps {
+            let x = (i as f64 + 0.5) * dx;
+            let s = laws::lifespan_survival(&life, m, x * m, false);
+            e1 += s * dx;
+            e2 += 2.0 * x * s * dx;
+        }
+        let sd_new = (e2 - e1 * e1).max(0.0).sqrt();
+        let sd_old = 0.4 / 12f64.sqrt();
+        let hour = |surv: &dyn Fn(f64) -> f64| -> [f64; 24] {
+            let mut d = [0.0; 24];
+            for (h, slot) in d.iter_mut().enumerate() {
+                *slot = n0 * (surv(h as f64 * 3600.0 / m) - surv((h as f64 + 1.0) * 3600.0 / m));
+            }
+            d
+        };
+        let d_old = hour(&old_arriving);
+        let d_new = hour(&|x| laws::lifespan_survival(&life, m, x * m, true));
+        let peak = |d: &[f64; 24]| d.iter().enumerate().fold((0, 0.0), |a, (h, &v)| if v > a.1 { (h, v) } else { a });
+        let (po, pn) = (peak(&d_old), peak(&d_new));
+        let (so, sn) = (d_old.iter().sum::<f64>(), d_new.iter().sum::<f64>());
+        let org = sc.body_max + sc.reserve_of(sc.body_max);
+        for h in 0..24 {
+            tot_old[h] += d_old[h] * org;
+            tot_new[h] += d_new[h] * org;
+        }
+        println!(
+            "{},{:.0},{:.0},{:.1}/{:.1},{:.1}/{:.1},{:.2}/{:.2},{:.1}/{:.1},h{}:{:.1}/h{}:{:.1},{:.3}/{:.3}",
+            f.name(), m / 3600.0, n0, m / 3600.0, e1 * m / 3600.0, sd_old * m / 3600.0, sd_new * m / 3600.0,
+            100.0 * 3600.0 / m, 100.0 * 3600.0 / (e1 * m), so, sn, po.0, po.1, pn.0, pn.1, so * org, sn * org,
+        );
+    }
+    println!("hourly founder old-age carrion organic, old law: {:?}", tot_old.map(|v| (v * 1000.0).round() / 1000.0));
+    println!("hourly founder old-age carrion organic, new law: {:?}", tot_new.map(|v| (v * 1000.0).round() / 1000.0));
 }
 
 /// Every founder's numbers, as the model reads them from the config.
@@ -2109,7 +2174,7 @@ fn q2_map(p: &cubarium_voxel_sim::params::Params, fits: &Fits, med: &BTreeMap<u3
     let mut h_min = f64::INFINITY;
     for f in SMALL_PREY {
         let sc = p.fauna.founder(f).core;
-        let hist = history_on(p, fits, f, &map.supply, 12.0 * map.area, false, (sc.lifespan_median_s / 60.0) * (p.fauna.life.lifespan_draw_min + p.fauna.life.lifespan_draw_span), map.area);
+        let hist = history_on(p, fits, f, &map.supply, 12.0 * map.area, false, (sc.lifespan_median_s / 60.0) * cubarium_voxel_fauna::lifespan_bounds(&p.fauna.life).1, map.area);
         let r_day = euler_lotka(p, fits, f, &hist) * 120.0;
         let g_min = generation(p, f, &hist);
         let pp = *p.fauna.founder(f);

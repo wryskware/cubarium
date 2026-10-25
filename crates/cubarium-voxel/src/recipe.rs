@@ -44,6 +44,8 @@ pub enum Landform {
     /// The designed terrarium: a ring of tree and tower built up from parts
     /// ([`crate::terrarium`]).
     Terrarium(crate::terrarium::Terrarium),
+    /// Periodic landform graph and shared erosion/basin/habitat pipeline.
+    Planned(crate::terrain_plan::Settings),
 }
 
 impl Landform {
@@ -53,6 +55,7 @@ impl Landform {
             Landform::Ridge => None,
             Landform::Staged(r) => Some(&r.water),
             Landform::Terrarium(t) => Some(&t.water),
+            Landform::Planned(p) => Some(&p.water),
         }
     }
 }
@@ -536,14 +539,14 @@ impl Benches {
 /// depend on height, so a scan up and down a column evaluates the noise once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strata {
-    warp_m: f64,
-    region: f64,
-    soft: f64,
-    span: f64,
-    strata_m: f64,
-    core_m: f64,
-    core_blend_m: f64,
-    band_share: f64,
+    pub(crate) warp_m: f64,
+    pub(crate) region: f64,
+    pub(crate) soft: f64,
+    pub(crate) span: f64,
+    pub(crate) strata_m: f64,
+    pub(crate) core_m: f64,
+    pub(crate) core_blend_m: f64,
+    pub(crate) band_share: f64,
 }
 
 impl Strata {
@@ -1820,14 +1823,22 @@ mod tests {
         );
     }
 
-    /// A staged config survives a snapshot round trip: postcard is not self-describing,
-    /// so the enum has to be externally tagged, not internally tagged.
+    /// A staged config survives a snapshot round trip: its landform through postcard, which
+    /// is not self-describing, so the enum has to be externally tagged, not internally tagged;
+    /// and the whole config through the save's named-field document, which is how a save
+    /// carries it (WRAP-CORE: a config skips its default `topology`, which only a
+    /// self-describing format can read back).
     #[test]
     fn a_staged_config_round_trips_through_postcard() {
         for p in PRESETS {
             let c = p.config();
-            let bytes = postcard::to_stdvec(&c).unwrap();
-            let back: Config = postcard::from_bytes(&bytes).unwrap();
+            let bytes = postcard::to_stdvec(&c.landform).unwrap();
+            let back: Landform = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(c.landform, back, "{}", p.name);
+            let doc = crate::savedoc::to_doc(&c);
+            let (back, ignored) =
+                crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS).unwrap();
+            assert!(ignored.is_empty(), "{}: {ignored:?}", p.name);
             assert_eq!(c, back, "{}", p.name);
         }
     }

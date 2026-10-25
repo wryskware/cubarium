@@ -400,7 +400,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     let mut herded = false;
     if driven && (forager || !heuristic) {
         let seek = got.seek;
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let ring = view.config.wrap_m();
         let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
         if let Some(go) = timed!(Rove, rove::search_own(fauna, actions, seek, period_s, ring)) {
             actions = go;
@@ -445,7 +445,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // FORAGE-LEAVE: a heuristic body holding still to feed on a patch that cannot end a
     // meal gives it up and walks on (`forage`). Flight and the reflexes below still win.
     if driven && forager {
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let ring = view.config.wrap_m();
         if let Some(go) = timed!(ForageLeave, forage::leave_own(fauna, actions, ring)) {
             actions = go;
             src = crate::Steer::Leave;
@@ -459,7 +459,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         && prey
         && matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
     {
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let ring = view.config.wrap_m();
         let seek = fauna.controllers.seek(id);
         if let Some(go) = timed!(HerdPull, crate::herding::steer(fauna, i, actions, seek, ring)) {
             actions = go;
@@ -473,7 +473,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // herd pull; else a mother's walk to her own young's distress call. Flight, the defence
     // layer and every reflex below still win.
     if driven && prey {
-        let ring = f64::from(view.config.width) * view.config.voxel_m;
+        let ring = view.config.wrap_m();
         let m = fauna.me.mobility;
         let calm = matches!(src, crate::Steer::Heuristic | crate::Steer::Search | crate::Steer::Leave)
             && m.mode == crate::MobilityMode::Ground
@@ -512,7 +512,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     let mut defend_kick = None;
     side!(fauna, ls_teach).remove();
     side!(fauna, call_answer).remove();
-    if driven && hunters_here && !retracts && prey {
+    // An ongoing flight must still run its calm-down after the last hunter leaves.
+    let fleeing = fauna.percept(id).is_some_and(|p| p.vigil.fleeing);
+    if driven && (hunters_here || fleeing) && !retracts && prey {
         if let Some(flee) = timed!(Flee, flee_own(fauna, i, view, &fv, predation_occupancy, actions)) {
             actions = flee;
             lure = 0.0;
@@ -672,7 +674,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             lure = if lit > 0.0 && sky.clock_on {
                 let a = &fauna.me;
                 let v = view.config.voxel_m;
-                let face_sky = match a.pose.column(v, view.config.depth) {
+                let face_sky = match a.pose.column_in(v, view.config.wrap()) {
                     Some((cx, cz)) => {
                         let wx = cx.rem_euclid(i64::from(view.config.width));
                         let y = a.sense_layer(v);
@@ -692,7 +694,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     if driven && heuristic && hunters_here {
         let at_carcass = fauna.controllers.at_carcass(id);
         if at_carcass || fauna.me.yielding {
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
+            let ring = view.config.wrap_m();
             if let Some(away) = timed!(CarcassYield, crate::pack::carcass_yield(fauna, i, ring, at_carcass)) {
                 actions = away;
                 lure = 0.0;
@@ -804,7 +806,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         let _at = std::time::Instant::now();
         let a = &fauna.me;
         let v = view.config.voxel_m;
-        let face_sky = a.pose.column(v, view.config.depth).map_or(1.0, |(cx, cz)| {
+        let face_sky = a.pose.column_in(v, view.config.wrap()).map_or(1.0, |(cx, cz)| {
             view.sky_visibility(
                 cx.rem_euclid(i64::from(view.config.width)),
                 a.sense_layer(v),
@@ -1071,7 +1073,7 @@ pub(super) fn flee_own(
     let want = crate::perception::Want { threats: !blind, tremor: blind, ..Default::default() };
     crate::perception::refresh(fauna, i, view, fv, occupancy, want);
     let p = *fauna.percept(a.id)?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     if blind {
         // FROZEN-PREY: a live record counts its hunters' footfall only (the capgnawer fled a
         // grazer's step, 0.6 of its awake time); without one, the S1 reading of every step.
@@ -1089,7 +1091,7 @@ pub(super) fn flee_own(
     let (rx, rz) = (fz, -fx);
     let mut nearest: Option<(f64, f64)> = None;
     for t in p.tracks().iter().filter(|t| t.class == crate::perception::class::THREAT && t.modes & crate::perception::SIGHT != 0) {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > fauna.config.predation.flee_sight_m || dx * fx + dz * fz < 0.0 || nearest.is_some_and(|(n, _)| d >= n) {
             continue;
@@ -1221,7 +1223,7 @@ pub(super) fn amphibious_walk_own(fauna: &mut crate::own::Own<'_>, key: Option<u
 pub(crate) fn walk_to_place(a: &Animal, view: &VoxelView<'_>, site: Site, feed: f64) -> Actions {
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(site, v);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, f64::from(view.config.width) * v);
+    let (dx, dz) = view.config.wrap_m().delta((a.pose.x, a.pose.z), (x, z));
     glider::walk_toward(a, dx, dz, feed)
 }
 
@@ -1245,22 +1247,21 @@ pub(crate) fn water_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
     let k = (reach / v).ceil() as i64;
     let up = (phys.step_up_m / v).floor().max(0.0) as u32;
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let top = (a.site.y + up).min(c.height.saturating_sub(1));
     // In range, nearest first (ties in scan order); the terrain and `keep` only after.
     let mut near: Vec<(f64, i64, u32)> = Vec::new();
-    for dz in -k..=k {
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue; };
         for dx in -k..=k {
             if dx == 0 && dz == 0 {
                 continue;
             }
             let x = (hx + dx).rem_euclid(i64::from(c.width));
             let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
             let d = (ddx * ddx + ddz * ddz).sqrt();
             if d <= reach {
                 near.push((d, x, z as u32));
@@ -1375,7 +1376,7 @@ pub(crate) fn graze_target<F: Fn(Site) -> f64>(
     let site = film_target(view, am, a, roam, k_site, film, others, |_| true)?;
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(site, v);
-    Some(crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, f64::from(view.config.width) * v))
+    Some(view.config.wrap_m().delta((a.pose.x, a.pose.z), (x, z)))
 }
 
 /// The film reflex's scored search, with an additional sensory eligibility test.
@@ -1411,7 +1412,7 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
     let rise = (am.roam_search_m.max(0.0) / v).ceil() as u32;
     let top = (a.site.y + rise).min(c.height.saturating_sub(1));
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     // FAUNA-GROW: only the others standing in the scan's square can stand on a face it
     // scores, so each face's crowd is counted over those (the same count; the whole list
     // per face cost a scan of the lineage per face).
@@ -1421,22 +1422,21 @@ pub(crate) fn film_faces<F: Fn(Site) -> f64>(
         .copied()
         .filter(|o| {
             let ddx = (i64::from(o.x) - hx).rem_euclid(w.max(1));
-            (i64::from(o.z) - hz).abs() <= k && (ddx <= k || ddx >= w - k)
+            c.wrap().dz(hz, i64::from(o.z)).abs() <= k && (ddx <= k || ddx >= w - k)
         })
         .collect();
     let mut scored: Vec<(f64, Site)> = Vec::new();
-    for dz in -k..=k {
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue; };
         for dx in -k..=k {
             if dx == 0 && dz == 0 {
                 continue;
             }
             let x = (hx + dx).rem_euclid(i64::from(c.width));
             let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
             let d = (ddx * ddx + ddz * ddz).sqrt();
             if d > reach || !(d > 0.0) {
                 continue;
@@ -1542,7 +1542,7 @@ pub(crate) fn shore_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
     let reach = reach.max(0.0);
     let k = (reach / v).ceil() as i64;
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     // A pond's bank stands above the bed: faces up to `roam_search_m` above its own.
     let rise = (am.roam_search_m.max(0.0) / v).ceil() as u32;
     let top = (a.site.y + rise).min(c.height.saturating_sub(1));
@@ -1550,11 +1550,10 @@ pub(crate) fn shore_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
     // shore egg face whose round trip the clock affords and whose nest is not crowded
     // (SNAIL-LAND-2) is the target.
     let mut near: Vec<(f64, f64, f64, Site)> = Vec::new();
-    for dz in -k..=k {
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue; };
         for dx in -k..=k {
             if dx == 0 && dz == 0 {
                 continue;
@@ -1568,7 +1567,7 @@ pub(crate) fn shore_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
                 continue;
             }
             let (tx, tz) = ((x as f64 + 0.5) * v, (f64::from(z) + 0.5) * v);
-            let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
             let d = (ddx * ddx + ddz * ddz).sqrt();
             if d <= reach {
                 near.push((d, ddx, ddz, Site { x: x as u32, y, z }));
@@ -1657,18 +1656,17 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     let reach = am.roam_search_m;
     let k = (reach / v).ceil() as i64;
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     // A pond's bank stands above the bed it grazes: faces up to the search reach above
     // its own (a slope it walks up in strides; the step rule refuses what it cannot).
     let top = (a.site.y + k.max(0) as u32).min(c.height.saturating_sub(1));
     // (score, face): the most film per metre; (distance, face): the nearest wet faces.
     let mut film_faces: Vec<(f64, Site)> = Vec::new();
     let mut near: Vec<(f64, Site)> = Vec::new();
-    for dz in -k..=k {
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue; };
         for dx in -k..=k {
             if dx == 0 && dz == 0 {
                 continue;
@@ -1684,7 +1682,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
                 continue;
             }
             let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
             let d = (ddx * ddx + ddz * ddz).sqrt();
             if d > reach || d <= 0.0 {
                 continue;
@@ -1757,7 +1755,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
     let k = (reach / v).ceil() as i64;
     let up = (phys.step_up_m / v).floor().max(0.0) as u32;
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let top = (a.site.y + up).min(c.height.saturating_sub(1));
     // EDGE: a face it pressed toward without a break is given up (`teachers.press_replan_s`).
     let shunned = fauna.walk_shunned(a.id, founder);
@@ -1781,9 +1779,9 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
     let width = i64::from(c.width);
     let order = |s: Site| (s.z, (i64::from(s.x) - hx + k).rem_euclid(width) - k);
     let choose = |x: i64, z: i64, best: &mut Option<(f64, f64, f64, Site)>| {
-        if z < 0 || z >= i64::from(c.depth) || z < hz - k || z > hz + k {
-            return;
-        }
+        let Some(z) = c.wrap().z(z) else { return };
+        let z = i64::from(z);
+        if c.wrap().dz(hz, z).abs() > k { return; }
         let x = x.rem_euclid(width);
         let first_dx = (x - hx + k).rem_euclid(width) - k;
         if first_dx > k {
@@ -1791,7 +1789,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
         }
         let tx = (x as f64 + 0.5) * v;
         let tz = (z as f64 + 0.5) * v;
-        let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+        let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
         let d = (ddx * ddx + ddz * ddz).sqrt();
         if !(d <= reach && best.is_none_or(|(b, _, _, s)| d < b || (d == b && (z as u32, first_dx) < order(s)))) {
             return;
@@ -1828,7 +1826,13 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
         let span = (d / v).ceil() as i64 + 1;
         let cx = (a.pose.x / v).floor() as i64;
         let cz = (a.pose.z / v).floor() as i64;
-        for z in (cz - span).max(hz - k).max(0)..=(cz + span).min(hz + k).min(i64::from(c.depth) - 1) {
+        let zs = if c.topology.wraps_z() {
+            c.wrap().z_span(c.wrap().z(cz).unwrap(), span as u32)
+        } else {
+            let Some(zs) = cubarium_voxel::Span::clipped((cz - span).max(hz - k), (cz + span).min(hz + k), c.depth) else { return best.map(|(_, _, _, face)| face) };
+            zs
+        };
+        for z in zs.iter().map(i64::from) {
             for x in cx - span..=cx + span {
                 choose(x, z, &mut best);
             }

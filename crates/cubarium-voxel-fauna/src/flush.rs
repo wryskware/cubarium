@@ -65,7 +65,8 @@ fn ticks(s: f64) -> u64 {
 
 /// The nearest body among `hunters` (indices into the animals) that the flyer `a` senses
 /// looming at it now (module note), `None` when there is none.
-pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, hunters: &[usize], v: f64, ring: f64) -> Option<usize> {
+pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, hunters: &[usize], v: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<usize> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let founder = a.founder?;
     let table = fauna.config.founder(founder).senses;
@@ -82,7 +83,7 @@ pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
             continue;
         }
         let Some(og) = crate::body_of(&fauna.config, o) else { continue };
-        let (dx, dz) = crate::pose::wrapped_delta(eye.0, eye.2, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((eye.0, eye.2), (o.pose.x, o.pose.z));
         let span = table.loom_m + og.length_m;
         if dx.abs() > span || dz.abs() > span {
             continue;
@@ -101,7 +102,7 @@ pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
                 // The strike looms from its start: the jaw, within its band, nearest the eye.
                 let Some(h) = fauna.config.founder(o.founder?).active_hunter() else { continue };
                 let jaw = crate::step::jaw_of(o.pose.x, o.pose.z, o.pose.heading_rad, og.length_m, h.jaw_forward_length_fraction);
-                let (jx, jz) = crate::pose::wrapped_delta(eye.0, eye.2, jaw.0, jaw.1, ring);
+                let (jx, jz) = ring.delta((eye.0, eye.2), (jaw.0, jaw.1));
                 let s0 = crate::perception::base_m(o, v);
                 let dy = eye.1.clamp(s0, s0 + h.strike_height_m(&og)) - eye.1;
                 let d = (jx * jx + dy * dy + jz * jz).sqrt();
@@ -134,9 +135,10 @@ pub(crate) fn sensed_threat(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
 
 /// The heading off a threat's line of travel: square to its heading, on the flyer's side of
 /// the line (the flyer's id picks a side when it is on the line itself).
-fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64 {
+fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
     let (hx, hz) = (theading.sin(), theading.cos());
-    let (dx, dz) = crate::pose::wrapped_delta(tx, tz, a.pose.x, a.pose.z, ring);
+    let (dx, dz) = ring.delta((tx, tz), (a.pose.x, a.pose.z));
     let along = dx * hx + dz * hz;
     let (px, pz) = (dx - along * hx, dz - along * hz);
     let side = if px * px + pz * pz > 1e-12 {
@@ -157,7 +159,8 @@ fn escape_heading(a: &Animal, tx: f64, tz: f64, theading: f64, ring: f64) -> f64
 /// act's parallel motion pass reads the layer as the act began). `None` leaves the flyer to
 /// its controller.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: f64) -> Option<Escape> {
+pub(crate) fn step_own(o: &mut crate::own::Own<'_>, slot: &mut Option<Flush>, flight: &crate::Flight, hunters: &[usize], calm: bool, v: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Escape> {
+    let ring = ring.into();
     let a = *o.me;
     let founder: Founder = a.founder?;
     if calm || !(flight.flush_speed_factor > 0.0) || !o.config.founder(founder).senses.live || a.attached.is_some() {

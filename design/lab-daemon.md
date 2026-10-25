@@ -218,11 +218,19 @@ end to end with no core edit.
   remote run gets the staged copy's path; a `.toml`'s relative include/path references come
   along; local hosts use the files in place. `gpu = true` (also on cargo-test) takes the GPU slot
   (GPU, under Placement).
+  Optional `prebuild = [argv...]` with an explicit `gpu` lane plans a CPU-only
+  `<task>-prebuild` followed by the ordinary GPU task. Both use the declared
+  threads/memory and the same cwd on the same host; separate units, logs and
+  result files reuse cancellation, pause, retries, timeouts and restart recovery.
+  The gap between phases holds no resources. GPU budget/guards apply only to
+  the second phase. `timeout_h` is per phase; `{out}` is phase-specific, so shared
+  build products belong in cwd or `{job}`. Usage and examples:
+  `scripts/lab/README.md` (Build before reserving the GPU).
 - **build**: `cargo build` of one target at one commit, cached as `binary:<commit>:<arch>:<target>`.
   It runs `labkit/snaprun.py` as a task. Other arches build natively on their host from a
   `source:<commit>` archive (EC2; untested against AWS).
 - **cargo-test**: a suite (default `cargo nextest run --workspace --exclude cubarium-gpu`)
-  in a snapshot tree, on desktop or eidolon. Remotes use the same `source:<commit>` archive
+  in a build slot (local) or snapshot tree (remote), on desktop or eidolon. Remotes use the same `source:<commit>` archive
   provider as cross-arch builds, unpack into `<root>/trees/<sha16>`, and keep a warm
   `<root>/target` across commits/suites. The exit status is the verdict; logs are fetched.
   Same-arch binary builds still run locally and populate the shared artifact cache.
@@ -414,7 +422,8 @@ tests: `tests/test_pause_gpu.py`.
 
 - **Slot.** `gpu = true` on a task needs a free GPU slot (`gpus` in a host's inventory; default
   1 on a local host, 0 elsewhere). A running, frozen or paused GPU task holds its slot, so GPU
-  tasks never share a GPU. A task kept off every host only by a taken GPU waits as `waiting for
+  tasks remain exclusive unless sharing is enabled (see `scripts/lab/README.md`).
+  A task kept off every host only by a taken GPU waits as `waiting for
   the GPU on HOST` and reserves no CPU threads.
 - **Lane.** A GPU task of at most `[lab] gpu_lane_max_threads` (8) threads that fits a host now
   is not held back by that host's reservations when every reservation it would otherwise have
@@ -524,17 +533,36 @@ final. For `ab` that run is dropped and the job keeps the rest; other kinds abor
 
 `lab status` reads sqlite directly, so it works with the daemon down.
 
-**Builds never touch a live checkout.** The snapshot is a detached worktree at the exact
-commit under `$LABD_CACHE/trees/<sha16>`. Its `target/<profile>` is seeded once by
-`cp -a --reflink=always` from the newest candidate: other trees or the configured
-`seed_targets`. If the reflink fails, the build runs cold; it never falls back to a full
-copy. After a seed, the snapshot's source mtimes are aligned with the seed's source tree
-(identical files take its mtimes, the rest are stamped now), so cargo rebuilds every crate
-whose sources differ instead of serving a stale rlib whose mtime beats an older checkout.
-Reflinks need one filesystem: with the build drive mounted, `$LABD_CACHE` is `/build/labd`,
-beside the checkouts' targets in `/build/targets` (`scripts/seed-target.sh`). `/tmp` and tmpfs are refused for the state, cache, trees and outputs. A janitor keeps
-the newest `keep_trees` trees. A commit made in the source checkout during a build cannot
+**Builds never touch a live checkout.** Local builds and cargo-tests run in one of a fixed
+pool of build slots (`[build] slots`, default 4: labd's peak of concurrent local build-lane
+tasks), persistent detached worktrees at `$LABD_CACHE/slots/<k>`, each with its own
+`target/` subvolume. Nothing is made or deleted per commit: making and deleting a tree per
+commit kept the build drive in garbage collection (2026-10-22). A job leases a slot with
+`flock` (`snaprun.py`, "Build slots"): the slot already at its commit (shared with any other
+job there), else the free slot whose commit differs in the fewest files (ties: most recently
+used), else the least recently used, else a slot not yet made. It resets the slot in place
+(`git update-index --refresh`, `git checkout --detach --force <sha>`, `git clean -ffdx -e
+/target`): git rewrites only the paths that differ, stamping them now, newer than every
+artifact in the slot's target, so cargo rebuilds exactly the crates whose sources changed. A
+build holds the lease through its artifact copy; a cargo-test, whose suite runs in the slot,
+to its end (the command inherits the lease). The scheduler starts no more distinct local
+commits than there are slots ("waiting for a build slot"); a lease that still finds every
+slot busy waits `[build] slot_wait_s` (900) and then fails the task with exit 75, never
+making a tree. A new slot's `target/` is seeded once: a snapshot of the newest seed target
+(`seed_targets`; main's) when it is a subvolume, else `cp -a --reflink=always` of its
+profile, else cold; then the slot's source mtimes are aligned with the seed's source tree
+(identical files take its mtimes, the rest are stamped now). A slot is never reseeded or
+realigned. The nightly sweep (`scripts/host/sweep-build-cache.sh`) prunes stale units inside
+slot targets under each slot's lease. Reflinks and snapshots need one filesystem: with the
+build drive mounted, `$LABD_CACHE` is `/build/labd`, beside the checkouts' targets in
+`/build/targets` (`scripts/seed-target.sh`). `/tmp` and tmpfs are refused for the state,
+cache, slots, trees and outputs. A commit made in the source checkout during a build cannot
 reach it (tested).
+
+With `slots = 0`, and on remote hosts, each commit gets its own snapshot tree under
+`trees/<sha16>` instead, seeded the same way, and a janitor keeps the newest `keep_trees`.
+With slots on, every tree left under `$LABD_CACHE/trees` drains through the paced janitor,
+one delete per tick.
 
 ## State model
 
@@ -550,7 +578,7 @@ reach it (tested).
 - `events.jsonl`, `incoming/`, `control/`, `rejected/` and `labd.lock` (one daemon per
   state dir).
 - `$LABD_CACHE` (`/build/labd` when the build drive is a mounted btrfs, else `~/.cache/labd`;
-  the installed unit pins it) holds `artifacts/` and `trees/`.
+  the installed unit pins it) holds `artifacts/`, `slots/` and (draining) `trees/`.
 - Job output goes to `runs/lab/<job-id>/` (`$LABD_RUNS`): the kind's files, `.lab/<task>/`
   (`launch.json`, `pid.json`, `rc.json`, `wrap.log`), `summary.txt` and `DONE` (the reason).
 

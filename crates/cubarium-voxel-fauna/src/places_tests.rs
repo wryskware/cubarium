@@ -56,7 +56,7 @@ fn sense(f: &mut Fauna, w: &World, flora: &Flora, id: u64) {
 
 fn block(f: &Fauna, w: &World, id: u64, kind: &str) -> [f64; 5] {
     let a = animal(f, id);
-    let frame = crate::observe_v3::Frame::of(&a, f64::from(w.config().width) * VOXEL_M, f.tick);
+    let frame = crate::observe_v3::Frame::of(&a, w.config().wrap_m(), f.tick);
     encode(f, &a, kind, &frame, VOXEL_M)
 }
 
@@ -456,7 +456,7 @@ fn a_vine_nest_bearing_points_where_the_nest_reflex_flies() {
         crate::step::nest_reflex(&mut f, 0, &w.view(), &flora).expect("flies to the nest");
     let b = block(&f, &w, id, "nest");
     let frame =
-        crate::observe_v3::Frame::of(&f.animals()[0], f64::from(w.config().width) * VOXEL_M, f.tick);
+        crate::observe_v3::Frame::of(&f.animals()[0], w.config().wrap_m(), f.tick);
     let (sin, cos, _) = frame.toward(t.x, t.z);
     assert_eq!(b[0], 1.0);
     assert!((b[1] - sin).abs() < 1e-12 && (b[2] - cos).abs() < 1e-12);
@@ -518,7 +518,7 @@ fn shore_uses_the_shallows_reflex_face_without_changing_its_cache_clock() {
     }
     let b = block(&f, &w, id, "shore");
     let frame =
-        crate::observe_v3::Frame::of(&f.animals()[0], f64::from(w.config().width) * VOXEL_M, f.tick);
+        crate::observe_v3::Frame::of(&f.animals()[0], w.config().wrap_m(), f.tick);
     let p = Point::site(&w.view(), face);
     let (sin, cos, _) = frame.toward(p.x, p.z);
     assert_eq!(b[0], 1.0);

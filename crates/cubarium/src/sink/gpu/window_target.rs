@@ -416,7 +416,7 @@ impl WgpuWindowTarget {
                             })?;
                         }
                         postbox.wait_after_attempt(presented);
-                        gpu.device.poll(wgpu::PollType::Poll)?;
+                        gpu.poll_now()?;
                     }
                     Ok(())
                 })();
@@ -461,7 +461,7 @@ impl WgpuWindowTarget {
         Ok((gpu, target))
     }
     pub fn draw<S: FrameSource>(&mut self, src: &mut S, frame: S::Frame<'_>) -> Result<f64> {
-        self.gpu.device.poll(wgpu::PollType::Poll)?;
+        self.gpu.poll_now()?;
         let gpu = &self.gpu;
         let size = self.size;
         self.frames.draw(src, |src| {
@@ -482,7 +482,7 @@ impl WgpuWindowTarget {
     pub fn finish<S: FrameSource>(&mut self, src: &mut S) -> Result<()> {
         let gpu = &self.gpu;
         self.frames.finish_and_join(src, &mut self.worker, || {
-            Ok(gpu.device.poll(wgpu::PollType::Poll).map(|_| ())?)
+            gpu.poll_now().map(|_| ())
         })
     }
 

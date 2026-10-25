@@ -53,6 +53,7 @@ use crate::present::{mix, srgb_linear};
 
 use super::colours;
 use super::model::{self, ModelCell, ModelLibrary, Tag};
+use super::sparse::SparseGrid;
 use super::vine;
 
 // --- The five palettes ---------------------------------------------------------------
@@ -376,7 +377,8 @@ pub struct Stands {
     width: u32,
     height: u32,
     depth: u32,
-    grid: Vec<Part>,
+    /// The part in each voxel, stored only where one stands (R3-PACKER, [`SparseGrid`]).
+    grid: SparseGrid<Part>,
     /// Every grid index this rebuild wrote, once each: what the next rebuild clears
     /// instead of the whole grid, and what a packer walks instead of every voxel.
     stamped: Vec<u32>,
@@ -396,9 +398,13 @@ pub struct Stands {
     /// Which flora stand (its index in `FloraView::stands`, plus one) placed each cell,
     /// 0 for a ground mark, a log or a vine; empty unless [`Stands::track_owners`] asked.
     /// The GPU renderer's lit tier reads it: the model never lets a stand shade itself.
-    owner: Vec<u32>,
+    owner: SparseGrid<u32>,
     /// The owner [`Stands::place`] writes: the stand being stamped, or 0.
     placing: u32,
+    /// PICK-STAND: the id of each stand of the last rebuild's `FloraView::stands`, by its
+    /// index there (what [`Stands::owner`] answers), while owners are tracked: so
+    /// [`Stands::owner_id`] names the stand a drawn cell belongs to after the view is gone.
+    stand_ids: Vec<u64>,
     /// Whether styles carry the dossiers' emissive colours ([`Stands::set_emission`]):
     /// the GPU renderer's lit tier with emission on. Off, no style emits and the styles are
     /// exactly what they were before emission existed.
@@ -477,6 +483,8 @@ struct ModelInputs {
     anchor: Cell,
     /// The foliage state drawn, for a species with states; `None` thins by layer.
     state: Option<StateDraw>,
+    /// The fruit dressed on the model (BLOOMCROWN-FRUIT, [`super::fruit`]), while it hangs.
+    crop: Option<super::fruit::FruitDraw>,
 }
 
 /// What a stand of a species with foliage states draws: its model's step and variant (the
@@ -518,7 +526,7 @@ struct ModelKey {
 impl ModelKey {
     const MATERIALS: usize = model::PALETTE.len();
     const COUNT: usize = Species::ALL.len()
-        * 4
+        * 5
         * Self::MATERIALS
         * colours::BANDS as usize
         * model::WILT_LEVELS as usize
@@ -535,11 +543,12 @@ impl ModelKey {
             Tag::Accent => 3,
             // Stamped as foliage ([`Stands::stamp_model`]); never a key of its own.
             Tag::Fallen(_) => 1,
+            Tag::Fruit => 4,
         };
         // A hand-built test model's out-of-palette material paints as the first entry.
         let material = usize::from(self.material).min(Self::MATERIALS - 1);
         let mut i = self.species.index();
-        i = i * 4 + class;
+        i = i * 5 + class;
         i = i * Self::MATERIALS + material;
         i = i * colours::BANDS as usize + usize::from(self.band.min(colours::BANDS - 1));
         i = i * model::WILT_LEVELS as usize + usize::from(self.wilt.min(model::WILT_LEVELS - 1));
@@ -634,15 +643,16 @@ impl Stands {
             width,
             height,
             depth,
-            grid: vec![Part::None; width as usize * height as usize * depth as usize],
+            grid: SparseGrid::new(width as usize * height as usize * depth as usize, Part::None),
             stamped: Vec::new(),
             styles: Vec::new(),
             model_styles: vec![NO_STYLE; ModelKey::COUNT],
             model_tags: Vec::new(),
             vine_cells: true,
             cover_override: None,
-            owner: Vec::new(),
+            owner: SparseGrid::new(0, 0),
             placing: 0,
+            stand_ids: Vec::new(),
             emission: false,
             emits: Vec::new(),
             film_drawn: Vec::new(),
@@ -741,7 +751,7 @@ impl Stands {
     /// The part at grid index `i` (`(z · width + x) · height + y`).
     #[inline]
     pub fn at_index(&self, i: u32) -> Part {
-        self.grid[i as usize]
+        self.grid.get(i as usize)
     }
 
     /// Every grid index something stands in, in no particular order.
@@ -753,10 +763,7 @@ impl Stands {
     pub fn crowns_in_column(&self, x: u32, z: u32) -> u16 {
         let h = self.height as usize;
         let at = (z as usize * self.width as usize + x as usize) * h;
-        self.grid[at..at + h]
-            .iter()
-            .filter(|p| matches!(p, Part::Crown { .. }))
-            .count() as u16
+        self.grid.count_in(at..at + h, |p| matches!(p, Part::Crown { .. })) as u16
     }
 
     /// A new style for `id` (the full rebuild: a fresh index every time), or in the
@@ -820,7 +827,7 @@ impl Stands {
 
     /// Record which stand placed each cell ([`Stands::owner`]) from the next rebuild on.
     pub fn track_owners(&mut self) {
-        self.owner = vec![0; self.grid.len()];
+        self.owner = SparseGrid::new(self.grid.len(), 0);
     }
 
     /// The index in `FloraView::stands` of the stand that placed the part in this voxel,
@@ -831,12 +838,19 @@ impl Stands {
         if self.owner.is_empty() || y >= self.height || z >= self.depth {
             return None;
         }
-        let o = self.owner[self.index(x, y, z)].checked_sub(1)?;
+        let o = self.owner.get(self.index(x, y, z)).checked_sub(1)?;
         match &self.inc {
             // The change-only grid records the stand's slot, which outlives its index.
             Some(inc) => inc.k_of_slot.get(o as usize).map(|&k| k as usize),
             None => Some(o as usize),
         }
+    }
+
+    /// **The id of the flora stand whose part is drawn in this voxel** (PICK-STAND: what the
+    /// free camera's pick names under the cursor), as of the last rebuild; `None` where
+    /// [`Stands::owner`] has none.
+    pub fn owner_id(&self, x: i64, y: u32, z: u32) -> Option<u64> {
+        self.owner(x, y, z).and_then(|k| self.stand_ids.get(k).copied())
     }
 
     /// Rebuild from a flora view with the **dev-mode glyphs**: every stand drawn by
@@ -868,7 +882,15 @@ impl Stands {
     ) {
         let c = view.config;
         self.advance_fade_clock();
+        // The rebuild's stand ids by index, for [`Stands::owner_id`].
+        let mut ids = std::mem::take(&mut self.stand_ids);
+        ids.clear();
+        if !self.owner.is_empty() {
+            ids.extend(flora.stands.iter().map(|s| s.id));
+        }
+        self.stand_ids = ids;
         if (self.width, self.height, self.depth) != (c.width, c.height, c.depth) {
+            let stand_ids = std::mem::take(&mut self.stand_ids);
             let (vine_cells, cover_override) = (self.vine_cells, self.cover_override.take());
             let owners = !self.owner.is_empty();
             let emission = self.emission;
@@ -885,12 +907,13 @@ impl Stands {
             if owners {
                 self.track_owners();
             }
+            self.stand_ids = stand_ids;
         } else if self.inc.is_some() {
             return delta::rebuild(self, view, flora, lib);
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
-                self.grid[i as usize] = Part::None;
+                self.grid.set(i as usize, Part::None);
             }
             self.styles.clear();
             self.model_tags.clear();
@@ -916,7 +939,7 @@ impl Stands {
             let Some(style) = self.new_style(StyleId::Stand(stand.id), style_of(flora, stand)) else {
                 break; // more than 65 535 stands in one strip: refuse to alias styles.
             };
-            for (cell, part) in parts_of(flora, stand, style) {
+            for (cell, part) in parts_of_in(flora, stand, style, torus_depth(view)) {
                 self.place(view, cell, part);
             }
         }
@@ -1029,7 +1052,7 @@ impl Stands {
             let i = self.index(i64::from(c.x), c.y, c.z);
             // A claim is placed whatever the cell holds: the change-only rebuild gives a vine
             // the lowest rank instead.
-            if self.collect.is_none() && self.grid[i] != Part::None {
+            if self.collect.is_none() && self.grid.get(i) != Part::None {
                 continue;
             }
             let key = c.density as usize * 4 + c.accent as usize;
@@ -1104,6 +1127,7 @@ impl Stands {
             z: stand.site.z,
         };
         let cured = (stand.cured && sc.cured_srgb != 0).then_some(sc.cured_srgb);
+        let crop = super::fruit::FruitDraw::of(stand, sc);
         ModelInputs {
             foliage,
             wilt,
@@ -1113,6 +1137,7 @@ impl Stands {
             cured,
             anchor,
             state,
+            crop,
         }
     }
 
@@ -1195,6 +1220,7 @@ impl Stands {
             cured,
             anchor,
             state,
+            crop,
         } = self.model_inputs(lib, flora, stand);
         // The model's highest cell: each cell's colour comes from its height in the model.
         // Read off the full state, so a cell keeps its colour across the states.
@@ -1216,6 +1242,11 @@ impl Stands {
                 }
             }
         };
+        // BLOOMCROWN-FRUIT: the fruit in place of the pod, the vanes folded into its collar.
+        let dressed = crop.map(|d| super::fruit::dress(cells, d, lib.voxel_m().unwrap_or(0.0)));
+        let cells: &[ModelCell] = dressed.as_ref().map_or(cells, |d| &d.cells[..]);
+        let fruit_ramp = dressed.as_ref().map(|d| (d.base, d.top));
+        let fruit_ripe = crop.is_some_and(|d| d.ripe);
         // The plant beneath: the top plant's trunk cells (it shares this anchor), and the
         // beneath plant's own cells outside them, so a cell moved in front of the trunk
         // never lands on one the model already draws.
@@ -1262,10 +1293,17 @@ impl Stands {
             // ground it would otherwise take the ramp's dark base.
             let (tag, band) = match m.tag {
                 Tag::Fallen(i) => (Tag::Foliage(i), colours::BANDS - 1),
+                // A plate's band is its height up the full fruit.
+                Tag::Fruit => {
+                    let (base, top) = fruit_ramp.unwrap_or((0, 0));
+                    (Tag::Fruit, colours::band(m.offset[1] - base, top - base))
+                }
                 t => (t, colours::band(m.offset[1], top)),
             };
-            let (tint, shown, part) = match tag {
+            let (tint, ripe_key, part) = match tag {
                 Tag::Trunk => (0, true, PartKind::Trunk),
+                // A plate is drawn as crown (its seams are crown edges), never wilted.
+                Tag::Fruit => (0, fruit_ripe, PartKind::Crown),
                 // A cured crown takes no wilt on top (as the glyph path's).
                 Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) if cured.is_some() => (0, true, PartKind::Crown),
                 Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) => (wilt, true, PartKind::Crown),
@@ -1286,7 +1324,7 @@ impl Stands {
                 band,
                 wilt: tint,
                 heart: part == PartKind::Heart,
-                ripe: shown,
+                ripe: ripe_key,
                 lip: if matches!(tag, Tag::Foliage(_))
                     && m.material == model::named_index("p2")
                 {
@@ -1294,7 +1332,7 @@ impl Stands {
                 } else {
                     colours::Lip::None
                 },
-                cured: cured.is_some() && part == PartKind::Crown,
+                cured: cured.is_some() && part == PartKind::Crown && tag != Tag::Fruit,
             };
             let Some(style) = self.model_style(key, cured) else {
                 ok = false;
@@ -1408,13 +1446,14 @@ impl Stands {
             Part::Crown { .. } => 4,
             Part::Trunk(_) => 5,
         };
-        if rank(part) >= rank(self.grid[i]) {
-            if self.grid[i] == Part::None {
+        let held = self.grid.get(i);
+        if rank(part) >= rank(held) {
+            if held == Part::None {
                 self.stamped.push(i as u32);
             }
-            self.grid[i] = part;
+            self.grid.set(i, part);
             if !self.owner.is_empty() {
-                self.owner[i] = self.placing;
+                self.owner.set(i, self.placing);
             }
         }
     }
@@ -1442,7 +1481,7 @@ impl Stands {
         if y < 0 || y >= i64::from(self.height) || z >= self.depth || self.grid.is_empty() {
             return Part::None;
         }
-        self.grid[self.index(x, y as u32, z)]
+        self.grid.get(self.index(x, y as u32, z))
     }
 
     /// The colours a part paints with.
@@ -1493,6 +1532,13 @@ pub struct Cell {
 /// `z` beyond the world are returned as they are and dropped on placement: clipping at
 /// the faces is the grid's job, and a caller reading this wants the stand's shape.
 pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, Part)> {
+    parts_of_in(flora, stand, style, None)
+}
+
+/// [`parts_of`] in a world that wraps in z (`torus_depth`, the depth of a torus, WRAP-RENDER):
+/// a crown's rows past either end wrap round it; on a ring (`None`) rows under 0 are dropped
+/// and those past the depth are left to the caller to drop, as before.
+pub fn parts_of_in(flora: FloraView<'_>, stand: &Stand, style: u16, torus_depth: Option<u32>) -> Vec<(Cell, Part)> {
     let sc = flora.config.species(stand.species);
     let site = stand.site;
     let sx = i64::from(site.x);
@@ -1603,8 +1649,10 @@ pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, P
                 if dist2 > r2 {
                     continue;
                 }
-                let z = i64::from(site.z) + dz;
-                if z < 0 {
+                let mut z = i64::from(site.z) + dz;
+                if let Some(d) = torus_depth {
+                    z = z.rem_euclid(i64::from(d.max(1)));
+                } else if z < 0 {
                     continue;
                 }
                 let mut crown_y = top;
@@ -1676,6 +1724,12 @@ pub fn parts_of(flora: FloraView<'_>, stand: &Stand, style: u16) -> Vec<(Cell, P
         }
     }
     out
+}
+
+/// WRAP-RENDER: the depth parts wrap round in `view`'s world, a torus's; `None` on a ring.
+pub(crate) fn torus_depth(view: &VoxelView<'_>) -> Option<u32> {
+    let w = view.config.wrap();
+    w.wrap_z.then_some(w.depth)
 }
 
 /// Trunk cells for a model crown height in voxels: rounded, and never zero.
@@ -1806,6 +1860,63 @@ mod tests {
             }
         }
         world
+    }
+
+    /// R3-PACKER: the sparse grid reads as the dense one did. A part placed past the x seam
+    /// (`x = -1`, `x = width`) is the part at the wrapped column; the world's first and
+    /// last cells hold their own; a higher-ranked part replaces a lower one and not the
+    /// other way; clearing the stamped cells empties the grid; the owner follows the
+    /// placing stand; and a column's crown count is what reading its cells finds.
+    #[test]
+    fn the_sparse_grid_reads_through_the_seam_and_clears_as_the_dense_grid_did() {
+        let world = world();
+        let view = world.view();
+        let c = view.config;
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let mut s = Stands::empty(w, h, d);
+        s.track_owners();
+        let cell = |x: i64, y: u32, z: u32| Cell { x, y, z };
+        s.placing = 3;
+        s.place(&view, cell(-1, 5, 0), Part::Trunk(1));
+        s.place(&view, cell(i64::from(w), 6, 0), Part::Crown { style: 2, heart: false });
+        s.place(&view, cell(i64::from(w - 1), h - 1, d - 1), Part::Litter(4));
+        s.place(&view, cell(0, h - 1, d - 1), Part::Sprout(5));
+        assert_eq!(s.at(i64::from(w - 1), 5, 0), Part::Trunk(1), "x = -1 is the last column");
+        assert_eq!(s.at(-1, 5, 0), Part::Trunk(1));
+        assert_eq!(s.at(0, 6, 0), Part::Crown { style: 2, heart: false }, "x = width is column 0");
+        assert_eq!(s.at(i64::from(2 * w), 6, 0), Part::Crown { style: 2, heart: false });
+        assert_eq!(s.at(-1, i64::from(h) - 1, d - 1), Part::Litter(4));
+        assert_eq!(s.at(0, i64::from(h) - 1, d - 1), Part::Sprout(5));
+        assert_eq!(s.at(1, 6, 0), Part::None, "the seam's neighbour is empty");
+        assert_eq!(s.at(0, i64::from(h), 0), Part::None, "above the world is empty");
+        assert_eq!(s.at(0, -1, 0), Part::None, "below the world is empty");
+        assert_eq!(s.owner(-1, 5, 0), Some(2), "the placing stand, less one");
+        assert_eq!(s.owner(1, 5, 0), None);
+        // Rank: a crown never overwrites a trunk; a trunk overwrites a crown.
+        s.placing = 7;
+        s.place(&view, cell(-1, 5, 0), Part::Crown { style: 9, heart: true });
+        assert_eq!(s.at(-1, 5, 0), Part::Trunk(1));
+        assert_eq!(s.owner(-1, 5, 0), Some(2));
+        s.place(&view, cell(0, 6, 0), Part::Trunk(8));
+        assert_eq!(s.at(i64::from(w), 6, 0), Part::Trunk(8));
+        assert_eq!(s.owner(0, 6, 0), Some(6));
+        // The crown count of a column, against reading the column cell by cell.
+        s.place(&view, cell(3, 7, 1), Part::Crown { style: 1, heart: false });
+        s.place(&view, cell(3, h - 1, 1), Part::Crown { style: 1, heart: true });
+        s.place(&view, cell(3, 8, 1), Part::Trunk(1));
+        for (x, z) in [(3, 1), (0, 0), (w - 1, 0), (5, 2)] {
+            let read = (0..h).filter(|&y| matches!(s.at(i64::from(x), i64::from(y), z), Part::Crown { .. })).count();
+            assert_eq!(usize::from(s.crowns_in_column(x, z)), read, "column ({x}, {z})");
+        }
+        assert_eq!(s.crowns_in_column(3, 1), 2);
+        // Every stamped cell back to empty.
+        for i in std::mem::take(&mut s.stamped) {
+            s.grid.set(i as usize, Part::None);
+        }
+        for (x, y, z) in [(-1, 5, 0), (0, 6, 0), (3, 7, 1), (0, i64::from(h) - 1, d - 1)] {
+            assert_eq!(s.at(x, y, z), Part::None);
+        }
+        assert_eq!(s.grid.pages_in_use(), 0, "an emptied grid keeps no pages");
     }
 
     /// A seeded stand becomes a trunk of `round(crown_height)` cells standing on the
@@ -2945,16 +3056,22 @@ mod tests {
 #[path = "stand_dig_tests.rs"]
 mod dig_tests;
 
+/// R3-PACKER-TESTS: the sparse grid's parts and owners through plants and removals.
+#[cfg(test)]
+#[path = "stand_r3_tests.rs"]
+mod r3_tests;
+
 // Retained CPU allocations; inline fields belong to their enclosing container.
 impl cubarium_voxel::memory::HeapBytes for Stands {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(path, "grid"), &self.grid);
+        self.grid.heap_bytes(r, &child(path, "grid"));
         r.vec(&child(path, "stamped"), &self.stamped);
         r.vec(&child(path, "styles"), &self.styles);
         r.vec(&child(path, "model_styles"), &self.model_styles);
         r.vec(&child(path, "model_tags"), &self.model_tags);
-        r.vec(&child(path, "owner"), &self.owner);
+        self.owner.heap_bytes(r, &child(path, "owner"));
+        r.vec(&child(path, "stand_ids"), &self.stand_ids);
         r.vec(&child(path, "emits"), &self.emits);
         r.vec(&child(path, "film_drawn"), &self.film_drawn);
         crate::memory::map(
@@ -2971,3 +3088,8 @@ impl cubarium_voxel::memory::HeapBytes for Stands {
         }
     }
 }
+
+/// PICK-STAND: the stand a drawn cell names, and the session's brush fed a crown pick.
+#[cfg(test)]
+#[path = "stand_pick_tests.rs"]
+mod pick_tests;

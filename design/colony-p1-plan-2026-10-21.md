@@ -32,12 +32,45 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   carries: "enough to get a sense".
 - **Q4.** Readable local damage with costly recovery. A lost species stays lost.
 - **Q6.** Dig and build in single 0.125 m voxels, batched.
+- **Square worlds wrap both ways (2026-10-23).** Told that every world wraps only east–west today (north–south
+  has hard edges) and that the bounded-edge plan (UNWRAP, §4) went the other way, he picked a torus for square
+  worlds: "yeah wrap both ways, go with A". Earlier the same day: "we still do the ring world even zoomed out. thats
+  fine, but we should make it so that 512sq worlds a wrapped at both sides." The strip stays a ring. Plan:
+  design/wrap-both-ways-plan-2026-10-23.md.
 - **Engine lessons 1–3.**
   - One terrain change record, with a dig order applied as one batch.
   - Built walls, floors and doors are new terrain materials, each declaring its water behaviour.
   - Workstations and stores are entities pinned to a cell, with a per-chunk index of points of interest.
   - The bevy ECS holds the colony layer.
 - **Q9.** A Timberborn-style free camera, smooth and antialiased, with today's edge rules.
+- **Colony food (2026-10-22).** Meat is the colony's staple for now: colonists keep their real body and upkeep, hunt,
+  butcher and scavenge carcasses, and fruit is a side food. Farming comes later as the route to ~100 colonists. His
+  words: "do option 1 for now, and farming will be a thing later, yeah". Evidence:
+  `design/7_Research/colonist-food-2026-10-21/budget.md` (fruit feeds 0.6 colonist on the wide world; uneaten carrion
+  16–30). The gather gate becomes unit-free whatever the food (budget §5).
+- **Wall materials, Q3 (2026-10-22).** All three are valid; the player chooses, each with its own advantages and costs.
+  His words: "i think all options are valid building materials. choosing what to build out of has different
+  advantages and costs. stone is the most durable but takes much longer. wood is maybe the most comfortable, but also
+  costs a lot of the world's ecology (a naive player might fell too many trees and then things go bad). neon door is
+  fine i guess." Stone: most durable, slowest to build. Wood: most comfortable, costs the grove. Packed earth from the
+  dig's spoil: the cheap and quick one, least durable (my reading, not his words, veto-able). Door: the neon panel.
+  The sheet's three wall looks stay interim until the art pass.
+- **Colonist placeholder look, Q4 (2026-10-22).** Block-out C (suit and pack) for now, interim only: "tbh i dont
+  especially like any of them lol. C was okay i guess..". The real colonist look still needs a design pass.
+- **Colonists arrive on a live world (2026-10-22, direction, not canon).** "i dont think colonists can come in on a
+  fresh world with only founders. that doesnt quite fit them discovering a live world." His shape: terrarium mode grows
+  a world; "once a world is advanced enough, you get the option to summon colonists"; also starter worlds, your own
+  worlds, and "at any point you could take a saved checkpoint and start colony mode on it". The player is the
+  colonists' AI, "there already kindof observing". The open problem he named: making simulation-accurate worlds
+  without simming a fresh one for 24 h. Relayed to cubarium-50. Consequence here: colony quicks and tests found
+  colonies on a matured checkpoint, not a just-founded world.
+  **2026-10-24:** asked how the player reaches a grown world (a growing screen, starter worlds, or summon unlocking
+  on any grown world), Wrysk: "C was the plan. when we get more settled, we might create some starter worlds." So
+  summoning unlocks once a world passes a readiness check, on any grown or saved world; starter worlds come later.
+- **Meat from hunting, not carrion (2026-10-24, direction).** "i dont love the idea of colonists just collecting
+  carrion... like they shouldnt be eating rotting food... most meat that they eat should really be from hunting (or
+  livestock later on)". This narrows the 10-22 food call above: colonists butcher their own kills, and scavenging
+  carcasses they didn't kill stops being a meat source.
 - **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
   three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
   builds tonight. This plan treats them as three map types, one per world (each asteroid is its own
@@ -80,7 +113,7 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
 | CONTRACT | Opus, effort xhigh | COLONIST-BODY merged; PATH-EXPORT before its route step | test-author (§3.1); C1 on colony, sim, fauna; labd quick: a haul and a cell op through the flush |
 | MAT-BUILT | Opus high | none (physics knobs after §8 Q3) | test-author: water, rooting, passage-class flips; look sheet for §8 Q3 |
 | FLORA-TAKE | Codex high | none; merges after CONTRACT and fills its flora-flows stub | test-author: fell, take, excavate and return conserve; flora nextest |
-| UI-SHELL | Opus high (new UI) | §8 Q2; CONTRACT checkpoint 1 | headless shots; drag payload against CONTRACT's fixtures |
+| UI-SHELL (superseded: ORDERS-BRUSH + ORDERS-UI-SHELL, see §713 row) | Opus high (new UI) | §8 Q2; CONTRACT checkpoint 1 | headless shots; drag payload against CONTRACT's fixtures |
 | MARKS | renderer-worker (Opus high) | CONTRACT checkpoint 1; merges after the particle core and CONTRACT | 0 px with no marks; frame time; stills |
 | NOTICES | Codex high | none | test-author on hand-built watch rows |
 | DOOR-ROUTE | Opus high | PATH-EXPORT, MAT-BUILT, COLONIST-BODY | test-author: routes and motion through a door, on warm caches |
@@ -387,6 +420,7 @@ SESSION-COLONY → UI-LIVE.
    `{"colony": {"op": "designate", "kind": …, "box": {"x": [x0, len], "y": [y0, y1], "z": [z0, z1]},
    "layer": "top" | "slice", "face": [nx, ny, nz]}}`.
    - x is a canonical wrapped interval, a start and a length, so a box across the seam is one box.
+   - WRAP-APP (2026-10-23): z is now `[z0, len]` like x on every world (it crosses its seam only on a torus); the fixtures are regenerated.
    - The bounds are inclusive.
    - The layer is explicit: the top face under the box, or a slice at the picked height.
    - The face normal says where a build goes when it is placed on a face.
@@ -689,7 +723,7 @@ change any look.
 | **CONTRACT** | Opus, effort xhigh | §3.1 | §3.1 |
 | **MAT-BUILT** | Opus high | **Terrain:** `voxel/material.rs` (`Wall` = 4, `Door` = 5, both solid; a `passage()` class; `[world.materials.wall]` and `[world.materials.door]`; every match arm across the crates); `voxel/edit_log.rs` (a flip is a passage-class change); `voxel/water.rs` (each material's water rule); `voxel/snapshot.rs:61` (`SCHEMA` 28). **Plants:** the establishment paths (`flora/step.rs`, `flora/seeds.rs`, `flora/groundcover_spread.rs`, `flora/cover.rs`): nothing roots on a wall or a door. Not `flora/lib.rs`, which is FLORA-TAKE's. **Renderer palette:** `gpu/palette.rs`, the bricks and mesh material tables, `crates/cubarium/src/voxel/present.rs`. **Names:** `session/lib.rs:105`; console `m` names (`session/console.rs:470-480`); `game/README.md` codes. **Never:** the generator never places either material | **Tests** (test-author): water conserved through set-material to and from each; nothing establishes on either; Air→Door and Door→Wall move the solid version; a door stops water and a body. **First checkpoint:** a sheet of three interim wall looks and three door looks for §8 Q3, built in a headless free-camera test scene (`art/gen/runs/mat-built-2026-10-22/wall-looks.png`). **Physics knobs:** interim values until Q3, and a knob change after it, with no new schema |
 | **FLORA-TAKE** | Codex high | `flora/lib.rs`: the `colony_*_out` and `colony_*_in` ledger flows; `book_to_colony(Taken)`; `fell_stand(id) -> Felled { wood, litter, dead_wood }`, split by knob fractions; `excavate(site) -> DugParcel` (stands, litter, dead wood, carrion, film, mineral and seed banks, booked `colony_*_out`); `expose(sites)` (ground entries with no mineral); `return_from_colony(site, parcel)` through `deposit_recycled`, with the seeds by a knob that §8 Q6 sets. `flora/edit.rs`; `flora/snapshot.rs` (`SCHEMA` 45); registry rows. **At its merge, after CONTRACT:** fills `flows::flora` in `sim/staged.rs` | **Tests** (test-author): a fell's three parts sum to the stand; a wet face with seeds and carrion, excavated and returned, conserves each component and adds no mineral; a refused return keeps the parcel; after `excavate` the plants' prune books nothing more for that site (pattern: `crates/cubarium-voxel-flora/tests/harvest_export.rs`). **Run:** `cargo nextest run -p cubarium-voxel-flora` once |
-| **UI-SHELL** | Opus high (new UI) | **New:** `game/ui/colony/` (`colony_hud.tscn` and `.gd`: tool bar, colonist bar, patch panel, blocked chips; neon components as they are). **Edits:** `game/main.gd` (colony mode, `cell_clicked`), `game/world/world_view.gd` (a tool consumes its clicks before inspect and pan and turns left drag into CONTRACT's box payload; no tool, it pans as now; Esc or right click drops the tool; an off-world drag cancels). **Tests:** CONTRACT's `game/tests/colony_fixtures/*.json` (from its checkpoint 1); `game/tests/colony_hud_shots.gd` | **Shots:** headless, `scripts/hidden.sh godot … --script res://tests/colony_hud_shots.gd`, on the fixtures. **Test:** a gdscript check that drags, including one across the seam and one on an elevated face, yield the fixtures' payloads. **For Wrysk:** layout only; any look the kit lacks is named as interim |
+| **UI-SHELL** (SUPERSEDED 2026-10-22: Wrysk replaced the tool bar and box drags in the orders thread; now ORDERS-BRUSH + ORDERS-UI-SHELL, brief `/home/wrysk/.claude/jobs/56b379dc/tmp/brief-orders-ui.md`) | Opus high (new UI) | **New:** `game/ui/colony/` (`colony_hud.tscn` and `.gd`: tool bar, colonist bar, patch panel, blocked chips; neon components as they are). **Edits:** `game/main.gd` (colony mode, `cell_clicked`), `game/world/world_view.gd` (a tool consumes its clicks before inspect and pan and turns left drag into CONTRACT's box payload; no tool, it pans as now; Esc or right click drops the tool; an off-world drag cancels). **Tests:** CONTRACT's `game/tests/colony_fixtures/*.json` (from its checkpoint 1); `game/tests/colony_hud_shots.gd` | **Shots:** headless, `scripts/hidden.sh godot … --script res://tests/colony_hud_shots.gd`, on the fixtures. **Test:** a gdscript check that drags, including one across the seam and one on an elevated face, yield the fixtures' payloads. **For Wrysk:** layout only; any look the kit lacks is named as interim |
 | **MARKS** | renderer-worker | **Renderer:** new `crates/cubarium-gpu/src/wgpu_backend/render_core/marks.rs` and `shaders/rcore_marks.wgsl` (tinted cell tops and outlines, translucent ghost cells, small interim boxes for items and buildings; depth-tested against the mesh at MSAA 4×); one entry in `render_core.rs`'s pass order. **Plumbing:** `gpu/hosted.rs` (the post carries the sim's latest `ColonyMarks`); `gpu/snapshot.rs` (the snapshot holds it; terrain bricks untouched); `crates/cubarium-godot/src/renderer.rs` (`free_set_preview`) | **Kernels:** ≤ 160×90 first. **Parity:** with no marks, 0 px differ. **Marks:** skipped snapshots show the newest version; a blueprint's ghost is gone in the frame after its wall commits. **Cost:** frame time with 500 marks at normal and far zoom. **For Wrysk:** a stills sheet, interim look. **Merge:** rebased after the particle core and CONTRACT |
 | **NOTICES** | Codex high | **New:** `session/watch.rs`, sampling the published snapshot each sim minute per watched box: lineage sightings and plant stocks by species, in a 3-h ring. **Edits:** `session/session.rs` (`query("patch", {box})`: stock now, change over 1 h, other eaters seen; notice rules → `Notice::say("colony", …)`). **Watched boxes:** Godot's patch selections and the store's surroundings; designation boxes from CONTRACT's query once SESSION-COLONY lands | **Tests** (test-author) on hand-built rows: "absent for 2 h where it was seen most hours", "stock below a third of an hour ago", one notice per event, no repeat. **Wording:** interim |
 
@@ -783,7 +817,7 @@ night if all three land then. A later layout change means founding them again, a
 | Package | Lane | Starts | Note |
 | --- | --- | --- | --- |
 | **SC2-GEN** | Opus high | after SC2-STUDY; tuning after §8 Q5 | **Three map types**, chosen per world (central massif, crater round a lake, tilted plateau), promoted from the study flag to a world option. Each is built and tuned at 256² first, then at 512². Several smaller springs feed a river and lake system (roadmap §8, water on big maps). The colony picks its site on whichever type the world has. If he later narrows the set, a type drops without reworking the others. The massif and the crater need UNWRAP before their 512² tuning |
-| **UNWRAP** | Opus, effort xhigh for its core; then per layer | after P1; before SC2-GEN tunes the massif and the crater at 512² | **The finding** (SC2-STUDY, fb652cf0 on `sc2-study`, the `MapKind` note in `crates/cubarium-voxel/src/terrarium.rs`): square maps still wrap in x, so the massif's and the crater's east and west edges are joined and their terrain doesn't match across that line. The plateau is today's ring on a square, so it matches. **The package:** bounded x edges as a world option (the strip keeps its ring), through water (exchange, pipes, spill and fall paths), fauna (routes and L0, motion, senses, scent, flight), flora (spread, seeds, sky cones, light), the renderer's ring laps and the free camera's picks, and the colony's steering. **Size:** a rough grep (`rem_euclid`, `wrap_x`, `wraps`) finds wrap handling on about 640 lines in about 175 files: voxel 129 lines in 17 files, fauna 286/80, flora 30/11, renderer 55/22, app 99/32, sim 29/6, session 12/3, rules 4/2, colony 3/1. That is about 3 worker-days, as four packages: UNWRAP-CORE (indexing and water; Opus xhigh), UNWRAP-FAUNA (Opus high), UNWRAP-FLORA (Codex high) and UNWRAP-RENDER (renderer-worker) |
+| **UNWRAP** *(superseded 2026-10-23 by WRAP-BOTH: Wrysk chose square worlds that wrap both ways, "yeah wrap both ways, go with A"; see design/wrap-both-ways-plan-2026-10-23.md)* | Opus, effort xhigh for its core; then per layer | after P1; before SC2-GEN tunes the massif and the crater at 512² | **The finding** (SC2-STUDY, fb652cf0 on `sc2-study`, the `MapKind` note in `crates/cubarium-voxel/src/terrarium.rs`): square maps still wrap in x, so the massif's and the crater's east and west edges are joined and their terrain doesn't match across that line. The plateau is today's ring on a square, so it matches. **The package:** bounded x edges as a world option (the strip keeps its ring), through water (exchange, pipes, spill and fall paths), fauna (routes and L0, motion, senses, scent, flight), flora (spread, seeds, sky cones, light), the renderer's ring laps and the free camera's picks, and the colony's steering. **Size:** a rough grep (`rem_euclid`, `wrap_x`, `wraps`) finds wrap handling on about 640 lines in about 175 files: voxel 129 lines in 17 files, fauna 286/80, flora 30/11, renderer 55/22, app 99/32, sim 29/6, session 12/3, rules 4/2, colony 3/1. That is about 3 worker-days, as four packages: UNWRAP-CORE (indexing and water; Opus xhigh), UNWRAP-FAUNA (Opus high), UNWRAP-FLORA (Codex high) and UNWRAP-RENDER (renderer-worker) |
 | **S8-QUERY** | Opus, effort xhigh | after PATH-EXPORT | L1/L2 queries for unbounded trips (pathfinding plan §0, S8). Colonists' long trips on 512² need it |
 | **SC1-REST** | Opus high | Friday | Local scent graph, root boxes and litter graph on a dig (`fauna/scent.rs`, flora). Off P1's colony files. Merges before P4 |
 | **FOUND-512** | Opus medium | after LIVE-512's read | Founding takes 207–248 s at 512² (`…/readout/cost-512.txt` header); profile it and cut the largest phase (placing 56 s, lake rest 52 s) |

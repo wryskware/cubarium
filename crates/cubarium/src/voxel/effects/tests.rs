@@ -8,7 +8,7 @@ use cubarium_voxel_fauna::{
 };
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species as Plant};
 
-fn fixture() -> (World, Flora, Fauna, u64) {
+pub(super) fn fixture() -> (World, Flora, Fauna, u64) {
     let mut world = World::empty(Config {
         width: 8,
         height: 8,
@@ -36,7 +36,7 @@ fn fixture() -> (World, Flora, Fauna, u64) {
     let id = fauna.view().animals[0].id;
     (world, flora, fauna, id)
 }
-fn enabled() -> Effects {
+pub(super) fn enabled() -> Effects {
     Effects::new(
         ParticleConfig {
             on: true,
@@ -48,7 +48,7 @@ fn enabled() -> Effects {
         2.0,
     )
 }
-fn event(tick: u64, biter: u64) -> ColonyEvent {
+pub(super) fn event(tick: u64, biter: u64) -> ColonyEvent {
     ColonyEvent::Deterred {
         tick,
         colony: 100,
@@ -56,13 +56,13 @@ fn event(tick: u64, biter: u64) -> ColonyEvent {
         factor: 0.5,
     }
 }
-fn observe(fx: &mut Effects, w: &World, f: &Flora, a: &Fauna, tick: u64, events: &[ColonyEvent]) {
+pub(super) fn observe(fx: &mut Effects, w: &World, f: &Flora, a: &Fauna, tick: u64, events: &[ColonyEvent]) {
     let mut fauna = a.view();
     fauna.tick = tick;
     fauna.colony_events = events;
     fx.observe(&w.view(), f.view(), fauna, Some(1));
 }
-fn emitters(fx: &mut Effects, now: f64) -> Vec<Emitter> {
+pub(super) fn emitters(fx: &mut Effects, now: f64) -> Vec<Emitter> {
     fx.frame(now).packet().emitters.to_vec()
 }
 
@@ -228,7 +228,7 @@ fn fx_feed_weights_are_analytic_and_pause_holds_in_both_directions() {
 }
 
 /// A real crowned host with larvae and an anchored colony, without advancing the sim.
-fn ground_fixture() -> (World, Flora, Fauna) {
+pub(super) fn ground_fixture() -> (World, Flora, Fauna) {
     let mut w = World::empty(Config {
         width: 16,
         height: 48,

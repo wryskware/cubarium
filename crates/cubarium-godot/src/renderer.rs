@@ -4,9 +4,14 @@
 //! and a presenter thread of its own, and Godot takes the newest frame when it likes.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, StillLighting};
+use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedFrame, HostedOptions, StillLighting};
 use cubarium::voxel::figure::{FigureMotion, Movement};
+use cubarium::voxel::effects::ParticleLevel;
+use cubarium_gpu::handoff::{FrameHandoff, Show};
+use cubarium_gpu::handoff_pool::HandoffPool;
+use cubarium_gpu::handoff_vk::{GodotDevice, Probe};
 use godot::classes::RenderingServer;
 use godot::prelude::*;
 
@@ -14,6 +19,64 @@ use crate::CubariumSession;
 
 /// How far a highlighted animal leans toward white: the mesh view's overlay (white at 0.4).
 const HIGHLIGHT_MIX: f32 = 0.4;
+
+/// A byte buffer slot for [`FrameBridge`]: [`PackedByteArray`] in the extension, [`Vec<u8>`] in
+/// unit tests without the Godot runtime.
+trait ByteSlot: Default {
+    fn len(&self) -> usize;
+    fn resize(&mut self, len: usize);
+    fn as_slice(&self) -> &[u8];
+    fn as_mut_slice(&mut self) -> &mut [u8];
+}
+
+impl ByteSlot for PackedByteArray {
+    fn len(&self) -> usize {
+        PackedByteArray::len(self)
+    }
+    fn resize(&mut self, len: usize) {
+        PackedByteArray::resize(self, len);
+    }
+    fn as_slice(&self) -> &[u8] {
+        PackedByteArray::as_slice(self)
+    }
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        PackedByteArray::as_mut_slice(self)
+    }
+}
+
+/// S1 BRIDGE-REUSE: two reused byte slots so `WorldRenderer::take_frame` copies each frame on the
+/// main thread (`PackedByteArray` is `!Send`/`!Sync` in gdext without `unsafe`) into the slot the
+/// view's reused `Image` is not holding. When `WorldView._take_frame` calls `_image.set_data` on
+/// frame `n`, `_image` drops its CoW reference to slot `(n - 1) & 1`, leaving that slot with
+/// `refcount == 1` so frame `n + 1`'s `as_mut_slice` writes in-place with no 33 MB allocation or
+/// page faults and without mutating the buffer currently inside `_image`.
+#[derive(Default)]
+struct FrameBridge<B = PackedByteArray> {
+    slots: [B; 2],
+    next: usize,
+    resizes: u64,
+    in_place: u64,
+}
+
+impl<B: ByteSlot + Clone> FrameBridge<B> {
+    fn write(&mut self, src: &[u8]) -> B {
+        let i = self.next & 1;
+        self.next = self.next.wrapping_add(1);
+        let slot = &mut self.slots[i];
+        let resized = slot.len() != src.len();
+        if resized {
+            slot.resize(src.len());
+            self.resizes += 1;
+        }
+        let before = slot.as_slice().as_ptr();
+        let dst = slot.as_mut_slice();
+        if !resized && !src.is_empty() && dst.as_ptr() == before {
+            self.in_place += 1;
+        }
+        dst.copy_from_slice(src);
+        slot.clone()
+    }
+}
 
 /// The world's renderer for one view. `start` it, then `attach` a session or
 /// `show_candidate` one of its candidates, and `take_frame` each frame.
@@ -23,6 +86,13 @@ pub struct WorldRenderer {
     hosted: Option<Hosted>,
     /// The session this renderer is hooked into, so `detach` and a drop unhook it.
     attached: Option<Gd<CubariumSession>>,
+    /// FRAME-HANDOFF: the shared slots frames come in instead of bytes ([`Self::handoff_enable`]),
+    /// and the negative control that gives each slot back the moment it is taken (before
+    /// Godot's GPU copied it: the verify mode should see torn frames).
+    handoff: Option<Arc<HandoffPool>>,
+    early_release: bool,
+    bridge: FrameBridge,
+    test_frame: Option<HostedFrame>,
 }
 
 #[godot_api]
@@ -121,16 +191,64 @@ impl WorldRenderer {
     }
 
     /// The newest frame since the last take: `rgba` (the raster, sRGB RGBA8 bytes for
-    /// `Image.create_from_data`), `width`, `height`, `view_x` (the raster columns it is
-    /// turned round the ring), `tick`, `generation`, `lighting_ready` (the final lighting,
-    /// eased in), `settled` (a still world: nothing more is coming); or null.
+    /// `Image.create_from_data` / `Image.set_data`), `width`, `height`, `view_x` (the raster
+    /// columns it is turned round the ring), `tick`, `generation`, `lighting_ready` (the final
+    /// lighting, eased in), `settled` (a still world: nothing more is coming); or null.
+    ///
+    /// FRAME-HANDOFF: a frame handed over in a shared slot has `slot`, `slot_gen` and
+    /// `slot_serial` instead of `rgba` (`rgba` as well while the handoff checks or verifies):
+    /// the caller copies that slot of that generation into its texture this frame and calls
+    /// `handoff_release` once that frame has finished on its GPU.
     #[func]
-    fn take_frame(&self) -> Variant {
-        let Some(h) = &self.hosted else { return Variant::nil() };
-        let Some(frame) = h.take_frame() else { return Variant::nil() };
-        let bytes = PackedByteArray::from(frame.rgba.as_slice());
+    fn take_frame(&mut self) -> Variant {
+        let mut frame = if let Some(h) = &self.hosted {
+            let Some(f) = h.take_frame() else { return Variant::nil() };
+            f
+        } else if let Some(f) = self.test_frame.take() {
+            f
+        } else {
+            return Variant::nil();
+        };
         let mut d = VarDictionary::new();
-        d.set("rgba", &bytes.to_variant());
+        if let Some(t) = frame.handoff.take()
+            && let Some(p) = &self.handoff
+            && t.show() == Show::Shown
+        {
+            // The slot is acquired on Godot's queue before the view records its copy (this is
+            // Godot's render thread under the "safe" thread model, checked again here: the
+            // acquire is submitted only from it). If it cannot be, or the handoff is off (a
+            // failed self-check, a failure the view reported), nothing is acquired: the slot
+            // goes straight back and the frame comes as bytes (a self-check frame has them)
+            // or not at all.
+            let on_render_thread = RenderingServer::singleton().is_on_render_thread();
+            if !on_render_thread {
+                p.disable("a frame was taken off Godot's render thread");
+            }
+            if on_render_thread && p.acquire(t.generation, t.slot, t.serial) {
+                d.set("slot", t.slot as i64);
+                d.set("slot_gen", t.generation as i64);
+                d.set("slot_serial", t.serial as i64);
+                // A self-check frame: shown from its bytes, the slot compared with them.
+                d.set("check", p.checking() && !frame.rgba.is_empty());
+                if self.early_release {
+                    p.release(t.generation, t.slot, t.serial);
+                }
+            } else {
+                p.release(t.generation, t.slot, t.serial);
+            }
+        }
+        if frame.rgba.is_empty() && !d.contains_key("slot") {
+            // Neither a slot to copy nor bytes (a slot refused): no frame this time.
+            if let Some(h) = &self.hosted {
+                h.recycle(frame);
+            }
+            return Variant::nil();
+        }
+        if !frame.rgba.is_empty() {
+            // The CPU way's bytes go through the bridge's two reused Godot byte slots.
+            let bytes = self.bridge.write(frame.rgba.as_slice());
+            d.set("rgba", &bytes.to_variant());
+        }
         d.set("width", &(frame.width as i64).to_variant());
         d.set("height", &(frame.height as i64).to_variant());
         d.set("view_x", &(frame.view_x as i64).to_variant());
@@ -143,8 +261,34 @@ impl WorldRenderer {
         d.set("lighting_ready", frame.lighting_ready);
         d.set("settled", frame.settled);
         d.set("free", frame.free);
-        h.recycle(frame);
+        if let Some(h) = &self.hosted {
+            h.recycle(frame);
+        }
         d.to_variant()
+    }
+
+    /// Stage one synthetic frame for a headless test; the next `take_frame` hands it through
+    /// the double-buffered bridge just as a GPU frame is handed out.
+    #[func]
+    fn stage_test_frame(&mut self, width: i64, height: i64, rgba: PackedByteArray, generation: i64, tick: i64) {
+        let w = width.max(1) as u32;
+        let h = height.max(1) as u32;
+        self.test_frame = Some(HostedFrame {
+            rgba: rgba.to_vec(),
+            width: w,
+            height: h,
+            s: 1,
+            rise: 1,
+            base_s: 1,
+            base_rise: 1,
+            ring_width: w,
+            full_height: h,
+            lighting_ready: true,
+            settled: true,
+            tick: tick.max(0) as u64,
+            generation: generation.max(0) as u64,
+            ..HostedFrame::default()
+        });
     }
 
     /// Turn the picture round the ring by `x` raster columns (whole pixels).
@@ -177,6 +321,14 @@ impl WorldRenderer {
     #[func]
     fn free_on(&self) -> bool {
         self.hosted.as_ref().is_some_and(|h| h.free_on())
+    }
+
+    /// Whether the world shown is drawn through the free camera only (a torus world, WRAP-APP):
+    /// it opens in the free camera, `set_free(false)` does nothing, and the app hides the
+    /// fixed view's toggle.
+    #[func]
+    fn free_only(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_only())
     }
 
     /// Frame the free camera from today's view again.
@@ -341,7 +493,8 @@ impl WorldRenderer {
     }
 
     /// What the cursor is over (the newest frame's pick, a frame behind the cursor): `at`
-    /// (Vector2i), `animal` (−1 for none), `sky`, and over a surface `cell` (Vector3i, voxels),
+    /// (Vector2i), `animal` (−1 for none), `stand` (the plant stand id whose drawn cell is
+    /// under it, −1 for none: PICK-STAND), `sky`, and over a surface `cell` (Vector3i, voxels),
     /// `face` (0 −z front, 1 +y top, 2 +z back, 3 −x, 4 +x, 5 −y bottom), `kind` (1 terrain,
     /// 2 a stamped plant or animal cell), `material`, `depth` (voxels); {} before a pick.
     #[func]
@@ -350,6 +503,7 @@ impl WorldRenderer {
         let Some(p) = self.hosted.as_ref().and_then(|h| h.free_pick()) else { return d };
         d.set("at", Vector2i::new(p.at.0 as i32, p.at.1 as i32));
         d.set("animal", p.animal.map_or(-1, |id| id as i64));
+        d.set("stand", p.stand.map_or(-1, |id| id as i64));
         d.set("sky", p.hit.is_none());
         if let Some(h) = p.hit {
             d.set("cell", Vector3i::new(h.cell[0] as i32, h.cell[1] as i32, h.cell[2] as i32));
@@ -375,6 +529,9 @@ impl WorldRenderer {
         d.set("zoom", f64::from(c.zoom));
         d.set("perspective", matches!(c.projection, Projection::Perspective { .. }));
         d.set("slice", c.slice.map_or(-1, i64::from));
+        if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
+            d.set("drawn_zoom", f64::from(shown.zoom));
+        }
         d
     }
 
@@ -386,6 +543,24 @@ impl WorldRenderer {
             .ok()
             .and_then(|id| self.hosted.as_ref()?.free_animal_screen(id))
             .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
+    }
+
+    /// Where world point `p` (voxels) is in the free camera's newest frame, picture pixels;
+    /// (−1, −1) behind the camera or before its first frame.
+    #[func]
+    fn free_world_screen(&self, p: Vector3) -> Vector2 {
+        self.hosted
+            .as_ref()
+            .and_then(|h| h.free_world_screen([p.x, p.y, p.z]))
+            .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
+    }
+
+    /// Move the free camera's focus to `p` (voxels), keeping yaw, pitch and zoom.
+    #[func]
+    fn free_set_focus(&self, p: Vector3) {
+        if let Some(h) = &self.hosted {
+            h.free_set_focus([p.x, p.y, p.z]);
+        }
     }
 
     /// Draw animal `id` highlighted (−1: none).
@@ -416,6 +591,52 @@ impl WorldRenderer {
             h.set_figure_motion(m);
         }
         GString::new()
+    }
+
+    /// The Settings tab's "Particle effects": `level` "off", "low", "medium" or "high", from
+    /// the renderer's next frame on, in this world and every one after, over the config's
+    /// `[particles]`. Kinds it turns off fade out, kinds it turns on ease in. Returns "" or
+    /// why not.
+    #[func]
+    fn set_particle_level(&self, level: GString) -> GString {
+        let name = level.to_string();
+        let Some(level) = ParticleLevel::parse(&name) else {
+            return GString::from(format!("unknown particle level {name:?}; valid values: off, low, medium, high").as_str());
+        };
+        let Some(h) = &self.hosted else { return GString::from("the renderer has not started") };
+        h.set_particle_level(level);
+        GString::new()
+    }
+
+    /// The particle level in force: the viewer's, else what the config's `[particles]` read
+    /// as; "" before the renderer starts.
+    #[func]
+    fn particle_level(&self) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.particle_level().name()))
+    }
+
+    /// Fine-model trial in the free camera; the Settings checkbox.
+    #[func]
+    fn set_fine_enabled(&self, enabled: bool) {
+        if let Some(h) = &self.hosted { h.set_fine_enabled(enabled); }
+    }
+
+    #[func]
+    fn fine_enabled(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.fine_enabled())
+    }
+
+    /// The fine models' detail, "normal" or "fine" (a fine voxel's size on screen in
+    /// 1080-row pixels); the Settings choice. Anything else is ignored.
+    #[func]
+    fn set_fine_detail(&self, detail: GString) {
+        let Some(d) = cubarium::voxel::FineDetail::from_name(&detail.to_string()) else { return };
+        if let Some(h) = &self.hosted { h.set_fine_detail(d); }
+    }
+
+    #[func]
+    fn fine_detail(&self) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_detail().name()))
     }
 
     /// The animals' live settings: `models` (false: stamped animals, which they do not
@@ -491,8 +712,184 @@ impl WorldRenderer {
             d.set("free_uploads", s.free_uploads as i64);
             d.set("free_latency_ms", s.free_latency_ms);
             d.set("free_uploads_owed", s.free_uploads_owed as i64);
+            d.set("rtx_wall_ms", s.rtx_wall_ms);
+            d.set("rtx_builds", s.rtx_builds as i64);
+            d.set("rtx_slots_written", s.rtx_slots_written as i64);
+            d.set("rtx_blas_built", s.rtx_blas_built as i64);
+            d.set("rtx_instances", s.rtx_instances as i64);
+            d.set("rtx_slots_total", s.rtx_slots_total as i64);
+            // APP-PERF-AB: cumulative GPU ms per pass and their sample counts.
+            for (name, ms) in cubarium::sink::gpu::voxel::hosted::PASS_NAMES.iter().zip(s.passes) {
+                d.set(format!("pass_{name}_ms").as_str(), ms);
+            }
+            d.set("pass_fixed_n", s.pass_fixed_n as i64);
+            d.set("pass_free_n", s.pass_free_n as i64);
+            d.set("free_water_listed", s.free_water_listed as i64);
+            d.set("free_water_tiles", s.free_water_tiles as i64);
+            if let Some(wd) = s.walk_diag {
+                d.set("walk_steps_mean", wd.mean_steps);
+                d.set("walk_steps_p50", i64::from(wd.p50_steps));
+                d.set("walk_steps_p95", i64::from(wd.p95_steps));
+                d.set("walk_steps_p99", i64::from(wd.p99_steps));
+                d.set("walk_empty_prefix_mean", wd.mean_empty_prefix);
+                d.set("walk_unskipped_steps_mean", wd.unskipped_mean_steps);
+                d.set("walk_unskipped_steps_p99", i64::from(wd.unskipped_p99_steps));
+            }
+            d.set("handoff_frames", s.handoff_frames as i64);
+        }
+        if let Some(p) = &self.handoff {
+            let hs = p.stats();
+            d.set("handoff_gpu_frames", hs.gpu_frames as i64);
+            d.set("handoff_cpu_frames", hs.cpu_frames as i64);
+            d.set("handoff_full", hs.full as i64);
+            d.set("handoff_generations", hs.generations as i64);
+            d.set("handoff_checked", hs.checked as i64);
+        }
+        d.set("bridge_resizes", self.bridge.resizes as i64);
+        d.set("bridge_in_place", self.bridge.in_place as i64);
+        d
+    }
+
+    // --- FRAME-HANDOFF: frames into a texture Godot draws, without the CPU ----------------
+
+    /// Hand frames over in images shared with Godot's GPU device: `instance`, `physical`,
+    /// `device`, `queue` and `family` are its main RenderingDevice's `get_driver_resource`
+    /// handles (TOPMOST_OBJECT, PHYSICAL_DEVICE, LOGICAL_DEVICE, COMMAND_QUEUE, QUEUE_FAMILY)
+    /// and nothing else, asked on Godot's render thread; `verify` reads every frame back as
+    /// well (to compare); `check_frames` the self-check's frames; `early` is the negative
+    /// control (each slot given back as it is taken). Returns "" or why not (then frames keep
+    /// coming as bytes).
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn handoff_enable(&mut self, instance: i64, physical: i64, device: i64, queue: i64, family: i64, verify: bool, check_frames: i64, early: bool) -> GString {
+        let Some(h) = &self.hosted else { return GString::from("the renderer has not started") };
+        if !RenderingServer::singleton().is_on_render_thread() {
+            return GString::from("Godot renders on a thread of its own");
+        }
+        let godot = match GodotDevice::from_godot(instance as u64, physical as u64, device as u64, queue as u64, family as u64) {
+            Ok(g) => g,
+            Err(e) => return GString::from(format!("{e:#}").as_str()),
+        };
+        let slots = std::env::var("CUBARIUM_FRAME_HANDOFF_SLOTS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(cubarium_gpu::handoff_pool::SLOTS);
+        match HandoffPool::new(godot, slots, verify, check_frames.max(0) as u64) {
+            Ok(pool) => {
+                let as_handoff: Arc<dyn FrameHandoff> = pool.clone();
+                h.set_handoff(Some(as_handoff));
+                self.handoff = Some(pool);
+                self.early_release = early;
+                GString::new()
+            }
+            Err(e) => GString::from(format!("{e:#}").as_str()),
+        }
+    }
+
+    /// What the handoff found on Godot's device (`godot_*`) and, once a frame opened it, ours
+    /// (`ours_*`): `name`, `api`, `memory_fd_listed`/`_enabled`, `semaphore_fd_listed`/
+    /// `_enabled`, `timeline_enabled`, `exportable`, `importable`, `uuid` (device, driver); and
+    /// `same_gpu`.
+    #[func]
+    fn handoff_probe(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(p) = &self.handoff else { return d };
+        let put = |d: &mut VarDictionary, k: &str, p: &Probe| {
+            d.set(format!("{k}_name").as_str(), &GString::from(p.name.as_str()));
+            d.set(format!("{k}_api").as_str(), &GString::from(p.api.as_str()));
+            d.set(format!("{k}_memory_fd_listed").as_str(), p.memory_fd_listed);
+            d.set(format!("{k}_memory_fd_enabled").as_str(), p.memory_fd_enabled);
+            d.set(format!("{k}_semaphore_fd_listed").as_str(), p.semaphore_fd_listed);
+            d.set(format!("{k}_semaphore_fd_enabled").as_str(), p.semaphore_fd_enabled);
+            d.set(format!("{k}_timeline_enabled").as_str(), p.timeline_enabled);
+            d.set(format!("{k}_exportable").as_str(), p.exportable);
+            d.set(format!("{k}_importable").as_str(), p.importable);
+            let uuid = p.ids.map_or_else(String::new, |i| format!("{:02x?} {:02x?}", i.device_uuid, i.driver_uuid));
+            d.set(format!("{k}_uuid").as_str(), &GString::from(uuid.as_str()));
+            let family = |f: Option<u32>| f.map_or(-1, i64::from);
+            d.set(format!("{k}_queue_family").as_str(), family(p.queue_family));
+            d.set(format!("{k}_transfer_family").as_str(), family(p.transfer_family));
+        };
+        put(&mut d, "godot", p.godot_probe());
+        if let Some(ours) = p.our_probe() {
+            put(&mut d, "ours", &ours);
+            d.set("same_gpu", cubarium_gpu::handoff_vk::same_gpu(&ours, p.godot_probe()));
         }
         d
+    }
+
+    /// The handoff's turn on Godot's main thread, each frame before `take_frame`: `import_gen`,
+    /// `width`, `height` and `images` (Godot-side VkImages to wrap with
+    /// `texture_create_from_extension`, clear and copy from once, then `handoff_armed` when
+    /// that frame finished on the GPU); `retire` (generations whose textures to free now, then
+    /// `handoff_forget` each once a later frame finished); `failed` (said once); or {}.
+    #[func]
+    fn handoff_service(&mut self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(p) = &self.handoff else { return d };
+        let s = p.service(godot::classes::Engine::singleton().get_process_frames());
+        if let Some((id, size, images)) = s.import {
+            d.set("import_gen", id as i64);
+            d.set("width", size.0 as i64);
+            d.set("height", size.1 as i64);
+            let images: Vec<i64> = images.into_iter().map(|i| i as i64).collect();
+            d.set("images", &PackedInt64Array::from(images.as_slice()));
+        }
+        if !s.retire.is_empty() {
+            let gens: Vec<i64> = s.retire.into_iter().map(|g| g as i64).collect();
+            d.set("retire", &PackedInt64Array::from(gens.as_slice()));
+        }
+        if let Some(f) = s.failed {
+            d.set("failed", &GString::from(f.as_str()));
+        }
+        d
+    }
+
+    /// Generation `generation` is wrapped and its arming frame finished on Godot's GPU (`ok`),
+    /// or Godot could not wrap it (the handoff turns off).
+    #[func]
+    fn handoff_armed(&self, generation: i64, ok: bool) {
+        if let Some(p) = &self.handoff {
+            p.armed(generation as u64, ok);
+        }
+    }
+
+    /// The Godot frame that copied `slot` of `generation` for `serial` finished on its GPU.
+    #[func]
+    fn handoff_release(&self, generation: i64, slot: i64, serial: i64) -> bool {
+        let (Some(p), Ok(slot)) = (&self.handoff, usize::try_from(slot)) else { return false };
+        p.release(generation as u64, slot, serial as u64)
+    }
+
+    /// Generation `generation`'s textures are freed and a later frame finished on Godot's GPU.
+    #[func]
+    fn handoff_forget(&self, generation: i64) {
+        if let Some(p) = &self.handoff {
+            p.forget(generation as u64);
+        }
+    }
+
+    /// The view compared a self-check frame's slot with its bytes: the same, or not (then the
+    /// handoff turns off and frames come as bytes).
+    #[func]
+    fn handoff_checked(&self, same: bool) {
+        if let Some(p) = &self.handoff {
+            p.checked(same);
+        }
+    }
+
+    /// Turn the handoff off for good: frames come as bytes from the next one on.
+    #[func]
+    fn handoff_disable(&self, why: GString) {
+        if let Some(p) = &self.handoff {
+            p.disable(&why.to_string());
+        }
+    }
+
+    /// "none" (not asked), "starting", "arming", "checking", "on", or "off: why".
+    #[func]
+    fn handoff_state(&self) -> GString {
+        GString::from(self.handoff.as_ref().map_or_else(|| "none".to_string(), |p| p.state()).as_str())
     }
 
     /// The last thing that went wrong, or "".
@@ -521,5 +918,89 @@ impl WorldRenderer {
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl ByteSlot for Vec<u8> {
+        fn len(&self) -> usize {
+            Vec::len(self)
+        }
+        fn resize(&mut self, len: usize) {
+            Vec::resize(self, len, 0);
+        }
+        fn as_slice(&self) -> &[u8] {
+            Vec::as_slice(self)
+        }
+        fn as_mut_slice(&mut self) -> &mut [u8] {
+            Vec::as_mut_slice(self)
+        }
+    }
+
+    fn pattern(w: usize, h: usize, seed: u8) -> Vec<u8> {
+        (0..w * h * 4).map(|i| seed.wrapping_add((i * 37 + 13) as u8)).collect()
+    }
+
+    #[test]
+    fn bridge_reuses_two_slots_without_mutating_shown_frame() {
+        let mut bridge: FrameBridge<Vec<u8>> = FrameBridge::default();
+        let mut ptrs = [std::ptr::null(); 2];
+        for frame in 0..8u8 {
+            let src = pattern(16, 12, frame);
+            let prev_slot = (frame as usize).wrapping_sub(1) & 1;
+            let prev_snapshot = if frame > 0 { Some(bridge.slots[prev_slot].clone()) } else { None };
+            let out = bridge.write(&src);
+            assert_eq!(out, src, "frame {frame} bytes must match exactly");
+            let slot = (frame as usize) & 1;
+            let ptr = bridge.slots[slot].as_ptr();
+            if frame < 2 {
+                ptrs[slot] = ptr;
+                assert_eq!(bridge.resizes, (frame + 1) as u64);
+                assert_eq!(bridge.in_place, 0);
+            } else {
+                assert_eq!(ptr, ptrs[slot], "slot {slot} must be reused in place on frame {frame}");
+                assert_eq!(bridge.resizes, 2, "no resize after both slots are sized");
+                assert_eq!(bridge.in_place, (frame - 1) as u64);
+            }
+            if let Some(prev) = prev_snapshot {
+                assert_eq!(
+                    bridge.slots[prev_slot], prev,
+                    "writing frame {frame} into slot {slot} must never touch the shown slot {prev_slot}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bridge_resize_reallocates_once_per_slot_and_preserves_bytes() {
+        let mut bridge: FrameBridge<Vec<u8>> = FrameBridge::default();
+        let sizes = [(8, 6, 4u8), (20, 14, 4), (6, 4, 4)];
+        let mut expected_resizes = 0u64;
+        let mut expected_in_place = 0u64;
+        for (phase, &(w, h, count)) in sizes.iter().enumerate() {
+            let mut ptrs = [std::ptr::null(); 2];
+            for i in 0..count {
+                let src = pattern(w, h, (phase as u8) * 31 + i);
+                let out = bridge.write(&src);
+                assert_eq!(out, src, "phase {phase} frame {i} at {w}x{h} must match");
+                let slot = (bridge.next - 1) & 1;
+                if i < 2 {
+                    expected_resizes += 1;
+                    ptrs[slot] = bridge.slots[slot].as_ptr();
+                } else {
+                    expected_in_place += 1;
+                    assert_eq!(
+                        bridge.slots[slot].as_ptr(),
+                        ptrs[slot],
+                        "phase {phase} frame {i} slot {slot} must stay at its resized allocation"
+                    );
+                }
+                assert_eq!(bridge.resizes, expected_resizes);
+                assert_eq!(bridge.in_place, expected_in_place);
+            }
+        }
     }
 }

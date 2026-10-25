@@ -44,7 +44,7 @@ fn main() -> Result<(), String> {
             w.step_with(threads);
         }
         if let Some(path) = get("save=") {
-            std::fs::write(path, w.save()).map_err(|e| format!("{path}: {e}"))?;
+            std::fs::write(path, cubarium_voxel::savefile::compress(&w.save())).map_err(|e| format!("{path}: {e}"))?;
             println!("saved {path} at tick {}", w.view().tick);
         }
         w

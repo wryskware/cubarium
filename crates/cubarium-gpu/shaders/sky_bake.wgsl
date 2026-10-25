@@ -23,7 +23,7 @@ struct Params {
     top: i32,   // the highest solid row, -1 for none
     first: u32, // the first word this dispatch fills
     count: u32, // words this dispatch fills
-    _a: u32,
+    wrapZ: u32, // WRAP-RENDER: 1 on a torus (a sample past the depth wraps; CPU `ray_escapes_torus`)
     _b: u32,
 }
 
@@ -49,8 +49,11 @@ fn escapes(r: u32, x: i32, fy: i32, z: i32) -> bool {
         let o = steps[s.x + k];
         let sy = fy + o.y;
         if (sy >= h) { return true; }
-        let sz = z + o.z;
-        if (sz < 0 || sz >= d) { return true; }
+        var sz = z + o.z;
+        if (sz < 0 || sz >= d) {
+            if (p.wrapZ == 0u) { return true; }
+            sz = ((sz % d) + d) % d;
+        }
         if (sy > p.top) { return true; }
         if (isSolid(x + o.x, u32(sy), u32(sz))) { return false; }
     }

@@ -54,7 +54,8 @@ fn tiny_config(dir: &Path) -> PathBuf {
          [world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
          [world.landform]\npreset = \"default\"\n\
          [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
-         [world.climate]\nopening_min_s = 1.0\n",
+         [world.climate]\nopening_min_s = 1.0\n\
+         [world.founding]\nwater_preroll = \"simulate\" # a mechanism fixture, founded as before FOUNDING-FAST-B\n",
     )
     .unwrap();
     path
@@ -829,7 +830,15 @@ fn every_listed_preset_is_one_a_spec_can_name() {
         ..WorldSpec::default()
     };
     for t in &terrain {
-        with(Some(t), None).sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
+        let mut spec = with(Some(t), None);
+        // A local graph has a physical footprint. Exercise each map at the extent
+        // its picker metadata declares rather than forcing it into the tiny ring.
+        if let Some(size) = table["terrain"].as_array().unwrap().iter()
+            .find(|p| p["name"].as_str() == Some(t.as_str()))
+            .and_then(|p| p["written_for"]["size"].as_array()) {
+            spec.size = Some(std::array::from_fn(|i| size[i].as_u64().unwrap() as u32));
+        }
+        spec.sim_params().unwrap_or_else(|e| panic!("terrain {t}: {e:#}"));
     }
     for c in &climate {
         with(None, Some(c)).sim_params().unwrap_or_else(|e| panic!("climate {c}: {e:#}"));
@@ -897,7 +906,18 @@ fn vitals_rows_cover_every_column_and_live_lineage() {
     let tick = wait(&session, "the steps to a boundary", |st| st.tick == at + to_boundary).tick;
     assert_eq!(tick % VITALS_EVERY, 0);
 
-    let v = session.query("vitals", &json!({})).unwrap();
+    // The loop stores the tick after it sends the boundary's row, but the reader thread files
+    // the row, so a busy machine can show the tick a moment before the row (bounded wait).
+    let boundary = tick as f64 / crate::vitals::VitalsRun::MINUTE as f64;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let v = loop {
+        let v = session.query("vitals", &json!({})).unwrap();
+        let newest = v["animals"].as_array().and_then(|a| a.last()).and_then(|r| r[0].as_f64());
+        if newest == Some(boundary) || Instant::now() >= deadline {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let names = |key: &str| -> Vec<String> {
         v[key].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
     };
@@ -1024,4 +1044,856 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
         }
         assert_eq!(cubarium_voxel_flora::snapshot::encode(back), cubarium_voxel_flora::snapshot::encode(&flora));
     }
+}
+
+#[test]
+fn disk_saves_accept_raw_layers_and_classify_compressed_headers() {
+    use cubarium_voxel::{Config, World, savefile};
+    use cubarium_voxel_fauna::Fauna;
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+    let dir = Scratch::new("compression");
+    let world = World::empty(Config { width: 8, height: 8, depth: 4, ..Config::default() });
+    let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+    let fauna = Fauna::new(Default::default());
+    store::save_whole(&dir.0, &world, &flora, &fauna).unwrap();
+    let (fl, fa) = store::layer_files(&dir.0, world.tick());
+    let files = [dir.0.join(format!("world-{}.voxel", world.tick())), fl, fa];
+    let raw = [world.save(), cubarium_voxel_flora::snapshot::encode(&flora), fauna.save()];
+    for (path, bytes) in files.iter().zip(&raw) {
+        let disk = std::fs::read(path).unwrap();
+        assert_eq!(disk, savefile::compress(bytes));
+    }
+    assert_eq!(store::load_save(&dir.0).unwrap().world.save(), raw[0]);
+    // Files from earlier today remain valid, including a mixture of raw and zstd layers.
+    for (path, bytes) in files.iter().zip(&raw) {
+        std::fs::write(path, bytes).unwrap();
+        assert_eq!(store::load_save(&dir.0).unwrap().world.save(), raw[0]);
+    }
+    std::fs::remove_file(dir.0.join(store::META_FILE)).unwrap();
+    for (i, layer, schema) in [
+        (1, "flora", cubarium_voxel_flora::snapshot::SCHEMA),
+        (2, "fauna", cubarium_voxel_fauna::SCHEMA),
+    ] {
+        let wrong = cubarium_voxel::statecodec::encode(&std::collections::BTreeMap::from([("schema", schema + 1)]));
+        std::fs::write(&files[i], savefile::compress(&wrong)).unwrap();
+        assert!(matches!(store::load_save(&dir.0), Err(store::LoadError::OtherVersion { layer: got, .. }) if got == layer));
+        let mut damaged = savefile::compress(&raw[i]);
+        damaged.pop();
+        std::fs::write(&files[i], damaged).unwrap();
+        assert!(matches!(store::load_save(&dir.0), Err(store::LoadError::Damaged(_))));
+        std::fs::write(&files[i], &raw[i]).unwrap();
+    }
+}
+
+fn colony_fixture(name: &str) -> Value {
+    let path = manifest_dir()
+        .join("../../game/tests/colony_fixtures")
+        .join(name);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// A hand-built, paused world. Fixture coordinates are translated onto this small plain;
+/// their original wrapped intervals are separately checked against drags.json below.
+fn colony_session() -> Session {
+    colony_session_with(|_, _, _| {})
+}
+
+fn colony_session_with(setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna)) -> Session {
+    let config = cubarium_voxel::Config { width: 32, height: 16, depth: 12, voxel_m: 0.25, ..Default::default() };
+    colony_session_on(config, setup)
+}
+
+/// [`colony_session_with`] on a world of `config`'s size and topology: soil at `y = 1`, a
+/// mature vaulttree at (4, 1, 4).
+fn colony_session_on(
+    config: cubarium_voxel::Config,
+    setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna),
+) -> Session {
+    use cubarium_voxel::{Material, World};
+    let (width, depth) = (i64::from(config.width), config.depth);
+    let mut world = World::empty(config);
+    for z in 0..depth {
+        for x in 0..width {
+            world.apply(cubarium_voxel::Command::SetMaterial {
+                x,
+                y: 1,
+                z,
+                material: Material::Soil,
+            });
+        }
+    }
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    flora
+        .place_plant(
+            &world,
+            cubarium_voxel_flora::Species::Vaulttree,
+            cubarium_voxel_flora::Site { x: 4, y: 1, z: 4 },
+            cubarium_voxel_flora::PlantStage::Mature,
+        )
+        .unwrap();
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(Default::default());
+    cubarium_voxel_sim::colony::install(&mut fauna).unwrap();
+    fauna.ecs_mut().insert_resource(cubarium_voxel_sim::colony::Geometry::new(world.config()));
+    setup(&mut world, &mut flora, &mut fauna);
+    let session = Session::new(SessionOptions {
+        feed: false,
+        exec: SimParams {
+            threads: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    session.install(crate::Prepared {
+        world,
+        flora,
+        fauna,
+        label: "colony API fixture".into(),
+        exec: SimParams {
+            threads: 1,
+            ..Default::default()
+        },
+    });
+    session.command(Command::Pause);
+    // This read is a FIFO barrier after install/pause, no tick or polling required.
+    session.query("colony", &Value::Null).unwrap();
+    session
+}
+
+fn colony_edit(session: &Session, edit: Value) -> cubarium_voxel_sim::colony::query::EditReply {
+    let reply = session.edit(&edit, Duration::from_secs(5)).unwrap();
+    let typed =
+        serde_json::from_value::<cubarium_voxel_sim::colony::query::EditReply>(reply.clone())
+            .unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), reply);
+    typed
+}
+
+#[test]
+fn colony_contract_fixtures_parse_and_drags_preserve_the_seam() {
+    use cubarium_voxel_sim::colony::query::*;
+    let dir = manifest_dir().join("../../game/tests/colony_fixtures");
+    for file in std::fs::read_dir(dir).unwrap() {
+        let name = file.unwrap().file_name().to_string_lossy().into_owned();
+        let v = colony_fixture(&name);
+        let back = if name.starts_with("edit_") {
+            serde_json::to_value(serde_json::from_value::<EditEnvelope>(v.clone()).unwrap())
+                .unwrap()
+        } else if name.starts_with("reply_edit_") {
+            serde_json::to_value(serde_json::from_value::<EditReply>(v.clone()).unwrap()).unwrap()
+        } else if name.starts_with("reply_jobs_at_") {
+            serde_json::to_value(serde_json::from_value::<JobsAtReply>(v.clone()).unwrap()).unwrap()
+        } else if name == "reply_colony.json" {
+            serde_json::to_value(serde_json::from_value::<ColonyReply>(v.clone()).unwrap()).unwrap()
+        } else if name == "reply_colonist.json" {
+            serde_json::to_value(serde_json::from_value::<ColonistReply>(v.clone()).unwrap())
+                .unwrap()
+        } else if name == "marks.json" {
+            serde_json::to_value(
+                serde_json::from_value::<cubarium_voxel_sim::colony::ColonyMarks>(v.clone())
+                    .unwrap(),
+            )
+            .unwrap()
+        } else {
+            continue;
+        };
+        assert_eq!(back, v, "{name}");
+    }
+    for drag in colony_fixture("drags.json").as_array().unwrap() {
+        let a = serde_json::from_value(drag["a"].clone()).unwrap();
+        let b = serde_json::from_value(drag["b"].clone()).unwrap();
+        let wrap = cubarium_voxel::Wrap {
+            width: drag["width"].as_u64().unwrap() as u32,
+            depth: drag["depth"].as_u64().unwrap() as u32,
+            wrap_z: drag["wrap_z"].as_bool().unwrap(),
+        };
+        let edit: EditEnvelope =
+            serde_json::from_value(colony_fixture(drag["edit"].as_str().unwrap())).unwrap();
+        let ColonyEdit::Designate { bounds, .. } = edit.colony else {
+            panic!("designation")
+        };
+        assert_eq!(BoxSel::from_corners(a, b, wrap), bounds);
+    }
+}
+
+#[test]
+fn colony_fixture_edits_reach_the_paused_session_and_queries() {
+    use cubarium_voxel_sim::colony::query::*;
+    let session = colony_session();
+    for name in [
+        "edit_designate_seam.json",
+        "edit_designate_elevated.json",
+        "edit_designate_side.json",
+        "edit_designate_click.json",
+    ] {
+        let mut edit = colony_fixture(name);
+        let seam = name.contains("seam");
+        edit["colony"]["box"] = if seam {
+            json!({"x": [30, 6], "y": [1, 1], "z": [4, 5]})
+        } else {
+            json!({"x": [4, 1], "y": [1, 1], "z": [4, 1]})
+        };
+        let reply = colony_edit(&session, edit);
+        assert!(reply.ok, "{name}: {reply:?}");
+        assert_eq!(reply.count, if seam { 30 } else { 1 });
+        let colony: ColonyReply =
+            serde_json::from_value(session.query("colony", &Value::Null).unwrap()).unwrap();
+        let designation = colony
+            .designations
+            .iter()
+            .find(|d| Some(d.id) == reply.id)
+            .unwrap();
+        assert_eq!(designation.cells, reply.count);
+        let mut cancel = colony_fixture("edit_cancel.json");
+        cancel["colony"]["id"] = json!(reply.id.unwrap());
+        assert!(colony_edit(&session, cancel).ok);
+        assert!(
+            session.query("colony", &Value::Null).unwrap()["designations"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut spawn = colony_fixture("edit_spawn.json");
+    spawn["colony"]["at"] = json!([5.0, 0.5, 1.0]);
+    let spawned = colony_edit(&session, spawn);
+    assert!(spawned.ok, "{spawned:?}");
+    assert_eq!(
+        spawned.count,
+        colony_fixture("edit_spawn.json")["colony"]["n"]
+            .as_u64()
+            .unwrap() as u32
+    );
+    let colony: ColonyReply =
+        serde_json::from_value(session.query("colony", &Value::Null).unwrap()).unwrap();
+    assert_eq!(colony.colonists.len(), spawned.count as usize);
+    for row in colony.colonists {
+        let detail: ColonistReply =
+            serde_json::from_value(session.query("colonist", &json!({"id": row.id})).unwrap())
+                .unwrap();
+        assert_eq!(detail.colonist, row);
+    }
+    // Templates and unlock state belong to other slices; the API must not fake a success.
+    for name in [
+        "edit_blueprint.json",
+        "edit_blueprint_side.json",
+        "edit_unlock.json",
+    ] {
+        let mut edit = colony_fixture(name);
+        if edit["colony"]["op"] == "blueprint" {
+            edit["colony"]["at"] = json!([4, 1, 4]);
+        }
+        let reply = colony_edit(&session, edit);
+        assert!(!reply.ok && reply.error.is_some(), "{name}: {reply:?}");
+        assert_eq!(reply.count, 0);
+    }
+}
+
+#[test]
+fn colony_malformed_payloads_are_refused_without_applying_anything() {
+    let session = colony_session();
+    let before = session.query("colony", &Value::Null).unwrap();
+    let valid = json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 1], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}});
+    let mut invalid = vec![
+        json!({"colony": null}),
+        json!({"colony": {"op": "bogus"}}),
+        json!({"colony": {"op": "spawn", "at": [1, 1, 1], "n": 0}}),
+        json!({"colony": {"op": "spawn", "at": [1, 1, 1], "n": -1}}),
+        json!({"colony": {"op": "cancel", "id": "1"}}),
+    ];
+    for (pointer, value) in [
+        ("/colony/box/x", json!([30, 33])),
+        ("/colony/box/x", json!([0, 0])),
+        ("/colony/box/y", json!([1, 2])),
+        ("/colony/box/z", json!([1, 12])),
+        ("/colony/face", json!([1, 1, 0])),
+        ("/colony/face", json!([-128, 0, 0])),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        invalid.push(bad);
+    }
+    let mut extra = valid.clone();
+    extra["op"] = json!("place");
+    invalid.push(extra);
+    let mut extra = valid.clone();
+    extra["colony"]["unexpected"] = json!(true);
+    invalid.push(extra);
+    for bad in invalid {
+        let reply = colony_edit(&session, bad.clone());
+        assert!(
+            !reply.ok && reply.error.as_ref().is_some_and(|s| !s.is_empty()),
+            "{bad}: {reply:?}"
+        );
+        assert_eq!((reply.id, reply.count), (None, 0));
+        assert_eq!(
+            session.query("colony", &Value::Null).unwrap(),
+            before,
+            "{bad}"
+        );
+    }
+    assert!(session.query("colonist", &json!({"id": -1})).is_err());
+    assert!(session.query("colonist", &json!({"id": 999})).is_err());
+    session.close();
+    assert!(session.query("colony", &Value::Null).is_err());
+    assert!(!colony_edit(&session, valid).ok);
+}
+
+fn brush_site(x: u32, z: u32) -> cubarium_voxel_flora::Site {
+    cubarium_voxel_flora::Site { x, y: 1, z }
+}
+
+fn brush_wood(flora: &mut cubarium_voxel_flora::Flora, x: u32, z: u32) {
+    assert!(flora.deposit_recycled(
+        brush_site(x, z),
+        cubarium_voxel_flora::Deposit {
+            kind: cubarium_voxel_flora::DepositKind::DeadWood,
+            organic: 1.0,
+            mineral: 0.01,
+            energy: 1.0,
+        }
+    ));
+}
+
+fn brush_body(
+    world: &cubarium_voxel::World,
+    flora: &cubarium_voxel_flora::Flora,
+    fauna: &mut cubarium_voxel_fauna::Fauna,
+    founder: cubarium_voxel_fauna::Founder,
+    x: u32,
+) -> u64 {
+    let cubarium_voxel_fauna::Placed::Body { id, .. } = fauna
+        .place_body(
+            world,
+            flora,
+            founder,
+            cubarium_voxel_fauna::Spot::Face(brush_site(x, 6)),
+            Default::default(),
+        )
+        .unwrap()
+    else {
+        panic!("body")
+    };
+    id
+}
+
+fn brush_colony(
+    world: &cubarium_voxel::World,
+    flora: &cubarium_voxel_flora::Flora,
+    fauna: &mut cubarium_voxel_fauna::Fauna,
+) {
+    let id = brush_body(
+        world,
+        flora,
+        fauna,
+        cubarium_voxel_fauna::Founder::Colonist,
+        8,
+    );
+    cubarium_voxel_sim::colony::make_colonist(fauna, id).unwrap();
+    cubarium_voxel_sim::colony::place_store(
+        fauna,
+        [1.625, 0.5, 1.625],
+        world.config().voxel_m,
+        100.0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn paint_radius_wraps_the_seam_and_deduplicates_samples_and_sites() {
+    let session = colony_session_with(|_, flora, _| {
+        for x in [31, 0, 1, 2] {
+            brush_wood(flora, x, 4);
+        }
+    });
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint", "kind":"gather", "at":[[0,12,4],[0,12,4]], "radius":1.0, "animals":[], "instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 3);
+    assert_eq!(reply.ids, vec![reply.id.unwrap()]);
+    let row = &session.query("colony", &Value::Null).unwrap()["designations"][0];
+    assert_eq!(row["cells"], 3);
+    assert_eq!(row["at"], json!([0.125, 0.375, 1.125]));
+}
+
+#[test]
+/// BRUSH-TARGET (2026-10-22): the brush no longer reads the reachable-store gate; the tree at
+/// x 18, walled off from the store, still offers fell and paints (assignment keeps the gate).
+fn paint_fell_ignores_the_reachable_store_gate_and_returns_all_ids() {
+    use cubarium_voxel_flora::{PlantStage, Species};
+    let session = colony_session_with(|world, flora, fauna| {
+        for x in [5, 18] {
+            flora
+                .place_plant(
+                    world,
+                    Species::Vaulttree,
+                    brush_site(x, 4),
+                    PlantStage::Mature,
+                )
+                .unwrap();
+        }
+        for x in [12, 24] {
+            for z in 0..12 {
+                for y in 2..16 {
+                    world.apply(cubarium_voxel::Command::SetMaterial {
+                        x,
+                        y,
+                        z,
+                        material: cubarium_voxel::Material::Rock,
+                    });
+                }
+            }
+        }
+        brush_colony(world, flora, fauna);
+    });
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[18,1,4],"animal":-1}))
+            .unwrap()["jobs"],
+        json!(["fell"])
+    );
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"fell","at":[[4,1,4],[5,1,4],[18,1,4],[4,1,4]],"radius":0.0,"animals":[]}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 3);
+    assert_eq!(reply.ids.len(), 3);
+    assert_eq!(reply.id, reply.ids.first().copied());
+    let colony = session.query("colony", &Value::Null).unwrap();
+    for (row, id) in colony["designations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(reply.ids)
+    {
+        assert_eq!(row["id"], id);
+        let x = row["at"][0].as_f64().unwrap();
+        assert!(x < 3.0 || (4.0..5.5).contains(&x), "a tree's column (x 4–5 or 18): {x}");
+        let drone = &row["not_delivered"];
+        assert_eq!(drone["from"], json!([1.625, 0.5, 1.625]));
+        assert!(drone["launched_tick"].is_u64());
+    }
+    assert!(colony["orders"]["levels"].is_u64());
+    assert!(colony["orders"]["normal"].is_u64());
+}
+
+#[test]
+fn paint_gather_skips_sites_with_nothing_to_take() {
+    let session = colony_session_with(|_, flora, _| brush_wood(flora, 5, 4));
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[4,1,4],[5,1,4],[6,1,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    assert_eq!(
+        session.query("colony", &Value::Null).unwrap()["designations"][0]["at"],
+        json!([1.375, 0.375, 1.125])
+    );
+}
+
+#[test]
+fn paint_hunt_click_uses_the_sampled_animal_id() {
+    let mut animal = 0;
+    let mut colonist = 0;
+    let session = colony_session_with(|world, flora, fauna| {
+        animal = brush_body(
+            world,
+            flora,
+            fauna,
+            cubarium_voxel_fauna::Founder::Browser,
+            18,
+        );
+        colonist = brush_body(
+            world,
+            flora,
+            fauna,
+            cubarium_voxel_fauna::Founder::Colonist,
+            8,
+        );
+    });
+    let picked = session
+        .query("jobs_at", &json!({"cell":[-1,-1,-1],"animal":animal}))
+        .unwrap();
+    assert_eq!(picked["jobs"], json!(["hunt"]));
+    assert_eq!(picked["target"], "animal");
+    assert_eq!(picked, colony_fixture("reply_jobs_at_animal.json"));
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[8,1,6],"animal":colonist}))
+            .unwrap()["jobs"],
+        json!([])
+    );
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"hunt","at":[],"radius":0.0,"animals":[animal,animal,colonist,u64::MAX],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let row = &colony["designations"][0];
+    assert_eq!(row["kind"], "hunt");
+    assert_eq!(row["at"][0], 18.5 * 0.25);
+}
+
+#[test]
+fn paint_empty_targets_and_invalid_strokes_apply_nothing() {
+    let session = colony_session();
+    let before = session.query("colony", &Value::Null).unwrap();
+    for body in [
+        json!({"op":"paint","kind":"gather","at":[],"radius":0.0,"animals":[]}),
+        json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+        // BRUSH-TARGET: the tree at (4, 4) is fellable without colonists now; bare ground is not.
+        json!({"op":"paint","kind":"fell","at":[[20,1,8]],"radius":0.0,"animals":[]}),
+        json!({"op":"paint","kind":"hunt","at":[[4,1,4],[32,1,4]],"radius":1.0,"animals":[]}),
+        json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":-1.0,"animals":[]}),
+        json!({"op":"paint","kind":"dig","at":[[4,1,4]],"radius":0.0,"animals":[]}),
+    ] {
+        let reply = colony_edit(&session, json!({"colony":body}));
+        assert!(!reply.ok, "{reply:?}");
+        assert_eq!((reply.id, reply.count, reply.ids), (None, 0, vec![]));
+        assert_eq!(session.query("colony", &Value::Null).unwrap(), before);
+    }
+}
+
+#[test]
+fn jobs_at_fruiting_tree_offers_fell_then_gather_and_ground_offers_none() {
+    use cubarium_voxel_flora::{Flora, FloraConfig, PlantStage, Species};
+    let session = colony_session_with(|world, flora, fauna| {
+        let mut cfg = FloraConfig::default();
+        cfg.vaulttree.flower_s = 0.0;
+        cfg.vaulttree.fruit_rest_s = 0.0;
+        cfg.vaulttree.fruit_drop_s = 1000.0;
+        cfg.vaulttree.fruit_per_s = 1.0;
+        cfg.vaulttree.fruit_cap = 0.01;
+        cfg.vaulttree.pollination_floor = 1.0;
+        *flora = Flora::new(cfg);
+        flora
+            .place_plant(
+                world,
+                Species::Vaulttree,
+                brush_site(4, 4),
+                PlantStage::Mature,
+            )
+            .unwrap();
+        flora.stagger_founder_crops(world);
+        assert!(flora.view().stand_at(brush_site(4, 4)).unwrap().fruit > 0.0);
+        brush_colony(world, flora, fauna);
+    });
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[4,1,4],"animal":-1}))
+            .unwrap(),
+        colony_fixture("reply_jobs_at_tree.json")
+    );
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[6,1,4],"animal":-1}))
+            .unwrap(),
+        colony_fixture("reply_jobs_at_ground.json")
+    );
+    assert_eq!(
+        session
+            .query("jobs_at", &json!({"cell":[6,12,4],"animal":-1}))
+            .unwrap()["target"],
+        "none"
+    );
+    assert!(
+        session
+            .query("jobs_at", &json!({"cell":[1,2],"animal":-1}))
+            .is_err()
+    );
+}
+
+#[test]
+fn colony_dev_spawn_brings_a_store_once_so_drones_have_an_origin() {
+    let session = colony_session_with(|_, _, _| {});
+    let stores = |s: &Session| s.query("colony", &Value::Null).unwrap()["stores"].as_array().unwrap().len();
+    assert_eq!(stores(&session), 0, "the fixture starts with no store");
+    let first = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [2.0, 0.5, 2.0], "n": 2}}));
+    assert!(first.ok && first.count >= 1, "{first:?}");
+    assert_eq!(stores(&session), 1, "colonists arrive with their store");
+    let again = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [5.0, 0.5, 2.0], "n": 1}}));
+    assert!(again.ok, "{again:?}");
+    assert_eq!(stores(&session), 1, "a colony that has a store gets no second one");
+    // An order now flies from that store instead of failing for want of a drone origin.
+    let order = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [6, 1], "y": [1, 1], "z": [6, 1]}, "layer": "slice", "face": [0, 1, 0]}}));
+    assert!(order.ok, "{order:?}");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    let row = reply["designations"].as_array().unwrap().iter().find(|d| d["id"].as_u64() == order.id).unwrap().clone();
+    assert_ne!(row["not_delivered"]["reason"], json!("no_drone_origin"), "{row}");
+}
+
+/// LANDING-PROVISIONS: a dev spawn with no count lands the party knob's colonists (set to 2
+/// here), and their store holds meat (the landing's provisions, knob set to one day).
+#[test]
+fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
+    let session = colony_session_with(|_, _, fauna| {
+        let k = &mut fauna.config_mut().settlement.landing;
+        k.party = 2;
+        k.provisions_days = 1.0;
+    });
+    let landed = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [2.0, 0.5, 2.0]}}));
+    assert!(landed.ok, "{landed:?}");
+    assert_eq!(landed.count, 2, "the party knob's count");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    assert_eq!(reply["colonists"].as_array().unwrap().len(), 2);
+    let stores = reply["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 1, "with its store");
+    let lots = stores[0]["lots"].as_array().unwrap();
+    assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
+}
+
+/// WRAP-APP-2: on a torus, colonists land by the corner column and a dig box straddling both
+/// seams designates, each answered at the paused loop's next command point.
+#[test]
+fn colony_spawn_and_a_dig_across_both_seams_answer_on_a_torus() {
+    let config = cubarium_voxel::Config {
+        width: 32,
+        height: 16,
+        depth: 32,
+        voxel_m: 0.25,
+        topology: cubarium_voxel::Topology::Torus,
+        ..Default::default()
+    };
+    let session = colony_session_on(config, |_, _, _| {});
+    let at = Instant::now();
+    let landed = colony_edit(&session, json!({"colony": {"op": "spawn", "at": [0.375, 0.5, 0.375], "n": 2}}));
+    assert!(landed.ok && landed.count >= 1, "{landed:?} after {:?}", at.elapsed());
+    let at = Instant::now();
+    let dig = colony_edit(&session, json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [30, 4], "y": [1, 1], "z": [30, 4]}, "layer": "top", "face": [0, 1, 0], "instant": true}}));
+    assert!(dig.ok && dig.count == 16, "{dig:?} after {:?}", at.elapsed());
+}
+
+// --- replies taken later (HUD-NONBLOCK) ------------------------------------------------------
+
+/// A hook that holds the loop at its install until the test lets it go (bounded): a busy loop
+/// without timing anything.
+struct Gate(std::sync::mpsc::Receiver<()>);
+
+impl crate::LoopHook for Gate {
+    fn installed(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: crate::HookClock) {
+        let _ = self.0.recv_timeout(Duration::from_secs(20));
+    }
+    fn period(&mut self, _: &cubarium_voxel::World, _: &cubarium_voxel_flora::Flora, _: &cubarium_voxel_fauna::Fauna, _: bool, _: crate::HookClock) {}
+}
+
+/// Hold the session's loop; dropping the returned sender (or sending on it) lets it go.
+fn hold_loop(session: &Session) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.set_hook(Some(Box::new(Gate(rx))));
+    tx
+}
+
+fn dig_edit() -> Value {
+    json!({"colony": {"op": "designate", "kind": "dig", "box": {"x": [4, 5], "y": [1, 1], "z": [4, 1]}, "layer": "slice", "face": [0, 1, 0]}})
+}
+
+#[test]
+fn a_sent_edit_is_pending_until_the_loop_answers_then_given_once() {
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let gate = hold_loop(&session);
+    let ticket = session.edit_send(&dig_edit());
+    let read = session.query_send("colony", &Value::Null);
+    assert_eq!(session.take_reply(ticket), Reply::Pending);
+    assert_eq!(session.take_reply(read), Reply::Pending);
+    // The blocking path is as it was: it gives up and says so.
+    assert_eq!(session.edit(&json!({"colony": {"op": "cancel", "id": 999_999}}), Duration::from_millis(20)), Err("the edit did not finish in time".to_string()));
+    drop(gate);
+    // A blocking read is a FIFO barrier: everything sent before it has been answered.
+    let after = session.query("colony", &Value::Null).unwrap();
+    let Reply::Ready(Ok(reply)) = session.take_reply(ticket) else { panic!("the edit's reply is ready") };
+    let reply: cubarium_voxel_sim::colony::query::EditReply = serde_json::from_value(reply).unwrap();
+    assert!(reply.ok && !reply.ids.is_empty(), "{reply:?}");
+    let rows = after["designations"].as_array().unwrap();
+    for id in &reply.ids {
+        assert!(rows.iter().any(|d| d["id"] == json!(id)), "order {id} is in the colony after the late reply");
+    }
+    assert!(matches!(session.take_reply(read), Reply::Ready(Ok(Value::Object(_)))));
+    assert_eq!(session.take_reply(ticket), Reply::Lost(Lost::Unknown), "a reply is given once");
+    assert_eq!(session.take_reply(read), Reply::Lost(Lost::Unknown));
+    assert_eq!(session.ticket_count(), 0);
+}
+
+#[test]
+fn waiting_tickets_are_lost_on_close_and_load_but_answered_ones_are_kept() {
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let answered = session.edit_send(&dig_edit());
+    session.query("colony", &Value::Null).unwrap();
+    // A load drops what waits (this one fails to load, and the world runs on; the ticket is
+    // lost all the same).
+    let gate = hold_loop(&session);
+    let late = session.edit_send(&dig_edit());
+    session.load(Path::new("/nonexistent/cubarium-save"));
+    assert_eq!(session.take_reply(late), Reply::Lost(Lost::Replaced));
+    drop(gate);
+    session.query("colony", &Value::Null).unwrap();
+    // So does a close.
+    let gate = hold_loop(&session);
+    let edit = session.edit_send(&dig_edit());
+    let read = session.query_send("jobs_at", &json!({"cell": [4, 1, 4], "animal": -1}));
+    session.close();
+    assert_eq!(session.take_reply(edit), Reply::Lost(Lost::Closed));
+    assert_eq!(session.take_reply(read), Reply::Lost(Lost::Closed));
+    assert!(matches!(session.take_reply(answered), Reply::Ready(Ok(_))), "an answer already in hand survives the load and the close");
+    assert_eq!(session.take_reply(edit), Reply::Lost(Lost::Unknown), "a loss is told once");
+    drop(gate);
+    assert_eq!(session.ticket_count(), 0);
+}
+
+#[test]
+fn tickets_never_outlive_their_bound_and_a_stopped_loop_loses_them() {
+    use crate::replies::KEEP;
+    use crate::{Lost, Reply};
+    let session = colony_session();
+    let gate = hold_loop(&session);
+    let stuck = session.edit_send(&dig_edit());
+    session.age_tickets(KEEP);
+    assert_eq!(session.take_reply(stuck), Reply::Lost(Lost::NoReply));
+    drop(gate);
+    // An answer nobody takes is forgotten KEEP after it came.
+    let untaken = session.edit_send(&dig_edit());
+    session.query("colony", &Value::Null).unwrap();
+    assert_eq!(session.take_reply(0), Reply::Lost(Lost::Unknown)); // any take settles what has come
+    session.age_tickets(KEEP);
+    assert_eq!(session.take_reply(untaken), Reply::Lost(Lost::Unknown));
+    assert_eq!(session.ticket_count(), 0);
+    // Reads answered off the loop, and refusals, are ready on the first take.
+    let species = session.query_send("species", &Value::Null);
+    assert!(matches!(session.take_reply(species), Reply::Ready(Ok(_))));
+    let bad = session.query_send("jobs_at", &json!({"cell": [1, 2]}));
+    assert!(matches!(session.take_reply(bad), Reply::Ready(Err(_))));
+    let pick = session.query_send("pick", &json!({"x_m": 1.0, "y_m": 1.0, "z_m": 1.0}));
+    assert!(matches!(session.take_reply(pick), Reply::Ready(Err(_))));
+    // The loop gone: what is sent after has no one to answer it.
+    assert!(session.stopper().shutdown());
+    let orphan = session.edit_send(&dig_edit());
+    assert_eq!(session.take_reply(orphan), Reply::Lost(Lost::LoopGone));
+}
+
+// Independent tests of the send-now replies (HUD-NONBLOCK-TESTS).
+mod replies_indep;
+
+/// PICK-STAND: a rock wall at x = 12 (y 2..=8) with a latticevine up its −x side, beads on
+/// (12, 4, 4)'s −x face. Returns the beaded face.
+fn vine_wall(world: &mut cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora) -> cubarium_voxel_flora::Face {
+    use cubarium_voxel_flora::{Face, FaceDir, Site, SpurPhase, VineSeed};
+    for z in 0..12 {
+        for y in 2..=8 {
+            world.apply(cubarium_voxel::Command::SetMaterial { x: 12, y, z, material: cubarium_voxel::Material::Rock });
+        }
+    }
+    let first = Face::new(12, 2, 4, FaceDir::NegX);
+    let id = flora
+        .seed_vine(world, VineSeed { root: Site { x: 11, y: 1, z: 4 }, first, reserve: 100.0, lineage: None })
+        .expect("fixture: the vine founder");
+    for y in 3..=5 {
+        assert!(flora.cover_face(world, id, Face::new(12, y, 4, FaceDir::NegX), 1.0), "fixture: cover y {y}");
+    }
+    let beaded = Face::new(12, 4, 4, FaceDir::NegX);
+    assert!(flora.set_spur(beaded, SpurPhase::Fruit, 1.0e-3), "fixture: beads");
+    beaded
+}
+
+/// PICK-STAND: a pick on a vine is what the free camera returns for it — the wall's terrain
+/// cell and the face it was hit on (vine tiles drawn on terrain), or, with the vine drawn as
+/// stamped cells, the air cell in front of the wall — below the column's top. `jobs_at` on
+/// either names the vine and offers gather; `paint` gathers there; the wall's bare top
+/// face and the bare face beside the beads are not the vine.
+#[test]
+fn pick_stand_vine_face_pick_resolves_to_the_vine_in_jobs_at_and_paint() {
+    let session = colony_session_with(|world, flora, _| {
+        vine_wall(world, flora);
+    });
+    let ask = |cell: [i64; 3], face: i64| {
+        session.query("jobs_at", &json!({"cell": cell, "animal": -1, "face": face})).unwrap()
+    };
+    // Face numbering of the pick: 3 is −x, 1 is +y (top).
+    let on_wall = ask([12, 4, 4], 3);
+    assert_eq!((on_wall["target"].clone(), on_wall["jobs"].clone()), (json!("vine"), json!(["gather"])), "{on_wall}");
+    let stamped = ask([11, 4, 4], 3);
+    assert_eq!((stamped["target"].clone(), stamped["jobs"].clone()), (json!("vine"), json!(["gather"])), "{stamped}");
+    assert_eq!(ask([12, 8, 4], 1)["target"], "ground", "the wall's top is not the vine");
+    assert_eq!(ask([12, 4, 6], 3)["target"], "ground", "a bare face of the wall");
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[12,4,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.count, 1);
+    let reply = colony_edit(
+        &session,
+        json!({"colony": {"op":"paint","kind":"gather","at":[[11,4,4]],"radius":0.0,"animals":[],"instant":true}}),
+    );
+    assert!(reply.ok, "the stamped vine cell: {reply:?}");
+    assert_eq!(reply.count, 1);
+}
+
+/// Every file under `dir` with its bytes, to tell that a load wrote nothing there.
+fn tree_bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(tree_bytes(&p));
+        } else {
+            out.push((p.clone(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_grown_world_cache_loads_as_a_save_and_is_never_written() {
+    use cubarium_voxel_sim::grown::Cache;
+    let scratch = Scratch::new("grown-load");
+    let s = spec(&scratch.0, 5);
+    let p = prepare_new(&s.sim_params().unwrap(), &s).expect("a tiny world founds");
+    let made = store::SaveMeta::of(&p.world, &p.flora, &p.fauna);
+    assert!(made.animals.iter().any(|(_, n)| *n > 0) && made.plants.iter().any(|(_, n)| *n > 0), "{made:?}");
+    // The quicks' writer, under a cache root of this test's own.
+    let minute = p.world.tick() / (60 * u64::from(cubarium_voxel_fauna::TICK_HZ));
+    let cache = Cache::new(scratch.0.join("grown"), b"tiny", 5, minute);
+    let entry = cache.store(&p.world, &p.flora, &p.fauna, false).expect("the cache stores");
+    assert!(store::is_grown_cache(&entry));
+    let before = tree_bytes(&scratch.0.join("grown"));
+
+    let loaded = store::load_save(&entry).expect("a cache entry loads");
+    assert_eq!(loaded.world.tick(), p.world.tick());
+    assert_eq!(cubarium_voxel_sim::saved::load(&entry, &[]).unwrap().minute, minute);
+
+    let session = Session::new(options());
+    // Paused before it lands, so the counts are of the world as it was grown.
+    session.command(Command::Pause);
+    session.load_blocking(&entry, Duration::from_secs(30)).expect("the session loads the cache");
+    let st = wait(&session, "the grown world is installed", |st| st.running && st.generation >= 1);
+    assert_eq!(st.tick, p.world.tick(), "the tick it was grown to");
+    assert_ne!(session.home().as_deref(), Some(entry.as_path()), "a cache is never the world's home");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pops = loop {
+        if let Ok(snap) = session.query("snapshot", &json!({}))
+            && snap["summary"]["tick"].as_u64() == Some(p.world.tick())
+        {
+            break snap["populations"].clone();
+        }
+        assert!(Instant::now() < deadline, "no publication of the loaded world");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let made_json = serde_json::to_value(&made).unwrap();
+    assert_eq!(counts(&pops, "animals"), counts(&made_json, "animals"));
+    assert_eq!(counts(&pops, "plants"), counts(&made_json, "plants"));
+
+    // A normal save of it, beside the cache, still loads as before.
+    let slot = scratch.0.join("slot");
+    let meta = session.save_blocking(&slot, Duration::from_secs(30)).expect("saves");
+    assert!(!store::is_grown_cache(&slot));
+    assert_eq!(store::load_save(&slot).expect("a session save loads").world.tick(), meta.tick);
+    session.load_blocking(&slot, Duration::from_secs(30)).expect("the session loads its save");
+    drop(session);
+    assert_eq!(tree_bytes(&scratch.0.join("grown")), before, "loading wrote nothing into the cache");
 }

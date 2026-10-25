@@ -45,6 +45,12 @@ if [ "$hidden" = 0 ] && [ -f "$profile" ]; then
 fi
 cpus=${CUBARIUM_CPUS-$cpus}
 
+# NVIDIA's shader disk cache in a folder of cubarium's own, so other apps' shaders never
+# evict cubarium's (its default is shared by every OpenGL/Vulkan app and capped at 1 GB, and
+# raising the cap is lost to any app run without it); a launch puts ~7 MB there. An existing
+# __GL_SHADER_DISK_CACHE_PATH is kept.
+export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/cubarium/nvidia}"
+mkdir -p -- "$__GL_SHADER_DISK_CACHE_PATH"
 cmd=("$repo_dir/target/release/cubarium" voxel --sink gpu --gpu-target window "${args[@]}")
 if [ "$hidden" = 1 ]; then
   exec "$repo_dir/scripts/hidden.sh" "${cmd[@]}"

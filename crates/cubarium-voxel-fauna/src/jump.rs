@@ -263,8 +263,8 @@ pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraVi
     };
     side!(fauna, drop_plans).insert(DropPlan { from: way.from, land: way.land, edge: way.edge, at: way.at });
     let aim = if a.site == way.from { way.landing(v, view.config.width) } else { ((f64::from(way.first.x) + 0.5) * v, (f64::from(way.first.z) + 0.5) * v) };
-    let ring = f64::from(view.config.width) * v;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, aim.0, aim.1, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (aim.0, aim.1));
     Some(super::glider::walk_toward(&a, dx, dz, 0.0))
 }
 
@@ -300,16 +300,16 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
         return;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (lx, lz) = crate::encounter::drop_landing(plan.land, plan.at, v, view.config.width);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, lx, lz, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (lx, lz));
     let (fx, fz) = a.pose.forward();
     if fx * dx + fz * dz <= 0.0 {
         return;
     }
     // The distance from the centre to the edge column's square: its disc reaches over it.
     let (ex, ez) = ((f64::from(plan.edge.x) + 0.5) * v, (f64::from(plan.edge.z) + 0.5) * v);
-    let (edx, edz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, ex, ez, ring);
+    let (edx, edz) = ring.delta((a.pose.x, a.pose.z), (ex, ez));
     let (sx, sz) = (a.pose.x + edx, a.pose.z + edz);
     let qx = a.pose.x.clamp(sx - 0.5 * v, sx + 0.5 * v);
     let qz = a.pose.z.clamp(sz - 0.5 * v, sz + 0.5 * v);
@@ -329,8 +329,8 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
     };
     let w = phys.drop.wound(&phys, drop_m);
     let b = &mut o.me;
-    b.pose.x = lx.rem_euclid(ring);
-    b.pose.z = lz;
+    b.pose.x = lx.rem_euclid(ring.x_m);
+    b.pose.z = if ring.z_m > 0.0 { ring.canon(lx, lz).unwrap().1 } else { lz };
     b.site = plan.land;
     b.pose.y_m = crate::surface_m(plan.land.y, v);
     b.wound += w;
@@ -416,10 +416,10 @@ pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Opti
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let now = fauna.tick;
     let aim = |a: &crate::Animal, f: Site| {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v));
         super::glider::walk_toward(a, dx, dz, 0.0)
     };
     // On its way: the next face, until the goal, off the way, or out of time.
@@ -465,9 +465,7 @@ pub(crate) fn wade_reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>) -> Opti
     let beside = || {
         [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
             let nz = i64::from(a.site.z) + dz;
-            if nz < 0 || nz >= i64::from(view.config.depth) {
-                return false;
-            }
+            let Some(nz) = view.config.wrap().z(nz) else { return false };
             let nx = (i64::from(a.site.x) + dx).rem_euclid(i64::from(view.config.width));
             view.nearest_support(nx, nz as u32, a.site.y, step.down, step.up)
                 .is_some_and(|ny| view.water_depth_m(nx, ny, nz as u32) > wade)

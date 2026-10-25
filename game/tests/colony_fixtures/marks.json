@@ -1,0 +1,78 @@
+{
+  "version": 7,
+  "designations": [
+    {
+      "id": 57,
+      "kind": "dig",
+      "status": "claimed",
+      "cells": [
+        [
+          509,
+          40,
+          100
+        ],
+        [
+          510,
+          40,
+          100
+        ],
+        [
+          0,
+          40,
+          100
+        ]
+      ],
+      "blocked": null
+    }
+  ],
+  "ghosts": [
+    {
+      "building": 11,
+      "cell": [
+        140,
+        41,
+        96
+      ],
+      "material": "stone_wall",
+      "supplied": false
+    }
+  ],
+  "pending": [
+    {
+      "op": 70,
+      "cell": [
+        511,
+        40,
+        101
+      ],
+      "kind": "dig"
+    }
+  ],
+  "items": [
+    {
+      "id": 64,
+      "item": "spoil",
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
+      "items": 0.375
+    }
+  ],
+  "stores": [
+    {
+      "id": 11,
+      "kind": "store",
+      "origin": [
+        140,
+        41,
+        96
+      ],
+      "complete": true,
+      "held_items": 7.0,
+      "capacity": 40.0
+    }
+  ],
+  "workbenches": []
+}

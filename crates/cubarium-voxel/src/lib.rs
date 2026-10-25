@@ -51,27 +51,47 @@ pub mod config;
 pub mod cpus;
 /// Hydraulic erosion on a heightfield. Generation only; geological time is iterations.
 pub mod edit_log;
+pub mod editor_water;
+pub mod sculpt;
+pub use sculpt::CellChange;
 pub mod erosion;
+/// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
+pub mod fixture;
 pub mod generate;
+pub mod terrain_plan;
+pub mod terrain_stack;
 pub mod genome;
 /// Roofed void a body can stand inside: undercuts, galleries and shelves.
 pub mod hollows;
 /// The water a fresh world starts with: one inventory, poured into the geometry.
 pub mod hydrate;
+pub mod poured;
+pub mod raised;
 pub mod ledger;
 pub mod material;
+pub mod map;
 /// Periodic noise in physical units. Generation only.
 pub mod noise;
 /// Per-phase timings and work counts, with the `profile` feature only. Never a rule.
 #[cfg(feature = "profile")]
 pub mod profile;
+/// Without the `profile` feature only the founding wall trace, opted into at run time.
+#[cfg(not(feature = "profile"))]
+pub mod profile {
+    pub use crate::founding_profile as founding;
+}
+/// The founding wall trace (`profile::founding`). Measurement only.
+pub mod founding_profile;
 /// What a landscape is made of, in metres, and which generator builds it.
 pub mod recipe;
 pub mod registry;
 mod landform_rows;
 mod world_rows;
 pub mod savedoc;
+pub mod savefile;
 pub mod snapshot;
+/// The entity-state codec: named MessagePack, per-key arrays by name (SAVE-FORMAT).
+pub mod statecodec;
 /// The designed terrarium: a ring of tree and tower, built up from parts.
 pub mod terrarium;
 /// The two-voxel rule: no one-voxel fins, slots, sheets or slits.
@@ -98,10 +118,16 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::{Config, Core, Pipes, WaterSleep};
+pub use config::{Config, Core, MapEditor, Pipes, TORUS_MIN_DEPTH, Topology, WaterSleep};
+/// The topology helpers every layer steps, measures and spans with (WRAP-CORE), from
+/// `cubarium-rules`: [`Config::wrap`] and [`Config::wrap_m`] build them.
+pub use cubarium_rules::wrap::{self, Region, Span, Wrap, WrapM};
 pub use generate::{Budget, Heightfield, LakeDatum, Volume};
 pub use hollows::Hollow;
 pub use hydrate::{Basin, Hydrated, hydrate};
+pub use poured::{Founding, WaterPreroll};
+pub use raised::RaisedLake;
+pub use editor_water::{Books, DeclarationProblem, SpringReport, SpringSpec, SpringSupply};
 pub use ledger::Ledger;
 pub use material::{Material, MaterialProps, Materials, Passage};
 pub use terrarium::Terrarium;

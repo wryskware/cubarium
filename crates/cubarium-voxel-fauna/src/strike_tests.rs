@@ -125,7 +125,7 @@ fn bound_ticks(fauna: &Fauna, id: u64) -> u32 {
 
 fn distance(fauna: &Fauna, a: u64, b: u64) -> f64 {
     let (p, q) = (animal(fauna, a).pose, animal(fauna, b).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     (dx * dx + dz * dz).sqrt()
 }
 

@@ -18,16 +18,23 @@ parallel = ["cubarium-rules/par", "dep:rayon"]
 
 [dependencies]
 anyhow = { workspace = true }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+sha2 = "0.10"
+zstd = { workspace = true }
 # `Material` as bytes for a whole-terrain compare (`bytemuck::NoUninit`), with no `unsafe`.
 bytemuck = { version = "1", features = ["derive"] }
 cubarium-rules = { workspace = true }
 # The overlapped tick's water copy-back (`World::restore_water_from`), on the water pool.
 rayon = { version = "1", optional = true }
 rustc-hash = { workspace = true }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 postcard = { version = "1", features = ["use-std"] }
 # The configs inside a save as named-field documents (`savedoc`).
 ciborium = "0.2"
+# The plant, animal and colony state inside a save, by field name (`statecodec`, SAVE-FORMAT).
+rmp-serde = "1.3"
+rmp = "0.8"
+serde_bytes = "0.11"
 png = { workspace = true }
 # A config file's `[world]` table (`world_table`), shared by the app and the harness.
 toml = "0.8"

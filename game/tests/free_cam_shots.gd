@@ -63,12 +63,13 @@ func settle() -> void:
 
 
 func save(name: String) -> void:
-	if view._image == null:
+	var image: Image = view.frame_image()
+	if image == null:
 		check(false, "%s: a picture to save" % name)
 		return
 	var path := out.path_join(name + ".png")
-	view._image.save_png(path)
-	print("SHOT %s %dx%d free=%s" % [path, view._image.get_width(), view._image.get_height(), view.frame_free])
+	image.save_png(path)
+	print("SHOT %s %dx%d free=%s" % [path, image.get_width(), image.get_height(), view.frame_free])
 
 
 ## Mean GPU and presenter wall ms over `n` frames of a slow turn (each frame a new camera).

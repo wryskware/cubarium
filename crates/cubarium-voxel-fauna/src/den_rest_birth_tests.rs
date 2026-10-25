@@ -1015,10 +1015,9 @@ fn put(fauna: &mut Fauna, id: u64, s: Site) {
 
 /// The ring distance between two faces' column centres, metres.
 fn apart(world: &World, a: Site, b: Site) -> f64 {
-    let ring = f64::from(world.config().width) * V;
     let (ax, az) = crate::pack::centre(a, V);
     let (bx, bz) = crate::pack::centre(b, V);
-    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, world.config().wrap_m());
     dx.hypot(dz)
 }
 
@@ -1131,7 +1130,7 @@ fn walk_pup_home(world: &World, fauna: &mut Fauna, id: u64, den: Site, wade_m: f
         let a = *fauna.animals().iter().find(|a| a.id == id).unwrap();
         let geometry = phys.body_at(a.body);
         let ((x, z), _) = fauna.lane(|cx| crate::pack::way_home(cx, &view, C, &a, &geometry, &h, den));
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, world.config().wrap_m());
         let n = ((dx.hypot(dz) / (0.1 * V)).ceil() as usize).max(1);
         for k in 0..=n {
             let t = k as f64 / n as f64;
@@ -1181,10 +1180,9 @@ fn a_pups_way_home_goes_round_water_it_cannot_wade() {
 fn a_pup_with_no_wading_way_home_stands_out_of_the_water() {
     let (world, mut fauna, _, pups, den, away, wade) = pup_moat(1, |p, a| 0.5 * (p + a), 0..12);
     let stood = walk_pup_home(&world, &mut fauna, pups[0], den, wade, 200);
-    let ring = f64::from(world.config().width) * V;
     let a = fauna.animals().iter().find(|a| a.id == pups[0]).unwrap();
     let (cx, cz) = crate::pack::centre(away, V);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, world.config().wrap_m());
     assert!(dx.hypot(dz) < V, "it stands where it was: {stood:?}");
 }
 

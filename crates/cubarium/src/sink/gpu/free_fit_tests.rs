@@ -1,0 +1,423 @@
+//! FREE-CAM-OOM: the free camera when its allocations fail (GPU; skip without a device).
+//! Failures are injected through the device's fail hook (`Gpu::set_fail_hook`): the chosen
+//! texture comes back invalid and an error is raised, as an allocation the device has no
+//! memory for does. The oracle for "keeps drawing" is the synchronous path drawing the same
+//! view with no failure (the fixture has no plants, so the plants' supersample does not
+//! change its picture). Pictures are at most 192 x 128. Each test sets the hook on the
+//! process's shared device and clears it on exit: run them one a process (nextest).
+#![forbid(unsafe_code)]
+
+use super::super::super::light::preview_queues;
+use super::*;
+use crate::voxel::Lighting;
+use cubarium_gpu::wgpu_backend::memory::FailHook;
+use cubarium_gpu::wgpu_backend::render_core::{CoreView, SunPath};
+use cubarium_voxel::{Command, Config, Material};
+use cubarium_voxel_fauna::FaunaConfig;
+use cubarium_voxel_flora::FloraConfig;
+use free_cam::{FitStep, FreeSubmit};
+
+const SIZE: (u32, u32) = (96, 64);
+
+fn lit_sink(c: &Config) -> Option<VoxelGpuSink<Offscreen>> {
+    let mut cfg = VoxelConfig {
+        px_per_voxel: 4,
+        textures: false,
+        vine_tiles: false,
+        lighting: Lighting::Lit,
+        sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
+        ..VoxelConfig::default()
+    };
+    cfg.light.volumetric = false;
+    // The plants' visibility supersampled, so its fallback has something to drop.
+    cfg.plants.supersample = 2;
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, c).unwrap();
+    match VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("skipped: no GPU device: {e:#}");
+            None
+        }
+    }
+}
+
+/// Floor, a rock step, two pillars and a pool, staged with its sky plane.
+fn staged() -> Option<VoxelGpuSink<Offscreen>> {
+    let c = Config { width: 32, height: 12, depth: 16, ..Config::default() };
+    let mut sink = lit_sink(&c)?;
+    let mut world = World::empty(c.clone());
+    let set = |w: &mut World, x: u32, y: u32, z: u32, m: Material| w.apply(Command::SetMaterial { x: i64::from(x), y, z, material: m });
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            set(&mut world, x, 0, z, Material::Bedrock);
+            set(&mut world, x, 1, z, Material::Soil);
+        }
+        for x in 0..6 {
+            set(&mut world, x, 2, z, Material::Rock);
+        }
+    }
+    for (x, z) in [(20u32, 4u32), (14, 12)] {
+        for y in 2..7 {
+            set(&mut world, x, y, z, Material::Rock);
+        }
+    }
+    for z in 6..10 {
+        for x in 16..24 {
+            world.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: c.voxel_volume() * 2.0 });
+        }
+    }
+    let (flora, fauna) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if sink.stage_world(&world, &flora, &fauna) && !sink.light_pending() {
+            sink.set_clock(0, 0.0);
+            return Some(sink);
+        }
+        assert!(Instant::now() < deadline, "the world and its sky plane were never staged");
+        sink.wait_sky(Duration::from_millis(20));
+    }
+}
+
+fn look() -> CoreLook {
+    CoreLook { sun: SunPath::March, ..free_cam::app_look() }
+}
+
+fn view(size: (u32, u32)) -> CoreView {
+    CoreCamera::perspective([16.0, 3.0, 8.0], 40.0, 35.0, free_cam::FOV_Y_DEG, 30.0).view(size)
+}
+
+/// The fail hook set on the sink's device for the test's life.
+struct Hook(Arc<cubarium_gpu::Gpu>);
+impl Hook {
+    fn set(sink: &VoxelGpuSink<Offscreen>, hook: impl Fn(&cubarium_gpu::Gpu, &str, u64) -> bool + Send + Sync + 'static) -> Hook {
+        let gpu = sink.gpu.clone();
+        gpu.set_fail_hook(Some(Arc::new(hook) as FailHook));
+        gpu.take_errors();
+        Hook(gpu)
+    }
+}
+impl Drop for Hook {
+    fn drop(&mut self) {
+        self.0.set_fail_hook(None);
+    }
+}
+
+/// The free camera put away after a reference was drawn through the same core: its
+/// picture-sized images are freed, so the next pass makes them again inside its fault scope,
+/// as the app's first free frame after today's view does. Without it a pass at the
+/// reference's size allocates nothing (the core keeps targets of an unchanged size) and a
+/// fail hook on them never fires.
+fn put_away(sink: &mut VoxelGpuSink<Offscreen>) {
+    sink.free_release(&mut FreeFlight::<()>::default()).unwrap();
+}
+
+/// One pass as the hosted presenter makes it: the fit's plan for `asked`, a frame of the
+/// planned size submitted and waited for. The plan, what the submit did, and the picture.
+fn pass(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<(u32, u32)>, asked: (u32, u32)) -> (Option<FitStep>, FreeSubmit, Option<Vec<u8>>) {
+    let plants = sink.free_plant_supersample();
+    let Some(step) = flight.fit.plan(asked, plants) else { return (None, FreeSubmit::default(), None) };
+    let sub = sink.free_submit(flight, &view(step.size), look(), step.size, false, step.size).unwrap();
+    let mut got = None;
+    sink.free_poll(flight, true, |size, rows, _, _| {
+        let mut b = Vec::new();
+        rows.copy_into(&mut b);
+        assert_eq!(b.len(), (size.0 * size.1 * 4) as usize, "a frame handed over whole at its drawn size");
+        got = Some(b);
+    })
+    .unwrap();
+    (Some(step), sub, got)
+}
+
+/// **A failed plant allocation falls back to unsupersampled plants and the camera keeps
+/// drawing.** The plants' visibility image fails while it is supersampled: that frame is not
+/// submitted (no error reaches the device's handler: nothing invalid was drawn with), the
+/// next one draws at the same size with the plants unsupersampled, as the reference draws
+/// the view, and so do the frames after it. Rejects a cascade (an invalid image kept and
+/// drawn with), a blank or torn frame, and a fallback that never takes.
+#[test]
+fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawing() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    assert_eq!(sink.free_plant_supersample(), 2, "the fixture supersamples its plants");
+    put_away(&mut sink);
+    let px = u64::from(SIZE.0) * u64::from(SIZE.1);
+    let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 16 * px);
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None }));
+    assert!(sub.faulted && !sub.submitted && frame.is_none(), "the failed frame is not submitted");
+    for i in 0..3 {
+        let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+        assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: Some(1) }), "pass {i}");
+        assert!(sub.submitted && !sub.faulted, "pass {i} draws");
+        assert!(frame.as_ref() == Some(&reference), "pass {i}'s frame differs from the reference");
+    }
+    let core = &sink.core.as_ref().unwrap().0;
+    assert_eq!(core.plant_supersample(), (1, 2), "drawn unsupersampled, configured at 2");
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **A picture that does not fit is drawn smaller, and nothing made in a failed attempt is
+/// drawn with.** The core's colour image fails above 96 x 64 pixels; asked for 192 x 128,
+/// the fit tries the full settings, the plants unsupersampled, then 3/4 of each side, each
+/// failing and none submitted, and draws at 1/2: 96 x 64, as the reference draws that view.
+/// A smaller ask afterwards draws at its own size with the full settings again.
+#[test]
+fn a_picture_that_does_not_fit_is_drawn_smaller_as_the_reference_draws_it() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    let small = (64, 48);
+    let small_ref = sink.free_frame(&view(small), look(), small, false).unwrap().rgba;
+    let limit = 8 * u64::from(SIZE.0) * u64::from(SIZE.1);
+    let _hook = Hook::set(&sink, move |_, label, bytes| label == "core colour" && bytes > limit);
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let big = (192, 128);
+    let mut tried = vec![];
+    let frame = loop {
+        let (step, sub, frame) = pass(&mut sink, &mut flight, big);
+        let step = step.expect("a step that fits is reached before nothing");
+        tried.push(step.size);
+        if sub.submitted {
+            break frame.unwrap();
+        }
+        assert!(sub.faulted, "a frame not submitted is a fault here");
+    };
+    assert_eq!(tried, vec![big, big, (144, 96), SIZE], "the sizes tried, in order");
+    assert!(frame == reference, "the fallback frame differs from the reference at its size");
+    assert_eq!(flight.fit.faults(), 3);
+    let (step, sub, frame) = pass(&mut sink, &mut flight, small);
+    assert_eq!(step, Some(FitStep { size: small, plant_cap: None }), "full settings for a size that may fit");
+    assert!(sub.submitted && frame.as_ref() == Some(&small_ref));
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+}
+
+/// **When nothing fits, nothing is drawn or allocated again until the camera is put away,
+/// and it draws again after.** Every core colour image fails: the fit tries each of its six
+/// steps once, none submitted, then plans nothing for that size; further passes make no
+/// texture. Put away (`free_release`) and asked again with the failures gone, the same view
+/// draws as the reference.
+#[test]
+fn when_nothing_fits_no_frame_is_drawn_and_the_camera_recovers_after_it_is_put_away() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    let reference = sink.free_frame(&view(SIZE), look(), SIZE, true).unwrap().rgba;
+    put_away(&mut sink);
+    let hook = Hook::set(&sink, |_, label, _| label == "core colour");
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let mut faults = 0;
+    while let (Some(_), sub, frame) = pass(&mut sink, &mut flight, SIZE) {
+        assert!(sub.faulted && !sub.submitted && frame.is_none());
+        faults += 1;
+        assert!(faults <= 6, "the fit never gave up");
+    }
+    assert_eq!(faults, 6, "full, plants unsupersampled and four smaller pictures");
+    let made = sink.gpu.creation_counts().textures;
+    for _ in 0..3 {
+        assert_eq!(pass(&mut sink, &mut flight, SIZE).0, None);
+    }
+    assert_eq!(sink.gpu.creation_counts().textures, made, "nothing is allocated while nothing fits");
+    assert_eq!(sink.gpu.take_errors(), Vec::<String>::new(), "errors reached the device's handler");
+    drop(hook);
+    sink.free_release(&mut flight).unwrap();
+    let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
+    assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None }));
+    assert!(sub.submitted && frame.as_ref() == Some(&reference), "drawn again after it was put away");
+}
+
+/// **Resizes free the old picture's images before making the new ones, and leak nothing;
+/// putting the camera away frees them all.** Read off the device allocator's report: each
+/// time a core colour image is made, none is alive (the old size's went first); after every
+/// draw exactly one is; the bytes allocated after each draw at the same size are the same
+/// across a cycle of sizes; after `free_release` none of the images sized by the picture is
+/// left. Skips where the backend keeps no allocator report.
+#[test]
+fn resizes_free_the_old_images_first_leak_nothing_and_put_away_frees_them() {
+    let _queues = preview_queues();
+    let Some(mut sink) = staged() else { return };
+    if sink.gpu.memory_report().is_none() {
+        eprintln!("skipped: no allocator report on this backend");
+        return;
+    }
+    let alive_at_make = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let seen = alive_at_make.clone();
+    let _hook = Hook::set(&sink, move |gpu, label, _| {
+        if label == "core colour" {
+            seen.lock().unwrap().push(gpu.memory_report().map_or(0, |r| r.count_of("core colour")));
+        }
+        false
+    });
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    let sizes = [SIZE, (160, 96), SIZE, (64, 48), SIZE, (160, 96), SIZE];
+    let mut at_size = vec![];
+    for (i, &size) in sizes.iter().chain(sizes.iter()).enumerate() {
+        let (_, sub, frame) = pass(&mut sink, &mut flight, size);
+        assert!(sub.submitted && frame.is_some(), "draw {i} at {size:?}");
+        let r = sink.gpu.memory_report().unwrap();
+        assert_eq!(r.count_of("core colour"), 1, "draw {i}: one core colour image alive");
+        if size == SIZE {
+            at_size.push(r.allocated);
+        }
+    }
+    let made = alive_at_make.lock().unwrap().clone();
+    assert!(made.len() >= 2 * sizes.len() - 2, "a core colour image made for every resize: {made:?}");
+    assert!(made.iter().all(|&n| n == 0), "an older core colour image was alive when a new one was made: {made:?}");
+    // The first draw at SIZE makes what is made once (timing slots, probes); compare after it.
+    let steady = &at_size[1..];
+    let (lo, hi) = (steady.iter().min().unwrap(), steady.iter().max().unwrap());
+    assert!(hi - lo <= 64 * 1024, "bytes allocated at {SIZE:?} grew across resizes: {at_size:?}");
+    let before = sink.gpu.memory_report().unwrap();
+    let sized = ["core colour", "core surface", "mesh visibility", "core plant ids", "core animals A colour"];
+    for l in sized {
+        assert!(before.count_of(l) > 0, "{l} alive before the camera is put away");
+    }
+    sink.free_release(&mut flight).unwrap();
+    let after = sink.gpu.memory_report().unwrap();
+    for l in sized {
+        assert_eq!(after.count_of(l), 0, "{l} left after the camera was put away");
+    }
+    assert!(after.allocated < before.allocated);
+}
+
+/// This process's GPU memory as `nvidia-smi` sees it, MiB (`None` without it).
+fn smi_mib() -> Option<u64> {
+    let out = std::process::Command::new("nvidia-smi").args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).output().ok()?;
+    let me = std::process::id().to_string();
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        let mut f = l.split(',').map(str::trim);
+        (f.next()? == me).then(|| f.next()?.parse().ok()).flatten()
+    })
+}
+
+/// **FREE-CAM-OOM study: what the free camera and today's view hold, by picture size.** A
+/// 256 x 128 x 48 world (the app's default shape: floor, a step, a pool). The free camera at
+/// 1920x1080, 2560x1440 and 3840x2160: the allocator's bytes over the camera put away, by
+/// label, with bytes a pixel; resize cycles (the bytes after each draw); the time the first
+/// 4K frame takes after the camera was put away. Today's view at the fitted scales 7, 10 and
+/// 15 (raster about 1080p, 1440p and 4K wide). `nvidia-smi`'s figure for the process beside
+/// each. Prints only; nothing asserted.
+#[test]
+#[ignore = "study: run by name (FREE-CAM-OOM)"]
+fn vram_by_picture_size_study() {
+    let _queues = preview_queues();
+    let c = Config { width: 256, height: 128, depth: 48, ..Config::default() };
+    let world = || {
+        let mut w = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                w.apply(Command::SetMaterial { x: i64::from(x), y: 0, z, material: Material::Bedrock });
+                w.apply(Command::SetMaterial { x: i64::from(x), y: 1, z, material: Material::Soil });
+                if x < 40 {
+                    w.apply(Command::SetMaterial { x: i64::from(x), y: 2, z, material: Material::Rock });
+                }
+            }
+        }
+        for z in 10..20 {
+            for x in 100..140 {
+                w.apply(Command::AddWater { x: i64::from(x), y: 2, z, volume_m3: c.voxel_volume() * 2.0 });
+            }
+        }
+        w
+    };
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let stage = |sink: &mut VoxelGpuSink<Offscreen>| {
+        let (flora, fauna) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
+        let w = world();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !(sink.stage_world(&w, &flora, &fauna) && !sink.light_pending()) {
+            assert!(Instant::now() < deadline, "never staged");
+            sink.wait_sky(Duration::from_millis(20));
+        }
+        sink.set_clock(0, 0.0);
+    };
+    let sink_at = |s: u32| {
+        let mut cfg = VoxelConfig {
+            px_per_voxel: s,
+            textures: false,
+            vine_tiles: false,
+            lighting: Lighting::Lit,
+            sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
+            ..VoxelConfig::default()
+        };
+        cfg.light.volumetric = false;
+        let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &c).unwrap();
+        VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default())
+    };
+    let Ok(mut sink) = sink_at(7) else {
+        eprintln!("skipped: no GPU device");
+        return;
+    };
+    if sink.gpu.memory_report().is_none() {
+        eprintln!("skipped: no allocator report");
+        return;
+    }
+    stage(&mut sink);
+    println!("STUDY device: {}", sink.gpu.name);
+    let report = |sink: &VoxelGpuSink<Offscreen>| sink.gpu.memory_report().unwrap();
+    // The free camera: one frame to build the core, then put away for the base.
+    let mut flight = FreeFlight::<(u32, u32)>::default();
+    pass(&mut sink, &mut flight, (64, 64));
+    sink.free_release(&mut flight).unwrap();
+    let base = report(&sink);
+    println!("STUDY free base (core built, camera put away): {:.1} MiB allocated; nvidia-smi {:?} MiB", mib(base.allocated), smi_mib());
+    print!("{}", base.table(25));
+    for size in [(1920u32, 1080u32), (2560, 1440), (3840, 2160)] {
+        let at = Instant::now();
+        let (_, sub, frame) = pass(&mut sink, &mut flight, size);
+        let ms = at.elapsed().as_secs_f64() * 1e3;
+        assert!(sub.submitted && frame.is_some(), "the free camera drew at {size:?}");
+        let r = report(&sink);
+        let px = f64::from(size.0) * f64::from(size.1);
+        println!(
+            "STUDY free {}x{}: {:.1} MiB over the base ({:.0} B/px), {:.1} MiB allocated; nvidia-smi {:?} MiB; first frame {ms:.0} ms",
+            size.0,
+            size.1,
+            mib(r.allocated - base.allocated),
+            (r.allocated - base.allocated) as f64 / px,
+            mib(r.allocated),
+            smi_mib()
+        );
+        for l in &r.labels {
+            let d = l.bytes.saturating_sub(base.bytes_of(&l.label));
+            if d as f64 >= 0.5 * px {
+                println!("STUDY   {:>8.1} MiB {:>6.1} B/px {:>3}x  {}", mib(d), d as f64 / px, l.count, l.label);
+            }
+        }
+        sink.free_release(&mut flight).unwrap();
+    }
+    // Resize cycles at the free camera.
+    let cycle = [(1920u32, 1080u32), (3840, 2160), (2560, 1440), (1920, 1080), (3840, 2160), (2560, 1440), (1920, 1080), (3840, 2160), (1920, 1080)];
+    let mut line = String::from("STUDY resizes (MiB after each draw):");
+    for size in cycle {
+        let (_, sub, _) = pass(&mut sink, &mut flight, size);
+        assert!(sub.submitted);
+        line.push_str(&format!(" {}x{}={:.1}", size.0, size.1, mib(report(&sink).allocated)));
+    }
+    println!("{line}");
+    sink.free_release(&mut flight).unwrap();
+    let at = Instant::now();
+    pass(&mut sink, &mut flight, (3840, 2160));
+    println!("STUDY 4K frame after the camera was put away: {:.0} ms", at.elapsed().as_secs_f64() * 1e3);
+    sink.free_release(&mut flight).unwrap();
+    drop(flight);
+    drop(sink);
+    // Today's view at three fitted scales.
+    for s in [7u32, 10, 15] {
+        let Ok(mut sink) = sink_at(s) else { continue };
+        stage(&mut sink);
+        let raster = sink.renderer.raster_size();
+        let mut ring = ReadbackRing::new(&sink.gpu.clone(), raster, RING).unwrap();
+        let gpu = sink.gpu.clone();
+        for tag in 0..2 {
+            ring.submit_source(&gpu, &mut sink.renderer, (), tag).unwrap();
+            ring.drain_source(&gpu, &mut sink.renderer, |_, _| {}).unwrap();
+        }
+        let r = report(&sink);
+        let px = f64::from(raster.0) * f64::from(raster.1);
+        println!("STUDY fixed s={s} raster {}x{}: {:.1} MiB allocated; nvidia-smi {:?} MiB", raster.0, raster.1, mib(r.allocated), smi_mib());
+        for l in r.labels.iter().filter(|l| l.bytes as f64 >= 0.5 * px) {
+            println!("STUDY   {:>8.1} MiB {:>6.1} B/px {:>3}x  {}", mib(l.bytes), l.bytes as f64 / px, l.count, l.label);
+        }
+    }
+}

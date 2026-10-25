@@ -3233,7 +3233,7 @@ impl FounderPhysiology {
             // - `body_min` the floor of `min_workers`, `birth_body` a bud's `found_workers`,
             //   `body_max` twice the split (a placeholder ceiling, read by no colony rule);
             // - the life cap (§12.4, the coordinator's call 2026-10-18): a ~48 h median, drawn
-            //   ×U[0.8, 1.2] as every body's ([`crate::draw_lifespan_ticks`]);
+            //   on the lifespan law as every body's ([`crate::draw_lifespan_ticks`]);
             // - founding `PerHost` (C3): one colony per crowned vaulttree and uncovered big
             //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
             //   stays 0 and is not read.
@@ -3602,7 +3602,7 @@ pub(crate) fn resolve_motion_in(
     let view = &open;
     // A stranded body is not held to the margin (it would never move again).
     let water_rule = water_rule.filter(|rule| {
-        pose.column(view.config.voxel_m, view.config.depth)
+        pose.column_in(view.config.voxel_m, view.config.wrap())
             .is_some_and(|(cx, cz)| {
                 let cx = cx.rem_euclid(i64::from(view.config.width));
                 rule.admits(view, cx, *standing_y, cz)
@@ -3892,9 +3892,7 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     // terrain's column bits instead of visiting every solid and air voxel in the sphere.
     for dz in -k..=k {
         let zz = i64::from(z) + dz;
-        if zz < 0 || zz >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(zz) = c.wrap().z(zz) else { continue };
         for dx in -k..=k {
             let horizontal = dx * dx + dz * dz;
             if horizontal as f64 > reach2 {
@@ -3982,15 +3980,15 @@ fn advance_candidate(
     let mut nz = pz + fz * step;
     // Wrap on x; the strip's z ends are walls, not wraps.
     nx = nx.rem_euclid(width_m);
-    if nz < r {
+    if c.topology.wraps_z() {
+        nz = c.wrap_m().canon(nx, nz)?.1;
+    } else if nz < r {
         nz = r;
     } else if nz > depth_m - r {
         nz = depth_m - r;
     }
     let cz = (nz / v).floor();
-    if cz < 0.0 || cz >= f64::from(c.depth) {
-        return None;
-    }
+    let cz = c.wrap().z(cz as i64)?;
     let cx = ((nx / v).floor() as i64).rem_euclid(i64::from(c.width));
     // The step rule: the centre column's support face nearest the body's own standing
     // layer, within the step. No such face is a wall or a cliff edge, and refuses.
@@ -4024,7 +4022,7 @@ fn advance_candidate(
     // A water-bound body (roster R2b): another face must have standing water within its
     // margin, or the step is refused as a wall's is.
     if let Some(rule) = water_rule {
-        let hz = ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1));
+        let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
         let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
         let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
         if !same_face && !rule.admits(view, cx, ny, cz as u32) {
@@ -4034,7 +4032,7 @@ fn advance_candidate(
     let there = view.water_depth_m(cx, ny, cz as u32);
     if there > wade_depth_m {
         // The escape: within the face it stands on, or to a face shallower than it.
-        let hz = ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1));
+        let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
         let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
         let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
         // No deeper (roster mechanics fix 2): across a flat-bottomed pool every face is as
@@ -4053,7 +4051,8 @@ fn advance_candidate(
     } else if dx < -width_m / 2.0 {
         dx += width_m;
     }
-    Some((nx, nz, (dx * fx + (nz - pz) * fz).max(0.0), ny))
+    let dz = if c.topology.wraps_z() { c.wrap_m().delta((px, pz), (nx, nz)).1 } else { nz - pz };
+    Some((nx, nz, (dx * fx + dz * fz).max(0.0), ny))
 }
 
 /// How much deeper in solid a step along a wall it is caught in may leave a body
@@ -4085,9 +4084,8 @@ fn disc_penetration(view: &VoxelView<'_>, (x0, x1, z0, z1): (i64, i64, i64, i64)
     let mut deepest: f64 = 0.0;
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) || !view.solid_in(x, z as u32, lo, hi) {
-                continue;
-            }
+            let Some(wz) = c.wrap().z(z) else { continue };
+            if !view.solid_in(x, wz, lo, hi) { continue; }
             let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
             let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
             let d = ((cx - qx).powi(2) + (cz - qz).powi(2)).sqrt();
@@ -4255,9 +4253,7 @@ fn disc_ground_layer(
     let mut best = standing_y;
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(wz) = c.wrap().z(z) else { continue };
             let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
             let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
             let (ddx, ddz) = (cx - qx, cz - qz);
@@ -4265,7 +4261,7 @@ fn disc_ground_layer(
                 continue;
             }
             // `x` is wrapped by the lookup itself.
-            if let Some(y) = step_target_layer(view, x, z as u32, standing_y, step) {
+            if let Some(y) = step_target_layer(view, x, wz, standing_y, step) {
                 best = best.max(y);
             }
         }
@@ -4307,10 +4303,8 @@ fn disc_hits_solid(
     }
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
-            if !view.solid_in(x, z as u32, lo, hi) {
+            let Some(wz) = c.wrap().z(z) else { continue };
+            if !view.solid_in(x, wz, lo, hi) {
                 continue;
             }
             // Nearest point of the voxel's square to the disc centre.
@@ -4363,7 +4357,8 @@ pub fn wall_ascent(
 ) -> Face {
     let c = view.config;
     let wz = i64::from(z) + dir.1;
-    if wz < 0 || wz >= i64::from(c.depth) || y + 1 >= c.height {
+    let Some(wz) = c.wrap().z(wz) else { return Face::Not };
+    if y + 1 >= c.height {
         return Face::Not;
     }
     let (wx, wz) = ((x + dir.0).rem_euclid(i64::from(c.width)), wz as u32);
@@ -4407,9 +4402,7 @@ pub fn wall_descent(
 ) -> Face {
     let c = view.config;
     let az = i64::from(z) + dir.1;
-    if az < 0 || az >= i64::from(c.depth) {
-        return Face::Not;
-    }
+    let Some(az) = c.wrap().z(az) else { return Face::Not };
     let (ax, az) = ((x + dir.0).rem_euclid(i64::from(c.width)), az as u32);
     if view.is_solid(ax, y, az) {
         return Face::Not;
@@ -4500,7 +4493,7 @@ pub(crate) fn contact_readings(
     climb: u32,
 ) -> ContactReading {
     let c = view.config;
-    let Some((cx, cz)) = pose.column(c.voxel_m, c.depth) else {
+    let Some((cx, cz)) = pose.column_in(c.voxel_m, c.wrap()) else {
         return ContactReading::UNRESOLVED;
     };
     if standing_y + 1 >= c.height {
@@ -4542,9 +4535,7 @@ fn boundary_arc(view: &VoxelView<'_>, pose: &crate::Pose, r: f64, own: u32, laye
         let px = pose.x + probe * a.sin();
         let pz = pose.z + probe * a.cos();
         let z = (pz / c.voxel_m).floor();
-        if z < 0.0 || z >= f64::from(c.depth) {
-            return 1.0;
-        }
+        let Some(z) = c.wrap().z(z as i64) else { return 1.0 };
         if layer >= c.height {
             continue;
         }
@@ -4614,12 +4605,10 @@ pub(crate) fn mouth_columns_each(view: &VoxelView<'_>, pose: &crate::Pose, body:
     let axis = 2.0 * r + reach;
     let axis_steps = ((axis / (0.5 * v)).ceil() as usize).max(1);
     let side_steps = ((2.0 * r / (0.5 * v)).ceil() as usize).max(1);
-    let (width, depth) = (i64::from(c.width), i64::from(c.depth));
+    let width = i64::from(c.width);
     let mut probe = |px: f64, pz: f64| {
         let z = floor_i64(pz / v);
-        if z < 0 || z >= depth {
-            return;
-        }
+        let Some(z) = c.wrap().z(z) else { return };
         each((wrap_x(floor_i64(px / v), width), z as u32));
     };
     for k in 0..=axis_steps {
@@ -4884,10 +4873,9 @@ pub(crate) fn mouth_field_offer(
 /// covers one of the mouth columns `cols`: a stand's layer disc on that face and of that
 /// radius ([`disc_covers`]), so a field cell is reached from exactly where such a stand is.
 pub(crate) fn field_disc_covers(view: &VoxelView<'_>, site: Site, radius_v: f64, cols: &[(i64, u32)]) -> bool {
-    let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
     let (span, r2) = (radius_v.max(0.0).floor() as i64, radius_v * radius_v);
     let (sx, sz) = (i64::from(site.x), i64::from(site.z));
-    cols.iter().any(|&(cx, cz)| disc_covers(sx, sz, span, r2, width, depth, cx, cz))
+    cols.iter().any(|&(cx, cz)| disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz))
 }
 
 /// Every field cell whose disc could reach a mouth column of `cols` — within its covers'
@@ -4901,11 +4889,9 @@ pub(crate) fn each_field_cell_near(
     cols: &[(i64, u32)],
     mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
 ) {
-    let (width, depth) = (view.config.width, view.config.depth);
-    let (w, d) = (i64::from(width), i64::from(depth));
-    each_field_cell_near_dims(fv, width, depth, cols, |c, span| {
+    each_field_cell_near_in(fv, view.config.wrap(), cols, |c, span| {
         let (sx, sz) = (i64::from(c.site.x), i64::from(c.site.z));
-        !cols.iter().any(|&(cx, cz)| within_span(sx, sz, span, w, d, cx, cz)) || f(c)
+        !cols.iter().any(|&(cx, cz)| within_span_in(sx, sz, span, view.config.wrap(), cx, cz)) || f(c)
     });
 }
 
@@ -4925,6 +4911,19 @@ pub(crate) fn each_field_cell_near_column(
     });
 }
 
+pub(crate) fn each_field_cell_near_column_in(
+    fv: &FloraView<'_>,
+    wrap: cubarium_voxel::Wrap,
+    cx: i64,
+    cz: u32,
+    mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
+) {
+
+    each_field_cell_near_in(fv, wrap, &[(cx, cz)], |c, span| {
+        !within_span_in(i64::from(c.site.x), i64::from(c.site.z), span, wrap, cx, cz) || f(c)
+    });
+}
+
 /// The walk under [`each_field_cell_near`], with no per-cell filter: every field cell on the
 /// columns within [`cubarium_voxel_flora::field_reach_span`] of one of `cols`, by ascending
 /// `x`, each with its covers' widest span, until `f` returns `false`.
@@ -4933,12 +4932,21 @@ pub(crate) fn each_field_cell_near_dims<'f>(
     width: u32,
     depth: u32,
     cols: &[(i64, u32)],
+    f: impl FnMut(&'f cubarium_voxel_flora::FieldCell, i64) -> bool,
+) {
+    each_field_cell_near_in(fv, cubarium_voxel::Wrap { width, depth, wrap_z: false }, cols, f)
+}
+
+pub(crate) fn each_field_cell_near_in<'f>(
+    fv: &FloraView<'f>,
+    wrap: cubarium_voxel::Wrap,
+    cols: &[(i64, u32)],
     mut f: impl FnMut(&'f cubarium_voxel_flora::FieldCell, i64) -> bool,
 ) {
     if fv.field.is_empty() {
         return;
     }
-    let (width, depth) = (i64::from(width), i64::from(depth));
+    let (width, depth) = (i64::from(wrap.width), i64::from(wrap.depth));
     let mut spans = [0i64; cubarium_voxel_flora::Species::COUNT];
     for &sp in cubarium_voxel_flora::Species::ALL.iter() {
         spans[sp.index()] = cubarium_voxel_flora::reach_span(fv.config, sp);
@@ -4950,11 +4958,11 @@ pub(crate) fn each_field_cell_near_dims<'f>(
         if !(0..width).contains(&cx) || i64::from(cz) >= depth {
             continue;
         }
-        let (z0, z1) = ((i64::from(cz) - span).max(0) as u32, (i64::from(cz) + span).min(depth - 1) as u32);
+        let zs = wrap.z_span(cz, span as u32);
         let n = (2 * span + 1).min(width);
         for k in 0..n {
             let x = (cx - span.min((width - 1) / 2) + k).rem_euclid(width) as u32;
-            xs.push((x, z0, z1));
+            for run in zs.runs() { if !run.is_empty() { xs.push((x, run.start, run.end - 1)); } }
         }
     }
     xs.sort_unstable();
@@ -5227,8 +5235,6 @@ fn each_mouth_layer(
     if *layers.end() < lowest || *layers.start() > highest {
         return;
     }
-    let width = i64::from(view.config.width);
-    let depth = i64::from(view.config.depth);
     let (sx, sz) = (i64::from(stand.site.x), i64::from(stand.site.z));
     // The same bound across: no layer's disc reaches past the crown's widest span, so a
     // mouth with no column that near is skipped without reading a layer.
@@ -5236,7 +5242,7 @@ fn each_mouth_layer(
         let span = c.max_disc_span();
         if !cols
             .iter()
-            .any(|&(cx, cz)| within_span(sx, sz, span, width, depth, cx, cz))
+            .any(|&(cx, cz)| within_span_in(sx, sz, span, view.config.wrap(), cx, cz))
         {
             return;
         }
@@ -5255,7 +5261,7 @@ fn each_mouth_layer(
         let r2 = layer.radius_v * layer.radius_v;
         if cols
             .iter()
-            .any(|&(cx, cz)| disc_covers(sx, sz, span, r2, width, depth, cx, cz))
+            .any(|&(cx, cz)| disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz))
         {
             f(&layer);
         }
@@ -5276,8 +5282,6 @@ pub(crate) fn bitten_cell(
     layers: &std::ops::RangeInclusive<i64>,
 ) -> Option<Site> {
     let stand = fv.stand_in(root, place)?;
-    let width = i64::from(view.config.width);
-    let depth = i64::from(view.config.depth);
     let (sx, sz) = (i64::from(stand.site.x), i64::from(stand.site.z));
     let every = match fv.cached_crown(stand) {
         Some(c) => c.layers(fv.config, stand),
@@ -5291,10 +5295,10 @@ pub(crate) fn bitten_cell(
         let span = layer.radius_v.floor() as i64;
         let r2 = layer.radius_v * layer.radius_v;
         for &(cx, cz) in cols {
-            if !disc_covers(sx, sz, span, r2, width, depth, cx, cz) {
+            if !disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz) {
                 continue;
             }
-            let Some((dx, dz)) = nearest_offset(sx, sz, width, depth, cx, cz) else { continue };
+            let Some((dx, dz)) = nearest_offset_in(sx, sz, view.config.wrap(), cx, cz) else { continue };
             let key = (layer.cell, dx * dx + dz * dz);
             if best.is_none_or(|(k, _)| key < k) {
                 best = Some((key, Site { x: cx as u32, y: layer.cell as u32, z: cz }));
@@ -5318,7 +5322,11 @@ pub(crate) fn bitten_cell(
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn disc_covers(sx: i64, sz: i64, span: i64, r2: f64, width: i64, depth: i64, cx: i64, cz: u32) -> bool {
-    let Some((dx, dz)) = nearest_offset(sx, sz, width, depth, cx, cz) else {
+    disc_covers_in(sx, sz, span, r2, cubarium_voxel::Wrap { width: width as u32, depth: depth as u32, wrap_z: false }, cx, cz)
+}
+
+pub(crate) fn disc_covers_in(sx: i64, sz: i64, span: i64, r2: f64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> bool {
+    let Some((dx, dz)) = nearest_offset_in(sx, sz, wrap, cx, cz) else {
         return false;
     };
     dx <= span && dz.abs() <= span && !((dx * dx + dz * dz) as f64 > r2)
@@ -5328,14 +5336,19 @@ pub(crate) fn disc_covers(sx: i64, sz: i64, span: i64, r2: f64, width: i64, dept
 /// in `z`: the box every disc of that span lies in ([`disc_covers`] without the disc).
 #[inline]
 fn within_span(sx: i64, sz: i64, span: i64, width: i64, depth: i64, cx: i64, cz: u32) -> bool {
-    nearest_offset(sx, sz, width, depth, cx, cz).is_some_and(|(dx, dz)| dx <= span && dz.abs() <= span)
+    within_span_in(sx, sz, span, cubarium_voxel::Wrap { width: width as u32, depth: depth as u32, wrap_z: false }, cx, cz)
+}
+
+fn within_span_in(sx: i64, sz: i64, span: i64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> bool {
+    nearest_offset_in(sx, sz, wrap, cx, cz).is_some_and(|(dx, dz)| dx <= span && dz.abs() <= span)
 }
 
 /// The offset of the column `(cx, cz)` from `(sx, sz)` with the least `|dx|` of the
 /// `x` offsets that land on it, as `(|dx|, dz)`; `None` for a column no cell walk could
 /// produce (an unwrapped `x`, a `z` off the strip).
 #[inline]
-fn nearest_offset(sx: i64, sz: i64, width: i64, depth: i64, cx: i64, cz: u32) -> Option<(i64, i64)> {
+fn nearest_offset_in(sx: i64, sz: i64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> Option<(i64, i64)> {
+    let (width, depth) = (i64::from(wrap.width), i64::from(wrap.depth));
     let cz = i64::from(cz);
     if cx < 0 || cx >= width || cz >= depth {
         return None;
@@ -5349,7 +5362,7 @@ fn nearest_offset(sx: i64, sz: i64, width: i64, depth: i64, cx: i64, cz: u32) ->
     } else {
         d.rem_euclid(width)
     };
-    Some((d.min(width - d), cz - sz))
+    Some((d.min(width - d), wrap.dz(sz, cz)))
 }
 
 /// Every foliage-bearing stand whose crown touches the actual mouth probe columns.
@@ -5755,7 +5768,7 @@ fn observation_v2(
     // Light: uniform sky illumination × terrain exposure. Canopy shading and emission are
     // deferred, so a glowcap is invisible. Valid when the pose resolves to a support.
     if let Some(lm) = module_opt(manifest, "Light") {
-        if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+        if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
             let wx = cx.rem_euclid(i64::from(view.config.width));
             if view.is_support(wx, standing_y, cz) {
                 // A static episode's senses memo the reading per face (frozen terrain).

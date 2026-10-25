@@ -149,7 +149,7 @@ fn riders_of(fauna: &Fauna, host: u64) -> Vec<u64> {
 /// Wrapped `(dx, dz)` from `from` to `to`, metres.
 fn offset(fauna: &Fauna, from: u64, to: u64) -> (f64, f64) {
     let (a, b) = (animal(fauna, from).pose, animal(fauna, to).pose);
-    crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, RING_M)
+    crate::pose::wrapped_delta(a.x, a.z, b.x, b.z, cubarium_voxel::WrapM::ring(RING_M, f64::INFINITY))
 }
 
 fn distance(fauna: &Fauna, from: u64, to: u64) -> f64 {

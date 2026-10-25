@@ -103,6 +103,10 @@ pub struct Basin {
     pub spill_y: u32,
     /// Ground cells — void directly over a solid — whose runoff reaches this basin.
     pub catchment: usize,
+    /// Of `catchment`, the cells the **sky** reaches (nothing solid anywhere above them in
+    /// their column): the ground a shower falls on that drains here. Zero for a roofed
+    /// bowl, which rain never reaches (FOUNDING-FAST-B's poured founding, [`crate::poured`]).
+    pub sky_catchment: usize,
 }
 
 /// The water recipe the world was generated from, or the dry recipe's own numbers for a
@@ -147,9 +151,29 @@ pub struct Pool {
 /// on. Empty geometry when no basin has sky over the whole of its floor — a world with
 /// nowhere for open water to be.
 pub fn lake(world: &World) -> Pool {
-    let all = pools(world);
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    let all = pools_visible(world, &visibility);
+    lake_from_pools_visible(world, &all, &visibility)
+}
+
+/// Measure standing bodies and their lake together on one immutable world.
+pub fn lake_and_pools(world: &World) -> (Pool, Vec<Pool>) {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    let all = pools_visible(world, &visibility);
+    let lake = lake_from_pools_visible(world, &all, &visibility);
+    (lake, all)
+}
+
+/// Read the lake from pools already measured on this same, unchanged world.
+/// Keeps the bodies' order, including the original floating-point reduction order.
+pub fn lake_from_pools(world: &World, all: &[Pool]) -> Pool {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    lake_from_pools_visible(world, all, &visibility)
+}
+
+fn lake_from_pools_visible(world: &World, all: &[Pool], visibility: &crate::hollows::FloorVisibility) -> Pool {
     let Some(floor) = all.iter().map(|p| p.floor_y).min() else {
-        return read_pool(world, Vec::new());
+        return read_pool(world, Vec::new(), visibility);
     };
     let band = recipe_water(world).lake_floor_band;
     // **Every body at the cut, not one puddle of it.** A stepped beach holds its sheet in
@@ -159,11 +183,11 @@ pub fn lake(world: &World) -> Pool {
     // anywhere: the ring's pooled volume was unchanged. The lake is what the camera sees
     // down there, bar or no bar between its halves.
     let cells: Vec<usize> = all
-        .into_iter()
+        .iter()
         .filter(|p| p.floor_y <= floor + band)
-        .flat_map(|p| p.cells)
+        .flat_map(|p| p.cells.iter().copied())
         .collect();
-    read_pool(world, cells)
+    read_pool(world, cells, visibility)
 }
 
 /// Every body of **standing** water in the world that the sky can see, lowest floor
@@ -180,6 +204,11 @@ pub fn lake(world: &World) -> Pool {
 ///   makes every pool above it disappear. Standing water splits where the water does:
 ///   at the lip, where it stops resting and starts falling.
 pub fn pools(world: &World) -> Vec<Pool> {
+    let visibility = crate::hollows::FloorVisibility::new(world);
+    pools_visible(world, &visibility)
+}
+
+fn pools_visible(world: &World, visibility: &crate::hollows::FloorVisibility) -> Vec<Pool> {
     let c = world.config();
     let plane = c.width as usize * c.depth as usize;
     let n = c.cells();
@@ -212,23 +241,15 @@ pub fn pools(world: &World) -> Vec<Pool> {
             let i = body[k];
             k += 1;
             let (x, y, z) = c.coords(i);
-            let mut around: Vec<usize> = vec![
-                c.index(i64::from(x) + 1, y, z),
-                c.index(i64::from(x) - 1, y, z),
+            let around = [
+                Some(c.index(i64::from(x) + 1, y, z)),
+                Some(c.index(i64::from(x) - 1, y, z)),
+                c.index_at(i64::from(x), y, i64::from(z) + 1),
+                c.index_at(i64::from(x), y, i64::from(z) - 1),
+                i.checked_sub(plane),
+                (i + plane < n).then_some(i + plane),
             ];
-            if z + 1 < c.depth {
-                around.push(c.index(i64::from(x), y, z + 1));
-            }
-            if z > 0 {
-                around.push(c.index(i64::from(x), y, z - 1));
-            }
-            if i >= plane {
-                around.push(i - plane);
-            }
-            if i + plane < n {
-                around.push(i + plane);
-            }
-            for j in around {
+            for j in around.into_iter().flatten() {
                 if standing[j] && !seen[j] {
                     seen[j] = true;
                     body.push(j);
@@ -236,7 +257,7 @@ pub fn pools(world: &World) -> Vec<Pool> {
             }
         }
         body.sort_unstable();
-        let pool = read_pool(world, body);
+        let pool = read_pool(world, body, visibility);
         // A body with no open surface at all is under rock: drainage, not a pool.
         if !pool.surface_cells.is_empty() {
             out.push(pool);
@@ -248,7 +269,7 @@ pub fn pools(world: &World) -> Vec<Pool> {
 
 /// One body of standing water, read: its surface, what the camera makes of it, and how
 /// much it holds.
-fn read_pool(world: &World, cells: Vec<usize>) -> Pool {
+fn read_pool(world: &World, cells: Vec<usize>, visibility: &crate::hollows::FloorVisibility) -> Pool {
     let c = world.config();
     let plane = c.width as usize * c.depth as usize;
     let volume_m3 = cells.iter().map(|&i| world.free[i]).sum::<f64>() * c.voxel_volume();
@@ -276,7 +297,7 @@ fn read_pool(world: &World, cells: Vec<usize>) -> Pool {
         .iter()
         .filter(|&&i| {
             let (x, y, z) = c.coords(i);
-            crate::hollows::floor_is_visible(world, i64::from(x), y, z)
+            visibility.visible(x, y, z)
         })
         .count();
     let floor_y = cells.iter().map(|&i| c.coords(i).1).min().unwrap_or(0);
@@ -365,6 +386,8 @@ pub struct Hydrated {
     /// The lake: what went into it, how many cells it fills, and how much of its surface
     /// the camera can read.
     pub lake_m3: f64,
+    /// What filled the declared raised lakes ([`crate::raised`]), in `pooled_m3`.
+    pub raised_m3: f64,
     pub lake_cells: usize,
     pub lake_visible_m2: f64,
     /// The water table the pore rule was run against. Below the recipe's
@@ -428,7 +451,14 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     // a raised level spreads over more than the one hollow it was graded into.
     let connected = !world.lake_drain.is_empty();
     let level_y = world.lake_datum_y.or(world.outlet_cell.map(|(_, y, _)| y));
-    let lake_at = level_y.and_then(|_| list.iter().position(|b| open_to_sky(world, b)));
+    // Graph maps name the principal basin by its drain, not by global altitude.
+    // A perched bowl is neither attached to this drain nor filled to this head.
+    let planned = matches!(c.landform, crate::Landform::Planned(_));
+    let drain: rustc_hash::FxHashSet<usize> = if planned {
+        world.lake_drain.iter().map(|&(x,y,z)| c.index(x as i64,y,z)).collect()
+    } else { Default::default() };
+    let lake_at = level_y.and_then(|_| list.iter().position(|b| open_to_sky(world, b)
+        && (!planned || b.cells.iter().any(|i| drain.contains(i)))));
     let (mut lake_m3, lake_floor_y) = match (lake_at, level_y) {
         (Some(k), Some(level)) => (
             fill_to_level(world, &list[k], level, available),
@@ -439,13 +469,29 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     let mut flooded: Vec<usize> = lake_at.into_iter().collect();
     if let (true, Some(level)) = (connected, level_y) {
         for (k, b) in list.iter().enumerate() {
-            if flooded.contains(&k) || b.floor_y + 1 >= level || !open_to_sky(world, b) {
+            if flooded.contains(&k) || b.floor_y + 1 >= level || !open_to_sky(world, b)
+                || (planned && !b.cells.iter().any(|i| drain.contains(i))) {
                 continue;
             }
             lake_m3 += fill_to_level(world, b, level, (available - lake_m3).max(0.0));
             flooded.push(k);
         }
     }
+
+    // **Raised lakes** (RAISED-LAKES, [`crate::raised`]): every lake its generator declares
+    // above the table is filled to its level next, out of the same inventory, before the
+    // table and the pore take theirs: visible water first, as the principal lake is. A world
+    // that declares none is untouched.
+    let raised_m3 = if world.config().raised_lakes.is_empty() {
+        0.0
+    } else {
+        crate::raised::fill(world, (available - lake_m3).max(0.0))
+    };
+    let raised_cells: rustc_hash::FxHashSet<usize> = if raised_m3 > 0.0 || !world.config().raised_lakes.is_empty() {
+        crate::raised::extents(world).into_iter().flatten().flat_map(|e| e.cells).collect()
+    } else {
+        Default::default()
+    };
 
     // **The bed under the lake is saturated**, so the lake does not soak away into dry
     // soil the moment it is poured. Locally, under the lake's own columns — *not* by
@@ -455,7 +501,7 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
     // metres up would want more than the entire inventory and leave nothing for pore or
     // for any other pool (measured: `default` at 48 wide took every drop and came out
     // dry-locked). The lake's own bed is a few square metres and costs almost nothing.
-    let after_lake = (available - lake_m3).max(0.0);
+    let after_lake = (available - lake_m3 - raised_m3).max(0.0);
     let bed = match lake_at {
         Some(k) if lake_m3 > 0.0 => seal_lake_bed(world, &list[k], after_lake),
         _ => 0.0,
@@ -497,9 +543,15 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         .iter()
         .enumerate()
         .filter(|(k, _)| !flooded.contains(k))
+        // A declared raised lake is already full; its basin takes no share.
+        .filter(|(_, b)| raised_cells.is_empty() || !b.cells.iter().any(|i| raised_cells.contains(i)))
         .map(|(_, b)| b.clone())
         .collect();
-    let pooled = fill_basins(world, &others, after_lake - bed - charged - pore);
+    // Secondary graph bowls start dry and receive finite weather/runoff after founding.
+    // Do not pour the unused principal inventory into unrelated bowls.
+    let pooled = if planned { 0.0 } else {
+        fill_basins(world, &others, after_lake - bed - charged - pore)
+    };
 
     // **The surplus is not created** under the closed budget (WX1b): the inventory is a
     // ceiling, as it always was for a lake joined to the aquifer, and what the geometry
@@ -544,13 +596,13 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
         0.0
     };
     world.atmosphere_m3 += atmosphere;
-    world.ledger.user_in += lake_m3 + bed + pore + pooled + charged + spare;
+    world.ledger.user_in += lake_m3 + raised_m3 + bed + pore + pooled + charged + spare;
     world.ledger.atmosphere_in += atmosphere;
     world.ledger.user_atmosphere_in += atmosphere;
     world.rebuild_active_sets();
     let l = lake(world);
     Hydrated {
-        pooled_m3: pooled + lake_m3,
+        pooled_m3: pooled + lake_m3 + raised_m3,
         pore_m3: pore + bed,
         aquifer_m3: charged + to_aquifer,
         atmosphere_m3: atmosphere,
@@ -561,6 +613,7 @@ pub fn hydrate(world: &mut World, w: &Water) -> Hydrated {
             .count(),
         spare_m3: spare,
         lake_m3,
+        raised_m3,
         lake_cells: l.cells.len(),
         lake_visible_m2: l.visible_m2,
         aquifer_head_m: c.aquifer_head_m(world.aquifer_m3),
@@ -651,11 +704,12 @@ pub fn basins(world: &World) -> Vec<Basin> {
     let c = world.config();
     let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
     let plane = w * d;
+    let wrap = c.wrap();
     let material = &world.material;
     let void = |i: usize| !material[i].is_solid();
 
     // One pass upward. At each level the void is cut into **sheets** — connected in
-    // `(x, z)`, `x` wrapping — and each sheet learns the lowest `y` anything on it can
+    // `(x, z)`, `x` wrapping (and `z` on a torus) — and each sheet learns the lowest `y` anything on it can
     // reach by going down or sideways, which is the floor of the basin it drains into.
     let mut sheet_of = vec![u32::MAX; plane * h];
     let mut sheet_cells: Vec<Vec<usize>> = Vec::new();
@@ -678,14 +732,13 @@ pub fn basins(world: &World) -> Vec<Basin> {
                 let cur = cells[k];
                 k += 1;
                 let (x, z) = (cur % w, cur / w);
-                let mut around = vec![((x + 1) % w, z), ((x + w - 1) % w, z)];
-                if z + 1 < d {
-                    around.push((x, z + 1));
-                }
-                if z > 0 {
-                    around.push((x, z - 1));
-                }
-                for (nx, nz) in around {
+                let around = [
+                    Some(((x + 1) % w, z)),
+                    Some(((x + w - 1) % w, z)),
+                    wrap.z(z as i64 + 1).map(|nz| (x, nz as usize)),
+                    wrap.z(z as i64 - 1).map(|nz| (x, nz as usize)),
+                ];
+                for (nx, nz) in around.into_iter().flatten() {
                     let nc = nz * w + nx;
                     if comp[nc] == u32::MAX && void(y * plane + nc) {
                         comp[nc] = sid as u32;
@@ -726,12 +779,22 @@ pub fn basins(world: &World) -> Vec<Basin> {
     }
 
     // The ground each basin catches: void resting directly on solid, by where it drains.
+    // The share of it the sky reaches is counted beside it: per column, the lowest row with
+    // nothing solid above it (`h` for a column whose top row is solid).
+    let mut sky_from = vec![0usize; plane];
+    for (col, from) in sky_from.iter_mut().enumerate() {
+        *from = (0..h).rev().find(|&y| !void(y * plane + col)).map_or(0, |y| y + 1);
+    }
     let mut catchment = vec![0usize; floors.len()];
+    let mut sky_catchment = vec![0usize; floors.len()];
     for i in 0..plane * h {
         if void(i) && (i < plane || material[i - plane].is_solid()) {
             let b = sheet_basin[sheet_of[i] as usize];
             if (b as usize) < catchment.len() {
                 catchment[b as usize] += 1;
+                if i / plane >= sky_from[i % plane] {
+                    sky_catchment[b as usize] += 1;
+                }
             }
         }
     }
@@ -740,52 +803,100 @@ pub fn basins(world: &World) -> Vec<Basin> {
     // first level that can reach lower ground is the spill. The ring's **lowest** basin
     // has nothing lower anywhere, so it has no rim: it is the ring's own lake, and only
     // the inventory stops it.
-    let mut out: Vec<Basin> = Vec::with_capacity(floors.len());
-    for (b, &sid0) in floors.iter().enumerate() {
+    //
+    // The growth runs on **sheets**, never on cells (TERRAIN-STACK-4-MEM, 2026-10-24): a
+    // sheet is taken whole or not at all, so what lies over a level is the union of what
+    // lies over each of its sheets, read once per sheet. Every floor that ties the world's
+    // lowest grows through all the open air above it; walking and copying that air cell by
+    // cell, once per tied floor, made a 512² map with 770 floors (hundreds of pits at the
+    // lake's bottom row) build 22 M cells per floor and reach 54 GB. Cells are written out
+    // once, at the end, each to one basin.
+    //
+    // The sheets directly over each sheet, in the order its cells first meet them.
+    let mut over: Vec<Vec<u32>> = vec![Vec::new(); sheet_cells.len()];
+    let mut seen = vec![false; sheet_cells.len()];
+    for (sid, cells) in sheet_cells.iter().enumerate() {
+        let Some(&first) = cells.first() else { continue };
+        if first / plane + 1 >= h {
+            continue;
+        }
+        let list = &mut over[sid];
+        #[cfg(test)]
+        basins_tests::record_growth_cells(cells.len());
+        for &i in cells {
+            let up = i + plane;
+            if void(up) {
+                let s = sheet_of[up];
+                if !std::mem::replace(&mut seen[s as usize], true) {
+                    list.push(s);
+                }
+            }
+        }
+        for &s in list.iter() {
+            seen[s as usize] = false;
+        }
+    }
+    // Each basin as its sheets, level by level, floor first.
+    let mut grown: Vec<(Vec<u32>, u32, u32)> = Vec::with_capacity(floors.len());
+    for &sid0 in &floors {
         let floor_y = sheet_low[sid0 as usize];
-        let mut cells = sheet_cells[sid0 as usize].clone();
-        let mut level = cells.clone();
+        let mut sheets = vec![sid0];
+        let mut level = vec![sid0];
         let mut y = floor_y as usize;
         let spill_y = loop {
             if y + 1 >= h {
                 break h as u32;
             }
             let mut above: Vec<u32> = Vec::new();
-            for &i in &level {
-                let up = i + plane;
-                if void(up) {
-                    let sid = sheet_of[up];
-                    if !above.contains(&sid) {
-                        above.push(sid);
+            for &s in &level {
+                for &up in &over[s as usize] {
+                    if !std::mem::replace(&mut seen[up as usize], true) {
+                        above.push(up);
                     }
                 }
+            }
+            for &s in &above {
+                seen[s as usize] = false;
             }
             if above.is_empty() || above.iter().any(|&s| sheet_low[s as usize] < floor_y) {
                 break (y + 1) as u32;
             }
-            level = above
-                .iter()
-                .flat_map(|&s| sheet_cells[s as usize].iter().copied())
-                .collect();
-            cells.extend_from_slice(&level);
+            sheets.extend_from_slice(&above);
+            level = above;
             y += 1;
         };
+        grown.push((sheets, floor_y, spill_y));
+    }
+    // Lowest floor first (a floor sheet's first cell breaks ties). Two pools that overlap
+    // are one pool as far as the water is concerned: each sheet goes to the first basin
+    // that claims it, so no volume is counted twice.
+    let mut order: Vec<usize> = (0..floors.len()).collect();
+    order.sort_by_key(|&b| (grown[b].1, sheet_cells[floors[b] as usize][0]));
+    let mut claimed = vec![false; sheet_cells.len()];
+    let mut out: Vec<Basin> = Vec::with_capacity(floors.len());
+    for b in order {
+        let (sheets, floor_y, spill_y) = &grown[b];
+        let cells: Vec<usize> = sheets
+            .iter()
+            .filter(|&&s| !std::mem::replace(&mut claimed[s as usize], true))
+            .flat_map(|&s| {
+                let cells = &sheet_cells[s as usize];
+                #[cfg(test)]
+                basins_tests::record_growth_cells(cells.len());
+                cells.iter().copied()
+            })
+            .collect();
+        if cells.is_empty() {
+            continue;
+        }
         out.push(Basin {
             cells,
-            floor_y,
-            spill_y,
+            floor_y: *floor_y,
+            spill_y: *spill_y,
             catchment: catchment[b].max(1),
+            sky_catchment: sky_catchment[b],
         });
     }
-    out.sort_by_key(|b| (b.floor_y, b.cells.first().copied().unwrap_or(0)));
-    // Two pools that overlap are one pool as far as the water is concerned; give each
-    // cell to the lowest basin that claims it, so no volume is counted twice.
-    let mut claimed = vec![false; plane * h];
-    for b in &mut out {
-        b.cells
-            .retain(|&i| !std::mem::replace(&mut claimed[i], true));
-    }
-    out.retain(|b| !b.cells.is_empty());
     out
 }
 
@@ -936,7 +1047,8 @@ fn wet_soil(world: &mut World, head_m: f64, budget: f64) -> f64 {
             let d = (i64::from(x) - i64::from(sx)).rem_euclid(i64::from(c.width));
             let dx = d.min(i64::from(c.width) - d) as f64;
             let dy = f64::from(y) - f64::from(sy);
-            let dz = f64::from(z) - f64::from(sz);
+            // The shortest way in `z` on a torus; `z - sz` on a ring.
+            let dz = c.wrap().dz(i64::from(sz), i64::from(z)) as f64;
             (dx * dx + dy * dy + dz * dz).sqrt() * c.voxel_m
         });
         rf.fill(fc, h, depth, near)
@@ -986,7 +1098,7 @@ mod tests {
         for z in 0..depth {
             for x in 0..width as i64 {
                 for y in 1..=top {
-                    world.material[config.index(x, y, z)] = Material::Soil;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Soil;
                 }
             }
         }
@@ -999,7 +1111,7 @@ mod tests {
             for z in 0..c.depth {
                 for y in floor..c.height {
                     if world.material[c.index(x, y, z)].is_solid() {
-                        world.material[c.index(x, y, z)] = Material::Air;
+                        std::sync::Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Air;
                     }
                 }
             }
@@ -1113,17 +1225,17 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=5 {
-                    world.material[config.index(x, y, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Bedrock;
                 }
             }
             // A bowl from x = 3 to 8, floor at y = 3, roofed at y = 7, mouth at x = 3.
             for x in 3..=8i64 {
                 for y in 4..=6 {
-                    world.material[config.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
                 }
             }
             for x in 4..=8i64 {
-                world.material[config.index(x, 7, z)] = Material::Bedrock;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 7, z)] = Material::Bedrock;
             }
         }
         world.rebuild_active_sets();
@@ -1180,11 +1292,11 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=4 {
-                    world.material[config.index(x, y, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Bedrock;
                 }
             }
             for x in 2..=4i64 {
-                world.material[config.index(x, 4, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, 4, z)] = Material::Air;
             }
         }
         world.rebuild_active_sets();
@@ -1426,7 +1538,7 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=5 {
-                    w.material[c.index(x, y, z)] = if y == 1 {
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = if y == 1 {
                         Material::Bedrock
                     } else {
                         Material::Soil
@@ -1436,15 +1548,15 @@ mod tests {
             // The pit: open sky over it, floor cells at y = 4, spilling at y = 6.
             for x in 3..=7i64 {
                 for y in 4..=5 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
             // The sump: two cells at y = 2 under rock, with a shaft at x = 12.
             for x in 11..=12i64 {
-                w.material[c.index(x, 2, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 2, z)] = Material::Air;
             }
             for y in 3..=5 {
-                w.material[c.index(12, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(12, y, z)] = Material::Air;
             }
         }
         w.rebuild_active_sets();
@@ -1620,30 +1732,30 @@ mod tests {
                 // The lower ground, to y = 3; the shelf behind it, to y = 7.
                 let top = if x >= 8 { 7 } else { 3 };
                 for y in 1..=top {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             // The upper pool: a rock bowl on the shelf, x 10..13, floor at y = 8, with a
             // notch in its front rim at x = 10 one voxel below the rest.
             for x in 10..=13i64 {
-                w.material[c.index(x, 8, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 8, z)] = Material::Rock;
             }
             for x in 11..=13i64 {
-                w.material[c.index(x, 9, z)] = Material::Rock;
-                w.material[c.index(x, 10, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 9, z)] = Material::Rock;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 10, z)] = Material::Rock;
             }
             for x in 11..=12i64 {
                 for y in 9..=10 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
             // The notch: x = 10 tops out at y = 9, a voxel under the rim at 10.
-            w.material[c.index(10, 9, z)] = Material::Rock;
+            std::sync::Arc::make_mut(&mut w.material)[c.index(10, 9, z)] = Material::Rock;
             // The lower basin: a real bowl, x 2..5, floor at y = 1, rimmed at y = 3 by the
             // ground either side of it, so the lake has somewhere to be and a top to it.
             for x in 2..=5i64 {
                 for y in 2..=3 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
         }
@@ -1926,12 +2038,12 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=3 {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             // Two bowls at the same floor with a bar of rock between them.
             for x in [2i64, 3, 4, 7, 8, 9] {
-                w.material[c.index(x, 3, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut w.material)[c.index(x, 3, z)] = Material::Air;
             }
         }
         w.rebuild_active_sets();
@@ -2240,12 +2352,12 @@ mod tests {
         for z in 0..c.depth {
             for x in 0..c.width as i64 {
                 for y in 1..=5 {
-                    w.material[c.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Rock;
                 }
             }
             for x in 2..=5i64 {
                 for y in 4..=5 {
-                    w.material[c.index(x, y, z)] = Material::Air;
+                    std::sync::Arc::make_mut(&mut w.material)[c.index(x, y, z)] = Material::Air;
                 }
             }
         }
@@ -2399,10 +2511,10 @@ mod tests {
             for x in 0..config.width as i64 {
                 let m = if x < 2 { Material::Soil } else { Material::Rock };
                 for y in 1..=10 {
-                    world.material[config.index(x, y, z)] = m;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = m;
                 }
                 if x >= 6 {
-                    world.material[config.index(x, 12, z)] = Material::Bedrock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, 12, z)] = Material::Bedrock;
                 }
             }
         }
@@ -2526,12 +2638,12 @@ mod tests {
                 for x in 0..config.width as i64 {
                     let top = if x >= 8 { 10 } else { 7 };
                     for y in 1..=top {
-                        w.material[config.index(x, y, z)] = Material::Rock;
+                        std::sync::Arc::make_mut(&mut w.material)[config.index(x, y, z)] = Material::Rock;
                     }
                 }
                 for x in 2..=5i64 {
                     for y in 6..=7 {
-                        w.material[config.index(x, y, z)] = Material::Air;
+                        std::sync::Arc::make_mut(&mut w.material)[config.index(x, y, z)] = Material::Air;
                     }
                 }
             }
@@ -2563,3 +2675,138 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod exact_geometry_tests {
+    use super::*;
+    use crate::{Config, Material, Topology};
+    use std::sync::Arc;
+
+    fn rock(topology: Topology) -> World {
+        let mut world = World::empty(Config {
+            width: 8, height: 8, depth: 4, topology,
+            landform: crate::recipe::Landform::Staged(crate::recipe::Recipe {
+                water: Water { lake_floor_band: 1, pool_min_fill: 0.25, min_pool_cells: 1, ..Water::DRY },
+                ..crate::recipe::Recipe::default()
+            }),
+            ..Config::default()
+        });
+        Arc::make_mut(&mut world.material).fill(Material::Rock);
+        for z in 0..4 {
+            for x in 0..8 {
+                carve(&mut world, x, z, 6, 8);
+            }
+        }
+        world
+    }
+
+    fn carve(world: &mut World, x: i64, z: u32, bottom: u32, top: u32) {
+        let c = world.config().clone();
+        for y in bottom..top {
+            Arc::make_mut(&mut world.material)[c.index(x, y, z)] = Material::Air;
+        }
+    }
+
+    fn wet(world: &mut World, x: i64, y: u32, z: u32) -> usize {
+        let i = world.config().index(x, y, z);
+        world.free[i] = 0.5;
+        i
+    }
+
+    #[test]
+    fn two_floors_keep_their_cells_and_spills() {
+        let mut world = rock(Topology::Torus);
+        carve(&mut world, 2, 1, 2, 6);
+        carve(&mut world, 5, 1, 4, 6);
+        let c = world.config().clone();
+        let list = basins(&world);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].floor_y, list[0].spill_y), (2, 8));
+        assert_eq!((list[1].floor_y, list[1].spill_y), (4, 6));
+        assert_eq!(list[1].cells, vec![c.index(5, 4, 1), c.index(5, 5, 1)]);
+        assert_eq!(list[0].cells.len(), 4 + 2 * 8 * 4);
+        let lo = wet(&mut world, 2, 2, 1);
+        let hi = wet(&mut world, 5, 4, 1);
+        let pools = pools(&world);
+        assert_eq!(pools.iter().map(|p| p.cells.clone()).collect::<Vec<_>>(), vec![vec![lo], vec![hi]]);
+        assert_eq!(pools[0].volume_m3, 0.5 * c.voxel_volume());
+        assert_eq!(lake_from_pools(&world, &pools), lake(&world));
+    }
+
+    #[test]
+    fn roofed_bowl_is_a_basin_without_an_open_pool() {
+        let mut world = rock(Topology::Torus);
+        carve(&mut world, 2, 1, 2, 4);
+        wet(&mut world, 2, 2, 1);
+        wet(&mut world, 2, 3, 1);
+        let list = basins(&world);
+        assert_eq!((list[0].floor_y, list[0].spill_y, list[0].cells.len()), (2, 4, 2));
+        assert!(!open_to_sky(&world, &list[0]));
+        assert!(pools(&world).is_empty());
+        assert!(lake(&world).cells.is_empty());
+    }
+
+    #[test]
+    fn a_basin_and_pool_join_across_both_torus_seams() {
+        let mut world = rock(Topology::Torus);
+        let mut expected = Vec::new();
+        for z in [0, 3] {
+            for x in [0, 7] {
+                carve(&mut world, x, z, 2, 6);
+                expected.push(wet(&mut world, x, 2, z));
+            }
+        }
+        expected.sort_unstable();
+        let list = basins(&world);
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].floor_y, list[0].spill_y, list[0].cells.len()), (2, 8, 16 + 64));
+        let pools = pools(&world);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].cells, expected);
+        assert_eq!(pools[0].surface_cells, expected);
+    }
+
+    #[test]
+    fn stepped_beach_collects_every_body_at_the_cut_in_pool_order() {
+        let mut world = rock(Topology::Torus);
+        let band = recipe_water(&world).lake_floor_band;
+        let mut expected = Vec::new();
+        for (x, floor) in [(1, 2), (3, 2), (5, 2 + band)] {
+            carve(&mut world, x, 1, floor, 6);
+            expected.push(wet(&mut world, x, floor, 1));
+        }
+        carve(&mut world, 7, 1, 3 + band, 6);
+        wet(&mut world, 7, 3 + band, 1);
+        let list = pools(&world);
+        assert_eq!(list.len(), 4);
+        let lake = lake_from_pools(&world, &list);
+        assert_eq!(lake.cells, expected);
+        assert_eq!(lake.visible_cells, 3);
+        assert_eq!(lake.volume_m3, 1.5 * world.config().voxel_volume());
+    }
+
+    #[test]
+    fn visibility_recurrence_matches_each_nearer_column_at_every_height() {
+        for topology in [Topology::Ring, Topology::Torus] {
+            let mut world = rock(topology);
+            for z in 0..4 {
+                for x in 0..8 {
+                    let top = 1 + (x as u32 * 3 + z * 5) % 7;
+                    carve(&mut world, x, z, top, 8);
+                }
+            }
+            let visibility = crate::hollows::FloorVisibility::new(&world);
+            for z in 0..4 {
+                for x in 0..8 {
+                    for y in 0..8 {
+                        assert_eq!(visibility.visible(x, y, z), crate::hollows::floor_is_visible(&world, i64::from(x), y, z), "{topology:?} ({x},{y},{z})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "hydrate_basins_tests.rs"]
+mod basins_tests;

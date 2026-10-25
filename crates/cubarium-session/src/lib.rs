@@ -23,6 +23,7 @@ pub mod founding;
 pub mod guide;
 pub mod hook;
 pub mod params;
+pub mod replies;
 mod session;
 pub mod store;
 pub mod view_state;
@@ -31,6 +32,8 @@ pub mod watch;
 
 #[cfg(test)]
 mod feed_tests;
+#[cfg(test)]
+mod feed_edit_tests;
 #[cfg(test)]
 mod guide_tests;
 #[cfg(test)]
@@ -44,8 +47,10 @@ pub use params::{SimParams, VitalsConfig, WorldSpec};
 pub use hook::{HookClock, LoopHook};
 pub use founding::FoundingInfo;
 pub use session::{
-    CandidateInfo, CandidateSource, Notice, Prepared, Session, SessionOptions, SessionStop, Status, prepare_loaded, prepare_new,
+    CandidateInfo, CandidateSource, LoopStage, LoopStages, Notice, Prepared, Session, SessionOptions, SessionStop, Status, colony_edit_value,
+    prepare_loaded, prepare_new,
 };
+pub use replies::{Lost, Reply};
 pub use store::{LoadError, SaveMeta, SlotInfo};
 
 use cubarium_voxel_fauna::{Founder, MobilityMode, State};

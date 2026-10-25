@@ -132,13 +132,10 @@ fn hunker(f: &mut Fauna, id: u64) {
     });
 }
 
-fn ring(w: &World) -> f64 {
-    f64::from(w.view().config.width) * w.view().config.voxel_m
-}
 
 fn distance(f: &Fauna, w: &World, a: u64, b: u64) -> f64 {
     let (a, b) = (animal(f, a), animal(f, b));
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.pose.x, b.pose.z, ring(w));
+    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.pose.x, b.pose.z, w.config().wrap_m());
     dx.hypot(dz)
 }
 
@@ -377,9 +374,9 @@ fn physical_cover_reduces_juvenile_strike_exposure_by_the_configured_knob() {
     for exposure in [0.0, 0.25, 1.0] {
         let (w, f, calf, _, striker) = cover_scene(exposure);
         let calf = animal(&f, calf);
-        assert!(crate::vigil::sheltered(&f, &calf, ring(&w), VOXEL_M));
+        assert!(crate::vigil::sheltered(&f, &calf, w.config().wrap_m(), VOXEL_M));
         assert_eq!(
-            crate::vigil::shelter_exposure(&f, &calf, &animal(&f, striker), ring(&w), VOXEL_M),
+            crate::vigil::shelter_exposure(&f, &calf, &animal(&f, striker), w.config().wrap_m(), VOXEL_M),
             f.config.founder(GRAZER).hunker.shelter_exposure
         );
     }
@@ -390,9 +387,9 @@ fn shelter_requires_a_closed_adult_at_the_juveniles_height() {
     let (w, mut f, calf, adult, striker) = cover_scene(0.25);
     let prey = animal(&f, calf);
     let assert_exposed = |f: &Fauna| {
-        assert!(!crate::vigil::sheltered(f, &prey, ring(&w), VOXEL_M));
+        assert!(!crate::vigil::sheltered(f, &prey, w.config().wrap_m(), VOXEL_M));
         assert_eq!(
-            crate::vigil::shelter_exposure(f, &prey, &animal(f, striker), ring(&w), VOXEL_M),
+            crate::vigil::shelter_exposure(f, &prey, &animal(f, striker), w.config().wrap_m(), VOXEL_M),
             1.0
         );
     };
@@ -416,11 +413,11 @@ fn an_adult_on_the_wrong_side_cannot_block_a_strike() {
     let d = distance(&f, &w, calf, adult);
     place(&mut f, adult, p.pose.x + d, p.pose.z, WEST);
     assert!(
-        crate::vigil::sheltered(&f, &p, ring(&w), VOXEL_M),
+        crate::vigil::sheltered(&f, &p, w.config().wrap_m(), VOXEL_M),
         "the calf remains beside an adult"
     );
     assert_eq!(
-        crate::vigil::shelter_exposure(&f, &p, &animal(&f, striker), ring(&w), VOXEL_M),
+        crate::vigil::shelter_exposure(&f, &p, &animal(&f, striker), w.config().wrap_m(), VOXEL_M),
         1.0,
         "an adult behind the calf is outside the striker-to-calf segment"
     );
@@ -450,7 +447,7 @@ fn a_real_lunge_uses_the_shelter_knob_at_contact() {
         place(&mut f, calf, prey_x, a.pose.z, WEST);
         place(&mut f, adult, prey_x - cover_gap, a.pose.z, WEST);
         assert!(
-            crate::vigil::sheltered(&f, &animal(&f, calf), ring(&w), VOXEL_M),
+            crate::vigil::sheltered(&f, &animal(&f, calf), w.config().wrap_m(), VOXEL_M),
             "fixture: the adult still covers the relocated calf"
         );
         animal_mut(&mut f, striker).strike = Some(crate::Strike {
@@ -615,7 +612,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     }
     for _ in 0..bound {
         f.tick += 1;
-        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+        f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -627,7 +624,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     animal_mut(&mut f, pack[0]).eating = true;
     for _ in 0..bound {
         f.tick += 1;
-        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+        f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
     }
     assert_eq!(
         vigil(&f, grazer).pry,
@@ -641,7 +638,7 @@ fn idle_hunters_do_no_pry_work_one_hungry_hunter_cannot_open_and_a_hungry_pack_c
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+        f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;
@@ -721,7 +718,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         aim(&mut f, target);
         for _ in 0..bound {
             f.tick += 1;
-            f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+            f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
         }
         assert_eq!(
             vigil(&f, grazer).pry,
@@ -742,7 +739,7 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
     let mut opened = false;
     for _ in 0..bound {
         f.tick += 1;
-        f.lane(|cx| crate::vigil::pry(cx, ring(&w)));
+        f.lane(|cx| crate::vigil::pry(cx, w.config().wrap_m()));
         if crate::vigil::opened(&f, grazer) {
             opened = true;
             break;

@@ -142,28 +142,48 @@ impl FreeRig {
     }
 
     /// Move the asked focus to `focus` (following an animal): x is taken the short way round
-    /// a ring `width` voxels wide.
-    pub fn look_at(&mut self, focus: [f32; 3], width: u32) {
-        let w = width.max(1) as f32;
-        let dx = focus[0] - self.target.focus[0];
-        let dx = dx - w * (dx / w).round();
-        self.target.focus = [self.target.focus[0] + dx, focus[1], focus[2]];
+    /// a ring `wraps.x` voxels wide, and z the short way too on a torus (`wraps.z`; a bare
+    /// width is a ring's).
+    pub fn look_at(&mut self, focus: [f32; 3], wraps: impl Into<Wraps>) {
+        let wraps = wraps.into();
+        let (dx, dz) = wraps.short(self.target.focus, focus);
+        // A ring's z is taken as asked (no lap to choose).
+        let z = if wraps.z > 0 { self.target.focus[2] + dz } else { focus[2] };
+        self.target.focus = [self.target.focus[0] + dx, focus[1], z];
     }
 
-    /// Ease the drawn camera `dt` seconds toward the asked one, both kept on the ring's first
-    /// lap (`width` voxels). Returns whether the drawn camera moved.
-    pub fn advance(&mut self, dt: f32, width: u32) -> bool {
-        self.advance_over(dt, width, Collide::Off, |_, _| None)
+    /// Ease the drawn camera `dt` seconds toward the asked one, both kept on the world's first
+    /// lap (`wraps`: x `width` voxels round, and z on a torus). Returns whether the drawn camera
+    /// moved.
+    pub fn advance(&mut self, dt: f32, wraps: impl Into<Wraps>) -> bool {
+        self.advance_over(dt, wraps, Collide::Off, |_, _| None)
     }
 
     /// [`Self::advance`] over terrain whose column `(x, z)` tops out at `ground(x, z)`
     /// voxels: the drawn camera eases toward the asked one lifted clear under `collide`, and
     /// is itself kept clear on the way. The asked camera keeps its own tilt.
-    pub fn advance_over(&mut self, dt: f32, width: u32, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
+    pub fn advance_over(&mut self, dt: f32, wraps: impl Into<Wraps>, collide: Collide, ground: impl Fn(i32, i32) -> Option<f32>) -> bool {
+        self.advance_over_with_limit(dt, wraps.into(), collide, ground, None)
+    }
+
+    /// App framing with the configured torus zoom ceiling. Pitch and zoom both ease
+    /// toward the limited goal; a pitch input never clamps the drawn zoom at once.
+    pub fn advance_over_torus(&mut self, dt: f32, wraps: Wraps, collide: Collide,
+        ground: impl Fn(i32, i32) -> Option<f32>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
+        self.advance_over_with_limit(dt, wraps, collide, ground, p.wrap_z.then_some((size, p)))
+    }
+
+    fn advance_over_with_limit(&mut self, dt: f32, wraps: Wraps, collide: Collide,
+        ground: impl Fn(i32, i32) -> Option<f32>, limit: Option<((u32, u32), &cubarium_gpu::voxel::VoxelParams)>) -> bool {
         let before = self.current;
         let k = if self.ease_s <= 0.0 { 1.0 } else { 1.0 - (-dt.max(0.0) / self.ease_s).exp() };
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
+        if let Some((size, p)) = limit {
+            goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
+            self.target.zoom = goal.zoom;
+        }
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
             c.focus[i] += (t.focus[i] - c.focus[i]) * k;
@@ -171,9 +191,32 @@ impl FreeRig {
         let dyaw = (t.yaw_deg - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
         c.yaw_deg = (c.yaw_deg + dyaw * k).rem_euclid(360.0);
         c.pitch_deg += (t.pitch_deg - c.pitch_deg) * k;
-        c.zoom = (c.zoom.ln() + (t.zoom.ln() - c.zoom.ln()) * k).exp();
+        if k > 0.0 {
+            c.zoom = (c.zoom.ln() + (t.zoom.ln() - c.zoom.ln()) * k).exp();
+        }
+        if (t.zoom / c.zoom - 1.0).abs() < 1e-4 {
+            c.zoom = t.zoom;
+        }
         c.projection = t.projection;
         c.slice = t.slice;
+        if let Some((size, p)) = limit {
+            let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
+                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                p.torus_zoom_haze_fraction);
+            // A steepening pitch waits for the eased zoom to fit. Merely easing the
+            // two independently can reach a steep view while still far outside its
+            // ceiling. Search only between the previous and eased pitches: no jump.
+            if c.pitch_deg > before.pitch_deg && c.zoom > ceiling(c) {
+                let mut lo = before.pitch_deg;
+                let mut hi = c.pitch_deg;
+                for _ in 0..24 {
+                    let mid = (lo + hi) * 0.5;
+                    let trial = CoreCamera { pitch_deg: mid, ..*c };
+                    if c.zoom <= ceiling(&trial) { lo = mid } else { hi = mid }
+                }
+                c.pitch_deg = lo;
+            }
+        }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
             && dyaw.abs() * (1.0 - k) < 0.01
@@ -185,9 +228,13 @@ impl FreeRig {
         c.pitch_deg = lifted_pitch(c, collide, &ground);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
-        // ease never runs the long way round.
-        let shift = self.current.wrap(width);
+        // ease never runs the long way round (in z too on a torus).
+        let shift = self.current.wrap(wraps.x);
         self.target.focus[0] -= shift;
+        if wraps.z > 0 {
+            let shift = self.current.wrap_depth(wraps.z);
+            self.target.focus[2] -= shift;
+        }
         moved
     }
 
@@ -254,6 +301,52 @@ pub fn today_framing(
     CoreCamera::framing(focus, 0.0, tilt_deg, FOV_Y_DEG, across.max(1.0), size)
 }
 
+/// **Which ways the world repeats, voxels** (WRAP-APP): `x` round on every world, `z` round on
+/// a torus and 0 on a ring (its z has walls). A bare `u32` is a ring that wide, as the free
+/// camera took before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wraps {
+    pub x: u32,
+    pub z: u32,
+}
+
+impl From<u32> for Wraps {
+    fn from(width: u32) -> Wraps {
+        Wraps { x: width, z: 0 }
+    }
+}
+
+impl Wraps {
+    /// A world `width × depth` that wraps in z when `wrap_z` (a torus).
+    pub fn of(width: u32, depth: u32, wrap_z: bool) -> Wraps {
+        Wraps { x: width, z: if wrap_z { depth } else { 0 } }
+    }
+
+    /// `to - from` in x and z, voxels, each the short way round where its axis repeats (the
+    /// nearest lap of `to` as seen from `from`).
+    pub fn short(self, from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
+        let fold = |d: f32, n: u32| {
+            if n == 0 {
+                return d;
+            }
+            let n = n as f32;
+            d - n * (d / n).round()
+        };
+        (fold(to[0] - from[0], self.x.max(1)), fold(to[2] - from[2], self.z))
+    }
+
+    /// `p` moved by whole laps to the copy nearest `near` (x always, z on a torus). On a ring
+    /// this is the free camera's old `near + dx - w · round(dx / w)` in x, term for term, and `p`'s
+    /// own z.
+    pub fn nearest(self, near: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+        let lap = |a: f32, b: f32, n: u32| {
+            let (n, d) = (n as f32, b - a);
+            a + d - n * (d / n).round()
+        };
+        [lap(near[0], p[0], self.x.max(1)), p[1], if self.z > 0 { lap(near[2], p[2], self.z) } else { p[2] }]
+    }
+}
+
 /// The render core's surface texel (`shaders/rcore.wgsl` documents it), decoded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceHit {
@@ -261,7 +354,8 @@ pub struct SurfaceHit {
     pub cell: [u32; 3],
     /// 0 −z front, 1 +y top, 2 +z back, 3 −x, 4 +x, 5 −y bottom.
     pub face: u32,
-    /// 1 terrain, 2 a stamped plant or animal cell.
+    /// 1 terrain, 2 a stamped plant or animal cell, 3 an animal the figure pass drew
+    /// (`cell` then holds its index in the frame's figures: [`Self::figure`]).
     pub kind: u32,
     pub material: u32,
     /// View depth, voxels.
@@ -283,6 +377,13 @@ impl SurfaceHit {
             material: (t[1] >> 13) & 3,
             depth: f32::from_bits(t[2]),
         })
+    }
+
+    /// FIGURE-PICK: for a texel the figure pass wrote (kind 3: the figure nearest the camera
+    /// that covers at least half the pixel, terrain and plants in front of it hiding it),
+    /// the figure's index in its frame's `FigureFrame::figures` (the texel's x word).
+    pub fn figure(&self) -> Option<usize> {
+        (self.kind == 3).then(|| (self.cell[0] | self.cell[1] << 12 | self.cell[2] << 21) as usize)
     }
 }
 
@@ -342,6 +443,10 @@ pub struct FreeFlight<M> {
     delivered: Option<u64>,
     probe_serial: u64,
     pick_floor: u64,
+    /// FREE-CAM-OOM: how its frames fit the device's memory.
+    pub fit: FreeFit,
+    /// FRAME-HANDOFF: where its frames go instead of being read back.
+    handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>,
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -358,6 +463,8 @@ impl<M> Default for FreeFlight<M> {
             delivered: None,
             probe_serial: 0,
             pick_floor: 0,
+            fit: FreeFit::default(),
+            handoff: None,
         }
     }
 }
@@ -384,11 +491,137 @@ impl<M> FreeFlight<M> {
         self.probe = probe;
     }
 
+    /// FRAME-HANDOFF: hand the frames submitted from now on over through `handoff`.
+    pub fn set_handoff(&mut self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        self.handoff = handoff;
+    }
+
     /// Forget every pick taken so far, in flight or read back: none of them is handed back
     /// (the pointer left the picture or was cleared, so their positions are stale).
     pub fn forget_picks(&mut self) {
         self.pick_floor = self.probe_serial;
         self.picked.clear();
+    }
+}
+
+/// FREE-CAM-OOM: the picture scales tried after an allocation failure, largest first (each
+/// side times this; the app stretches the picture over the view).
+pub const FIT_SCALES: [f32; 4] = [0.75, 0.5, 1.0 / 3.0, 0.25];
+
+/// The steps of [`FreeFit`]: full settings, the plants without supersampling, each of
+/// [`FIT_SCALES`] (plants without supersampling too), then nothing.
+const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
+
+/// **FREE-CAM-OOM: how the free camera fits the device's memory.** A frame whose allocations
+/// fail (out of memory, or anything else its recording raised) is not submitted: the
+/// core's targets made for it are dropped, the step is marked as failing at that many
+/// pixels, and the next frame tries the next step:
+///
+/// 1. the configured settings at the asked size (the normal case: the picture unchanged);
+/// 2. the plants' visibility without supersampling (their edges stepped at the picture's
+///    pixels instead of antialiased 2x2);
+/// 3. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 2 (softer:
+///    the app stretches it over the view);
+/// 4. nothing: no frame is drawn and the last one shown stays.
+///
+/// A step that draws is kept for that size. A new size starts again at step 1, skipping the
+/// steps already known to fail at as many pixels or fewer, so a window dragged through
+/// sizes that do not fit does not try them each again. [`FreeFit::reset`] (the free
+/// camera put away) forgets what failed.
+#[derive(Clone, Debug, Default)]
+pub struct FreeFit {
+    asked: Option<(u32, u32)>,
+    step: usize,
+    /// Per step, the fewest pixels it failed to draw at.
+    failed_at: [Option<u64>; FIT_STEPS],
+    /// Allocation faults so far, and the steps whose first use was logged.
+    faults: u64,
+    logged: u32,
+}
+
+/// What a [`FreeFit`] step draws: the picture's size and the plants' supersample cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FitStep {
+    pub size: (u32, u32),
+    pub plant_cap: Option<u32>,
+}
+
+impl FreeFit {
+    fn scale_of(step: usize) -> f32 {
+        if step < 2 { 1.0 } else { FIT_SCALES[step - 2] }
+    }
+
+    fn step_size(asked: (u32, u32), step: usize) -> (u32, u32) {
+        let k = Self::scale_of(step);
+        (((asked.0 as f32 * k).round() as u32).max(1), ((asked.1 as f32 * k).round() as u32).max(1))
+    }
+
+    fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32) -> bool {
+        // Step 2 is step 1 again when the plants are not supersampled.
+        if step == 1 && plants_full <= 1 {
+            return true;
+        }
+        let (w, h) = Self::step_size(asked, step);
+        self.failed_at[step].is_some_and(|px| u64::from(w) * u64::from(h) >= px)
+    }
+
+    /// What to draw `asked` with (`None`: nothing fits), the plants supersampled
+    /// `plants_full` as configured (0: not known yet).
+    pub fn plan(&mut self, asked: (u32, u32), plants_full: u32) -> Option<FitStep> {
+        if self.asked != Some(asked) {
+            self.asked = Some(asked);
+            self.step = 0;
+        }
+        while self.step < FIT_STEPS - 1 && self.known_failing(asked, self.step, plants_full) {
+            self.step += 1;
+        }
+        (self.step < FIT_STEPS - 1).then(|| FitStep {
+            size: Self::step_size(asked, self.step),
+            plant_cap: (self.step > 0).then_some(1),
+        })
+    }
+
+    /// The plan's step failed to draw `drawn` (its size): the next one is tried. Returns the
+    /// line to log, once for each step a run first falls back to.
+    pub fn failed(&mut self, drawn: (u32, u32), fault: &cubarium_gpu::wgpu_backend::memory::GpuFault) -> Option<String> {
+        self.faults += 1;
+        let px = u64::from(drawn.0) * u64::from(drawn.1);
+        let at = &mut self.failed_at[self.step.min(FIT_STEPS - 1)];
+        *at = Some(at.map_or(px, |p| p.min(px)));
+        let failed = self.step;
+        self.step = (self.step + 1).min(FIT_STEPS - 1);
+        let next = match self.step {
+            1 => "the plants without supersampling".to_string(),
+            s if s < FIT_STEPS - 1 => {
+                let (w, h) = self.asked.map_or(drawn, |a| Self::step_size(a, s));
+                format!("the picture at {w}x{h}, stretched over the view")
+            }
+            _ => "no frames (the last one stays) until the view is resized or the free camera turned off and on".to_string(),
+        };
+        let first = self.logged & (1 << failed) == 0;
+        self.logged |= 1 << failed;
+        first.then(|| format!("cubarium free camera: {fault} at {}x{} (step {}); drawing {next} from now on", drawn.0, drawn.1, failed + 1))
+    }
+
+    /// Forget what failed (the free camera put away: memory may have been freed since).
+    pub fn reset(&mut self) {
+        let (faults, logged) = (self.faults, self.logged);
+        *self = Self { faults, logged, ..Self::default() };
+    }
+
+    /// The plants' supersample cap of the step in use (`None`: as configured).
+    pub fn plant_cap(&self) -> Option<u32> {
+        (self.step > 0).then_some(1)
+    }
+
+    /// Allocation faults so far.
+    pub fn faults(&self) -> u64 {
+        self.faults
+    }
+
+    /// The step in use (0: full settings, the last: nothing drawn).
+    pub fn step(&self) -> usize {
+        self.step
     }
 }
 
@@ -407,11 +640,21 @@ pub struct FreeSubmit {
     pub tiles: Option<usize>,
     /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
     pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// This frame's hardware acceleration-structure work (CPU counters).
+    #[cfg(feature = "rtx")]
+    pub rtx: Option<cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxBuild>,
     /// DIG-PATH: what the patch told the core the terrain did (0: nothing, 1: boxes, 2:
     /// unknown, recast whole), and the boxes.
     pub terrain: (u8, usize),
     /// The frame carries the pick at [`FreeFlight::set_probe`]'s pixel (ASTRA D4).
     pub probed: bool,
+    /// The submitted frame's tag (FIGURE-PICK: its picks are handed back with it).
+    pub tag: u64,
+    /// FREE-CAM-OOM: the frame's allocations failed (or something else it raised): nothing
+    /// was submitted, the core's targets were dropped and [`FreeFlight::fit`] stepped down;
+    /// and whether it was out of memory.
+    pub faulted: bool,
+    pub out_of_memory: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
 }
@@ -489,8 +732,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             flight.flight.clear();
         }
         if flight.ring.is_none() {
-            flight.ring = Some((cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING)?, size));
+            // FREE-CAM-OOM: its buffers made in a fault scope too (a refused one is never mapped).
+            let (ring, fault) = self.gpu.scoped(|| cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING));
+            if let Some(fault) = fault {
+                return Ok(self.free_fault(flight, size, fault, at));
+            }
+            flight.ring = Some((ring?, size));
         }
+        flight.ring.as_mut().unwrap().0.set_handoff(flight.handoff.clone());
         if !flight.ring.as_ref().unwrap().0.can_submit() {
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
@@ -541,6 +790,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
+                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
                 self.core = Some((core, version));
                 flight.bricks_at = version;
             }
@@ -554,7 +804,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        self.prepare_fine(size)?;
         let (core, _) = self.core.as_mut().unwrap();
+        // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
+        core.cap_plant_supersample(flight.fit.plant_cap());
+        // FREE-CAM-OOM: the frame is recorded in a fault scope, closed before anything is
+        // submitted: a failed allocation (or anything else it raised) leaves the frame
+        // unsubmitted instead of handing invalid objects on (`free_fault`).
+        let scope = self.gpu.fault_scope();
         let mut encoder = self.gpu.encoder("free camera");
         if let Some(tiles) = &patch {
             use cubarium_gpu::wgpu_backend::render_core::TerrainChange;
@@ -581,31 +838,63 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the async frame reads nothing back (the core's own bring-up would read the volume
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
-        out.remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
-        core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)?;
-        let texture = core.resolved().context("the render core resolved nothing")?;
+        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look);
+        let recorded = remesh.and_then(|r| {
+            out.remesh = r;
+            core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
+        });
+        // Its timing slot is taken once recorded whole (given back if it is not submitted).
+        let timed = recorded.is_ok();
         let tag = flight.next;
-        // ASTRA D4: the pick under the cursor read in this frame's own submission.
-        let probed = match flight.probe {
-            Some(p) if p.size == size => {
-                let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
-                flight.probe_serial += 1;
-                core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+        let mut scope = Some(scope);
+        let mut fault = None;
+        let mut probed = false;
+        let sent = match recorded.and_then(|()| core.resolved().context("the render core resolved nothing")) {
+            Err(e) => Err(e),
+            Ok(texture) => {
+                // ASTRA D4: the pick under the cursor read in this frame's own submission.
+                probed = match flight.probe {
+                    Some(p) if p.size == size => {
+                        let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
+                        flight.probe_serial += 1;
+                        core.surface_texture().is_some_and(|s| probes.record(&mut encoder, s, p.at, (tag, flight.probe_serial - 1, p)))
+                    }
+                    _ => false,
+                };
+                flight.ring.as_mut().unwrap().0.submit_checked(&self.gpu, encoder, texture, tag, || {
+                    fault = scope.take().and_then(|s| s.end());
+                    match &fault {
+                        Some(f) => Err(anyhow::anyhow!("{f}")),
+                        None => Ok(()),
+                    }
+                })
             }
-            _ => false,
         };
-        let sent = flight.ring.as_mut().unwrap().0.submit(&self.gpu, encoder, texture, tag);
+        if let Some(s) = scope.take() {
+            fault = fault.or(s.end());
+        }
         if let Some(probes) = &mut flight.probes {
             if matches!(sent, Ok(true)) { probes.arm() } else { probes.discard_recorded() }
+        }
+        if let Some(fault) = fault {
+            if timed {
+                core.timed_discarded();
+            }
+            return Ok(self.free_fault(flight, size, fault, at));
         }
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
+        #[cfg(feature = "rtx")]
+        { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
+        out.tag = tag;
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
         out.submitted = true;
+        // APP-CACHE: the core this frame may have compiled reaches the disk even on a kill.
+        warm::save_soon(&self.gpu, "a free-camera frame");
         out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
         Ok(out)
     }
@@ -636,6 +925,40 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         };
         let n = if wait { ring.drain_rows(&gpu, &mut each)? } else { ring.poll_rows(&gpu, &mut each)? };
         Ok(n)
+    }
+
+    /// FREE-CAM-OOM: a free frame at `size` raised `fault` while it was made: nothing of it
+    /// was submitted. Everything the core sized by the picture is dropped (nothing made then
+    /// is drawn with), the bricks are rebuilt whole with the next upload (a patch recorded
+    /// into the frame was lost with it), and the flight's fit steps down
+    /// ([`FreeFit::failed`]; its first fall to each step is logged).
+    fn free_fault<M>(&mut self, flight: &mut FreeFlight<M>, size: (u32, u32), fault: cubarium_gpu::wgpu_backend::memory::GpuFault, at: Instant) -> FreeSubmit {
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        flight.bricks_at = None;
+        if let Some(line) = flight.fit.failed(size, &fault) {
+            eprintln!("{line}");
+        }
+        FreeSubmit { faulted: true, out_of_memory: fault.out_of_memory(), wall_ms: at.elapsed().as_secs_f64() * 1e3, ..FreeSubmit::default() }
+    }
+
+    /// The render core's plants' supersample as configured (0: no core yet).
+    pub fn free_plant_supersample(&self) -> u32 {
+        self.core.as_ref().map_or(0, |(c, _)| c.plant_supersample().1)
+    }
+
+    /// FREE-CAM-OOM: the free camera put away: its frames in flight dropped (as
+    /// [`Self::free_drop`]), and everything the core sized by the picture freed, so today's
+    /// view does not keep it; what its fit learned is forgotten. The next free frame makes
+    /// them again.
+    pub fn free_release<M>(&mut self, flight: &mut FreeFlight<M>) -> Result<()> {
+        self.free_drop(flight)?;
+        if let Some((core, _)) = self.core.as_mut() {
+            core.release_targets();
+        }
+        flight.fit.reset();
+        Ok(())
     }
 
     /// Drop every free frame in flight (waiting for the GPU to finish them), and the ring.
@@ -714,8 +1037,118 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 mod tests {
     use super::*;
 
+    fn oom() -> cubarium_gpu::wgpu_backend::memory::GpuFault {
+        cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory".into())
+    }
+
+    /// FREE-CAM-OOM: each failure steps down once, in order (plants without supersampling,
+    /// then each smaller picture, aspect kept), and the last step draws nothing.
+    #[test]
+    fn the_fit_steps_down_once_a_failure_and_ends_drawing_nothing() {
+        let mut fit = FreeFit::default();
+        let asked = (1000, 600);
+        let full = FitStep { size: asked, plant_cap: None };
+        assert_eq!(fit.plan(asked, 2), Some(full), "nothing failed: as configured");
+        assert_eq!(fit.plan(asked, 2), Some(full), "a step that draws is kept");
+        let mut seen = vec![];
+        let mut drawn = asked;
+        while let Some(step) = fit.plan(asked, 2) {
+            seen.push(step);
+            fit.failed(drawn, &oom());
+            drawn = fit.plan(asked, 2).map_or(drawn, |s| s.size);
+        }
+        let want: Vec<FitStep> = std::iter::once(full)
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1) }))
+            .chain(FIT_SCALES.iter().map(|k| FitStep {
+                size: (((1000.0 * k) as f32).round() as u32, ((600.0 * k) as f32).round() as u32),
+                plant_cap: Some(1),
+            }))
+            .collect();
+        assert_eq!(seen, want);
+        assert_eq!(fit.plan(asked, 2), None, "past the smallest picture nothing is drawn");
+        assert_eq!(fit.faults(), want.len() as u64);
+    }
+
+    /// A new size starts from full settings again, but skips a step already failing at as
+    /// many pixels or fewer; a reset forgets that; unsupersampled plants skip their step.
+    #[test]
+    fn a_new_size_retries_what_may_fit_and_a_reset_forgets() {
+        let mut fit = FreeFit::default();
+        fit.plan((1000, 1000), 2);
+        fit.failed((1000, 1000), &oom());
+        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_cap), Some(Some(1)));
+        let bigger = fit.plan((1200, 1000), 2).unwrap();
+        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: Some(1) }, "full failed at fewer pixels: skipped");
+        let smaller = fit.plan((800, 600), 2).unwrap();
+        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None }, "full may fit a smaller picture");
+        fit.plan((1000, 1000), 2);
+        fit.reset();
+        assert_eq!(fit.plan((1000, 1000), 2).unwrap().plant_cap, None, "a reset forgets what failed");
+        fit.failed((1000, 1000), &oom());
+        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1) }, "no supersampled plants: their step is skipped");
+    }
+
+    /// The first fall to each step is logged, later ones are not.
+    #[test]
+    fn each_step_logs_its_first_fall_only() {
+        let mut fit = FreeFit::default();
+        fit.plan((100, 100), 2);
+        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("without supersampling")));
+        fit.reset();
+        fit.plan((100, 100), 2);
+        assert!(fit.failed((100, 100), &oom()).is_none(), "step 1's fall was logged already");
+        assert!(fit.failed((100, 100), &oom()).is_some(), "step 2's first fall is logged");
+    }
+
     fn rig() -> FreeRig {
         FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 30.0, FOV_Y_DEG, 80.0))
+    }
+
+    #[test]
+    fn torus_pitch_cap_eases_zoom_on_the_frame_clock_and_leaves_rings_alone() {
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width: 640, height: 128, depth: 640,
+            raster_w: 640, raster_h: 768, base: 768, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = true;
+        p.torus_haze_start_worlds = 1.1;
+        p.torus_zoom_low_pitch_deg = 32.0;
+        p.torus_zoom_steep_pitch_deg = 73.0;
+        p.torus_zoom_haze_fraction = 0.84;
+        let size = (1600, 900);
+        let mut r = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 20.0, FOV_Y_DEG,
+            cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX));
+        r.ease_s = 0.13;
+        r.orbit(0.0, 70.0);
+        let before = r.current;
+        r.advance_over_torus(0.0, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        assert_eq!(r.current, before, "zero frame time cannot pop zoom or pitch");
+        let cap = r.target.zoom;
+        assert!(cap < before.zoom);
+        let mut ring = r;
+        ring.target.zoom = before.zoom;
+        p.wrap_z = false;
+        ring.advance_over_torus(0.02, Wraps::of(640, 640, false), Collide::Off, |_, _| None, size, &p);
+        assert!((ring.current.zoom - before.zoom).abs() < 0.01);
+        p.wrap_z = true;
+        r.advance_over_torus(0.02, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        assert!(r.current.zoom < before.zoom && r.current.zoom > cap);
+        let mut split = FreeRig { current: before, ..r };
+        for _ in 0..2 {
+            split.advance_over_torus(0.01, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+        }
+        assert!((r.current.zoom - split.current.zoom).abs() < 0.01, "frame-rate independent zoom ease");
+        for _ in 0..160 {
+            r.advance_over_torus(0.02, Wraps::of(640, 640, true), Collide::Off, |_, _| None, size, &p);
+            let ceiling = r.current.torus_zoom_max(size, p.width.max(p.depth) as f32,
+                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                p.torus_zoom_haze_fraction);
+            assert!(r.current.zoom <= ceiling + 0.01, "tilt must wait for zoom to fit: {:?}", r.current);
+        }
+        assert_eq!(r.current, r.target);
+        assert_eq!(r.current.zoom, cap);
     }
 
     #[test]
@@ -766,6 +1199,45 @@ mod tests {
         let mut r = rig();
         r.look_at([990.0, 5.0, 40.0], 1000);
         assert_eq!(r.target.focus, [-10.0, 5.0, 40.0]);
+    }
+
+    /// WRAP-APP: on a torus the follow takes the short way across the z seam too, the ease
+    /// never runs the long way round, and the drawn focus stays on the first lap in z.
+    #[test]
+    fn following_takes_the_short_way_across_the_z_seam_on_a_torus() {
+        let torus = Wraps { x: 1000, z: 64 };
+        let mut r = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 2.0], 0.0, 30.0, FOV_Y_DEG, 80.0));
+        r.look_at([990.0, 5.0, 60.0], torus);
+        assert_eq!(r.target.focus, [-10.0, 5.0, -4.0], "x and z the short way");
+        for _ in 0..600 {
+            r.advance(1.0 / 60.0, torus);
+            let z = r.camera().focus[2];
+            assert!((0.0..64.0).contains(&z), "the drawn focus on the first lap: {z}");
+            assert!(!(3.0..59.0).contains(&z), "never the long way round: {z}");
+        }
+        let f = r.camera().focus;
+        assert!((f[0] - 990.0).abs() < 0.02 && (f[2] - 60.0).abs() < 0.02, "landed on the animal's own lap: {f:?}");
+        // On a ring z is taken as asked, the long way being the only way.
+        let mut ring = FreeRig::new(CoreCamera::perspective([100.0, 20.0, 2.0], 0.0, 30.0, FOV_Y_DEG, 80.0));
+        ring.look_at([990.0, 5.0, 60.0], 1000);
+        assert_eq!(ring.target.focus, [-10.0, 5.0, 60.0]);
+    }
+
+    /// WRAP-APP: a point's nearest copy is within half a lap of the focus each way that repeats,
+    /// and the same point; a ring's z is left alone.
+    #[test]
+    fn the_nearest_lap_is_within_half_a_lap_each_way_that_repeats() {
+        let torus = Wraps::of(64, 48, true);
+        for near in [[1.0, 0.0, 1.0], [63.0, 0.0, 47.5], [-30.0, 0.0, 100.0]] {
+            for p in [[0.5, 3.0, 0.5], [63.5, 3.0, 47.5], [200.0, 3.0, -70.0]] {
+                let q = torus.nearest(near, p);
+                assert!((q[0] - near[0]).abs() <= 32.0 + 1e-3 && (q[2] - near[2]).abs() <= 24.0 + 1e-3, "{near:?} {p:?} -> {q:?}");
+                assert!(((q[0] - p[0]) / 64.0).fract().abs() < 1e-4 && ((q[2] - p[2]) / 48.0).fract().abs() < 1e-4, "whole laps: {p:?} -> {q:?}");
+                assert_eq!(q[1], p[1]);
+            }
+        }
+        let ring = Wraps::of(64, 48, false);
+        assert_eq!(ring.nearest([1.0, 0.0, 1.0], [63.5, 3.0, 47.5]), [-0.5, 3.0, 47.5]);
     }
 
     #[test]
@@ -864,5 +1336,16 @@ mod tests {
         let hit = SurfaceHit::decode([cell, info, 12.5f32.to_bits(), 0]).unwrap();
         assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5 });
         assert_eq!(SurfaceHit::decode([0, 7, 0, 0]), None);
+        assert_eq!(hit.figure(), None, "terrain names no figure");
+    }
+
+    /// FIGURE-PICK: the figure pass's texel (`rcore_figure.wgsl`'s composite: x the frame
+    /// index, y kind 3 alone) gives back the whole index, past the cell's 12-bit x.
+    #[test]
+    fn a_figure_texel_names_its_frame_index() {
+        for index in [0u32, 1, 4095, 4096, 1 << 21 | 77] {
+            let hit = SurfaceHit::decode([index, 3 << 11, 2.5f32.to_bits(), 0]).expect("a figure texel is a hit");
+            assert_eq!((hit.kind, hit.figure(), hit.depth), (3, Some(index as usize), 2.5));
+        }
     }
 }

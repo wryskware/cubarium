@@ -360,6 +360,9 @@ pub struct Beacons {
     built: Vec<Beacon>,
     built_scent: Vec<f64>,
     sources: Vec<Source>,
+    /// POLLINATION: every vine bloom source's faces, `(storage slot, face)`, as
+    /// [`Source::Bloom`] ranges index them.
+    members: Vec<(u32, cubarium_voxel_flora::Face)>,
     live: Vec<u32>,
     /// The beacons now, in a fresh build's order.
     list: Vec<Beacon>,
@@ -412,8 +415,10 @@ enum Source {
     /// The stand at `at` in the view's stands, as it was built: its site, species and
     /// wood (its geometry's key).
     Stand { at: u32, site: cubarium_voxel_flora::Site, species: Species, wood_bits: u64 },
-    /// The covered face in storage slot `slot`.
-    Face { slot: u32, face: cubarium_voxel_flora::Face },
+    /// A latticevine bloom (POLLINATION, `VineConfig::faces_per_bloom`): the covered faces
+    /// `members[first..first + len]` of [`Beacons`], in flower when built. Read as one flower
+    /// holding their nectar together.
+    Bloom { first: u32, len: u32 },
 }
 
 /// A shared spatial tree of the static beacons. Bounds are in metres, at the
@@ -476,16 +481,21 @@ impl BeaconNode {
         })
     }
 
-    fn distance(&self, p: (f64, f64, f64), ring: f64) -> f64 {
+    fn distance(&self, p: (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+        let ring = ring.into();
         let gap = |v: f64, axis: usize| (self.lo[axis] - v).max(0.0).max(v - self.hi[axis]);
-        let x = p.0.rem_euclid(ring);
-        let dx = gap(x, 0).min(gap(x - ring, 0)).min(gap(x + ring, 0));
+        let x = p.0.rem_euclid(ring.x_m);
+        let dx = gap(x, 0).min(gap(x - ring.x_m, 0)).min(gap(x + ring.x_m, 0));
         let dy = gap(p.1, 1);
-        let dz = gap(p.2, 2);
+        let dz = if ring.z_m > 0.0 {
+            let z = p.2.rem_euclid(ring.z_m);
+            gap(z, 2).min(gap(z - ring.z_m, 2)).min(gap(z + ring.z_m, 2))
+        } else { gap(p.2, 2) };
         (dx * dx + dy * dy + dz * dz).sqrt()
     }
 
-    fn within(&self, p: (f64, f64, f64), ring: f64, radius: f64, out: &mut Vec<usize>) {
+    fn within(&self, p: (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy, radius: f64, out: &mut Vec<usize>) {
+        let ring = ring.into();
         if self.distance(p, ring) > radius {
             return;
         }
@@ -589,7 +599,8 @@ impl Beacons {
             t
         });
         self.key = Some(key);
-        let (list, scent, sources) = Beacons::build_sourced(view, fv, nectar_full);
+        let (list, scent, sources, members) = Beacons::build_sourced(view, fv, nectar_full);
+        self.members = members;
         self.set_built(list, scent, sources);
     }
 
@@ -638,12 +649,19 @@ impl Beacons {
                     }
                     q
                 }
-                Source::Face { slot, face } => {
-                    let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
-                    if cf.face != face {
-                        return false;
+                Source::Bloom { first, len } => {
+                    let mut held = 0.0;
+                    for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
+                        let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
+                        // A face that moved, or left flower (only a plant step does that).
+                        if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                            return false;
+                        }
+                        if cf.in_flower() {
+                            held += cf.nectar;
+                        }
                     }
-                    cf.in_flower().then(|| share(cf.nectar))
+                    (held > 0.0).then(|| share(held))
                 }
             };
             match now {
@@ -687,7 +705,8 @@ impl Beacons {
     }
 
     /// Local candidates for a finite light radius, in the beacon order (indices into `list`).
-    fn nearby(&self, p: (f64, f64, f64), ring: f64, radius: f64) -> Vec<usize> {
+    fn nearby(&self, p: (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy, radius: f64) -> Vec<usize> {
+        let ring = ring.into();
         let mut out = Vec::new();
         if let Some(index) = &self.index {
             index.within(p, ring, radius, &mut out);
@@ -713,7 +732,7 @@ impl Beacons {
     pub(crate) fn strongest_flowers(
         &self,
         p: (f64, f64, f64),
-        ring: f64,
+        ring: impl Into<cubarium_voxel::WrapM> + Copy,
         voxel_m: f64,
         amp: f64,
         spread: f64,
@@ -721,6 +740,7 @@ impl Beacons {
         threshold: f64,
         limit: usize,
     ) -> Vec<usize> {
+        let ring = ring.into();
         let mut out = Vec::new();
         let level = |share: f64, r: f64| {
             rate * share * amp * crate::scent::bessel_k0(r.max(voxel_m) / spread)
@@ -731,7 +751,7 @@ impl Beacons {
                 &|i| {
                     let Some(share) = self.live_flower_share(i) else { return 0.0 };
                     let b = &self.built[i];
-                    let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, b.x, b.z, ring);
+                    let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
                     let dy = b.y_m - p.1;
                     level(share, (dx * dx + dy * dy + dz * dz).sqrt())
                 },
@@ -746,8 +766,9 @@ impl Beacons {
         indices
     }
 
-    pub(crate) fn flowers_reach_floor(&self, p: (f64, f64, f64), ring: f64,
+    pub(crate) fn flowers_reach_floor(&self, p: (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy,
         voxel_m: f64, amp: f64, spread: f64, rate: f64, threshold: f64, floor: f64) -> bool {
+            let ring = ring.into();
         if floor <= 0.0 { return true; }
         let Some(index) = &self.index else { return false; };
         let level = |share: f64, r: f64| rate * share * amp * crate::scent::bessel_k0(r.max(voxel_m) / spread);
@@ -758,7 +779,7 @@ impl Beacons {
         }, &|i| {
             let Some(share) = self.live_flower_share(i) else { return 0.0 };
             let b = &self.built[i];
-            let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, b.x, b.z, ring);
+            let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
             let dy = b.y_m - p.1;
             level(share, (dx * dx + dy * dy + dz * dz).sqrt())
         }, threshold, floor)
@@ -783,12 +804,17 @@ impl Beacons {
     /// `nectar_full` (1 when that is not positive), 0 for a glowcap.
     #[cfg(test)]
     pub(crate) fn build(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) -> (Vec<Beacon>, Vec<f64>) {
-        let (list, scent, _) = Beacons::build_sourced(view, fv, nectar_full);
+        let (list, scent, _, _) = Beacons::build_sourced(view, fv, nectar_full);
         (list, scent)
     }
 
-    /// [`Beacons::build`] with each beacon's source.
-    fn build_sourced(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) -> (Vec<Beacon>, Vec<f64>, Vec<Source>) {
+    /// [`Beacons::build`] with each beacon's source, and the vine blooms' faces.
+    #[allow(clippy::type_complexity)]
+    fn build_sourced(
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        nectar_full: f64,
+    ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
         let c = view.config;
         let v = c.voxel_m;
         let mut out = Vec::new();
@@ -822,26 +848,82 @@ impl Beacons {
                 body: 0,
             });
         }
-        for (slot, f) in fv.cover.flowers_in_slots() {
-            let Some((x, y, z)) = f.face.front(view) else { continue };
-            // The flower is on the rock face, not at the centre of the air voxel
-            // in front. Keep the point just outside the plane for terrain sight rays.
-            let (nx, ny, nz) = f.face.dir.offset();
-            let inset = 0.5 * v - crate::flight::EPS;
-            scent.push(share(f.nectar));
-            sources.push(Source::Face { slot: slot as u32, face: f.face });
+        // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
+        // cluster (`VineConfig::faces_per_bloom`, `Cover::bloom_of`) — is one flower: one beacon holding the nectar of
+        // its faces in flower together, at the face in flower nearest their middle; a bloom
+        // whose flowers hold none is no beacon. Its place is read from every face in flower,
+        // nectar or not, so a withdrawal never moves it. Blooms in the order of their first
+        // face in flower.
+        let mut members: Vec<(u32, cubarium_voxel_flora::Face)> = Vec::new();
+        let mut blooms: Vec<(cubarium_voxel_flora::Face, Vec<(u32, cubarium_voxel_flora::Face, f64)>)> = Vec::new();
+        let mut at: rustc_hash::FxHashMap<cubarium_voxel_flora::Face, usize> = rustc_hash::FxHashMap::default();
+        for slot in 0..fv.cover.face_count() {
+            let Some(f) = fv.cover.in_slot(slot) else { break };
+            if f.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                continue;
+            }
+            let b = fv.cover.bloom_of(f.face);
+            let k = *at.entry(b).or_insert_with(|| {
+                blooms.push((b, Vec::new()));
+                blooms.len() - 1
+            });
+            blooms[k].1.push((slot as u32, f.face, if f.in_flower() { f.nectar } else { 0.0 }));
+        }
+        let width = f64::from(c.width) * v;
+        for (_, faces) in &blooms {
+            // The faces' points, `x` taken around the ring to the first face's copy.
+            let point = |face: cubarium_voxel_flora::Face| -> Option<(f64, f64, f64, (u32, u32, u32))> {
+                let (x, y, z) = face.front(view)?;
+                // The flower is on the rock face, not at the centre of the air voxel
+                // in front. Keep the point just outside the plane for terrain sight rays.
+                let (nx, ny, nz) = face.dir.offset();
+                let inset = 0.5 * v - crate::flight::EPS;
+                Some((
+                    ((f64::from(x) + 0.5) * v - nx as f64 * inset).rem_euclid(width),
+                    (f64::from(y) + 0.5) * v - ny as f64 * inset,
+                    (f64::from(z) + 0.5) * v - nz as f64 * inset,
+                    (x, y, z),
+                ))
+            };
+            let points: Vec<_> = faces.iter().filter_map(|&(_, face, _)| point(face)).collect();
+            let Some(first) = points.first().copied() else { continue };
+            let unwrap = |px: f64| px + ((first.0 - px) / width).round() * width;
+            let n = points.len() as f64;
+            let mid = (
+                points.iter().map(|p| unwrap(p.0)).sum::<f64>() / n,
+                points.iter().map(|p| p.1).sum::<f64>() / n,
+                points.iter().map(|p| p.2).sum::<f64>() / n,
+            );
+            let d2 = |p: &(f64, f64, f64, (u32, u32, u32))| {
+                let (dx, dy, dz) = (unwrap(p.0) - mid.0, p.1 - mid.1, p.2 - mid.2);
+                dx * dx + dy * dy + dz * dz
+            };
+            let mut best = first;
+            for p in &points[1..] {
+                if d2(p) < d2(&best) {
+                    best = *p;
+                }
+            }
+            let held: f64 = faces.iter().map(|f| f.2).sum();
+            if !(held > 0.0) {
+                continue;
+            }
+            let (x, y, z) = best.3;
+            scent.push(share(held));
+            sources.push(Source::Bloom { first: members.len() as u32, len: faces.len() as u32 });
+            members.extend(faces.iter().map(|&(slot, face, _)| (slot, face)));
             out.push(Beacon {
                 kind: BeaconKind::Flower,
-                x: ((f64::from(x) + 0.5) * v - nx as f64 * inset).rem_euclid(f64::from(c.width) * v),
-                z: (f64::from(z) + 0.5) * v - nz as f64 * inset,
-                y_m: (f64::from(y) + 0.5) * v - ny as f64 * inset,
+                x: best.0,
+                z: best.2,
+                y_m: best.1,
                 sky: view.sky_visibility(i64::from(x), y, z),
-                power: share(f.nectar).min(1.0),
+                power: share(held).min(1.0),
                 moving: false,
                 body: 0,
             });
         }
-        (out, scent, sources)
+        (out, scent, sources, members)
     }
 
     /// The static beacons as last built.
@@ -897,7 +979,7 @@ pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -
         .filter(|a| a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0)
         .filter_map(|a| {
             let (x, z, y) = lure_point(&fauna.config, a, v)?;
-            let z = z.clamp(0.0, (depth - 1e-6).max(0.0));
+            let z = if c.topology.wraps_z() { c.wrap_m().canon(x, z)?.1 } else { z.clamp(0.0, (depth - 1e-6).max(0.0)) };
             Some(Beacon {
                 kind: BeaconKind::Lure,
                 x,
@@ -1017,7 +1099,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let eye = eye_of(&fauna.config, a, v)?;
     let tick = fauna.tick;
     // Looming: the nearest moving body of another lineage within `loom_m` (3D, to its middle).
@@ -1036,7 +1118,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
                 continue;
             }
             let Some(og) = crate::body_of(&fauna.config, o) else { continue };
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
             if dx.abs() > table.loom_m + og.length_m || dz.abs() > table.loom_m + og.length_m {
                 continue;
             }
@@ -1084,7 +1166,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
                 && b.moving
                 && (lured || fauna.animal_by_id(b.body).is_some_and(|o| striking_me(o)));
             let b = &Beacon { moving: b.moving && !entranced, ..*b };
-            let (dx, dz) = crate::pose::wrapped_delta(eye.0, eye.2, b.x, b.z, ring);
+            let (dx, dz) = ring.delta((eye.0, eye.2), (b.x, b.z));
             if dx.abs() > table.light_m || dz.abs() > table.light_m {
                 continue;
             }
@@ -1115,7 +1197,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
             if (b.moving && moving.is_some()) || (!b.moving && still.is_some()) {
                 continue;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(eye.0, eye.2, b.x, b.z, ring);
+            let (dx, dz) = ring.delta((eye.0, eye.2), (b.x, b.z));
             let dy = b.y_m - eye.1;
             let clear = d <= 0.0 || {
                 let dir = (dx / d, dy / d, dz / d);
@@ -1132,7 +1214,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
         }
         reading.beacon = still.is_some();
         if let Some((level, b)) = still {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.x, b.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (b.x, b.z));
             reading.beacon_kind = b.kind.index() as u8;
             reading.beacon_level = level;
             reading.beacon_bearing = bearing(a.pose.heading_rad, dx, dz);
@@ -1144,7 +1226,7 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
         }
         match moving {
             Some((level, b)) => {
-                let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.x, b.z, ring);
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (b.x, b.z));
                 reading.repel_level = level;
                 reading.repel_bearing = bearing(a.pose.heading_rad, dx, dz);
             }
@@ -1166,7 +1248,8 @@ enum Inspection {
 /// The inspection of the beacon in the record of the body at `i`, which is within
 /// `visit_m` of it: begun now (counted), going on, or failed after `visit_s` (marked and
 /// counted).
-fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
+fn inspect(fauna: &mut Own<'_>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Inspection {
+    let ring = ring.into();
     let a = *fauna.me;
     let Some(founder) = a.founder else { return Inspection::Going };
     let cfg = fauna.config.light;
@@ -1174,7 +1257,7 @@ fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
     let p = side!(fauna, percepts).entry();
     let (bx, bz, kind) = (p.light.beacon_x, p.light.beacon_z, p.light.beacon_kind);
     let same = p.visit.active && {
-        let (dx, dz) = crate::pose::wrapped_delta(p.visit.x, p.visit.z, bx, bz, ring);
+        let (dx, dz) = ring.delta((p.visit.x, p.visit.z), (bx, bz));
         dx * dx + dz * dz <= cfg.mark_radius_m * cfg.mark_radius_m
     };
     if !same {
@@ -1196,14 +1279,15 @@ fn inspect(fauna: &mut Own<'_>, ring: f64) -> Inspection {
 /// The open inspection of body `id`, at `(x, z)`, closed as failed when the body is farther
 /// than `visit_m` + `visit_leave_m` from it (horizontally): marked for `mark_s`, counted in
 /// `failed_visits` and `left_visits`, and its class taught 0.
-fn left_visit(fauna: &mut Own<'_>, x: f64, z: f64, founder: crate::Founder, ring: f64) {
+fn left_visit(fauna: &mut Own<'_>, x: f64, z: f64, founder: crate::Founder, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+    let ring = ring.into();
     let cfg = fauna.config.light;
     let tick = fauna.tick;
     let Some(p) = side!(fauna, percepts).get_mut() else { return };
     if !p.visit.active {
         return;
     }
-    let (dx, dz) = crate::pose::wrapped_delta(x, z, p.visit.x, p.visit.z, ring);
+    let (dx, dz) = ring.delta((x, z), (p.visit.x, p.visit.z));
     let r = cfg.visit_m + cfg.visit_leave_m.max(0.0);
     if dx * dx + dz * dz <= r * r {
         return;
@@ -1265,8 +1349,8 @@ pub(crate) fn steer_flyer_own(
     if !table.live || a.attached.is_some() {
         return None;
     }
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let budget = |fauna: &mut Own<'_>, m: LightMode| claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().light_budget[founder.index()][m as usize] += 1);
     // Its controller period: one sample of a lead (LEADS-PAY).
     let period_s = fauna.config.manifest(founder).cadence_ticks().max(1) as f64 * cubarium_voxel::DT;
@@ -1283,7 +1367,7 @@ pub(crate) fn steer_flyer_own(
         // FINDINGS-FIX: the sip credits the inspected beacon only at it (within `visit_m`);
         // elsewhere it is a flower's, and the far visit closes with the sip, unlearned.
         let at_visit = {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, p.visit.x, p.visit.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.visit.x, p.visit.z));
             dx * dx + dz * dz <= visit_m * visit_m
         };
         let visited = (p.visit.active && at_visit).then_some(p.visit.kind);
@@ -1329,7 +1413,7 @@ pub(crate) fn steer_flyer_own(
     }
     // 5. A still light attracts.
     if p.light.beacon {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, p.light.beacon_x, p.light.beacon_z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.light.beacon_x, p.light.beacon_z));
         let dh = (dx * dx + dz * dz).sqrt();
         let h = phys.body_at(a.body).height_m;
         let lift = (cfg.lift_per_m * (p.light.beacon_y - 0.5 * h - a.pose.y_m)).clamp(-1.0, 1.0);
@@ -1417,7 +1501,7 @@ fn scent_from_marked_of(fauna: &(impl crate::live::AsSee + ?Sized), record: Opti
     let fauna = &fauna.see();
     let Some(record) = record else { return false };
     let Some((x, _, z)) = source else { return false };
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     record.marked(x, z, fauna.tick, fauna.config.light.mark_radius_m, ring)
 }
 
@@ -1506,8 +1590,8 @@ pub(crate) fn steer_glow_own(
         reset_glow_approach(fauna);
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, p.light.beacon_x, p.light.beacon_z, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.light.beacon_x, p.light.beacon_z));
     let dh = (dx * dx + dz * dz).sqrt();
     let want = dx.atan2(dz);
     // Capgnawers do not patrol as hunters, so their existing hunt memory can hold
@@ -1518,8 +1602,7 @@ pub(crate) fn steer_glow_own(
         let manifest = fauna.config.manifest(founder);
         let tick = fauna.tick;
         let m = &mut fauna.me.hunt;
-        let (px, pz) = crate::pose::wrapped_delta(m.patch.0, m.patch.1,
-            p.light.beacon_x, p.light.beacon_z, ring);
+        let (px, pz) = ring.delta((m.patch.0, m.patch.1), (p.light.beacon_x, p.light.beacon_z));
         if m.mode != crate::HuntMode::Travel || px.hypot(pz) > cfg.mark_radius_m {
             m.mode = crate::HuntMode::Travel;
             m.samples = 0;

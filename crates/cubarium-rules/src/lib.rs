@@ -23,6 +23,8 @@
 //! - [`water`]: the store arithmetic, the local exchange, and the column phases (fall,
 //!   infiltration, drainage, the water table), per column; host drivers in
 //!   [`water::host`].
+//! - [`wrap`]: the world's topology as arithmetic (WRAP-CORE): a ring wraps in `x`, a torus
+//!   in `x` and `z`; the helpers every layer steps, measures and spans with.
 
 #![cfg_attr(target_arch = "nvptx64", no_std)]
 // No `unsafe` in this crate without Wrysk's approval (2026-10-08).
@@ -37,3 +39,4 @@
 
 pub mod math;
 pub mod water;
+pub mod wrap;

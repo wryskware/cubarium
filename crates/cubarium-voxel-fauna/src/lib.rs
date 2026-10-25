@@ -131,7 +131,12 @@ mod registry;
 pub use registry::registry;
 mod senses;
 mod snapshot;
+/// Per-key arrays saved as maps by name (SAVE-FORMAT).
+mod keys;
 pub mod ecs;
+/// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
+pub mod settlement;
+pub use settlement::{ItemUnits, LandingKnobs, OrderKnobs, SettlementConfig};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -252,7 +257,7 @@ pub use predation::{
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
-    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
+    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, FoundingL0, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
     route_wet::{Components as RouteComponents, Rewet as RouteRewet}, band_crown_layers, band_layers, crown_columns, crown_layer,
     crown_slab_m, eye_above_surface_m, eye_origin_m, foliage_stands_in_layers, layer_columns,
     mouth_columns_at, mouth_columns_from_face, mouth_crown_layers_at, ray_direction_deg,
@@ -272,7 +277,7 @@ pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, att
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
 pub use senses::{Senses, UPDATE_TICKS};
-pub use snapshot::SCHEMA;
+pub use snapshot::{SCHEMA, read_trailer, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
 /// or a pack's own number. Founders of one family are recorded as sisters, and of one pack as
@@ -1104,6 +1109,49 @@ impl PerchKind {
     }
 }
 
+/// **The kinds of bloom a sip is booked to** (POLLINATION, the per-bloom sip ledger,
+/// [`FaunaLedger::sips_by_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SipKind {
+    Bloomcrown,
+    Lanternberry,
+    /// A latticevine bloom (one face, or a cluster of them: `VineConfig::faces_per_bloom`), named by `Cover::bloom_of`.
+    Vine,
+    /// A stand of any other species holding nectar.
+    OtherStand,
+}
+
+impl SipKind {
+    pub const COUNT: usize = 4;
+    pub const ALL: [SipKind; SipKind::COUNT] = [SipKind::Bloomcrown, SipKind::Lanternberry, SipKind::Vine, SipKind::OtherStand];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SipKind::Bloomcrown => "bloomcrown",
+            SipKind::Lanternberry => "lanternberry",
+            SipKind::Vine => "vine",
+            SipKind::OtherStand => "other",
+        }
+    }
+}
+
+/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species.
+pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom) -> usize {
+    let kind = match bloom {
+        Bloom::Vine(_) => SipKind::Vine,
+        Bloom::Stand(site) => match fv.stand_at(site).map(|s| s.species) {
+            Some(cubarium_voxel_flora::Species::Bloomcrown) => SipKind::Bloomcrown,
+            Some(cubarium_voxel_flora::Species::Lanternberry) => SipKind::Lanternberry,
+            _ => SipKind::OtherStand,
+        },
+    };
+    kind.index()
+}
+
 /// The last bloom a body sipped from (F1 §3.7's seam, pollen carriage later).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Bloom {
@@ -1385,6 +1433,7 @@ impl PartialEq for LastBite {
 /// stomachs moves every pool by the same fraction, so the food keeps its composition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stomach {
+    #[serde(with = "crate::keys::by_food")]
     pub pools: [Taken; Food::COUNT],
 }
 
@@ -2513,6 +2562,11 @@ pub struct FounderState {
     /// Sprinted out: no sprint until rested to the sprint's `resume_fraction`.
     #[serde(default)]
     pub winded: bool,
+    /// **Its cover's saving** (WALL-MATERIALS comfort): the share of its sleep upkeep the
+    /// shelter it lies in saves while it sleeps, set by the colony's boundary (a complete
+    /// shelter's wall material's `sleep_saving`), 0 in the open. Only a colonist's is ever set.
+    #[serde(default)]
+    pub sleep_cover: f64,
 }
 
 /// What one controller interval actually did, from the body's own ledger events and
@@ -2800,6 +2854,9 @@ pub struct FaunaConfig {
     /// **The tree-guard colony's numbers** (`fauna.colony.*`, [`colony::ColonyTable`]). Read
     /// only by colony bodies: with none in the world they reach nothing.
     pub colony: colony::ColonyTable,
+    /// **The settler colony's numbers** (`fauna.settlement.*`, colony P1 CONTRACT,
+    /// [`SettlementConfig`]): read only by the colony layer, never by this one.
+    pub settlement: SettlementConfig,
     /// The day's lines, the lifespan draw, the gut and the wall climb ([`LifeConfig`]).
     pub life: LifeConfig,
     /// The detritus cue field and the references the senses read through ([`CueConfig`]).
@@ -2924,6 +2981,7 @@ impl Default for FaunaConfig {
             parasite_switch_give_up_s: 600.0,
             predation: PredationConfig::default(),
             colony: colony::ColonyTable::default(),
+            settlement: SettlementConfig::default(),
             life: LifeConfig::default(),
             cue: CueConfig::default(),
             teachers: TeacherConfig::default(),
@@ -3151,14 +3209,24 @@ impl Departure {
 /// The shipped median lifespan of every body kind: four simulated hours.
 pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 
-/// A body's lifespan in ticks, from its kind's median (seconds): **uniform on
-/// `[0.8, 1.2] × median`** for a newborn (`life.lifespan_draw_min` and `_span`) — bounded,
-/// so no body is immortal or dies in infancy, and ±20 % around the median as the brief
-/// asks. An **arriving** body (an introduced founder) has already lived part of its
-/// life: its remaining span is a uniform `[0.5, 1.0)` share (`life.arriving_share_min`)
-/// of such a draw, so a founding cohort ages out over half a
-/// lifespan rather than all at once. Deterministic in `(id, salt)`. Zero median: zero,
-/// no lifespan.
+/// A body's lifespan in ticks, from its kind's median (seconds) (LIFESPAN-SPREAD, Wrysk
+/// 2026-10-22: "lifespan shouldnt be identical for every individual.. there should be some
+/// natural variance").
+///
+/// - **A newborn** draws [`lifespan_multiple`] × median: a senescence-shaped Weibull
+///   (`life.lifespan_shape`) whose median is the kind's median, truncated to
+///   `[life.lifespan_draw_min, life.lifespan_draw_max]` medians, so most bodies die near the
+///   median, a few early, fewer late, none in infancy and none immortal.
+/// - **An arriving** body (an introduced founder) arrives with the age of a body of a
+///   steady population: its whole lifespan `L` from the length-biased draw (weight
+///   `L − m`, `m = life.arriving_age_min` medians, by rejection on the newborn draw) and its
+///   age uniform on `[m, L]`, so it is at least `m` old (an adult: maturity is reached by
+///   mass, so `m` stands for the kind's age at maturity) and its remaining span
+///   `(L − m) · U` runs from 0 to all of it. A founding cohort's old-age deaths are spread
+///   from its first minute instead of arriving as a wave. The return is that remaining span
+///   (the body's `age_ticks` starts at 0).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
     life: &LifeConfig,
     median_s: f64,
@@ -3176,11 +3244,52 @@ pub fn draw_lifespan_ticks(
             ^ 0x11FE_5BA2_A6ED_0001;
         cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
     };
-    let mut span = median_s * (life.lifespan_draw_min + life.lifespan_draw_span * unit(1));
+    let mut multiple = lifespan_multiple(life, unit(1));
     if arriving {
-        span *= life.arriving_share_min + (1.0 - life.arriving_share_min) * unit(2);
+        let m = life.arriving_age_min.max(0.0);
+        let (_, hi) = lifespan_bounds(life);
+        let top = hi - m;
+        if top > 0.0 {
+            // Length-biased: accept a draw `L` with probability `(L − m) / (hi − m)`.
+            for k in 0..64 {
+                let l = lifespan_multiple(life, unit(3 + 2 * k));
+                if unit(4 + 2 * k) * top < l - m {
+                    multiple = l;
+                    break;
+                }
+            }
+        }
+        multiple = (multiple - m).max(0.0) * unit(2);
     }
-    cubarium_voxel::ticks_at_least_one(span)
+    cubarium_voxel::ticks_at_least_one(median_s * multiple)
+}
+
+/// The newborn draw's bounds, in medians: `lifespan_draw_min` (at most 1) and
+/// `lifespan_draw_max` (at least 1), so the median always lies inside them.
+pub fn lifespan_bounds(life: &LifeConfig) -> (f64, f64) {
+    let lo = if life.lifespan_draw_min.is_finite() { life.lifespan_draw_min.clamp(0.0, 1.0) } else { 0.0 };
+    let hi = if life.lifespan_draw_max.is_finite() { life.lifespan_draw_max.max(1.0) } else { 1.0 };
+    (lo, hi)
+}
+
+/// **The newborn lifespan law** at quantile `q` in `[0, 1)`, in medians: a Weibull of shape
+/// `life.lifespan_shape` and median 1, truncated to [`lifespan_bounds`] with each half kept
+/// whole (the lower half of `q` maps onto `[lo, 1]`, the upper onto `[1, hi]`), so the
+/// median stays exactly the kind's median. A shape that is not finite and positive draws
+/// the median.
+pub fn lifespan_multiple(life: &LifeConfig, q: f64) -> f64 {
+    let k = life.lifespan_shape;
+    if !(k.is_finite() && k > 0.0) {
+        return 1.0;
+    }
+    let ln2 = std::f64::consts::LN_2;
+    let cdf = |x: f64| -(-ln2 * x.powf(k)).exp_m1();
+    let (lo, hi) = lifespan_bounds(life);
+    let (flo, fhi) = (cdf(lo), cdf(hi));
+    let q = q.clamp(0.0, 1.0);
+    let p = if q < 0.5 { flo + (0.5 - flo) * (q / 0.5) } else { 0.5 + (fhi - 0.5) * ((q - 0.5) / 0.5) };
+    let x = (-(-p).ln_1p() / ln2).powf(1.0 / k);
+    if x.is_nan() { 1.0 } else { x.clamp(lo, hi) }
 }
 
 /// The per-body salt a lifespan draw mixes with the id: where and when the body appeared.
@@ -3413,7 +3522,9 @@ pub struct Dispersal {
 ///
 /// Shared by dispersal (a loftstrider-style lineage's group is its herd) and the editor's
 /// `thin` (herds are kept whole).
-pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: f64) -> Vec<usize> {
+pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: impl Into<cubarium_voxel::WrapM>) -> Vec<usize> {
+    let wrap = ring_m.into();
+    let ring_m = wrap.x_m;
     let n = bodies.len();
     let mut label: Vec<usize> = (0..n).collect();
     fn root(label: &mut [usize], mut i: usize) -> usize {
@@ -3426,7 +3537,8 @@ pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: f64) -> Vec<usize
     for i in 0..n {
         for j in i + 1..n {
             let dx = (bodies[i].pose.x - bodies[j].pose.x).rem_euclid(ring_m);
-            if dx.min(ring_m - dx).hypot(bodies[i].pose.z - bodies[j].pose.z) <= comfort_m {
+            let dz = if wrap.z_m > 0.0 { wrap.delta((bodies[j].pose.x, bodies[j].pose.z), (bodies[i].pose.x, bodies[i].pose.z)).1 } else { bodies[i].pose.z - bodies[j].pose.z };
+            if dx.min(ring_m - dx).hypot(dz) <= comfort_m {
                 let (a, b) = (root(&mut label, i), root(&mut label, j));
                 // The smaller index is the root, so a herd's label is its first body.
                 label[a.max(b)] = a.min(b);
@@ -3544,10 +3656,12 @@ pub struct FaunaLedger {
     /// A body that is at once below `body_min` and under drowning water is booked
     /// `Starved`: the starvation clause is the one the death rule reads first, and a
     /// cause counter must name the clause that fired, not adjudicate between two.
+    #[serde(with = "crate::keys::by_departure")]
     pub deaths_by_cause: [u64; Departure::COUNT],
     /// The same three counters restricted to bodies that carry a lineage, indexed
     /// `[founder][cause]` in [`Founder::index`] and [`Departure::index`] order. A
     /// body with no lineage appears only in the totals above.
+    #[serde(with = "crate::keys::by_founder_departure")]
     pub deaths_by_founder_cause: [[u64; Departure::COUNT]; Founder::COUNT],
     /// Withdrawals that returned something.
     pub bites: u64,
@@ -3556,11 +3670,14 @@ pub struct FaunaLedger {
     ///
     /// The plant layer's `consumed_*` have no species in them; what a body ate depends on
     /// where its mouth was, so this is a measurement taken where the bite happens.
+    #[serde(with = "cubarium_voxel_flora::keys::by_species")]
     pub bites_by_plant: [u64; cubarium_voxel_flora::Species::COUNT],
+    #[serde(with = "cubarium_voxel_flora::keys::by_species")]
     pub eaten_by_plant: [f64; cubarium_voxel_flora::Species::COUNT],
     /// **Foliage bites by lineage and plant** (COLONY C4, colony plan §7): where a lineage's
     /// leaf bites land (the loftstrider's vaulttree, umbrellafrond and lanternberry columns).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_plant")]
     pub foliage_bites_by_founder_plant: [[u64; cubarium_voxel_flora::Species::COUNT]; Founder::COUNT],
     /// Local founder bites and the organic matter they actually **placed** into body
     /// and reserve or fuel, by lineage, indexed by [`Founder::index`].
@@ -3570,14 +3687,18 @@ pub struct FaunaLedger {
     /// is the placed figure and not the bite's gross organic matter, because that is
     /// what became tissue or usable fuel — it is the same number the body's own `Self`
     /// `assimilated_intake` channel reports.
+    #[serde(with = "crate::keys::by_founder")]
     pub bites_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub assimilated_by_founder: [f64; Founder::COUNT],
     /// N-POOL, by lineage, mineral units: digested protein N into the absorbed-N pool, and N
     /// the pool built into reserve tissue (with a bite's carbon or the fuel's). A diagnostic:
     /// no rule reads either.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub n_absorbed_by_founder: [f64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub n_built_by_founder: [f64; Founder::COUNT],
     /// Bites and the **gross** organic matter they took, by the [`Food`] class the
     /// mouth took them from.
@@ -3587,15 +3708,20 @@ pub struct FaunaLedger {
     /// actually finds or only food it is permitted. `eaten_by_food` is gross, like
     /// `eaten_by_plant` and unlike `assimilated_by_founder`, so it sums to
     /// `eaten_organic_in` over every bite this layer took.
+    #[serde(with = "crate::keys::by_food")]
     pub bites_by_food: [u64; Food::COUNT],
+    #[serde(with = "crate::keys::by_food")]
     pub eaten_by_food: [f64; Food::COUNT],
     /// Living fungal mycelium withdrawn by lineage, included in CapTissue intake.
+    #[serde(with = "crate::keys::by_founder")]
     pub eaten_mycelium_by_founder: [f64; Founder::COUNT],
     /// Raw organic matter withdrawn by founder and food, before any bite spillage.
+    #[serde(with = "crate::keys::by_founder_food")]
     pub eaten_by_founder_food: [[f64; Food::COUNT]; Founder::COUNT],
     /// A founder body's bites by lineage **and** food class (roster R1's measure: which
     /// of its foods a lineage actually takes, when two lineages share one). Founder
     /// bites only, so each row sums to [`FaunaLedger::bites_by_founder`].
+    #[serde(with = "crate::keys::by_founder_food")]
     pub bites_by_founder_food: [[u64; Food::COUNT]; Founder::COUNT],
     /// Steps taken, one voxel each.
     pub steps: u64,
@@ -3603,38 +3729,54 @@ pub struct FaunaLedger {
     /// cliffs climbed to the foot (each counted once, on arrival); ticks spent on a face
     /// and ticks alive, so the share of time on walls is the one over the other; and
     /// sweeps that moved the standing layer up or down a ledge.
+    #[serde(with = "crate::keys::by_founder")]
     pub wall_ascents_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub wall_descents_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub wall_ticks_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub founder_ticks_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub ledges_up_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub ledges_down_by_founder: [u64; Founder::COUNT],
     /// GAIT: ticks spent sprinting (a forward above cruise delivered), and the times a body
     /// sprinted itself out (winded), by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub sprint_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub winded_by_founder: [u64; Founder::COUNT],
     /// DROP: jumps down past the step by a trapped body, their metres summed, and the wound
     /// they added summed, by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub drops_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub drop_m_by_founder: [f64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub drop_wound_by_founder: [f64; Founder::COUNT],
     /// Predation (`design/predation-and-flight-2026-09-28.md` §2.3), by the **striker's**
     /// lineage: strikes begun, and contacts resolved as a hit or a dodge.
+    #[serde(with = "crate::keys::by_founder")]
     pub strikes_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub hits_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub dodges_by_founder: [u64; Founder::COUNT],
     /// **The patrol's readouts** (the detritus web D2; counters only, no rule reads them).
     /// Strikes begun, by the **prey's** lineage (any striker).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub strikes_on_by_founder: [u64; Founder::COUNT],
     /// Seconds of contact a patrolling hunter had with size-eligible prey of each lineage
     /// (seen or felt): the locally available prey its kills are read against.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub hunt_encounter_s_by_prey: [f64; Founder::COUNT],
     /// Controller samples a patroller spent waiting still on a patch, walking to one, and
     /// engaged with a prey it saw or felt.
@@ -3669,12 +3811,16 @@ pub struct FaunaLedger {
     /// patroller on a prey its choice did not accept (only with
     /// [`HuntConfig::strike_chosen_only`] off: the opportunistic strike).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub hunt_declined_s_by_prey: [f64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub strikes_unchosen_by_prey: [u64; Founder::COUNT],
     /// Wound units healed, by the healed body's lineage (§2.4).
+    #[serde(with = "crate::keys::by_founder")]
     pub healed_by_founder: [f64; Founder::COUNT],
     /// Carrion taken by each lineage's mouths, gross organic matter: who ate the carcasses.
+    #[serde(with = "crate::keys::by_founder")]
     pub eaten_carrion_by_founder: [f64; Founder::COUNT],
     /// (CHECK-DIET) Carrion withdrawn by `[eater][carcass]` lineage, raw organic matter
     /// before any bite spillage (as [`FaunaLedger::eaten_by_founder_food`]): whose bodies
@@ -3688,7 +3834,9 @@ pub struct FaunaLedger {
     /// The `respired_out` share that was **healing** a wound.
     pub respired_heal_out: f64,
     /// Eggs laid and hatched, by lineage.
+    #[serde(with = "crate::keys::by_founder")]
     pub eggs_laid_by_founder: [u64; Founder::COUNT],
+    #[serde(with = "crate::keys::by_founder")]
     pub eggs_hatched_by_founder: [u64; Founder::COUNT],
     /// Dormant eggs whose viability ran out (or whose upkeep took them below a hatchling),
     /// gone to the litter of their face (§2.13).
@@ -3704,12 +3852,19 @@ pub struct FaunaLedger {
     pub riders_freed: u64,
     /// Larvae removed by grooming, cumulative by groomer and rider lineage respectively.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub groomed_by_groomer: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub groomed_by_rider: [u64; Founder::COUNT],
     /// **Flight** (F1): nectar sips by source, `[bloomcrown stand, latticevine face]`.
     #[serde(default)]
     pub sips_by_bloom: [u64; 2],
+    /// **The per-bloom sip ledger** (POLLINATION, 2026-10-22): nectar sips by the kind of bloom,
+    /// in [`SipKind::ALL`] order — `[bloomcrown, lanternberry, latticevine bloom, any other
+    /// stand]`.
+    #[serde(default)]
+    pub sips_by_kind: [u64; SipKind::COUNT],
     /// Landings by perch kind, in [`PerchKind::ALL`] order.
     #[serde(default)]
     pub landings_by_perch: [u64; 4],
@@ -3731,6 +3886,7 @@ pub struct FaunaLedger {
     /// NUTS: stand fruit eaten by the species it came off, organic, indexed by
     /// [`cubarium_voxel_flora::Species::index`] (a share of `fruit_eaten_by_source[0]`).
     #[serde(default)]
+    #[serde(with = "cubarium_voxel_flora::keys::by_species")]
     pub fruit_eaten_by_plant: [f64; cubarium_voxel_flora::Species::COUNT],
     /// Glides started by choice (off a ledge, a crown or a vine), and forced ones (a lost
     /// perch or hold).
@@ -3778,6 +3934,7 @@ pub struct FaunaLedger {
     /// Sensed, approached and eaten count **episodes**: once per hunter and prey (carcass),
     /// again only after the pursuit's memory without it ([`crate::perception::Percept::first`]).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_founder")]
     pub funnel: [[[u64; 5]; Founder::COUNT]; Founder::COUNT],
     /// The perception core's cost (SENSES-CORE): remote sensings run, pairs weighed (one
     /// terrain ray each) and the cells those rays crossed.
@@ -3821,6 +3978,16 @@ pub struct FaunaLedger {
     pub pack_hunts_by_prey: [u64; Founder::COUNT],
     #[serde(skip)]
     pub pack_standoffs_by_prey: [u64; Founder::COUNT],
+    /// **SCENT-CARRION readouts**: controller samples a hunter walked a carrion trail
+    /// ([`crate::HuntConfig::carrion_scent`]), trails that brought a carcass into its scan, and
+    /// trails given up. Read by no rule. Diagnostics: skipped in the positional save, reset at
+    /// a load.
+    #[serde(skip)]
+    pub carrion_trail_samples: u64,
+    #[serde(skip)]
+    pub carrion_trail_finds: u64,
+    #[serde(skip)]
+    pub carrion_trail_give_ups: u64,
     #[serde(default)]
     pub hound_substitutions: u64,
     #[serde(default)]
@@ -3831,6 +3998,7 @@ pub struct FaunaLedger {
     #[serde(default)]
     pub defence_samples: [u64; intent::MAX_MENU],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub kicks_landed_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
     pub kick_backs: u64,
@@ -3869,20 +4037,27 @@ pub struct FaunaLedger {
     /// "no reward here"); controller samples spent evading a looming shadow, turned from a
     /// moving light, steered by a beacon, and led up the nectar smell.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_beacon")]
     pub beacon_visits: [[u64; BeaconKind::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_beacon")]
     pub failed_visits: [[u64; BeaconKind::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub loom_samples: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub repel_samples: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub beacon_samples: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub scent_led_samples: [u64; Founder::COUNT],
     /// Kills of a prey drawn to a lure when struck (inspecting one, or a lure its brightest
     /// still beacon), by prey lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub lure_kills: [u64; Founder::COUNT],
     /// **S3b readouts** ([`crate::light`]): a flyer's controller samples by what its light
     /// steer did ([`crate::light::LightMode`]), the time budget; approaches given up because
@@ -3890,16 +4065,21 @@ pub struct FaunaLedger {
     /// and kills, `[killer][prey]`, of a prey still naive about cyan (its cyan expectation at
     /// least half its innate value) when it died.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_light")]
     pub light_budget: [[u64; light::LightMode::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub stalled_visits: [u64; Founder::COUNT],
     /// FINDINGS-FIX: open inspections closed as failed because the body flew away from them
     /// (beyond `visit_m` + `visit_leave_m`), by beacon kind; also counted in `failed_visits`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_beacon")]
     pub left_visits: [[u64; BeaconKind::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_beacon")]
     pub sipped_visits: [[u64; BeaconKind::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_founder")]
     pub naive_kills: [[u64; Founder::COUNT]; Founder::COUNT],
     /// Lanternjaws that left a carcass to a body that hunts them (roster R3, the yield).
     #[serde(default)]
@@ -3951,6 +4131,14 @@ pub struct FaunaLedger {
     /// measured baseline).
     #[serde(default)]
     pub swallowed: Taken,
+    /// **Colony P1 (CONTRACT): the part of `swallowed` that came from colony stock** — a
+    /// colonist fed from a store at the colony's Commit (`ColonyLane::feed`). A labelled subset
+    /// of `swallowed` (booked there too, by the same `swallow`) and, unlike the rest of it, a
+    /// **boundary inflow**: the colony layer's stock is not this layer's, so it enters
+    /// [`FaunaLedger::expected_organic`] and its siblings, and equals the colony's `eaten_out`
+    /// to the bit (the staged audit's cross-layer equality).
+    #[serde(default)]
+    pub swallowed_colony: Taken,
     #[serde(default)]
     pub digested: Taken,
     #[serde(default)]
@@ -3964,153 +4152,199 @@ pub struct FaunaLedger {
     /// **Meals**: feeding bouts completed (the eating latch's full event), by lineage and
     /// [`BoutKind`] in [`BoutKind::ALL`] order, and their summed durations in ticks.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_bout")]
     pub meals_by_founder_kind: [[u64; BoutKind::COUNT]; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder_bout")]
     pub meal_ticks_by_founder_kind: [[u64; BoutKind::COUNT]; Founder::COUNT],
     /// Sleepers the emergency latch woke (it went on while the body was asleep), by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub emergency_wakes_by_founder: [u64; Founder::COUNT],
     /// Sleep flips — a change of [`State::Asleep`] either way — by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub sleep_flips_by_founder: [u64; Founder::COUNT],
     /// Bodies that grew through their lineage's `birth_body`, and their summed ages then,
     /// ticks: the measured maturation time.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub matured_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub maturation_ticks_by_founder: [u64; Founder::COUNT],
     /// Raw food swallowed and digested (organic), by lineage (repair 3's measure).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub swallowed_by_founder: [f64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub digested_by_founder: [f64; Founder::COUNT],
     /// Sip attempts with the eating latch on and `feed` held but no bloom in the mouth's
     /// reach, by lineage (repair 3's measure: a flyer's reach failures).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub sip_misses_by_founder: [u64; Founder::COUNT],
     /// **Spend by lineage** (the search rebase's balance measures; counters only, no
     /// rule reads them), organic. Upkeep paid, the sleep factor applied.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub upkeep_by_founder: [f64; Founder::COUNT],
     /// Motor paid: walking, flying, climbing, and a hunter's lure and strike costs.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub motor_by_founder: [f64; Founder::COUNT],
     /// Structure built out of the reserve (growth).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub growth_by_founder: [f64; Founder::COUNT],
     /// Reproduction invested: gestation instalments into an escrow, and clutches laid.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub reproduction_by_founder: [f64; Founder::COUNT],
     /// Provisioning given by the giver's lineage: reserve transferred to young, and raw
     /// food regurgitated into their stomachs (raw organic).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub provision_by_founder: [f64; Founder::COUNT],
     /// **Nursing** (SP-NURSE, [`crate::nurse`]) by the mother's lineage: organic matter mothers
     /// passed out of their reserves to their dependent young (also inside
     /// `provision_by_founder`), and what the young received of it (`nurse_efficiency` of it;
     /// the rest is respired, inside `respired_out`).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub nursed_given_by_founder: [f64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub nursed_received_by_founder: [f64; Founder::COUNT],
     /// What riders took out of hosts of this lineage (the host's loss).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub rider_take_lost_by_founder: [f64; Founder::COUNT],
     /// Ticks a free founder body was awake with its eating latch on ("wanting"), and the
     /// ticks it spent eating: each bite swallowed credits its controller interval's
     /// ticks (a bite covers one interval).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub wanting_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub eating_ticks_by_founder: [u64; Founder::COUNT],
     /// Ticks a free founder body was awake, latch on or off (the sated share's
     /// denominator).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub awake_ticks_by_founder: [u64; Founder::COUNT],
     /// **The detritus web's readouts** (2026-10-05; counters only, no rule reads them).
     /// Ticks a free founder body was alive, asleep or awake: the awake share's denominator.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub alive_ticks_by_founder: [u64; Founder::COUNT],
     /// Awake ticks a dark-active body owed to the dark at its face: the daylight was at or
     /// above the day line, so a nocturnal body would have slept.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub dark_awake_ticks_by_founder: [u64; Founder::COUNT],
     /// **RHYTHMS-CADENCE readouts** (counters only, no rule reads them): ticks a free founder
     /// body was alive with the sun up, and awake with the sun up (the night's are the totals
     /// above less these); rest bouts begun (a leaning); sleepers woken by an alarm.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub alive_day_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub awake_day_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub rest_bouts_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub alarm_wakes_by_founder: [u64; Founder::COUNT],
     /// CALLS-REST ([`sleep`]): ticks asleep in light rest and in deep sleep, and deep bouts
     /// begun, by lineage (a lineage without light rest counts every sleeping tick deep).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub light_rest_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub deep_sleep_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub deep_bouts_by_founder: [u64; Founder::COUNT],
     /// CALLS-REST (`rhythm::wakes`): sleepers woken by a heeded call, and light resters woken
     /// by a pressing threat they sensed (a footfall's wake counts in `alarm_wakes_by_founder`).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub call_wakes_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub sight_wakes_by_founder: [u64; Founder::COUNT],
     /// Ticks a heuristic walker was paced (searching or foraging on its own steering, moving
     /// faster than a stay on food, not fleeing) and, of them, paused ([`crate::Cadence`]).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub paced_ticks_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub paused_ticks_by_founder: [u64; Founder::COUNT],
     /// Controller samples in which a body driven by its heuristic held still to feed (feed
     /// on, forward at most the teachers' `forage_stay_forward`): the stay-on-food reflex.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub feed_still_ticks_by_founder: [u64; Founder::COUNT],
     /// Clutches laid, by lineage (eggs over clutches is the mean clutch).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub clutches_by_founder: [u64; Founder::COUNT],
     /// **Replacement**: bodies born in the world that laid their first clutch (or bore
     /// their first young), and the ages they did it at, summed, ticks — the hatch to
     /// first clutch time.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub first_clutches_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub first_clutch_age_ticks_by_founder: [u64; Founder::COUNT],
     /// Layings the nest-site brake refused ([`Reproduction::nest_crowd_max`]), events.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub nest_refusals_by_founder: [u64; Founder::COUNT],
     /// VINE-C: clutches laid on a latticevine face ([`EggSite::Vine`]), by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub vine_clutches_by_founder: [u64; Founder::COUNT],
     /// SEEDPORTER-POLLEN: vine flower visits by contact — open flowers a body that carries
     /// pollen ([`FounderPhysiology::pollen_by_contact`]) touched as it moved, bringing pollen
     /// from another flower — by lineage. Each is also one of the plant layer's
     /// `flower_visits`; the rest of those are sip visits.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub contact_visits_by_founder: [u64; Founder::COUNT],
     /// VINE-C: controller samples a vine nester, ready to lay, held at a nest site, and flew
     /// toward one it found ([`crate::Flight::nest_search_m`]), by lineage. Diagnostics.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub nest_holds_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub nest_searches_by_founder: [u64; Founder::COUNT],
     /// Layings or conceptions the body ceiling compute guard refused
     /// ([`FaunaConfig::lineage_body_ceiling`]), events. Any is a failure of the brakes.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub ceiling_refusals_by_founder: [u64; Founder::COUNT],
     /// Eggs lost before hatching (face gone, flooded), by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub eggs_lost_by_founder: [u64; Founder::COUNT],
     /// **Shore eggs drowned** (SNAIL-LAND): under standing water past `egg_drown_s`, to
     /// the litter of their face, by lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub eggs_drowned_by_founder: [u64; Founder::COUNT],
     /// ... and dried: on ground drier than `egg_dry_moisture` past `egg_dry_s`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub eggs_dried_by_founder: [u64; Founder::COUNT],
     /// **AMPHIBIOUS-SNAIL readouts** (counters only): ticks an amphibious body was alive,
     /// `[day, night][in water, ashore]` (day: daylight at or above the day line, or the
@@ -4125,16 +4359,20 @@ pub struct FaunaLedger {
     pub ashore_assimilated: f64,
     /// **FLUSH** (HUNT-ESCAPE, [`crate::flush`]): escape bursts begun, by the flyer's lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub flushes_by_founder: [u64; Founder::COUNT],
     /// ...and strikes whose jaw closed on air because their prey had flushed from it, by
     /// the prey's lineage.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub flush_escapes_by_founder: [u64; Founder::COUNT],
     /// **The counter-strike** (HUNT-ESCAPE, [`crate::Counter`]): answers that reached the
     /// attacker, by the answering lineage, and the wound they dealt.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub counters_by_founder: [u64; Founder::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
     pub counter_wound_by_founder: [f64; Founder::COUNT],
     /// **The larva field's books** (LARVA, [`larva::LarvaLedger`]).
     #[serde(default)]
@@ -4166,20 +4404,20 @@ impl FaunaLedger {
     }
 
     pub fn expected_organic(&self) -> f64 {
-        self.introduced_organic_in + self.eaten_organic_in
+        self.introduced_organic_in + self.eaten_organic_in + self.swallowed_colony.organic
             - self.respired_out
             - self.deposited_organic_out
             - self.removed_organic_out
     }
 
     pub fn expected_mineral(&self) -> f64 {
-        self.introduced_mineral_in + self.eaten_mineral_in
+        self.introduced_mineral_in + self.eaten_mineral_in + self.swallowed_colony.mineral
             - self.deposited_mineral_out
             - self.removed_mineral_out
     }
 
     pub fn expected_energy(&self) -> f64 {
-        self.introduced_energy_in + self.eaten_energy_in
+        self.introduced_energy_in + self.eaten_energy_in + self.swallowed_colony.energy
             - self.heat_out
             - self.deposited_energy_out
             - self.removed_energy_out
@@ -4282,7 +4520,7 @@ pub(crate) fn tremor_among(config: &FaunaConfig, animals: live::Seen<'_>, view: 
     let Some(o) = animals.index_of(observer).map(|k| animals.at(k)) else {
         return [0.0, 0.0];
     };
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let (fx, fz) = o.pose.forward();
     let (rx, rz) = (fz, -fx);
     let mut out = [0.0, 0.0];
@@ -4291,7 +4529,7 @@ pub(crate) fn tremor_among(config: &FaunaConfig, animals: live::Seen<'_>, view: 
         if a.id == observer || !(a.speed_m_s > 0.0) || anchored(a) {
             continue;
         }
-        let (dx, dz) = pose::wrapped_delta(o.pose.x, o.pose.z, a.pose.x, a.pose.z, ring);
+        let (dx, dz) = ring.delta((o.pose.x, o.pose.z), (a.pose.x, a.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > cfg.tremor_radius_m {
             continue;
@@ -4790,7 +5028,7 @@ impl Fauna {
         snapshot::decode(bytes)
     }
 
-    /// Save as postcard bytes behind this layer's own schema tag ([`FaunaCore::save`]), with
+    /// Save as a named envelope under this layer's own schema ([`FaunaCore::save`]), with
     /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
     /// extensions hold nothing saves exactly the core's bytes.
     pub fn save(&self) -> Vec<u8> {
@@ -4932,6 +5170,9 @@ pub struct FaunaCore {
     /// exact death readouts that need cover geometry. Runtime cache, never saved.
     #[serde(skip)]
     world_geometry: Option<(f64, f64)>,
+    /// Topology for geometry queries without a world view. Runtime only.
+    #[serde(skip)]
+    world_wrap: Option<cubarium_voxel::WrapM>,
     tick: u64,
     /// **The anchored bodies set aside for the tick's shared phases** (COLONY C1,
     /// [`step::set_anchored_aside`]): from the start of [`step::begin`] until the colony
@@ -4946,6 +5187,12 @@ pub struct FaunaCore {
     /// the bite (serial code). Read by no rule. Not saved: empty after a load.
     #[serde(skip)]
     colony_events: Vec<colony::ColonyEvent>,
+    /// **Colony P1 (CONTRACT): this tick's strike intents** ([`ecs::ExtLane::strike_intent`]):
+    /// `(hunter, prey)` a colony job asked for at its boundary, in the order asked (the
+    /// boundary's id order). The act drains them through the strike machine (J-WOOD-MEAT);
+    /// whatever is left is cleared at the end of the tick, so it is never saved.
+    #[serde(skip)]
+    pub(crate) strike_intents: Vec<(u64, u64)>,
 
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
@@ -4997,6 +5244,7 @@ pub struct FaunaCore {
     /// without saying anything. That is a different world wearing the same bytes. This
     /// flag is the one thing a loader cannot re-derive, so it is recorded: a driver
     /// reading it either supplies the policy again or refuses the load.
+    #[serde(with = "crate::keys::by_founder")]
     policy_driven: [bool; Founder::COUNT],
     /// The `weights_fnv1a` digest of the centre driving this lineage, by
     /// [`Founder::index`], or `0` for a heuristic or an untouched lineage. Recorded
@@ -5006,6 +5254,7 @@ pub struct FaunaCore {
     /// centre and is handed a *different* one could not be refused — only demoted or
     /// silently swapped, both of which `always-fresh-never-migrate` forbids. This is
     /// the identity a loader compares against.
+    #[serde(with = "crate::keys::by_founder")]
     policy_digest: [u64; Founder::COUNT],
     /// The world's `life_daylight` on the last tick stepped, so a tick can tell **dusk**
     /// — daylight falling below [`LifeConfig::day_line`] — for the egg bank's trigger
@@ -5893,6 +6142,11 @@ pub enum FeastEnd {
 }
 
 impl FaunaCore {
+    /// Cached world topology, with the legacy geometry cache as the ring fallback.
+    pub(crate) fn geometry_wrap(&self) -> cubarium_voxel::WrapM {
+        self.world_wrap.unwrap_or_else(|| cubarium_voxel::WrapM::ring(self.world_geometry.map_or(f64::INFINITY, |(r, _)| r), f64::INFINITY))
+    }
+
     /// The layer's read surface ([`Fauna::view`]) over `animals` (ECS-S8b: a stage's frozen
     /// roster, [`ecs::Bodies::roster`]).
     pub(crate) fn view_of<'a>(&'a self, animals: &'a [Animal]) -> FaunaView<'a> {
@@ -6410,7 +6664,7 @@ impl FaunaCore {
             } else {
                 let want = self.route_l0.as_ref().map_or(0, |l| l.asked) | bit;
                 let founders: Vec<Founder> = Founder::ALL.into_iter().filter(|f| want & 1 << f.index() != 0).collect();
-                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), 1);
+                let l0 = route_l0::RouteL0::build(view, &founders.iter().map(|&f| lineage(f)).collect::<Vec<_>>(), threads);
                 let mut slots = [None; Founder::COUNT];
                 for (k, f) in founders.iter().enumerate() {
                     slots[f.index()] = Some(k);
@@ -6423,7 +6677,7 @@ impl FaunaCore {
         let l = self.route_l0.as_mut().expect("built above");
         l.asked |= bit;
         if l.slots[founder.index()].is_none() {
-            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder)));
+            l.slots[founder.index()] = Some(l.l0.annotate_one(view, lineage(founder), threads));
         }
     }
 
@@ -6716,9 +6970,11 @@ impl FaunaCore {
         Ok(FaunaCore {
             config: std::sync::Arc::new(config),
             world_geometry: None,
+            world_wrap: None,
             tick: 0,
             anchored_aside: Vec::new(),
             colony_events: Vec::new(),
+            strike_intents: Vec::new(),
             clutches: Vec::new(),
             larvae: larva::LarvaField::default(),
             ledger: live::Books::new(FaunaLedger::default()),
@@ -7541,6 +7797,7 @@ impl Fauna {
         let view = world.view();
         let v = view.config.voxel_m;
         self.world_geometry = Some((f64::from(view.config.width) * v, v));
+        self.world_wrap = Some(view.config.wrap_m());
         let fv = flora.view();
         if let larva::LarvaHost::Stand(id) = host {
             fv.stands.iter().find(|s| s.id == id).filter(|s| larva::stand_hosts(&fv, s))?;
@@ -8156,7 +8413,7 @@ impl Fauna {
         self.lane(|cx| cx.introduce_body(world, site, species, founder, body, reserve, heading_rad))
     }
 
-    /// The core's envelope alone, as postcard bytes behind this layer's own schema tag
+    /// The core's envelope alone, a named envelope under this layer's own schema
     /// ([`snapshot::encode_core_only`]): **not a save** of a layer whose extensions hold state
     /// (ASTRA-FIX-1 R1: named apart from [`Fauna::save`], which a save calls, so a `&Fauna`
     /// cannot reach it through `Deref`). A different tag is refused by [`Fauna::load`]; there
@@ -8390,6 +8647,7 @@ impl live::Apply<'_> {
         }
         let view = world.view();
         self.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
+        self.world_wrap = Some(view.config.wrap_m());
         // A founder body is introduced under its **own** physiology: thresholds,
         // densities and tissue mineral content come from the founder table, not from
         // the placeholder species it shares a [`Species`] tag with.
@@ -8427,14 +8685,15 @@ impl live::Apply<'_> {
             mineral: sc.n_tissue * organic,
             energy: sc.energy_density * organic,
             age_ticks: 0,
-            // An introduced body arrives part way through a life, so a founding cohort
-            // does not age out together.
+            // An introduced adult arrives at a steady population's age, so a founding
+            // cohort does not age out together; an introduced youngster (under its birth
+            // body: a placed calf or pup) draws a newborn's whole life.
             lifespan_ticks: draw_lifespan_ticks(
                 &self.config.life,
                 sc.lifespan_median_s,
                 self.ledger.births,
                 lifespan_salt(site, self.tick),
-                true,
+                body >= sc.birth_body,
             ),
             gut: Taken::default(),
             n_pool: 0.0,
@@ -8534,3 +8793,6 @@ crate::memory::owner!(ActionTap { vectors [] maps [] fields [streams, decisions,
 cubarium_voxel::heap_struct!(TapSample { observation });
 cubarium_voxel::heap_struct!(TapDecision { prep });
 cubarium_voxel::heap_struct!(Ledge {});
+
+#[cfg(test)]
+mod wrap_port_tests;

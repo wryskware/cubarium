@@ -156,27 +156,27 @@ fn assert_same(cached: &Beacons, fresh: &Beacons, rng: &mut Rng, what: &str) {
         let p = (rng.unit() * ring, (f64::from(SURFACE_Y) + 1.0 + 6.0 * rng.unit()) * V, rng.unit() * f64::from(D) * V);
         for (spread, limit) in [(0.3, 1), (0.8, 6), (2.0, 40)] {
             let threshold = 1e-4 * rng.unit();
-            let a: Vec<Beacon> = cached.strongest_flowers(p, ring, V, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| cached.list[i]).collect();
-            let b: Vec<Beacon> = fresh.strongest_flowers(p, ring, V, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| fresh.list[i]).collect();
+            let a: Vec<Beacon> = cached.strongest_flowers(p, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), V, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| cached.list[i]).collect();
+            let b: Vec<Beacon> = fresh.strongest_flowers(p, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), V, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| fresh.list[i]).collect();
             assert_eq!(a, b, "{what}: the strongest flowers at {p:?}");
             for k in a.iter().map(|b| b.x) {
                 assert!(k.is_finite());
             }
             for floor in [1e-3, 0.05, 0.5, 2.0] {
                 assert_eq!(
-                    cached.flowers_reach_floor(p, ring, V, 1.0, spread, 1.0, threshold, floor),
-                    fresh.flowers_reach_floor(p, ring, V, 1.0, spread, 1.0, threshold, floor),
+                    cached.flowers_reach_floor(p, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), V, 1.0, spread, 1.0, threshold, floor),
+                    fresh.flowers_reach_floor(p, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), V, 1.0, spread, 1.0, threshold, floor),
                     "{what}: the floor {floor} at {p:?}"
                 );
             }
         }
         let r = 0.5 + 3.0 * rng.unit();
         let near = |bs: &Beacons| -> Vec<Beacon> {
-            bs.nearby(p, ring, r)
+            bs.nearby(p, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), r)
                 .into_iter()
                 .map(|i| bs.list[i])
                 .filter(|b| {
-                    let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, b.x, b.z, ring);
+                    let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, b.x, b.z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
                     let dy = b.y_m - p.1;
                     (dx * dx + dy * dy + dz * dz).sqrt() <= r
                 })

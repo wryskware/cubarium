@@ -47,6 +47,105 @@ pub fn save(gpu: &crate::Gpu) -> Result<Saved> {
     }
 }
 
+/// Whether pipelines were created with the disk cache since the last save began (a save
+/// then may grow the file). Two atomic loads.
+pub fn unsaved(gpu: &crate::Gpu) -> bool {
+    gpu.disk_cache
+        .as_ref()
+        .is_some_and(|d| d.uses.load(Ordering::Acquire) > d.claim.started.load(Ordering::Acquire))
+}
+
+/// **Save the disk cache soon, off the calling thread, when it may have grown**: for the
+/// frame path, so a process killed later keeps what it compiled up to here. Returns at once
+/// (two atomic loads) unless pipelines were created with the cache since the last save began;
+/// then, unless a save started here is still running (the next call looks again), the
+/// creations are claimed and the save runs on a thread of its own, which [`join_saves`]
+/// joins; `report` gets its result and how long it took. True when a save started.
+pub fn save_soon(
+    gpu: &crate::Gpu,
+    report: impl FnOnce(Result<Saved>, std::time::Duration) + Send + 'static,
+) -> bool {
+    let Some(disk) = &gpu.disk_cache else {
+        return false;
+    };
+    let uses = disk.uses.load(Ordering::Acquire);
+    if uses <= disk.claim.started.load(Ordering::Acquire) {
+        return false;
+    }
+    let saving = disk.clone();
+    soon(&SAVES, &disk.claim, uses, move || {
+        let at = std::time::Instant::now();
+        let saved = saving.save();
+        report(saved, at.elapsed());
+    })
+}
+
+/// Join every save [`save_soon`] started (one started meanwhile too), so none outlives the
+/// caller: for the app's unload (`warm::stop`; a thread left running in an unloaded library
+/// crashes the app) and before a device's own last save.
+pub fn join_saves() {
+    join_all(&SAVES);
+}
+fn join_all(list: &Saves) {
+    loop {
+        let saves = std::mem::take(&mut *list.lock().unwrap_or_else(|e| e.into_inner()));
+        if saves.is_empty() {
+            return;
+        }
+        for save in saves {
+            let _ = save.join();
+        }
+    }
+}
+
+/// The threads [`save_soon`] started, for [`join_saves`].
+static SAVES: Saves = Mutex::new(Vec::new());
+type Saves = Mutex<Vec<std::thread::JoinHandle<()>>>;
+
+/// How many of a disk cache's pipeline creations ([`Disk::uses`]) the last save started had
+/// seen: a later save is only worth starting for more.
+#[derive(Default)]
+pub(crate) struct Claim {
+    started: AtomicUsize,
+}
+impl Claim {
+    /// A save starting now covers `uses` creations: true when no save started before
+    /// covered as many (exactly one of racing callers wins).
+    fn take(&self, uses: usize) -> bool {
+        self.started.fetch_max(uses, Ordering::AcqRel) < uses
+    }
+}
+
+/// [`save_soon`]'s rule, apart from the device: start `save` on a thread of its own, kept in
+/// `list` for [`join_saves`], when `uses` is more than any save started under `claim` saw and
+/// no save in `list` is still running. True when it started.
+fn soon(list: &Saves, claim: &Claim, uses: usize, save: impl FnOnce() + Send + 'static) -> bool {
+    if uses <= claim.started.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut saves = list.lock().unwrap_or_else(|e| e.into_inner());
+    saves.retain(|t| !t.is_finished());
+    // One at a time: a pile of saves of a cache still growing (a cold warm-up beside the
+    // frames) would each serialise it whole. The next frame claims what this one leaves.
+    if !saves.is_empty() || !claim.take(uses) {
+        return false;
+    }
+    match std::thread::Builder::new()
+        .name("cubarium-cache-save".into())
+        .spawn(save)
+    {
+        Ok(t) => {
+            saves.push(t);
+            true
+        }
+        Err(e) => {
+            // Claimed but not saved: the next creation, or the device's last save, saves.
+            eprintln!("cubarium: no pipeline cache save thread: {e}");
+            false
+        }
+    }
+}
+
 type Entries<K, V> = Mutex<HashMap<K, Arc<OnceLock<V>>>>;
 fn entry<K: std::hash::Hash + Eq, V>(map: &Entries<K, V>, key: K) -> Arc<OnceLock<V>> {
     map.lock()
@@ -155,6 +254,17 @@ impl Resident {
             return device.create_shader_module(descriptor);
         };
         let slot = entry(&self.shaders, source.to_string());
+        slot.get_or_init(|| device.create_shader_module(descriptor))
+            .clone()
+    }
+    /// A module the WGSL key cannot name (an inlined naga module): cached under `key`.
+    pub fn shader_keyed(
+        &self,
+        device: &wgpu::Device,
+        key: String,
+        descriptor: wgpu::ShaderModuleDescriptor<'_>,
+    ) -> wgpu::ShaderModule {
+        let slot = entry(&self.shaders, format!("\0{key}"));
         slot.get_or_init(|| device.create_shader_module(descriptor))
             .clone()
     }
@@ -313,6 +423,13 @@ fn payload<'a>(key: &str, bytes: &'a [u8]) -> Option<&'a [u8]> {
     (bytes.get(20..52)? == Sha256::digest(blob).as_slice()).then_some(blob)
 }
 
+/// The disk cache's file name and envelope key: wgpu's adapter key, extended with the
+/// shader inlining setting when it is on (SHADER-INLINE), so pipelines built from inlined
+/// modules never share a file with ones built from the WGSL as written.
+pub(crate) fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
+    Some(wgpu::util::pipeline_cache_key(info)? + &crate::wgpu_backend::shader::inline_cache_suffix())
+}
+
 pub(crate) struct Disk {
     pub cache: wgpu::PipelineCache,
     path: Option<PathBuf>,
@@ -320,7 +437,10 @@ pub(crate) struct Disk {
     seed_bytes: AtomicUsize,
     save_turn: Mutex<()>,
     pub loaded: bool,
+    /// Pipelines created with [`Self::cache`] in their descriptor.
     pub uses: AtomicUsize,
+    /// [`Self::uses`] as of the last save started ([`save_soon`]).
+    claim: Claim,
 }
 impl Disk {
     pub fn open(
@@ -331,7 +451,7 @@ impl Disk {
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
-        let key = wgpu::util::pipeline_cache_key(info)?;
+        let key = disk_key(info)?;
         if let Some(directory) = &directory {
             remove_stale_temps(directory, std::time::SystemTime::now());
         }
@@ -352,10 +472,16 @@ impl Disk {
             save_turn: Mutex::new(()),
             loaded: data.is_some(),
             uses: AtomicUsize::new(0),
+            claim: Default::default(),
         })
+    }
+    /// Bytes seeded at open, or written by the last save that grew the cache.
+    pub fn bytes(&self) -> usize {
+        self.seed_bytes.load(Ordering::Relaxed)
     }
     pub fn save(&self) -> Result<Saved> {
         let _turn = self.save_turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.claim.take(self.uses.load(Ordering::Acquire));
         let Some(data) = self.cache.get_data() else {
             return Ok(Saved::default());
         };
@@ -527,7 +653,7 @@ mod tests {
             saved.written && saved.bytes > 0,
             "acceptance requires a disk-cache adapter"
         );
-        let key = wgpu::util::pipeline_cache_key(&gpu.adapter.get_info()).unwrap();
+        let key = disk_key(&gpu.adapter.get_info()).unwrap();
         let path = directory.path.join(&key);
         drop(gpu);
         let valid = std::fs::read(&path).unwrap();
@@ -628,7 +754,7 @@ mod tests {
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
         let expected = render(&gpu);
         assert!(save(&gpu).unwrap().written);
-        let key = wgpu::util::pipeline_cache_key(&gpu.adapter.get_info()).unwrap();
+        let key = disk_key(&gpu.adapter.get_info()).unwrap();
         let path = directory.path.join(&key);
         drop(gpu);
         let previous = std::fs::read(&path).unwrap();
@@ -646,6 +772,74 @@ mod tests {
         assert!(gpu.disk_cache_stats().unwrap().0);
         assert_eq!(render(&gpu), expected);
         assert_eq!(std::fs::read(&path).unwrap(), previous);
+    }
+
+    /// APP-CACHE: **a frame's save starts only for creations no save has covered, one at a
+    /// time, and joining leaves none running.** CPU only: the claim and the thread list,
+    /// with a stand-in save. Rejects a save every frame (nothing grew), a second save while
+    /// one runs, a claim lost when a save could not start for a running one, a synchronous
+    /// save's coverage ignored, and a join that returns with a save still going.
+    #[test]
+    fn a_save_soon_starts_only_for_new_creations_one_at_a_time_and_joins() {
+        use std::sync::mpsc;
+        let list: Saves = Mutex::new(Vec::new());
+        let claim = Claim::default();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counting = |ran: &Arc<AtomicUsize>| {
+            let ran = ran.clone();
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        assert!(!soon(&list, &claim, 0, counting(&ran)), "nothing created: no save");
+        assert!(list.lock().unwrap().is_empty());
+
+        // Three creations: one save, held mid-way.
+        let (release, held) = mpsc::channel::<()>();
+        let (enter, entered) = mpsc::channel::<()>();
+        let r = ran.clone();
+        assert!(soon(&list, &claim, 3, move || {
+            enter.send(()).unwrap();
+            held.recv().unwrap();
+            r.fetch_add(1, Ordering::SeqCst);
+        }));
+        entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(!soon(&list, &claim, 3, counting(&ran)), "the same creations again: no save");
+        assert!(!soon(&list, &claim, 4, counting(&ran)), "a save still runs: none beside it");
+        assert_eq!(list.lock().unwrap().len(), 1);
+
+        // Joining waits for the held save.
+        let list = Arc::new(list);
+        let (joined, joining) = mpsc::channel::<()>();
+        let theirs = list.clone();
+        let joiner = std::thread::spawn(move || {
+            join_all(&theirs);
+            joined.send(()).unwrap();
+        });
+        assert!(
+            joining.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            "join returned with a save running"
+        );
+        release.send(()).unwrap();
+        joining.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        joiner.join().unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "the held save ran once");
+        assert!(list.lock().unwrap().is_empty(), "nothing pending after the join");
+
+        // The creation the refused call saw is still unclaimed: the next frame saves it.
+        assert!(soon(&list, &claim, 4, counting(&ran)));
+        join_all(&list);
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+        assert!(!soon(&list, &claim, 4, counting(&ran)), "saved: no save again");
+
+        // A synchronous save covering more creations claims them too (`Disk::save` takes
+        // the claim as it starts).
+        assert!(claim.take(9));
+        assert!(!soon(&list, &claim, 9, counting(&ran)), "covered by the synchronous save");
+        assert!(soon(&list, &claim, 10, counting(&ran)), "one more creation: saved");
+        join_all(&list);
+        assert_eq!(ran.load(Ordering::SeqCst), 3);
+        assert!(list.lock().unwrap().is_empty());
     }
 
     #[test]

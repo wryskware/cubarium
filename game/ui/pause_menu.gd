@@ -9,7 +9,7 @@ extends Control
 
 signal chosen(item: String)
 
-const ITEMS := [["resume", "Resume"], ["save", "Save"], ["load", "Load"], ["new", "New world"], ["guide", "Field guide"], ["settings", "Settings"], ["metrics", "Dev metrics"], ["quit", "Quit"]]
+const ITEMS := [["resume", "Resume"], ["save", "Save"], ["load", "Load"], ["new", "New world"], ["map", "Map editor"], ["guide", "Field guide"], ["settings", "Settings"], ["metrics", "Dev metrics"], ["quit", "Quit"]]
 
 ## The shell (main.gd); null in the editor, which keeps the sample.
 var shell: Node
@@ -40,12 +40,13 @@ func open(has_world: bool, continue_slot := "") -> void:
 	startup = not has_world
 	_body.offset_left = -430.0 if startup else -286.0
 	_body.offset_right = 430.0 if startup else 286.0
-	_body.offset_top = -340.0 if startup else -390.0
-	_body.offset_bottom = 340.0 if startup else 390.0
+	_body.offset_top = -380.0 if startup else -390.0
+	_body.offset_bottom = 380.0 if startup else 390.0
 	buttons["resume"].get_node("Content/Label").text = " Resume " if has_world else " Continue "
 	buttons["resume"].disabled = not has_world and continue_slot == ""
 	for item in ["save", "guide", "metrics"]:
 		buttons[item].visible = has_world
+	buttons["map"].visible = not has_world
 	_world.visible = not has_world
 	buttons["save"].disabled = not has_world
 	buttons["metrics"].disabled = not has_world

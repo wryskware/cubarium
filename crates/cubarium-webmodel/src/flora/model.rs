@@ -224,9 +224,37 @@ impl Default for Params {
     }
 }
 
+/// BLOOMCROWN-FRUIT: one cohort loop's fruit lines, stands × units ([`stand::Flows`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct FruitSums {
+    made: f64,
+    fell: f64,
+    sown: f64,
+    crops: f64,
+    visits: f64,
+}
+
+impl FruitSums {
+    fn add(&mut self, n: f64, f: &stand::Flows) {
+        self.made += n * f.fruit_made;
+        self.fell += n * f.fruit_fell;
+        self.sown += n * f.sown;
+        self.crops += n * f.crops_set;
+        self.visits += n * f.set_visits;
+    }
+}
+
 /// Event counters since the start (stands, or organic units for the flux lines).
 #[derive(Clone, Debug, Default)]
 pub struct Counters {
+    /// BLOOMCROWN-FRUIT budget lines, per species, stands × units: fruit hung, fruit fallen
+    /// uneaten (all), its seed share sown to the zone's bank, crops set and the visits they
+    /// set with.
+    pub fruit_made: [f64; NS],
+    pub fruit_fell: [f64; NS],
+    pub fruit_sown: [f64; NS],
+    pub crops_set: [f64; NS],
+    pub set_visits: [f64; NS],
     pub births_seed: [f64; NS],
     pub births_runner: [f64; NS],
     pub starved: [f64; NS],
@@ -1273,6 +1301,7 @@ impl Model {
         let nt = tsc.n_tissue;
         let pk = package_of(tsc);
         let (mut d_material, mut add_litter, mut add_wood, mut packages) = (0.0, 0.0, 0.0, 0.0);
+        let mut fruit = FruitSums::default();
         let mut dead: Vec<usize> = Vec::new();
         for (ci, c) in self.z[zi].under[s].iter_mut().enumerate() {
             let available = if self.p.water_rank { r.available_held * c.site.w_rel } else { available };
@@ -1294,6 +1323,8 @@ impl Model {
             d_material += c.n * (c.st.material() - before + f64::from(sent) * pk);
             add_litter += c.n * fl.litter;
             add_wood += c.n * fl.dead_wood;
+            d_material += c.n * fl.sown;
+            fruit.add(c.n, &fl);
             self.c.built[t] += c.n * fl.built;
             self.c.prod_z[zi][3] += c.n * fl.built;
             self.c.shed[t] += c.n * fl.litter;
@@ -1302,6 +1333,7 @@ impl Model {
                 dead.push(ci);
             }
         }
+        self.book_fruit(zi, t, &fruit);
         let zs = &mut self.z[zi];
         zs.litter += add_litter;
         zs.dead_wood += add_wood;
@@ -1387,6 +1419,7 @@ impl Model {
         let lights: Vec<f64> = self.z[zi].contest[s].iter().map(|c| self.light_of(zi, s, c) * shade).collect();
         let nt = sc.n_tissue;
         let (mut d_material, mut add_litter, mut add_wood) = (0.0, 0.0, 0.0);
+        let mut fruit = FruitSums::default();
         let mut dead: Vec<(usize, Death)> = Vec::new();
         for (ci, c) in self.z[zi].contest[s].iter_mut().enumerate() {
             let site = stand::Site {
@@ -1404,6 +1437,8 @@ impl Model {
             d_material += c.n * (c.st.material() - before);
             add_litter += c.n * fl.litter;
             add_wood += c.n * fl.dead_wood;
+            d_material += c.n * fl.sown;
+            fruit.add(c.n, &fl);
             self.c.built[s] += c.n * fl.built;
             self.c.prod_z[zi][3] += c.n * fl.built;
             self.c.shed[s] += c.n * fl.litter;
@@ -1412,6 +1447,7 @@ impl Model {
                 dead.push((ci, d));
             }
         }
+        self.book_fruit(zi, s, &fruit);
         let zs = &mut self.z[zi];
         zs.litter += add_litter;
         zs.dead_wood += add_wood;
@@ -1559,6 +1595,7 @@ impl Model {
                 let lights: Vec<f64> = self.z[zi].cohorts[s].iter().map(|c| self.light_of(zi, s, c)).collect();
                 let nbar = self.n_rel_mean(zi, s);
                 let nt = sc.n_tissue;
+                let mut fruit = FruitSums::default();
                 let mut dead: Vec<(usize, Death)> = Vec::new();
                 let mut d_material = 0.0;
                 let (mut add_litter, mut add_wood) = (0.0, 0.0);
@@ -1596,6 +1633,8 @@ impl Model {
                     d_material += c.n * (c.st.material() - before + f64::from(sent) * pk);
                     add_litter += c.n * fl.litter;
                     add_wood += c.n * fl.dead_wood;
+                    d_material += c.n * fl.sown;
+                    fruit.add(c.n, &fl);
                     self.c.built[s] += c.n * fl.built;
                     self.c.prod_z[zi][if photo { 3 } else { 2 }] += c.n * fl.built;
                     self.c.shed[s] += c.n * fl.litter;
@@ -1606,6 +1645,7 @@ impl Model {
                         dead.push((ci, d));
                     }
                 }
+                self.book_fruit(zi, s, &fruit);
                 self.z[zi].litter += add_litter;
                 self.z[zi].dead_wood += add_wood;
                 self.c.prod_z[zi][0] += add_litter;
@@ -1853,6 +1893,25 @@ impl Model {
     }
 
     /// Mineral landing on a zone's faces at large (a dead seed's), spread by face count.
+    /// BLOOMCROWN-FRUIT: a cohort loop's fruit lines into the counters, and the fallen
+    /// crops' seed into the zone's bank as whole packages (the sim sows it on the stand's own
+    /// site, `step.rs`); its mineral went with the stand material (`d_material`).
+    fn book_fruit(&mut self, zi: usize, s: usize, f: &FruitSums) {
+        self.c.fruit_made[s] += f.made;
+        self.c.fruit_fell[s] += f.fell;
+        self.c.fruit_sown[s] += f.sown;
+        self.c.crops_set[s] += f.crops;
+        self.c.set_visits[s] += f.visits;
+        let pk = package_of(self.config.species(Species::ALL[s]));
+        if f.sown > 0.0 && pk > 0.0 {
+            let seeds = f.sown / pk;
+            self.z[zi].bank[s] += seeds;
+            self.c.seeds_landed[s] += seeds;
+            self.c.zdiag[zi].landed[s] += seeds;
+            self.c.zdiag[zi].landed_self[s] += seeds;
+        }
+    }
+
     fn spread_mineral(&mut self, zi: usize, m: f64) {
         let a = self.zones.zones[zi].area.max(1.0);
         let counts: Vec<f64> = (0..NS).map(|s| if s == GLOW { 0.0 } else { self.z[zi].count(s) }).collect();

@@ -223,7 +223,6 @@ fn one_veilhound_cannot_open_a_hunkered_adult_and_enough_pack_members_can() {
     let enough = (h.resist_per_s / h.pry_per_member_s).floor() as usize + 1;
     let net = enough as f64 * h.pry_per_member_s - h.resist_per_s;
     let opens_in = cubarium_voxel::ticks_at_least_one(1.0 / net);
-    let ring = f64::from(world.view().config.width) * world.view().config.voxel_m;
     let opened_within = |members: usize, ticks: u64| -> bool {
         let mut fauna = Fauna::new(c.clone());
         fauna.set_births_enabled(false);
@@ -242,7 +241,7 @@ fn one_veilhound_cannot_open_a_hunkered_adult_and_enough_pack_members_can() {
         }
         for _ in 0..ticks {
             fauna.tick += 1;
-            fauna.lane(|cx| crate::vigil::pry(cx, ring));
+            fauna.lane(|cx| crate::vigil::pry(cx, world.view().config.wrap_m()));
             if crate::vigil::opened(&fauna, g) {
                 return true;
             }
@@ -265,7 +264,6 @@ fn opened_ringed(h: Hunker, members: usize, kin: usize, body_fraction: f64, tick
     let world = world(44);
     let mut c = config();
     c.founders[GRAZER.index()].hunker = h;
-    let ring = f64::from(world.view().config.width) * world.view().config.voxel_m;
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let g = body(&mut fauna, &world, GRAZER, 3.0, EAST, 0.0);
@@ -288,7 +286,7 @@ fn opened_ringed(h: Hunker, members: usize, kin: usize, body_fraction: f64, tick
     }
     for _ in 0..ticks {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.view().config.wrap_m()));
         if crate::vigil::opened(&fauna, g) {
             return true;
         }

@@ -42,9 +42,6 @@ fn body(cfg: FaunaConfig) -> (Fauna, World, usize) {
     (fauna, world, i)
 }
 
-fn ring(w: &World) -> f64 {
-    f64::from(w.config().width) * w.config().voxel_m
-}
 
 fn period() -> f64 {
     SHREDDER.manifest().controller_period_s
@@ -69,7 +66,7 @@ fn sample_on_patch(fauna: &mut Fauna, w: &World, i: usize, stock: f64, memory: O
     }); });
     let phys = *fauna.config.founder(SHREDDER);
     fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
-    leave(fauna, i, STOP, ring(w)).is_some()
+    leave(fauna, i, STOP, w.config().wrap_m()).is_some()
 }
 
 /// A stock whose offer clears the gut-only line by a wide margin.
@@ -111,7 +108,7 @@ fn the_memory_starts_at_a_bite_counts_the_walks_and_holds_while_sated() {
     // Hungry and walking, never having bitten: nothing to remember yet.
     fauna.side_mut(|s| { s.forage.insert(id, Patch::default()); });
     fauna.body_mut(fauna.animals()[i].id).founder_state.held = WALK;
-    assert!(leave(&mut fauna, i, WALK, ring(&w)).is_none());
+    assert!(leave(&mut fauna, i, WALK, w.config().wrap_m()).is_none());
     assert_eq!(fauna.forage_memory(id), None, "no bite yet, no memory");
 
     // The first bitten interval starts it at that interval's offer.
@@ -119,18 +116,18 @@ fn the_memory_starts_at_a_bite_counts_the_walks_and_holds_while_sated() {
     fauna.body_mut(fauna.animals()[i].id).founder_state.held = STOP;
     let phys = *fauna.config.founder(SHREDDER);
     fauna.lane(|cx| note_bite(cx, i, &phys, Food::Litter, period(), 1.0, stock, None));
-    leave(&mut fauna, i, STOP, ring(&w));
+    leave(&mut fauna, i, STOP, w.config().wrap_m());
     let m0 = fauna.forage_memory(id).expect("a bite starts the memory");
     assert!((m0 - q).abs() <= 1e-12 * q.max(1.0), "{m0} vs {q}");
 
     // A hungry interval that bit nothing (walking between patches) pulls it down.
     fauna.body_mut(fauna.animals()[i].id).founder_state.held = WALK;
-    leave(&mut fauna, i, WALK, ring(&w));
+    leave(&mut fauna, i, WALK, w.config().wrap_m());
     let m1 = fauna.forage_memory(id).expect("kept");
     assert!(m1 < m0 && m1 > 0.0, "a walk counts as zero intake: {m0} -> {m1}");
 
     // Sated, it holds.
     fauna.body_mut(fauna.animals()[i].id).eating = false;
-    leave(&mut fauna, i, WALK, ring(&w));
+    leave(&mut fauna, i, WALK, w.config().wrap_m());
     assert_eq!(fauna.forage_memory(id), Some(m1), "sated, the memory holds");
 }

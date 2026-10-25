@@ -66,10 +66,11 @@ fn first_above(values: impl Iterator<Item = i64>, n: usize) -> Vec<u32> {
 /// A cell costs 1 (its own solid test and byte) and, where its foot is under the highest solid
 /// row `top`, each ray's steps up to the one at which `escapes` returns at the latest: the first
 /// whose sample is above `top` (or above the world, which is higher) or out of the world's
-/// depth. A solid, or open sky over `top`, ends a ray or the cell sooner, never later, so this
-/// is an upper bound on every terrain with this `top`, and exactly the cost where nothing is
-/// solid under it.
-pub fn row_costs(dims: (u32, u32, u32), top: Option<u32>, steps: &[[i32; 4]], rays: &[[u32; 4]; 17]) -> Vec<u64> {
+/// depth (never, on a torus: `wrap_z`, WRAP-RENDER, where a sample past the depth wraps round
+/// it and only the top ends a ray). A solid, or open sky over `top`, ends a ray or the cell
+/// sooner, never later, so this is an upper bound on every terrain with this `top`, and exactly
+/// the cost where nothing is solid under it.
+pub fn row_costs(dims: (u32, u32, u32), wrap_z: bool, top: Option<u32>, steps: &[[i32; 4]], rays: &[[u32; 4]; 17]) -> Vec<u64> {
     let (_, h, d) = (dims.0 as usize, dims.1 as usize, dims.2 as usize);
     let Some(top) = top else { return vec![1; h * d] };
     let top = top as usize;
@@ -82,7 +83,7 @@ pub fn row_costs(dims: (u32, u32, u32), top: Option<u32>, steps: &[[i32; 4]], ra
             let above = first_above(ray.iter().map(|s| i64::from(s[1])), h);
             let under = first_above(ray.iter().map(|s| -i64::from(s[2])), d);
             let past = first_above(ray.iter().map(|s| i64::from(s[2])), d);
-            let out = (0..d).map(|z| under[z].min(past[d - 1 - z])).collect();
+            let out = (0..d).map(|z| if wrap_z { u32::MAX } else { under[z].min(past[d - 1 - z]) }).collect();
             (u64::from(len), above, out)
         })
         .collect();
@@ -109,6 +110,7 @@ pub fn row_costs(dims: (u32, u32, u32), top: Option<u32>, steps: &[[i32; 4]], ra
 /// budget under four cells' fans) is a dispatch of its own.
 pub fn plan_dispatches(
     dims: (u32, u32, u32),
+    wrap_z: bool,
     top: Option<u32>,
     steps: &[[i32; 4]],
     rays: &[[u32; 4]; 17],
@@ -120,7 +122,7 @@ pub fn plan_dispatches(
     if n == 0 {
         return Vec::new();
     }
-    let costs = row_costs(dims, top, steps, rays);
+    let costs = row_costs(dims, wrap_z, top, steps, rays);
     // The cost of the cells before each row, and before cell `i`.
     let mut before = Vec::with_capacity(costs.len() + 1);
     let mut sum = 0u64;
@@ -164,6 +166,9 @@ pub struct SkyBakeTables<'a> {
     /// The plane byte of every escape mask (bit `r` set: ray `r` escapes), four to a word,
     /// low byte first: `2^17` bytes.
     pub lut: &'a [u32],
+    /// WRAP-RENDER: the world wraps in z (a torus). A ray's sample past the depth wraps round
+    /// it (the CPU's `ray_escapes_torus`) instead of escaping.
+    pub wrap_z: bool,
 }
 
 /// The bake's pipeline, built once per device.
@@ -222,7 +227,7 @@ impl GpuSkyBake {
                 module: &module,
                 entry_point: Some("bake"),
                 compilation_options: Default::default(),
-                cache: gpu.disk_cache.as_ref().map(|c| &c.cache),
+                cache: gpu.disk_pipeline_cache(),
             });
             Ok(Self { pipeline, layout, cell_steps: CELL_STEPS_DEFAULT })
         })
@@ -281,7 +286,7 @@ impl GpuSkyBake {
             bail!("the sky bake's {biggest} B buffer is over this device's limits");
         }
         let max_words = limits.max_compute_workgroups_per_dimension.saturating_mul(WORKGROUP);
-        let plan = plan_dispatches(dims, top, tables.steps, tables.rays, self.cell_steps, max_words);
+        let plan = plan_dispatches(dims, tables.wrap_z, top, tables.steps, tables.rays, self.cell_steps, max_words);
         ensure!(plan.iter().map(|p| u64::from(p.count)).sum::<u64>() == u64::from(words), "the dispatches cover the plane");
         let storage = |label: &str, bytes: &[u8]| {
             let b = gpu.buffer(&wgpu::BufferDescriptor {
@@ -347,7 +352,7 @@ impl GpuSkyBake {
                 return Ok(false);
             }
             gpu.check_alive().context("the sky bake's device")?;
-            let vals: [u32; 8] = [w, h, d, top as u32, dispatch.first, dispatch.count, 0, 0];
+            let vals: [u32; 8] = [w, h, d, top as u32, dispatch.first, dispatch.count, u32::from(tables.wrap_z), 0];
             gpu.queue.write_buffer(&params, 0, bytemuck::cast_slice(&vals));
             let mut encoder = gpu.encoder("sky bake");
             {
@@ -437,7 +442,7 @@ mod plan_tests {
     /// none at most `max_words`, and each as long as it could be: the next word would have
     /// broken the budget or the cap.
     fn check(dims: (u32, u32, u32), top: Option<u32>, fan: &(Vec<[i32; 4]>, [[u32; 4]; 17]), budget: u64, max_words: u32) -> Vec<Dispatch> {
-        let plan = plan_dispatches(dims, top, &fan.0, &fan.1, budget, max_words);
+        let plan = plan_dispatches(dims, false, top, &fan.0, &fan.1, budget, max_words);
         let words = (u64::from(dims.0) * u64::from(dims.1) * u64::from(dims.2)).div_ceil(4) as u32;
         let mut next = 0;
         for (k, p) in plan.iter().enumerate() {
@@ -493,5 +498,40 @@ mod plan_tests {
         let plan = check(dims, Some(15), &long, 10, u32::MAX);
         // Every word under `top` costs more than 10 on its own.
         assert!(plan.iter().filter(|p| p.count == 1).count() > 0);
+    }
+}
+
+/// WRAP-RENDER: the bake's bound on a torus.
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    /// A hand-made fan: one ray straight up and one leaning toward -z.
+    fn fan() -> (Vec<[i32; 4]>, [[u32; 4]; 17]) {
+        let steps = vec![[0, 1, 0, 0], [0, 2, 0, 0], [0, 3, 0, 0], [0, 1, -1, 0], [0, 2, -2, 0], [0, 3, -3, 0]];
+        let mut rays = [[0u32, 3, 0, 0]; 17];
+        rays[1] = [3, 3, 0, 0];
+        (steps, rays)
+    }
+
+    /// On a torus the leaning ray does not stop at the front row: the front cells cost more
+    /// than a ring's, none less, and the plan still covers every word once.
+    #[test]
+    fn a_torus_row_costs_at_least_a_rings_and_the_front_row_more() {
+        let dims = (8, 4, 4);
+        let (steps, rays) = fan();
+        let ring = row_costs(dims, false, Some(3), &steps, &rays);
+        let torus = row_costs(dims, true, Some(3), &steps, &rays);
+        assert!(ring.iter().zip(&torus).all(|(r, t)| t >= r));
+        // Row z 0, y 1 (foot 0): the leaning ray's first sample is at z -1.
+        assert!(torus[1] > ring[1], "torus {} ring {}", torus[1], ring[1]);
+        let plan = plan_dispatches(dims, true, Some(3), &steps, &rays, 64, 1 << 20);
+        let words = (8 * 4 * 4u32).div_ceil(4);
+        let mut next = 0;
+        for p in &plan {
+            assert_eq!(p.first, next);
+            next += p.count;
+        }
+        assert_eq!(next, words);
     }
 }

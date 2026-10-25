@@ -1,13 +1,24 @@
 #!/usr/bin/env python3
 """Run a cargo command in a snapshot of one exact commit (standalone, stdlib only).
 
-    snaprun.py --repo R --commit SHA --trees DIR [--seed TARGET ...] [--profile release]
-               [--source-tar TAR] [--artifact NAME=REL ...] --out OUT -- cargo build ...
+    snaprun.py --repo R --commit SHA --slots DIR --slot-count N [--slot-wait-s S] [--seed TARGET ...]
+               [--profile release] [--artifact NAME=REL ...] --out OUT -- cargo build ...
+    snaprun.py [--repo R] --commit SHA --trees DIR [--source-tar TAR] ...   (per-commit trees)
 
-Builds never run in a live, shared checkout. The snapshot is a detached git worktree at
-SHA under --trees (or an extracted `git archive` on a host without the repo). Its target/
-is seeded once from the newest candidate profile dir with `cp -a --reflink=always`; when
-reflink fails it builds cold, never a full copy. Nothing goes under /tmp (tmpfs).
+Builds never run in a live, shared checkout. With --slots (labd's local builds and tests) the
+build leases one of a fixed pool of persistent worktrees, <slots>/<k> (lease_slot), resets it to
+SHA in place (prepare_slot) and releases it when the command and the artifact copy are done:
+nothing is created or deleted per commit. See "Build slots" below.
+
+Otherwise (--trees: remote hosts, and labd with [build] slots = 0) the snapshot is a detached
+git worktree at SHA under --trees (or an extracted `git archive` on a host without the repo). Its target/
+is seeded once from the newest candidate profile dir: when that candidate's target is a btrfs
+subvolume, target/ becomes a writable snapshot of it (one metadata operation); otherwise
+target/ is a new subvolume (a plain directory off btrfs) and the profile is copied in with
+`cp -a --reflink=always`; when reflink fails it builds cold, never a full copy. The seed runs
+once per tree under the tree's lock, into a temporary name renamed into place (seed()). labd's janitor
+deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
+under /tmp (tmpfs).
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
 """
 
@@ -21,6 +32,11 @@ import shutil
 import subprocess
 import sys
 import time
+
+try:
+    from . import build_cache
+except ImportError:  # Also shipped as standalone scripts to execution hosts.
+    import build_cache
 
 
 def sha256(path):
@@ -40,6 +56,95 @@ def on_tmpfs(path):
             if len(parts[1]) >= len(best):
                 best, kind = parts[1], parts[2]
     return kind in ("tmpfs", "ramfs") or path.startswith("/tmp/")
+
+
+def fs_type(path):
+    """The filesystem type of the mount holding `path` (longest /proc/mounts prefix)."""
+    path = str(Path(path).absolute())
+    best, kind, options = "", "", ""
+    for line in Path("/proc/mounts").read_text().splitlines():
+        parts = line.split()
+        if path == parts[1] or path.startswith(parts[1].rstrip("/") + "/"):
+            if len(parts[1]) >= len(best):
+                best, kind, options = parts[1], parts[2], parts[3]
+    return kind, options
+
+
+def is_subvolume(path):
+    """True when `path` is the root of a btrfs subvolume (inode 256 on btrfs)."""
+    path = Path(path)
+    try:
+        return (path.is_dir() and not path.is_symlink() and path.stat().st_ino == 256
+                and fs_type(path.resolve())[0] == "btrfs")
+    except OSError:
+        return False
+
+
+def subvolume_rm_allowed(path):
+    """True when this user may `btrfs subvolume delete` under `path`: root, or a mount with
+    user_subvol_rm_allowed. LABD_SUBVOL_RM=delete|rm forces the answer (tests)."""
+    forced = os.environ.get("LABD_SUBVOL_RM", "auto")
+    if forced in ("delete", "rm"):
+        return forced == "delete"
+    return os.geteuid() == 0 or "user_subvol_rm_allowed" in fs_type(Path(path).resolve())[1].split(",")
+
+
+def make_target(path):
+    """Create an empty target directory: a btrfs subvolume where possible, else a directory."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if fs_type(path.parent.resolve())[0] == "btrfs":
+        done = subprocess.run(["btrfs", "subvolume", "create", str(path)], capture_output=True,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return "subvolume"
+    path.mkdir(parents=True, exist_ok=True)
+    return "directory"
+
+
+def snapshot_target(source, target):
+    """Make `target` a writable snapshot of the subvolume `source`. True on success."""
+    if not is_subvolume(source) or os.path.lexists(target):
+        return False
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["btrfs", "subvolume", "snapshot", str(source), str(target)], capture_output=True,
+                          stdin=subprocess.DEVNULL)
+    return done.returncode == 0
+
+
+def io_full_avg60(path="/proc/pressure/io"):
+    """The "full" avg60 percent of IO pressure (0.0 when PSI is unavailable)."""
+    try:
+        for line in Path(os.environ.get("LABD_PSI_IO", path)).read_text().splitlines():
+            if line.startswith("full "):
+                return float(line.split("avg60=")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        pass
+    return 0.0
+
+
+def delete_tree(tree, log=None):
+    """Delete a snapshot tree. Its target/ subvolume goes by `btrfs subvolume delete`, which
+    returns at once while the btrfs cleaner frees the space in the background; the rest (the
+    source checkout) is left for the caller's rm. Returns (subvolume deleted, rm argv): the
+    caller runs the argv (rm -rf at the lowest best-effort IO priority) detached. Without user_subvol_rm_allowed
+    the delete falls back to that rm for the whole tree, and says so in `log`."""
+    tree = Path(tree)
+    target = tree / "target"
+    deleted = False
+    if is_subvolume(target):
+        if subvolume_rm_allowed(target):
+            done = subprocess.run(["btrfs", "subvolume", "delete", str(target)], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=120)
+            deleted = done.returncode == 0
+            if not deleted and log:
+                log(f"btrfs subvolume delete {target} failed ({done.stderr.strip()[-200:]}); rm -rf instead")
+        elif log:
+            log(f"WARNING: {target} is a subvolume but its mount lacks user_subvol_rm_allowed; "
+                "rm -rf at low IO priority instead (slow, as much IO as a full delete)")
+    # Best-effort at the lowest level, not idle (-c 3): /build's BFQ can starve idle-class IO, and an
+    # idle-class rm holding a btrfs transaction commit stalls every writer behind it.
+    return deleted, ["ionice", "-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", str(tree)]
 
 
 def git(tree, *args):
@@ -125,66 +230,387 @@ def align_mtimes(tree, source):
     return identical, stamped
 
 
-def seed(args, tree, log):
-    target = tree / "target"
-    if (target / args.profile).exists():
-        return f"reused {target}"
+def tree_lock(trees, name, mode=fcntl.LOCK_EX):
+    """Open and flock <trees>/<name>.lock (the janitor takes the same lock before pruning <name>).
+    Returns the open file (closing it releases the lock), or None when a non-blocking lock is held."""
+    stream = open(Path(trees) / f"{name}.lock", "a")
+    try:
+        fcntl.flock(stream, mode)
+    except BlockingIOError:
+        stream.close()
+        return None
+    return stream
+
+
+def seed_candidates(args, tree):
+    """Profile dirs to seed from, newest first: the --seed targets, then other snapshot trees. Never a
+    tree being made (.partial) or being deleted (.trash-*): a pruned tree vanishes under the copy
+    (1022-011516-lifespan-tests-check-ws-0b3f seeded from a .trash-* tree and lost its target)."""
     candidates = [Path(s).expanduser() / args.profile for s in args.seed]
-    candidates += [t / "target" / args.profile for t in Path(args.trees).glob("*") if t != tree and t.is_dir()]
-    candidates = [c for c in candidates if c.is_dir() and not on_tmpfs(c)]
-    if not candidates:
-        return "cold: no seed target"
-    source = max(candidates, key=lambda c: c.stat().st_mtime)
-    (target / args.profile).parent.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "trees", None):   # a build slot seeds from --seed only (never another slot)
+        candidates += [t / "target" / args.profile for t in Path(args.trees).glob("*")
+                       if t != tree and t.is_dir() and not t.name.startswith(".") and not t.name.endswith(".partial")]
+    found = []
+    for c in candidates:
+        try:
+            if c.is_dir() and not on_tmpfs(c):
+                found.append((c.stat().st_mtime, c))
+        except OSError:
+            continue
+    return [c for _, c in sorted(found, key=lambda pair: pair[0], reverse=True)]
+
+
+def seed(args, tree, log):
+    """Seed tree/target/<profile> once. The caller holds the tree's lock (tree_lock), so one seed per
+    tree runs at a time; every seed is built under a temporary name and renamed into place, so a
+    seed that fails removes only its own temporary copy and never a target another job uses. When
+    no seed works, the profile dir is still created (claimed) under the lock: the next job at this
+    commit then finds it and builds into it rather than copying over a running cold build."""
+    target = tree / "target"
+    profile_dir = target / args.profile
+    if profile_dir.exists():
+        return f"reused {target}"
     started = time.monotonic()
-    done = subprocess.run(["cp", "-a", "--reflink=always", str(source), str(target / args.profile)],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    if done.returncode:
-        shutil.rmtree(target / args.profile, ignore_errors=True)
-        log.write(f"reflink seed from {source} failed ({done.stderr.strip()[-200:]}); building cold\n")
-        return f"cold: reflink from {source} failed"
+    tag = f"seed-{os.getpid()}-{time.monotonic_ns()}"
+    how = None
+    for source in seed_candidates(args, tree):
+        origin_tree = source.parent.parent
+        # A candidate snapshot tree is held with a shared lock while it is read: the janitor
+        # (exclusive, non-blocking) then skips it. A held candidate is passed over.
+        guard = None
+        if getattr(args, "trees", None) and origin_tree.parent == Path(args.trees):
+            guard = tree_lock(args.trees, origin_tree.name, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if guard is None:
+                continue
+        try:
+            source_target = source.parent.resolve()
+            if not target.exists() and is_subvolume(source_target):
+                temporary = tree / f".target.{tag}"
+                if snapshot_target(source_target, temporary):
+                    # The snapshot carries the source's .wrysk-tree marker; rustc-gentle would
+                    # refuse to build this tree into a target that names another tree.
+                    if (temporary / ".wrysk-tree").exists():
+                        (temporary / ".wrysk-tree").write_text(f"{tree}\n")
+                    (temporary / args.profile).mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.rename(temporary, target)
+                    except OSError:
+                        delete_tree_target(temporary)
+                    else:
+                        how = f"snapshot of {source_target}"
+                        break
+            if not target.exists():
+                make_target(target)
+            temporary = target / f".{args.profile}.{tag}"
+            done = subprocess.run(["cp", "-a", "--reflink=always", str(source), str(temporary)],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            if done.returncode == 0:
+                try:
+                    os.rename(temporary, profile_dir)
+                except OSError:
+                    shutil.rmtree(temporary, ignore_errors=True)
+                    return f"reused {target} (appeared during the seed)"
+                how = f"reflink copy of {source}"
+                break
+            shutil.rmtree(temporary, ignore_errors=True)
+            log.write(f"reflink seed from {source} failed ({done.stderr.strip()[-200:]})\n")
+        finally:
+            if guard:
+                guard.close()
+    if how is None:
+        if not target.exists():
+            make_target(target)
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        log.write("no usable seed; building cold\n")
+        return "cold: no usable seed target"
     # The seed's source tree is the directory holding its target/; without one (a bare target
     # dir), every source file is stamped now and only non-path dependencies stay fresh.
     origin = source.parent.parent if source.parent.name == "target" else None
     identical, stamped = align_mtimes(tree, origin)
     note = f"; mtimes: {identical} files as in {origin}, {stamped} stamped now"
-    return f"seeded from {source} in {time.monotonic() - started:.1f}s{note}"
+    return f"seeded: {how} in {time.monotonic() - started:.1f}s{note}"
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--repo")
-    parser.add_argument("--commit", required=True)
-    parser.add_argument("--trees", required=True)
-    parser.add_argument("--seed", action="append", default=[])
-    parser.add_argument("--profile", default="release")
-    parser.add_argument("--source-tar")
-    parser.add_argument("--target-dir")
-    parser.add_argument("--artifact", action="append", default=[])
-    parser.add_argument("--out", required=True)
-    parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    trees, out = Path(args.trees).expanduser(), Path(args.out)
-    for path in (trees, out):
-        if on_tmpfs(path):
-            raise SystemExit(f"refusing tmpfs path {path}")
-    trees.mkdir(parents=True, exist_ok=True)
-    out.mkdir(parents=True, exist_ok=True)
-    tree = trees / args.commit[:16]
-    log = sys.stderr
-    with open(trees / f"{args.commit[:16]}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        snapshot(args, tree)
-        seeded = seed(args, tree, log)
-    log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
+def delete_tree_target(path):
+    """Remove a target this process just created: a subvolume by `btrfs subvolume delete` when
+    allowed, else rm."""
+    if is_subvolume(path) and subvolume_rm_allowed(path):
+        if subprocess.run(["btrfs", "subvolume", "delete", str(path)], capture_output=True,
+                          stdin=subprocess.DEVNULL).returncode == 0:
+            return
+    shutil.rmtree(path, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ build slots
+# A fixed pool of persistent worktrees, <slots>/0 .. <slots>/<count-1>, each with its own target/
+# (a btrfs subvolume, seeded once when the slot is made and never deleted in normal operation).
+# Making and deleting a tree per commit kept /build's drive in garbage collection (2026-10-22).
+#
+#   <slots>/pool.lock   held exclusively for milliseconds while a job picks its slot (lease_slot)
+#                       and while a fresh lease turns shared; nothing slow runs under it
+#   <slots>/<k>.lock    the lease: shared while jobs use the slot at its commit (several jobs at
+#                       one commit share a slot, as they shared one tree before), exclusive while
+#                       a job resets or seeds it, and exclusive (non-blocking) while the nightly
+#                       sweep prunes stale units in its target (scripts/host/sweep-build-cache.sh)
+#   <slots>/<k>.json    {"sha", "ready", "used"}: the commit the slot is (being) reset to, whether
+#                       that reset finished, and when the slot was last leased (epoch seconds)
+#
+# Freshness: a reset is `git update-index --refresh`, `git checkout --detach --force SHA` (git
+# rewrites only the paths that differ, stamping them now) and `git clean -ffdx -e /target`. Every artifact in the slot's
+# target was built before the reset, so every source file whose content differs from what an
+# artifact was built from is newer than it, and cargo rebuilds exactly those crates. The one
+# exception is the seed, whose artifacts come from another tree: align_mtimes runs once, right
+# after it, and never again (re-aligning later would hand a slot's own newer artifacts older
+# mtimes from the seed's tree and serve stale rlibs).
+
+LEASE_BUSY_RC = 75   # EX_TEMPFAIL: every slot stayed busy for the whole --slot-wait-s
+
+
+class SlotsBusy(Exception):
+    pass
+
+
+def slot_state(slots, k):
+    try:
+        return json.loads((Path(slots) / f"{k}.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_slot_state(slots, k, **state):
+    path = Path(slots) / f"{k}.json"
+    temporary = path.with_name(f".{k}.json.{os.getpid()}")
+    temporary.write_text(json.dumps(state) + "\n")
+    os.replace(temporary, path)
+
+
+def changed_files(repo, a, b):
+    """How many paths differ between commits a and b (the rebuild a reset from a to b causes), or
+    None when git cannot compare them (an unknown or garbage-collected commit)."""
+    if not repo or not a or not b:
+        return None
+    try:
+        done = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--no-renames", "-z", a, b],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode:
+        return None
+    return len([n for n in done.stdout.split(b"\0") if n])
+
+
+def rank_slots(repo, commit, states, count):
+    """Slots to reset for `commit`, best first (the slot already at `commit` is lease_slot's own
+    first choice). Made slots whose commit git can compare come first, fewest changed files first:
+    the closest commit, which is usually the same branch or the most recent build; ties go to the
+    most recently used. Then made slots git cannot compare, least recently used first. Slots never
+    made come last, lowest number first, so the pool grows only as far as concurrency needs."""
+    close, unknown, unmade = [], [], []
+    for k in range(count):
+        state = states.get(k) or {}
+        if state.get("sha") == commit:
+            continue
+        used = float(state.get("used") or 0)
+        if not state:
+            unmade.append(k)
+            continue
+        distance = changed_files(repo, state.get("sha"), commit) if state.get("ready") else None
+        if distance is None:
+            unknown.append((used, k))
+        else:
+            close.append((distance, -used, k))
+    return [k for *_, k in sorted(close)] + [k for _, k in sorted(unknown)] + unmade
+
+
+def _try_lock(slots, k, mode):
+    stream = open(Path(slots) / f"{k}.lock", "a")
+    try:
+        fcntl.flock(stream, mode | fcntl.LOCK_NB)
+    except BlockingIOError:
+        stream.close()
+        return None
+    return stream
+
+
+class Lease:
+    """One job's hold on a slot. `reset` says the job holds it exclusively and must prepare it
+    (prepare_slot), then call share(); release() (or closing every inherited copy of the file
+    descriptor) ends the lease."""
+
+    def __init__(self, slots, k, stream, reset):
+        self.slots, self.k, self.stream, self.reset = Path(slots), k, stream, reset
+        self.path = self.slots / str(k)
+
+    def fileno(self):
+        return self.stream.fileno()
+
+    def share(self):
+        """Turn the exclusive lease shared, so other jobs at this commit may join. flock's
+        conversion is not atomic, so it happens under the pool lock: no chooser can pass the
+        slot over or take it in between (they all lock non-blocking under that lock)."""
+        with pool_lock(self.slots):
+            fcntl.flock(self.stream, fcntl.LOCK_SH)
+        self.reset = False
+
+    def release(self):
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+
+
+def pool_lock(slots):
+    """The pool's chooser lock, as a context manager (the open file; closing it unlocks)."""
+    stream = open(Path(slots) / "pool.lock", "a")
+    fcntl.flock(stream, fcntl.LOCK_EX)
+    return stream
+
+
+def lease_slot(repo, slots, count, commit, wait_s, log=None, poll_s=2.0, clock=time.monotonic):
+    """Lease a slot for `commit`: the slot already at it (shared with any job there), else the best
+    free slot by rank_slots (exclusive, to be reset). A slot at `commit` that is held exclusively
+    (being reset to it, or swept) is waited for rather than reset elsewhere. When no slot frees
+    within wait_s seconds, raises SlotsBusy; no tree is ever made beyond the pool."""
+    slots = Path(slots)
+    slots.mkdir(parents=True, exist_ok=True)
+    deadline = clock() + wait_s
+    said = False
+    while True:
+        with pool_lock(slots):
+            states = {k: slot_state(slots, k) for k in range(count)}
+            mine = [k for k in range(count) if states[k].get("sha") == commit]
+            for k in mine:
+                stream = _try_lock(slots, k, fcntl.LOCK_SH)
+                if stream is None:
+                    continue
+                if states[k].get("ready") and (slots / str(k) / ".git").exists():
+                    write_slot_state(slots, k, **(states[k] | dict(used=time.time())))
+                    return Lease(slots, k, stream, reset=False)
+                # A reset to this commit died half way (its exclusive lock went with it), or the
+                # slot's checkout is gone: redo it.
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stream.close()
+                    continue
+                write_slot_state(slots, k, sha=commit, ready=False, used=time.time())
+                return Lease(slots, k, stream, reset=True)
+            if not mine:
+                for k in rank_slots(repo, commit, states, count):
+                    stream = _try_lock(slots, k, fcntl.LOCK_EX)
+                    if stream is None:
+                        continue
+                    write_slot_state(slots, k, sha=commit, ready=False, used=time.time())
+                    return Lease(slots, k, stream, reset=True)
+        left = deadline - clock()
+        if left <= 0:
+            held = ", ".join(f"{k}@{(states[k].get('sha') or '?')[:12]}" for k in range(count))
+            raise SlotsBusy(f"all {count} build slot(s) under {slots} stayed busy for {wait_s:g}s ({held})")
+        if log and not said:
+            log.write(f"waiting up to {wait_s:g}s for a build slot under {slots}\n")
+            log.flush()
+            said = True
+        time.sleep(min(poll_s, left))
+
+
+def ensure_worktree(repo, slot, commit, log):
+    """Make the slot's worktree at `commit` when it has none. Returns True when it was made. A slot
+    whose checkout is broken (a crash while it was made) is remade around its target, which is
+    moved aside and back: a target is never deleted or reseeded here."""
+    if (slot / ".git").exists():
+        done = subprocess.run(["git", "-C", str(slot), "rev-parse", "--verify", "HEAD"], capture_output=True,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return False
+        log.write(f"slot {slot} has a broken checkout; remaking it (its target is kept)\n")
+    kept = None
+    if slot.exists():
+        if (slot / "target").exists():
+            kept = slot.with_name(f".{slot.name}.target")
+            os.rename(slot / "target", kept)
+        subprocess.run(["ionice", "-c", "2", "-n", "7", "nice", "-n", "19", "rm", "-rf", "--", str(slot)],
+                       stdin=subprocess.DEVNULL, check=True)
+    elif slot.with_name(f".{slot.name}.target").exists():
+        kept = slot.with_name(f".{slot.name}.target")   # a remake that died after moving it aside
+    subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True, stdin=subprocess.DEVNULL)
+    git(repo, "worktree", "add", "--detach", "--force", "--quiet", str(slot), commit)
+    if kept:
+        os.rename(kept, slot / "target")
+    return True
+
+
+def prepare_slot(args, lease, log):
+    """Bring a leased slot (held exclusively) to args.commit: make it if new, else reset it in
+    place; seed its target once, when it has none. Returns a note for the log and meta.json."""
+    slot, commit = lease.path, args.commit
+    made = ensure_worktree(args.repo, slot, commit, log)
+    if not made:
+        # Re-stat the index first: align_mtimes (after the seed) or a test touching a file leaves
+        # entries stat-dirty, and `checkout --force` rewrites every stat-dirty file, stamping it now
+        # (after the seed, the whole tree: a full rebuild). Refreshed, git rewrites only the paths
+        # whose content differs. Exit 1 just means some file really is modified; checkout fixes it.
+        subprocess.run(["git", "-C", str(slot), "update-index", "-q", "--refresh"], capture_output=True,
+                       stdin=subprocess.DEVNULL)
+        git(slot, "checkout", "--detach", "--force", "--quiet", commit)
+        # -x drops ignored build products and test output too; -e /target keeps the target.
+        git(slot, "clean", "-ffdxq", "-e", "/target")
+    if git(slot, "rev-parse", "HEAD") != commit:
+        raise SystemExit(f"slot {slot} is not at {commit}")
+    note = f"{'made' if made else 'reset'} slot {slot}"
+    if not (slot / "target").exists():
+        # The slot's one seed: a snapshot of the newest --seed target when that is a subvolume
+        # (all of its profiles), else a reflink copy of its profile, else cold. Never again.
+        note += "; " + seed(args, slot, log)
+        (slot / "target" / ".wrysk-tree").write_text(f"{slot}\n")
+    # Still exclusive here: run_in_slot only shares the lease after prepare_slot returns.
+    # Pruning is housekeeping: a tree cargo can't describe still builds (or fails) on its own.
+    try:
+        result = build_cache.prune(slot / "target", build_cache.workspace_names(slot))
+        log.write(build_cache.summary(result) + f" in {slot / 'target'}\n")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.write(f"build cache prune skipped in {slot / 'target'}: {e}\n")
     log.flush()
-    os.utime(tree)
+    previous = slot_state(lease.slots, lease.k)
+    write_slot_state(lease.slots, lease.k, sha=commit, ready=True, used=previous.get("used", time.time()))
+    return note
+
+
+def run_in_slot(args, command, out, log):
+    """Lease, prepare, build, copy artifacts, release. Returns the exit status."""
+    try:
+        lease = lease_slot(args.repo, args.slots, args.slot_count, args.commit, args.slot_wait_s, log)
+    except SlotsBusy as error:
+        log.write(f"{error}; no tree was made. Raise [build] slots or slot_wait_s, or find the holder "
+                  f"(fuser {Path(args.slots)}/*.lock)\n")
+        return LEASE_BUSY_RC
+    try:
+        if lease.reset:
+            try:
+                note = prepare_slot(args, lease, log)
+            except BaseException:
+                write_slot_state(lease.slots, lease.k, sha=None, ready=False, used=time.time())
+                raise
+            lease.share()
+        else:
+            note = f"joined slot {lease.path} at its commit"
+        log.write(f"slot {lease.path} at {args.commit}; {note}\n")
+        log.flush()
+        return build_and_collect(args, command, lease.path, out, note, lease)
+    finally:
+        lease.release()
+
+
+def build_and_collect(args, command, tree, out, seeded, lease=None):
     target = Path(args.target_dir or tree / "target").resolve()
     if on_tmpfs(target):
         raise SystemExit(f"refusing tmpfs target {target}")
     env = os.environ | {"CARGO_TARGET_DIR": str(target)}
-    rc = subprocess.run(command, cwd=tree, env=env, stdin=subprocess.DEVNULL).returncode
+    # The command inherits the lease: a build or test process that outlives snaprun keeps its slot
+    # from being reset under it.
+    pass_fds = ()
+    if lease is not None:
+        os.set_inheritable(lease.fileno(), True)
+        pass_fds = (lease.fileno(),)
+    rc = subprocess.run(command, cwd=tree, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds).returncode
     if args.source_tar is None and git(tree, "rev-parse", "HEAD") != args.commit:
         raise SystemExit("snapshot HEAD moved during the build")
     if rc:
@@ -202,6 +628,48 @@ def main():
     if args.artifact:
         (out / "artifact" / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--trees")
+    parser.add_argument("--slots")
+    parser.add_argument("--slot-count", type=int, default=4)
+    parser.add_argument("--slot-wait-s", type=float, default=900)
+    parser.add_argument("--seed", action="append", default=[])
+    parser.add_argument("--profile", default="release")
+    parser.add_argument("--source-tar")
+    parser.add_argument("--target-dir")
+    parser.add_argument("--artifact", action="append", default=[])
+    parser.add_argument("--out", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    use_slots = bool(args.slots and args.repo and not args.source_tar)
+    if not use_slots and not args.trees:
+        parser.error("give --slots with --repo, or --trees")
+    out = Path(args.out)
+    pool = Path(args.slots if use_slots else args.trees).expanduser()
+    for path in (pool, out):
+        if on_tmpfs(path):
+            raise SystemExit(f"refusing tmpfs path {path}")
+    pool.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    log = sys.stderr
+    if use_slots:
+        args.slots, args.trees = str(pool), None
+        return run_in_slot(args, command, out, log)
+    trees = pool
+    tree = trees / args.commit[:16]
+    with tree_lock(trees, args.commit[:16]):
+        snapshot(args, tree)
+        seeded = seed(args, tree, log)
+    log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
+    log.flush()
+    os.utime(tree)
+    return build_and_collect(args, command, tree, out, seeded)
 
 
 if __name__ == "__main__":

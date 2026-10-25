@@ -92,6 +92,21 @@ fn the_gpu_sky_plane_is_the_cpu_plane_byte_for_byte() {
     }
 }
 
+/// WRAP-RENDER: on a torus the GPU's rays wrap round the depth as the CPU's do
+/// (`ray_escapes_torus`), byte for byte, the walls at both `z` edges now facing each other
+/// across the seam; and the torus plane is not the ring's (the seam shades it).
+#[test]
+fn the_gpu_sky_plane_of_a_torus_is_the_cpu_plane_byte_for_byte() {
+    for (w, h, d) in [(48, 24, 12), (37, 19, 9)] {
+        let c = Config { topology: cubarium_voxel::config::Topology::Torus, ..cfg(w, h, d) };
+        let m = rough(&c);
+        let cpu = cpu_bake(&c, &m);
+        assert!(cpu.contains(&255) && cpu.iter().any(|&b| b > 0 && b < 255), "{w}x{h}x{d}: a plane with partial sky");
+        assert_ne!(cpu, cpu_bake(&cfg(w, h, d), &m), "{w}x{h}x{d}: the torus's plane is the ring's");
+        assert_same(&c, &gpu_bake(&c, &m), &cpu, &format!("torus {w}x{h}x{d}"));
+    }
+}
+
 #[test]
 fn the_gpu_sky_plane_of_an_empty_and_a_full_world_is_the_cpus() {
     let c = cfg(20, 10, 6);

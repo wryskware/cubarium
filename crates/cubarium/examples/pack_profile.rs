@@ -5,7 +5,12 @@
 //! cargo run --release -p cubarium --features pack-profile --example pack_profile -- \
 //!     [--config config/desktop/terrarium.toml] [--set LINE]... [--px 6] \
 //!     [--state DIR | --save DIR | --seed 1 --found-ticks N] [--ticks 1200] [--shower-at K] [--png PATH]
+//!     [--edit-every N] [--png-at K]...
 //! ```
+//!
+//! `--edit-every N` (UPLOAD-RING) digs a small pit and builds a small stone stack every `N`
+//! ticks, at places fixed by the tick, so the run carries partial terrain uploads.
+//! `--png-at K` also writes the frame drawn after tick `K` as `<png stem>-tK.png`.
 //!
 //! `--save DIR` loads an app save (`world-N.voxel`, the session store's names) the way the
 //! app does (`cubarium_session::prepare_loaded`, founders' drivers put back) and steps it
@@ -50,6 +55,8 @@ fn main() -> Result<()> {
     let mut overlap = false;
     let mut compare = false;
     let mut snapshot_serial = false;
+    let mut edit_every: Option<u64> = None;
+    let mut png_at: Vec<u64> = Vec::new();
     let (mut seed, mut found_ticks, mut ticks, mut shower_at, mut px) = (1u64, 0u64, 1200u64, None, None);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -66,6 +73,8 @@ fn main() -> Result<()> {
             "--px" => px = Some(v()?.parse::<u32>()?),
             "--png" => png = Some(v()?.into()),
             "--check-raster" => check = true,
+            "--edit-every" => edit_every = Some(v()?.parse::<u64>()?.max(1)),
+            "--png-at" => png_at.push(v()?.parse()?),
             "--mode" => (overlap, compare, snapshot_serial) = match v()?.as_str() {
                 "serial" => (false, false, false),
                 "overlap" => (true, false, false),
@@ -122,12 +131,17 @@ fn main() -> Result<()> {
     )?;
     // The lit tier's sky plane first.
     let started = Instant::now();
+    let mut first_frame_ms = Vec::new();
     loop {
         if sink.stage_world(sim.world(), sim.flora(), sim.fauna()) && !sink.light_pending() {
+            let t = Instant::now();
             sink.render()?;
+            first_frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
             break;
         }
+        let t = Instant::now();
         sink.render()?;
+        first_frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
         if started.elapsed().as_secs() > 120 {
             bail!("the sky plane never arrived");
         }
@@ -141,6 +155,7 @@ fn main() -> Result<()> {
     );
     let mut rows: Vec<(bool, f64, f64, Vec<(&'static str, f64)>)> = Vec::new();
     let (mut sim_ms, mut copy_ms, mut tick_ms) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut frame_ms, mut upload_ms) = (Vec::new(), Vec::new());
     use cubarium_voxel::profile::{self, Phase};
     let mut step_phases: Vec<Vec<f64>> = vec![Vec::new(); Phase::COUNT];
     eprintln!("sim pools: threads {}, water/bio {:?}", sim.config().threads, sim.config().overlap_split());
@@ -151,6 +166,13 @@ fn main() -> Result<()> {
         copier.fill(&world.view(), flora.view(), fauna.view(), &mut snap);
     }
     for k in 0..ticks {
+        if let Some(n) = edit_every
+            && k > 0
+            && k % n == 0
+        {
+            let edits = pit_and_stack(sim.world(), k / n);
+            sim.world_mut().apply_batch(&edits);
+        }
         if Some(k) == shower_at {
             let ok = sim.world_mut().force_rain(cubarium_voxel::weather::RainMode::Shower);
             eprintln!("pack_profile: a shower forced at tick {k}: {ok}");
@@ -197,7 +219,18 @@ fn main() -> Result<()> {
         let kib = sink.last_upload_kib();
         rows.push((sim.world().view().is_raining(), ms, kib, phases));
         sink.set_clock(sink.staged_tick().unwrap_or(0), 0.0);
+        let t = Instant::now();
         sink.render()?;
+        frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        upload_ms.push(sink.renderer_parts().1.last_upload_ms());
+        if png_at.contains(&k)
+            && let Some(path) = &png
+        {
+            let p = sink.params();
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+            let at = path.with_file_name(format!("{stem}-t{k}.png"));
+            cubarium_gpu::target::write_png(&at, p.raster_w, p.raster_h, &sink.read_raster()?)?;
+        }
     }
     let q = |mut v: Vec<f64>| -> String {
         if v.is_empty() {
@@ -232,6 +265,10 @@ fn main() -> Result<()> {
             println!("    {n:16} {}", q(v));
         }
     }
+    println!("frames ({} ticks)", frame_ms.len());
+    println!("  frame ms         {}", q(frame_ms.clone()));
+    println!("  upload ms        {}", q(upload_ms.clone()));
+    println!("  first frame ms   {} ({} frames to the sky plane)", q(first_frame_ms.clone()), first_frame_ms.len());
     println!("mode {}", if compare { "compare" } else if overlap { "overlap" } else if snapshot_serial { "snapshot" } else { "serial" });
     println!("  sim step ms      {}", q(sim_ms.clone()));
     if overlap || snapshot_serial {
@@ -331,4 +368,44 @@ fn load_or_found(cfg: &VoxelConfig, seed: u64, ticks: u64, state: Option<&PathBu
         cubarium_voxel_sim::saved::save(d, &world, &flora, &fauna, minute).map_err(anyhow::Error::msg)?;
     }
     Ok((world, flora, fauna))
+}
+
+/// UPLOAD-RING's terrain edits for `--edit-every`: the `n`th dig, a 4×3×4 pit under a column
+/// top and a 2×3×2 stone stack on the top of a column eight cells along, at places fixed by
+/// `n` (deterministic, so two binaries see the same edits).
+fn pit_and_stack(world: &World, n: u64) -> Vec<cubarium_voxel::CellEdit> {
+    use cubarium_voxel::{CellEdit, Material};
+    let view = world.view();
+    let (w, h, d) = (view.config.width as u64, view.config.height, view.config.depth as u64);
+    let x0 = ((n * 97) % w) as i64;
+    let z0 = (8 + (n * 61) % d.saturating_sub(24).max(1)) as u32;
+    let top = |x: i64, z: u32| (0..h).rev().find(|&y| view.material_at(x, y, z).is_solid());
+    let mut edits = Vec::new();
+    if let Some(t) = top(x0, z0) {
+        for dz in 0..4 {
+            for dx in 0..4 {
+                for dy in 0..3u32 {
+                    let (x, z) = (x0 + dx, z0 + dz);
+                    let Some(y) = t.checked_sub(dy) else { continue };
+                    let m = view.material_at(x, y, z);
+                    if m.is_solid() && m != Material::Bedrock {
+                        edits.push(CellEdit { x, y, z, material: Material::Air });
+                    }
+                }
+            }
+        }
+    }
+    let (x1, z1) = (x0 + 8, z0);
+    if let Some(t) = top(x1, z1) {
+        for dz in 0..2 {
+            for dx in 0..2 {
+                for dy in 1..=3u32 {
+                    if t + dy < h {
+                        edits.push(CellEdit { x: x1 + dx, y: t + dy, z: z1 + dz, material: Material::StoneWall });
+                    }
+                }
+            }
+        }
+    }
+    edits
 }

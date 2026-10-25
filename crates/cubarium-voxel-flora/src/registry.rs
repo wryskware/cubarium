@@ -187,6 +187,8 @@ fn species_rows() -> Vec<Row> {
         r("clonal_share", "fraction of packages", fraction, "runner/rhizome share").search(0.0, 1.0).grade("C").prov("tuned"),
         r("spore_tries", "tries", Range::at_least(1.0), "a spore package's landing attempts").evolve().grade("C").prov("tuned"),
         r("seed_mass", "minimum packages", Range::at_least(1.0), "seed size and lottery weight").evolve().grade("D"),
+        r("fellable", "role (true / false)", finite, "standing stands may receive colony fell orders")
+            .optional().grade("N").prov("decision: FELLABLE-FLAG, HUD owner's interim role call, 2026-10-22"),
         r("overtop_per_check", "probability per check", fraction, "a seedling comes up through a ground cover overtop_covers allows")
             .evolve().grade("C").prov("tuned"),
         // A list of species names, not a number: the row documents it, and no numeric
@@ -212,7 +214,7 @@ fn species_rows() -> Vec<Row> {
         r("fruit_rest_s", "s", nonneg, "mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none")
             .search(0.0, 14_400.0),
         r("flower_s", "s", nonneg, "FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full")
-            .search(0.0, 3600.0).prov("decision"),
+            .search(0.0, 7200.0).prov("decision"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
         r("pollination_floor", "fraction of a full crop", fraction, "FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets")
@@ -226,6 +228,10 @@ fn species_rows() -> Vec<Row> {
             .optional().grade("N").prov("decision"),
         r("fruit_sight_m", "m (0 = no limit)", nonneg, "NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy)")
             .search(0.0, 6.0).grade("N").prov("decision"),
+        r("nectar_between_share", "fraction of the rate and the cap", fraction, "BLOOMCROWN-FRUIT: nectar a species with a flowering stage makes between flowerings, this share of nectar_per_s up to this share of nectar_cap (sips there are no visits); 0 none")
+            .search(0.0, 0.5).grade("N").prov("decision"),
+        r("fruit_fall_seed_share", "fraction of fallen fruit organic", fraction, "BLOOMCROWN-FRUIT: share of an uneaten crop that falls as seed into the stand's own site's bank (bloomcrown 0.1, the seedporter gut's seeds_per_fruit_organic); the rest is litter")
+            .search(0.0, 0.3).grade("N").prov("decision"),
         r("night_bloom_scale", "fraction of the day rate", fraction, "nectar and fruit made at night out of the night budget")
             .search(0.0, 1.0).grade("N").prov("decision"),
         r("night_floor", "fraction of reserve cap", fraction, "the reserve a stand keeps for dawn; the night budget spends only above it")
@@ -357,6 +363,10 @@ fn vine_rows() -> Vec<Row> {
         r("spent_s", "s", nonneg, "spent phase").evolve().grade("C"),
         r("nectar_per_face_s", "org-units/s per reference face", nonneg, "long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle)")
             .scale(area).evolve().log().grade("C"),
+        r("faces_per_bloom", "covered faces", nonneg, "POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone")
+            .prov("decision"),
+        r("bloom_span_m", "m (a bloom's widest side)", nonneg, "POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone")
+            .search(1.0, 4.0),
         r("fruit_per_face_s", "org-units/s per reference face", nonneg, "long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated")
             .scale(area).evolve().log().grade("C"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired")

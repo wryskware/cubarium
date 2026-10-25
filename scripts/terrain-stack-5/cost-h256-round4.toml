@@ -1,0 +1,29 @@
+# TERRAIN-STACK-5 cost arm: the 512² stack preset 32 m tall ([world] height = 256) with round 4's
+# land (no landmarks), to measure what the taller world costs. Not a map selection.
+tilt_degrees = 30.0
+px_per_voxel = 1
+raster_height = 0
+lighting = "lit"
+vine_tiles = true
+water_every = 1
+
+[world]
+width = 512
+height = 256
+depth = 512
+voxel_m = 0.125
+topology = "torus"
+
+[world.landform]
+preset = "terrain-stack"
+
+[world.day]
+mode = "cycle"
+length_min = 120
+start_hour = 8.0
+
+[world.climate]
+preset = "tropical_jungle"
+
+[world.landform.stack]
+landmarks = [0, 0]

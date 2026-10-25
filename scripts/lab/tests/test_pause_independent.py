@@ -271,11 +271,11 @@ class PausePreemptionTests(Case):
 class TwoGpuTests(Case):
     gpus = 2
 
-    def test_each_slot_takes_one_gpu_task(self):
+    def test_true_always_selects_one_compute_gpu(self):
         for name in ("g1", "g2", "g3"):
             self.pending(name, "t", 1, gpu=True)
         self.d.schedule()
-        self.assertEqual(sorted(j for j, _ in self.launched), ["g1", "g2"])
+        self.assertEqual(sorted(j for j, _ in self.launched), ["g1"])
 
 
 class LaneStarvationTests(Case):

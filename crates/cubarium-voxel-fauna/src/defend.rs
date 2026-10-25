@@ -205,13 +205,15 @@ pub(crate) fn on(config: &crate::FaunaConfig, founder: Founder) -> bool {
 
 // ------------------------------------------------------------------ geometry
 
-fn gap(ax: f64, az: f64, bx: f64, bz: f64, ring: f64) -> (f64, f64, f64) {
-    let (dx, dz) = crate::pose::wrapped_delta(ax, az, bx, bz, ring);
+fn gap(ax: f64, az: f64, bx: f64, bz: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> (f64, f64, f64) {
+    let ring = ring.into();
+    let (dx, dz) = ring.delta((ax, az), (bx, bz));
     (dx, dz, dx.hypot(dz))
 }
 
-fn on_ring(x: f64, ring: f64) -> f64 {
-    if ring.is_finite() && ring > 0.0 { x.rem_euclid(ring) } else { x }
+fn on_ring(x: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    if ring.x_m.is_finite() && ring.x_m > 0.0 { x.rem_euclid(ring.x_m) } else { x }
 }
 
 fn angle_between(a: f64, b: f64) -> f64 {
@@ -220,7 +222,8 @@ fn angle_between(a: f64, b: f64) -> f64 {
 }
 
 /// The point `m` metres from `(ax, az)` along the way to `(bx, bz)` (negative: away).
-fn along(ax: f64, az: f64, bx: f64, bz: f64, m: f64, ring: f64) -> (f64, f64) {
+fn along(ax: f64, az: f64, bx: f64, bz: f64, m: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> (f64, f64) {
+    let ring = ring.into();
     let (dx, dz, d) = gap(ax, az, bx, bz, ring);
     if d <= 1e-9 {
         return (ax, az);
@@ -229,7 +232,8 @@ fn along(ax: f64, az: f64, bx: f64, bz: f64, m: f64, ring: f64) -> (f64, f64) {
 }
 
 /// The distance from `p` to the segment `a`–`b`, metres.
-fn to_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: f64) -> f64 {
+fn to_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
     let (bx, bz, _) = gap(a.0, a.1, b.0, b.1, ring);
     let (px, pz, _) = gap(a.0, a.1, p.0, p.1, ring);
     let l2 = bx * bx + bz * bz;
@@ -238,7 +242,8 @@ fn to_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: f64) -> f64 {
 }
 
 /// Stand turning toward `(x, z)`.
-fn face(a: &Animal, x: f64, z: f64, ring: f64) -> Actions {
+fn face(a: &Animal, x: f64, z: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Actions {
+    let ring = ring.into();
     let (dx, dz, _) = gap(a.pose.x, a.pose.z, x, z, ring);
     let mut act = crate::vigil::head(a, dx.atan2(dz), 0.0, 0.0);
     act.forward = 0.0;
@@ -246,7 +251,8 @@ fn face(a: &Animal, x: f64, z: f64, ring: f64) -> Actions {
 }
 
 /// Walk toward `(x, z)` at `forward` (turning in place when it lies far off), not feeding.
-fn walk(a: &Animal, x: f64, z: f64, forward: f64, ring: f64) -> Actions {
+fn walk(a: &Animal, x: f64, z: f64, forward: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Actions {
+    let ring = ring.into();
     let (dx, dz, _) = gap(a.pose.x, a.pose.z, x, z, ring);
     crate::vigil::head(a, dx.atan2(dz), forward, 0.0)
 }
@@ -296,7 +302,7 @@ pub(crate) fn scene<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, view: &V
     let a = fauna.animal(i);
     let f = a.founder?;
     let phys = fauna.layer().core().config.founder(f);
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let now = fauna.layer().tick;
     let p = fauna.percept_now(a.id).copied().unwrap_or_default();
     let meet_young = phys.defence.meet_young;
@@ -357,7 +363,8 @@ fn track_subject(t: &Track) -> Subject {
 
 /// **The calf point** (§3.2): the far side of adult `k` from threat `(hx, hz)` (none: the
 /// adult itself), clear of both footprints by `guard_gap_m`.
-fn calf_point(config: &crate::FaunaConfig, d: &Defence, s: &Scene, k: &Track, h: Option<(f64, f64)>, ring: f64) -> (f64, f64) {
+fn calf_point(config: &crate::FaunaConfig, d: &Defence, s: &Scene, k: &Track, h: Option<(f64, f64)>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> (f64, f64) {
+    let ring = ring.into();
     match h {
         Some((hx, hz)) => along(k.x, k.z, hx, hz, -(radius_est(config, k) + s.radius + d.guard_gap_m), ring),
         None => (k.x, k.z),
@@ -365,13 +372,15 @@ fn calf_point(config: &crate::FaunaConfig, d: &Defence, s: &Scene, k: &Track, h:
 }
 
 /// The nearest pressing threat to `(x, z)` in the scene.
-fn nearest_pressing(s: &Scene, x: f64, z: f64, ring: f64) -> Option<(Threat, f64)> {
+fn nearest_pressing(s: &Scene, x: f64, z: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<(Threat, f64)> {
+    let ring = ring.into();
     s.threats.iter().filter(|t| t.pressing).map(|t| (*t, gap(x, z, t.x, t.z, ring).2)).min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.id.cmp(&q.0.id)))
 }
 
 /// **Go to adults** (young, §3.1): run to the far side of an adult from the threat it fears
 /// and settle there. The adult: its mother first, the nearest after.
-fn go_to_adults<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn go_to_adults<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+    let ring = ring.into();
     if !s.young || s.adults.is_empty() {
         return None;
     }
@@ -419,7 +428,8 @@ struct CalfTarget {
     mine: bool,
 }
 
-fn calf_target(d: &Defence, s: &Scene, ring: f64) -> Option<CalfTarget> {
+fn calf_target(d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<CalfTarget> {
+    let ring = ring.into();
     let me = &s.me;
     // Its own calf first, then the one nearest its threat.
     let mut best: Option<(CalfTarget, (bool, f64))> = None;
@@ -450,7 +460,8 @@ fn calf_target(d: &Defence, s: &Scene, ring: f64) -> Option<CalfTarget> {
 
 /// **The guard point** between a calf at `(cx, cz)` (footprint `rc`) and a threat at
 /// `(hx, hz)`: the adult's footprint and the calf's apart, plus `guard_gap_m`, toward it.
-fn guard_point(d: &Defence, s: &Scene, (cx, cz): (f64, f64), rc: f64, h: Option<(f64, f64)>, ring: f64) -> (f64, f64) {
+fn guard_point(d: &Defence, s: &Scene, (cx, cz): (f64, f64), rc: f64, h: Option<(f64, f64)>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> (f64, f64) {
+    let ring = ring.into();
     match h {
         Some((hx, hz)) => along(cx, cz, hx, hz, rc + s.radius + d.guard_gap_m, ring),
         None => (cx, cz),
@@ -458,7 +469,8 @@ fn guard_point(d: &Defence, s: &Scene, (cx, cz): (f64, f64), rc: f64, h: Option<
 }
 
 /// **Go to calf** (adult, §3.1): run to the guard point between the calf and its threat.
-fn go_to_calf<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn go_to_calf<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+    let ring = ring.into();
     if s.young {
         return None;
     }
@@ -477,7 +489,8 @@ fn go_to_calf<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, 
 
 /// **Guard** (adult, §3.1): a pressing threat within `guard_m` of it, or of the calf it
 /// stands by (the nearest it senses within `guard_m`): hold the guard point facing it.
-fn guard<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn guard<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+    let ring = ring.into();
     if s.young {
         return None;
     }
@@ -531,14 +544,16 @@ fn guard<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Def
 
 /// **Adults bunch** (§3.1): a grown body with no calf to stand by keeps within `bunch_m` of its
 /// nearest grown kin: the point `bunch_m / 2` from that kin toward it, when farther.
-fn bunch_point(d: &Defence, s: &Scene, ring: f64) -> Option<(f64, f64)> {
+fn bunch_point(d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<(f64, f64)> {
+    let ring = ring.into();
     let me = &s.me;
     let (k, dk) = s.adults.iter().map(|k| (k, gap(me.pose.x, me.pose.z, k.x, k.z, ring).2)).min_by(|p, q| p.1.total_cmp(&q.1).then(p.0.id.cmp(&q.0.id)))?;
     (dk > d.bunch_m).then(|| along(k.x, k.z, me.pose.x, me.pose.z, 0.5 * d.bunch_m, ring))
 }
 
 /// **Watch** (§3.1): a threat seen within `threat_m`: stand, face it.
-fn watch<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn watch<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+    let ring = ring.into();
     let t = s.threats.iter().find(|t| !t.calm && t.seen && t.d <= d.threat_m)?;
     Some(Plan { name: "watch", score: d.w_watch, subject: threat_subject(t, fauna.layer().tick), act: face(&s.me, t.x, t.z, ring) })
 }
@@ -549,7 +564,8 @@ fn watch<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring:
 /// **LS-CALM, keep distance**: with no such threat, a hound kept off ([`kept_off`]: seen within
 /// `keep_m`, not hunting) is walked away from the same way, at cruise: a family that avoids
 /// the place, not one that flees.
-fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: f64) -> Option<Plan> {
+fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+    let ring = ring.into();
     let me = &s.me;
     let pressing = nearest_pressing(s, me.pose.x, me.pose.z, ring)
         .filter(|&(_, dh)| dh <= d.threat_m && dh > d.guard_m)
@@ -581,7 +597,8 @@ fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ri
 /// `keep_m` that is not pressing (not hunting as its vigilance reads it, or watched asleep or
 /// resting), while no pressing threat stands within `guard_m` of it or of a calf it senses
 /// (then guard and go to calf meet that one).
-fn kept_off(d: &Defence, s: &Scene, ring: f64) -> Option<Threat> {
+fn kept_off(d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Threat> {
+    let ring = ring.into();
     if !(d.keep_m > 0.0) {
         return None;
     }
@@ -593,7 +610,8 @@ fn kept_off(d: &Defence, s: &Scene, ring: f64) -> Option<Threat> {
 }
 
 /// Every defence plan scored this sample.
-pub(crate) fn plans<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: f64) -> Vec<Plan> {
+pub(crate) fn plans<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Vec<Plan> {
+    let ring = ring.into();
     // A young body that knows no adult has no one to run to: its flight stands.
     if s.young && s.adults.is_empty() {
         return Vec::new();
@@ -637,7 +655,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
     if !d.enabled || crate::intent::menu_of(f) != &LOFTSTRIDER {
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let s = scene(fauna, i, view)?;
     let ps = plans(fauna, view, &d, &s, ring);
     let knobs = phys.intent;
@@ -716,7 +734,8 @@ pub(crate) fn kick_now(fauna: &mut crate::own::Own<'_>, target: u64) -> bool {
 /// **The hound to kick** (§3.3), from what body `s.me` sees: the nearest threat it sees whose
 /// footprint (estimated from its size) its kick reaches from its origin, inside the front arc;
 /// unless `not_closing` ([`Defence::kick_not_closing`]), one it sees closing ([`closing`]).
-fn kick_target<L: crate::own::Layer + ?Sized>(fauna: &L, k: &crate::kick::Kick, s: &Scene, not_closing: bool, ring: f64) -> Option<u64> {
+fn kick_target<L: crate::own::Layer + ?Sized>(fauna: &L, k: &crate::kick::Kick, s: &Scene, not_closing: bool, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<u64> {
+    let ring = ring.into();
     let me = &s.me;
     let now = fauna.layer().tick;
     let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
@@ -738,7 +757,8 @@ fn kick_target<L: crate::own::Layer + ?Sized>(fauna: &L, k: &crate::kick::Kick, 
 /// **A hound seen closing** (VH-FEED-KICK follow-up 3, [`Defence::kick_not_closing`]): track
 /// `t` seen moving, its heading within a right angle of the way to body `s.me` or to a calf it
 /// senses (its step brings it nearer). Still, or heading away from all of them, it is not.
-fn closing(s: &Scene, t: &Track, ring: f64) -> bool {
+fn closing(s: &Scene, t: &Track, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let toward = |x: f64, z: f64| {
         let (dx, dz, dd) = gap(t.x, t.z, x, z, ring);
         dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < std::f64::consts::FRAC_PI_2
@@ -748,7 +768,8 @@ fn closing(s: &Scene, t: &Track, ring: f64) -> bool {
 
 /// Whether body `s.me`'s kick would reach threat `h` now, from what it sees (the charge
 /// stops there; [`kick_target`]'s test).
-fn in_kick_reach<L: crate::own::Layer + ?Sized>(fauna: &L, s: &Scene, h: &Threat, ring: f64) -> bool {
+fn in_kick_reach<L: crate::own::Layer + ?Sized>(fauna: &L, s: &Scene, h: &Threat, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let Some(k) = s.me.founder.and_then(|f| fauna.layer().core().config.founder(f).kick) else { return false };
     let Some(t) = fauna.percept_now(s.me.id).and_then(|p| p.track(h.id)) else { return false };
     let (ox, oz) = crate::step::jaw_of(s.me.pose.x, s.me.pose.z, s.me.pose.heading_rad, s.length, k.origin_forward_fraction);
@@ -764,14 +785,16 @@ fn called_now(fauna: &crate::own::Own<'_>, f: Founder) -> u8 {
 }
 
 /// Whether sight shows track `t` heading at `(x, z)` within `deg`.
-fn faces(t: &Track, x: f64, z: f64, deg: f64, ring: f64) -> bool {
+fn faces(t: &Track, x: f64, z: f64, deg: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let (dx, dz, dd) = gap(t.x, t.z, x, z, ring);
     t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) <= deg.to_radians()
 }
 
 /// **A point checked as reachable** (§11.5): body `a` walks straight to `(x, z)` by its own
 /// motor's rule (footprint, steps, headroom, water) from where it stands.
-fn reachable<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: &Animal, (x, z): (f64, f64), ring: f64) -> bool {
+fn reachable<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: &Animal, (x, z): (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     let (dx, dz, dd) = gap(a.pose.x, a.pose.z, x, z, ring);
     dd <= 1e-6 || crate::vigil::walk_clear(&fauna.layer(), view, a, (dx, dz))
 }
@@ -779,7 +802,8 @@ fn reachable<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: 
 /// **A way checked as safe** (§3.5, §11.5): the walk from `a` to `b` passes no pressing threat
 /// closer than `cross_m`, unless that threat is already as close to `a` (a way that runs
 /// from a chaser is not a way across a hunter).
-fn segment_safe(s: &Scene, a: (f64, f64), b: (f64, f64), cross_m: f64, ring: f64) -> bool {
+fn segment_safe(s: &Scene, a: (f64, f64), b: (f64, f64), cross_m: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     !s.threats.iter().any(|t| {
         let to_way = to_segment(a, b, (t.x, t.z), ring);
         t.pressing && to_way <= cross_m && to_way < gap(a.0, a.1, t.x, t.z, ring).2 - 1e-9

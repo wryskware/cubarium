@@ -78,10 +78,13 @@ use bevy_tasks::{ComputeTaskPool, TaskPoolBuilder};
 
 use cubarium_voxel::water;
 use cubarium_voxel_colony::ColonyParam;
+/// The colony layer (colony P1 CONTRACT), for the hosts that read its marks and drive its dev ops.
+pub use cubarium_voxel_colony as colony;
 use cubarium_voxel_fauna::{Fauna, FaunaParam, Senses};
 use cubarium_voxel_flora::Flora;
 
 mod arena;
+pub mod colony_start;
 pub mod edit;
 pub mod engagement;
 pub mod mode_scenes;
@@ -90,6 +93,9 @@ mod mode_scenes_tests;
 #[cfg(test)]
 mod edit_tests;
 pub mod found;
+pub mod grown;
+#[cfg(test)]
+mod grown_tests;
 #[cfg(test)]
 mod genome_tests;
 pub mod habitat;
@@ -370,6 +376,12 @@ pub enum TickPhase {
     /// (ECS-S1b: their entities spawned and despawned to match the roster, and the two
     /// left equal).
     Settle,
+    /// Colony P1 (CONTRACT): **the colony's Commit** ([`cubarium_voxel_colony::commit::commit`]),
+    /// after the barrier and before the clock and the observers, on every schedule: this
+    /// tick's requests (by op id), then — when due — the terrain flush, one batch through the
+    /// world's edit path; the receipts written, the marks published. A request made at a tick's
+    /// boundary commits in that tick's Commit, so a sampler sees it at that tick.
+    Commit,
     /// The world's tick counter moves here, after every phase that reads it.
     Advance,
     /// **Empty in this crate.** Where a caller's observers go: they run after the tick and
@@ -498,6 +510,7 @@ impl Sim {
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
+        ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);
@@ -519,6 +532,7 @@ impl Sim {
                 TickPhase::Flora,
                 TickPhase::Fauna,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -545,6 +559,7 @@ impl Sim {
         tick.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut tick);
         tick.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        tick.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         tick.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(tick);
 
@@ -563,6 +578,7 @@ impl Sim {
                 TickPhase::Begin,
                 TickPhase::Water,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -603,6 +619,7 @@ impl Sim {
                 .before(TickPhase::Settle),
         );
         overlap.add_systems((sys_settle, sys_fauna_settle).chain().in_set(TickPhase::Settle));
+        overlap.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         overlap.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(overlap);
 
@@ -612,9 +629,10 @@ impl Sim {
         // it never moved.
         let mut stat = Schedule::new(StaticTick);
         stat.set_executor(SingleThreadedExecutor::new());
-        stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Advance, TickPhase::Sample).chain());
+        stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Commit, TickPhase::Advance, TickPhase::Sample).chain());
         add_fauna_split(&mut stat);
         stat.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        stat.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         stat.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(stat);
 
@@ -626,6 +644,7 @@ impl Sim {
                 TickPhase::Flora,
                 TickPhase::Fauna,
                 TickPhase::Settle,
+                TickPhase::Commit,
                 TickPhase::Advance,
                 TickPhase::Sample,
             )
@@ -634,6 +653,7 @@ impl Sim {
         frozen.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut frozen);
         frozen.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
+        frozen.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
         frozen.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(frozen);
 
@@ -784,6 +804,21 @@ impl Sim {
         }
     }
 
+    /// **One water-and-weather tick** (map editor 2 contract §1): exactly
+    /// [`cubarium_voxel::water::step`] then `advance_tick` on the Sim's world, at the Sim's
+    /// water thread count — rain, weather, evaporation, the substeps, the drain, the table,
+    /// the spring and the outlet. No plant, animal or colony system runs and the animal
+    /// layer is not reconciled. Any [`LaggedWorld`] read copy is dropped, so an overlapped
+    /// tick after this can never read a stale copy (the next one makes a fresh copy).
+    pub fn step_water(&mut self) {
+        let ecs = self.fauna.ecs_mut();
+        ecs.remove_resource::<LaggedWorld>();
+        let threads = water_threads(ecs.resource::<SimConfig>(), ecs.get_resource::<WaterPool>());
+        let world = &mut ecs.resource_mut::<VoxelWorld>().into_inner().0;
+        water::step(world, threads);
+        world.advance_tick();
+    }
+
     /// Force one **static arena** tick whatever the mode: no `Begin`, `Water` or `Flora`
     /// leg, just the fauna leg and the clock. This is the static schedule's own system
     /// (the split fauna tick, `add_fauna_split`, with the arena's [`SenseField`]
@@ -808,7 +843,29 @@ impl Sim {
     /// `introduced_*_in`), so it is never gameplay. Its id, or why not (nothing changed).
     /// Between ticks only.
     pub fn spawn_colonist(&mut self, at: crate::edit::At, heading_rad: f64) -> Result<u64, String> {
-        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(1.0), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
+        self.spawn_colonist_arriving(at, heading_rad, 1.0, 1.0)
+    }
+
+    /// **LANDING-PROVISIONS: the landing party's size** unless told otherwise
+    /// (`fauna.settlement.landing.party`).
+    pub fn landing_party(&self) -> u32 {
+        self.fauna.config().settlement.landing.party
+    }
+
+    /// **LANDING-PROVISIONS: a landing's meals** for `party` colonists into colony store `store`
+    /// ([`cubarium_voxel_colony::provision`]), a world day this world's `DayClock::day_s`.
+    /// Booked `landed_in` in the colony's books. What it put in. Between ticks only.
+    pub fn provision_landing(&mut self, store: u64, party: u32) -> Result<cubarium_voxel_flora::Taken, String> {
+        let day_s = self.world().config().day.day_s();
+        cubarium_voxel_colony::provision(&mut self.fauna, store, party, day_s)
+    }
+
+    /// **Dev op (COLONY-QUICKS): [`Sim::spawn_colonist`] with its arrival set** — its reserve
+    /// as a fraction of what its body carries and its stomach as a fraction of its capacity,
+    /// each `0..=1` (`1.0, 1.0` is `spawn_colonist`). A quick's fixture (a hungry arrival
+    /// for an eat check), never the game's placement.
+    pub fn spawn_colonist_arriving(&mut self, at: crate::edit::At, heading_rad: f64, reserve: f64, stomach: f64) -> Result<u64, String> {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(reserve), stomach: Some(stomach), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
         match self.edit(|e| e.place_animal(cubarium_voxel_fauna::Founder::Colonist, at, spec))? {
             cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
             other => Err(format!("a colonist placement made {other:?}")),
@@ -819,6 +876,14 @@ impl Sim {
     /// ([`cubarium_voxel_colony::set_job`]). Between ticks only.
     pub fn set_colonist_job(&mut self, id: u64, job: cubarium_voxel_colony::Job) -> Result<(), String> {
         cubarium_voxel_colony::set_job(&mut self.fauna, id, job)
+    }
+
+    /// Colony P1 (CONTRACT, §2.7.5): **the newest published colony marks** — designations,
+    /// blueprint ghosts, pending cells, loose items, stores and workbenches — one immutable,
+    /// versioned value the Commit publishes when they change (version 0: none yet). The live
+    /// hook hands it to the snapshot beside the three views; it never dirties a brick.
+    pub fn colony_marks(&self) -> std::sync::Arc<cubarium_voxel_colony::ColonyMarks> {
+        cubarium_voxel_colony::marks(&self.fauna)
     }
 
     /// Which schedule [`Sim::step`] runs.
@@ -1123,20 +1188,35 @@ fn add_fauna_split(schedule: &mut Schedule) {
 
 /// COLONY-BRIDGE: the colony boundary on the chained, static and frozen-water schedules, over
 /// the world the animals read there (the live one).
-fn sys_colony_live(w: Res<VoxelWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
-    colony_boundary(&mut colony, &mut fauna, &w.0);
+fn sys_colony_live(w: Res<VoxelWorld>, flora: Res<FloraLayer>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &w.0, &flora.0);
 }
 
 /// COLONY-BRIDGE: the colony boundary on the overlapped tick's copied path, over the read copy
 /// the animals read there.
-fn sys_colony_lagged(lagged: Res<LaggedWorld>, mut fauna: FaunaParam, mut colony: ColonyParam) {
-    colony_boundary(&mut colony, &mut fauna, &lagged.0);
+fn sys_colony_lagged(lagged: Res<LaggedWorld>, flora: Res<FloraLayer>, mut fauna: FaunaParam, mut colony: ColonyParam) {
+    colony_boundary(&mut colony, &mut fauna, &lagged.0, &flora.0);
 }
 
 /// **The colony boundary, the one call every driver makes** (after the animals' reads, before
 /// their act): the systems above, and inline in [`serial_bio`].
-fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World) {
-    cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world) });
+fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World, flora: &Flora) {
+    cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world, flora) });
+}
+
+/// Colony P1 (CONTRACT): **the colony's Commit** ([`TickPhase::Commit`]): the live world and
+/// plants lent to [`cubarium_voxel_colony::commit::commit`] for the call (the same lending as
+/// [`Sim::with_layers_mut`]). With no colony state it returns at once.
+fn sys_colony_commit(ecs: &mut World) {
+    if !ecs.contains_resource::<cubarium_voxel_colony::ColonyState>() {
+        return;
+    }
+    let mut w = ecs.remove_resource::<VoxelWorld>().expect("the Sim holds its voxel world");
+    let mut fl = ecs.remove_resource::<FloraLayer>().expect("the Sim holds its plant layer");
+    // Profiled with the boundary (the voxel crate's phase list is not this slice's).
+    cubarium_voxel::voxel_phase!(Colony, { cubarium_voxel_colony::commit::commit(ecs, &mut w.0, &mut fl.0) });
+    ecs.insert_resource(w);
+    ecs.insert_resource(fl);
 }
 
 fn sys_fauna_reads(
@@ -1210,7 +1290,7 @@ fn serial_bio(
     // ECS-S9, COLONY-BRIDGE: the colony boundary, where `TickPhase::Colony` runs it on the
     // copied path (after the reads and the drink's plan, before the rest of the plant step
     // and the animals' writes).
-    colony_boundary(colony, fauna, world);
+    colony_boundary(colony, fauna, world, &flora.0);
     if let Some(step) = plant {
         flora.0.finish_planned(step, world, 1);
     }

@@ -99,16 +99,80 @@ fn a_continuously_moving_style_is_followed_without_a_step() {
 }
 
 #[test]
-fn a_clock_jump_or_no_fade_draws_the_target_at_once() {
+fn no_colour_fade_draws_the_target_at_once() {
     let mut f = StyleFades::new(0.0);
-    assert_eq!(f.draw(9, Some(GREEN), STRAW, 1.0), STRAW, "no fade: at once");
-    let mut f = StyleFades::new(2.0);
-    f.begin(0.0, usize::MAX);
-    assert_eq!(f.draw(9, Some(GREEN), STRAW, 0.0), GREEN);
-    f.begin(0.0 + JUMP_S + 1.0, usize::MAX);
-    assert_eq!(f.draw(9, Some(GREEN), STRAW, JUMP_S + 1.0), GREEN, "after a jump a new swap starts afresh");
-    f.begin(-5.0, usize::MAX);
-    assert!(f.is_empty(), "a clock going back ends every ramp");
+    assert_eq!(
+        f.draw(9, Some(GREEN), STRAW, 1.0),
+        STRAW,
+        "no fade: at once"
+    );
+}
+
+#[test]
+fn a_clock_jump_snaps_pending_and_new_swaps_for_the_whole_pack() {
+    for jump in [JUMP_S + 1.0, -1.0] {
+        let mut f = StyleFades::new(4.0);
+        f.begin(0.0, 0);
+        assert_eq!(f.draw(9, Some(GREEN), STRAW, 0.0), GREEN);
+        assert!(f.waiting(9), "the swap waits for table room");
+        f.begin(jump, 0);
+        for cell in [9, 10] {
+            assert_eq!(
+                f.draw(cell, Some(GREEN), STRAW, jump),
+                STRAW,
+                "a jump draws every target even without room for blends"
+            );
+            assert!(!f.waiting(cell));
+            assert!(!f.fading(cell));
+        }
+        let next = jump + 1.0 / PACK_HZ;
+        f.begin(next, usize::MAX);
+        assert_eq!(
+            f.draw(9, Some(STRAW), GREEN, next),
+            STRAW,
+            "the next ordinary pack fades again"
+        );
+        assert!(f.fading(9));
+    }
+}
+
+#[test]
+fn an_ordinary_swap_matches_the_colour_fade_formula_at_start_middle_and_end() {
+    let colour_fade_s = 4.0;
+    let mut f = StyleFades::new(colour_fade_s);
+    let drawn = packs(&mut f, 9, GREEN, STRAW, 0.0, f64::from(colour_fade_s));
+    for (index, fraction) in [(0, 0.0), (drawn.len() / 2, 0.5), (drawn.len() - 1, 1.0)] {
+        let actual = drawn[index];
+        for (from, to, got) in [
+            (GREEN.wood, STRAW.wood, actual.wood),
+            (GREEN.crown, STRAW.crown, actual.crown),
+            (GREEN.heart, STRAW.heart, actual.heart),
+        ] {
+            for channel in 0..3 {
+                let expected = from[channel] + (to[channel] - from[channel]) * fraction;
+                assert!(
+                    (got[channel] - expected).abs() < 1e-6,
+                    "at {fraction} of colour_fade_s: {got:?}"
+                );
+            }
+        }
+    }
+    assert!(!f.fading(9));
+}
+
+#[test]
+fn a_clock_jump_in_the_middle_of_a_colour_fade_lands_on_the_target() {
+    let colour_fade_s = 4.0;
+    for jump in [JUMP_S + 1.0, -1.0] {
+        let mut f = StyleFades::new(colour_fade_s);
+        let drawn = packs(&mut f, 9, GREEN, STRAW, 0.0, f64::from(colour_fade_s) / 2.0);
+        let mid = *drawn.last().unwrap();
+        assert!(apart(mid, GREEN) > 0.0 && apart(mid, STRAW) > 0.0);
+        let now = f64::from(colour_fade_s) / 2.0 + jump;
+        f.begin(now, usize::MAX);
+        assert_eq!(f.draw(9, Some(mid), STRAW, now), STRAW);
+        assert!(!f.fading(9));
+    }
 }
 
 const FULL: Tile = (0x0f, 2);

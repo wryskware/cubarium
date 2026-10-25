@@ -3,8 +3,9 @@
 //! worker trail per hunted host, nest → down the home trunk → across the ground → up the host to
 //! its crown, its specks ∝ the workers × the host's share of the colony's kills.
 //!
-//! The values in [`ColonyFx`] are candidates for Wrysk (§5 Q1–Q3), not a look; every colony kind
-//! stays off until he picks one.
+//! The defaults in [`ColonyFx`] are Wrysk's picks of 2026-10-25 from the §5 Q1–Q3 candidates
+//! (art/gen/runs/colony-fx-2026-10-21/mp4/): trails C (amber sparks), puff A (cyan shimmer) and
+//! swarm C (amber knot), the swarm "to match the color of the worker trails".
 use std::collections::HashMap;
 
 use super::{Effects, Identity};
@@ -64,11 +65,11 @@ pub struct ColonyFx {
 impl Default for ColonyFx {
     fn default() -> Self {
         Self {
-            trail_tone: 0,
-            trail_size_vox: 0.3,
-            trail_specks_per_worker: 1.0,
+            trail_tone: 2,
+            trail_size_vox: 0.25,
+            trail_specks_per_worker: 0.5,
             trail_specks_max: 256,
-            trail_speed_vox_s: 1.5,
+            trail_speed_vox_s: 3.0,
             trail_ground: true,
             trail_bark_vox: 1.0,
             trail_turn_vox: 24.0,
@@ -78,10 +79,10 @@ impl Default for ColonyFx {
             puff_count: 24,
             puff_life_s: 1.2,
             puff_follow: false,
-            swarm_tone: 0,
-            swarm_size_vox: 0.3,
-            swarm_count: 48,
-            swarm_speed_vox_s: 2.0,
+            swarm_tone: 2,
+            swarm_size_vox: 0.25,
+            swarm_count: 32,
+            swarm_speed_vox_s: 6.0,
         }
     }
 }

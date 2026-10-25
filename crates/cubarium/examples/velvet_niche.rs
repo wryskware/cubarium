@@ -655,9 +655,9 @@ fn run(args: &[String]) {
             let d = d.as_path();
             std::fs::create_dir_all(d).unwrap();
             let (world, flora, fauna) = sim.layers();
-            std::fs::write(d.join("world.bin"), world.save()).unwrap();
-            std::fs::write(d.join("flora.bin"), cubarium_voxel_flora::snapshot::encode(flora)).unwrap();
-            std::fs::write(d.join("fauna.bin"), fauna.save()).unwrap();
+            std::fs::write(d.join("world.bin"), cubarium_voxel::savefile::compress(&world.save())).unwrap();
+            std::fs::write(d.join("flora.bin"), cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora))).unwrap();
+            std::fs::write(d.join("fauna.bin"), cubarium_voxel::savefile::compress(&fauna.save())).unwrap();
             std::fs::write(d.join("minute"), minute.to_string()).unwrap();
             eprintln!("saved {} at minute {minute}", d.display());
         }

@@ -68,6 +68,39 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
         }
         None => unreachable!("the key is there"),
     };
+    if matches!(name.as_str(), "terrain-crater" | "terrain-massif" | "terrain-plan" | "terrain-ridge" | "terrain-scarp" | "terrain-stack") {
+        let mut settings = crate::terrain_plan::Settings::default();
+        if name == "terrain-crater" {
+            settings.crater = Some(Default::default());
+        }
+        if name == "terrain-massif" {
+            settings.massif = Some(Default::default());
+        }
+        if name == "terrain-ridge" {
+            settings.ridge = Some(Default::default());
+        }
+        if name == "terrain-scarp" {
+            settings.scarp = Some(crate::terrain_plan::scarp::ScarpRecipe::default());
+        }
+        if name == "terrain-stack" {
+            settings.stack = Some(crate::terrain_stack::StackRecipe::default());
+            // The composition is framed round its lake; the torus still wraps both ways.
+            settings.random_translation = false;
+            // The area-share table floods a fifth of the world and is raised to its lake:
+            // a metre of head over the footprint costs `aquifer_porosity` of the inventory,
+            // so this map carries more water than the shared default.
+            settings.water.inventory_m = 2.75;
+        }
+        let mut table = match toml::Value::try_from(settings) {
+            Ok(toml::Value::Table(t)) => t,
+            _ => return Err("a terrain plan is a table".into()),
+        };
+        merge_over(&mut table, landform);
+        let mut wrapped = toml::Table::new();
+        wrapped.insert("planned".into(), toml::Value::Table(table));
+        world.insert("landform".into(), toml::Value::Table(wrapped));
+        return Ok(());
+    }
     // A terrarium preset names the other generator: `landform = { terrarium = { .. } }`.
     if let Some(terrarium) = crate::Terrarium::preset(&name) {
         let mut table = match toml::Value::try_from(terrarium) {
@@ -85,6 +118,7 @@ pub fn expand_landform_preset(world: &mut toml::Table) -> std::result::Result<()
             .iter()
             .map(|p| p.name)
             .chain(crate::Terrarium::PRESETS.iter().map(|(n, _)| *n))
+            .chain(["terrain-crater", "terrain-massif", "terrain-plan", "terrain-ridge", "terrain-scarp", "terrain-stack"])
             .collect();
         format!("no landform preset is called {name:?}; the shipped ones are {known:?}")
     })?;

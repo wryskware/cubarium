@@ -5,7 +5,8 @@
 //! packed arrays. A new species, stat or query needs no change here; only a new *kind* of
 //! visible state adds a field to the feed (and one line below).
 //!
-//! Nothing here blocks on a tick: founding, loading and saving run off Godot's thread and
+//! Edits and live colony/pick queries wait for a command point (at most five seconds);
+//! founding, loading and saving run off Godot's thread and
 //! report through `status()`, `candidates()` and `take_notices()`.
 //!
 //! Paths are filesystem paths: GDScript passes `ProjectSettings.globalize_path("user://…")`.
@@ -308,6 +309,186 @@ impl CubariumSession {
         self.session.console(&line.to_string());
     }
 
+    /// Apply a JSON object (Dictionary) at the next session command point; return its reply.
+    #[func]
+    fn edit(&self, json: Variant) -> Variant {
+        match self
+            .session
+            .edit(&to_json(&json), std::time::Duration::from_secs(5))
+        {
+            Ok(reply) => to_variant(&reply),
+            Err(error) => to_variant(&serde_json::json!({
+                "ok": false, "id": null, "count": 0, "error": error
+            })),
+        }
+    }
+
+    /// `edit` without the wait, for the HUD's frames: the edit goes to the loop now and this
+    /// returns its ticket at once; take the reply on a later frame with `take_reply`.
+    #[func]
+    fn edit_send(&self, json: Variant) -> i64 {
+        self.session.edit_send(&to_json(&json)) as i64
+    }
+
+    /// Editor map operations use tickets, like edit_send.
+    #[func]
+    fn map_blank(&self, spec: VarDictionary) -> i64 {
+        self.session.map_blank(&to_json(&spec.to_variant())) as i64
+    }
+
+    #[func]
+    fn map_generate(&self, spec: VarDictionary) -> i64 {
+        self.session.map_generate(&to_json(&spec.to_variant())) as i64
+    }
+
+    #[func]
+    fn map_save(&self, dir: GString, name: GString, thumb_png: PackedByteArray) -> i64 {
+        self.session.map_save(&PathBuf::from(dir.to_string()), &name.to_string(), thumb_png.as_slice()) as i64
+    }
+
+    #[func]
+    fn map_load(&self, dir: GString) -> i64 {
+        self.session.map_load(&PathBuf::from(dir.to_string())) as i64
+    }
+
+    #[func]
+    fn map_state(&self) -> VarDictionary {
+        to_variant(&self.session.map_state()).to::<VarDictionary>()
+    }
+
+    #[func]
+    fn map_info(&self, dir: GString) -> VarDictionary {
+        to_variant(&self.session.map_info(&PathBuf::from(dir.to_string()))).to::<VarDictionary>()
+    }
+
+    #[func]
+    fn map_list(&self, root: GString) -> Array<Variant> {
+        to_variant(&serde_json::json!(self.session.map_list(&PathBuf::from(root.to_string())))).to::<Array<Variant>>()
+    }
+
+    // --- Map water (map editor 2 contract §1: MAP-WATER) -----------------------------
+
+    /// Add water to the dry editor map (`spec` is `{}`; `water_every` reserved): a ticket,
+    /// replied `{ok, water}` or `map_wet` / `map_none` / `map_busy`.
+    #[func]
+    fn map_add_water(&self, spec: VarDictionary) -> i64 {
+        self.session.map_add_water(&to_json(&spec.to_variant())) as i64
+    }
+
+    /// Rebuild the editor map's water from its inputs and authored water: a ticket, replied
+    /// `{ok, water, applied: {added_m3, withdrawn_m3, short_m3}}`.
+    #[func]
+    fn map_rebuild_water(&self) -> i64 {
+        self.session.map_rebuild_water() as i64
+    }
+
+    /// One `map_edit` op (`hose`, `drain`, `spring`, `outlet`, `water_table`, `lake_level`,
+    /// `raised_lake`, `water_run`, `water_step`, and MAP-LIFE's): a ticket.
+    #[func]
+    fn map_edit(&self, cmd: VarDictionary) -> i64 {
+        self.session.map_edit(&to_json(&cmd.to_variant())) as i64
+    }
+
+    /// Found from a saved map; the directory is read only and home belongs to the new world.
+    #[func]
+    fn found_map_into(&self, dir: GString, spec: Variant, home: GString) -> GString {
+        error_string(world_spec(&spec).and_then(|s| self.session.found_map_into(
+            &PathBuf::from(dir.to_string()), &s, Some(PathBuf::from(home.to_string())),
+        )))
+    }
+
+    // --- Map life and checks ------------------------------------------------------------
+    // Map editor checkpoint 2 (`design/handoffs/map-editor-2-contract-2026-10-24.md` §2).
+
+    /// Populate the editor map's water with the founding table, frozen into authored intent:
+    /// `{replace?, counts?: {lineage: n}, tries?}`. A ticket; op `"populate"`.
+    #[func]
+    fn map_populate(&self, spec: VarDictionary) -> i64 {
+        self.session.map_populate(&to_json(&spec.to_variant())) as i64
+    }
+
+    /// Re-apply the map's population intent through the placement checks. A ticket; op `"apply_life"`.
+    #[func]
+    fn map_life_apply(&self) -> i64 {
+        self.session.map_life_apply() as i64
+    }
+
+    /// Start the background checks now ("Run checks"); `{ok, run}` at once.
+    #[func]
+    fn map_checks_run(&self) -> i64 {
+        self.session.map_checks_run() as i64
+    }
+
+    /// Cancel the background checks in flight; rows already posted stay.
+    #[func]
+    fn map_checks_cancel(&self) {
+        self.session.map_checks_cancel();
+    }
+
+    /// The check rows and both tiers' state; never waits.
+    #[func]
+    fn map_checks(&self) -> VarDictionary {
+        to_variant(&self.session.map_checks()).to::<VarDictionary>()
+    }
+
+    // --- Map sculpt and undo ------------------------------------------------------------
+    // Map editor checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §2.2):
+    // the brushes, `stroke_end`, `undo`, `redo` and `brush_water` travel through `map_edit`.
+
+    /// The editor map's heightmap, never waiting: `{t, width, depth, height, top}`, `top` the
+    /// top solid row per column as a little-endian `u16` in column order `z·width + x`
+    /// (`0xFFFF`: no solid). `{}` before an editor map's first heightmap.
+    #[func]
+    fn map_heightmap(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        if let Some(h) = self.session.map_heightmap() {
+            put(&mut d, "t", h.t as i64);
+            put(&mut d, "width", i64::from(h.width));
+            put(&mut d, "depth", i64::from(h.depth));
+            put(&mut d, "height", i64::from(h.height));
+            put(&mut d, "top", PackedByteArray::from(h.top.as_slice()));
+        }
+        d
+    }
+
+    // --- Map hand life ---------------------------------------------------------------
+    #[func]
+    fn map_life_catalog(&self) -> VarDictionary {
+        to_variant(&self.session.map_life_catalog()).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_entries(&self, filter: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_entries(&to_json(&filter.to_variant()))).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_pick(&self, pick: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_pick(&to_json(&pick.to_variant()))).to::<VarDictionary>()
+    }
+
+    /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
+    /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
+    #[func]
+    fn query_send(&self, name: GString, args: Variant) -> i64 {
+        self.session.query_send(&name.to_string(), &query_args(&args)) as i64
+    }
+
+    /// The reply for a ticket from `edit_send` or `query_send`, never waiting:
+    /// `{"state": "pending"}` until the loop answers; then once `{"state": "ready",
+    /// "reply": …}` (a read's refusal as `{"error": reason}`, as `query` gives it); or once
+    /// `{"state": "lost", "why": "closed" | "replaced" | "loop_gone" | "no_reply" |
+    /// "unknown"}` when no answer will come (`cubarium_session::replies` has the rule).
+    #[func]
+    fn take_reply(&self, ticket: i64) -> Variant {
+        use cubarium_session::Reply;
+        let out = match self.session.take_reply(u64::try_from(ticket).unwrap_or(0)) {
+            Reply::Pending => serde_json::json!({ "state": "pending" }),
+            Reply::Ready(Ok(reply)) => serde_json::json!({ "state": "ready", "reply": reply }),
+            Reply::Ready(Err(e)) => serde_json::json!({ "state": "ready", "reply": { "error": e } }),
+            Reply::Lost(why) => serde_json::json!({ "state": "lost", "why": why.name() }),
+        };
+        to_variant(&out)
+    }
+
     #[func]
     fn pause(&self) {
         self.session.command(Command::Pause);
@@ -344,13 +525,7 @@ impl CubariumSession {
     /// `{"error": reason}`.
     #[func]
     fn query(&self, name: GString, args: Variant) -> Variant {
-        let mut args = to_json(&args);
-        if let Some(seed) = args.get("seed").cloned()
-            && let Ok(n) = seed_of(&seed)
-        {
-            args["seed"] = Value::from(n);
-        }
-        match self.session.query(&name.to_string(), &args) {
+        match self.session.query(&name.to_string(), &query_args(&args)) {
             Ok(v) => to_variant(&v),
             Err(e) => to_variant(&serde_json::json!({ "error": e })),
         }
@@ -375,6 +550,17 @@ impl CubariumSession {
     fn take_notices(&self) -> Variant {
         to_variant(&serde_json::to_value(self.session.take_notices()).unwrap_or(Value::Null))
     }
+}
+
+/// A query's arguments as JSON, a `seed` given as text read as its number.
+fn query_args(args: &Variant) -> Value {
+    let mut args = to_json(args);
+    if let Some(seed) = args.get("seed").cloned()
+        && let Ok(n) = seed_of(&seed)
+    {
+        args["seed"] = Value::from(n);
+    }
+    args
 }
 
 /// `d[key] = v`, whatever `v` passes as.
