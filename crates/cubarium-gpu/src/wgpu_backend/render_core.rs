@@ -1499,8 +1499,8 @@ impl RenderCore {
         false
     }
 
-    /// The acceleration structures' last build (on the frame path its GPU time is the build
-    /// before's), once a frame drew with the hardware sun.
+    /// The most recent hardware frame's acceleration-structure sync (built is false when
+    /// unchanged). Its GPU time is the previous timed build's on the frame path.
     #[cfg(feature = "rtx")]
     pub fn hardware_sun_build(&self) -> Option<super::mesh_core::rtx::RtxBuild> {
         self.hw.last
@@ -1535,7 +1535,7 @@ impl RenderCore {
     /// where `sun` is the march, the device has no ray queries or the pipelines are not here
     /// yet, the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, sun: SunPath) -> Result<()> {
         use super::mesh_core::rtx::{MeshRtx, MeshSun};
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
         let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
@@ -1548,16 +1548,14 @@ impl RenderCore {
         };
         match self.hw.rtx.as_mut() {
             None => {
-                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                let (rtx, built) = MeshRtx::with_frame_encoder(gpu, mesh, pipes.clone(), encoder)?;
                 self.hw.last = Some(built);
                 self.hw.rtx = Some(rtx);
                 self.hw.epoch += 1;
             }
             Some(rtx) => {
-                let b = rtx.sync_frame(gpu, mesh)?;
-                if b.built {
-                    self.hw.last = Some(b);
-                }
+                let b = rtx.sync_frame(gpu, mesh, encoder)?;
+                self.hw.last = Some(b);
             }
         }
         if let Some(rtx) = &self.hw.rtx {
@@ -1822,6 +1820,9 @@ impl RenderCore {
     /// The last [`Self::record_timed`] frame was not submitted (its encoder dropped): its
     /// timing slot is given back.
     pub fn timed_discarded(&mut self) {
+        // A discarded encoder also discards its acceleration-structure builds.
+        #[cfg(feature = "rtx")]
+        self.reset_hardware_sun();
         self.timing.discard();
     }
 
@@ -1990,7 +1991,7 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, look.sun)?;
+            self.hardware_sun_frame(gpu, encoder, look.sun)?;
         }
         // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {

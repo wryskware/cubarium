@@ -31,6 +31,9 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, R
 use cubarium_voxel::config::Topology;
 use cubarium_voxel_sim::{Sim, SimConfig};
 
+#[path = "support/tlas_capture.rs"]
+mod tlas_capture;
+
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     loop {
         if !sink.stage_world(sim.world(), sim.flora(), sim.fauna()) {
@@ -176,7 +179,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(out.join("panels"))?;
     let t0 = Instant::now();
     let s = cubarium_voxel_sim::saved::load(Path::new(&a[2]), &[]).map_err(anyhow::Error::msg)?;
-    let sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
+    let mut sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
     let mut log = format!("loaded {} (sim minute {})\n", a[2], s.minute);
     // The app's device: ray queries allowed, as the Godot app allows them.
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
@@ -226,6 +229,24 @@ fn main() -> Result<()> {
             labels.push_str(&format!("{name}\t{vname}, {}: {:.2} ms GPU at {}x{}\n", s.name, t.frame(), size.0, size.1));
             cubarium_gpu::target::write_png(&out.join("panels").join(format!("{name}.png")), size.0, size.1, &rgba)?;
             std::fs::write(out.join("wrap.txt"), &log)?;
+        }
+    }
+    if std::env::var_os("TLAS_CAPTURE").is_some() {
+        let tile = tlas_capture::dig(&mut sim)?;
+        let camera = &views[0].1;
+        for s in &mut sides {
+            stage(&mut s.sink, &sim)?;
+            let (gpu, renderer) = s.sink.renderer_parts();
+            s.core.update_tiles(gpu, std::slice::from_ref(&tile))?;
+            s.core.sync_meshes(gpu, renderer, s.sink.cells())?;
+            s.core.set_sky(SkyLook::for_camera(camera));
+            s.core.reset_history();
+            let (rgba, _) = s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
+            let line = format!("{} {}", s.name, tlas_capture::report(&s.core, true)?);
+            eprintln!("{line}");
+            log.push_str(&line);
+            log.push('\n');
+            cubarium_gpu::target::write_png(&out.join("panels").join(format!("partial-{}.png", s.name)), size.0, size.1, &rgba)?;
         }
     }
     log.push_str(&format!("done in {:.1} s\n", t0.elapsed().as_secs_f64()));

@@ -68,7 +68,7 @@ pub(super) struct ShadeOverride {
 }
 
 /// What a build or rebuild cost.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RtxBuild {
     /// Terrain BLASes built (each made anew), and their triangles.
     pub blas: usize,
@@ -76,6 +76,9 @@ pub struct RtxBuild {
     pub triangles: u64,
     /// TLAS instances (chunks with faces x laps, both geometries).
     pub instances: usize,
+    /// TLAS slots assigned this build (including cleared slots), and allocated slots.
+    pub slots_written: usize,
+    pub slots_total: usize,
     /// The sun-stopping cells' geometry: chunks looked at (the remeshed ones), BLASes
     /// rebuilt (their faces changed), all chunks' triangles and stop cells, and the CPU time
     /// of meshing the looked-at chunks' faces and uploading the changed ones, ms.
@@ -90,6 +93,53 @@ pub struct RtxBuild {
     pub wall_ms: f64,
     /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
     pub built: bool,
+}
+
+/// Slot ownership includes empty geometry: removals must clear the same slots as additions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TlasLayout {
+    chunks: usize,
+    width: u32,
+    height: u32,
+    depth: u32,
+    laps: u32,
+    laps_z: u32,
+}
+
+impl TlasLayout {
+    fn of(mesh: &MeshCore) -> Self {
+        Self {
+            chunks: mesh.slots.len(), width: mesh.world[0], height: mesh.world[1], depth: mesh.world[2],
+            laps: (REACH / mesh.world[0] as f32).ceil() as u32,
+            laps_z: if mesh.pipes.wrap_z { (REACH / mesh.world[2] as f32).ceil() as u32 } else { 0 },
+        }
+    }
+
+    fn pairs(self) -> impl Iterator<Item = (i32, i32)> {
+        let (x, z) = (self.laps as i32, self.laps_z as i32);
+        (-z..=z).flat_map(move |lz| (-x..=x).map(move |lx| (lx, lz)))
+    }
+
+    fn slots(self) -> usize {
+        2 * self.chunks * (1 + 2 * self.laps as usize) * (1 + 2 * self.laps_z as usize)
+    }
+
+    fn writes(self, previous: Option<Self>, dirty: &[usize], all: bool) -> Vec<usize> {
+        if all || previous != Some(self) { (0..self.chunks).collect() } else { dirty.to_vec() }
+    }
+
+    fn chunk_slots(self, lap: usize, chunk: usize) -> [usize; 2] {
+        let terrain = lap * 2 * self.chunks + chunk;
+        [terrain, terrain + self.chunks]
+    }
+
+    fn create(self, gpu: &Gpu) -> wgpu::Tlas {
+        gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: Some("mesh rtx chunks x laps"), max_instances: self.slots() as u32,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        })
+    }
 }
 
 struct Chunk {
@@ -312,6 +362,8 @@ pub struct MeshRtx {
     stop_index: wgpu::Buffer,
     stop_index_quads: u32,
     tlas: wgpu::Tlas,
+    layout: Option<TlasLayout>,
+    instances: usize,
     opts: wgpu::Buffer,
     group: wgpu::BindGroup,
     pipes: RtxPipelines,
@@ -335,6 +387,15 @@ impl MeshRtx {
     /// (the frame path: queue order puts it before the frame that reads it). From now on
     /// `mesh` notes the chunks it remeshes for [`Self::sync`].
     pub fn with_pipelines(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool) -> Result<(Self, RtxBuild)> {
+        Self::with_encoder(gpu, mesh, pipes, wait, None)
+    }
+
+    /// First build recorded ahead of shading in the caller's frame encoder.
+    pub(crate) fn with_frame_encoder(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, encoder: &mut wgpu::CommandEncoder) -> Result<(Self, RtxBuild)> {
+        Self::with_encoder(gpu, mesh, pipes, false, Some(encoder))
+    }
+
+    fn with_encoder(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool, encoder: Option<&mut wgpu::CommandEncoder>) -> Result<(Self, RtxBuild)> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries (Gpu::ray_queries)");
         ensure!(pipes.fits(gpu, &mesh.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
         ensure!(
@@ -346,14 +407,8 @@ impl MeshRtx {
         let depth = mesh.world[2];
         let side_laps_z = if mesh.pipes.wrap_z { (REACH / depth as f32).ceil() as u32 } else { 0 };
         let n = mesh.slots.len();
-        let instances = 2 * n * (1 + 2 * side_laps as usize) * (1 + 2 * side_laps_z as usize);
         ensure!(n < 1 << 24, "the chunk index rides in 24 bits of instance data");
-        let tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("mesh rtx chunks x laps"),
-            max_instances: instances as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-        });
+        let tlas = TlasLayout::of(mesh).create(gpu);
         let opts = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh rtx opts"),
             size: 32,
@@ -370,8 +425,10 @@ impl MeshRtx {
             stop_index: quad_index(gpu, 1024),
             stop_index_quads: 1024,
             tlas,
+            layout: None,
+            instances: 0,
             opts,
-            // Placeholder until the TLAS is built (a group may not hold an unbuilt TLAS).
+            // Placeholder until the TLAS build has been recorded.
             group: group(gpu, "mesh rtx placeholder", &layout(gpu, "empty", &[]), &[]),
             probe_layout: layout_probe(gpu),
             pipes,
@@ -382,7 +439,7 @@ impl MeshRtx {
         };
         mesh.rt_track = true;
         mesh.rt_dirty = (0..n).collect();
-        let built = rtx.build(gpu, mesh, wait, true)?;
+        let built = rtx.build(gpu, mesh, wait, true, encoder)?;
         rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
         gpu.check_alive()?;
@@ -417,7 +474,7 @@ impl MeshRtx {
         self.chunks.iter_mut().for_each(|c| *c = None);
         self.stops.iter_mut().for_each(|s| *s = None);
         mesh.rt_dirty = (0..mesh.slots.len()).collect();
-        self.build(gpu, mesh, true, true)
+        self.build(gpu, mesh, true, true, None)
     }
 
     /// Bring the acceleration structures up to the chunks `mesh` remeshed since the last
@@ -425,25 +482,40 @@ impl MeshRtx {
     /// changed a new stop BLAS, and the TLAS is rebuilt when either did (a dig's cost, or a
     /// sim tick's). Waited on and timed.
     pub fn sync(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
-        self.build(gpu, mesh, true, false)
+        self.build(gpu, mesh, true, false, None)
     }
 
-    /// [`Self::sync`] on the frame path: nothing waited on (the frame's submission follows
-    /// the build's), the GPU time the last timed build's.
-    pub fn sync_frame(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
-        self.build(gpu, mesh, false, false)
+    /// [`Self::sync`] recorded into the frame before its shade passes, without a submission.
+    pub fn sync_frame(&mut self, gpu: &Gpu, mesh: &mut MeshCore, encoder: &mut wgpu::CommandEncoder) -> Result<RtxBuild> {
+        self.build(gpu, mesh, false, false, Some(encoder))
     }
 
-    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
+    fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool, encoder: Option<&mut wgpu::CommandEncoder>) -> Result<RtxBuild> {
         let started = Instant::now();
+        let layout = TlasLayout::of(mesh);
+        let previous = self.layout;
+        let all = all || previous != Some(layout);
+        if previous.is_some_and(|p| p != layout) {
+            // A new chunk stride or lap set invalidates every slot and custom chunk index.
+            self.tlas = layout.create(gpu);
+            self.chunks = (0..layout.chunks).map(|_| None).collect();
+            self.stops = (0..layout.chunks).map(|_| None).collect();
+            self.width = layout.width;
+            self.depth = layout.depth;
+            self.side_laps = layout.laps;
+            self.side_laps_z = layout.laps_z;
+            self.write_opts(gpu, 0, 8.0, 0, REACH);
+        }
         let mut dirty = std::mem::take(&mut mesh.rt_dirty);
+        if all { dirty = (0..layout.chunks).collect(); }
         dirty.sort_unstable();
         dirty.dedup();
-        let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, ..Default::default() };
+        let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances, slots_total: layout.slots(), ..Default::default() };
         if dirty.is_empty() && !all {
             return Ok(out);
         }
         let mut changed = all;
+        let mut slot_dirty = Vec::new();
         // The stop faces of the remeshed chunks, from the CPU-side classes, over the threads.
         let t = Instant::now();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
@@ -468,6 +540,7 @@ impl MeshRtx {
                 continue;
             }
             changed = true;
+            slot_dirty.push(i);
             if f.is_empty() {
                 self.stops[i] = None;
                 continue;
@@ -496,7 +569,10 @@ impl MeshRtx {
         for &i in &dirty {
             let s = mesh.slots[i];
             if s.quads == 0 {
-                changed |= self.chunks[i].take().is_some();
+                if self.chunks[i].take().is_some() {
+                    changed = true;
+                    slot_dirty.push(i);
+                }
                 continue;
             }
             if self.chunks[i].as_ref().is_some_and(|c| c.hash == s.terrain && c.quads == s.quads) {
@@ -504,6 +580,7 @@ impl MeshRtx {
             }
             self.chunks[i] = Some(Chunk { blas: new_blas(gpu, blas_sizes(s.quads)), hash: s.terrain, quads: s.quads });
             out.created += 1;
+            slot_dirty.push(i);
             built.push((i, s.quads));
             out.triangles += u64::from(s.quads) * 2;
             changed = true;
@@ -514,24 +591,24 @@ impl MeshRtx {
             return Ok(out);
         }
         out.built = true;
-        // The TLAS: every chunk with faces, on each lap; terrain mask 1, stopping cells 2.
-        let (laps, laps_z) = (self.side_laps as i32, self.side_laps_z as i32);
-        let n = self.chunks.len();
-        let mut instances = 0;
-        // WRAP-RENDER: on a torus each lap in x on each lap in z (a ring's one row of them).
-        let pairs = (-laps_z..=laps_z).flat_map(|lz| (-laps..=laps).map(move |lx| (lx, lz)));
-        for (lap_i, (lap, lap_z)) in pairs.enumerate() {
-            // Row-major 3x4: the lap's shift in x (and z).
+        // Keep the exact lap/chunk/mask ordering; untouched slots retain their BLAS handles.
+        slot_dirty.sort_unstable();
+        slot_dirty.dedup();
+        let writes = layout.writes(previous, &slot_dirty, all);
+        for (lap_i, (lap, lap_z)) in layout.pairs().enumerate() {
             let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
-            for i in 0..n {
+            for &i in &writes {
                 let terrain = self.chunks[i].as_ref().map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
                 let stops = self.stops[i].as_ref().map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
-                instances += usize::from(terrain.is_some()) + usize::from(stops.is_some());
-                *self.tlas.get_mut_single(lap_i * 2 * n + i).context("TLAS slot")? = terrain;
-                *self.tlas.get_mut_single(lap_i * 2 * n + n + i).context("TLAS slot")? = stops;
+                let [a, b] = layout.chunk_slots(lap_i, i);
+                *self.tlas.get_mut_single(a).context("TLAS slot")? = terrain;
+                *self.tlas.get_mut_single(b).context("TLAS slot")? = stops;
+                out.slots_written += 2;
             }
         }
-        out.instances = instances;
+        self.layout = Some(layout);
+        self.instances = (self.chunks.iter().flatten().count() + self.stops.iter().flatten().count()) * layout.pairs().count();
+        out.instances = self.instances;
         let sizes: Vec<_> = built.iter().map(|&(_, q)| blas_sizes(q)).collect();
         let mut entries: Vec<_> = built
             .iter()
@@ -567,25 +644,33 @@ impl MeshRtx {
                 }]),
             }
         }));
-        let mut encoder = gpu.encoder("mesh rtx build");
+        let mut owned = encoder.is_none().then(|| gpu.encoder("mesh rtx build"));
+        let encoder = encoder.unwrap_or_else(|| owned.as_mut().unwrap());
         // The last build's stamps are read now (one behind on the frame path).
         if !wait {
             self.build_timing.retire();
         }
         let timing = self.build_timing.begin(gpu, 2);
         if let Some(t) = &timing {
-            t.stamp(&mut encoder, 0);
+            t.stamp(encoder, 0);
         }
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&self.tlas));
         if let Some(t) = timing {
-            t.stamp(&mut encoder, 1);
-            self.build_timing.finish(&mut encoder, t);
+            t.stamp(encoder, 1);
+            self.build_timing.finish(encoder, t);
         }
-        let submission = gpu.queue.submit([encoder.finish()]);
+        if let Some(owned) = owned {
+            let submission = gpu.queue.submit([owned.finish()]);
+            if wait {
+                gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
+            }
+        }
         if wait {
-            gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
             self.build_timing.retire();
             gpu.check_alive()?;
+        }
+        if previous.is_some_and(|p| p != layout) {
+            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
         }
         out.gpu_ms = self.build_timing.stamps().map_or(f64::NAN, |t| {
             t[1].wrapping_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6
@@ -770,6 +855,36 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn tlas_slot_writes_cover_dirty_chunks_and_layout_changes() {
+        use super::TlasLayout;
+        use std::collections::BTreeSet;
+        for laps_z in [0, 1, 2] {
+            let layout = TlasLayout { chunks: 7, width: 64, height: 32, depth: 96, laps: 2, laps_z };
+            let dirty = [1, 5];
+            let slots = |previous, all| {
+                let chunks = layout.writes(previous, &dirty, all);
+                layout.pairs().enumerate().flat_map(|(lap, _)| {
+                    chunks.iter().flat_map(move |&chunk| layout.chunk_slots(lap, chunk))
+                }).collect::<BTreeSet<_>>()
+            };
+            // Independent ownership oracle: each lap contains terrain then stop chunks.
+            let expected: BTreeSet<_> = (0..layout.slots()).filter(|slot| dirty.contains(&(slot % layout.chunks))).collect();
+            assert_eq!(slots(Some(layout), false), expected);
+            let full: BTreeSet<_> = (0..layout.slots()).collect();
+            assert_eq!(slots(None, false), full);
+            assert_eq!(slots(Some(layout), true), full);
+            for previous in [
+                TlasLayout { chunks: 8, ..layout }, TlasLayout { laps: 3, ..layout },
+                TlasLayout { laps_z: laps_z + 1, ..layout }, TlasLayout { width: 128, ..layout },
+                TlasLayout { depth: 128, ..layout }, TlasLayout { height: 64, ..layout },
+            ] {
+                assert_eq!(slots(Some(previous), false), full);
+            }
+            assert!(layout.writes(Some(layout), &[], false).is_empty());
+        }
     }
 
     #[test]
