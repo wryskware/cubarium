@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S]
-//! fine_voxel_capture skin-models|skin-smoke|skin OUT --config TOML --save DIR --rig DIR [--n N]
+//! fine_voxel_capture skin-models|skin-smoke|skin|skin-perf-smoke|skin-perf OUT --config TOML --save DIR --rig DIR [--n N]
 //! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
 //! ```
@@ -52,7 +52,15 @@
 //!   frondgrazers' places, clip phases from [`HERD_SEED`], the normal framing, 6 s), `cost.txt`
 //!   (GPU ms at the herd framing with 0, 1, 30 and `N` of them, the nearest the focus first) and
 //!   `models.txt`. `skin-smoke` does the same at 160 x 90, three frames a shot; `skin-models`
-//!   writes `models.txt` alone (no device).
+//!   writes `models.txt` alone (no device). The shots and the cost draw whole frames in one
+//!   pass (FINE-SKIN-PERF; the trial drew 4K in four guarded tiles).
+//! - `skin-perf OUT` (FINE-SKIN-PERF): the herd framing's cost in whole frames at 3840 x 2160
+//!   with 4 and 8 px targets and 1920 x 1080 with 4 px, for 0, 1, 30 and all asked (`cost.txt`:
+//!   GPU ms by pass, the arm's own, faces, voxels, VRAM by size with its largest allocations);
+//!   forced-level probes at the worst row (lit, flat fragments, and a 160 x 90 frame: lighting
+//!   vs raster vs vertices); `rows.csv` (each measurement's wall-clock window) and `pid.txt` for
+//!   the job's `nvidia-smi` logs; and `herd-4px-vs-8px.mp4` (6 s, 4 px beside 8 px at 4K: true
+//!   pixels over the whole frame at half size). `skin-perf-smoke` runs it at a 24th the size.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -762,7 +770,7 @@ struct Args {
 
 fn args() -> Result<Args> {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S] | skin-smoke|skin OUT --config TOML --save DIR --rig DIR [--n N]";
+    let usage = "fine_voxel_capture models|smoke|run|transitions-smoke|transitions OUT --config TOML --save DIR --models DIR --fennec VOX [--n N] [--seconds S] | skin-smoke|skin|skin-perf-smoke|skin-perf OUT --config TOML --save DIR --rig DIR [--n N]";
     if a.len() < 2 {
         bail!("{usage}");
     }
@@ -1011,8 +1019,8 @@ fn main() -> Result<()> {
     }
     let a = args()?;
     let (smoke, models_only) = match a.mode.as_str() {
-        "smoke" | "transitions-smoke" | "skin-smoke" => (true, false),
-        "run" | "transitions" | "skin" => (false, false),
+        "smoke" | "transitions-smoke" | "skin-smoke" | "skin-perf-smoke" => (true, false),
+        "run" | "transitions" | "skin" | "skin-perf" => (false, false),
         "models" | "skin-models" => (true, true),
         m => bail!("mode {m}: models, smoke or run"),
     };
@@ -1149,6 +1157,11 @@ const HERO_CLEAR_M: f32 = 1.5;
 const SKIN_PER_WORLD: u32 = 32;
 /// The trial's on-screen voxel target, pixels.
 const SKIN_TARGET_PX: f32 = 4.0;
+/// The skin captures' device budget. A whole 4K frame of today's renderer allocates about
+/// 5.5 GiB (about 650 B a pixel over some 0.35 GiB of world: FREE-CAM-OOM measured 5.42 GiB for
+/// the free camera at 4K), which is why the trial drew 4K in four tiles under its 4 GiB budget;
+/// FINE-SKIN-PERF draws whole frames and declares this to the 5090 lane instead.
+const SKIN_VRAM_BUDGET: u64 = 7 << 30;
 
 /// One skinned instance this frame: where it stands, its heading, its clip and the clip's time.
 struct Walker {
@@ -1183,8 +1196,24 @@ fn ground(world: &World, x: f32, z: f32) -> Option<f32> {
     world.view().surface_y(xi, zi).map(|y| y as f32 + 1.0)
 }
 
+/// How a skin frame picks its fine levels: the on-screen voxel target (pixels), or one level
+/// for every instance (a measurement probe), and the level-colour diagnostic (flat fragments).
+#[derive(Clone, Copy)]
+struct SkinLod {
+    target_px: f32,
+    level: Option<u8>,
+    flat: bool,
+}
+
+impl SkinLod {
+    fn target(target_px: f32) -> SkinLod {
+        SkinLod { target_px, level: None, flat: false }
+    }
+}
+
 /// One frame of a skin shot at film time `t`: the world staged at its tick, the instances and
-/// rows set, the 4K frame in tiles.
+/// rows set, the whole frame at `size` in one pass (FINE-SKIN-PERF: no tiles, so each
+/// instance is drawn once and every pass's time is the frame's own).
 #[allow(clippy::too_many_arguments)]
 fn skin_frame(
     run: &Run,
@@ -1197,6 +1226,8 @@ fn skin_frame(
     cam: &CoreCamera,
     t: f64,
     clock: Instant,
+    size: (u32, u32),
+    lod: SkinLod,
 ) -> Result<(Vec<u8>, FineStats, Option<CoreTimes>)> {
     let tick = 1000 + (t * HZ).floor() as u64;
     sink.set_presenter_clock(Some(clock + Duration::from_secs_f64(t)));
@@ -1204,13 +1235,15 @@ fn skin_frame(
     sink.set_clock(tick, (t * HZ).fract());
     sink.render()?;
     let (list, rows) = skin_instances(rig, unit_m, walkers);
-    core.set_fine_instances(list, LodLook { target_px: SKIN_TARGET_PX, ..LodLook::default() }, None);
+    core.set_fine_instances(list, LodLook { target_px: lod.target_px, ..LodLook::default() }, lod.level);
+    core.set_fine_debug_levels(lod.flat);
     core.set_fine_poses(rows);
     core.set_fine_clock(t);
     core.set_sky(SkyLook::for_camera(cam));
-    let view = cam.view(run.size);
+    let view = cam.view(size);
     let (gpu, renderer) = sink.renderer_parts();
-    tiled(core, gpu, renderer, &view, run.look, run.size)
+    let (rgba, times) = core.render(gpu, renderer, &view, run.look, size)?;
+    Ok((rgba, core.fine_stats().unwrap_or_default(), times))
 }
 
 /// An x264 yuv444p crf 12 encoder fed RGB frames.
@@ -1251,11 +1284,11 @@ fn skin_shot(
         let t = f64::from(f) / f64::from(FPS);
         let ws = walkers(t);
         let cam = camera(t);
-        let (rgba, stats, _) = skin_frame(run, sink, core, scene, rig, unit_m, &ws, &cam, t, clock)?;
+        let (rgba, stats, _) = skin_frame(run, sink, core, scene, rig, unit_m, &ws, &cam, t, clock, run.size, SkinLod::target(SKIN_TARGET_PX))?;
         if f == 0 {
             let (allocated, reserved, smi) = vram(sink);
             run.note(format!("{name}: device allocated {allocated} B, reserved {reserved} B, process VRAM {smi:?} MiB"));
-            ensure!(allocated <= 4 * 1024 * 1024 * 1024, "{name} exceeded its 4 GiB device budget");
+            ensure!(allocated <= SKIN_VRAM_BUDGET, "{name} exceeded its {} GiB device budget", SKIN_VRAM_BUDGET >> 30);
         }
         if smoke && f + 1 == frames {
             cubarium_gpu::target::write_png(&run.out.join(format!("{name}.png")), run.size.0, run.size.1, &rgba)?;
@@ -1266,7 +1299,7 @@ fn skin_shot(
     drop(pipe);
     ensure!(child.wait()?.success(), "ffmpeg {name} failed");
     run.note(format!(
-        "{name}: {frames} frames in {:.1} s; last frame (summed over tiles): {} instances, {} faces, by level {:?}, {} bone rows",
+        "{name}: {frames} frames in {:.1} s; last frame: {} instances, {} faces, by level {:?}, {} bone rows",
         started.elapsed().as_secs_f64(), last.instances, last.faces, last.per_level, last.bones
     ));
     Ok(())
@@ -1327,14 +1360,17 @@ fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<
     let mut sink = new_sink(cfg, &scene.world)?;
     sink.set_hidden_plant_species(None);
     let mut core = new_core(run, &mut sink, &mut scene, std::slice::from_ref(&model))?;
-    // 1. walk: rear-left through left profile to front-left.
-    skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "walk", 6.0, smoke,
-        |t| vec![Walker { pos: at, heading: east, clip: walk, t }],
-        |t| rig_framing::camera(body, east, length, true, t))?;
-    // 2. graze: once.
-    skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "graze", 4.0, smoke,
-        |t| vec![Walker { pos: at, heading: east, clip: graze, t }],
-        |_| rig_framing::camera(body, east, length, false, 0.0))?;
+    let perf = a.mode.starts_with("skin-perf");
+    if !perf {
+        // 1. walk: rear-left through left profile to front-left.
+        skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "walk", 6.0, smoke,
+            |t| vec![Walker { pos: at, heading: east, clip: walk, t }],
+            |t| rig_framing::camera(body, east, length, true, t))?;
+        // 2. graze: once.
+        skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "graze", 4.0, smoke,
+            |t| vec![Walker { pos: at, heading: east, clip: graze, t }],
+            |_| rig_framing::camera(body, east, length, false, 0.0))?;
+    }
     scene.stands = herd_stands;
     // 3. herd: at the walk clip's own ground speed (a body length a second when the rig gives
     // none) along each heading, the ground under each.
@@ -1363,13 +1399,17 @@ fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<
         order.into_iter().take(n).filter_map(|k| herd_at(t, k)).collect()
     };
     let n = herd0.len();
+    if perf {
+        let mut parts = SkinParts { sink: &mut sink, core: &mut core, scene: &scene, rig: &rig, unit_m, model: &model };
+        return skin_perf(run, &mut parts, &herd, n, hero, smoke);
+    }
     let herd_cam = CoreCamera::framing(hero, YAW, PITCH, FOV, 80.0, run.size);
     skin_shot(run, &mut sink, &mut core, &scene, &rig, unit_m, "herd", 6.0, smoke, |t| herd(t, n), |_| herd_cam)?;
 
     // The cost at the herd framing: 0 (the scene alone), 1, 30 and all of them.
     let mut table = format!(
-        "FINE-RIG Arm SKIN cost at the herd framing ({}x{}, 4 px target, 4 tiles with 64 px guards: each pass summed over them, so the per-pixel passes read about 1.19x a whole frame's; the fine pass draws an instance once a tile it is in). Median of 5 frames after 2.\n\
-         instances | frame ms | primary | water | plants | animals+fine | sky | bloom | arm's own (animals+fine less with 0) | vs 8 ms | instances drawn (sum over tiles) | faces drawn | voxels drawn | by level (0 finest) | bone rows\n",
+        "FINE-RIG Arm SKIN cost at the herd framing ({}x{}, 4 px target, whole frames in one pass). Median of 5 frames after 2.\n\
+         instances | frame ms | primary | water | plants | animals+fine | sky | bloom | arm's own (animals+fine less with 0) | vs 8 ms | instances drawn | faces drawn | voxels drawn | by level (0 finest) | bone rows\n",
         run.size.0, run.size.1
     );
     let mut base_fig = None;
@@ -1380,7 +1420,7 @@ fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<
         let clock = Instant::now();
         core.forget_fine_levels();
         for i in 0..7 {
-            let (_, st, t) = skin_frame(run, &mut sink, &mut core, &scene, &rig, unit_m, &ws, &herd_cam, 0.0, clock)?;
+            let (_, st, t) = skin_frame(run, &mut sink, &mut core, &scene, &rig, unit_m, &ws, &herd_cam, 0.0, clock, run.size, SkinLod::target(SKIN_TARGET_PX))?;
             if let (true, Some(t)) = (i >= 2, t) {
                 all.push(t);
             }
@@ -1412,6 +1452,208 @@ fn skin_main(a: &Args, cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<
     std::fs::write(run.out.join("DONE"), "skin shots and cost written\n")?;
     Ok(())
 }
+
+// --- FINE-SKIN-PERF: the skin arm's cost in whole frames ----------------------------------
+
+/// The skin arm's GPU side and model, for the measurement passes.
+struct SkinParts<'a> {
+    sink: &'a mut VoxelGpuSink,
+    core: &'a mut RenderCore,
+    scene: &'a Scene,
+    rig: &'a frig::Rig,
+    unit_m: f32,
+    model: &'a Model,
+}
+
+/// The frame sizes and voxel targets measured: 4K at 4 and 8 px, and 1080p at 4 px (the same
+/// world voxel on screen as 4K at 8 px, so the same levels and faces on a quarter of the pixels).
+const PERF_ROWS: [((u32, u32), f32); 3] = [((3840, 2160), 4.0), ((3840, 2160), 8.0), ((1920, 1080), 4.0)];
+/// The vertex probe's frame: the same view and forced level as the worst row, on so few
+/// pixels that its fragments cost next to nothing.
+const PERF_TINY: (u32, u32) = (160, 90);
+/// Frames drawn before, and timed (medians), at each measurement.
+const PERF_WARM: usize = 3;
+const PERF_FRAMES: usize = 9;
+
+fn unix_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// One measurement: the median of each pass's GPU time, the last frame's fine stats, and its
+/// wall-clock window (for the contention log).
+struct Measured {
+    t: CoreTimes,
+    st: FineStats,
+    start: f64,
+    end: f64,
+}
+
+fn median_times(all: &[CoreTimes]) -> CoreTimes {
+    let med = |f: &dyn Fn(&CoreTimes) -> f64| median(all.iter().map(f).collect());
+    CoreTimes {
+        primary: med(&|t| t.primary),
+        water: med(&|t| t.water),
+        flag: med(&|t| t.flag),
+        refine: med(&|t| t.refine),
+        plants: med(&|t| t.plants),
+        figures: med(&|t| t.figures),
+        atmos: med(&|t| t.atmos),
+        particles: med(&|t| t.particles),
+        bloom: med(&|t| t.bloom),
+        resolve: med(&|t| t.resolve),
+        ..CoreTimes::default()
+    }
+}
+
+/// `walkers` at the herd framing (t = 0, a still camera), whole frames at `size`.
+fn measure(run: &Run, p: &mut SkinParts<'_>, walkers: &[Walker], hero: [f32; 3], size: (u32, u32), lod: SkinLod, frames: usize) -> Result<Measured> {
+    let cam = CoreCamera::framing(hero, YAW, PITCH, FOV, 80.0, size);
+    p.core.forget_fine_levels();
+    let clock = Instant::now();
+    let start = unix_s();
+    let (mut all, mut st) = (Vec::new(), FineStats::default());
+    for i in 0..PERF_WARM + frames {
+        let (_, s, t) = skin_frame(run, p.sink, p.core, p.scene, p.rig, p.unit_m, walkers, &cam, 0.0, clock, size, lod)?;
+        if let (true, Some(t)) = (i >= PERF_WARM, t) {
+            all.push(t);
+        }
+        st = s;
+    }
+    ensure!(!all.is_empty(), "no GPU timestamps (the device offers none?)");
+    Ok(Measured { t: median_times(&all), st, start, end: unix_s() })
+}
+
+fn voxels_drawn(st: &FineStats, model: &Model) -> u64 {
+    st.per_level.iter().zip(&model.levels).map(|(&c, l)| u64::from(c) * l.voxels as u64).sum()
+}
+
+/// FINE-SKIN-PERF: the herd framing's cost in whole frames for 0, 1, 30 and `n` asked, at
+/// [`PERF_ROWS`]; where the worst row's arm time goes (forced-level probes); VRAM by size; and
+/// the herd at 4 px beside 8 px at 4K (`herd-4px-vs-8px.mp4`). `rows.csv` gives each
+/// measurement's wall-clock window for the job's `nvidia-smi` logs (`pid.txt`: ours).
+fn skin_perf(run: &mut Run, p: &mut SkinParts<'_>, herd: &dyn Fn(f64, usize) -> Vec<Walker>, n: usize, hero: [f32; 3], smoke: bool) -> Result<()> {
+    std::fs::write(run.out.join("pid.txt"), format!("{}\n", std::process::id()))?;
+    let frames = if smoke { 2 } else { PERF_FRAMES };
+    let shrink = |s: (u32, u32)| if smoke { (s.0 / 24, s.1 / 24) } else { s };
+    let tiny = if smoke { (32, 18) } else { PERF_TINY };
+    let mut csv = String::from("label,start_unix,end_unix\n");
+    let mut table = format!(
+        "FINE-SKIN-PERF: Arm SKIN at the trial's herd framing (80 world voxels across, yaw {YAW}, pitch {PITCH}, fov {FOV}; seed {HERD_SEED:#x}, clip phase t = 0), \
+         WHOLE frames in one pass (no tiles: each instance drawn once). GPU ms by pass (timestamps), median of {frames} after {PERF_WARM}. \
+         frame = every pass but the readback resolve (shown apart). arm = animals+fine less the same size's 0 row (the scene has no other animals).\n\
+         size      | px | asked | frame ms | vs 8 ms | primary | water | flag+refine | plants | animals+fine | arm ms | sky | particles | bloom | resolve | instances | fading | dropped | faces drawn | voxels drawn | by level (0 finest) | bone rows\n"
+    );
+    let mut rows: Vec<((u32, u32), f32, usize, Measured)> = Vec::new();
+    let mut vram_notes = String::new();
+    for (full, px) in PERF_ROWS {
+        let size = shrink(full);
+        let mut base = None;
+        for k in [0usize, 1, 30, n] {
+            let ws = herd(0.0, k);
+            let m = measure(run, p, &ws, hero, size, SkinLod::target(px), frames)?;
+            let fig0 = *base.get_or_insert(m.t.figures);
+            let label = format!("{}x{} {px} px {k}", size.0, size.1);
+            csv.push_str(&format!("{label},{:.3},{:.3}\n", m.start, m.end));
+            let (t, st) = (&m.t, &m.st);
+            table.push_str(&format!(
+                "{:9} | {px:2} | {k:5} | {:8.2} | {:+7.2} | {:7.2} | {:5.2} | {:11.2} | {:6.2} | {:12.2} | {:6.2} | {:3.2} | {:9.2} | {:5.2} | {:7.2} | {:9} | {:6} | {:7} | {:11} | {:12} | {:?} | {}\n",
+                format!("{}x{}", size.0, size.1), t.frame(), t.frame() - 8.0, t.primary, t.water, t.flag + t.refine, t.plants, t.figures,
+                t.figures - fig0, t.atmos, t.particles, t.bloom, t.resolve, st.instances, st.fading, st.dropped, st.faces, voxels_drawn(st, p.model), st.per_level, st.bones
+            ));
+            run.note(format!("measured {label}: frame {:.2} ms, animals+fine {:.2} ms, {} faces", t.frame(), t.figures, st.faces));
+            rows.push((size, px, k, m));
+        }
+        let (alloc, reserved, smi) = vram(p.sink);
+        let (gpu, _) = p.sink.renderer_parts();
+        let labels = gpu.memory_report().map_or_else(|| "  (no memory report)\n".to_string(), |r| r.table(12));
+        vram_notes.push_str(&format!(
+            "VRAM at {}x{} ({px} px rows): device allocated {:.0} MiB (reserved {:.0}), this process in nvidia-smi {} MiB; the arm's own buffers {:.2} MiB; largest allocations:\n{labels}\n",
+            size.0, size.1, alloc as f64 / 1048576.0, reserved as f64 / 1048576.0, smi.map_or("-".to_string(), |m| m.to_string()),
+            p.core.fine_buffer_bytes().unwrap_or(0) as f64 / 1048576.0
+        ));
+    }
+
+    // Where the worst row's arm time goes: each level it draws, forced on all `n`, at its size
+    // (lit as drawn), with flat fragments (the level-colour diagnostic: no lighting, the same
+    // vertices, raster and occluder test), and at the tiny frame (vertices and primitive setup).
+    let arm = |size: (u32, u32), px: f32, k: usize| -> f64 {
+        let fig = |kk: usize| rows.iter().find(|r| r.0 == size && r.1 == px && r.2 == kk).map_or(f64::NAN, |r| r.3.t.figures);
+        fig(k) - fig(0)
+    };
+    let worst = rows.iter().filter(|r| r.2 == n).max_by(|a, b| arm(a.0, a.1, a.2).total_cmp(&arm(b.0, b.1, b.2))).context("no rows")?;
+    let (wsize, wpx) = (worst.0, worst.1);
+    let levels: Vec<u8> = worst.3.st.per_level.iter().enumerate().filter(|(_, c)| **c > 0).map(|(l, _)| l as u8).take(3).collect();
+    let ws = herd(0.0, n);
+    let zero = herd(0.0, 0);
+    let base_w = rows.iter().find(|r| r.0 == wsize && r.1 == wpx && r.2 == 0).map_or(f64::NAN, |r| r.3.t.figures);
+    let base_t = measure(run, p, &zero, hero, tiny, SkinLod::target(wpx), frames)?;
+    csv.push_str(&format!("probe tiny 0,{:.3},{:.3}\n", base_t.start, base_t.end));
+    let mut probes = format!(
+        "\nWhere the worst row's arm time goes ({}x{}, {wpx} px, {n} asked: arm {:.2} ms, {} faces, by level {:?}). Each level it draws, forced on all {n}:\n\
+         level | faces drawn | lit at {}x{} | flat fragments | at {}x{} | lighting (lit - flat) | raster+occluder+writes (flat - tiny) | vertices+setup (tiny) | ns a face (tiny) | ns a face (lit)\n",
+        wsize.0, wsize.1, arm(wsize, wpx, n), worst.3.st.faces, worst.3.st.per_level, wsize.0, wsize.1, tiny.0, tiny.1
+    );
+    for l in levels {
+        let lit = measure(run, p, &ws, hero, wsize, SkinLod { target_px: wpx, level: Some(l), flat: false }, frames)?;
+        let flat = measure(run, p, &ws, hero, wsize, SkinLod { target_px: wpx, level: Some(l), flat: true }, frames)?;
+        let small = measure(run, p, &ws, hero, tiny, SkinLod { target_px: wpx, level: Some(l), flat: false }, frames)?;
+        for (name, m) in [("lit", &lit), ("flat", &flat), ("tiny", &small)] {
+            csv.push_str(&format!("probe level {l} {name},{:.3},{:.3}\n", m.start, m.end));
+        }
+        let (a_lit, a_flat, a_tiny) = (lit.t.figures - base_w, flat.t.figures - base_w, small.t.figures - base_t.t.figures);
+        let faces = lit.st.faces.max(1) as f64;
+        probes.push_str(&format!(
+            "{l:5} | {:11} | {a_lit:12.2} | {a_flat:14.2} | {a_tiny:9.2} | {:21.2} | {:36.2} | {a_tiny:21.2} | {:16.3} | {:15.3}\n",
+            lit.st.faces, a_lit - a_flat, a_flat - a_tiny, a_tiny * 1e6 / faces, a_lit * 1e6 / faces
+        ));
+        run.note(format!("probe level {l}: lit {a_lit:.2}, flat {a_flat:.2}, tiny {a_tiny:.2} ms over {} faces", lit.st.faces));
+    }
+    p.core.set_fine_debug_levels(false);
+    table.push_str(&probes);
+    table.push('\n');
+    table.push_str(&vram_notes);
+    std::fs::write(run.out.join("cost.txt"), &table)?;
+    std::fs::write(run.out.join("rows.csv"), &csv)?;
+    run.note(table);
+
+    // The herd at 4 px beside 8 px at 4K, 6 s, true pixels (the centre) over the whole frame
+    // at half size.
+    let size = shrink((3840, 2160));
+    let film = if smoke { 3 } else { (6.0 * f64::from(FPS)).round() as u32 };
+    let (cw, ch) = (size.0 / 2, size.1 / 2);
+    let mut cells = Vec::new();
+    let mut wholes = Vec::new();
+    for px in [4.0f32, 8.0] {
+        let crop_path = run.out.join("parts").join(format!("herd-{px}px.mkv"));
+        let whole_path = run.out.join("parts").join(format!("herd-{px}px-whole.mkv"));
+        let (mut a, mut b) = (Pipe::new(&crop_path, cw, ch)?, Pipe::new(&whole_path, cw, ch)?);
+        p.core.forget_fine_levels();
+        let cam = CoreCamera::framing(hero, YAW, PITCH, FOV, 80.0, size);
+        let clock = Instant::now();
+        let started = Instant::now();
+        for f in 0..film {
+            let t = f64::from(f) / f64::from(FPS);
+            let (rgba, _, _) = skin_frame(run, p.sink, p.core, p.scene, p.rig, p.unit_m, &herd(t, n), &cam, t, clock, size, SkinLod::target(px))?;
+            if smoke && f + 1 == film {
+                cubarium_gpu::target::write_png(&run.out.join(format!("herd-{px}px.png")), size.0, size.1, &rgba)?;
+            }
+            a.put(&crop(&rgba, size, cw, ch))?;
+            b.put(&half(&rgba, size))?;
+        }
+        a.finish()?;
+        b.finish()?;
+        run.note(format!("film {px} px: {film} frames in {:.1} s", started.elapsed().as_secs_f64()));
+        cells.push((crop_path, format!("{px} px voxels at 4K: true pixels (the frame's centre)")));
+        wholes.push((whole_path, format!("{px} px voxels at 4K: the whole frame at half size")));
+    }
+    cells.extend(wholes);
+    compose(&run.out.join("herd-4px-vs-8px.mp4"), &cells, &run.out.join("parts"))?;
+    run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
+    std::fs::write(run.out.join("log.txt"), &run.log)?;
+    std::fs::write(run.out.join("DONE"), "skin perf matrix, probes and film written\n")?;
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {
