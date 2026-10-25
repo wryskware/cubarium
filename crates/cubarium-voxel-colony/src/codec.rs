@@ -36,7 +36,7 @@ use crate::jobs::Job;
 use crate::ledger::ColonyLedger;
 use crate::ops::{Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject};
 use crate::stock::Held;
-use crate::{COLONY_SCHEMA, Carry, Colonist, ColonyIds, ColonyPass, ColonyState, Items, LooseItem, Needs, SAVE_NAME, Wary};
+use crate::{COLONY_SCHEMA, Carry, Colonist, ColonyIds, ColonyPass, ColonyState, Items, LooseItem, Needs, Practice, SAVE_NAME, Stations, Wary};
 
 /// One colonist's components, by its animal id, and its body's pose (metres) when saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,9 @@ pub struct BodyRecord {
     /// FLEE-SITE: the places it fled from (a save without it: no memory).
     #[serde(default)]
     pub wary: Wary,
+    /// STATIONS-A: its practice in each trade (a save without it: none).
+    #[serde(default)]
+    pub practice: Practice,
 }
 
 /// **The save's layout**: every map as its entries in key order, so a key written twice or out
@@ -73,20 +76,23 @@ pub struct ColonySave {
     pub ledger: ColonyLedger,
     pub haul_blocked: std::collections::BTreeMap<u64, crate::designate::Blocked>,
     pub shunned: Vec<((u64, Target), u64)>,
+    /// STATIONS-A: the stations (a save without them: none).
+    #[serde(default)]
+    pub stations: Stations,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
 /// roster since the last barrier is not saved: its components go with it at the barrier.)
 pub fn body_records(world: &EcsWorld) -> Vec<BodyRecord> {
-    let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs, Option<&Wary>, Option<&Body>)>() else { return Vec::new() };
+    let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs, Option<&Wary>, Option<&Body>, Option<&Practice>)>() else { return Vec::new() };
     let Some(roster) = world.get_resource::<Roster>() else { return Vec::new() };
     let roster = roster.animals();
     let mut out: Vec<BodyRecord> = q
         .iter(world)
         .filter(|(id, ..)| roster.binary_search_by_key(&id.0, |a| a.id).is_ok())
-        .map(|(id, &colonist, &job, carry, &needs, wary, body)| {
+        .map(|(id, &colonist, &job, carry, &needs, wary, body, practice)| {
             let at = body.map_or([0.0; 3], |b| [b.0.pose.x, b.0.pose.y_m, b.0.pose.z]);
-            BodyRecord { id: id.0, colonist, job, carry: carry.clone(), needs, at, wary: wary.cloned().unwrap_or_default() }
+            BodyRecord { id: id.0, colonist, job, carry: carry.clone(), needs, at, wary: wary.cloned().unwrap_or_default(), practice: practice.copied().unwrap_or_default() }
         })
         .collect();
     out.sort_by_key(|r| r.id);
@@ -135,6 +141,7 @@ impl ColonySave {
             ledger: state.ledger,
             haul_blocked: state.haul_blocked.clone(),
             shunned: state.shunned.iter().filter(|((by, _), _)| saved(by)).map(|(&k, &t)| (k, t)).collect(),
+            stations: state.stations.clone(),
             bodies,
         }
     }
@@ -213,6 +220,19 @@ impl ColonySave {
                 (BuildingKind::Store, None) => return Err(format!("store building {} has no store", b.id)),
                 (_, Some(s)) => return Err(format!("building {} is not a store building but names store {s}", b.id)),
                 (_, None) => {}
+            }
+        }
+        // STATIONS-A: the stations, each on a building of its kind.
+        if !rising(self.stations.0.iter().map(|s| s.id)) {
+            return Err("its stations are not each once in id order".into());
+        }
+        for s in &self.stations.0 {
+            record.push((s.id, format!("station {}", s.id)));
+            if self.buildings.get(s.building).is_none_or(|b| crate::stations::StationKind::of(b.kind) != Some(s.kind)) {
+                return Err(format!("station {} is on building {}, which is not its kind", s.id, s.building));
+            }
+            if s.level == 0 || !qty_ok(s.keep_days) {
+                return Err(format!("station {} is at level {} with a dial of {}", s.id, s.level, s.keep_days));
             }
         }
         // Stores and their lots.
@@ -376,6 +396,7 @@ impl ColonySave {
             ledger: self.ledger,
             haul_blocked: self.haul_blocked,
             shunned: self.shunned.into_iter().collect(),
+            stations: self.stations,
         };
         (state, self.bodies)
     }
@@ -385,6 +406,7 @@ impl ColonySave {
 /// released, the designations they held open again, their pending ops cancelled (stocks loose at
 /// the ops' sites, one `Cancelled` receipt each). The number of ops cancelled.
 pub(crate) fn forget(state: &mut ColonyState, ids: &[u64], tick: u64) -> u32 {
+    crate::stations::forget(state, ids, tick);
     state.claims.release(ids);
     state.reservations.release(ids);
     state.shunned.retain(|(by, _), _| ids.binary_search(by).is_err());
@@ -471,7 +493,7 @@ impl SaveExt for ColonyCodec {
         let stands = |id: u64| world.resource::<IdIndex>().get(id).is_some();
         state.claims.0.retain(|t, _| !matches!(*t, Target::Animal(a) if !stands(a)));
         for (r, e) in placed {
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary));
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice));
         }
         {
             let mut pass = world.get_resource_or_insert_with(ColonyPass::default);
@@ -522,7 +544,7 @@ impl SaveExt for ColonyCodec {
             .filter_map(|&id| {
                 let e = world.entity(index.get(id)?);
                 let at = e.get::<Body>().map_or([0.0; 3], |b| [b.0.pose.x, b.0.pose.y_m, b.0.pose.z]);
-                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: e.get::<Carry>()?.clone(), needs: *e.get::<Needs>()?, at, wary: e.get::<Wary>().cloned().unwrap_or_default() })
+                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: e.get::<Carry>()?.clone(), needs: *e.get::<Needs>()?, at, wary: e.get::<Wary>().cloned().unwrap_or_default(), practice: e.get::<Practice>().copied().unwrap_or_default() })
             })
             .collect();
         (!records.is_empty()).then(|| cubarium_voxel::statecodec::encode(&records))
@@ -534,7 +556,7 @@ impl SaveExt for ColonyCodec {
             cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
         for r in records {
             let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary));
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice));
         }
         Ok(())
     }

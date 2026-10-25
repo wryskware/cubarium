@@ -275,6 +275,11 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
     /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
     fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
+    /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
+    fine_live: Option<cubarium_gpu::wgpu_backend::render_core::FineLive>,
+    /// LIVE-WARM-2: LIVE's arm being made on a warm-up thread for the fine pass that asked
+    /// ([`warm::live_arm`]), until it is handed over.
+    fine_live_arm: Option<warm::LiveArmSlot>,
     /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
     fine_seen: Vec<(u64, [f32; 2])>,
     fine_turn: bool,
@@ -410,6 +415,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?
         };
         renderer.set_walk_skip(cfg.render.walk_skip);
+        // The particles' knobs from `[particles]`: every kind off unless its switch is on.
+        renderer.set_particle_look(cfg.particles.look());
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -462,6 +469,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_poses: None,
+            fine_live: None,
+            fine_live_arm: None,
             fine_seen: Vec::new(),
             fine_turn: cfg.plants.turn,
             fine_exponent: cfg.plants.bend_exponent as f32,
@@ -647,6 +656,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.detail = detail;
     }
 
+    /// How the rigged fine animals draw (FINE-RIG): SKIN's bending voxels or LIVE's posed mesh
+    /// voxelised each frame, from the next frame on (each animal in view cross-fades).
+    pub fn set_fine_animal_draw(&mut self, draw: crate::voxel::FineAnimalDraw) {
+        self.fine_config.animal_draw = draw;
+    }
+
+    /// What the free camera's last frame made of FINE-RIG Arm LIVE (`None` until it is built).
+    pub fn fine_live_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::LiveStats> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_live_stats())
+    }
+
+    /// FINE-RIG Arm LIVE: the device's counts of the free camera's last frame (waits).
+    pub fn fine_live_counts(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::LiveCounts>> {
+        self.core.as_ref().map_or(Ok(None), |(core, _)| core.fine_live_counts(&self.gpu))
+    }
+
     /// A capture's A/B: fine faces as indexed quads (the default) or six vertices each, on
     /// the free camera's core (nothing before it exists).
     pub fn set_fine_indexed(&mut self, on: bool) {
@@ -696,6 +721,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 let p = self.renderer.params();
                 let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
                 self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
+                self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model: 0, rig: Arc::new(rig), unit_m: self.fine_voxel_m as f32 });
                 models[0] = model;
             }
             self.fine_models = Some(models);
@@ -703,12 +729,39 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         if core.fine_stats().is_none() {
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
-                models: self.fine_models.as_ref().unwrap().clone(), ..FineScene::default()
+                models: self.fine_models.as_ref().unwrap().clone(), live: self.fine_live.clone(), ..FineScene::default()
             }))?;
             if let Some(p) = &mut self.fine_poses {
                 // A fresh pass: the next frame starts every body afresh, at rest.
                 p.reset();
             }
+        }
+        // LIVE-WARM: LIVE's pipelines compile in the background as soon as a rig is loaded and
+        // the fine pass is on, whatever the style (no device memory to speak of). LIVE-WARM-2:
+        // the arm's buffers (~122 MiB) and the rig's upload are made on a warm-up thread too,
+        // once LIVE is first asked for, so a session that stays SKIN holds none of it. Until
+        // the arm is handed, a switch to LIVE keeps drawing SKIN, then cross-fades (the first
+        // switch stalled 0.74 s on the frame, then 20 ms with the pipelines ahead).
+        if core.fine_wants_live_arm() {
+            let pipes = warm::live_for(&self.gpu, &self.renderer);
+            let asked = crate::voxel::fine::style(&self.fine_config) == cubarium_gpu::fine::FineStyle::Live;
+            let mut arm = None;
+            match (&self.fine_live_arm, pipes, &self.fine_live) {
+                (Some(slot), _, _) => {
+                    // Still being made, or failed (kept: the animals stay SKIN, never rebuilt
+                    // a frame); once made it is taken, and one made for another world is
+                    // dropped, so the pass asks again.
+                    if let Some(made) = warm::take_live_arm(slot) {
+                        self.fine_live_arm = None;
+                        arm = Some(made).filter(|a| a.fits(&self.gpu, &self.renderer));
+                    }
+                }
+                (None, Some(pipes), Some(src)) if asked => {
+                    self.fine_live_arm = Some(warm::live_arm(&self.gpu, pipes, src.rig.clone(), src.unit_m));
+                }
+                _ => {}
+            }
+            core.set_fine_live_arm(arm);
         }
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
@@ -740,6 +793,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
         }, None);
         core.set_fine_poses(rows);
+        core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
         Ok(())
     }
@@ -1031,7 +1085,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_emit_cells(&cells);
             self.emit_cells = cells;
         }
-        let frame = self.packer.effects.frame(self.clock_s);
+        // The world's clock; the presenter times its emitters on the fauna layer's.
+        let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
         self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
     }
@@ -1106,6 +1161,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// ([`crate::voxel::effects::Effects::set_config`]).
     pub fn set_particles(&mut self, config: crate::voxel::effects::ParticleConfig) {
         let now = self.clock_s;
+        // The renderer draws a kind from the moment it is turned on (the feed eases it in); one
+        // turned off stays drawn while the feed fades its emitters out, so it never pops.
+        let was = self.renderer.particle_book().look();
+        let mut look = config.look();
+        look.on |= was.on;
+        for (k, w) in look.kinds.iter_mut().zip(was.kinds) {
+            *k |= w;
+        }
+        self.renderer.set_particle_look(look);
         self.packer.effects.set_config(config, now);
     }
 

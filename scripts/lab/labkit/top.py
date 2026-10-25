@@ -247,6 +247,10 @@ class Dashboard:
                     prefix = f"  {location} {row['name']}" + (" PAUSED" if paused_info(row) else
                                                                " FROZEN" if frozen_info(row) else "")
                     lines.append(f'{prefix[:max(10, width - len(label) - 1)]} {label}')
+                spec = json.loads(row['spec'])
+                if spec.get('meta', {}).get('timing_for') and row['state'] in ('pending', 'running'):
+                    lines.append(f"    timing phase {row['state']}; exclusive; {spec['timeout_h'] * 60:g} min cap"
+                                 + (f"; {row['reason']}" if row['reason'] else ''))
         incoming = self.paths.state / 'incoming'
         for spec in sorted(incoming.glob('*.json')):
             lines.append(f'{spec.stem} spooled (waiting for labd) progress ? ETA ?')

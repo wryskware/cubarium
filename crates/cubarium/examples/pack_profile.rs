@@ -46,6 +46,7 @@ use cubarium_voxel_flora::Flora;
 use cubarium_voxel_sim::Sim;
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut config = PathBuf::from("config/desktop/terrarium.toml");
     let mut set: Vec<String> = Vec::new();
     let mut state: Option<PathBuf> = None;

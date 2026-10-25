@@ -91,6 +91,7 @@ fn note(sim: &Sim, tick: u64, ev: &mut Events) {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut out, mut preset, mut seed, mut introduce) = (None, "small".to_string(), 1u64, 3usize);
     let (mut px, mut scale, mut search_min, mut lead_s, mut tail_s) = (8u32, 2u32, 90u64, 20.0f64, 20.0f64);
     let mut args = std::env::args().skip(1);

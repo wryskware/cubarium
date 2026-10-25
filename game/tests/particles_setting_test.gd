@@ -2,7 +2,7 @@ extends SceneTree
 ## Headless test of the Settings tab's Particle effects (FX-SETTING; mechanisms, no tuned
 ## numbers):
 ##   godot --headless --path game --script res://tests/particles_setting_test.gd
-## With no level stored the page shows the level in force (the config's, Off by default);
+## With no level stored the page shows the level in force (the shell's `current_particle_level`);
 ## moving the slider stores [view] particles and reaches the world view at once; a second
 ## start with that settings file hands the stored level to the world view before anything
 ## is drawn and the page shows it. Prints PASS/FAIL lines, exits 0 only if all passed.
@@ -49,15 +49,18 @@ func run() -> void:
 	none.set_value("view", "zoom_scope", true)
 	none.save(cfg_path)
 	await start()
-	check(main.world_view.particle_level() in ["", "off"], "nothing stored: no level is asked of the renderer (%s)" % main.world_view.particle_level())
+	check(main.world_view.particles == "", "nothing stored: no level is asked of the renderer (%s asked)" % main.world_view.particles)
 	var page = await open_page()
-	check(page.visible and page.particle_level == "off", "the page shows the level in force: %s" % page.particle_level)
-	page.choose_particles("medium")
+	var in_force: String = main.current_particle_level()
+	check(page.visible and page.particle_level == in_force, "the page shows the level in force: %s (in force %s)" % [page.particle_level, in_force])
+	# A level other than the one in force, so moving the slider is a change.
+	var pick := "low" if in_force != "low" else "medium"
+	page.choose_particles(pick)
 	await frames(1)
-	check(main.world_view.particle_level() == "medium", "Medium reaches the world view at once: %s" % main.world_view.particle_level())
+	check(main.world_view.particle_level() == pick, "%s reaches the world view at once: %s" % [pick, main.world_view.particle_level()])
 	var reread := ConfigFile.new()
 	reread.load(cfg_path)
-	check(reread.get_value("view", "particles", "") == "medium", "Medium is stored under [view]: %s" % reread.get_value("view", "particles", ""))
+	check(reread.get_value("view", "particles", "") == pick, "%s is stored under [view]: %s" % [pick, reread.get_value("view", "particles", "")])
 	check(reread.get_value("view", "zoom_scope", null) == true, "the other [view] settings stay")
 	page.choose_particles("high")
 	await frames(1)

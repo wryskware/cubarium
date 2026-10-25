@@ -142,6 +142,7 @@ fn arm(out: &mut Out, sink: &VoxelGpuSink, cut: &SkyCut, p: &mut dyn Draw, name:
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 6 {
         bail!("sky_cut_check OUT CONFIG WORLD FX FY FZ");

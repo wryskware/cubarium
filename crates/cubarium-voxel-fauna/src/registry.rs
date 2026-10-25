@@ -864,6 +864,17 @@ fn knob_rows() -> Vec<Row> {
         s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
         s("landing.party", "colonists", pos, "LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3)"),
         s("landing.provisions_days", "world days", nonneg, "LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep"),
+        s("stations.rack_keep_days", "world days per colonist", nonneg, "STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist"),
+        s("stations.posts_per_level", "posts", pos, "STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many)"),
+        s("stations.rack_cells", "cells", nonneg, "STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once)"),
+        s("landing.ready.reach_m", "m", nonneg, "SUMMON-READY: food within this horizontal distance of a landing site counts as in reach"),
+        s("landing.ready.days", "world days", nonneg, "SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock"),
+        s("landing.ready.prey_take", "fraction", fraction, "SUMMON-READY: share of the standing huntable meat in reach (not carcasses) the party counts on"),
+        s("landing.ready.prey_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from prey"),
+        s("landing.ready.fruit_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days)"),
+        s("landing.ready.site_step_m", "m", pos, "SUMMON-READY: spacing of the candidate landing sites the check weighs over dry land"),
+        s("landing.ready.pack_clear_m", "m", nonneg, "SUMMON-2: a candidate landing site within this of a pack's den or any pack member (the Veilhound) is no landing site; interim from the Veilhound's pack.territory_radius_m"),
+        s("landing.ready.prey_min_body_share", "fraction", nonneg, "SUMMON-2: prey a colonist can hunt has a body at least this share of the colonist's adult body_max; flyers never count"),
     ]);
     // `fauna.settlement.orders.*` (ORDERS-SIM-A): orders are offers, laid by drones. Interim.
     rows.extend([

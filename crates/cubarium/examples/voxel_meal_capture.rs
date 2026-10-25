@@ -58,6 +58,7 @@ fn world() -> World {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut px = 12u32;
     let mut lit = false;

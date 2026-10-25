@@ -172,6 +172,7 @@ fn pair(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, v
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("rtx_app_capture OUT CONFIG SAVE [W H] [ticks=N]");

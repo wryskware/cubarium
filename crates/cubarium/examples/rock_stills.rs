@@ -56,6 +56,7 @@ fn shoot(sink: &mut VoxelGpuSink, sim: &Sim, out: &Path, minute: u64) -> Result<
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 5 {
         bail!("rock_stills OUT CONFIG SEED PX MINUTES [THREADS]");

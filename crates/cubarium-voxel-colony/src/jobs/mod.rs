@@ -25,6 +25,7 @@ pub mod fell;
 pub mod gather;
 pub mod haul;
 pub mod hunt;
+pub mod kit;
 pub mod sleep;
 
 use bevy_ecs::prelude::Component;
@@ -58,10 +59,12 @@ pub enum JobKind {
     Hunt,
     Butcher,
     Craft,
+    /// STATIONS-A: take a station post's kit, or put it back (`crate::stations`).
+    Kit,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 12] = [
+    pub const ALL: [JobKind; 13] = [
         JobKind::Idle,
         JobKind::WalkTo,
         JobKind::Haul,
@@ -74,6 +77,7 @@ impl JobKind {
         JobKind::Hunt,
         JobKind::Butcher,
         JobKind::Craft,
+        JobKind::Kit,
     ];
 
     pub fn name(self) -> &'static str {
@@ -90,6 +94,7 @@ impl JobKind {
             JobKind::Hunt => "hunt",
             JobKind::Butcher => "butcher",
             JobKind::Craft => "craft",
+            JobKind::Kit => "kit",
         }
     }
 
@@ -107,6 +112,7 @@ impl JobKind {
             JobKind::Hunt => hunt::READY,
             JobKind::Butcher => butcher::READY,
             JobKind::Craft => craft::READY,
+            JobKind::Kit => kit::READY,
         }
     }
 }
@@ -169,6 +175,8 @@ pub enum Dest {
     Shelter(u64),
     /// A column's centre (the walk probe).
     Column { x: u32, z: u32 },
+    /// STATIONS-A: a station (its kit's errand).
+    Station(u64),
 }
 
 /// A fleeing colonist's yield (§2.5.2): since when, and whether its reservations went.
@@ -332,6 +340,7 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
         JobKind::Hunt => hunt::goal(f, me),
         JobKind::Butcher => butcher::goal(f, me),
         JobKind::Craft => craft::goal(f, me),
+        JobKind::Kit => kit::goal(f, me),
     }
 }
 
@@ -373,6 +382,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         JobKind::Hunt => hunt::plan(f, me, body, out),
         JobKind::Butcher => butcher::plan(f, me, body, out),
         JobKind::Craft => craft::plan(f, me, body, out),
+        JobKind::Kit => kit::plan(f, me, body, out),
     }
 }
 

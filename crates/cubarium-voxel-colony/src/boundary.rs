@@ -31,6 +31,7 @@ use crate::needs;
 use crate::ops::{ColonyRequests, OpId, Request};
 use crate::route::{Goal, RouteCache, RouteEpoch, Travel};
 use crate::stock::StockId;
+use crate::stations::{Practice, Trade};
 use crate::{Carry, Colonist, ColonyPass, ColonyState, ColonyTimes, Needs, Wary};
 
 /// **The colony boundary's reads and writes**: the colonists' colony components and the colony's
@@ -38,7 +39,7 @@ use crate::{Carry, Colonist, ColonyPass, ColonyState, ColonyTimes, Needs, Wary};
 /// [`FaunaParam`] it is handed), so a system may take it beside [`FaunaParam`].
 #[derive(SystemParam)]
 pub struct ColonyParam<'w, 's> {
-    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs, &'static mut Wary), With<Colonist>>,
+    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs, &'static mut Wary, &'static mut Practice), With<Colonist>>,
     state: ResMut<'w, ColonyState>,
     requests: ResMut<'w, ColonyRequests>,
     routes: ResMut<'w, RouteCache>,
@@ -90,6 +91,10 @@ pub(crate) enum Out {
     Cancel(OpId),
     /// Its body's sleep cover changes to this (WALL-MATERIALS comfort, [`crate::wear::cover`]).
     Cover(f64),
+    /// STATIONS-A: take (`take`) or put back station `station`'s post `post`'s kit.
+    Kit { station: u64, post: usize, take: bool },
+    /// STATIONS-A: one more of this trade's work done (a kill handed on, a cut taken).
+    Practice(Trade),
 }
 
 /// One colonist as the boundary found it.
@@ -103,6 +108,8 @@ pub(crate) struct Seat {
     pub fleeing: bool,
     /// FLEE-SITE: the places it fled from, as this boundary's step 1 noted them.
     pub wary: Wary,
+    /// STATIONS-A: its practice in each trade.
+    pub practice: Practice,
 }
 
 /// **What every pass of the boundary reads**: the frozen bodies, the world and plants as the
@@ -120,6 +127,8 @@ pub(crate) struct Ctx<'a> {
     /// Where in the day it is (the animals' horizon clock; noon with the day clock off): what
     /// the sleep job reads (J-GATHER).
     pub horizon: cubarium_voxel_fauna::Horizon,
+    /// STATIONS-A: seconds in a world day (the day clock's), what a station's dial counts in.
+    pub day_s: f64,
 }
 
 /// **What a colonist's plan reads**: the context, the colony's state and the prepared routes.
@@ -252,12 +261,12 @@ impl ColonyParam<'_, '_> {
         let raw: Vec<_> = self
             .colonists
             .iter()
-            .map(|(e, id, job, carry, _, wary)| (id.0, e, *job, carry.clone(), wary.clone()))
+            .map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice))
             .collect();
         let seats: Vec<Seat> = {
             let view = fauna.ext_view();
             raw.into_iter()
-                .filter_map(|(id, entity, job, carry, wary)| {
+                .filter_map(|(id, entity, job, carry, wary, practice)| {
                     let body = *view.body(id)?;
                     Some(Seat {
                         id,
@@ -267,6 +276,7 @@ impl ColonyParam<'_, '_> {
                         body,
                         fleeing: view.fleeing(id),
                         wary,
+                        practice,
                     })
                 })
                 .collect()
@@ -304,6 +314,7 @@ impl ColonyParam<'_, '_> {
             voxel_m,
             wrap,
             horizon,
+            day_s: wc.day.day_s(),
         };
         let frozen = Frozen {
             cx: &cx,
@@ -335,7 +346,7 @@ impl ColonyParam<'_, '_> {
         let pass = &mut *self.pass;
         *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, orphans_on_load: pass.orphans_on_load, ..ColonyPass::default() };
         self.routes.begin();
-        let raw: Vec<(u64, Entity, Job, Carry, Wary)> = self.colonists.iter().map(|(e, id, job, carry, _, wary)| (id.0, e, *job, carry.clone(), wary.clone())).collect();
+        let raw: Vec<(u64, Entity, Job, Carry, Wary, Practice)> = self.colonists.iter().map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice)).collect();
         pass.colonists = raw.len() as u32;
         if raw.is_empty() && self.state.designations.list.is_empty() {
             return;
@@ -351,9 +362,9 @@ impl ColonyParam<'_, '_> {
             let view = fauna.ext_view();
             let mut seats: Vec<Seat> = raw
                 .into_iter()
-                .filter_map(|(id, entity, job, carry, wary)| {
+                .filter_map(|(id, entity, job, carry, wary, practice)| {
                     let body = *view.body(id)?;
-                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id), wary })
+                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id), wary, practice })
                 })
                 .collect();
             seats.sort_unstable_by_key(|s| s.id);
@@ -365,7 +376,7 @@ impl ColonyParam<'_, '_> {
         {
             let view = fauna.ext_view();
             for s in &mut seats {
-                if let Ok((_, _, _, _, mut n, mut w)) = self.colonists.get_mut(s.entity) {
+                if let Ok((_, _, _, _, mut n, mut w, _)) = self.colonists.get_mut(s.entity) {
                     *n = needs::of(&s.body, &config, s.fleeing);
                     s.wary.note(view.flight(s.id), tick, memory);
                     if *w != s.wary {
@@ -379,7 +390,9 @@ impl ColonyParam<'_, '_> {
         let work = !self.state.items.0.is_empty()
             || self.state.designations.list.iter().any(|d| d.offered(tick))
             || jobs::eat::needs_work(&self.state)
-            || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick);
+            || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick)
+            // STATIONS-A: a station may hand an idle colonist its post's work.
+            || !self.state.stations.0.is_empty();
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -395,7 +408,7 @@ impl ColonyParam<'_, '_> {
         } else {
             cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
         };
-        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon };
+        let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon, day_s: wc.day.day_s() };
         // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
         // designations), then the assignment pass.
         let people = seats.iter().find_map(|s| s.body.founder);
@@ -451,7 +464,7 @@ impl ColonyParam<'_, '_> {
                 if lane.body(seat.id).is_none() {
                     continue;
                 }
-                let Ok((_, _, mut job, mut carry, _, _)) = colonists.get_mut(seat.entity) else { continue };
+                let Ok((_, _, mut job, mut carry, _, _, mut practice)) = colonists.get_mut(seat.entity) else { continue };
                 // ORDERS-SIM-A: the order this colonist works as the boundary found it.
                 let order = seat.job.designation;
                 // The assignment's job (the seat's, if it changed).
@@ -620,6 +633,19 @@ impl ColonyParam<'_, '_> {
                         }
                         Out::Cover(saving) => {
                             lane.cover(seat.id, saving);
+                        }
+                        Out::Kit { station, post, take } => {
+                            crate::stations::move_kit(state, station, post, seat.id, take);
+                        }
+                        Out::Practice(trade) => {
+                            practice.grow(trade);
+                            // A kill on a hunt its station made is in that station's books.
+                            if trade == Trade::Hunt
+                                && let Some(st) = job.designation.and_then(|d| state.designations.get(d)).and_then(|d| d.station)
+                                && let Some(st) = state.stations.get_mut(st)
+                            {
+                                st.tally.kills += 1;
+                            }
                         }
                     }
                 }

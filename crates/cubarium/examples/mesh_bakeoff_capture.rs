@@ -280,6 +280,7 @@ fn digs(run: &mut Run, vol: &VoxelGpuSink, mesh: &mut MeshCore, x: i32, z: i32, 
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("mesh_bakeoff_capture OUT CONFIG WORLD study|scale|orbit [ORBIT_FRAMES]");

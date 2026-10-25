@@ -15,6 +15,11 @@
 //!   (`store_organic`, `store_cells`, `store_m3`). They build no cell (their look is MARKS' interim box), so a placed one is
 //!   complete at once and a store takes lots from then on.
 //!
+//! - **The hunter's rack** (STATIONS-A, `crate::stations`): the colonist stands on its origin
+//!   face; `stations.rack_cells` timber cells stack one cell behind it (high z), each costing a
+//!   timber wall cell's wood. Its look is Wrysk's: the block is an interim stand-in. With no
+//!   cell to build (the knob 0, or the cells already solid) it is complete at once.
+//!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
 
@@ -123,6 +128,21 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
     match kind {
         BuildingKind::Store => at = footprint(k.store_x.max(1), k.store_z.max(1)),
         BuildingKind::Workbench => at = footprint(k.bench_x.max(1), k.bench_z.max(1)),
+        BuildingKind::HuntersRack => {
+            at = footprint(1, 1);
+            let timber = WallMaterial::Timber;
+            let mut costs = WallCosts { stock: timber.stock(), per_cell: wall_cost(&k, timber, v), sum: 0.0 };
+            if let Some(z) = topo.z(i64::from(origin[2]) + 1) {
+                for dy in 1..=config.settlement.stations.rack_cells {
+                    let y = origin[1] + dy;
+                    if y >= wc.height || view.material_at(i64::from(origin[0]), y, z).is_solid() {
+                        continue;
+                    }
+                    let cost = BuildCost { stock: timber.stock(), qty: costs.next() };
+                    cells.push(SiteCell::new([origin[0], y, z], timber.material(), need(cost)));
+                }
+            }
+        }
         BuildingKind::Shelter => {
             let s = k.shelter;
             let (ox, oz) = (s.inner_x.max(1) + 2, s.inner_z.max(1) + 2);
@@ -189,6 +209,8 @@ pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
         state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity: knobs.store_organic, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
     state.buildings.0.push(b);
+    // STATIONS-A: a station's building gets its station.
+    crate::stations::found(&mut state, id, bp.kind, &knobs);
     if !complete {
         for _ in 0..crews {
             let d = state.ids.take();

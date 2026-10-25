@@ -157,6 +157,7 @@ impl Run {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut config, mut present, mut seed, mut ticks, mut threads, mut out) = (
         PathBuf::from("config/desktop/terrarium-512.toml"),
         PathBuf::from("config/desktop/terrarium.toml"),

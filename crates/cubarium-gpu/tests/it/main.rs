@@ -2,6 +2,8 @@
 
 mod fine_pose_contract;
 mod golden;
+mod live_style_contract;
+mod live_warm_contract;
 mod shader_inline;
 mod window_present;
 

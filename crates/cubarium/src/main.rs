@@ -7,6 +7,7 @@ use clap::Parser;
 use cubarium::cli::Cli;
 
 fn main() -> ExitCode {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let cli = Cli::parse();
     match cubarium::run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,

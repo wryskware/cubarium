@@ -37,6 +37,11 @@ const LINES := {
 	"lost_stroke": "I never heard back about that {kind} stroke: {why}. If it took, its marks will show.",
 	"lost_ask": "I never heard what can be done there: {why}. Try again.",
 	"lost_edit": "I never heard back about that change: {why}. If it took, it will show.",
+	# STATIONS-A: a station's post (the hunter's rack's: keep the stores in meat).
+	"post_open": "The {kind} is short of meat. Its post is open.",
+	"post_taken": "{who} took the {kind} post: {why}.",
+	"post_left": "{who} left the {kind} post: {why}.",
+	"post_closed": "The {kind} has meat enough. I closed its post.",
 }
 
 ## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).
@@ -74,11 +79,29 @@ const REASONS := {
 		"no_reply": "no answer came within a minute",
 		"unknown": "the answer went missing",
 	},
+	"post_taken": {
+		"only": "nobody else was free",
+		"kit": "they still had its kit",
+		"practice": "they have the most practice",
+		"fighting": "they're the strongest of those free",
+		"temperament": "they're the boldest of those free",
+		"order": "they were first of equals",
+	},
+	"post_left": {
+		"ate": "went to eat",
+		"slept": "went to sleep",
+		"gone": "they're gone",
+	},
 	"not_delivered": {
 		"en_route": "the drone is still flying",
 		"no_drone_origin": "there's nowhere to send a drone from",
 		"no_place": "there's nowhere to lay it",
 	},
+}
+
+## How a line names a station's kind (STATIONS-A); other kinds read as they are.
+const KINDS := {
+	"hunters_rack": "hunter's rack",
 }
 
 ## Short hints at the cursor.
@@ -145,6 +168,7 @@ const HUD := {
 	"dev_box_off": "Box off",
 	"dev_spawn": "Spawn 6 colonists here",
 	"dev_instant": "Instant delivery",
+	"rack": "Hunter's rack",
 }
 
 
@@ -174,7 +198,7 @@ static func line(e: Dictionary) -> String:
 	var colonist := int(e.get("colonist", -1))
 	return template.format({
 		"who": who(colonist) if colonist >= 0 else "Someone",
-		"kind": str(e.get("kind", "")),
+		"kind": KINDS.get(str(e.get("kind", "")), str(e.get("kind", ""))),
 		"verb": verb_ing(str(e.get("kind", ""))),
 		"why": reason(_reason_table(key), str(e.get("reason", ""))),
 		"count": int(e.get("count", 0)),

@@ -1968,7 +1968,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.litter_energy_cap` | 2.0 | energy per org-unit | [0, inf) |  | C | placeholder | retained energy cap per unit of litter |
 | `flora.fell_wood_fraction` | 0.8 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: wood carried to the colony |
 | `flora.fell_dead_wood_fraction` | 0.2 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: stump left as dead wood; together with fell_wood_fraction at most one |
-| `flora.spoil_seeds` | "vanish" | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
+| `flora.spoil_seeds` | "ride" | ride / rot / vanish | (-inf, inf) |  | - | placeholder | seed banks returned with colony spoil: sprout, become litter, or leave the world |
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
 | `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | the plant clock: one plant step per this many world ticks |
@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (5998 rows)
+**`fauna.*`** (6009 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7761,6 +7761,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.landing.party` | 3 | colonists | (0, inf) |  | N | placeholder | LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3) |
 | `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
+| `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
+| `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
+| `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
+| `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
+| `fauna.settlement.landing.ready.days` | 3.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
+| `fauna.settlement.landing.ready.prey_take` | 0.25 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: share of the standing huntable meat in reach (not carcasses) the party counts on |
+| `fauna.settlement.landing.ready.prey_share` | 0.5 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from prey |
+| `fauna.settlement.landing.ready.fruit_share` | 0.05 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days) |
+| `fauna.settlement.landing.ready.site_step_m` | 4.0 | m | (0, inf) |  | N | placeholder | SUMMON-READY: spacing of the candidate landing sites the check weighs over dry land |
+| `fauna.settlement.landing.ready.pack_clear_m` | 10.0 | m | [0, inf) |  | N | placeholder | SUMMON-2: a candidate landing site within this of a pack's den or any pack member (the Veilhound) is no landing site; interim from the Veilhound's pack.territory_radius_m |
+| `fauna.settlement.landing.ready.prey_min_body_share` | 0.1 | fraction | [0, inf) |  | N | placeholder | SUMMON-2: prey a colonist can hunt has a body at least this share of the colonist's adult body_max; flyers never count |
 | `fauna.settlement.orders.levels` | 5 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: how many priority dot levels an order has (dots run 1..=levels) |
 | `fauna.settlement.orders.normal` | 3 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: the dots a new order gets unless set (normal), within 1..=levels |
 | `fauna.settlement.orders.allow_per_dot` | 0.25 | burden 0..1 per dot | [0, inf) |  | N | placeholder | ORDERS-SIM-A: each dot above normal adds this to every allowance (below normal takes it off) |
@@ -8116,7 +8127,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.walk_min_bl_s` | 0.05 | body lengths/s | [0, inf) | drawn ground speed above which a rigged animal walks |
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
-| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin) |
+| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 

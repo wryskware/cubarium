@@ -131,6 +131,7 @@ static func diff(prev: Dictionary, curr: Dictionary, cancelled := {}) -> Array:
 			out.append(_entry("cancelled", p))
 		elif str(p.get("status", "")) != "done":
 			out.append(_entry("done", p))
+	_stations(prev, curr, out)
 	for e in out:
 		if e["colonist"] >= 0 and where.has(e["colonist"]) and e["key"] in ["taken", INTERRUPTED, REFUSED]:
 			e["colonist_at"] = where[e["colonist"]]
@@ -231,6 +232,44 @@ static func _changes(p: Dictionary, d: Dictionary, out: Array) -> void:
 			out.append(e)
 	if str(d.get("status", "")) == "done" and str(p.get("status", "")) != "done":
 		out.append(_entry("done", d))
+
+
+## STATIONS-A: each station's post lines between replies: who left it and why (a closing says
+## itself), its opening, who took it and why, its closing. Station order, posts in order.
+static func _stations(prev: Dictionary, curr: Dictionary, out: Array) -> void:
+	var before := _by_id(prev.get("stations", []))
+	var now := _by_id(curr.get("stations", []))
+	var ids := now.keys()
+	ids.sort()
+	for id in ids:
+		var s: Dictionary = now[id]
+		var p: Dictionary = before.get(id, {})
+		var was_open := bool(p.get("open", false))
+		var is_open := bool(s.get("open", false))
+		var posts: Array = s.get("posts", []) if s.get("posts") is Array else []
+		var had: Array = p.get("posts", []) if p.get("posts") is Array else []
+		var pairs := []
+		for i in posts.size():
+			var o = had[i] if i < had.size() else {}
+			pairs.append([posts[i] if posts[i] is Dictionary else {}, o if o is Dictionary else {}])
+		for q in pairs:
+			var h = q[0].get("holder")
+			var ph = q[1].get("holder")
+			if ph != null and h != ph and q[0].get("left_by") == ph and str(q[0].get("left_why", "")) != "closed":
+				out.append(_station_entry("post_left", s, int(ph), str(q[0].get("left_why", ""))))
+		if is_open and not was_open:
+			out.append(_station_entry("post_open", s, -1, ""))
+		for q in pairs:
+			var h = q[0].get("holder")
+			if h != null and h != q[1].get("holder"):
+				out.append(_station_entry("post_taken", s, int(h), str(q[0].get("taken_why", ""))))
+		if was_open and not is_open:
+			out.append(_station_entry("post_closed", s, -1, ""))
+
+
+static func _station_entry(key: String, s: Dictionary, colonist: int, reason: String) -> Dictionary:
+	return {"key": key, "reason": reason, "kind": str(s.get("kind", "")), "designation": -1,
+		"colonist": colonist, "count": 0, "place": s.get("at"), "eta_s": 0.0}
 
 
 static func _entry(key: String, d: Dictionary) -> Dictionary:

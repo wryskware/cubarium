@@ -4,7 +4,7 @@
 //! SESSION-COLONY's Rust test read the same shapes.
 //!
 //! - `edit_*.json`: one `{"colony": …}` edit each (a drag box across the seam, an elevated face,
-//!   a one-cell click, a slice, a blueprint on a side face, cancel, spawn, unlock);
+//!   a one-cell click, a slice, a blueprint on a side face, cancel, spawn, summon, unlock);
 //! - `drags.json`: each drag fixture's inputs — the world's width, depth and whether z wraps
 //!   (a torus), the two picked cells, the layer and face — and the edit file it must yield
 //!   ([`BoxSel::from_corners`]); drags across the x seam on a ring, and across the z seam and
@@ -125,6 +125,7 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0], wall: None } })?;
     write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
     write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: Some(6) } })?;
+    write(&dir, "edit_summon.json", &EditEnvelope { colony: ColonyEdit::Summon {} })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
     // ORDERS-SIM-A: a drag with dots set, and the wheel on an order.
     write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 1] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;
@@ -223,6 +224,7 @@ fn main() -> anyhow::Result<()> {
         }],
         loose: vec![StockRow { id: 64, item: Item::Spoil, items: 0.375 }],
         backlog: Backlog { ops: 3, next_flush_tick: 72_020 },
+        stations: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;

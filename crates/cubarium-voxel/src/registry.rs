@@ -913,9 +913,24 @@ pub enum FineAnimalDraw {
     /// Bending voxels: the rest model's voxels moved by their bones' blend (FINE-RIG Arm SKIN).
     #[default]
     Skin,
-    /// The skinned mesh voxelised every frame (FINE-RIG Arm LIVE). Not in the app yet: drawn
-    /// as `Skin`, with a log line.
+    /// The skinned mesh voxelised every frame (FINE-RIG Arm LIVE).
     Live,
+}
+
+impl FineAnimalDraw {
+    pub fn name(self) -> &'static str {
+        match self {
+            FineAnimalDraw::Skin => "skin",
+            FineAnimalDraw::Live => "live",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<FineAnimalDraw> {
+        match name {
+            "skin" => Some(FineAnimalDraw::Skin),
+            "live" => Some(FineAnimalDraw::Live),
+            _ => None,
+        }
+    }
 }
 
 /// The frame height the detail's pixels are counted at.
@@ -992,7 +1007,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "the rigged model's finest voxels along a world voxel's edge (a power of two)"),
-        Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin)"),
+        Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
         Row::new("render.fine.speed_smooth_s", "s", Range::positive(), "the drawn ground speed's smoothing time before walking is decided"),

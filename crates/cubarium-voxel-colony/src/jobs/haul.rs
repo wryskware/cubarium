@@ -53,6 +53,7 @@ pub(crate) fn dest_goal(f: &Frozen<'_>, dest: Dest) -> Option<Goal> {
         Dest::Blueprint { cell: c, .. } | Dest::Dump(c) => Some(Goal { key: GoalKey::Cell(c), at: cell(c), reach_m: reach }),
         Dest::Shelter(b) => f.state.buildings.get(b).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
         Dest::Column { x, z } => Some(Goal::column(x, z, f)),
+        Dest::Station(st) => f.state.stations.get(st).and_then(|st| f.state.buildings.get(st.building)).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
     }
 }
 
@@ -138,7 +139,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         Dest::Store(store) => Request::StoreIn { store },
                         Dest::Blueprint { building, cell } => Request::Supply { blueprint: building, cell },
                         Dest::Dump(cell) => Request::Dump { cell },
-                        Dest::Shelter(_) | Dest::Column { .. } => Request::SetDown,
+                        Dest::Shelter(_) | Dest::Column { .. } | Dest::Station(_) => Request::SetDown,
                     };
                     out.push(Out::Job(job.at(Phase::Await, f.tick)));
                     out.push(Out::Request(request));

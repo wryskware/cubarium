@@ -71,6 +71,25 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   carrion... like they shouldnt be eating rotting food... most meat that they eat should really be from hunting (or
   livestock later on)". This narrows the 10-22 food call above: colonists butcher their own kills, and scavenging
   carcasses they didn't kill stops being a meat source.
+- **Colonists weigh the odds of a job, not a fixed danger (2026-10-25, direction).** Asked whether a
+  Veilhound hunt should stay possible only at top priority with shy colonists refusing, Wrysk: "veilhound hunting
+  will depend on whether colonists can build and have weapons they can equip. stronger weapons make them more
+  confident (maybe generally, but i think i mean like they should have a sense of how likely they are to be able to
+  do a job vs its safety, etc. a strong weapon tips those odds, so it doesnt ahve to make them more bold, it just
+  changes the calculus they use to make the decision.) also like your suggestion, danger falls when multiple go. for
+  the same mechanism as i just mentioned, not something hard coded like if hunting groups then ++decide." So a
+  colonist estimates its chance of doing the job against its safety; a weapon it carries and the others going with
+  it change that estimate (temperament still sets how much risk it accepts). No "predator quarry = danger 1" or
+  group bonus written in as a rule. Until weapons and crafting exist, unarmed odds against a Veilhound stay bad.
+- **Seeds on dug ground ride with the spoil, Q6 (2026-10-25).** Offered ride (they join the dump site's seed bank
+  and may sprout there), rot (they become litter) or vanish (they leave the world, the old default), Wrysk: "i
+  mean if its cheap they can ride along." It is cheap: the dug parcel already carries the seed banks, and a dump
+  merges them into the site's bank once. `flora.spoil_seeds` defaults to ride.
+- **Ore mining conserves mass too (2026-10-25, direction for later).** Told that digging and building conserve
+  mass, Wrysk: "so when we do mining for ores and stuff, i want to preserve mass too. in order for those numbers to
+  work, we can have ore deposits that are unnaturally rich compared to anything natural." So a mined ore cell
+  yields only what its deposit holds, booked like any dug cell; richness is a knob, set beyond natural grades on
+  purpose. Ores come later, with the tech tree (roadmap P3).
 - **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
   three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
   builds tonight. This plan treats them as three map types, one per world (each asteroid is its own

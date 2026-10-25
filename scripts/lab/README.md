@@ -98,6 +98,51 @@ The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd 
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
 refusal (see `lab events`).
 
+Use **exclusive only for measuring; long work shares**. When a ready GPU task has
+waited behind an exclusive task whose process tree averages under 10% SM for ten
+minutes, its waiting reason and `lab status` identify the holder and average. This
+is visibility only: labd never demotes or preempts a task for low GPU use. The
+guard samples process SM with bounded `nvidia-smi pmon` calls every 30 seconds,
+only on a local device with an exclusive holder and a ready waiter. Other apps'
+GPU use is excluded. Unsupported/failed samples reset the observation window;
+daemon restart starts a fresh window.
+
+### Separate shared work from exclusive timing
+
+A `command` job can supply `timing`, a nonempty argv executed after successful
+`argv`. It requires `gpu = true` or `"5090"` and a positive finite `vram_gb` peak.
+Optional `prebuild` runs CPU-only first, then `argv` always shares the GPU (even
+if `gpu_share` is omitted or false), then `<task>-timing` waits for exclusive use
+of the same GPU on the same host. Waiting phases hold no resources. Existing
+priority/FIFO admission applies, including draining shared tasks before timing.
+
+`timing_max_min` is a positive finite minute cap, default 15, starting when timing
+launches; a smaller `timeout_h` or quick-task cap still applies. Exceeding the cap
+kills the timing task with an explicit timing reason. Systemd also enforces the
+cap while labd is down. Pause/resume follows ordinary task timeout semantics
+(systemd's wall-time cap keeps counting while paused); cancel and restart recovery
+use the timing task's persisted unit and result, without repeating completed work.
+`lab status`, `lab gpu status` and `lab top` label the timing phase and cap.
+
+`timing` supports the same placeholders, binary and staged files as `argv`.
+Both GPU phases share `{out}` and `cwd`, so timing can measure the work's outputs;
+timing logs go to `{job}/<task>-timing/`. `done_marker` and produced artifacts are
+checked/published only after timing; `fail_marker` still applies to both GPU
+phases. Liveness and `resume_argv` apply to the work phase. Prebuild keeps its own
+`{out}` as described below. Specs without `timing` keep their existing behavior.
+
+```json
+{
+  "kind": "command", "gpu": "5090", "vram_gb": 4,
+  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "threads": 4, "mem_gb": 8,
+  "prebuild": ["cargo", "build", "--release", "--example", "my_probe"],
+  "argv": ["target/release/examples/my_probe", "prepare", "{out}"],
+  "timing": ["target/release/examples/my_probe", "measure", "{out}"],
+  "timing_max_min": 5, "done_marker": "DONE"
+}
+```
+
 ### Build before reserving the GPU
 
 For a `command` job, move CPU-only compilation into the optional `prebuild` argv.

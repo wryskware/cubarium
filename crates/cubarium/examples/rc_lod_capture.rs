@@ -229,6 +229,7 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("rc_lod_capture OUT CONFIG SAVE wide|w512 [W H]");
@@ -285,7 +286,6 @@ fn main() -> Result<()> {
     let mut core = {
         let cells = sink.cells();
         let (gpu, renderer) = sink.renderer_parts();
-        // Mutated only with the hardware sun (the workspace check builds without it).
         #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
         let mut core = RenderCore::new(gpu, renderer)?;
         #[cfg(feature = "rtx")]

@@ -80,6 +80,10 @@ pub enum ColonyEdit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         n: Option<u32>,
     },
+    /// SUMMON-READY: land the landing party (`fauna.settlement.landing.party`), with its store
+    /// and provisions, at the site the readiness check (`crate::readiness`) judged best;
+    /// refused, with the check's words, while the world is not ready.
+    Summon {},
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
 }
@@ -389,6 +393,41 @@ pub struct OrderLevels {
     pub normal: u8,
 }
 
+/// **STATIONS-A: one station in `query("colony")`**: its building and place, whether its need is
+/// unmet (its posts open), its dial and what the stores hold against it (organic units of meat),
+/// and its posts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StationRow {
+    pub id: u64,
+    /// Its kind's name (`hunters_rack`).
+    pub kind: String,
+    pub building: u64,
+    pub level: u32,
+    /// Its building's origin face, metres.
+    pub at: [f64; 3],
+    /// Its building is built.
+    pub built: bool,
+    pub open: bool,
+    /// The dial, organic units of meat, and the meat the stores hold.
+    pub keep: f64,
+    pub meat: f64,
+    pub posts: Vec<PostRow>,
+}
+
+/// One post of a [`StationRow`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PostRow {
+    pub holder: Option<u64>,
+    /// The colonist holding its kit (none: on the rack).
+    pub kit: Option<u64>,
+    /// Who last took it and why (`PickWhy`'s name).
+    pub taken_by: Option<u64>,
+    pub taken_why: Option<String>,
+    /// Who last left it and why (`LeftWhy`'s name).
+    pub left_by: Option<u64>,
+    pub left_why: Option<String>,
+}
+
 /// **`query("colony")`'s reply.**
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColonyReply {
@@ -398,6 +437,49 @@ pub struct ColonyReply {
     pub stores: Vec<StoreRow>,
     pub loose: Vec<StockRow>,
     pub backlog: Backlog,
+    /// STATIONS-A: the stations (none: an older reply).
+    #[serde(default)]
+    pub stations: Vec<StationRow>,
+}
+
+/// **STATIONS-A: the stations' rows** from `state`, with `colonists` standing, a world day of
+/// `day_s` seconds and the voxel edge `voxel_m`.
+pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64) -> Vec<StationRow> {
+    let meat = crate::stations::meat(state);
+    state
+        .stations
+        .0
+        .iter()
+        .map(|s| {
+            let b = state.buildings.get(s.building);
+            StationRow {
+                id: s.id,
+                kind: s.kind.name().into(),
+                building: s.building,
+                level: s.level,
+                at: b.map_or([0.0; 3], |b| b.at(voxel_m)),
+                built: b.is_some_and(|b| b.complete),
+                open: s.open,
+                keep: crate::stations::keep(config, s, colonists, day_s),
+                meat,
+                posts: s
+                    .posts
+                    .iter()
+                    .map(|p| PostRow {
+                        holder: p.holder,
+                        kit: match p.kit {
+                            crate::Kit::Rack => None,
+                            crate::Kit::Held(c) => Some(c),
+                        },
+                        taken_by: p.pick.map(|k| k.by),
+                        taken_why: p.pick.map(|k| k.why.name().into()),
+                        left_by: p.left.map(|l| l.by),
+                        left_why: p.left.map(|l| l.why.name().into()),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 /// **`query("colonist", {id})`'s reply**: the row, its job's fields and its last receipts.

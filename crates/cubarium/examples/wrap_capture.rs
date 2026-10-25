@@ -180,6 +180,7 @@ fn side(name: &'static str, cfg: &VoxelConfig, sim: &Sim, size: (u32, u32), log:
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("wrap_capture OUT CONFIG SAVE [W H]");

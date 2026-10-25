@@ -260,6 +260,7 @@ impl Arena {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let (mut amplitude, mut px, mut scale) = (0.8f64, 8u32, 1u32);
     let (mut gap_m, mut lead_s, mut tail_s, mut max_s) = (15.5f64, 2.0f64, 4.0f64, 20.0f64);

@@ -156,6 +156,7 @@ fn frame(sink: &mut VoxelGpuSink, flight: &mut FreeFlight<u32>, view: &CoreView,
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("dig_path_capture OUT CONFIG SAVE ARM(patch|whole) [W H]");
