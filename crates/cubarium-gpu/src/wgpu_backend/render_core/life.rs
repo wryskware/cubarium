@@ -31,6 +31,11 @@ pub const BIAS: f32 = figures::DEPTH_BIAS;
 /// The block: the view's (`life_block`, 128 bytes), then RC-LOD's row (`LifeCam::lod`).
 const LIFE_BYTES: u64 = 64 + 5 * 16;
 
+// The visibility key reserves 13 low bits for the original texel word, leaving
+// room for every capped cell index + the zero sentinel, including S up to 64.
+const _: () = assert!(plants::MAX_PLANT_CELLS < (1 << (32 - 13)));
+const _: () = assert!(plants::MAX_PX_PER_VOXEL <= 64);
+
 pub(super) const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
@@ -775,7 +780,7 @@ impl LifePipelines {
                     64,
                     (&module, "rcPlantVert", &constants),
                     (&module, "rcPlantVis", &constants),
-                    &[plain(F::Rgba32Uint)],
+                    &[plain(F::Rg32Uint)],
                     true,
                     1,
                 );
@@ -1020,7 +1025,7 @@ impl Life {
         self.serial += 1;
         let aa = self.plant_aa;
         let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
-        let plant_ids = image(gpu, "core plant ids", psize, F::Rgba32Uint, 1);
+        let plant_ids = image(gpu, "core plant ids", psize, F::Rg32Uint, 1);
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
         let occluder = image(gpu, "core occluder", size, F::R32Float, 1);
         let tv = wgpu::BindingResource::TextureView;
@@ -1173,7 +1178,7 @@ impl Life {
                     64,
                     (&pl.module, "rcPlantVert", &constants),
                     (&pl.module, "rcPlantVisCount", &constants),
-                    &[plain(wgpu::TextureFormat::Rgba32Uint)],
+                    &[plain(wgpu::TextureFormat::Rg32Uint)],
                     true,
                     1,
                 ));

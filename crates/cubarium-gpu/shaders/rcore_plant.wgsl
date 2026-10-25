@@ -139,8 +139,15 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     return out;
 }
 
+// VRAM-PLANT-IDS: one word for the instance + original texel bits, one for the
+// unchanged interpolated f32 depth. MAX_PLANT_CELLS = 2^18, including the fine
+// replacement list: inst+1 needs 19 bits. The old texel word needs at most 13
+// bits at MAX_PX_PER_VOXEL = 64 (11 at S=16). Zero remains the empty sample.
+const PLANT_VIS_TEXEL_BITS = 13u;
+const PLANT_VIS_TEXEL_MASK = (1u << PLANT_VIS_TEXEL_BITS) - 1u;
+
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
-fn plantVisOf(in: PlantV, out: ptr<function, vec4<u32>>) -> bool {
+fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let inst = i32(in.vId >> 3u);
     let k = i32(in.vId & 7u);
     let c = cells[inst];
@@ -157,24 +164,25 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec4<u32>>) -> bool {
     let du = clamp(i32(floor(uv.x * f32(S))), 0, S - 1);
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
     if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
-    *out = vec4(u32(inst + 1), u32(k) | (u32(du) << 3u) | (u32(dv) << 7u), bitcast<u32>(in.vDepth), 0u);
+    let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
+    *out = vec2((u32(inst + 1) << PLANT_VIS_TEXEL_BITS) | texel, bitcast<u32>(in.vDepth));
     return true;
 }
 
 @fragment
-fn rcPlantVis(in: PlantV) -> @location(0) vec4<u32> {
+fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
-    var out: vec4<u32>;
+    var out: vec2<u32>;
     if (!plantVisOf(in, &out)) { discard; }
     return out;
 }
 
 // FAR-512: the visibility pass's counting build (`Life::set_counting`), the same samples.
 @fragment
-fn rcPlantVisCount(in: PlantV) -> @location(0) vec4<u32> {
+fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
     plantTally(PL_N_FRAGS, 1u);
-    var out: vec4<u32>;
+    var out: vec2<u32>;
     if (!plantVisOf(in, &out)) { discard; }
     plantTally(PL_N_WRITTEN, 1u);
     return out;
@@ -220,10 +228,11 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
             let s = textureLoad(plantLayer, px * aa + vec2(i, j), 0);
             if (s.x == 0u) { continue; }
             g.samples += 1u;
-            let z = bitcast<f32>(s.z);
+            let z = bitcast<f32>(s.y);
             // The core's own surface in front hides the sample.
             if (z > wz + life.k.y) { g.hidden += 1u; continue; }
-            var key = s.xy;
+            let texel = s.x & PLANT_VIS_TEXEL_MASK;
+            var key = vec2(s.x >> PLANT_VIS_TEXEL_BITS, texel);
             if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < g.m; e++) {
@@ -231,7 +240,7 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
             }
             if (e == g.m) {
                 g.keys[g.m] = key;
-                g.texel[g.m] = s.y;
+                g.texel[g.m] = texel;
                 g.counts[g.m] = 0.0;
                 g.depths[g.m] = z;
                 g.m += 1;

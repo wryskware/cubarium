@@ -785,6 +785,31 @@ fn the_plant_pass_draws_a_resting_cell_in_place_and_nothing_at_grow_in_zero() {
     rig.no_errors();
 }
 
+/// The last allowed cell's visibility key must name the same texels, depth and
+/// colour as cell zero. Unborn padding contributes nothing, including in the
+/// counting pipeline. This exercises the instance+1 carry at the cell cap.
+#[test]
+fn the_plant_visibility_keeps_the_last_cell_and_counting_picture() {
+    let Some(mut rig) = life_rig(true) else { return };
+    let view = down();
+    let still = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, SETTLED, 0);
+    load_plants(&mut rig, &trunks(), vec![still]);
+    let mut core = rig.core();
+    let first = rig.shot(&mut core, &view, life());
+    assert_eq!(kind(over(&view, &first, DRY)), 2, "the fixture draws a plant");
+    let unborn = pack_cell([DRY.0, DRY.1, DRY.2], 0, 0.0, false, 1.0e9, 0);
+    let mut cells = vec![unborn; crate::plants::MAX_PLANT_CELLS];
+    *cells.last_mut().unwrap() = still;
+    load_plants(&mut rig, &trunks(), cells);
+    for counting in [false, true] {
+        core.set_counting(&rig.gpu, counting);
+        let last = rig.shot(&mut core, &view, life());
+        assert!(last.rgba == first.rgba, "counting {counting}: the last cell changes the picture");
+        assert!(last.surface == first.surface, "counting {counting}: the last cell changes the surface or depth");
+    }
+    rig.no_errors();
+}
+
 /// A plant hides an animal under it: three by three dry trunk cells at y 6 over an animal on
 /// the floor, straight down, and no pixel is an animal. With the plant list empty (the walk
 /// still leaves the cells out, so only the plant pass's occluder could hide it) the animal
