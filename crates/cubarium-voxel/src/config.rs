@@ -3,6 +3,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::recipe::Landform;
 
+/// **Which of a world's axes wrap** (WRAP-CORE, Wrysk 2026-10-23: "yeah wrap both ways, go
+/// with A"; `design/wrap-both-ways-plan-2026-10-23.md` §1.1). `[world] topology`.
+///
+/// Set explicitly by the preset (a square preset says `torus`, the strips say nothing), never
+/// inferred from `width == depth`. A save made before this field existed has none and loads
+/// as [`Topology::Ring`], which is what it was; a ring writes no `topology` key at all, so a
+/// ring's config, its save and its `params.toml` are byte for byte what they were before.
+/// An enum rather than a bool so that a bounded world would be one more variant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topology {
+    /// `x` wraps; `z` has a front (`z = 0`) and a back (`z = depth - 1`) no-flow wall: the
+    /// strip, every world before WRAP-CORE.
+    #[default]
+    Ring,
+    /// `x` and `z` wrap: a square world with no edge anywhere.
+    Torus,
+}
+
+impl Topology {
+    /// Whether this is the ring (serde skips it: a ring's config writes no key).
+    pub fn is_ring(&self) -> bool {
+        *self == Topology::Ring
+    }
+
+    /// Whether `z` wraps.
+    pub fn wraps_z(self) -> bool {
+        self == Topology::Torus
+    }
+}
+
+/// The fields of [`Config`] that a config writes only when they are not their default
+/// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
+/// default config's own document lacks them, so they are named to be kept.
+pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
+
+/// The shallowest torus [`Config::validate`] accepts, in voxels of depth. Every `z` walk in
+/// the world goes through [`cubarium_rules::wrap::Wrap`], whose spans are the whole axis once
+/// when a neighbourhood is as wide as the world, so nothing laps itself at any depth; the
+/// floor is so that each column's four neighbours are four different columns (a depth of 2
+/// makes the `-z` and `+z` neighbour one column) and matches the ring's own floor for its
+/// route splice (`cubarium-voxel-fauna`'s `route_splice.rs`, a ring under 4 columns).
+/// A structural bound, not a knob.
+pub const TORUS_MIN_DEPTH: u32 = 4;
+
 /// Everything a world is generated and stepped from. Physical units: metres and
 /// seconds; volumes in cubic metres. Depth is a free choice; the full world is deep.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,10 +57,18 @@ pub struct Config {
     pub width: u32,
     /// Voxels of vertical extent. `y = 0` sits on the impermeable foundation.
     pub height: u32,
-    /// Voxels into the habitat. Front (`z = 0`) and back are no-flow walls.
+    /// Voxels into the habitat. On a ring ([`Topology::Ring`]) front (`z = 0`) and back are
+    /// no-flow walls; on a torus `z` wraps like `x` (`z = depth` is `z = 0`).
     pub depth: u32,
+    /// **Which axes wrap**: [`Topology`], `[world] topology = "ring" | "torus"`. Ring, the
+    /// default, is written by no config or save (`skip_serializing_if`), so every ring reads
+    /// and writes exactly as before the field existed.
+    #[serde(skip_serializing_if = "Topology::is_ring")]
+    pub topology: Topology,
     /// Edge length of one voxel in metres.
     pub voxel_m: f64,
+    /// Flat map surface height in metres above the foundation (rounded down to a voxel boundary).
+    pub flat_ground_m: f64,
     /// Seed for every deterministic stream (landform, soil, water events).
     pub seed: u64,
     /// Seed for the landform's final weak correlated wobble alone. Zero — the default —
@@ -169,6 +222,21 @@ pub struct Config {
     /// How a fresh world's rock is wetted: `[world.rock_founding]`
     /// ([`crate::hydrate::RockFounding`], ROCK-FOUNDING).
     pub rock_founding: crate::hydrate::RockFounding,
+    /// How a fresh world's water reaches the state its founders are placed on:
+    /// `[world.founding]` ([`crate::poured::Founding`], FOUNDING-FAST-B): poured from the
+    /// geometry (the default) or stepped through the opening shower and the lake's rest.
+    pub founding: crate::poured::Founding,
+    /// **The map editor's water tools** (`[world.map_editor]`, map editor checkpoint 2):
+    /// session settings a map carries in its resolved config. A map's `map.json` leaves the
+    /// default out (`crate::map::save_map`), so a checkpoint 1a reader still reads it.
+    pub map_editor: MapEditor,
+    /// **Lakes standing above the water table** (`[[world.raised_lakes]]`, RAISED-LAKES): each
+    /// founded full to its own level and kept by its bed and its feed ([`crate::raised`]).
+    /// Written by a generator ([`crate::World::declare_raised_lake`]) or a hand-built world's
+    /// TOML; none (the default) is written by no config or save, so every world without one
+    /// reads and writes exactly as before the field existed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub raised_lakes: Vec<crate::raised::RaisedLake>,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
@@ -193,7 +261,10 @@ pub struct WaterSleep {
     /// submerged cells, water at rest is already cheap to step (its offers stop at the drop
     /// test), the terrarium lakes carry a real through-flow (the stream in, the floor drain
     /// and seeps out), and on the wide and 512 worlds sleeping saved nothing (it cost up to a
-    /// tenth more).
+    /// tenth more). LAKE-SLEEP (2026-10-21) lets a through-flow lake sleep (still faces,
+    /// pools; `cubarium_rules::water::sleep`): on the wide world 78 % of wet column-substeps
+    /// asleep against ~6 %, the water step about a sixth faster than awake on a loaded
+    /// desktop. The switch stays off until that is measured on a quiet host.
     pub enabled: bool,
     /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
     /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
@@ -201,6 +272,28 @@ pub struct WaterSleep {
     pub eps: f64,
     /// Substeps in a row a column must stay at rest before it sleeps.
     pub rest_substeps: u32,
+    /// **Still water** (LAKE-SLEEP), cells of head: a sky-open face whose surfaces differ by no
+    /// more than this, carrying water no faster than [`WaterSleep::still_speed_m_per_s`], is
+    /// still. Water crossing a still face neither keeps a column awake nor wakes a sleeper: a
+    /// lake carrying its inflow to its floor drain at micrometres of head is at rest. Zero with
+    /// the speed zero: every face that moves water stirs, the rule before LAKE-SLEEP.
+    pub still_head_cells: f64,
+    /// Metres per second, depth-averaged: the fastest a still face carries water.
+    pub still_speed_m_per_s: f64,
+    /// How many times the still head and speed a face must pass to wake a sleeper (at least
+    /// 1). Without it a column on the edge of still sleeps and wakes every few substeps, and
+    /// each wake restarts its faces' flow and stirs its neighbours (measured on the wide
+    /// world: factor 1, 17 % of the lake's column-substeps asleep and every lake column
+    /// flipping ten times a 100 ticks; factor 2, 78 % and about once).
+    pub wake_factor: f64,
+    /// **Sleeping pools** (LAKE-SLEEP), cells of water: asleep sky-open columns joined over
+    /// submerged faces form a pool, and every change that reaches a pool's columns between
+    /// substeps (evaporation, seepage, the lake drain, rain, water across a still face) is
+    /// shared over the pool, so it rises and falls as one body and stays as level as it fell
+    /// asleep. A member whose own change differs from its pool's mean by more than this (a
+    /// pour, a dig, a big drink) wakes and keeps its change; so does one the share would take
+    /// down to its retention and held film. Zero: no pools, the rule before LAKE-SLEEP.
+    pub pool_wake_cells: f64,
 }
 
 /// **Virtual pipes** (PIPES, Wrysk 2026-10-20: "yes option 1 pipes"): the surface water's
@@ -345,7 +438,47 @@ impl Default for WaterSleep {
             enabled: false,
             eps: 1e-6,
             rest_substeps: 8,
+            still_head_cells: 1e-4,
+            still_speed_m_per_s: 1e-3,
+            wake_factor: 2.0,
+            pool_wake_cells: 1e-2,
         }
+    }
+}
+
+/// **The map editor's water tools** (`[world.map_editor]`, map editor 2 contract §1, §6
+/// item 4): the hose's default rate, which the editor offers a few multiples of, and how
+/// often the books are refreshed while the water runs. Execution and authoring settings,
+/// never a water rule.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapEditor {
+    /// The hose's default rate, m³ of water per second of pouring.
+    pub hose_m3_s: f64,
+    /// How often the books (every store and the ledger's residual) are refreshed while the
+    /// editor's water runs, milliseconds. They are refreshed after every authoring action
+    /// whatever this says.
+    pub books_refresh_ms: f64,
+    /// How far, metres across the ground from the spot, the hose spreads what the cell under
+    /// it cannot hold: into the void cells with room reachable through void from the spot,
+    /// lowest first and nearest first within a row (a hollow fills from the bottom). Water
+    /// with no room within reach is refused.
+    pub hose_reach_m: f64,
+}
+
+impl Default for MapEditor {
+    fn default() -> Self {
+        Self {
+            hose_m3_s: 0.05,
+            books_refresh_ms: 1000.0,
+            hose_reach_m: 2.0,
+        }
+    }
+}
+
+impl MapEditor {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -355,7 +488,9 @@ impl Default for Config {
             width: 128,
             height: 48,
             depth: 24,
+            topology: Topology::Ring,
             voxel_m: 0.25,
+            flat_ground_m: 1.0,
             seed: 1,
             noise_seed: 0,
             rain_m_per_s: 0.0,
@@ -391,6 +526,9 @@ impl Default for Config {
             spring_depth_fraction: 0.5,
             materials: crate::material::Materials::DEFAULT,
             rock_founding: crate::hydrate::RockFounding::default(),
+            founding: crate::poured::Founding::default(),
+            map_editor: MapEditor::default(),
+            raised_lakes: Vec::new(),
             landform: Landform::Ridge,
         }
     }
@@ -425,7 +563,31 @@ impl Config {
                     self.width, self.height, self.depth
                 )
             })?;
-        for (name, m) in [("rock", &self.materials.rock), ("soil", &self.materials.soil)] {
+        for (k, lake) in self.raised_lakes.iter().enumerate() {
+            let [x, y, z] = lake.at;
+            ensure!(
+                x < self.width && y < self.height && z < self.depth,
+                "world.raised_lakes[{k}].at ({x}, {y}, {z}) is outside a {}x{}x{} world",
+                self.width,
+                self.height,
+                self.depth
+            );
+        }
+        if self.topology == Topology::Torus {
+            ensure!(
+                self.depth >= TORUS_MIN_DEPTH,
+                "world.topology = \"torus\" needs a depth of at least {TORUS_MIN_DEPTH} voxels, not {}",
+                self.depth
+            );
+        }
+        for (name, m) in [
+            ("rock", &self.materials.rock),
+            ("soil", &self.materials.soil),
+            ("stone_wall", &self.materials.stone_wall),
+            ("door", &self.materials.door),
+            ("timber_wall", &self.materials.timber_wall),
+            ("earth_wall", &self.materials.earth_wall),
+        ] {
             ensure!(
                 m.wilting_point <= m.field_capacity,
                 "world.materials.{name}.wilting_point {} is above its field_capacity {}",
@@ -455,6 +617,9 @@ impl Config {
         if let Landform::Staged(recipe) = &self.landform {
             recipe.validate().context("the staged landform recipe")?;
         }
+        if let Landform::Planned(p) = &self.landform {
+            p.validate(self).context("the planned landform")?;
+        }
         if let Landform::Terrarium(t) = &self.landform {
             t.validate().context("the terrarium landform")?;
         }
@@ -466,12 +631,54 @@ impl Config {
         self.width as usize * self.height as usize * self.depth as usize
     }
 
-    /// Flat index of a voxel. `x` is wrapped; `y` and `z` must be in range.
+    /// The world's topology in columns ([`cubarium_rules::wrap::Wrap`]): what every layer
+    /// steps, measures and spans with.
+    #[inline]
+    pub fn wrap(&self) -> cubarium_rules::wrap::Wrap {
+        cubarium_rules::wrap::Wrap {
+            width: self.width,
+            depth: self.depth,
+            wrap_z: self.topology.wraps_z(),
+        }
+    }
+
+    /// The same in metres ([`cubarium_rules::wrap::WrapM`]): the `x` circumference
+    /// `width · voxel_m` (what a `ring_m` is), and the `z` one on a torus.
+    #[inline]
+    pub fn wrap_m(&self) -> cubarium_rules::wrap::WrapM {
+        self.wrap().metres(self.voxel_m)
+    }
+
+    /// The water rules' grid ([`cubarium_rules::water::Grid`]), with the topology.
+    #[inline]
+    pub fn water_grid(&self) -> cubarium_rules::water::Grid {
+        cubarium_rules::water::Grid {
+            width: self.width as usize,
+            depth: self.depth as usize,
+            height: self.height as usize,
+            wrap_z: self.topology.wraps_z(),
+        }
+    }
+
+    /// Flat index of a voxel. `x` is wrapped; `y` and `z` must be in range. `z` stays a `u32`
+    /// so that no caller wraps it by accident: a neighbour step goes through
+    /// [`Config::index_at`].
     #[inline]
     pub fn index(&self, x: i64, y: u32, z: u32) -> usize {
         debug_assert!(y < self.height && z < self.depth);
         let x = x.rem_euclid(self.width as i64) as usize;
         (y as usize * self.depth as usize + z as usize) * self.width as usize + x
+    }
+
+    /// Flat index of the voxel a step lands on: `x` wrapped, `z` wrapped on a torus, and
+    /// `None` past a ring's `z` wall or outside `0..height` in `y`.
+    #[inline]
+    pub fn index_at(&self, x: i64, y: u32, z: i64) -> Option<usize> {
+        if y >= self.height {
+            return None;
+        }
+        let z = self.wrap().z(z)?;
+        Some(self.index(x, y, z))
     }
 
     /// Inverse of [`Config::index`]: `(x, y, z)`.

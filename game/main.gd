@@ -15,6 +15,11 @@ extends Node
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
 ##
+## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
+## toggle (F5, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
+## HUD (ui/colony/colony_hud.gd), which takes the world view's input first; Esc closes its
+## ring or disarms its brush before anything else here. Off, today's view is untouched.
+##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
 ## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up).
 
@@ -24,6 +29,7 @@ const Saves := preload("res://ui/saves.gd")
 const PauseMenu := preload("res://ui/pause_menu.tscn")
 const SaveSlots := preload("res://ui/save_slots.tscn")
 const NewWorld := preload("res://ui/new_world.tscn")
+const MapEditor := preload("res://ui/map_editor.tscn")
 const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
@@ -31,8 +37,14 @@ const Dialog := preload("res://ui/dialog.tscn")
 const Notices := preload("res://ui/notices.tscn")
 const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
+const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
+const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
+## How often the shell looks for colonists in the running world (the populations snapshot).
+const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
 const SETTINGS := "user://shell.cfg"
+## The Fine models checkbox before a viewer has ticked or cleared it (FINE-ON).
+const FINE_DEFAULT := true
 const THUMB := Vector2i(320, 160)
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
@@ -55,6 +67,8 @@ var ui: Control
 var menu
 var slots
 var picker
+var map_editor
+var editor_mode := false
 var metrics
 ## The metrics panel was opened from the pause menu, which it goes back to.
 var metrics_from_menu := false
@@ -72,6 +86,16 @@ var tooltip_label: Label
 var busy_panel: PanelContainer
 var busy_label: Label
 var paused_label: Control
+## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
+## whether colonists were seen, and the free camera's state before colony mode turned it on.
+var colony
+var colony_forced = null
+var colony_seen := false
+var _colony_check := COLONY_CHECK_S
+## SUMMON-READY: the readiness read and the summon edit in flight (tickets; -1 none).
+var _ready_ticket := -1
+var _summon_ticket := -1
+var _free_before := false
 
 ## The player paused the world (Select or P) outside any menu.
 var player_paused := false
@@ -114,10 +138,23 @@ func _ready() -> void:
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(settings.get_value("view", "zoom_scope", true))
+	world_view.set_fine_enabled(current_fine_enabled())
+	if settings.has_section_key("view", "fine_detail"):
+		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
+	if settings.has_section_key("view", "fine_animal_draw"):
+		world_view.set_fine_animal_draw(settings.get_value("view", "fine_animal_draw", "skin"))
+	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
+	# config's [particles]; never picked, the config's stand.
+	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
+		world_view.set_particle_level(settings.get_value("view", "particles", "off"))
 	# RTX-APP: the free camera's sun traced in hardware where the GPU can (no Settings control
 	# yet: `ray_queries = false` under [view] in the settings file keeps it marched).
 	if world_view.has_method("set_ray_queries"):
 		world_view.set_ray_queries(settings.get_value("view", "ray_queries", true))
+	# FRAME-HANDOFF: frames handed to the view on the GPU where it can run (no Settings control
+	# yet: `frame_handoff = false` under [view] in the settings file keeps them on the CPU path).
+	if world_view.has_method("set_frame_handoff"):
+		world_view.set_frame_handoff(settings.get_value("view", "frame_handoff", true))
 
 	open_menu()
 	if start_new:
@@ -177,6 +214,11 @@ func _build_ui() -> void:
 	paused_label.visible = false
 	ui.add_child(paused_label)
 
+	# Under every panel and screen: the colony HUD (off until colony mode).
+	colony = ColonyHudScene.instantiate()
+	ui.add_child(colony)
+	colony.setup(session, world_view)
+
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
@@ -203,6 +245,12 @@ func _build_ui() -> void:
 	ui.add_child(picker)
 	picker.setup()
 
+	map_editor = MapEditor.instantiate()
+	map_editor.shell = self
+	map_editor.back.connect(close_map_editor)
+	ui.add_child(map_editor)
+	map_editor.setup(session, world_view)
+
 	metrics = MetricsPanel.new()
 	metrics.shell = self
 	metrics.back.connect(close_metrics)
@@ -216,6 +264,10 @@ func _build_ui() -> void:
 	settings_page = tabbed.settings
 	settings_page.changed.connect(_on_motion_changed)
 	settings_page.scope_changed.connect(_on_scope_changed)
+	settings_page.particles_changed.connect(_on_particles_changed)
+	settings_page.fine_changed.connect(_on_fine_changed)
+	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
+	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -245,7 +297,7 @@ func _fit_ui() -> void:
 # --- State --------------------------------------------------------------------------
 
 func has_world() -> bool:
-	return session.status().get("running", false)
+	return not editor_mode and session.status().get("running", false)
 
 
 ## "saving", "loading" or "".
@@ -307,6 +359,12 @@ func _remember_slot(name: String) -> void:
 func _input(event: InputEvent) -> void:
 	if event.is_echo():
 		return
+	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
+	if editor_mode and not dialog.is_open():
+		if event.is_action_pressed("shell_menu") or event.is_action_pressed("shell_back"):
+			get_viewport().set_input_as_handled()
+			close_map_editor()
+		return
 	if event.is_action_pressed("shell_menu"):
 		get_viewport().set_input_as_handled()
 		escape(event is InputEventJoypadButton)
@@ -343,6 +401,11 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("shell_pause") and not overlay_open() and not _typing():
 		get_viewport().set_input_as_handled()
 		set_player_paused(not player_paused)
+	elif event is InputEventKey and event.pressed and ColonyBindings.is_key("dev_colony_mode", event) \
+			and has_world() and not overlay_open() and not _typing():
+		get_viewport().set_input_as_handled()
+		colony_forced = not colony_mode()
+		_sync_colony_mode()
 
 
 func _typing() -> bool:
@@ -366,6 +429,11 @@ func escape(start := false) -> void:
 func back_one(start := false) -> bool:
 	if dialog.is_open():
 		dialog.cancel()
+		return true
+	if editor_mode:
+		close_map_editor()
+		return true
+	if not overlay_open() and colony.escape():
 		return true
 	if picker.visible:
 		if not picker.back_one():
@@ -402,6 +470,7 @@ func set_player_paused(on: bool) -> void:
 func open_menu() -> void:
 	session.pause()
 	menu.open(has_world(), _last_slot() if not has_world() else "")
+	_ask_readiness()
 	world_view.set("input_enabled", false)
 	_hover_off()
 
@@ -417,6 +486,8 @@ func close_menu() -> void:
 
 func _on_menu(item: String) -> void:
 	match item:
+		"summon":
+			summon_colonists()
 		"resume":
 			if has_world():
 				close_menu()
@@ -430,6 +501,8 @@ func _on_menu(item: String) -> void:
 			slots.open("load")
 		"new":
 			open_picker()
+		"map":
+			open_map_editor()
 		"settings":
 			open_settings()
 		"metrics":
@@ -444,6 +517,26 @@ func open_picker() -> void:
 	if has_world() and busy() == "":
 		_request_autosave("switch")
 	picker.open()
+
+
+func open_map_editor() -> void:
+	if has_world() or busy() != "":
+		return
+	close_all()
+	editor_mode = true
+	player_paused = false
+	map_editor.open()
+
+
+func close_map_editor() -> void:
+	map_editor.leave()
+	session.close()
+	world_view.detach()
+	world_view.attach(session)
+	if world_view.has_method("set_free_camera"):
+		world_view.set_free_camera(false)
+	editor_mode = false
+	open_menu()
 
 
 ## Back from a screen to the menu under it. Leaving the picker cancels what it was
@@ -466,9 +559,10 @@ func close_all() -> void:
 	metrics.visible = false
 	tabbed.close()
 	menu.visible = false
+	map_editor.visible = false
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	for n in session.take_notices():
 		_on_notice(n)
 	for n in session.take_save_notices():
@@ -482,6 +576,9 @@ func _process(_delta: float) -> void:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
 	paused_label.visible = player_paused and not overlay_open()
+	# Interim (cubarium-b7): in colony mode the badge moves clear of the HUD's tools column,
+	# which also sits at (40, 40); elsewhere it keeps its own place.
+	paused_label.position = colony.badge_at(paused_label.size) if colony.active else Vector2(40, 40)
 	busy_panel.visible = (pending_load != "" or pending_autosave in ["initial", "attach", "quit"]) and not slots.visible
 	if tooltip.visible:
 		var at := ui.get_local_mouse_position() + Vector2(18, 18)
@@ -490,6 +587,98 @@ func _process(_delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	_take_summon_replies()
+	_colony_check += delta
+	if _colony_check >= COLONY_CHECK_S:
+		_colony_check = 0.0
+		colony_seen = has_world() and _has_colonists()
+		_sync_colony_mode()
+	colony.visible = colony.active and not overlay_open()
+
+
+# --- Colony mode --------------------------------------------------------------------
+
+func colony_mode() -> bool:
+	if not has_world():
+		return false
+	return colony_seen if colony_forced == null else bool(colony_forced)
+
+
+## Whether the running world has living colonists, from the populations snapshot (no wait).
+func _has_colonists() -> bool:
+	var pops = session.query("populations", null)
+	if not (pops is Dictionary):
+		return false
+	for a in pops.get("animals", []):
+		if a is Dictionary and str(a.get("species", "")) == "colonist":
+			return int(a.get("alive", 0)) > 0
+	return false
+
+
+func _sync_colony_mode() -> void:
+	var on := colony_mode()
+	if on == colony.active:
+		return
+	if on:
+		_free_before = bool(world_view.get("free_camera"))
+		if world_view.has_method("set_free_camera"):
+			world_view.set_free_camera(true)
+		world_view.set("tool", colony)
+	else:
+		world_view.set("tool", null)
+		if world_view.has_method("set_free_camera") and not _free_before:
+			world_view.set_free_camera(false)
+	colony.set_active(on)
+
+
+# --- Summon colonists (SUMMON-READY) ------------------------------------------------
+
+## Ask the sim whether the running world is ready for colonists, for the menu's Summon
+## colonists (shown only while the world has none). The answer comes on a later frame.
+func _ask_readiness() -> void:
+	if not has_world() or _has_colonists():
+		menu.set_summon(false, false, "")
+		return
+	if _ready_ticket < 0:
+		_ready_ticket = session.query_send("readiness", null)
+
+
+## Summon the landing party where the readiness check judged; colony mode follows once they
+## stand in the world. Refused (the sim's words, as a notice) while the world is not ready.
+func summon_colonists() -> void:
+	if not has_world() or _summon_ticket >= 0:
+		return
+	_summon_ticket = session.edit_send({"colony": {"op": "summon"}})
+
+
+func _take_summon_replies() -> void:
+	if _ready_ticket >= 0:
+		var t = session.take_reply(_ready_ticket)
+		if t is Dictionary and str(t.get("state", "")) != "pending":
+			_ready_ticket = -1
+			var r = t.get("reply")
+			if t.get("state") == "ready" and r is Dictionary and not r.has("error") and has_world() and not _has_colonists():
+				menu.set_summon(true, bool(r.get("ready", false)), str(r.get("why", "")))
+			else:
+				menu.set_summon(false, false, "")
+	if _summon_ticket >= 0:
+		var t = session.take_reply(_summon_ticket)
+		if t is Dictionary and str(t.get("state", "")) != "pending":
+			_summon_ticket = -1
+			var r = t.get("reply")
+			if t.get("state") == "ready" and r is Dictionary and bool(r.get("ok", false)):
+				menu.set_summon(false, false, "")
+				colony_forced = null
+				colony_seen = true
+				# The next populations check comes a full interval on, after the snapshot shows them.
+				_colony_check = 0.0
+				_sync_colony_mode()
+				if menu.visible:
+					close_menu()
+			else:
+				var why: String = str(r.get("error", "")) if r is Dictionary else ""
+				notices.add(why if why != "" else "Couldn't summon colonists.", true)
+				_ask_readiness()
 
 
 # --- Dev metrics --------------------------------------------------------------------
@@ -599,6 +788,58 @@ func _on_scope_changed(enabled: bool) -> void:
 	settings.save(settings_path)
 	if world_view.has_method("set_scope_enabled"):
 		world_view.set_scope_enabled(enabled)
+
+
+## Fine models: a stored viewer preference, else on (Wrysk 2026-10-25: "turn it on now"; the
+## renderer config's own default stays off, so captures and timing runs are unchanged).
+func current_fine_enabled() -> bool:
+	return settings.get_value("view", "fine", FINE_DEFAULT)
+
+
+func _on_fine_changed(enabled: bool) -> void:
+	settings.set_value("view", "fine", enabled)
+	settings.save(settings_path)
+	world_view.set_fine_enabled(enabled)
+
+
+## Fine detail ("normal" or "fine"): a stored viewer preference, else the renderer config.
+func current_fine_detail() -> String:
+	return settings.get_value("view", "fine_detail", world_view.fine_detail())
+
+
+func _on_fine_detail_changed(detail: String) -> void:
+	settings.set_value("view", "fine_detail", detail)
+	settings.save(settings_path)
+	world_view.set_fine_detail(detail)
+
+
+## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,
+## else the renderer config.
+func current_fine_animal_draw() -> String:
+	return settings.get_value("view", "fine_animal_draw", world_view.fine_animal_draw())
+
+
+func _on_fine_draw_changed(draw: String) -> void:
+	settings.set_value("view", "fine_animal_draw", draw)
+	settings.save(settings_path)
+	world_view.set_fine_animal_draw(draw)
+
+
+## The particle level in force: the viewer's stored one, else what the renderer's config
+## reads as, else (no renderer yet) Medium, what `[particles]` reads as by default since the
+## colony looks were picked (2026-10-25, `ParticleConfig::default`).
+func current_particle_level() -> String:
+	if settings.has_section_key("view", "particles"):
+		return settings.get_value("view", "particles", "off")
+	var live: String = world_view.particle_level() if world_view.has_method("particle_level") else ""
+	return live if live != "" else "medium"
+
+
+func _on_particles_changed(level: String) -> void:
+	settings.set_value("view", "particles", level)
+	settings.save(settings_path)
+	if world_view.has_method("set_particle_level"):
+		world_view.set_particle_level(level)
 
 
 func _on_motion_changed(movement: String, subpixel: bool) -> void:
@@ -844,6 +1085,7 @@ func _on_notice(n: Dictionary) -> void:
 			if name != "":
 				_remember_slot(saves.home_of(name))
 			notices.add("Loaded \"%s\"." % name if name != "" else "Loaded.")
+			_colony_new_world()
 			inspect.close()
 			close_all()
 			world_view.reset_framing()
@@ -866,11 +1108,13 @@ func _on_notice(n: Dictionary) -> void:
 
 ## Found candidate `i` on its own terrain: "" once it has started, or why not. The
 ## picker follows it (`session.founding()`) and calls `on_founded` when it runs.
-func found_candidate(i: int) -> String:
+func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
 	if busy() != "":
 		return "Wait for the %s to finish." % busy()
 	var before := {"session": session.status()["generation"], "frame": world_view.get("frame_generation")}
-	var problem: String = session.promote_into(i, saves.path_of(saves.new_home()))
+	var home: String = saves.path_of(saves.new_home())
+	var problem: String = (session.promote_into(i, home) if map_dir == ""
+		else session.found_map_into(map_dir, map_spec, home))
 	if problem == "":
 		thumbnail_handoff = before
 	return problem
@@ -878,12 +1122,22 @@ func found_candidate(i: int) -> String:
 
 ## The picked world is founded and installed: close everything over it and run it.
 func on_founded(_founding: Dictionary) -> void:
+	_colony_new_world()
 	inspect.close()
 	close_all()
 	world_view.reset_framing()
 	set_player_paused(false)
 	_remember_slot(String(session.home()).get_file())
 	_request_autosave("initial")
+
+
+## A new world is installed: colony mode follows its colonists again, with a fresh log.
+func _colony_new_world() -> void:
+	colony_forced = null
+	colony_seen = false
+	_colony_check = COLONY_CHECK_S
+	colony.reset()
+	_sync_colony_mode()
 
 
 # --- Inspect ------------------------------------------------------------------------

@@ -1,0 +1,65 @@
+extends RefCounted
+## **The colony HUD's input bindings, all in this one table** (ORDERS-UI-SHELL). Interim:
+## Wrysk sets the real ones. Every key or button the HUD reads comes from `KEYS` / `MOUSE`
+## here; `ROWS` is the same table in words, for the report and a future key-hints strip.
+##
+## Fixed by the brief (2026-10-22): B or the HUD button arms the brush; armed, a left press
+## starts a stroke, a drag paints and the release commits; [ and ] (and Shift + wheel) size
+## the brush; the wheel still zooms and right or middle drag still orbits; Esc, or a right
+## click without a drag, disarms; unarmed, a left drag pans and a click inspects.
+
+## Keys (physical keycodes).
+const KEYS := {
+	# Arms or disarms the brush. In colony mode this takes B from the free camera's falling-
+	# water toggle (world_view.gd STREAM_KEY), which keeps B outside colony mode.
+	"arm": [KEY_B],
+	"size_down": [KEY_BRACKETLEFT],
+	"size_up": [KEY_BRACKETRIGHT],
+	# More or fewer priority dots on the order under the pointer (or the open order card).
+	"dots_up": [KEY_EQUAL, KEY_KP_ADD],
+	"dots_down": [KEY_MINUS, KEY_KP_SUBTRACT],
+	# Esc is the shell's (main.gd shell_menu): it disarms or closes the ring first.
+	"disarm": [KEY_ESCAPE],
+	# Dev only.
+	"dev_menu": [KEY_F4],
+	"dev_colony_mode": [KEY_F5],
+}
+
+## Mouse: what each button does while armed or unarmed (read by colony_hud.gd).
+const MOUSE := {
+	"paint": MOUSE_BUTTON_LEFT,
+	"disarm_click": MOUSE_BUTTON_RIGHT,
+	# With Shift held, the wheel sizes the brush (armed only); without, it zooms.
+	"size_wheel_modifier": KEY_SHIFT,
+}
+
+## A press that moves less than this before release is a click (world_view.gd's slop).
+const CLICK_SLOP_PX := 5.0
+
+## The brush's radius, in cells: its start, the smallest and the largest.
+const RADIUS_START := 1
+const RADIUS_MIN := 0
+const RADIUS_MAX := 12
+
+## The table in words: [input, when, what].
+const ROWS := [
+	["B, or the HUD's Brush button", "colony mode", "arm / disarm the brush"],
+	["left press", "armed", "start a stroke (asks jobs_at; one job paints, several open the ring)"],
+	["left drag", "armed", "paint; in the ring, move out through a segment to pick its job"],
+	["left release", "armed", "commit the stroke (sends paint); inside the ring, cancel"],
+	["[ / ]", "armed or not", "brush radius one cell smaller / larger"],
+	["Shift + wheel", "armed", "brush radius"],
+	["wheel", "always", "zoom (unchanged)"],
+	["right or middle drag", "always", "orbit (unchanged)"],
+	["right click (no drag)", "armed", "disarm"],
+	["Esc", "armed / ring open", "close the ring, else disarm (then the shell's Esc as before)"],
+	["left drag / click", "unarmed", "pan / inspect (unchanged); a click on an order mark pins its card"],
+	["hover an order mark", "always", "its line, and its order card"],
+	["+ / -", "pointer on an order mark or card", "one more / fewer priority dot"],
+	["F4", "colony mode", "dev menu (box tool, spawn, instant delivery)"],
+	["F5", "any world", "dev: colony mode on / off"],
+]
+
+
+static func is_key(action: String, event: InputEventKey) -> bool:
+	return event.physical_keycode in KEYS.get(action, [])

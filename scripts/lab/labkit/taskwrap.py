@@ -113,6 +113,24 @@ def tree_mem_gb(root):
     return kb / 1024**2
 
 
+LAB_GPU_DEVICE = ("10de", "2b85")   # PCI vendor:device of the card lab GPU work uses (RTX 5090)
+
+
+def compute_gpu_present(device, root="/sys/bus/pci/devices"):
+    """Whether a PCI device with this vendor:device id is in this machine."""
+    try:
+        for d in Path(root).iterdir():
+            try:
+                if ((d / "vendor").read_text().strip(), (d / "device").read_text().strip()) == \
+                        (f"0x{device[0]}", f"0x{device[1]}"):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
 def sample_peak(root, peak, every=2.0):
     while True:
         try:
@@ -122,12 +140,51 @@ def sample_peak(root, peak, every=2.0):
         time.sleep(every)
 
 
+def watch_display_vram(unit, lab, stopped, lane="5080", launcher="systemd", child=None):
+    """Survives labd restarts; kills only this task's unit or its owned child session."""
+    while not stopped.is_set():
+        began = time.monotonic()
+        reason = None
+        try:
+            done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
+                                   "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=2)
+            if done.returncode:
+                raise ValueError(done.stderr.strip() or "nvidia-smi failed")
+            free = float(done.stdout.strip()) / 1024
+            if not 0 <= free < float("inf"):
+                raise ValueError("invalid free VRAM reading")
+            if free < 1.5:
+                reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            reason = f"{lane} VRAM watchdog: cannot sample free VRAM: {error}"
+        if reason:
+            # The unit kill includes this wrapper. Persist the cause before killing it so the
+            # daemon can report failure even when no rc.json could be written.
+            atomic(lab / "gpu-failure.json", json.dumps(dict(reason=reason, at=time.time())))
+            if launcher == "setsid" and child is not None:
+                try:
+                    os.killpg(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                return
+            try:
+                killed = subprocess.run(["systemctl", "--user", "kill", "--kill-whom=all",
+                                         "--signal=SIGKILL", f"{unit}.service"],
+                                        capture_output=True, text=True, timeout=2)
+                if killed.returncode == 0:
+                    return
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # retry, and the daemon also sees the durable failure
+        stopped.wait(max(0, 2 - (time.monotonic() - began)))
+
+
 def main():
     spec = json.loads(Path(sys.argv[1]).read_text())
     lab = Path(spec["lab_dir"])
     lab.mkdir(parents=True, exist_ok=True)
     rc_path = lab / "rc.json"
     rc_path.unlink(missing_ok=True)
+    (lab / "gpu-failure.json").unlink(missing_ok=True)
     log = (lab / "wrap.log").open("a")
     env = os.environ.copy()
     for name in DISPLAY_VARS + tuple(spec.get("env_unset", [])):
@@ -136,6 +193,10 @@ def main():
     env["WAYLAND_DISPLAY"] = "labd-no-display"
     env["CLAUDECODE"] = "1"        # cubarium refuses windows unless hidden.sh launched it
     env["LABD_TASK"] = "1"
+    # Default to the compute RTX 5090. labd supplies a validated, explicit selector for
+    # named GPU tasks, including admitted 5080 work; its launch env overrides this fallback.
+    if compute_gpu_present(LAB_GPU_DEVICE):
+        env["MESA_VK_DEVICE_SELECT"] = f"{LAB_GPU_DEVICE[0]}:{LAB_GPU_DEVICE[1]}!"
     env.update({k: str(v) for k, v in spec.get("env", {}).items()})
     argv = list(spec["argv"])
     if spec.get("hidden_script"):
@@ -183,12 +244,18 @@ def main():
             threading.Thread(target=verify, args=(child.pid, cpus, log), daemon=True).start()
         peak = [0.0]
         threading.Thread(target=sample_peak, args=(child.pid, peak), daemon=True).start()
+        watchdog_stop = threading.Event()
+        if spec.get("gpu_watch_unit"):
+            threading.Thread(target=watch_display_vram,
+                             args=(spec["gpu_watch_unit"], lab, watchdog_stop, spec.get("gpu_watch_lane", "5080"),
+                                   spec.get("gpu_watch_launcher", "systemd"), child.pid), daemon=True).start()
         while True:
             try:
                 rc = child.wait()
                 break
             except InterruptedError:
                 continue
+    watchdog_stop.set()
     atomic(rc_path, json.dumps(dict(rc=rc, ended=time.time(), cancelled=bool(cancelled),
                                     mem_peak_gb=round(peak[0], 2))))
     log.write(f"ended rc={rc} mem_peak_gb={peak[0]:.2f}\n")

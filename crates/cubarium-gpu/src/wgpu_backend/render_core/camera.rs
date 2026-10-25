@@ -20,6 +20,10 @@ pub const NEAR: f32 = 0.25;
 /// How far past the focus a ray goes, voxels.
 pub const REACH_PAST_FOCUS: f32 = 1200.0;
 
+#[cfg(test)]
+#[path = "camera_zoom_tests.rs"]
+mod zoom_tests;
+
 pub type Vec3 = [f32; 3];
 /// Column-major (`m[c][r]`), as WGSL's `mat4x4<f32>` takes it.
 pub type Mat4 = [[f32; 4]; 4];
@@ -145,6 +149,53 @@ impl CoreCamera {
         self.zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
+    /// Torus app zoom ceiling. Low views retain horizon reach; a smoothstep in pitch
+    /// blends to a fixed ceiling safe for every pitch at or above `steep_pitch_deg`.
+    /// The bound includes the frame corners on ground y=0, measured from the eye's
+    /// ground projection (the haze origin). Elevated terrain is closer to the eye.
+    /// Keep this separate from the renderer's absolute bounds: diagnostic cameras can
+    /// still exercise the complete frustum. Apply to the rig's goal, then ease it.
+    pub fn torus_zoom_max(&self, size: (u32, u32), world_width: f32, haze_start_worlds: f32,
+        low_pitch_deg: f32, steep_pitch_deg: f32, haze_fraction: f32) -> f32 {
+        let low = low_pitch_deg.clamp(PITCH_MIN, PITCH_MAX - 0.001);
+        let steep = steep_pitch_deg.clamp(low + 0.001, PITCH_MAX);
+        let t = ((self.pitch_deg - low) / (steep - low)).clamp(0.0, 1.0);
+        if t == 0.0 {
+            return ZOOM_MAX;
+        }
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let (s, c) = steep.to_radians().sin_cos();
+        let radius = world_width.max(0.0) * haze_start_worlds.max(0.0) * haze_fraction.clamp(0.0, 1.0);
+        let height = self.focus[1].max(0.0);
+        let ceiling = match self.projection {
+            Projection::Perspective { fov_y_deg } => {
+                let th = (fov_y_deg.to_radians() * 0.5).tan();
+                // All steep rays point down only when the upper edge is below horizon.
+                // horizontal/down is largest at the upper corners and decreases with pitch.
+                let down = s - th * c;
+                if down <= 0.0 { ZOOM_MIN } else {
+                    let slope = ((th * aspect).powi(2) + (c + th * s).powi(2)).sqrt() / down;
+                    // eye height <= focus height + zoom, conservative throughout steep range.
+                    radius / slope - height
+                }
+            }
+            Projection::Orthographic => {
+                // The parallel eye is 600 voxels back. Its projected offset from the
+                // ground-centred frame shrinks with pitch, as does the corner radius.
+                let offset = 600.0 * c + height * c / s;
+                (radius - offset) / (0.5 * (aspect * aspect + 1.0 / (s * s)).sqrt())
+            }
+        }.clamp(ZOOM_MIN, ZOOM_MAX);
+        ZOOM_MAX + (ceiling - ZOOM_MAX) * (t * t * (3.0 - 2.0 * t))
+    }
+
+    /// Clamp only the requested camera; the free rig eases the drawn camera on its clock.
+    pub fn clamp_torus_zoom(&mut self, size: (u32, u32), world_width: f32, haze_start_worlds: f32,
+        low_pitch_deg: f32, steep_pitch_deg: f32, haze_fraction: f32) {
+        self.zoom = self.zoom.clamp(ZOOM_MIN, self.torus_zoom_max(size, world_width,
+            haze_start_worlds, low_pitch_deg, steep_pitch_deg, haze_fraction));
+    }
+
     /// Move the focus over the ground: `right` and `forward` voxels as the camera faces.
     pub fn pan(&mut self, right: f32, forward: f32) {
         let y = self.yaw_deg.to_radians();
@@ -170,6 +221,16 @@ impl CoreCamera {
         let w = width as f32;
         let shift = (self.focus[0] / w).floor() * w;
         self.focus[0] -= shift;
+        shift
+    }
+
+    /// [`Self::wrap`]'s twin in z on a torus `depth` voxels round (WRAP-APP): keep the focus on
+    /// the first lap in z too, as the torus's laps expect (`mesh_core::laps_2d`); the shift
+    /// applied to z. Never called on a ring, whose z has walls.
+    pub fn wrap_depth(&mut self, depth: u32) -> f32 {
+        let d = depth.max(1) as f32;
+        let shift = (self.focus[2] / d).floor() * d;
+        self.focus[2] -= shift;
         shift
     }
 
@@ -202,7 +263,7 @@ impl CoreCamera {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let aspect = w / h;
         let eye = self.eye();
-        match self.projection {
+        let mut view = match self.projection {
             Projection::Perspective { fov_y_deg } => {
                 let th = (fov_y_deg.to_radians() * 0.5).tan();
                 let reach = self.zoom + REACH_PAST_FOCUS;
@@ -223,9 +284,12 @@ impl CoreCamera {
                 let consts = [-sx * dot(r, eye), -sy * dot(u, eye), -a * dot(f, eye) + b, -dot(f, eye)];
                 CoreView {
                     rays,
+                    eye,
                     forward: f,
                     view_proj: from_rows(rows, consts),
                     slice: self.slice,
+                    haze_full: 0.0,
+                    camera_focus_depth: None,
                 }
             }
             Projection::Orthographic => {
@@ -243,7 +307,9 @@ impl CoreCamera {
                 };
                 CoreView::parallel(rays, self.slice, size)
             }
-        }
+        };
+        view.camera_focus_depth = Some(super::sky::focus_depth(self));
+        view
     }
 }
 
@@ -285,9 +351,16 @@ impl RayMap {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreView {
     pub rays: RayMap,
+    /// Perspective eye, or the centre of a parallel camera's ray plane.
+    pub eye: Vec3,
     pub forward: Vec3,
     pub view_proj: Mat4,
     pub slice: Option<i32>,
+    /// Full horizontal distance haze from the eye, voxels; zero leaves lap culling off.
+    pub haze_full: f32,
+    /// The free camera's eye-to-focus view depth, voxels; used by sky/weather framing.
+    /// Parallel views without a camera leave this absent for the strip-based fallback.
+    pub camera_focus_depth: Option<f32>,
 }
 
 impl CoreView {
@@ -313,9 +386,12 @@ impl CoreView {
         ];
         Self {
             rays,
+            eye: add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h)),
             forward: d,
             view_proj: from_rows(rows, consts),
             slice,
+            haze_full: 0.0,
+            camera_focus_depth: None,
         }
     }
 

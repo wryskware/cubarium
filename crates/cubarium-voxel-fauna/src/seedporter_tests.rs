@@ -845,6 +845,59 @@ fn gut_seeds_are_voided_after_the_transit_time_at_the_current_face_into_the_seed
     ledgers_close(&fauna, &flora, organic);
 }
 
+/// **BLOOMCROWN-FRUIT: a seedporter eats a bloomcrown's fruit and carries its seed.** A
+/// full-grown bloomcrown hanging fruit (its crop set in full at once here, `flower_s` 0, and
+/// never falling) and a hungry seedporter at its crown top, held feeding: it bites the fruit,
+/// every bite is booked to the bloomcrown, and once the gut's transit time has passed the
+/// seed bank holds bloomcrown seed of exactly `seeds_per_fruit_organic` × the fruit it ate
+/// (the bloomcrown's `fruit_seeds_in_gut` is on); both ledgers close.
+#[test]
+fn a_seedporter_eats_a_bloomcrowns_fruit_and_voids_its_seed() {
+    const TRANSIT_S: f64 = 2.0;
+    const SEEDS: f64 = 0.1;
+    let mut world = noon_plain(24, 20, 8);
+    let mut c = FloraConfig::default();
+    let b = &mut c.bloomcrown;
+    b.fruit_per_s = FRUIT_RATE;
+    b.fruit_cap = FRUIT_CAP;
+    b.fruit_drop_s = 1e9;
+    b.fruit_rest_s = 0.0;
+    b.flower_s = 0.0;
+    b.pollination_floor = 1.0;
+    b.propagule_rate = 0.0;
+    b.fruit_seeds_in_gut = true;
+    let mut flora = Flora::new(c);
+    let source = full_stand(&mut flora, &world, Plant::Bloomcrown, 6, 4);
+    for _ in 0..60 {
+        flora.step(&mut world);
+    }
+    assert!(stand_fruit(&flora, source) > 0.0, "fixture: the bloomcrown hangs fruit");
+    let organic = flora.view().organic();
+    let seeds = |f: &Flora| f.view().ground.iter().map(|g| g.seed_organic(Plant::Bloomcrown)).sum::<f64>();
+    assert_eq!(seeds(&flora), 0.0, "fixture: no bloomcrown seed on the ground");
+    let top = crown_top(&flora, source);
+    let mut config = FaunaConfig::default();
+    config.founders[SP.index()].gut_seeds = Some(GutSeeds { seeds_per_fruit_organic: SEEDS, gut_transit_s: TRANSIT_S });
+    let mut fauna = Fauna::new(config);
+    let (x, z) = centre(6, 4);
+    let id = aloft(&mut fauna, &world, x, z, top, HUNGRY_ADULT);
+    hold(&mut fauna, id, 0.0, 1.0);
+    let bites = |f: &Fauna| f.view().ledger.bites_by_food[Food::Fruit.index()];
+    until(&mut fauna, &world, &mut flora, 20, |f| bites(f) > 0);
+    assert!(bites(&fauna) > 0, "it eats the bloomcrown's fruit");
+    steps(&mut fauna, &world, &mut flora, 10);
+    hold(&mut fauna, id, 0.0, 0.0);
+    steps(&mut fauna, &world, &mut flora, (TRANSIT_S / DT).round() as usize + 4);
+    let l = &fauna.view().ledger;
+    let eaten = l.eaten_by_food[Food::Fruit.index()];
+    assert!(eaten > 0.0);
+    let by_plant = l.fruit_eaten_by_plant[Plant::Bloomcrown.index()];
+    assert!((by_plant - eaten).abs() <= 1e-12, "booked to the bloomcrown: {by_plant} of {eaten}");
+    let voided = seeds(&flora);
+    assert!((voided - SEEDS * eaten).abs() <= 1e-9 * eaten, "bloomcrown seed {voided}, {SEEDS} of the {eaten} eaten");
+    ledgers_close(&fauna, &flora, organic);
+}
+
 // ------------------------------------------------------------------ the cone
 
 /// The class slot of each cone sector (the browser's `foliage` slot, fraction and
@@ -1190,7 +1243,11 @@ fn wall_at(voxel_m: f64) -> (World, Flora, Vec<Face>) {
             }
         }
     }
-    let mut flora = Flora::new(FloraConfig::default());
+    // Every face its own flower: contact per face, in metres (POLLINATION's blooms are
+    // `a_brush_against_one_face_of_a_bloom_pollinates_the_whole_bloom`).
+    let mut fc = FloraConfig::default();
+    fc.latticevine.faces_per_bloom = 0.0;
+    let mut flora = Flora::new(fc);
     let wf = |y: u32, z: u32| Face::new(6 * k, y, z, FaceDir::NegX);
     let first = wf(3 * k, 2 * k);
     let id = flora
@@ -1246,9 +1303,18 @@ fn the_same_beads_over_the_same_wall_give_the_same_bite_at_two_voxel_sizes() {
 /// its mouth). The faces at the rows `flowering` keeps are set open in flower with a little
 /// nectar; the rest are bare. The covered faces.
 fn flower_sheet(flowering: impl Fn(Face) -> bool) -> (World, Flora, Vec<Face>) {
+    // Every face its own flower: the contact rule per face (the clusters, POLLINATION, have
+    // their own test below).
+    let mut c = FloraConfig::default();
+    c.latticevine.faces_per_bloom = 0.0;
+    flower_sheet_in(c, flowering)
+}
+
+/// [`flower_sheet`] under `config`.
+fn flower_sheet_in(config: FloraConfig, flowering: impl Fn(Face) -> bool) -> (World, Flora, Vec<Face>) {
     let mut world = plain(16, 20, 5);
     rock(&mut world, 6..=6, 1..=10);
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut flora = Flora::new(config);
     let first = Face::new(6, 3, 2, FaceDir::NegX);
     let id = flora
         .seed_vine(&world, VineSeed { root: Site { x: 5, y: 2, z: 2 }, first, reserve: 100.0, lineage: None })
@@ -1366,6 +1432,45 @@ fn a_seedporter_resting_against_the_same_flowers_adds_no_visits() {
     steps(&mut fauna, &world, &mut flora, 200);
     assert_eq!(animal(&fauna, id).pose, pose, "fixture: it held still");
     assert_eq!(flora.view().ledger.flower_visits[1], booked, "no visit while it rests");
+}
+
+/// **POLLINATION (Wrysk 2026-10-22: one seedporter brush pollinates the whole cluster).** With
+/// the sheet in blooms of about 9 faces (`faces_per_bloom`), all in flower, a body carrying pollen
+/// from far along the wall moves onto one face: the brush names that bloom once, and the visit
+/// counts on every face of the bloom and on none outside it, booked once. Its own bloom's pollen
+/// back visits nothing, whichever face of the bloom it touches.
+#[test]
+fn a_brush_against_one_face_of_a_bloom_pollinates_the_whole_bloom() {
+    let mut c = FloraConfig::default();
+    c.latticevine.faces_per_bloom = 9.0;
+    c.latticevine.bloom_span_m = 2.0;
+    let (world, mut flora, faces) = flower_sheet_in(c, |_| true);
+    let bloom = |flora: &Flora, f: Face| flora.view().cover.bloom_of(f);
+    let named: std::collections::BTreeSet<Face> = faces.iter().map(|&f| bloom(&flora, f)).collect();
+    assert!(named.len() * 3 <= faces.len(), "fixture: blooms of several faces ({} for {})", named.len(), faces.len());
+    let body = FaunaConfig::default().founder(SP).adult_body();
+    let shape = crate::flight::Shape { r: body.footprint_radius(), h: body.height_m };
+    let at = |x: f64| Pose { x, z: centre(0, 2).1, heading_rad: EAST, y_m: 4.0 * V + 0.02 };
+    let (before, now) = (at(3.0 * V), at(6.0 * V - shape.r - 0.005));
+    let other = crate::Bloom::Vine(bloom(&flora, Face::new(6, 10, 0, FaceDir::NegX)));
+    let (visited, carries) =
+        crate::flight::brushed_flowers(&world.view(), &flora.view(), &before, &now, shape, crate::flight::PRESSED_M, Some(other));
+    assert!(!visited.is_empty(), "fixture: the move touches open flowers");
+    let blooms: std::collections::BTreeSet<Face> = visited.iter().map(|&f| bloom(&flora, f)).collect();
+    assert_eq!(blooms.len(), visited.len(), "one face named per bloom: {visited:?}");
+    let Some(crate::Bloom::Vine(carried)) = carries else { panic!("it carries a vine bloom's pollen: {carries:?}") };
+    assert_eq!(carried, bloom(&flora, carried), "the pollen is a bloom's, named by its corner");
+    assert!(blooms.contains(&carried), "it carries pollen of a bloom it touched");
+    let own = crate::flight::brushed_flowers(&world.view(), &flora.view(), &before, &now, shape, crate::flight::PRESSED_M, Some(crate::Bloom::Vine(carried)));
+    assert!(own.0.iter().all(|&f| bloom(&flora, f) != carried), "its own bloom's pollen back visits that bloom no more: {:?}", own.0);
+    for &f in &visited {
+        assert!(flora.visit_face(f));
+    }
+    assert_eq!(flora.view().ledger.flower_visits[1], blooms.len() as u64, "booked once per bloom");
+    for &f in &faces {
+        let v = flora.view().cover.face(f).expect("covered").visits;
+        assert_eq!(v > 0, blooms.contains(&bloom(&flora, f)), "{f:?}: visited exactly when its bloom was brushed ({v})");
+    }
 }
 
 /// **The rule's two refusals, read directly**: a body that carries no pollen, or only the
@@ -1735,12 +1840,11 @@ fn lineage_give_up_override_can_inherit_enable_and_disable_the_patch_rule() {
         fauna.body_mut(fauna.animals()[k].id).eating = true;
         fauna.body_mut(fauna.animals()[k].id).founder_state.held = still_feeding;
         let phys = *fauna.config().founder(SP);
-        let ring = f64::from(world.config().width) * V;
         let mut left = false;
         for _ in 0..4 {
             // A zero offer is a hand-built exhausted patch, independently of every K.
             fauna.lane(|cx| crate::step::forage::note_bite(cx, k, &phys, Food::Fruit, period as f64 * DT, 0.0, 1.0, None));
-            left |= crate::step::forage::leave(&mut fauna, k, still_feeding, ring).is_some();
+            left |= crate::step::forage::leave(&mut fauna, k, still_feeding, world.config().wrap_m()).is_some();
             fauna.tick += period;
         }
         assert_eq!(left, gives_up, "shared {shared}, lineage {own:?}");

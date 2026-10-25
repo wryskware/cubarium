@@ -68,7 +68,7 @@ fn mwField(x: i32, y: i32, z: i32, v: vec4<u32>) -> bool {
 // whole cell under A and C; B's field cells their whole cell (the field lies inside them).
 // Cells at or over the slicer's cut hold none.
 fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
-    if (y < 0 || y >= TOP || z < 0 || z >= D) { return 0; }
+    if (y < 0 || y >= TOP || offZ(z)) { return 0; }
     let v = at(x, y, z);
     if (solidV(v)) { return 0; }
     if (look == SL_SMOOTH && mwField(x, y, z, v)) { return S; }
@@ -111,6 +111,7 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
             e[i / 2] = select(-1, 1, i % 2 == 1);
             var q = b + e;
             q.x = (q.x + dims.x) % dims.x;
+            if (WRAP_Z) { q.z = (q.z + dims.z) % dims.z; }
             if (q.y < 0 || q.y >= dims.y || q.z < 0 || q.z >= dims.z) { continue; }
             wet = wet || (textureLoad(brick1, q, 0).r & BIT_WATER) != 0u;
         }
@@ -130,15 +131,15 @@ fn mwBuild(wid: vec3<u32>, lid: vec3<u32>) {
     if (c.y > 0 && !solidAt(c.x, c.y - 1, c.z) && mwBoxRows(c.x, c.y - 1, c.z, look) < S) {
         mwEmit(c, 5u, 0, 0);
     }
-    // The sides: above whatever water stands beside, the whole box at the world's edge in z,
-    // none against terrain. k: 0 -z, 2 +z, 3 -x, 4 +x.
+    // The sides: above whatever water stands beside, the whole box at the world's edge in z
+    // (a ring's; a torus has none), none against terrain. k: 0 -z, 2 +z, 3 -x, 4 +x.
     var ks = array(0u, 2u, 3u, 4u);
     var es = array(vec2(0, -1), vec2(0, 1), vec2(-1, 0), vec2(1, 0));
     for (var i = 0; i < 4; i++) {
         let k = ks[i];
         let e = es[i];
         let nz = c.z + e.y;
-        if (nz < 0 || nz >= D) {
+        if (offZ(nz)) {
             mwEmit(c, k, 0, rows);
             continue;
         }
@@ -217,6 +218,9 @@ struct MwCam {
                          // ray primary's picture); y: the sky passes draw (their sky in the
                          // mirror); z: the life layer was drawn
     rows: vec4<u32>,     // texels a row of the 8-byte copies, and of the surface's
+    // WATER-V2: the screen water's numbers (`rcore_water_screen.wgsl`, `render_core/screen_water.rs`'s
+    // `ROWS`); unread by today's shade.
+    ws: array<vec4<f32>, 23>,
 }
 @group(2) @binding(28) var<uniform> mwc: MwCam;
 
@@ -246,7 +250,7 @@ struct MwCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 40>,
+    n: array<atomic<u32>, 48>,
 }
 @group(2) @binding(36) var<storage, read_write> mwCount: MwCount;
 const MW_N_PX = 0u;            // shade: pixels with water samples
@@ -289,7 +293,11 @@ const MW_N_X_TLAS_MARCH = 36u;
 const MW_N_UNITS_MAX = 37u;    // shade: the most units any thread took
 const MW_N_FLOOR_WANT = 38u;   // the samples the mesh's listed pixels under water wanted lent
 const MW_N_FLOOR_ROOM = 39u;   // and the room for them
-const MW_N_SLOTS = 40u;
+const MW_N_SLOTS = 40u;        // the shade's (its workgroup's `wgCount`)
+// WATER-EXTRA (2026-10-25): the extra pass's per-thread cell steps (walks' and marches'):
+// the most any thread took, and how many threads took < 32, < 128, < 512 and more.
+const MW_N_X_STEPS_MAX = 40u;
+const MW_N_X_STEPS_H0 = 41u;
 var<workgroup> wgCount: array<atomic<u32>, 40>;
 
 fn mwTally(i: u32, k: u32) {
@@ -311,6 +319,12 @@ fn mwDecode(v: vec4<u32>) -> MwHit {
     var h: MwHit;
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    if (WRAP_Z) {
+        // A torus (TORUS-VIS): 12-bit slot in v.w[8..15] | cell[28..31] << 8, cell in 10+8+10 bits.
+        let slot = i32((v.w >> 8u) | ((cell >> 28u) << 8u));
+        let laps = rcLapsOf(slot);
+        h.c = vec3(i32(cell & 0x3FFu) + laps.x * W, i32((cell >> 10u) & 0xFFu), i32((cell >> 18u) & 0x3FFu) + laps.y * D);
+    }
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
@@ -462,6 +476,23 @@ struct MwList {
 }
 @group(2) @binding(31) var<storage, read_write> mwList: MwList;
 
+// FREE-WATER (W-TILES): the shade's 16 x 8 tiles, listed by `waterTiles` (each holding a
+// water sample; every tile when `mwc.rows.z` is 1) for `waterShade`, which runs one workgroup
+// a listed tile: its head is the shade's indirect arguments (copied out first), rows of
+// MW_TILE_ROW workgroups, `y` of them, one more each MW_TILE_ROW tiles listed. A tile's
+// pixels are the same 16 x 8 pixels in either case, so what a workgroup shares is too.
+const MW_TILE_ROW = 256u;
+struct MwTiles {
+    x: u32,
+    y: atomic<u32>,
+    z: u32,
+    count: atomic<u32>,
+    tile: array<u32>,
+}
+@group(2) @binding(38) var<storage, read_write> mwTiles: MwTiles;
+var<workgroup> wgTileWet: atomic<u32>;
+var<workgroup> wgTileAt: u32;
+
 // A visibility sample's texel: its cell, face, lap and plane, and its texel on the face
 // (in the raster's own axes).
 fn mwKey(v: vec4<u32>) -> vec3<u32> {
@@ -535,6 +566,13 @@ const MW_OWN_TERMS = 4u;
 // the mesh's far-zoom cap borrowed for a texel (as the dry terrain beside shows it) rather
 // than listing the pixel for the extra pass, which shades that texel in full.
 const MW_BORROWED_FLOORS = 8u;
+// WATER-EXTRA (2026-10-25), timing probes only (`RenderCore::set_water_extra_probe`, off by
+// default; on, the picture is wrong where they act): the extra pass returns at once (bit 4),
+// skips its mirror rays (bit 5) or its floor texels' full shades (bit 6), so a timing apportions
+// its time.
+const MW_X_EMPTY = 16u;
+const MW_X_NO_MIRROR = 32u;
+const MW_X_NO_FLOOR = 64u;
 
 // The mesh's floor entry of pixel `p` (+1; 0 none), which the mesh wrote this frame where it
 // listed the pixel (`listed`: its samples met more than one texel).
@@ -791,8 +829,56 @@ fn mwHitOf(rec: vec4<u32>, p: vec2<i32>, n: i32, skBits: u32, tr0: RcTerms, tr1:
 // texels where WATER-RASTER took two, so a pixel at a corner of texels on one plane, most of
 // the listed ones, stays here; the third and fourth texels' terms are read from their slots
 // where they are used, and a third or fourth texel with no slot lists the pixel.)
+// W-TILES: a tile without a water sample in the picture writes the dry picture here, as the
+// shade would (`mwDry`, its every pixel); one with any (or every tile, `mwc.rows.z` 1) is
+// listed for the shade.
 @compute @workgroup_size(16, 8)
-fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+fn waterTiles(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let size = rcSize();
+    let inside = gid.x < size.x && gid.y < size.y;
+    let p = vec2<i32>(min(gid.xy, size - 1u));
+    // WATER-FAR's floor counters, once a frame: here, since every tile runs this pass (the
+    // shade's first pixel lies in a dry tile wherever the picture's corner holds no water).
+    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mwc.k.x > 0.5) {
+        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
+        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
+    }
+    if (li == 0u) { atomicStore(&wgTileWet, mwc.rows.z); }
+    workgroupBarrier();
+    var wet = false;
+    if (inside && mwc.rows.z == 0u) {
+        let n = min(i32(textureNumSamples(waterVis)), MW_MAX);
+        for (var s = 0; s < n; s++) {
+            wet = wet || (textureLoad(waterVis, p, s).w & 1u) != 0u;
+        }
+    }
+    if (wet) { atomicOr(&wgTileWet, 1u); }
+    workgroupBarrier();
+    if (atomicLoad(&wgTileWet) != 0u) {
+        if (li == 0u) {
+            let i = atomicAdd(&mwTiles.count, 1u);
+            if (i % MW_TILE_ROW == 0u) { atomicAdd(&mwTiles.y, 1u); }
+            mwTiles.tile[i] = wid.x | (wid.y << 16u);
+        }
+        return;
+    }
+    if (inside) { mwDry(p, mwFinalAt(p), mwLifeAt(p), mwCentreAt(p), mwSurfaceAt(p)); }
+}
+
+// The shade, a workgroup a listed tile (`waterTiles`).
+@compute @workgroup_size(16, 8)
+fn waterShade(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        let i = wid.y * MW_TILE_ROW + wid.x;
+        wgTileAt = select(0xFFFFFFFFu, mwTiles.tile[min(i, arrayLength(&mwTiles.tile) - 1u)], i < atomicLoad(&mwTiles.count));
+    }
+    let t = workgroupUniformLoad(&wgTileAt);
+    if (t == 0xFFFFFFFFu) { return; }
+    mwShade(vec3((t & 0xFFFFu) * 16u + lid.x, (t >> 16u) * 8u + lid.y, 0u), li);
+}
+
+// The shade of pixel `gid` (`li` its index in its tile's workgroup).
+fn mwShade(gid: vec3<u32>, li: u32) {
     rcSetup();
     let size = rcSize();
     let inside = gid.x < size.x && gid.y < size.y;
@@ -925,7 +1011,7 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
             } else {
                 let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
                 let fr = rcFrame(hg.c, hg.n, hg.p);
-                key = vec2(u32(wrapX(hg.c.x)) | (u32(hg.c.y) << 12u) | (u32(hg.c.z) << 21u), u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u));
+                key = vec2(u32(wrapX(hg.c.x)) | (u32(hg.c.y) << 12u) | (u32(wrapZ(hg.c.z)) << 21u), u32(fr.k) | (u32(fr.du) << 3u) | (u32(fr.dv) << 7u));
             }
             entries[g] = tbAsk(0u, key, li * MW_KEYS + u32(g));
         }
@@ -1266,10 +1352,6 @@ fn waterShade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
         if (state >= 2u) { atomicMax(&wgCount[MW_N_WG_WET], 1u); }
     }
     workgroupBarrier();
-    if (all(gid.xy == vec2(0u)) && mwCount.on != 0u && mesh) {
-        atomicMax(&mwCount.n[MW_N_FLOOR_WANT], atomicLoad(&msFloors.head.count));
-        atomicMax(&mwCount.n[MW_N_FLOOR_ROOM], arrayLength(&msFloors.col));
-    }
     if (li < MW_N_SLOTS && mwCount.on != 0u) {
         let k = atomicLoad(&wgCount[li]);
         if (li == MW_N_WG_MAX) {
@@ -1341,6 +1423,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= refineList.args.w) { return; }
     let packed = refineList.px[gid.x];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    if ((cam.opts2.w & MW_X_EMPTY) != 0u) { return; }
     var xWalks = 0u;           // WATER-FAR: the counters' tallies
     var xTraces = 0u;
     var xFloors = 0u;
@@ -1506,7 +1589,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 }
                             }
                         }
-                        if (!found) {
+                        if (!found && (cam.opts2.w & MW_X_NO_FLOOR) == 0u) {
                             xFloors += 1u;
                             let th = msDecode(textureLoad(visTex, p, tFirst[i]));
                             let f = rcFrame(th.c, th.n, th.p);
@@ -1519,7 +1602,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                     a = 1.0;
                 }
             }
-            if (tr.f > 0.0) {
+            if (tr.f > 0.0 && (cam.opts2.w & MW_X_NO_MIRROR) == 0u) {
                 xTraces += 1u;
                 let m = mwMirror(tr, mwSampleDir(p, s, n), keys, c0, c1);
                 tr.refl = m.rgb;
@@ -1554,6 +1637,9 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
         mwTally(MW_N_X_SUNS, RC_WSUNS + RC_SUNS);
         mwTally(MW_N_X_TLAS, RC_TLAS);
         mwTally(MW_N_X_TLAS_MARCH, RC_TLAS_MARCH);
+        let steps = RC_WSTEPS + RC_STEPS;
+        atomicMax(&mwCount.n[MW_N_X_STEPS_MAX], steps);
+        mwTally(MW_N_X_STEPS_H0 + select(select(select(3u, 2u, steps < 512u), 1u, steps < 128u), 0u, steps < 32u), 1u);
     }
     let nf = f32(n);
     let nDry = f32(n - nWet);

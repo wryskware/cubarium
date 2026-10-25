@@ -54,6 +54,37 @@ pub enum HazeRule {
     Distance,
 }
 
+/// Horizontal distance from the eye to the drawn point, without wrapping or height.
+pub fn ground_haze_distance(point: [f32; 3], eye: [f32; 3]) -> f32 {
+    (point[0] - eye[0]).hypot(point[2] - eye[2])
+}
+
+/// Torus optical coverage, matching `rcFullHaze` in WGSL. Ground distances are voxels.
+/// Exactly clear through start, then the configured power curve; nonpositive full disables haze.
+pub fn full_haze_coverage(distance: f32, start: f32, full: f32, curve: f32) -> f32 {
+    if full <= 0.0 || distance <= start {
+        return 0.0;
+    }
+    if distance >= full {
+        return 1.0;
+    }
+    let t = (distance - start) / (full - start);
+    t.powf(curve)
+}
+
+/// Ground-distance thresholds for atmosphere and lap cull. Rings/off use zero sentinels.
+pub(super) fn torus_haze_depths(
+    wrap_z: bool, dims: (u32, u32, u32), enabled: bool,
+    start_worlds: f32, ramp_worlds: f32,
+) -> (f32, f32) {
+    if !wrap_z || !enabled {
+        return (0.0, 0.0);
+    }
+    let side = dims.0.max(dims.2) as f32;
+    let start = start_worlds * side;
+    (start, start + ramp_worlds * side)
+}
+
 /// What the sky passes draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyLook {
@@ -63,8 +94,8 @@ pub struct SkyLook {
     pub haze: HazeRule,
     pub weather: bool,
     pub bloom: bool,
-    /// The view depth of the camera's focus, voxels ([`focus_depth`]); 0 takes where the
-    /// picture's centre ray crosses the strip's middle ([`view_focus_depth`]).
+    /// The view depth of the camera's focus, voxels ([`focus_depth`]); 0 uses the free
+    /// camera's focus on a torus, otherwise the strip's middle ([`view_focus_depth`]).
     pub focus_depth: f32,
 }
 
@@ -82,6 +113,14 @@ impl Default for SkyLook {
 }
 
 impl SkyLook {
+    /// Resolve once before the frame's lap cull and camera block are prepared.
+    pub(super) fn resolved_focus(mut self, view: &CoreView, size: (u32, u32), dims: (u32, u32, u32), wrap_z: bool) -> Self {
+        if self.focus_depth <= 0.0 {
+            self.focus_depth = auto_focus_depth(view, size, dims.1, dims.2, wrap_z);
+        }
+        self
+    }
+
     /// The default look for `camera`'s focus.
     pub fn for_camera(camera: &CoreCamera) -> Self {
         Self {
@@ -111,6 +150,16 @@ pub fn view_focus_depth(view: &CoreView, size: (u32, u32), height: u32, depth: u
         0.0
     };
     (t.max(1.0) * along).max(1.0)
+}
+
+/// Auto haze follows the free camera on a torus; a ring keeps its strip-based focus.
+pub(super) fn auto_focus_depth(view: &CoreView, size: (u32, u32), height: u32, depth: u32, wrap_z: bool) -> f32 {
+    if wrap_z {
+        if let Some(focus) = view.camera_focus_depth {
+            return focus;
+        }
+    }
+    view_focus_depth(view, size, height, depth)
 }
 
 /// The camera the sky's scale is set at: a sky raster pixel spans [`REFERENCE_SCALE`] picture
@@ -160,11 +209,12 @@ pub(super) struct SkyTargets {
     /// The core targets' generation the groups bind (ASTRA D2: rebuilt whenever it changed,
     /// however many frames the sky sat out).
     generation: u64,
-    _lit: Image,
-    _bloom_src: Image,
+    /// The sky pass's picture and emission: the particle pass draws over both (PARTICLE-CORE).
+    pub(super) lit: Image,
+    pub(super) bloom_src: Image,
     pub(super) shown: Image,
     _levels: Vec<(Image, Image)>,
-    atmos_group: wgpu::BindGroup,
+    atmos_group: [wgpu::BindGroup; 2],
     down: Vec<wgpu::BindGroup>,
     blur_h: Vec<wgpu::BindGroup>,
     blur_v: Vec<wgpu::BindGroup>,
@@ -264,8 +314,10 @@ impl CoreSky {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let img = |label: &str, s: (u32, u32)| image(gpu, label, (s.0, s.1, 1), d2, F::Rgba16Float, rw);
-        let lit = img("core sky lit", size);
-        let bloom_src = img("core bloom source", size);
+        // RENDER_ATTACHMENT: the particle pass blends over them.
+        let drawn = |label: &str| image(gpu, label, (size.0, size.1, 1), d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
+        let lit = drawn("core sky lit");
+        let bloom_src = drawn("core bloom source");
         let shown = img("core shown", size);
         let levels: Vec<(Image, Image)> = (0..MAX_LEVELS)
             .map(|i| (img("core bloom level", level_size(size, i)), img("core bloom blur", level_size(size, i))))
@@ -273,13 +325,15 @@ impl CoreSky {
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
-        let atmos_group = group(gpu, "core sky", &self.atmos_layout, &[
-            (9, wgpu::BindingResource::TextureView(&core.final_.view)),
-            (11, wgpu::BindingResource::TextureView(&core.surface.view)),
-            (13, wgpu::BindingResource::TextureView(&lit.view)),
-            (14, wgpu::BindingResource::TextureView(&bloom_src.view)),
-            (15, self.sky_buffer.as_entire_binding()),
-        ]);
+        let atmos_group = [false, true].map(|water| {
+            group(gpu, "core sky", &self.atmos_layout, &[
+                (9, tv(core.final_colour(water))),
+                (11, tv(core.final_surface(water))),
+                (13, tv(&lit)),
+                (14, tv(&bloom_src)),
+                (15, self.sky_buffer.as_entire_binding()),
+            ])
+        });
         let pass = |src: &Image, dst: &Image| {
             group(gpu, "core bloom pass", &self.bloom_layout, &[
                 (0, tv(src)),
@@ -304,8 +358,8 @@ impl CoreSky {
         self.targets = Some(SkyTargets {
             size,
             generation: core.generation,
-            _lit: lit,
-            _bloom_src: bloom_src,
+            lit,
+            bloom_src,
             shown,
             _levels: levels,
             atmos_group,
@@ -318,10 +372,10 @@ impl CoreSky {
         });
     }
 
-    /// Record the sky pass and the bloom after the core's refine. `stamp(encoder, i)` marks
-    /// the end of the sky pass (i = 0) and of the bloom (i = 1).
+    /// Record the sky pass after the core's refine (the bloom follows, [`Self::record_bloom`],
+    /// with the particle pass between them).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record(
+    pub(super) fn record_atmos(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -330,7 +384,7 @@ impl CoreSky {
         view: &CoreView,
         look: &SkyLook,
         params: &VoxelParams,
-        stamp: &dyn Fn(&mut wgpu::CommandEncoder, u32),
+        water: bool,
     ) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
@@ -354,7 +408,7 @@ impl CoreSky {
             -down[0], -down[1], -down[2], if look.map == SkyMap::Dome { 1.0 } else { 0.0 },
             eye[0], eye[1], eye[2], if perspective { 1.0 } else { 0.0 },
             sky_px, ring, yaw, if look.weather { 1.0 } else { 0.0 },
-            vpp, 0.0, 0.0, 0.0,
+            vpp, look.focus_depth - 0.5 * params.depth as f32, 0.0, 0.0,
         ];
         gpu.queue.write_buffer(&self.sky_buffer, 0, bytemuck::cast_slice(&block));
         {
@@ -365,11 +419,19 @@ impl CoreSky {
             pass.set_pipeline(&self.atmos);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
-            pass.set_bind_group(2, &t.atmos_group, &[]);
+            pass.set_bind_group(2, &t.atmos_group[usize::from(water)], &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
-        stamp(encoder, 0);
+    }
 
+    /// Record the bloom over the sky pass's picture (and the particles drawn over it).
+    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &CoreView, look: &SkyLook, params: &VoxelParams) {
+        let t = self.targets.as_ref().expect("sky targets");
+        let (w, h) = t.size;
+        let r = &view.rays;
+        let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let perspective = len(r.dir_x) > 0.0;
+        let (px_rad, vpp) = if perspective { (len(r.dir_x), 0.0) } else { (reference_pixel(h as f32), len(r.origin_x)) };
         // The halo: today's size in voxels at the focus.
         let focus_vpp = if perspective { look.focus_depth.max(1.0) * px_rad } else { vpp };
         let sigma = params.bloom_radius.max(0.0) * 0.5 / focus_vpp.max(1e-6);
@@ -413,7 +475,6 @@ impl CoreSky {
                 pass.dispatch_workgroups(dst.0.div_ceil(8), dst.1.div_ceil(8), 1);
             }
         }
-        stamp(encoder, 1);
     }
 
 }
@@ -455,5 +516,112 @@ mod tests {
         assert!((focus_depth(&cam) - cam.zoom).abs() < 1e-3);
         let ortho = CoreCamera::orthographic([100.0, 40.0, 50.0], 30.0, 40.0, 80.0);
         assert!(focus_depth(&ortho) > 0.0);
+    }
+
+    #[test]
+    fn torus_auto_focus_follows_the_camera_through_whole_and_part_z_laps() {
+        let (size, height, depth) = ((96, 64), 24, 24);
+        for (yaw, pitch) in [(0.0, 30.0), (37.0, 60.0), (200.0, 15.0)] {
+            for camera in [
+                CoreCamera::perspective([20.0, 3.0, 5.0], yaw, pitch, 35.0, 50.0),
+                CoreCamera::orthographic([20.0, 3.0, 5.0], yaw, pitch, 40.0),
+            ] {
+                let expected = focus_depth(&camera);
+                for dz in [0.0, depth as f32, -(depth as f32), 0.25 * depth as f32] {
+                    let moved = CoreCamera { focus: [camera.focus[0], camera.focus[1], camera.focus[2] + dz], ..camera };
+                    let view = moved.view(size);
+                    let got = auto_focus_depth(&view, size, height, depth, true);
+                    assert!((got - expected).abs() < 1e-3, "{yaw} {pitch}, dz {dz}: {got} vs {expected}");
+                    // Rings ignore the carried camera focus, retaining the original arithmetic.
+                    assert_eq!(auto_focus_depth(&view, size, height, depth, false), view_focus_depth(&view, size, height, depth));
+                    let no_camera = CoreView { camera_focus_depth: None, ..view };
+                    assert_eq!(auto_focus_depth(&no_camera, size, height, depth, true), view_focus_depth(&view, size, height, depth));
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod distance_haze_tests {
+    use super::*;
+    use crate::wgpu_backend::mesh_core::haze_reach;
+    use super::super::camera::{ZOOM_MAX, ZOOM_MIN};
+
+    #[test]
+    fn torus_haze_is_zero_through_ground_start_at_every_pitch_and_zoom() {
+        for dims in [(64, 16, 32), (24, 16, 80)] {
+            for start_worlds in [0.0, 0.7, 1.8] {
+                for step in 0..=16 {
+                    let zoom = ZOOM_MIN * (ZOOM_MAX / ZOOM_MIN).powf(step as f32 / 16.0);
+                    for pitch in [5.0, 35.0, 90.0] {
+                        for camera in [
+                            CoreCamera::perspective([0.0; 3], 20.0, pitch, 35.0, zoom),
+                            CoreCamera::orthographic([0.0; 3], 20.0, pitch, zoom),
+                        ] {
+                            let eye = camera.view((160, 90)).eye;
+                            let (start, full) = torus_haze_depths(true, dims, true, start_worlds, 0.3);
+                            assert_eq!(start, start_worlds * dims.0.max(dims.2) as f32);
+                            assert_eq!(full, start + 0.3 * dims.0.max(dims.2) as f32);
+                            for height in [-100.0, 0.0, 4096.0] {
+                                for distance in [0.0, start * 0.25, start * 0.5] {
+                                    let point = [eye[0] + distance, height, eye[2]];
+                                    assert_eq!(full_haze_coverage(ground_haze_distance(point, eye), start, full, 2.0), 0.0);
+                                }
+                            }
+                            assert_eq!(full_haze_coverage(start, start, full, 2.0), 0.0);
+                            assert_eq!(full_haze_coverage(full, start, full, 2.0), 1.0);
+                            // A straight-down camera stays clear at the focus at any altitude.
+                            if pitch == 90.0 {
+                                assert!(ground_haze_distance(camera.focus, eye) < 0.001);
+                            }
+                            for (wrap, enabled) in [(false, true), (true, false)] {
+                                let (s, f) = torus_haze_depths(wrap, dims, enabled, start_worlds, 0.3);
+                                for distance in [0.0, start, full, 1e9] {
+                                    assert_eq!(full_haze_coverage(distance, s, f, 2.0), 0.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_haze_lap_cull_moves_with_the_eye_in_the_ground_plane() {
+        for pitch in [5.0, 35.0, 90.0] {
+            for zoom in [32.0, 128.0, ZOOM_MAX] {
+                let mut view = CoreCamera::perspective([0.0; 3], 30.0, pitch, 35.0, zoom).view((160, 90));
+                view.haze_full = torus_haze_depths(true, (64, 16, 32), true, 0.5, 0.25).1;
+                view.eye = view.eye.map(f32::round);
+                let e = view.eye;
+                for (x, z, visible) in [(0.0, 47.0, true), (0.0, 48.0, false), (48.0, 0.0, false), (40.0, 40.0, false)] {
+                    let lo = [e[0] + x, -100.0, e[2] + z];
+                    let hi = [lo[0] + 64.0, 10000.0, lo[2] + 32.0];
+                    assert_eq!(haze_reach(&view, lo, hi), visible, "pitch {pitch}, zoom {zoom}, offset {x},{z}");
+                }
+                view.haze_full = torus_haze_depths(true, (64, 16, 32), false, 0.5, 0.25).1;
+                assert!(haze_reach(&view, [0.0, 0.0, 10000.0], [64.0, 16.0, 10032.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn torus_haze_curve_starts_at_zero_is_monotone_and_finishes_exactly() {
+        for curve in [1.0, 2.0, 1.5] {
+            for (start, full) in [(3.0, 11.0), (0.0, 9.0), (17.0, 27.0)] {
+                assert_eq!(full_haze_coverage(start, start, full, curve), 0.0);
+                assert_eq!(full_haze_coverage(full, start, full, curve), 1.0);
+                assert_eq!(full_haze_coverage(full + 20.0, start, full, curve), 1.0);
+                let mut prev = 0.0;
+                for step in 0..=200 {
+                    let got = full_haze_coverage(step as f32 * full / 200.0, start, full, curve);
+                    assert!(got >= prev && (0.0..=1.0).contains(&got));
+                    prev = got;
+                }
+            }
+        }
+        assert_eq!(full_haze_coverage(7.0, 3.0, 11.0, 1.0), 0.5);
+        assert_eq!(full_haze_coverage(7.0, 3.0, 11.0, 2.0), 0.25);
     }
 }

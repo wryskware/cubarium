@@ -69,10 +69,20 @@ pub struct WorldSummary {
     pub depth: u32,
     /// Metres per voxel edge.
     pub voxel_m: f64,
+    /// Which axes wrap: `ring` (x) or `torus` (x and z; WRAP-APP). Read as a ring when absent.
+    #[serde(default)]
+    pub topology: cubarium_voxel::Topology,
     pub seed: u64,
     pub schema: Schemas,
     pub tick: u64,
     pub closed_water_budget: bool,
+}
+
+impl WorldSummary {
+    /// The world's extent in metres, with its periods ([`cubarium_voxel::WrapM`]).
+    pub fn wrap_m(&self) -> cubarium_voxel::WrapM {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.topology.wraps_z() }.metres(self.voxel_m)
+    }
 }
 
 /// [`WorldSummary`] of `world`, under the host's `label`.
@@ -84,6 +94,7 @@ pub fn summary(world: &World, label: &str) -> WorldSummary {
             Landform::Ridge => "ridge",
             Landform::Staged(_) => "staged",
             Landform::Terrarium(_) => "terrarium",
+            Landform::Planned(_) => "planned",
         }
         .to_string(),
         climate: c.climate.preset.name().to_string(),
@@ -91,6 +102,7 @@ pub fn summary(world: &World, label: &str) -> WorldSummary {
         height: c.height,
         depth: c.depth,
         voxel_m: c.voxel_m,
+        topology: c.topology,
         seed: c.seed,
         schema: Schemas::current(),
         tick: world.tick(),

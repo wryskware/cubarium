@@ -89,6 +89,8 @@ pub(crate) struct Grid {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) depth: u32,
+    /// WRAP-RENDER: the world wraps in z too (a torus): a ray wraps round the depth.
+    pub(crate) wrap_z: bool,
     pub(crate) occ: Vec<u8>,
 }
 
@@ -98,6 +100,7 @@ impl Grid {
             width,
             height,
             depth,
+            wrap_z: false,
             occ: vec![OPEN; width as usize * height as usize * depth as usize],
         }
     }
@@ -133,6 +136,8 @@ pub(crate) struct Snapshot {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) depth: u32,
+    /// WRAP-RENDER: the world wraps in z too ([`Grid::wrap_z`]).
+    pub(crate) wrap_z: bool,
     /// `Material as u8`, world order `(y · depth + z) · width + x`.
     pub(crate) material: Vec<u8>,
     /// `(x, y, z, byte)` for every plant or animal cell that is not [`OPEN`].
@@ -191,6 +196,7 @@ impl Snapshot {
             width: w,
             height: h,
             depth: d,
+            wrap_z: c.wrap().wrap_z,
             material,
             parts,
         }
@@ -200,6 +206,7 @@ impl Snapshot {
     /// same cell, as the packer stamps them).
     pub(crate) fn grid(&self) -> Grid {
         let mut g = Grid::open(self.width, self.height, self.depth);
+        g.wrap_z = self.wrap_z;
         let (w, d) = (self.width as usize, self.depth as usize);
         for y in 0..self.height as usize {
             for z in 0..d {
@@ -227,7 +234,7 @@ fn reaches(g: &Grid, l: [f32; 3], top: i32, x: u32, y: u32, z: u32) -> bool {
     // The centre is half a cell from every boundary.
     let mut next = [0.5 * inv[0], 0.5 * inv[1], 0.5 * inv[2]];
     for i in 0..SUN_MARCH {
-        if c[1] >= h || c[2] < 0 || c[2] >= d || c[1] >= top {
+        if c[1] >= h || (!g.wrap_z && (c[2] < 0 || c[2] >= d)) || c[1] >= top {
             return true;
         }
         if c[1] < 0 {
@@ -242,11 +249,12 @@ fn reaches(g: &Grid, l: [f32; 3], top: i32, x: u32, y: u32, z: u32) -> bool {
         };
         if i > 0 {
             let xw = c[0].rem_euclid(w);
-            let v = g.occ[g.index(xw as u32, c[1] as u32, c[2] as u32)];
+            let zw = c[2].rem_euclid(d);
+            let v = g.occ[g.index(xw as u32, c[1] as u32, zw as u32)];
             if v == OPAQUE {
                 return false;
             }
-            if v != OPEN && !crown_lets(v - CROWN, xw, c[1], c[2]) {
+            if v != OPEN && !crown_lets(v - CROWN, xw, c[1], zw) {
                 return false;
             }
         }
@@ -820,6 +828,7 @@ mod tests {
             width: 3,
             height: 2,
             depth: 2,
+            wrap_z: false,
             // world order (y · depth + z) · width + x: soil at (1, 0, 1).
             material: vec![0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0],
             parts: vec![(2, 1, 0, CROWN + 4), (0, 1, 1, OPAQUE)],
@@ -829,5 +838,17 @@ mod tests {
         assert_eq!(g.occ[g.index(2, 1, 0)], CROWN + 4);
         assert_eq!(g.occ[g.index(0, 1, 1)], OPAQUE);
         assert_eq!(g.occ.iter().filter(|&&v| v != OPEN).count(), 3);
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for SunVisDriver {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        if let Some(v) = &self.shown {
+            r.vec(&child(path, "shown"), v);
+        }
+        if let Some(v) = &self.waiting {
+            r.vec(&child(path, "waiting"), v);
+        }
     }
 }

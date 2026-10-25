@@ -98,6 +98,10 @@ pub(super) fn act(
     // ECS-S8a: the serial pass in a lane, on the components, in id order; then the riders.
     bodies.lane(fauna, |fauna| {
         let mut acted = acted;
+        // Colony P1 (J-WOOD-MEAT): the tick's strike intents, drained here — the first a hunter
+        // asked for, resolved at its turn in this id-order pass, so its strike starts, lands and
+        // is dodged in serial order with the wildlife's.
+        let intents = colony_intents(fauna);
         for (id, acted) in &mut acted {
             let id = *id;
             match acted.flush.take() {
@@ -115,6 +119,11 @@ pub(super) fn act(
                 continue;
             };
             act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted);
+            if let Some(&prey) = intents.get(&id)
+                && let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id)
+            {
+                colony_strike(fauna, i, view, prey);
+            }
         }
         carry_riders(fauna);
     });
@@ -226,11 +235,11 @@ pub(super) fn act_serial(
     }
     // What the body did, for the senses of others (predation §2.2): its ground speed
     // this tick, and how long it has been still.
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let length = crate::body_of(&fauna.config, &fauna.animals[i]).map_or(v, |b| b.length_m);
     let still_speed = fauna.config.predation.still_speed_bl_per_s * length;
     let a = &mut fauna.animals[i];
-    let (dx, dz) = crate::pose::wrapped_delta(before.x, before.z, a.pose.x, a.pose.z, ring);
+    let (dx, dz) = ring.delta((before.x, before.z), (a.pose.x, a.pose.z));
     let speed = (dx * dx + dz * dz).sqrt() / DT;
     a.speed_m_s = if speed.is_finite() { speed } else { 0.0 };
     if a.speed_m_s > still_speed {
@@ -422,7 +431,8 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
 
     // A carnivore's lit lure costs `lure_power` × its awake upkeep (predation §2.2). It
     // lures only while it wants food (repair 2 item 7): a fed hunter's lure is dark.
-    if let Some(h) = phys.active_hunter() {
+    // Colony P1 (J-WOOD-MEAT): a colonist's strike (a colony job's) owns the tick the same way.
+    if let Some(h) = crate::settlement::strike_hunter(&o.config, founder) {
         if !o.me.eating {
             o.me.founder_state.lure = 0.0;
         }
@@ -530,7 +540,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     // all leaves the site as it was.
     {
         let a = &mut o.me;
-        if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+        if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
             a.site = Site {
                 x: cx.rem_euclid(i64::from(view.config.width)) as u32,
                 y: standing_y,
@@ -564,7 +574,7 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
             // SNAIL-STUCK: a face that turns it round is in its search leg's way.
             Attach::TurnedBack => {
                 let period_s = manifest.cadence_ticks().max(1) as f64 * DT;
-                rove::turned_back_own(o, period_s, f64::from(view.config.width) * view.config.voxel_m);
+                rove::turned_back_own(o, period_s, view.config.wrap_m());
             }
             Attach::Nothing => {}
         }
@@ -680,7 +690,7 @@ fn flyer_motion_in(
     // FLUSH (HUNT-ESCAPE, `crate::flush`): a hunter sensed coming sends it off in a burst.
     let escape = {
         let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let ring = view.config.wrap_m();
         let calm = asleep || grounded || o.me.mobility.falling;
         let mut escape = crate::flush::step_own(o, flush, &flight, hunters, calm, v, ring);
         if escape.is_some_and(|e| e.takeoff) && o.me.mobility.mode == crate::MobilityMode::Perched {
@@ -909,13 +919,18 @@ pub(super) fn flyer_sip(
     }
     // VINE-C (Wrysk 2026-10-09, option C): a sip at a vine draws on every open flower in the
     // mouth's reach, each in proportion to what it holds (the stock read above is their sum).
+    // POLLINATION (Wrysk 2026-10-22): and on the whole pool of each bloom those flowers are in.
     let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
         crate::Bloom::Stand(_) => Vec::new(),
-        crate::Bloom::Vine(_) => crate::flight::vine_patch(view, &flora.view(), p, reach, cubarium_voxel_flora::SpurPhase::Flower)
-            .into_iter()
-            .map(|r| r.face)
-            .collect(),
+        crate::Bloom::Vine(_) => {
+            let fv = flora.view();
+            let patch = crate::flight::vine_patch(view, &fv, p, reach, cubarium_voxel_flora::SpurPhase::Flower);
+            crate::flight::bloom_flowers(&fv, patch.into_iter().map(|r| r.face)).into_iter().map(|f| f.0).collect()
+        }
     };
+    // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
+    // nothing still is the species it was).
+    let kind = crate::sip_kind(&flora.view(), bloom);
     let taken = match bloom {
         crate::Bloom::Stand(site) => flora.take_stand_nectar(site, bite),
         crate::Bloom::Vine(_) => flora.take_nectar_patch(&sipped, bite),
@@ -931,6 +946,7 @@ pub(super) fn flyer_sip(
         crate::Bloom::Stand(_) => 0,
         crate::Bloom::Vine(_) => 1,
     }] += 1;
+    l.sips_by_kind[kind] += 1;
     // FLOWER-FRUIT (Wrysk 2026-10-09): a sip at a bloom other than the last it sipped at is
     // a pollinator's visit — it brings pollen from elsewhere — booked to the flowers it
     // came to, where the visits decide the fruit they set.
@@ -938,19 +954,29 @@ pub(super) fn flyer_sip(
     // VINE-C: at a vine the visit pollinates every open flower the body brushes — within
     // half its span (its wing disc) of where its mouth meets the wall — and every flower it
     // drank from.
-    if fauna.animals[i].last_bloom != Some(bloom) {
+    //
+    // POLLINATION: a vine bloom is many faces; the pollen came from the bloom, so sips across
+    // one bloom's faces are one visit, and the visit is booked once to each bloom brushed.
+    let named = match bloom {
+        crate::Bloom::Vine(face) => crate::Bloom::Vine(flora.view().cover.bloom_of(face)),
+        stand => stand,
+    };
+    if fauna.animals[i].last_bloom != Some(named) {
         match bloom {
             crate::Bloom::Stand(site) => {
                 flora.visit_stand(site);
             }
             crate::Bloom::Vine(face) => {
-                for f in crate::flight::pollinated_faces(view, &flora.view(), p, face, shape.r, &sipped) {
+                let fv = flora.view();
+                let brushed = crate::flight::pollinated_faces(view, &fv, p, face, shape.r, &sipped);
+                let visits = crate::flight::one_per_bloom(&fv, brushed);
+                for f in visits {
                     flora.visit_face(f);
                 }
             }
         }
     }
-    fauna.animals[i].last_bloom = Some(bloom);
+    fauna.animals[i].last_bloom = Some(named);
     swallow(fauna, i, Food::Nectar, taken);
     true
 }
@@ -965,9 +991,10 @@ pub(crate) fn jaw_of(x: f64, z: f64, heading: f64, length_m: f64, forward_fracti
 }
 
 /// The horizontal distance from `(px, pz)` to the segment `a → b`, `x` on the ring.
-pub(super) fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: f64) -> f64 {
-    let (bx, bz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, ring);
-    let (px, pz) = crate::pose::wrapped_delta(a.0, a.1, p.0, p.1, ring);
+pub(super) fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+    let ring = ring.into();
+    let (bx, bz) = ring.delta((a.0, a.1), (b.0, b.1));
+    let (px, pz) = ring.delta((a.0, a.1), (p.0, p.1));
     let len2 = bx * bx + bz * bz;
     let t = if len2 > 0.0 {
         ((px * bx + pz * bz) / len2).clamp(0.0, 1.0)
@@ -994,8 +1021,8 @@ pub(super) fn meets_capsule(
     let Some(pg) = crate::body_of(config, prey) else {
         return false;
     };
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let reach = geometry.footprint_radius() + pg.footprint_radius();
     if segment_distance(jaw_from, jaw_to, (prey.pose.x, prey.pose.z), ring) > reach {
         return false;
@@ -1026,7 +1053,7 @@ pub(super) fn lunge_start_band(
         return false;
     }
     let v = view.config.voxel_m;
-    let Some((cx, cz)) = (crate::Pose { x: s.from_x, z: s.from_z, ..striker.pose }).column(v, view.config.depth) else {
+    let Some((cx, cz)) = (crate::Pose { x: s.from_x, z: s.from_z, ..striker.pose }).column_in(v, view.config.wrap()) else {
         return false;
     };
     let limits = config.founder(crate::Founder::Lanternjaw).step_limits(v);
@@ -1096,7 +1123,7 @@ pub(crate) fn prey_in_capsule(
         || (a.founder == Some(crate::Founder::Seedporter) && fauna.night.since_set_h.is_finite()) {
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let jaw = jaw_of(
         a.pose.x,
         a.pose.z,
@@ -1143,7 +1170,7 @@ pub(crate) fn prey_in_capsule(
         if !meets_capsule(&fauna.config, view, end, geometry, h, *from, *to, o) {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(jaw.0, jaw.1, o.pose.x, o.pose.z, ring);
+        let (dx, dz) = ring.delta((jaw.0, jaw.1), (o.pose.x, o.pose.z));
         let d = dx * dx + dz * dz;
         if rule.as_ref().is_some_and(|r| r.target == Some(o.id)) {
             chosen = Some((d, o.id));
@@ -1161,11 +1188,11 @@ pub(crate) fn prey_in_capsule(
 /// between a hound and a calf. `None`: nothing comes before the prey.
 pub(super) fn first_in_sweep(config: &crate::FaunaConfig, view: &VoxelView<'_>, fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, geometry: &crate::Body, h: &crate::Hunter, from: (f64, f64), to: (f64, f64), prey: &Animal) -> Option<Animal> {
     let fauna = &fauna.see();
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (sx, sz) = crate::pose::wrapped_delta(from.0, from.1, to.0, to.1, ring);
+    let ring = view.config.wrap_m();
+    let (sx, sz) = ring.delta((from.0, from.1), (to.0, to.1));
     let len2 = sx * sx + sz * sz;
     let along = |o: &Animal| {
-        let (ox, oz) = crate::pose::wrapped_delta(from.0, from.1, o.pose.x, o.pose.z, ring);
+        let (ox, oz) = ring.delta((from.0, from.1), (o.pose.x, o.pose.z));
         if len2 > 0.0 { (ox * sx + oz * sz) / len2 } else { 0.0 }
     };
     let at = along(prey);
@@ -1215,7 +1242,7 @@ pub(super) fn advance_lunge(
             lunge,
         );
     }
-    if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+    if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
         a.site = Site {
             x: cx.rem_euclid(i64::from(view.config.width)) as u32,
             y: standing_y,
@@ -1324,7 +1351,7 @@ pub(super) fn strike_tick(
         Some(p) if h.lunge_blocks && meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p) => {
             match first_in_sweep(&fauna.config, view, fauna, &a, &geometry, &h, jaw_from, jaw_to, &p) {
                 Some(b) => {
-                    let ring = f64::from(view.config.width) * view.config.voxel_m;
+                    let ring = view.config.wrap_m();
                     let window = crate::pack::window_body(fauna, i, ring);
                     fauna.ledger_mut().lunges_blocked += 1;
                     if crate::predation::is_prey_in_window(&fauna.config, &a, &b, window) {
@@ -1345,7 +1372,7 @@ pub(super) fn strike_tick(
             && (founder != crate::Founder::Seedporter || crate::is_prey_of(&fauna.config, &a, &p));
         if sp_miss_tap(&a, &p) {
             let pg = crate::body_of(&fauna.config, &p).unwrap();
-            let horizontal = segment_distance(jaw_from, jaw_to, (p.pose.x, p.pose.z), f64::from(view.config.width) * view.config.voxel_m);
+            let horizontal = segment_distance(jaw_from, jaw_to, (p.pose.x, p.pose.z), view.config.wrap_m());
             eprintln!("SPMISS contact tick={} hunter={} prey={} contact={} fled={} lure={} distance={} radius={} band={} takeable={} ax={} az={} ay={} px={} pz={} py={} mode={:?} reach={} length={}", tick, a.id, p.id, contact, crate::flush::fled(fauna, p.id), s.lure, horizontal, geometry.footprint_radius() + pg.footprint_radius(), in_strike_band(view, &a, &geometry, &h, &p, &pg), crate::is_prey_of(&fauna.config, &a, &p), a.pose.x, a.pose.z, a.pose.y_m, p.pose.x, p.pose.z, p.pose.y_m, p.mobility.mode, h.strike_reach_length_fraction * geometry.length_m, geometry.length_m);
         }
         // FLUSH: a jaw that closed on air because its prey had burst away from it.
@@ -1363,8 +1390,8 @@ pub(super) fn strike_tick(
         if contact {
             let pf = p.founder.expect("a prey has a lineage");
             let pp = *fauna.config.founder(pf);
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
-            let (dx, dz) = crate::pose::wrapped_delta(p.pose.x, p.pose.z, a.pose.x, a.pose.z, ring);
+            let ring = view.config.wrap_m();
+            let (dx, dz) = ring.delta((p.pose.x, p.pose.z), (a.pose.x, a.pose.z));
             let (fx, fz) = p.pose.forward();
             let from_rear = dx * fx + dz * fz < 0.0;
             let cap = pp.core.reserve_of(p.body);
@@ -1401,7 +1428,7 @@ pub(super) fn strike_tick(
             };
             // HERD: a closed adult between the jaw and its calf obstructs the lunge.
             // Its own keyed draw avoids changing the existing shield/dodge draws.
-            let exposure = crate::vigil::shelter_exposure(fauna, &p, &a, f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m);
+            let exposure = crate::vigil::shelter_exposure(fauna, &p, &a, view.config.wrap_m(), view.config.voxel_m);
             let covered = crate::dodges(1.0 - exposure, seed ^ 0x5348_454C_5445_5200, a.id, p.id, tick);
             if sp_miss_tap(&a, &p) {
                 eprintln!("SPMISS defence tick={} hunter={} prey={} chance={} awareness={} agility={} aspect={} condition={} covered={} glanced={} dodged={}", tick, a.id, p.id, chance, awareness, pp.agility, from_rear, condition, covered, glanced, crate::dodges(chance, seed, a.id, p.id, tick));
@@ -1464,8 +1491,8 @@ pub(super) fn counter_answer(config: &crate::FaunaConfig, view: &VoxelView<'_>, 
         return None;
     }
     let pg = crate::body_of(config, prey)?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
-    let (dx, dz) = crate::pose::wrapped_delta(prey.pose.x, prey.pose.z, jaw_to.0, jaw_to.1, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((prey.pose.x, prey.pose.z), (jaw_to.0, jaw_to.1));
     if (dx * dx + dz * dz).sqrt() > pg.footprint_radius() + c.reach {
         return None;
     }
@@ -1572,7 +1599,7 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     if let (Departure::Killed { by }, Some(Founder::Browser)) = (cause, fauna.animals[j].founder) {
         let prey = &fauna.animals[j];
         let posture = if prey.body < fauna.config.founder(Founder::Browser).core.birth_body {
-            if fauna.world_geometry.is_some_and(|(ring, vm)| crate::vigil::sheltered(fauna, prey, ring, vm)) { 0 } else { 1 }
+            if fauna.world_geometry.is_some_and(|(_, vm)| crate::vigil::sheltered(fauna, prey, fauna.geometry_wrap(), vm)) { 0 } else { 1 }
         } else if prey.hunkered { 2 } else if fauna.percept(prey.id).is_some_and(|p| p.vigil.running(fauna.tick)) { 3 } else { 4 };
         fauna.ledger_mut().vigil.grazer_kills_by_posture[by.index()][posture] += 1;
     }
@@ -1725,7 +1752,7 @@ pub(super) fn attach(
     let a = *me;
     let r = geometry.footprint_radius();
     let headroom = geometry.headroom_voxels(v);
-    let Some((cx, cz)) = a.pose.column(v, c.depth) else {
+    let Some((cx, cz)) = a.pose.column_in(v, c.wrap()) else {
         return Attach::Nothing;
     };
     let cx = cx.rem_euclid(i64::from(c.width));
@@ -2077,7 +2104,7 @@ pub(super) fn founder_feed(
     }
     let (founder, pose, site_y, supported) = {
         let a = &fauna.animals[i];
-        let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) else {
+        let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) else {
             return false;
         };
         let cx = cx.rem_euclid(i64::from(view.config.width));
@@ -2085,11 +2112,16 @@ pub(super) fn founder_feed(
             a.founder.expect("a founder body"),
             a.pose,
             a.site.y,
-            view.is_support(cx, a.site.y, cz),
+            crate::passage_view(view, manifest.founder.passes_doors()).is_support(cx, a.site.y, cz),
         )
     };
     if !supported {
         return false;
+    }
+    // COLONIST-BODY: a hand picker takes the fruit in its hands' reach first (a walker
+    // with fruit in its diet and no glider: the colonist); else its mouth's meal.
+    if glider::hand_picker(phys) && glider::hand_fruit_feed(fauna, i, view, flora, manifest, phys, effort) {
+        return true;
     }
     let cols = body::mouth_columns(view, &pose, geometry);
     // Which food is at this mouth, and how much of it — the `E` the bite diminishes
@@ -2478,8 +2510,7 @@ pub(super) fn pair_pool_with_fuel(a: &mut Animal, sc: &SpeciesConfig) -> f64 {
 /// Begin the common windup, used by walking and perched catchers.
 pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64) {
     let founder = fauna.animals[i].founder.expect("founder");
-    let phys = *fauna.config.founder(founder);
-    let h = phys.active_hunter().expect("a hunter");
+    let h = crate::settlement::strike_hunter(&fauna.config, founder).expect("a hunter");
     let lure = crate::light::drawn_to_lure(fauna, prey);
     let a = &mut fauna.animals[i];
     a.strike = Some(Strike {
@@ -2552,4 +2583,79 @@ pub(super) fn sp_miss_depart(fauna: &(impl crate::live::AsSee + ?Sized), a: &Ani
 pub(super) fn sp_miss_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SP_MISS_TAP").is_some())
+}
+
+// ------------------------------------------------------------------ colony strikes (J-WOOD-MEAT)
+
+/// **The tick's strike intents** (colony P1 CONTRACT's queue, [`crate::ecs::ExtLane::strike_intent`]),
+/// taken out of the core: the first each hunter asked for, by hunter. Empty in every world
+/// without colonists.
+fn colony_intents(fauna: &mut crate::live::Cx<'_>) -> std::collections::BTreeMap<u64, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for (hunter, prey) in std::mem::take(&mut fauna.strike_intents) {
+        out.entry(hunter).or_insert(prey);
+    }
+    out
+}
+
+/// **A colony job's strike intent resolved** (colony P1 §7.6, Astra 16): the colonist at `i`
+/// starts a strike on `prey` through the predators' own machine ([`start_strike`], then
+/// [`strike_tick`] on the ticks after: the windup, the cost at the thrust, the thrust under the
+/// step rule, the contact against where the prey is then, its guard, armour and dodge on a
+/// keyed draw, the recovery) — never a hit of its own. It starts only when the strike's
+/// capsule meets the prey now **and** along the thrust it would deliver (the wild hunter's
+/// test, [`prey_in_capsule`], for its one named prey), with no terrain between its hand and the
+/// prey's body (the colonist's own passage view: a door is open to it, a wall is not), the
+/// colonist free to strike (awake, on its feet, no strike or recovery running) and the prey a
+/// free body (not riding, climbing or anchored). Otherwise nothing happens: the intent was only
+/// asked. Returns whether a strike started.
+pub(super) fn colony_strike(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, prey: u64) -> bool {
+    let a = fauna.animals[i];
+    let Some(founder) = a.founder else { return false };
+    if founder != Founder::Colonist {
+        return false;
+    }
+    let Some(h) = crate::settlement::strike_hunter(&fauna.config, founder) else { return false };
+    if prey == a.id
+        || a.strike.is_some()
+        || a.state == State::Asleep
+        || a.attached.is_some()
+        || a.mobility.climb.is_some()
+        || a.mobility.falling
+    {
+        return false;
+    }
+    let Ok(j) = fauna.animals.binary_search_by_key(&prey, |p| p.id) else { return false };
+    let p = fauna.animals[j];
+    if p.attached.is_some() || p.mobility.climb.is_some() || crate::anchored(&p) || p.founder.is_none() {
+        return false;
+    }
+    let phys = *fauna.config.founder(founder);
+    let geometry = phys.body_at(a.body);
+    let jaw = jaw_of(a.pose.x, a.pose.z, a.pose.heading_rad, geometry.length_m, h.jaw_forward_length_fraction);
+    let reach = h.strike_reach_length_fraction * geometry.length_m;
+    let tip = (jaw.0 + reach * a.pose.heading_rad.sin(), jaw.1 + reach * a.pose.heading_rad.cos());
+    if !meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw, tip, &p) {
+        return false;
+    }
+    // The thrust it would deliver, predicted on a copy (the wild test's).
+    let mut end = a;
+    end.strike = Some(Strike { phase: StrikePhase::Lunge, ticks_left: crate::Hunter::ticks(h.lunge_s), prey, from_x: a.pose.x, from_z: a.pose.z, lure: false });
+    for _ in 0..crate::Hunter::ticks(h.lunge_s) {
+        advance_lunge(&fauna.config, view, &mut end, &phys, &h, &geometry);
+    }
+    let (from, to) = lunge_jaws(&end, &geometry, &h, (a.pose.x, a.pose.z));
+    if !meets_capsule(&fauna.config, view, &end, &geometry, &h, from, to, &p) {
+        return false;
+    }
+    // No terrain between the hand (at half its band) and the prey's middle.
+    let Some(pg) = crate::body_of(&fauna.config, &p) else { return false };
+    let hand_y = band_base(view, &a) + 0.5 * h.strike_height_m(&geometry);
+    let prey_y = p.pose.y_m + 0.5 * pg.height_m;
+    let own = crate::passage_view(view, founder.passes_doors());
+    if !crate::perception::line_clear(&own, a.id, (jaw.0, hand_y, jaw.1), (p.pose.x, prey_y, p.pose.z)) {
+        return false;
+    }
+    start_strike(fauna, i, prey);
+    true
 }

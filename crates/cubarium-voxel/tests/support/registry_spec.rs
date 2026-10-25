@@ -65,7 +65,9 @@ pub fn coverage<T: Serialize>(reg: &Registry, cfgs: &[&T]) {
         let hit = leaves
             .iter()
             .any(|(p, _)| row.matches(p) || row.matches(&reg.display(p)));
-        if !hit && !row.optional {
+        // A mode row names a string leaf (`world.founding.water_preroll`), not a number.
+        let named = !row.path.contains('*') && cfgs.iter().any(|c| reg.get(*c, &row.path).is_ok());
+        if !hit && !row.optional && !named {
             failures.push(format!("row `{}` matches no field", row.path));
         }
         assert!(

@@ -827,6 +827,129 @@ fn knob_rows() -> Vec<Row> {
         // `found_per_host` (world founding per host, on by default) is a switch: no row.
     ]);
 
+    // `fauna.settlement.*` (colony P1 CONTRACT, `design/colony-p1-plan-2026-10-21.md` §3.1):
+    // the settler colony's numbers, read only by the colony layer. Interim engineering values.
+    let s = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.settlement.{path}"), unit, range, what).grade("N")
+    };
+    rows.extend([
+        s("edit_period_s", "s", pos, "COLONY P1: colony cell edits flush as one batch at most this often, on the tick clock"),
+        s("flush_max_cells", "cells", pos, "COLONY P1: cells one terrain flush writes at most (the rest wait: the backlog)"),
+        s("flush_max_chunks", "edit chunks", pos, "COLONY P1: dirty 32-column edit chunks one flush touches at most"),
+        s("occupied_retry_s", "s", nonneg, "COLONY P1: a cell op that would seal an animal waits this long (Occupied), then is refused"),
+        s("route_fields_max", "fields", pos, "COLONY P1: route fields kept for active destinations; least recently used evicted"),
+        s("work_search_steps", "route steps", pos, "COLONY P1: how far the assignment pass searches outward from an idle colonist for work"),
+        s("blocked_after_s", "s", nonneg, "COLONY P1: an open designation nobody takes shows its most common blocked reason after this"),
+        s("yield_hold_s", "s", nonneg, "COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them"),
+        s("reach_m", "m", pos, "COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up"),
+        s("pursue_steps", "route steps", pos, "COLONY P1: how far ahead along its route a travelling colonist steers"),
+        s("store_organic", "org-units", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals"),
+        s("store_cells", "cells", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil"),
+        s("store_m3", "m3", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for water"),
+        s("trip_margin", "x trip cost", nonneg, "COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost"),
+        s("travel_progress_s", "s", pos, "COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress)"),
+        s("travel_progress_steps", "route steps", pos, "COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s"),
+        s("travel_shun_s", "s", nonneg, "COLONY TRAVEL-ARRIVE: a colonist whose travel was dropped for no progress leaves that work this long before taking it again"),
+        s("units.fruit", "org-units per item", pos, "COLONY P1 display: organic units in one fruit portion"),
+        s("units.wood", "org-units per item", pos, "COLONY P1 display: organic units in one log"),
+        s("units.stone", "cells per item", pos, "COLONY P1 display: cells in one stone"),
+        s("units.meat", "org-units per item", pos, "COLONY P1 display: organic units in one meat portion"),
+        s("units.meal", "org-units per item", pos, "COLONY P1 display: organic units in one meal"),
+        s("units.spoil", "cells per item", pos, "COLONY P1 display: cells in one load of spoil"),
+        s("units.water", "m3 per item", pos, "COLONY P1 display: cubic metres in one water load"),
+        s("gather.fruit_s_per_org", "s per org-unit", nonneg, "COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face"),
+        s("gather.wood_s_per_org", "s per org-unit", nonneg, "COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered"),
+        s("gather.carry_body_fraction", "x body", pos, "COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body"),
+        s("gather.wood_yield", "fraction", nonneg, "COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield)"),
+        s("sleep.go_below", "fraction", fraction, "COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this"),
+        s("landing.party", "colonists", pos, "LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3)"),
+        s("landing.provisions_days", "world days", nonneg, "LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep"),
+        s("stations.rack_keep_days", "world days per colonist", nonneg, "STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist"),
+        s("stations.posts_per_level", "posts", pos, "STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many)"),
+        s("stations.rack_cells", "cells", nonneg, "STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once)"),
+        s("landing.ready.reach_m", "m", nonneg, "SUMMON-READY: food within this horizontal distance of a landing site counts as in reach"),
+        s("landing.ready.days", "world days", nonneg, "SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock"),
+        s("landing.ready.prey_take", "fraction", fraction, "SUMMON-READY: share of the standing huntable meat in reach (not carcasses) the party counts on"),
+        s("landing.ready.prey_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from prey"),
+        s("landing.ready.fruit_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days)"),
+        s("landing.ready.born_share", "fraction", fraction, "SUMMON-GROWN: least share of all huntable bodies in the world born here rather than placed; 0 disables the gate"),
+        s("landing.ready.site_step_m", "m", pos, "SUMMON-READY: spacing of the candidate landing sites the check weighs over dry land"),
+        s("landing.ready.pack_clear_m", "m", nonneg, "SUMMON-2: a candidate landing site within this of a pack's den or any pack member (the Veilhound) is no landing site; interim from the Veilhound's pack.territory_radius_m"),
+        s("landing.ready.prey_min_body_share", "fraction", nonneg, "SUMMON-2: prey a colonist can hunt has a body at least this share of the colonist's adult body_max; flyers never count"),
+    ]);
+    // `fauna.settlement.orders.*` (ORDERS-SIM-A): orders are offers, laid by drones. Interim.
+    rows.extend([
+        s("orders.levels", "dots", pos, "ORDERS-SIM-A: how many priority dot levels an order has (dots run 1..=levels)"),
+        s("orders.normal", "dots", pos, "ORDERS-SIM-A: the dots a new order gets unless set (normal), within 1..=levels"),
+        s("orders.allow_per_dot", "burden 0..1 per dot", nonneg, "ORDERS-SIM-A: each dot above normal adds this to every allowance (below normal takes it off)"),
+        s("orders.danger_allow", "danger 0..1", nonneg, "ORDERS-SIM-A: the danger (fear, or a sensed threat's nearness to the work) a colonist accepts at normal dots; scaled by its bold score"),
+        s("orders.hunger_allow", "hunger 0..1", nonneg, "ORDERS-SIM-A: the hunger (gut and reserve) a colonist accepts at normal dots"),
+        s("orders.tired_allow", "tiredness 0..1", nonneg, "ORDERS-SIM-A: the tiredness (its hour to rest near: 1) a colonist accepts at normal dots"),
+        s("orders.danger_radius_m", "m", nonneg, "ORDERS-SIM-A: a threat the colonist senses this near the work counts as danger, 1 on it to 0 here (0: never)"),
+        s("orders.fled_memory_s", "s", nonneg, "FLEE-SITE: a colonist remembers a place it fled from this long; its danger there fades from the flight's end to none (0: no memory)"),
+        s("orders.drone_speed_mps", "m/s", nonneg, "ORDERS-SIM-A: a drone's straight-line speed from the first store to a new order, which opens on arrival (0: at once)"),
+    ]);
+    // `fauna.settlement.dig.*` (colony P1 J-DIG-BUILD): dig, dump and build. Interim values; the
+    // door's stock (`door.stock`: stone, spoil or wood) and the quicks' shelter wall
+    // (`shelter_wall`: timber, stone or earth) are switches, no row.
+    rows.extend([
+        s("dig.dig_rock_s", "s per cell", nonneg, "COLONY P1: work to dig one rock cell (stone)"),
+        s("dig.dig_soil_s", "s per cell", nonneg, "COLONY P1: work to dig one soil cell (spoil)"),
+        s("dig.dig_built_s", "s per cell", nonneg, "COLONY P1: work to take one built cell (wall, door) back down"),
+        s("dig.dump_s", "s per cell", nonneg, "COLONY P1: work to set one dumped cell"),
+        s("dig.build_s", "s per cell", nonneg, "COLONY P1: work to build one blueprint cell from its supplied stock"),
+        s("dig.load_cells", "cells", pos, "COLONY P1: cells of stone or spoil a colonist carries at most"),
+        s("dig.load_wood", "org-units", pos, "COLONY P1: wood a colonist fetches at most for supply"),
+        s("dig.crews", "designations", pos, "COLONY P1: how many colonists build one blueprint at once (its designations)"),
+        s("dig.refusals_max", "ops", pos, "COLONY P1: refusals of one cell's op in a row before a job gives the cell up"),
+        s("dig.walls.timber.per_m3", "org-units per m3", nonneg, "WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts)"),
+        s("dig.walls.timber.work_s_per_unit", "s per org-unit", nonneg, "WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.timber.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: timber wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.timber.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: timber wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.timber.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete timber shelter saves (comfort; proposal)"),
+        s("dig.walls.stone.per_m3", "m3 dug rock per m3 (cells per cell)", nonneg, "WALL-MATERIALS: stone wall's stock per m3 of wall (dressed ashlar: a cell of rock a cell)"),
+        s("dig.walls.stone.work_s_per_unit", "s per cell of rock", nonneg, "WALL-MATERIALS: stone wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.stone.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: stone wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.stone.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: stone wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.stone.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete stone shelter saves (comfort; proposal)"),
+        s("dig.walls.earth.per_m3", "m3 dug soil per m3 (cells per cell)", nonneg, "WALL-MATERIALS: earth wall's stock per m3 of wall (rammed ~1.9 t/m3 over dug ~1.4 t/m3)"),
+        s("dig.walls.earth.work_s_per_unit", "s per cell of spoil", nonneg, "WALL-MATERIALS: earth wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell)"),
+        s("dig.walls.earth.soak_life_s", "s of full soak", nonneg, "WALL-MATERIALS: earth wall cell's life soaked full (pore water above field capacity); 0 never wears"),
+        s("dig.walls.earth.flow_life_s", "s of free water against it", nonneg, "WALL-MATERIALS: earth wall cell's life with free water at a face; 0 never wears"),
+        s("dig.walls.earth.sleep_saving", "fraction of sleep upkeep", fraction, "WALL-MATERIALS: share of a sleeper's upkeep a complete earth shelter saves (comfort; proposal)"),
+        s("dig.wear_period_s", "s", pos, "WALL-MATERIALS: seconds between the colony's wear passes over its built walls"),
+        s("dig.door.qty", "cells or org-units", nonneg, "COLONY P1 (Wrysk's Q3, interim stone): stock one door cell costs"),
+        s("dig.shelter.inner_x", "cells", pos, "COLONY P1: the shelter's inside along x"),
+        s("dig.shelter.inner_z", "cells", pos, "COLONY P1: the shelter's inside along z"),
+        s("dig.shelter.headroom", "cells", pos, "COLONY P1: the shelter's headroom, floor to roof (8 for a 1 m colonist)"),
+        s("dig.shelter.door_width", "cells", nonneg, "COLONY P1: the shelter's doorway across (0: the colonist's route disc plus one cell)"),
+        s("dig.store_x", "cells", pos, "COLONY P1: a store's footprint along x"),
+        s("dig.store_z", "cells", pos, "COLONY P1: a store's footprint along z"),
+        s("dig.bench_x", "cells", pos, "COLONY P1: a workbench's footprint along x"),
+        s("dig.bench_z", "cells", pos, "COLONY P1: a workbench's footprint along z"),
+    ]);
+    // `fauna.settlement.wood_meat.*` (colony P1 J-WOOD-MEAT): fell, hunt and butcher, and the
+    // colonist's strike through the predators' machine. Interim values.
+    rows.extend([
+        s("wood_meat.fell_s", "s", nonneg, "COLONY P1: work at the stump before a stand is felled"),
+        s("wood_meat.wood_load", "org-units", pos, "COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this"),
+        s("wood_meat.meat_s_per_org", "s per org-unit", nonneg, "FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes"),
+        s("wood_meat.scavenge_radius_m", "m", nonneg, "COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never, the default since 2026-10-24: meat comes from hunts)"),
+        s("wood_meat.scavenge_period_s", "s", pos, "COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores"),
+        s("wood_meat.strike_ask_m", "m", pos, "COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike"),
+        s("wood_meat.chase_forward", "x cruise", pos, "COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows)"),
+        s("wood_meat.hunt_give_up_s", "s", pos, "COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again)"),
+        s("wood_meat.carcass_search_cells", "cells", nonneg, "COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill"),
+        s("wood_meat.strike.power", "wound per hit", nonneg, "COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour)"),
+        s("wood_meat.strike.reach_length_fraction", "x length", pos, "COLONY P1: a colonist's strike reach ahead of its hand"),
+        s("wood_meat.strike.band_height_fraction", "x height", pos, "COLONY P1: the colonist's strike band over its standing surface"),
+        s("wood_meat.strike.hand_forward_length_fraction", "x length", nonneg, "COLONY P1: the colonist's hand, ahead of its centre"),
+        s("wood_meat.strike.windup_s", "s", pos, "COLONY P1: a colonist strike's windup (the strike machine's crouch)"),
+        s("wood_meat.strike.lunge_s", "s", pos, "COLONY P1: a colonist strike's thrust"),
+        s("wood_meat.strike.recovery_s", "s", nonneg, "COLONY P1: after a colonist's strike, no strike and half speed for this long"),
+        s("wood_meat.strike.cost_s", "s of awake upkeep", nonneg, "COLONY P1: a colonist strike's cost, paid at the thrust, hit or miss"),
+    ]);
+
     // `fauna.predation.*`: predation-and-flight §2.
     let p = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.predation.{path}"), unit, range, what)
@@ -877,9 +1000,10 @@ fn knob_rows() -> Vec<Row> {
         l("twilight_hi", "daylight 0..1", fraction, "upper edge of the twilight band (crepuscular rhythm, unused today)").grade("N"),
         l("gut_void_s", "s", pos, "how often an animal voids its gut onto its own face")
             .search(5.0, 600.0).log().grade("C"),
-        l("lifespan_draw_min", "x median", pos, "lowest multiple of the median a lifespan draw takes").search(0.5, 1.0).grade("C"),
-        l("lifespan_draw_span", "x median", nonneg, "width of the lifespan draw, in medians").search(0.0, 1.0).grade("C"),
-        l("arriving_share_min", "fraction", fraction, "an arriving body keeps a uniform [this, 1) share of a draw").grade("N"),
+        l("lifespan_shape", "Weibull k", pos, "shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %)").search(3.0, 12.0).grade("C"),
+        l("lifespan_draw_min", "x median", fraction, "shortest lifespan a draw takes (at most 1 median)").search(0.3, 0.9).grade("C"),
+        l("lifespan_draw_max", "x median", pos, "longest lifespan a draw takes (at least 1 median)").search(1.1, 2.0).grade("C"),
+        l("arriving_age_min", "x median", fraction, "an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it").search(0.0, 0.4).grade("C"),
         l("wall_friction", "fraction", fraction, "share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops)").search(0.0, 1.0),
         l("shallows_search_m", "m", nonneg, "a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense)"),
         l("ecological_day_s", "s", pos, "the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock")
@@ -1002,6 +1126,9 @@ fn knob_rows() -> Vec<Row> {
         hk("success_memory_s", "s", nonneg, "how long a kill marks its place productive in the killer's memory").search(120.0, 14400.0).log(),
         hk("success_boost", "fraction", nonneg, "a patch by a remembered kill scores 1 + this times its food cue").search(0.0, 4.0),
         hk("patch_scent_weight", "weight", nonneg, "S2: its prey's scent on a square's food faces is one more patch cue at this weight (0: no scent)"),
+        // SCENT-CARRION's `carrion_scent` (true / false) is a switch: no row.
+        hk("carrion_trail_give_up_s", "s", nonneg, "SCENT-CARRION: a carrion trail that has not brought a carcass into its scan by now is given up and its place held fruitless").search(15.0, 300.0).log(),
+        hk("carrion_trail_shun_m", "m", nonneg, "SCENT-CARRION: a given-up carrion trail is not taken again within this of where it was given up").search(1.0, 8.0),
     ]);
 
     // `fauna.perception.*`: the perception core (SENSES-CORE).

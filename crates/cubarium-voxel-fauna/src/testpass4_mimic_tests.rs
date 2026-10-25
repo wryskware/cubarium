@@ -287,9 +287,8 @@ fn a_foray_runs_exactly_its_budget_then_marks_the_cluster_fruitless() {
         assert!(went <= budget + 1, "the foray never ends");
     }
     assert_eq!(went, budget, "a foray holds for exactly catch_foray_s of samples");
-    let ring = f64::from(w.view().config.width) * VOXEL_M;
     let a = animal(&fauna, sp);
-    assert!(a.hunt.is_fruitless(&fauna.config.hunt, 3.0 + d, LANE_Z, fauna.tick, ring), "the unrewarded cluster is remembered");
+    assert!(a.hunt.is_fruitless(&fauna.config.hunt, 3.0 + d, LANE_Z, fauna.tick, w.view().config.wrap_m()), "the unrewarded cluster is remembered");
     assert!(catch_step(&w, &flora, &mut fauna, sp).is_none(), "and not tried again while remembered");
 }
 
@@ -443,15 +442,14 @@ fn a_far_light_approach_runs_exactly_its_budget_before_the_mark() {
     let budget = ((travel_s + c.light.visit_s) / cadence_s).ceil().max(1.0) as usize;
     let d = 0.5 * (c.light.near_m + c.founder(CAP).senses.light_m);
     let (w, flora, mut fauna, id, (lx, lz)) = lure_scene(c.clone(), d);
-    let ring = f64::from(w.view().config.width) * VOXEL_M;
     for k in 0..budget {
         fauna.tick += manifest.cadence_ticks();
         assert!(glow(&w, &flora, &mut fauna, id).is_some(), "sample {k} of {budget}: still drawn");
-        assert!(!fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring));
+        assert!(!fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()));
     }
     fauna.tick += manifest.cadence_ticks();
     assert!(glow(&w, &flora, &mut fauna, id).is_none(), "the sample after the budget gives up");
-    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring));
+    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()));
     assert_eq!(fauna.ledger.stalled_visits[CAP.index()], 1);
 }
 
@@ -460,16 +458,15 @@ fn a_near_light_approach_fails_exactly_at_visit_s_and_not_a_tick_before() {
     let c = cap_config(1.2, 8.0);
     let d = 0.5 * (c.light.visit_m + c.light.near_m);
     let (w, flora, mut fauna, id, (lx, lz)) = lure_scene(c.clone(), d);
-    let ring = f64::from(w.view().config.width) * VOXEL_M;
     fauna.tick = 100;
     assert!(glow(&w, &flora, &mut fauna, id).is_some(), "the inspection starts");
     let visit = cubarium_voxel::ticks_at_least_one(c.light.visit_s);
     fauna.tick = 100 + visit - 1;
     assert!(glow(&w, &flora, &mut fauna, id).is_some(), "a tick short of visit_s it is still inspecting");
-    assert!(!fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring));
+    assert!(!fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()));
     fauna.tick = 100 + visit;
     assert!(glow(&w, &flora, &mut fauna, id).is_none(), "at visit_s the unrewarded inspection fails");
-    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring));
+    assert!(fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()));
     assert_eq!(fauna.ledger.failed_visits[CAP.index()][BeaconKind::Lure.index()], 1);
 }
 
@@ -485,7 +482,6 @@ fn a_capgnawer_that_gave_up_a_lure_grazes_cropped_mycelium_and_the_books_close()
     fc.glowcap.mycelium_graze_fraction = 0.5;
     fc.glowcap.defence_per_bite = 0.0;
     let mut flora = Flora::new(fc);
-    let ring = f64::from(w.view().config.width) * VOXEL_M;
     // Give up the lure: the far budget runs out.
     let manifest = fauna.config.manifest(CAP);
     let mut gave_up = false;
@@ -496,7 +492,7 @@ fn a_capgnawer_that_gave_up_a_lure_grazes_cropped_mycelium_and_the_books_close()
             break;
         }
     }
-    assert!(gave_up && fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, ring), "fixture: the lure is marked");
+    assert!(gave_up && fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()), "fixture: the lure is marked");
     // A glowcap cropped to its refuge under its mouth.
     let at = animal(&fauna, id).site;
     let wood = flora.config().glowcap.wood_max;

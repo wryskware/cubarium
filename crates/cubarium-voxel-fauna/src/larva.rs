@@ -1140,7 +1140,7 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
         return 0.0;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let bodies: Vec<(f64, f64)> =
         animals.iter().filter(|a| a.founder == Some(lineage)).map(|a| (a.pose.x, a.pose.z)).collect();
     if bodies.is_empty() {
@@ -1150,7 +1150,7 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
         bodies
             .iter()
             .map(|&(bx, bz)| {
-                let (dx, dz) = crate::pose::wrapped_delta(bx, bz, x, z, ring);
+                let (dx, dz) = ring.delta((bx, bz), (x, z));
                 dx.hypot(dz)
             })
             .fold(f64::INFINITY, f64::min)
@@ -1249,4 +1249,17 @@ pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, ho
     l.larva.founded += cohort.count;
     l.larva.founded_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
     insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+}
+
+crate::memory::owner!(HostLarvae { vectors [cohorts] maps [] fields [] });
+impl cubarium_voxel::memory::HeapBytes for LarvaField {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        let n = self.hosts.len() * std::mem::size_of::<(LarvaHost, HostLarvae)>();
+        r.record(&child(p, "hosts.payload_lower_bound"), n, n);
+        for v in self.hosts.values() {
+            v.heap_bytes(r, &child(p, "hosts.cohorts"));
+        }
+        r.vec(&child(p, "pool"), &self.pool);
+    }
 }

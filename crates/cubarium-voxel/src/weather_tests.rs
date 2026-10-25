@@ -451,9 +451,20 @@ fn the_tropical_jungle_parses_from_a_toml_with_one_override() {
     assert!(format!("{err}").contains("tropical_jungle"), "{err}");
 
     // A snapshot carries the climate whole.
-    let bytes = postcard::to_stdvec(&c).expect("serializes");
-    let back: Config = postcard::from_bytes(&bytes).expect("round trips");
+    let back = through_a_save(&c);
     assert_eq!(back.climate, c.climate);
+}
+
+/// A config as a save carries it and reads it back: the named-field document beside the
+/// state ([`crate::savedoc`]). (Before SAVE-EXTENSIBLE these went through postcard; the
+/// config has not been positional in a save since, and WRAP-CORE's skipped `topology` reads
+/// back only from a self-describing document.)
+fn through_a_save(c: &crate::Config) -> crate::Config {
+    let doc = crate::savedoc::to_doc(c);
+    let (back, ignored) =
+        crate::savedoc::from_doc_skipping(&doc, &crate::Config::default(), crate::config::SKIPPED_FIELDS).expect("round trips");
+    assert!(ignored.is_empty(), "{ignored:?}");
+    back
 }
 
 #[test]
@@ -501,11 +512,10 @@ fn auto_speed_is_nature_on_a_24_hour_day_and_five_on_a_2_hour_one() {
     assert_eq!(c.climate.weather_speed, WeatherSpeed::Auto);
     let c: crate::Config = toml::from_str("[climate]\nweather_speed = 3\n").unwrap();
     assert_eq!(c.climate.weather_speed, WeatherSpeed::Fixed(3.0));
-    let back: crate::Config = postcard::from_bytes(&postcard::to_stdvec(&c).unwrap()).unwrap();
+    let back = through_a_save(&c);
     assert_eq!(back.climate.weather_speed, WeatherSpeed::Fixed(3.0));
     let auto_cfg = crate::Config::default();
-    let back: crate::Config =
-        postcard::from_bytes(&postcard::to_stdvec(&auto_cfg).unwrap()).unwrap();
+    let back = through_a_save(&auto_cfg);
     assert_eq!(back.climate.weather_speed, WeatherSpeed::Auto);
 }
 
@@ -888,8 +898,7 @@ fn the_season_knobs_flow_from_toml_and_through_a_snapshot() {
     assert_eq!(c.climate.dry_season_rain, 0.25);
     let off: Config = toml::from_str("[climate]\ndry_season = false\n").expect("one line");
     assert!(!off.climate.dry_season);
-    let bytes = postcard::to_stdvec(&c).expect("serializes");
-    let back: Config = postcard::from_bytes(&bytes).expect("round trips");
+    let back = through_a_save(&c);
     assert_eq!(back.climate, c.climate);
 }
 

@@ -324,3 +324,17 @@ pub fn cell_seed(cell: u32) -> u64 {
 #[cfg(test)]
 #[path = "glow_ease_tests.rs"]
 mod tests;
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for GlowEase {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "released"), &self.released);
+        r.vec(&child(path, "gone"), &self.gone);
+        crate::memory::map(
+            r,
+            &child(path, "instances.payload_lower_bound"),
+            &self.instances,
+        );
+    }
+}

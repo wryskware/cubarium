@@ -141,6 +141,8 @@ const FIXED: CoreLook = CoreLook {
     water_smooth: false,
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
+    water_screen: None,
+    water_weather: None,
     // RTX-APP: the ray primary marches its sun on every device.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
@@ -192,6 +194,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("render_core_capture OUT CONFIG SAVE [stills|orbit|both] [ORBIT_FRAMES]");

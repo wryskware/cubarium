@@ -118,6 +118,34 @@ uppercase = true
 script = ExtResource("5_label")
 look = &"ButtonLabelSecondary"
 
+[node name="Summon" type="BaseButton" parent="Center/Page/Body/Margin/Stack/Items"]
+visible = false
+layout_mode = 2
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Body/Margin/Stack/Items/Summon"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Body/Margin/Stack/Items/Summon/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Summon colonists "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="SummonNote" type="Label" parent="Center/Page/Body/Margin/Stack/Items"]
+visible = false
+custom_minimum_size = Vector2(460, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+autowrap_mode = 3
+
 [node name="Save" type="BaseButton" parent="Center/Page/Body/Margin/Stack/Items"]
 layout_mode = 2
 theme_type_variation = &"SecondaryButton"
@@ -151,6 +179,25 @@ theme_type_variation = &"ButtonContent"
 layout_mode = 2
 theme_type_variation = &"ButtonLabelSecondary"
 text = " Load "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Map" type="BaseButton" parent="Center/Page/Body/Margin/Stack/Items"]
+layout_mode = 2
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Body/Margin/Stack/Items/Map"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Body/Margin/Stack/Items/Map/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Map editor "
 vertical_alignment = 1
 uppercase = true
 script = ExtResource("5_label")

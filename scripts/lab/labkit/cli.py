@@ -1,4 +1,4 @@
-"""lab: submit, quick, status, top, hosts, cancel, priority, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, share, gpu, approve, budget, wait, events, kinds, install, daemon."""
 
 import argparse
 import json
@@ -12,17 +12,18 @@ import time
 import tomllib
 
 from . import budget
-from .core import Context, SpecError, Task, load_kinds
+from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
+from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
 from .hosts import Inventory, charges, group_label, lane
-from .preempt import frozen_info, frozen_seconds
+from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 WAKE = set(TERMINAL) | {"approval-needed", "approval-refused", "ec2-auth-expired", "ec2-down-failed", "ec2-limit",
-                        "preempt-expired"}
+                        "preempt-expired", "gpu-fault"}
 
 
 def read_spec(path):
@@ -72,6 +73,9 @@ def submit_spec(spec, paths):
     # Validate now: commits are pinned at submit time, so later commits never leak in.
     ctx = Context(paths, inventory=inventory)
     spec = validate_rules(kind.validate(spec, ctx), ctx, kind)
+    note = apply_spec(spec, ctx)   # every GPU job flagged (labkit/gpuguard.py); stdout stays the job id
+    if note:
+        print(f"lab: {note}", file=sys.stderr)
     job_id = new_id(spec["kind"], spec.get("name"))
     spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
     return job_id
@@ -117,7 +121,10 @@ def cmd_status(args, paths):
             eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
             frozen = frozen_info(row)
             note = ""
-            if frozen:
+            if frozen and frozen.get("paused"):
+                paused = frozen["paused"]
+                note = f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
+            elif frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
@@ -145,6 +152,7 @@ def cmd_status(args, paths):
                  + f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
                  f" (ec2 budget left ${left['remaining']:.2f})")
     print(line)
+    print_gpu_lanes(store, paths)
     print(budget.status_line(left))
     tail = store.kv_get("ec2-tail", {})
     if tail:
@@ -214,8 +222,12 @@ def print_hosts(store, paths, brief=False):
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
             per.append(f"g{index} {used:g}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
-        if frozen:
-            notes += f"; {len(frozen)} frozen ({sum(json.loads(r['spec'])['threads'] for r in frozen)} threads)"
+        held = [r for r in frozen if not paused_info(r)]
+        paused = [r for r in frozen if paused_info(r)]
+        if held:
+            notes += f"; {len(held)} frozen ({sum(json.loads(r['spec'])['threads'] for r in held)} threads)"
+        if paused:
+            notes += f"; {len(paused)} paused ({sum(json.loads(r['spec'])['threads'] for r in paused)} threads freed)"
         if probe.get("launcher"):
             notes += f"; launcher {probe['launcher']}"
         if probe.get("load") is not None:
@@ -239,6 +251,113 @@ def print_hosts(store, paths, brief=False):
                   f"{info.get('mem_gb', '?'):>10}  {name}: ~${info.get('spot_usd_h')}/h spot (assumed), approval per launch{fallback}")
 
 
+def fmt_clock(at):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) if at else "?"
+
+
+def cmd_gpu(args, paths):
+    """`lab gpu status`: the GPU fault watch and any held GPU lane. `lab gpu resume [HOST]`: reopen it."""
+    store = Store(paths, readonly=True)
+    holds = store.kv_get(HOLD_KEY, {})
+    if args.action == "resume":
+        if args.host and args.host.endswith("-5090"):
+            args.host = args.host.removesuffix("-5090")
+        if args.host and args.host not in holds:
+            raise SpecError(f"the GPU lane on {args.host} is not held")
+        if not holds:
+            raise SpecError("no GPU lane is held")
+        spool(paths, "control", dict(op="gpu-resume", host=args.host), f"{time.time():.6f}-gpu-resume")
+        print(f"gpu resume queued for {args.host or ', '.join(holds)} (labd reopens the GPU lane on its next tick; "
+              "`lab gpu status` shows it)")
+        return
+    watch = store.kv_get(WATCH_KEY)
+    if watch is None:
+        print("gpu watch: not reported yet (labd has not run the GPU guard)")
+    elif watch.get("state") == "watching":
+        print(f"gpu watch: watching the kernel log ({watch.get('source')}) for NVRM Xid since "
+              f"{fmt_clock(watch.get('at'))}; GPU task logs for device loss")
+    else:
+        print(f"gpu watch: kernel log {watch.get('state')}" + (f" ({watch['error']})" if watch.get("error") else "")
+              + "; GPU task logs are still watched for device loss")
+    print_gpu_lanes(store, paths)
+
+
+def print_gpu_lanes(store, paths):
+    holds = store.kv_get(HOLD_KEY, {})
+    names = {}
+    share_caps = {}
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+        for host in inventory.hosts.values():
+            share_caps[host.name] = host.gpu_share_max
+            for lane_name in host.gpu_names:
+                key = host.name if lane_name == "5090" else f"{host.name}-{lane_name}"
+                names[key] = (host.name, lane_name, f"{host.name}-{lane_name}")
+    except OSError:
+        pass
+    running = [r for r in store.q("SELECT job, name, host, spec FROM tasks WHERE state='running'")
+               if json.loads(r["spec"]).get("gpu")]
+    for key in dict.fromkeys(list(names) + list(holds)):
+        host_name, lane_name, label = names.get(key, (key, "5090", key))
+        hold = holds.get(key)
+        if hold:
+            print(f"{label}: HELD since {fmt_clock(hold['at'])}: {hold['source']}")
+            print(f"  line: {hold['line']}")
+            if hold.get("stopped"):
+                print(f"  stopped: {', '.join(hold['stopped'])}")
+            if hold.get("repeats"):
+                print(f"  {hold['repeats']} more fault lines since, last {fmt_clock(hold.get('last_at'))}: "
+                      f"{hold.get('last_line', '')[:160]}")
+            print(f"  no GPU task starts on {label} until `lab gpu resume {label}`; CPU tasks run on")
+        else:
+            rows = [r for r in running
+                    if r["host"] == host_name and gpu_lane(json.loads(r["spec"])["gpu"]) == lane_name]
+            mine = []
+            shared_budget = 0
+            shared_count = 0
+            for row in rows:
+                spec = json.loads(row["spec"])
+                detail = f"{row['job']}/{row['name']}"
+                if spec.get("gpu_share", False):
+                    shared_count += 1
+                    shared_budget += spec["vram_gb"]
+                    detail += f" (shared {spec['vram_gb']:g} GiB)"
+                mine.append(detail)
+            line = f"{label}: open" + (f"; running {', '.join(mine)}" if mine else "")
+            if shared_count:
+                cap = share_caps.get(host_name, "?")
+                line += f"; shared {shared_count}/{cap}, VRAM budget {shared_budget:g} GiB + 3 GiB reserve"
+            print(line)
+            idle = idle_exclusive_reason(store, host_name, lane_name, time.time())
+            if idle:
+                print(f"  {idle}")
+            watch = store.kv_get(f"{WATCH_KEY}:{host_name}", {})
+            if lane_name == "3070":
+                print(f"  ssh kernel watch: {watch.get('state', 'starting')}" +
+                      (f" ({watch['error']})" if watch.get("error") else ""))
+    for row in store.q("SELECT job, name, host, state, spec, reason FROM tasks WHERE state IN ('pending','running')"):
+        spec = json.loads(row["spec"])
+        if spec.get("meta", {}).get("timing_for"):
+            print(f"  {row['job']}/{row['name']}: timing phase {row['state']}; exclusive; "
+                  f"{spec['timeout_h'] * 60:g} min cap" + (f"; {row['reason']}" if row['reason'] else ""))
+            continue
+        build_name = spec.get("meta", {}).get("prebuild")
+        if not build_name:
+            continue
+        build = store.one("SELECT state, host, reason FROM tasks WHERE job=? AND name=?", row["job"], build_name)
+        lane_name = gpu_lane(spec["gpu"])
+        host = row["host"] or build["host"] or "unassigned"
+        if build["state"] != "done":
+            detail = f"prebuild {build['state']}; no GPU reservation"
+            if build["reason"]:
+                detail += f"; {build['reason']}"
+        else:
+            detail = f"GPU phase {row['state']}"
+            if row["reason"]:
+                detail += f"; {row['reason']}"
+        print(f"  {row['job']}/{row['name']} ({host}-{lane_name}): {detail}")
+
+
 def cmd_hosts(args, paths):
     print_hosts(Store(paths, readonly=True), paths)
 
@@ -246,6 +365,47 @@ def cmd_hosts(args, paths):
 def cmd_cancel(args, paths):
     spool(paths, "control", dict(op="cancel", job=args.job), f"{time.time():.6f}-cancel")
     print(f"cancel queued for {args.job}")
+
+
+def cmd_pause(args, paths):
+    """Freeze a job's running tasks (and hold its pending ones) or one task; their threads go back
+    to other work, their memory and GPU stay held. `lab resume` runs them again at once."""
+    pause_spool(args, paths, "pause")
+
+
+def cmd_resume(args, paths):
+    pause_spool(args, paths, "resume")
+
+
+def pause_spool(args, paths, op):
+    job_id, _, name = args.target.partition("/")
+    store = Store(paths, readonly=True)
+    row = store.one("SELECT state FROM jobs WHERE id=?", job_id)
+    if row is None:
+        raise SpecError(f"no job {job_id}")
+    if row["state"] in TERMINAL:
+        raise SpecError(f"job {job_id} already ended ({row['state']})")
+    if name and store.one("SELECT name FROM tasks WHERE job=? AND name=?", job_id, name) is None:
+        raise SpecError(f"no task {args.target}")
+    spool(paths, "control", dict(op=op, target=args.target), f"{time.time():.6f}-{op}")
+    print(f"{op} queued for {args.target} (`lab events --job {job_id}` shows the result)")
+
+
+def cmd_share(args, paths):
+    """Queue a sharing change; only labd updates persisted jobs/tasks."""
+    validate_gpu(True, args.vram, gpu_share=True)
+    store = Store(paths, readonly=True)
+    try:
+        row = store.one("SELECT state FROM jobs WHERE id=?", args.job)
+        if row is None and not (paths.state / "incoming" / f"{args.job}.json").exists():
+            raise SpecError(f"no job {args.job}")
+        if row is not None and row["state"] in TERMINAL:
+            raise SpecError(f"job {args.job} already ended ({row['state']})")
+    finally:
+        store.db.close()
+    spool(paths, "control", dict(op="share", job=args.job, vram_gb=args.vram),
+          f"{time.time():.6f}-share")
+    print(f"sharing change queued for {args.job}: pending 5090 tasks, {args.vram:g} GiB each")
 
 
 def cmd_priority(args, paths):
@@ -417,6 +577,9 @@ def main(argv=None):
     sub.add_parser("hosts")
     p = sub.add_parser("cancel")
     p.add_argument("job")
+    p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
+    p.add_argument("job")
+    p.add_argument("--vram", type=float, required=True, help="peak GiB per task (required)")
     p = sub.add_parser("priority", help="lab priority JOB N [--preempt|--no-preempt]: set a job's priority; "
                        "--preempt lets its waiting tasks (est_h within [lab] preempt_max_est_h) freeze running "
                        "tasks of strictly lower priority until they finish")
@@ -425,6 +588,16 @@ def main(argv=None):
     group = p.add_mutually_exclusive_group()
     group.add_argument("--preempt", action="store_true")
     group.add_argument("--no-preempt", action="store_true")
+    p = sub.add_parser("pause", help="lab pause JOB|JOB/TASK: freeze running tasks (systemd freezer / SIGSTOP) "
+                       "and free their threads for other work; a job pause also holds its pending tasks")
+    p.add_argument("target")
+    p = sub.add_parser("resume", help="lab resume JOB|JOB/TASK: run paused tasks again now (their threads are "
+                       "charged again even if that oversubscribes the host)")
+    p.add_argument("target")
+    p = sub.add_parser("gpu", help="lab gpu status: the GPU fault watch and any held GPU lane; "
+                       "lab gpu resume [HOST]: reopen a GPU lane a GPU fault closed (every held host by default)")
+    p.add_argument("action", nargs="?", choices=["status", "resume"], default="status")
+    p.add_argument("host", nargs="?")
     p = sub.add_parser("approve", help="lab approve ec2 ID --max-hours H --max-usd D [--type T]")
     p.add_argument("what")
     p.add_argument("id")

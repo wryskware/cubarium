@@ -222,14 +222,15 @@ fn found(a: &Args, cfg: &VoxelConfig) -> Result<(World, Flora, Fauna)> {
     }
     if let Some((w, f, b)) = &files {
         std::fs::create_dir_all(a.state.as_ref().unwrap())?;
-        std::fs::write(w, world.save())?;
-        std::fs::write(f, cubarium_voxel_flora::snapshot::encode(&flora))?;
-        std::fs::write(b, fauna.save())?;
+        std::fs::write(w, cubarium_voxel::savefile::compress(&world.save()))?;
+        std::fs::write(f, cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(&flora)))?;
+        std::fs::write(b, cubarium_voxel::savefile::compress(&fauna.save()))?;
     }
     Ok((world, flora, fauna))
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a = args()?;
     let base = config(&a)?;
     let (world, flora, fauna) = found(&a, &base)?;

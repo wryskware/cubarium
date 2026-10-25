@@ -1,0 +1,293 @@
+{
+ "site": {
+  "near": "pack",
+  "d": [
+   -9.0,
+   0.5,
+   0.0
+  ]
+ },
+ "site_fallback": [
+  22.0,
+  5.5,
+  9.0
+ ],
+ "camera": {
+  "yaw": 0,
+  "pitch": 10,
+  "zoom": 0.45
+ },
+ "colonists": 6,
+ "speed": 1.0,
+ "video_s": 180,
+ "rate": 3,
+ "fps": 30,
+ "auto_stills": true,
+ "steps": [
+  {
+   "t": 2,
+   "do": "jobs_at",
+   "stands": [
+    46611,
+    39759,
+    41590,
+    8893,
+    1055,
+    3604
+   ]
+  },
+  {
+   "t": 3,
+   "do": "arm"
+  },
+  {
+   "t": 4,
+   "do": "radius",
+   "n": 2
+  },
+  {
+   "t": 5,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "site"
+    },
+    "radius_m": 10,
+    "max": 4,
+    "min_m": 2.0,
+    "species": [
+     "vaulttree"
+    ],
+    "min_wood": 1.0,
+    "aim_up_m": 2.5
+   },
+   "dur": 4,
+   "ring_still": "ring",
+   "still": "stroke",
+   "ring": true
+  },
+  {
+   "t": 14,
+   "do": "stroke",
+   "job": "fell",
+   "find": {
+    "near": {
+     "near": "site",
+     "d": [
+      -3,
+      0,
+      0
+     ]
+    },
+    "radius_m": 8,
+    "max": 4,
+    "min_m": 2.0,
+    "species": [
+     "vaulttree",
+     "lanternberry"
+    ],
+    "min_wood": 0.3
+   },
+   "dur": 3
+  },
+  {
+   "t": 20,
+   "do": "hover_order",
+   "still": "card",
+   "dots": 1,
+   "hold": 3
+  },
+  {
+   "t": 24,
+   "do": "arm"
+  },
+  {
+   "t": 24.5,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "site"
+    },
+    "radius_m": 10,
+    "max": 2,
+    "min_m": 0.0,
+    "crown": true,
+    "species": [
+     "vaulttree"
+    ],
+    "min_wood": 1.0,
+    "aim_up_m": 3.0
+   },
+   "dur": 3,
+   "ring": true,
+   "ring_still": "ring-crown",
+   "still": "stroke-crown"
+  },
+  {
+   "t": 27,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "site"
+    },
+    "radius_m": 12,
+    "max": 2,
+    "min_m": 0.0,
+    "vine": true
+   },
+   "dur": 3,
+   "still": "stroke-vine"
+  },
+  {
+   "t": 30,
+   "do": "arm"
+  },
+  {
+   "t": 31,
+   "do": "stroke",
+   "job": "gather",
+   "find": {
+    "near": {
+     "near": "pack"
+    },
+    "radius_m": 8,
+    "max": 4,
+    "min_m": 2.0
+   },
+   "dur": 3
+  },
+  {
+   "t": 36,
+   "do": "hover_order",
+   "dots": -2,
+   "hold": 2
+  },
+  {
+   "t": 42,
+   "do": "arm"
+  },
+  {
+   "t": 43,
+   "do": "click_animal",
+   "species": [
+    "pack"
+   ],
+   "near": "colonists",
+   "still": "hunt"
+  },
+  {
+   "t": 50,
+   "do": "disarm"
+  },
+  {
+   "t": 51,
+   "do": "pointer_off"
+  },
+  {
+   "t": 55,
+   "do": "still",
+   "name": "rest"
+  },
+  {
+   "t": 90,
+   "do": "click_log",
+   "index": -1
+  },
+  {
+   "t": 130,
+   "do": "follow",
+   "index": 0
+  },
+  {
+   "t": 200,
+   "do": "focus",
+   "at": {
+    "near": "site"
+   }
+  },
+  {
+   "t": 203,
+   "do": "arm"
+  },
+  {
+   "t": 204,
+   "do": "click_animal",
+   "species": [
+    "pack"
+   ],
+   "near": {
+    "near": "pack"
+   },
+   "still": "hunt-2"
+  },
+  {
+   "t": 210,
+   "do": "arm"
+  },
+  {
+   "t": 211,
+   "do": "stroke",
+   "job": "fell",
+   "find": {
+    "near": {
+     "near": "site",
+     "d": [
+      3,
+      0,
+      0
+     ]
+    },
+    "radius_m": 8,
+    "max": 4,
+    "min_m": 2.0,
+    "species": [
+     "vaulttree",
+     "lanternberry"
+    ],
+    "min_wood": 0.3
+   },
+   "dur": 4
+  },
+  {
+   "t": 230,
+   "do": "click_animal",
+   "species": [
+    "lanternjaw",
+    "pack"
+   ],
+   "near": "colonists"
+  },
+  {
+   "t": 240,
+   "do": "disarm"
+  },
+  {
+   "t": 241,
+   "do": "pointer_off"
+  },
+  {
+   "t": 300,
+   "do": "hover_order",
+   "hold": 3
+  },
+  {
+   "t": 420,
+   "do": "click_log",
+   "index": -1
+  },
+  {
+   "t": 500,
+   "do": "pointer_off"
+  },
+  {
+   "t": 505,
+   "do": "still",
+   "name": "log",
+   "box": "log"
+  }
+ ],
+ "aim_zoom_m": 9.0
+}

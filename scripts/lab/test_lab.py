@@ -506,8 +506,10 @@ cp version.txt "$CARGO_TARGET_DIR/release/examples/voxel_census"
         artifact = daemon.ctx.artifact(key)
         self.assertEqual(artifact.read_text(), "one\n")
         self.assertNotEqual(self.git("rev-parse", "HEAD"), commit)   # the concurrent commit happened
-        tree = self.paths.cache / "trees" / commit[:16]
-        self.assertTrue((tree / "target/release/seed-marker").exists())
+        # The build ran in build slot 0, seeded once from the configured seed target; no per-commit tree.
+        slot = self.paths.cache / "slots" / "0"
+        self.assertTrue((slot / "target/release/seed-marker").exists())
+        self.assertFalse((self.paths.cache / "trees" / commit[:16]).exists())
         again = self.submit(dict(kind="build", repo=str(self.source), commit=commit))
         state, reason = self.finished(daemon, again)
         self.assertEqual(state, "done")

@@ -185,6 +185,70 @@ eaten-by from `query("guide")` (the running world's config,
 `species_chip.tscn`; plates come from `scripts/make-field-guide-plates.sh`. Inside it the
 pad's Y is Show in world. `tests/guide_test.gd -- --open SAVE [--shots DIR]` checks it.
 
+**Map editor** (title hub → Map editor): `ui/map_editor.tscn` / `ui/map_editor.gd`, in
+Wrysk's layout D using the neon kit. Terrain creates a flat blank (optional ground height)
+or generates dry terrain from a catalog size, preset and seed. Map names, saves a view
+thumbnail, lists and loads `user://maps`, and returns to the title. The bottom bar's right
+button hides and restores the panel; its badge counts unseen notices plus the session's
+check errors.
+
+Checkpoint 2 (`design/handoffs/map-editor-2-contract-2026-10-24.md` §3) adds **Water**
+(Add water, Rebuild, prominent when the inputs are stale; run/pause and speed; the books;
+spring rate, supply, supply left, seep and stream; outlet; water table, lake level and raised
+lakes with their validity), **Life** (mode, Populate, which asks before replacing life, the
+entry, refused and approximate counts) and **Checks** (Run checks with progress and Cancel;
+rows grouped as errors, expectations and removed by edits, each "as of tick N" and marked
+out of date when its revisions are not the current ones; a row with a place flies the
+camera there). The Water stage's tool row holds Hose, Drain and Spring, enabled once the
+map has water; an armed tool takes the world view's `tool` slot (left button). Hose and
+drain send the volume accrued each poll at `free_pick().cell` plus its face normal; Spring
+places at that cell. A shared Cancel beside the progress bar calls the binding's `cancel()`.
+
+Checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §6) adds the **Terrain** tools
+(Raise, Lower, Flatten, Smooth, Paint) as held brushes (`ui/map_brush.gd`: one step in flight,
+samples coalesced per column while waiting, `dt_s` since the last send capped at `max_dt_s`,
+`stroke` per press, `end: true` on the release's last step or `stroke_end`), the bar's brush size
+(radius in cells) and **History** (Undo / Redo, Ctrl+Z / Ctrl+Shift+Z, the label, cleared and
+trimmed text, a chunked undo's progress without Cancel), strength, paint material and depth and
+the **top-down view** (relief or heatmap from `map_heightmap()`, refetched only when `t` moves)
+in the Terrain tab. **Life** gains the catalog picker (display names only), Place, Move, Remove,
+Den (designate, pick, move) and the Cover brush, the paged entry list with refused reasons and
+fly-to, and Fill around / Replace. Water shows the faded volume beside a prominent Rebuild and the
+brush-water mode as dev text.
+
+| Binding (GDScript) | Reply / returns |
+|---|---|
+| `map_add_water({}) -> int`, `map_rebuild_water() -> int` | `{ok, water}` (Rebuild adds `applied`); ops `add_water`, `rebuild_water` |
+| `map_edit(cmd) -> int` | `hose`, `drain`, `spring`, `outlet`, `water_table`, `lake_level`, `raised_lake`, `water_run`, `water_step`, `life_mode` |
+| `map_populate({replace?, counts?, tries?}) -> int` | `{ok, placed, life}` or `{error, refused?, rejection?}` |
+| `map_life_apply() -> int` | `{ok, applied, refused, approximate}` |
+| `map_checks_run() -> int`, `map_checks_cancel()`, `map_checks()` | `{ok, run}`; —; `{revisions, quick, background, rows}` |
+| `map_edit(cmd) -> int` (checkpoint 3) | `sculpt` `{kind, stroke, samples, radius, strength?, falloff?, dt_s, target_y?, end?}`, `paint` `{material, depth, stroke, samples, radius, end?}`, `stroke_end` `{stroke}`, `undo`, `redo`, `brush_water` `{mode}`, `life_place` `{kind, code, at: {face} \| {aloft}, stage?, heading_rad?, fullness?, pack?}`, `life_remove` `{id}`, `life_move` `{id, at}`, `life_den` `{code, face}` \| `{pack, face}`, `life_cover` `{stroke, samples, radius, code, amount, clear?, end?}` |
+| `map_populate({fill?, replace?, …}) -> int` | with entries and neither flag: `map_populated`; `fill` keeps the entries and fills round them |
+| `map_heightmap()` | `{t, width, depth, height, top}`: `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; never waits |
+| `map_life_catalog()` | `{lineages: [{code, display, stages, pack, flyer}], species: [{code, display, stages}]}` |
+| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}` |
+| `map_life_pick(free_pick())` | `{id, kind, code, display, face}` or `{}` |
+| `map_state()` additions | `sculpt {brush_water, carry_life, stroke, faded_m3, limits}`, `undo {can_undo, can_redo, undo_label, redo_label, depth, redo_depth, bytes, budget_bytes, trimmed, working}`, `heights_t`, `water.stale_why`, `life.{dens, fill_ready, route_cache}` |
+
+The screen uses the real binding only when every method in `METHODS` exists, so a 1a
+build keeps selecting the fake. The editor uses the existing free camera and stays separate from
+living-world saves, Continue and colony controls. Custom dimensions are not offered yet:
+the map contract takes size ids from the New world catalog.
+
+The screen calls the `map_*` session API in
+`design/handoffs/map-editor-1a-contract-2026-10-24.md`. While those methods are missing,
+it selects `tests/map_session_fake.gd`, shows an explicit UI preview label and the title
+hub's existing stand-in art, and writes no maps to disk. A complete binding automatically
+uses the real session. Save waits for the installed map's view before capturing its PNG.
+`tests/map_editor_test.gd` checks the UI contract headless against the fake, with the Rust
+renderer disabled; without the extension it runs the editor alone and prints SKIP for the
+shell's checks. `tests/map_editor_shots.gd -- --out DIR` captures Terrain, Map, the hidden
+panel, the checkpoint 2 Water, Life and Checks states and the checkpoint 3 brushes, undo, hand
+life, new check rows and top-down view at 1920×1080 through
+`scripts/hidden.sh` (llvmpipe with `--rendering-driver opengl3` when no extension is built). Submit checks and captures through
+labd per `WORKING_POLICY.md`.
+
 `tests/quit_test.gd -- --saves DIR --at draw|founding|running [--via menu|tree]` quits while
 terrains are drawn, while the pick is founded, or with a world running. **Every test here
 must exit 0, not 139**: the extension stops and joins its own threads before Godot unloads
@@ -192,6 +256,14 @@ it (sessions, renderers, the sky-plane and sun-visibility workers; a backstop st
 still alive at the extension's deinit), and it is linked `-z nodelete` so the process-wide
 worker pools it cannot join (water, bevy tasks) and cancelled draws end with the process.
 A SIGSEGV after the last line means a thread was left running in the unloaded library.
+
+**New world → Terrain → Saved maps** lists the editor's maps under `user://maps`.
+Cards read only metadata and the saved thumbnail, show the map's name, dimensions and
+generator/seed, and keep its terrain, climate and water settings fixed. Found this world
+loads by directory through `found_map_into`, with the normal founding progress, Cancel,
+named refusals and a separate world home/autosave. The source map stays unchanged.
+`tests/new_world_maps_test.gd` checks the picker headless without a renderer;
+`tests/new_world_maps_shots.gd` captures the real editor → card → living-world path.
 
 ## Making saves without Godot
 
@@ -258,6 +330,28 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `workers() -> int` | candidate and founding threads still running |
 | `load(dir: String)` / `save(dir: String)` / `close()` | a save is a directory with `meta.json`; a save from another version is refused (`load_failed` notice) |
 | `command(line: String)` | the console (`p`, `s N`, `speed X`, `r`, `i X Y Z`, …) |
+| `edit(json: Dictionary) -> Variant` | apply a world-edit object or `{"colony": …}` at the next command point (also while paused); waits up to 5 s and returns the JSON reply |
+| `edit_send(json) -> int` | `edit` without the wait (HUD-NONBLOCK): sends the edit now and returns a ticket at once; take the reply on a later frame with `take_reply` |
+| `map_blank(spec: Dictionary) -> int` | `{size: <catalog id>, kind: "flat", ground_m?: float}`; make and install a dry editor map; ticket reply `{ok, map}` or `{error}` |
+| `map_generate(spec: Dictionary) -> int` | `{size: <catalog id>, preset: <terrain preset id>, seed: int}`; dry terrain through the candidate path; ticket reply `{ok, map}` or `{error}` |
+| `map_save(dir: String, name: String, thumb_png: PackedByteArray) -> int` | staged map save with thumbnail; absolute directory; ticket reply `{ok, info}` or `{error}` |
+| `map_load(dir: String) -> int` | validate and install an editor map; ticket reply `{ok, map}` or `{error}` |
+| `map_state() -> Dictionary` | never waits for work: `{state: "none"\|"working"\|"ready"\|"failed", op, progress, label, error, map, dirty}`; `cancel()` cancels pending work before commit |
+| `map_info(dir: String) -> Dictionary` | `map.json` only: `{name, width, height, depth, voxel_m, topology, provenance, format}` or `{error}` |
+| `map_list(root: String) -> Array` | metadata for each subdirectory, never reads terrain; bad entries carry `error`; missing root is empty |
+| `found_map_into(dir: String, spec: Dictionary, home: String) -> String` | found a saved map asynchronously; `spec` supplies today's ecology, the map fixes geometry/climate/water; returns `""` or an immediate refusal, followed through `founding()` and `cancel()`; `home` is separate from the read-only source |
+| `query_send(name, args) -> int` | `query` without the wait: `colony`, `colonist`, `jobs_at` go to the loop now; other reads answer at once; returns a ticket |
+| `take_reply(ticket) -> Dictionary` | never waits: `{state: "pending"}`, then once `{state: "ready", reply}` (a read's refusal as `{error}`), or once `{state: "lost", why}` with `why` `closed`, `replaced` (dropped on close/load/install), `loop_gone`, `no_reply` (an edit/read unanswered within 60 s; long map work uses explicit cancellation) or `unknown`; a settled reply nobody takes is forgotten 60 s later (`cubarium_session::replies`) |
+| `edit({colony: {op: "designate", kind, box, layer, face}})` | `kind`: `fell`, `gather`, `hunt`, `dig`, `dump`; `box`: `{x: [start,length], y: [min,max], z: [min,max]}` in cells, inclusive y/z, canonical wrapped x interval; `layer`: `top` or `slice` (equal y bounds); `face`: axis unit normal. Resolves targets before applying; no targets is a refusal |
+| `edit({colony: {op: "paint", kind, at, radius, animals, stands?, priority?}})` | P1 brush: `fell`, `gather`, `hunt`; `at` is deduplicated picked voxel cells in stroke order; horizontal radius in cells, x wrapped, resolved at each column's top; `animals` retains hunt clicks; `stands` (PICK-STAND) the picked plant stand ids (`free_pick`'s `stand`), which fell and gather take by their own filters (hunt ignores them). A picked cell on or in front of a vine-bearing wall face also joins gather's sites (a vine hangs below its column's top). Smart filters share job checks; one order per stand/animal, one gather order for the sites. Normal dots when absent; dev `instant` skips delivery. Invalid or empty strokes apply nothing |
+| `edit({colony: {op: "priority", id, dots}})` | set an existing order's priority dots within the running world's levels |
+| `edit({colony: {op: "cancel", id}})` | cancel a designation or blueprint, release jobs/claims, cancel its pending ops and return supplied stock; built cells retain embodied stock |
+| `edit({colony: {op: "spawn", at, n}})` | dev placement of `n` real colonists near `at` in metres through the existing body placement rules; returns actual count and first animal id |
+| `edit({colony: {op: "blueprint", kind, at, face}})` | CONTRACT shape: `store`, `workbench`, `shelter`, `at` in cells, picked face normal; currently refuses with a reason until J-DIG-BUILD supplies templates |
+| `edit({colony: {op: "unlock", what}})` | CONTRACT shape; currently refuses with a reason because the contract has no unlock state |
+| `query("colony", null)` | live CONTRACT `ColonyReply`: colonists (job, phase, blocked reason, carry, needs, position), designations, stores/lots, loose stocks and terrain backlog (`ops`, `next_flush_tick`) |
+| `query("jobs_at", {cell: [x,y,z], animal: id or -1, stand?: id or -1, face?: 0..5 or -1})` | `{jobs, target, species}` from the same brush filters; `stand` and `face` are `free_pick`'s (PICK-STAND): a stand id names that stand (a crown pick), else a stand rooted on `cell` when its top face (or no face) was hit; a wall cell hit on a covered face, or the air cell in front of one (vines drawn as cells), is the vine; fixed order `fell`, `gather`, `hunt`; target `stand`, `vine`, `animal`, `ground` or `none`; species uses the field guide's name or null. Bare ground and empty space offer no P1 brush jobs |
+| `query("colonist", {id})` | live CONTRACT `ColonistReply`: the colonist row plus designation, target, destination, pending op and progress; missing or invalid id returns `{error}` |
 | `pause()` `resume()` `set_speed(x: float)` `step(n: int)` | run control |
 | `status() -> Dictionary` | `running`, `paused`, `speed`, `tick`, `generation`, `loading`, `saving`, `label`, `last_error`, `step_ms`, `feed_ms` |
 | `query(name: String, args) -> Variant` | `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`, `animal` `{id}`, `history` `{since}`, `guide` (per species: body, diet with sources, prey, height, eaten-by, from the running world's config), `species`, `status`, `candidates`, `founding`, `spec` `{spec}` (its landform kind, `water_level_m` and the water steps), `saves` `{dir}`; `{"error": …}` on a refusal |
@@ -265,10 +359,35 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `take_events() -> Array` | life events since the last take: `tick`, `animal`, `kind` (born, meal, kill, injured, died, …) and the kind's fields |
 | `take_notices() -> Array` | console replies; `saved`/`save_failed`/`loaded`/`load_failed` with `path` and `meta` |
 
+Editor maps install atomically with life and water paused, their declared outlet state, and no
+save home. They remain available to the renderer and free camera; `status().running` is false,
+so Continue, autosave and signal-save skip them. Gameplay commands, edits and world saves refuse
+with `editor_map`; use `map_save`. Map replies contain `{name, size, width, height, depth,
+voxel_m, topology, provenance: {generator, seed}}`. Fixed sizes use New World's
+`data/catalog.json` (including `w512`); `custom` needs dimensions and is refused by this API.
+
+Colony edits return `{ok, id, ids, count, error}` from `colony/query.rs`: malformed payloads
+return `ok: false`, `id: null`, `ids: []`, `count: 0` and a reason, with nothing applied. Unknown
+fields are refused. An accepted designation's count is its cells/sites/targets; cancellation
+counts one record. `ids` lists every newly created designation (empty for edits that create none).
+`query("colony")` also returns `orders: {levels, normal}` for priority controls,
+designation `at` in metres (null without a place; hunts follow the animal), and each
+`not_delivered` row's `from` in metres (null without a known launch origin), `launched_tick`,
+`eta_tick` and `eta_s`. A valid spawn may place fewer than requested when placement runs out of
+suitable faces; its count is authoritative. Queries read at the next command point, waiting
+up to 5 s, so an acknowledged edit is visible even while paused. JSON shape fixtures are in
+`game/tests/colony_fixtures/`, generated by the colony crate's `colony_fixtures` example.
+
 `WorldRenderer` (`crates/cubarium-godot/src/renderer.rs`) is the Rust renderer for a world
 view: `start(config, root, screen, fps)`, `attach(session)` / `detach()` (it hooks into the
 session's loop), `show_candidate(session, i)`, `take_frame()`, `set_view_x`,
 `set_highlight`, `pick`, `animal_at`, `stats`, `release`. `world/world_view.gd` is its one user.
+
+| free camera call | what |
+|---|---|
+| `free_world_screen(p: Vector3) -> Vector2` | `p` in voxels; picture pixels in the newest frame's camera, or `(-1,-1)` behind it or before a frame is known |
+| `free_set_focus(p: Vector3)` | focus the free camera at voxel point `p`, preserving yaw, pitch and zoom |
+| `free_pick() -> Dictionary` | what the cursor is over (a frame behind it): `at`, `animal` (−1 none), `stand` (PICK-STAND: the plant stand id whose drawn cell is hit, read from the renderer's own stand-owner grid at that cell; −1 for none: terrain, sky, an animal, a mark, a log, a vine), `sky`, and over a surface `cell`, `face` (0 −z, 1 +y, 2 +z, 3 −x, 4 +x, 5 −y), `kind` (1 terrain, 2 a stamped plant or animal cell, 3 an animal model the figure pass drew there: `cell` is then the cell it stands in), `material`, `depth`; `animal` (FIGURE-PICK) is the animal whose drawn body covers the pixel, nearest the camera, never one hidden behind terrain or a plant, else one with a body cell within the pick radius (and half a voxel) of the cursor; `{}` before a pick |
 
 ## The view
 
@@ -280,7 +399,8 @@ everything). Changes between takes are unioned, so a slow reader never misses on
 - `chunk_coords: PackedInt32Array`, three per chunk `(cx, cy, cz)`; `voxels: PackedByteArray`,
   `3 · 16³` bytes per chunk in the same order: a material plane, a free-water plane and a
   pore-water plane, each `x` fastest, then `y` (up), then `z` (depth):
-  `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil. Water: 0–255, the
+  `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil, 4 stone wall,
+  5 door, 6 timber wall, 7 earth wall (4 to 7 are built by the colony, never generated). Water: 0–255, the
   void (free) or pore fraction full; free water is never 0 in a cell that holds any. Cells
   past the world's edge read as air.
 - `tick`, `animals` (`ids`, `species`, `pos` (x, y, z metres, three each), `heading`,

@@ -52,6 +52,10 @@ pub mod hunker;
 pub mod idle;
 pub mod colours;
 pub mod figure;
+pub mod fine;
+pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail};
+pub mod fruit;
+pub mod effects;
 pub mod model;
 pub mod patches;
 pub mod placement;
@@ -61,6 +65,10 @@ pub mod project;
 pub mod rig;
 pub mod save;
 pub mod sleep;
+pub mod sparse;
+/// R3-PACKER-TESTS: the sparse grid against a dense `Vec` model.
+#[cfg(test)]
+mod sparse_model_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
@@ -201,6 +209,8 @@ pub struct VoxelConfig {
     pub lighting: Lighting,
     /// The lit tier's numbers ([`LightConfig`]); ignored by the flat tier.
     pub light: LightConfig,
+    /// Particle feed switches and presentation bounds; every kind starts off.
+    pub particles: effects::ParticleConfig,
     /// **Seconds a frondgrazer takes to hunker down under its shield, and to come back up**
     /// (HUNKER, [`hunker`]): the pose moves continuously over this, never in one step.
     /// Presentation only: the simulation's hunker is unchanged by it.
@@ -231,6 +241,14 @@ pub struct VoxelConfig {
     pub pack: PackConfig,
     /// **The vaulttree's drapes as thin cords** (`[drape]`, DRAPE-CORD): GPU renderer only.
     pub drape: DrapeConfig,
+    /// GPU walk cost and the opt-in fine-model free-camera trial (`[render]`).
+    pub render: RenderConfig,
+    /// Free-camera water (`[water]`): weather-driven screen water by default; traced
+    /// water and fixed presets remain selectable. Presentation only.
+    pub water: WaterConfig,
+    /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
+    /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
+    pub built: BuiltConfig,
     /// **The observatory** (`crates/cubarium-observatory`): serve the running world's
     /// stats and the companion dashboard over HTTP at this address, e.g.
     /// `"127.0.0.1:7878"` (this machine only) or `"0.0.0.0:7878"` (the LAN; no auth).
@@ -263,6 +281,7 @@ impl Default for VoxelConfig {
             textures_dir: PathBuf::from("assets/voxel-textures"),
             lighting: Lighting::Flat,
             light: LightConfig::default(),
+            particles: effects::ParticleConfig::default(),
             hunker_s: hunker::DEFAULT_S,
             meal_flash: animal::MEAL_FLASH_DEFAULT,
             figures: figure::FigureConfig::default(),
@@ -270,6 +289,9 @@ impl Default for VoxelConfig {
             foliage_fade_s: stand::FOLIAGE_FADE_S,
             pack: PackConfig::default(),
             drape: DrapeConfig::default(),
+            render: RenderConfig::default(),
+            water: WaterConfig::default(),
+            built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
         }
@@ -379,6 +401,146 @@ impl Default for PackConfig {
 /// wave_octaves = 3    # sines summed, each ~half the period and half the amplitude
 /// wave_ratios = "jittered" # "octave": exactly 1:2:4; "jittered": ~1:2.3:4.6, per strand
 /// ```
+/// `[built]`: **how built doors are drawn** (colony P1, MAT-BUILT). Every candidate is
+/// **interim** until the art pass; the sheet `art/gen/runs/mat-built-2026-10-22/wall-looks.png`
+/// shows them side by side. WALL-MATERIALS (Wrysk's Q3, 2026-10-22: all three are building
+/// materials): each wall material wears its own sheet candidate — timber the planks, stone the
+/// dressed stone, earth the packed earth — so the walls have no knob here; the door is the neon
+/// panel ("neon door is fine i guess").
+///
+/// ```toml
+/// [built]
+/// door = 1   # 0 board door, 1 neon panel, 2 hide curtain
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuiltConfig {
+    /// The door's candidate (`cubarium_gpu::voxel::BuiltLook::DOOR_LOOKS`).
+    pub door: u32,
+}
+
+impl Default for BuiltConfig {
+    fn default() -> BuiltConfig {
+        BuiltConfig { door: 1 }
+    }
+}
+
+impl BuiltConfig {
+    /// The renderer's [`cubarium_gpu::voxel::BuiltLook`]: each wall material's own candidate
+    /// base colour ([`present::WALL_LOOK_SRGB`]), the door's ([`present::DOOR_LOOK_SRGB`]) and
+    /// its pattern.
+    pub fn look(&self) -> cubarium_gpu::voxel::BuiltLook {
+        let pick = |table: &[u32; 3], i: u32| crate::present::srgb_linear(table[(i as usize).min(table.len() - 1)]);
+        cubarium_gpu::voxel::BuiltLook {
+            walls: present::WALL_LOOK_SRGB.map(crate::present::srgb_linear),
+            door: pick(&present::DOOR_LOOK_SRGB, self.door),
+            door_look: self.door,
+        }
+    }
+}
+
+/// Free-camera water: weather-driven screen water by default. The fixed view and cube
+/// keep their traced water. `[water.tune]` overrides fields on all weather anchors, or
+/// on the selected fixed preset. `look = "today"` selects traced water for testing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterConfig {
+    pub look: WaterLook,
+    pub tune: toml::Table,
+    pub weather: cubarium_voxel::registry::WaterWeatherConfig,
+}
+
+/// `[water] look`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaterLook {
+    /// Ease along the presets with plant wind and falling rain.
+    #[default]
+    Weather,
+    /// Today's traced water.
+    Today,
+    /// The screen water's presets (`ScreenWater::calm`, `lake`, `lively`).
+    Calm,
+    Lake,
+    Lively,
+}
+
+impl WaterConfig {
+    /// Resolve and validate once at free-camera startup; per-frame mapping is CPU-only.
+    pub fn apply(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::{WeatherInputs, WeatherWater};
+        let weather = if self.look == WaterLook::Weather {
+            cubarium_voxel::registry::water_weather().check(&std::collections::BTreeMap::from([("weather", self.weather)])).map_err(anyhow::Error::msg)?;
+            let k = self.weather;
+            anyhow::ensure!(k.wind_calm < k.wind_lake && k.wind_lake < k.wind_lively,
+                "[water.weather] needs wind_calm < wind_lake < wind_lively");
+            let inputs: WeatherInputs = toml::Value::try_from(k)?.try_into()?;
+            let anchor = |water| -> Result<_> {
+                Self { look: water, ..self.clone() }.screen()?.context("screen anchor")
+            };
+            Some(WeatherWater { inputs, presets: [anchor(WaterLook::Calm)?, anchor(WaterLook::Lake)?, anchor(WaterLook::Lively)?] })
+        } else { None };
+        look.water_screen = self.screen()?;
+        look.water_weather = weather;
+        Ok(())
+    }
+
+    /// The free camera's [`CoreLook::water_screen`](cubarium_gpu::wgpu_backend::render_core::CoreLook):
+    /// `None` for today's water, else the preset with `tune`'s numbers over it. A key the
+    /// screen water does not have, or a value of the wrong kind, is an error.
+    pub fn screen(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater>> {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater;
+        let preset = match self.look {
+            WaterLook::Today => return Ok(None),
+            WaterLook::Weather | WaterLook::Calm => ScreenWater::calm(),
+            WaterLook::Lake => ScreenWater::lake(),
+            WaterLook::Lively => ScreenWater::lively(),
+        };
+        if self.tune.is_empty() {
+            return Ok(Some(preset));
+        }
+        let mut table = toml::Table::try_from(preset).context("the screen water's numbers")?;
+        for (k, v) in &self.tune {
+            if !table.contains_key(k) {
+                bail!("[water.tune] has no `{k}` (the screen water's numbers: {})", table.keys().cloned().collect::<Vec<_>>().join(", "));
+            }
+            table.insert(k.clone(), v.clone());
+        }
+        toml::Value::Table(table).try_into().map(Some).context("[water.tune]")
+    }
+}
+
+/// GPU walk cost (`walk_skip`) and the opt-in fine-model free-camera trial (`fine`).
+///
+/// ```toml
+/// [render]
+/// walk_skip = true   # start each pixel's walk past the empty air (false: at the front slab)
+/// [render.fine]
+/// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
+/// detail = "normal" # normal_px (4) or fine_px (2): pixels a fine voxel at 1080 rows, scaled
+///                   # with the frame's height (8 or 4 at 4K)
+/// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
+/// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
+/// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderConfig {
+    /// Start each pixel's slab walk at the first slab its ray can meet a cell in, from the
+    /// volume's column heights (`cubarium_gpu::wgpu_backend::walk_skip`), instead of at the
+    /// front: the same first hit, the same bytes, fewer steps. `CUBARIUM_WALK_SKIP=0|1`
+    /// overrides it for one run.
+    pub walk_skip: bool,
+    /// Fine models in the free camera; disabled by default.
+    pub fine: FineConfig,
+}
+
+impl Default for RenderConfig {
+    fn default() -> RenderConfig {
+        RenderConfig { walk_skip: true, fine: FineConfig::default() }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DrapeConfig {
@@ -534,6 +696,8 @@ pub enum CordShapeConfig {
 /// flower_cycle_s = 90.0  # flower_cycle: seconds from on to off and on again
 /// colour_fade_s = 4.0  # seconds a plant cell's colour or vine tile takes to change (0: at once)
 /// sky_fade_s = 1.0     # the app's views: seconds the sky's shading eases in over a first picture drawn before it (0: at once)
+/// sky_bake_cell_steps = 134217728 # the GPU sky bake: loop steps one dispatch takes at most (2^27; each its own submission)
+/// sky_cut_cell_steps = 1073741824 # the slicer's sky fan: loop steps one frame casts at most (2^30; longer rebuilds span frames)
 /// # FOG-MOTION (2026-10-10, Wrysk picked "deep"): "fixed", "breathing", "flowing", "deep"
 /// fog_motion = "deep"  # how the ground fog moves ("fixed": the old look; costs the same)
 /// fog_breath = 0.5     # breathing/flowing/deep: a bank's density swings this share either way
@@ -543,6 +707,27 @@ pub enum CordShapeConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LightConfig {
+    /// Clear horizontal distance from the camera eye on a torus, in larger world-widths.
+    /// Haze is exactly zero through this distance; rings keep their existing haze.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame zoom limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of haze-start radius available to steep-view ground corners.
+    pub torus_zoom_haze_fraction: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
+    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
+    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_under_px: f32,
+    /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
+    /// as one box (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_plants_under_px: f32,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
     /// snapped to a ladder of this many rungs, the floor and full included, and the sun
@@ -744,6 +929,22 @@ pub struct LightConfig {
     /// those were drawn under and let down over this time. `0` switches at once. The
     /// desktop window and the panel hold their first frame for the plane and never ease.
     pub sky_fade_s: f32,
+    /// **SKY-BAKE-BOUND** (after the 10-21 freeze, when one sky-bake submission outran its wait
+    /// and the device was lost): the most kernel loop steps (cells times the steps of their fan
+    /// the kernel can take, `cubarium_gpu::wgpu_backend::sky_bake::plan_dispatches`) one
+    /// dispatch of the GPU sky bake may take; each dispatch is a submission of its own, waited
+    /// for. Smaller holds the GPU for less at a time and bakes in more submissions; the plane is
+    /// the same byte for byte. The default is a few milliseconds a dispatch on a mid-range GPU.
+    pub sky_bake_cell_steps: u64,
+    /// **SKYCUT-BOUND** (2026-10-21, after the 10-21 freeze): the most loop steps of the
+    /// slicer's sky fan (cells times the steps their 17 rays can take,
+    /// `cubarium_gpu::wgpu_backend::render_core::skycut::plan_frames`) one frame's submission
+    /// may cast. A rebuild over it (a new slicer level on a big world, a big terrain change
+    /// under the cut) is spread over frames while the old level and its light keep being drawn,
+    /// and the new level is drawn, whole, in the frame its last share is cast. Smaller holds the
+    /// GPU for less a frame and draws a new level later; the picture once drawn is the same.
+    /// The default is at most ~10 ms a frame on an RTX 5080 (real fans stop far sooner).
+    pub sky_cut_cell_steps: u64,
     /// How the ground fog moves (FOG-MOTION, 2026-10-10: **a trial** for Wrysk to pick
     /// from video): `"fixed"` (its pattern evolving and drifting with the clouds, as it
     /// was), `"breathing"` (and each fog bank's density swells and thins slowly, every bank
@@ -785,6 +986,15 @@ pub enum DaySky {
 impl Default for LightConfig {
     fn default() -> LightConfig {
         LightConfig {
+            torus_haze_start_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_start_worlds,
+            torus_haze_ramp_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_ramp_worlds,
+            torus_haze_curve: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_curve,
+            torus_zoom_low_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_low_pitch_deg,
+            torus_zoom_steep_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_steep_pitch_deg,
+            torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
+            torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
+            shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
+            shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             levels: 0,
             ambient_gain: 1.4,
             ambient_floor: 0.2,
@@ -833,6 +1043,8 @@ impl Default for LightConfig {
             flower_cycle_s: 90.0,
             colour_fade_s: 4.0,
             sky_fade_s: 1.0,
+            sky_bake_cell_steps: cubarium_gpu::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT,
+            sky_cut_cell_steps: cubarium_gpu::wgpu_backend::render_core::skycut::CELL_STEPS_DEFAULT,
             fog_motion: FogMotionKind::Deep,
             fog_breath: cubarium_gpu::weather::FOG_BREATH_DEFAULT,
             fog_breath_s: cubarium_gpu::weather::FOG_BREATH_S_DEFAULT,
@@ -2568,6 +2780,10 @@ impl Observatory {
 
 #[cfg(test)]
 mod roster_tests;
+
+/// WATER-V2: `[water]` picks today's water or a screen water preset and tunes it.
+#[cfg(test)]
+mod water_config_tests;
 
 #[cfg(test)]
 mod tests {

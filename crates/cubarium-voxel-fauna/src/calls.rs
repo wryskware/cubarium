@@ -35,6 +35,8 @@ pub const MAX_CALL_KINDS: usize = 2;
 pub fn kinds_of(founder: Founder) -> &'static [&'static str] {
     match founder {
         Founder::Browser => &["bolt_alarm"],
+        // COLONIST-BODY: the grazer's sensed alarm (a shout and a run).
+        Founder::Colonist => &["bolt_alarm"],
         Founder::Loftstrider => &["alarm_snort", "distress_bleat"],
         Founder::Chorister => &["hunt_cue", "regroup_howl"],
         Founder::Seedporter => &["alarm", "distress"],
@@ -182,6 +184,8 @@ pub fn calls_of(founder: Founder) -> CallTable {
         // CALLS-REST step 2: today's bolt alarm on the substrate, unchanged: a sensed kind,
         // heard by every hearer (§5).
         Founder::Browser => CallTable { sensed: [true, false], heed: [Heed::Everyone, Heed::Nobody], ..d },
+        // COLONIST-BODY: the grazer's bolt alarm, heeded by every colonist that hears it.
+        Founder::Colonist => CallTable { sensed: [true, false], heed: [Heed::Everyone, Heed::Nobody], ..d },
         // A hunt cue is quiet; a howl carries far.
         Founder::Chorister => CallTable { range_m: 60.0, loudness: [0.3, 1.0], ..d },
         // YOUNG-ROAM: a young's distress call at an excursion's end (an infant marmoset's
@@ -326,7 +330,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     }
     let events = std::mem::take(&mut fauna.calls);
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let occlusion = fauna.config.perception.occlusion.max(0.0);
     for e in events {
         let t = fauna.config.founder(e.lineage).calls;
@@ -343,7 +347,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 continue;
             }
             let hy = crate::perception::base_m(h, v) + crate::body_of(&fauna.config, h).map_or(0.0, |g| g.height_m);
-            let (dx, dz) = crate::pose::wrapped_delta(e.x, e.z, h.pose.x, h.pose.z, ring);
+            let (dx, dz) = ring.delta((e.x, e.z), (h.pose.x, h.pose.z));
             let dy = hy - e.y_m;
             let d = (dx * dx + dy * dy + dz * dz).sqrt();
             if d > reach_open {
@@ -379,7 +383,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         for (id, r) in got {
             let rec = fauna.side.heard.entry(id).or_default();
             let same = rec.records.iter().position(|o| {
-                let (dx, dz) = crate::pose::wrapped_delta(o.x, o.z, r.x, r.z, ring);
+                let (dx, dz) = ring.delta((o.x, o.z), (r.x, r.z));
                 o.kind == r.kind && (dx * dx + dz * dz).sqrt() <= t.dedup_m
             });
             match same {
@@ -461,7 +465,8 @@ pub fn heeds(config: &crate::FaunaConfig, f: Founder, a: &Animal, k: usize) -> b
 /// (the alarm); a calf chased within the second kind's `trigger_m`, `struck` since its last
 /// sample, or with a pressing threat known and no adult-sized kin known within `alone_m` calls
 /// the second (its distress). Reads only its record. Returns the kind emitted.
-pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSense, struck: bool, ring: f64) -> Option<usize> {
+pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSense, struck: bool, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<usize> {
+    let ring = ring.into();
     let a = *fauna.me;
     let f = a.founder?;
     let phys = *fauna.config.founder(f);
@@ -485,7 +490,7 @@ pub(crate) fn heuristic_calls_own(fauna: &mut crate::own::Own<'_>, ts: ThreatSen
         !fauna.percept(a.id).is_some_and(|p| {
             p.tracks().iter().any(|k| {
                 k.class == crate::perception::class::KIN && now.saturating_sub(k.tick) <= fresh && k.size_m >= adult_len * (1.0 - 1e-9) && {
-                    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.x, k.z, ring);
+                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (k.x, k.z));
                     dx.hypot(dz) <= t.alone_m
                 }
             })
@@ -542,14 +547,15 @@ pub(crate) fn heeded(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, heard
 /// by the caller; 0 none). An alarm walks it to its nearest known kin, then stands it facing
 /// the call; a distress call walks it to where the call came from, until within `arrive_m`.
 /// Returns the reaction and the new `heard_from`.
-pub(crate) fn reaction<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, heard_from: u64, ring: f64) -> (Option<Reaction>, u64) {
+pub(crate) fn reaction<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, heard_from: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> (Option<Reaction>, u64) {
+    let ring = ring.into();
     let a = &fauna.animal(i);
     let Some(f) = a.founder else { return (None, 0) };
     let t = fauna.layer().core().config.founder(f).calls;
     let now = fauna.layer().tick;
     let (best, from) = heeded(&fauna.layer(), i, heard_from);
     let Some(r) = best else { return (None, from) };
-    let (cx, cz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, r.x, r.z, ring);
+    let (cx, cz) = ring.delta((a.pose.x, a.pose.z), (r.x, r.z));
     let out = if r.kind == 0 {
         // The alarm: to the nearest kin it knows, then head up facing the call.
         let fresh = 2 * fauna.layer().config.perception.stagger_ticks();
@@ -557,7 +563,7 @@ pub(crate) fn reaction<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, heard
             p.tracks()
                 .iter()
                 .filter(|k| k.class == crate::perception::class::KIN && k.id != a.id && now.saturating_sub(k.tick) <= fresh)
-                .map(|k| crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.x, k.z, ring))
+                .map(|k| ring.delta((a.pose.x, a.pose.z), (k.x, k.z)))
                 .min_by(|p, q| p.0.hypot(p.1).total_cmp(&q.0.hypot(q.1)))
         });
         match kin {
@@ -644,3 +650,5 @@ pub fn sensed_alarm(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, now:
     let fresh = 2 * fauna.config.perception.stagger_ticks();
     heard(fauna, a.id).iter().filter(|r| usize::from(r.kind) == k && r.tick + fresh >= now).max_by_key(|r| r.tick).copied()
 }
+
+crate::memory::owner!(Heard { vectors [records] maps [] fields [] });

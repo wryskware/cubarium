@@ -577,7 +577,8 @@ fn prune_unsupported(flora: &mut Flora, world: &World) {
     } = flora;
     let view = world.view();
     crate::groundcover::prune(config, field, ledger, &view);
-    let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z);
+    // A face built over (a wall or a door cell where the ground was) holds nothing either.
+    let supported = |site: &Site| view.is_support(site.x as i64, site.y, site.z) && !built_site(&view, *site);
 
     // Nearly every tick every site is still supported: then nothing is copied at all.
     if !stands.iter().all(|s| supported(&s.site)) {
@@ -987,6 +988,7 @@ fn light_per_stand(
         })
         .collect();
     let width = view.config.width as f64;
+    let z_period = view.config.wrap().metres(1.0).z_m;
     // Only a stand whose widest footprint can reach a receiver's column can shade it, so
     // each receiver walks the stands filed under its own bucket instead of every stand
     // in the world. The buckets hold stand indices in ascending order, which is the order
@@ -995,8 +997,7 @@ fn light_per_stand(
     let index = ShadeIndex::build(
         stands,
         &envelope,
-        view.config.width,
-        view.config.depth,
+        view.config.wrap(),
         threads,
     );
 
@@ -1058,7 +1059,7 @@ fn light_per_stand(
                     continue;
                 }
                 let sx = wrapped_delta(c.x, layer.x, width);
-                let sz = c.z - layer.z;
+                let sz = wrapped_delta(c.z, layer.z, z_period);
                 if sx * sx + sz * sz > c.radius * c.radius {
                     continue;
                 }
@@ -1069,7 +1070,7 @@ fn light_per_stand(
                         continue;
                     }
                     let dx = wrapped_delta(above.x, layer.x, width);
-                    let dz = above.z - layer.z;
+                    let dz = wrapped_delta(above.z, layer.z, z_period);
                     if dx * dx + dz * dz > above.radius * above.radius {
                         continue;
                     }
@@ -1161,7 +1162,7 @@ fn light_per_stand(
                     continue;
                 }
                 let sx = wrapped_delta(c.x, x, width);
-                let sz = c.z - z;
+                let sz = wrapped_delta(c.z, z, z_period);
                 if sx * sx + sz * sz > c.radius * c.radius {
                     continue;
                 }
@@ -1173,7 +1174,7 @@ fn light_per_stand(
                         continue;
                     }
                     let dx = wrapped_delta(above.x, x, width);
-                    let dz = above.z - z;
+                    let dz = wrapped_delta(above.z, z, z_period);
                     if dx * dx + dz * dz > above.radius * above.radius {
                         continue;
                     }
@@ -1224,10 +1225,10 @@ impl ShadeIndex {
     fn build(
         stands: &[Stand],
         envelope: &[(f64, f64)],
-        width: u32,
-        depth: u32,
+        wrap: cubarium_voxel::Wrap,
         threads: usize,
     ) -> ShadeIndex {
+        let (width, depth) = (wrap.width, wrap.depth);
         let b = SHADE_BUCKET as usize;
         let nbx = (width as usize).div_ceil(b).max(1);
         let nbz = (depth as usize).div_ceil(b).max(1);
@@ -1243,7 +1244,7 @@ impl ShadeIndex {
         let segments = par_map(segments, threads, |seg| {
             let lo = seg * rows;
             let hi = ((seg + 1) * rows).min(nbz);
-            ShadeSegment::build(stands, envelope, width, depth, nbx, lo..hi)
+            ShadeSegment::build(stands, envelope, wrap, nbx, lo..hi)
         });
         ShadeIndex {
             nbx,
@@ -1267,19 +1268,17 @@ impl ShadeSegment {
     fn build(
         stands: &[Stand],
         envelope: &[(f64, f64)],
-        width: u32,
-        depth: u32,
+        wrap: cubarium_voxel::Wrap,
         nbx: usize,
         bz: std::ops::Range<usize>,
     ) -> ShadeSegment {
         let b = SHADE_BUCKET as usize;
-        let w = i64::from(width.max(1));
-        let d = i64::from(depth.max(1));
+        let w = i64::from(wrap.width.max(1));
         let buckets = bz.len() * nbx;
         // (bucket, stand) for every bucket of these rows a stand's footprint touches,
         // generated in ascending stand order. A footprint of radius `r` cells holds the
         // receiver columns at integer offsets `|dx|, |dz| <= floor(r)` — the envelope test
-        // compares integer offsets against `r²` — with `x` wrapped and `z` clipped.
+        // compares integer offsets against `r²` — with both periodic axes wrapped.
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut seen = vec![u32::MAX; nbx];
         let mut xs: Vec<usize> = Vec::with_capacity(nbx);
@@ -1294,12 +1293,12 @@ impl ShadeSegment {
             } else {
                 w
             };
-            let z0 = i64::from(stand.site.z);
-            let lo = ((z0 - reach).clamp(0, d - 1) as usize / b).max(bz.start);
-            let hi = ((z0 + reach).clamp(0, d - 1) as usize / b).min(bz.end - 1);
-            if lo > hi {
-                continue;
-            }
+            let mut zs: Vec<usize> = wrap.z_span(stand.site.z, reach as u32).runs().into_iter()
+                .filter(|run| !run.is_empty())
+                .flat_map(|run| run.start as usize / b..=(run.end - 1) as usize / b)
+                .filter(|row| bz.contains(row)).collect();
+            zs.sort_unstable();
+            zs.dedup();
             xs.clear();
             if 2 * reach + 1 >= w {
                 xs.extend(0..nbx);
@@ -1313,7 +1312,7 @@ impl ShadeSegment {
                     }
                 }
             }
-            for row in lo..=hi {
+            for row in zs {
                 for &bx in &xs {
                     pairs.push((((row - bz.start) * nbx + bx) as u32, j as u32));
                 }
@@ -1438,6 +1437,7 @@ pub(crate) fn light_response(sc: &SpeciesConfig, l: f64) -> f64 {
 
 fn wrapped_delta(a: f64, b: f64, period: f64) -> f64 {
     let mut d = a - b;
+    if period <= 0.0 { return d; }
     while d > period * 0.5 {
         d -= period;
     }
@@ -1493,9 +1493,7 @@ impl std::fmt::Debug for DrinkSlot {
 pub(crate) struct DrinkScratch {
     /// `[total asked, accepted]` per cell, side by side so one read fetches both. Under a
     /// plan, "accepted" is what the read copy could give: the plan.
-    cell: Vec<[f64; 2]>,
-    /// One bit per cell: set when a demand first lands on it.
-    touched: Vec<u64>,
+    cell: DrinkCells,
     /// One per chunk of stands, reused tick to tick.
     chunks: Vec<DrinkChunk>,
     /// How many of `chunks` the last drink used.
@@ -1530,7 +1528,7 @@ pub(crate) struct DrinkScratch {
 /// Cells per **band** of the drink's per-cell scratch: the wants are filed by band as they
 /// are read, so the per-voxel totals and the plan split over bands, and a stand's shares
 /// are credited band by band. A fixed partition, the same at every thread count; a
-/// multiple of 64, so a band owns whole words of the touched bits.
+/// multiple of 64, so key preparation uses whole words of a bounded stack bitset.
 const DRINK_BAND: usize = 1 << 14;
 
 /// What one chunk of stands read out of its root boxes.
@@ -1548,7 +1546,7 @@ struct DrinkChunk {
 /// revision. Water and material constants are read afresh on every plant step.
 #[derive(Default)]
 struct RootGeometry {
-    dims: (u32, u32, u32),
+    dims: (u32, u32, u32, bool),
     terrain: Option<(u64, u64)>,
     boxes: Vec<RootCoords>,
 }
@@ -1577,16 +1575,14 @@ impl RootCoords {
         if span > 0 {
             let r = i64::from(radius);
             let width = c.width as usize;
-            let west = (i64::from(site.x) - r).rem_euclid(i64::from(c.width)) as usize;
-            for dz in -r..=r {
-                let z = i64::from(site.z) + dz;
-                if z < 0 || z >= i64::from(c.depth) {
-                    continue;
-                }
+            let xs = c.wrap().x_span(site.x, radius);
+            let west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(i64::from(site.x) - r) as usize };
+            let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+            for z in c.wrap().z_span(site.z, radius).iter() {
                 for y in site.y + 1 - span..=site.y {
                     let row = (y as usize * c.depth as usize + z as usize) * width;
                     let mut x = west;
-                    for _ in 0..2 * r + 1 {
+                    for _ in 0..row_len {
                         if view.material[row + x] == Material::Soil {
                             cells.push(row + x);
                         }
@@ -1610,7 +1606,7 @@ impl RootCoords {
 impl RootGeometry {
     fn sync(&mut self, view: &VoxelView<'_>, config: &FloraConfig, stands: &[Stand]) {
         let c = view.config;
-        let dims = (c.width, c.height, c.depth);
+        let dims = (c.width, c.height, c.depth, c.wrap().wrap_z);
         let terrain = view.terrain_cache_key();
         #[cfg(feature = "profile")]
         let _reader_timer = (self.terrain.is_some() && self.terrain != terrain).then(|| {
@@ -1689,50 +1685,42 @@ impl DrinkChunk {
     }
 }
 
-/// `f(band, its cells, its touched words)` for every [`DRINK_BAND`] of the scratch, split
-/// over up to `threads` workers of the compute pool (the `parallel` feature). The bands are
-/// disjoint, so the split is free.
-fn for_bands<F>(cell: &mut [[f64; 2]], touched: &mut [u64], threads: usize, f: F)
-where
-    F: Fn(usize, &mut [[f64; 2]], &mut [u64]) + Sync,
-{
-    if threads <= 1 {
-        for (b, (c, t)) in cell
-            .chunks_mut(DRINK_BAND)
-            .zip(touched.chunks_mut(DRINK_BAND / 64))
-            .enumerate()
-        {
-            f(b, c, t);
-        }
-        return;
+/// Sorted sparse totals per band. Keys are prepared before summation; lookup never
+/// changes the order in which demands or receipts are added.
+#[derive(Default)]
+struct DrinkCells(Vec<Vec<(usize, [f64; 2])>>);
+
+impl std::ops::Index<usize> for DrinkCells {
+    type Output = [f64; 2];
+    fn index(&self, v: usize) -> &Self::Output {
+        let band = &self.0[v / DRINK_BAND];
+        &band[band.binary_search_by_key(&v, |p| p.0).expect("prepared drink cell")].1
     }
-    let bands: Vec<(usize, &mut [[f64; 2]], &mut [u64])> = cell
-        .chunks_mut(DRINK_BAND)
-        .zip(touched.chunks_mut(DRINK_BAND / 64))
-        .enumerate()
-        .map(|(b, (c, t))| (b, c, t))
-        .collect();
+}
+impl std::ops::IndexMut<usize> for DrinkCells {
+    fn index_mut(&mut self, v: usize) -> &mut Self::Output {
+        let band = &mut self.0[v / DRINK_BAND];
+        let k = band.binary_search_by_key(&v, |p| p.0).expect("prepared drink cell");
+        &mut band[k].1
+    }
+}
+
+fn for_bands<F>(cell: &mut DrinkCells, threads: usize, f: F)
+where
+    F: Fn(usize, &mut Vec<(usize, [f64; 2])>) + Sync,
+{
     #[cfg(feature = "parallel")]
-    if threads > 1 && bands.len() > 1 {
+    if threads > 1 && cell.0.len() > 1 {
         let pool = bevy_tasks::ComputeTaskPool::get_or_init(|| {
-            bevy_tasks::TaskPoolBuilder::new()
-                .num_threads(threads)
-                .build()
+            bevy_tasks::TaskPoolBuilder::new().num_threads(threads).build()
         });
-        // More groups than workers, so one dense band does not hold the rest up.
-        let groups = (4 * threads).min(bands.len());
-        let per = bands.len().div_ceil(groups);
+        let per = cell.0.len().div_ceil(4 * threads);
         let f = &f;
-        let mut bands = bands.into_iter();
         pool.scope(|scope| {
-            loop {
-                let group: Vec<_> = bands.by_ref().take(per).collect();
-                if group.is_empty() {
-                    break;
-                }
+            for (group, bands) in cell.0.chunks_mut(per).enumerate() {
                 scope.spawn(async move {
-                    for (b, c, t) in group {
-                        f(b, c, t);
+                    for (b, band) in bands.iter_mut().enumerate() {
+                        f(group * per + b, band);
                     }
                 });
             }
@@ -1740,17 +1728,14 @@ where
         return;
     }
     let _ = threads;
-    for (b, c, t) in bands {
-        f(b, c, t);
+    for (b, band) in cell.0.iter_mut().enumerate() {
+        f(b, band);
     }
 }
 
 impl DrinkScratch {
     fn fit(&mut self, cells: usize) {
-        if self.cell.len() != cells {
-            self.cell = vec![[0.0; 2]; cells];
-            self.touched = vec![0; cells.div_ceil(64)];
-        }
+        self.cell.0.resize_with(cells.div_ceil(DRINK_BAND), Vec::new);
     }
 }
 
@@ -1796,13 +1781,10 @@ pub(crate) fn read_root_box(
     let y_lo = site.y + 1 - span;
     let r = rooting_radius as i64;
     let width = c.width as usize;
-    let x_west = (site.x as i64 - r).rem_euclid(c.width as i64) as usize;
-    let row_len = (2 * r + 1) as usize;
-    for dz in -r..=r {
-        let z = site.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
+    let xs = c.wrap().x_span(site.x, rooting_radius);
+    let x_west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(site.x as i64 - r) as usize };
+    let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+    for z in c.wrap().z_span(site.z, rooting_radius).iter() {
         for y in y_lo..=site.y {
             let row = (y as usize * c.depth as usize + z as usize) * width;
             let mut x = x_west;
@@ -1925,7 +1907,7 @@ pub(crate) fn share_over_box(
 /// prep), and each voxel's bound. [`drink_settle`] then withdraws once per voxel (or holds
 /// the plan) and splits what the core accepted proportional to demand.
 ///
-/// The demands are summed per voxel into a dense per-cell scratch rather than sorted by
+/// The demands are summed per voxel into sparse per-band totals, keyed by
 /// voxel: generated stand by stand, each voxel's total adds its demands in ascending stand
 /// order — the order the sort handed them over in — and the withdrawals walk the touched
 /// voxels in ascending index order, as before, so every total, every withdrawal and every
@@ -1943,7 +1925,6 @@ fn drink_reads(
     scratch.fit(world.config().cells());
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -1956,43 +1937,43 @@ fn drink_reads(
         drink_read(flora, sky, &view, range, chunk, dt)
     });
     *used = chunk_count(n, threads);
-    // Each voxel's total, summed in ascending stand order: the chunks are in stand order,
-    // and every want on a voxel is in that voxel's band. Band by band, over threads.
-    {
-        let chunks = &chunks[..*used];
-        for_bands(cell, touched, threads, |b, cell, touched| {
-            let base = b * DRINK_BAND;
-            for chunk in chunks {
-                for &(v, _, share) in &chunk.bands[b] {
-                    let v = v as usize - base;
-                    touched[v / 64] |= 1 << (v % 64);
-                    cell[v][0] += share;
-                }
-            }
-        });
+    // Seed vine/field keys, then prepare each band's unique keys with a bounded
+    // stack bitset, discarded after preparing the unique keys.
+    for &(v, _, _) in vine_wants.iter().chain(field_wants.iter()) {
+        cell.0[v as usize / DRINK_BAND].push((v as usize, [0.0; 2]));
     }
-    // The vines' and the field's wants, read in the step's prep.
-    for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
-        let v = v as usize;
-        touched[v / 64] |= 1 << (v % 64);
-        cell[v][0] += share;
-    }
-
-    // Each voxel's bound, band by band over threads, off the pre-withdrawal read: never
-    // below the wilting point, however many stands asked. Against a read copy that bound
-    // is the plan; against the live world it is then withdrawn in one batch
-    // ([`drink_settle`]), the voxel's first and only withdrawal this step, in ascending
-    // voxel order.
-    for_bands(cell, touched, threads, |b, cell, touched| {
+    let chunks = &chunks[..*used];
+    for_bands(cell, threads, |b, band| {
         let base = b * DRINK_BAND;
-        for (word_at, word) in touched.iter().enumerate() {
-            let mut bits = *word;
+        let mut keys = [0u64; DRINK_BAND / 64];
+        for v in band.iter().map(|p| p.0).chain(
+            chunks.iter().flat_map(|c| c.bands[b].iter().map(|p| p.0 as usize))
+        ) {
+            let local = v - base;
+            keys[local / 64] |= 1 << (local % 64);
+        }
+        band.clear();
+        for (word, mut bits) in keys.into_iter().enumerate() {
             while bits != 0 {
-                let local = word_at * 64 + bits.trailing_zeros() as usize;
+                let v = base + word * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                let volume = cell[local][0].min(drinkable_m3(&view, base + local));
-                cell[local][1] = volume.max(0.0);
+                band.push((v, [0.0; 2]));
             }
+        }
+        // Exactly the dense path's chunk, stand, root-cell addition order.
+        for chunk in chunks {
+            for &(v, _, share) in &chunk.bands[b] {
+                let k = band.binary_search_by_key(&(v as usize), |p| p.0).unwrap();
+                band[k].1[0] += share;
+            }
+        }
+    });
+    for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
+        cell[v as usize][0] += share;
+    }
+    for_bands(cell, threads, |_, band| {
+        for (v, totals) in band {
+            totals[1] = totals[0].min(drinkable_m3(&view, *v)).max(0.0);
         }
     });
 }
@@ -2008,7 +1989,6 @@ fn drink_settle(
 ) -> Vec<Drink> {
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -2026,14 +2006,9 @@ fn drink_settle(
     let n = flora.stands.len();
     if let Target::Now(world) = target {
         batch.clear();
-        for (word_at, word) in touched.iter().enumerate() {
-            let mut bits = *word;
-            while bits != 0 {
-                let voxel = word_at * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if cell[voxel][1] > 0.0 {
-                    batch.push((voxel, cell[voxel][1]));
-                }
+        for &(voxel, totals) in cell.0.iter().flatten() {
+            if totals[1] > 0.0 {
+                batch.push((voxel, totals[1]));
             }
         }
         world.withdraw_pores(batch, gave);
@@ -2048,7 +2023,7 @@ fn drink_settle(
     }
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
-        let cell = &cell[..];
+        let cell = &*cell;
         for_chunks(n, threads, chunks, DrinkChunk::default, |range, chunk| {
             let first = range.start;
             let DrinkChunk { out, bands, .. } = chunk;
@@ -2077,7 +2052,7 @@ fn drink_settle(
     }
     match target {
         // Leave the scratch all zero for the next call.
-        Target::Now(_) => clear_cells(cell, touched),
+        Target::Now(_) => clear_cells(cell),
         // Hold the plan, and who it was made for, until the settle.
         Target::Planned(_) => {
             *pending = true;
@@ -2120,15 +2095,10 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
     out
 }
 
-/// Zero every touched cell and the touched bits.
-fn clear_cells(cell: &mut [[f64; 2]], touched: &mut [u64]) {
-    for (word_at, word) in touched.iter_mut().enumerate() {
-        let mut bits = *word;
-        while bits != 0 {
-            cell[word_at * 64 + bits.trailing_zeros() as usize] = [0.0; 2];
-            bits &= bits - 1;
-        }
-        *word = 0;
+/// Release the keys while retaining sparse capacity for the next tick.
+fn clear_cells(cell: &mut DrinkCells) {
+    for band in &mut cell.0 {
+        band.clear();
     }
 }
 
@@ -2171,7 +2141,6 @@ impl DrinkPlan {
     pub fn withdraw(&mut self, world: &mut World) {
         let DrinkScratch {
             cell,
-            touched,
             receipts,
             short,
             batch,
@@ -2185,15 +2154,9 @@ impl DrinkPlan {
         batch.clear();
         {
             let view = world.view();
-            for (word_at, word) in touched.iter().enumerate() {
-                let mut bits = *word;
-                while bits != 0 {
-                    let voxel = word_at * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let planned = cell[voxel][1];
-                    if !(planned > 0.0) {
-                        continue;
-                    }
+            for &(voxel, totals) in cell.0.iter().flatten() {
+                let planned = totals[1];
+                if planned > 0.0 {
                     batch.push((voxel, planned.min(drinkable_m3(&view, voxel)).max(0.0)));
                 }
             }
@@ -2215,7 +2178,6 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
     let mut scratch = plan.0;
     let DrinkScratch {
         cell,
-        touched,
         chunks,
         used,
         vine_wants,
@@ -2269,7 +2231,7 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         }
         short.clear();
     }
-    clear_cells(cell, touched);
+    clear_cells(cell);
     flora.drink.0 = scratch;
 }
 
@@ -2327,13 +2289,10 @@ fn root_box_dims_into(
     // voxel: row `(y, z)` starts at `(y · depth + z) · width`, and `x` steps from the box's
     // wrapped west edge, wrapping at the seam. Same voxels, same order.
     let width = c.width as usize;
-    let x_west = (site.x as i64 - r).rem_euclid(c.width as i64) as usize;
-    let row_len = (2 * r + 1) as usize;
-    for dz in -r..=r {
-        let z = site.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
+    let xs = c.wrap().x_span(site.x, rooting_radius);
+    let x_west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(site.x as i64 - r) as usize };
+    let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+    for z in c.wrap().z_span(site.z, rooting_radius).iter() {
         for y in y_lo..=site.y {
             let row = (y as usize * c.depth as usize + z as usize) * width;
             let mut x = x_west;
@@ -2468,7 +2427,7 @@ struct MyceliumBox {
     y_lo: u32,
     y_hi: u32,
     width: i64,
-    depth: i64,
+    wrap: cubarium_voxel::Wrap,
 }
 
 impl MyceliumBox {
@@ -2481,14 +2440,14 @@ impl MyceliumBox {
             y_lo: (i64::from(site.y) - up_down).max(0) as u32,
             y_hi: (i64::from(site.y) + up_down).min(i64::from(c.height.max(1) - 1)) as u32,
             width: c.width.max(1) as i64,
-            depth: c.depth as i64,
+            wrap: c.wrap(),
         }
     }
 
     /// Whether a column can be met twice: then the walks below do not hold, and the site
     /// list does.
     fn may_repeat(&self) -> bool {
-        2 * self.r + 1 > self.width
+        2 * self.r + 1 > self.width || (self.wrap.wrap_z && 2 * self.r + 1 > i64::from(self.wrap.depth))
     }
 
     /// The position of `(dx, y, dz)` in [`mycelium_sites_into`]'s order (`dz`, then `y`,
@@ -2513,8 +2472,9 @@ impl MyceliumBox {
                     break;
                 }
                 let z = i64::from(g.site.z);
-                if z >= z_lo && z <= z_hi && z < self.depth {
-                    out.push((self.order(dx, g.site.y, z - i64::from(self.site.z)), gi));
+                let dz = self.wrap.dz(i64::from(self.site.z), z);
+                if if self.wrap.wrap_z { dz.abs() <= self.r } else { z >= z_lo && z <= z_hi && z < i64::from(self.wrap.depth) } {
+                    out.push((self.order(dx, g.site.y, dz), gi));
                 }
             }
         }
@@ -2527,9 +2487,7 @@ impl MyceliumBox {
         out.clear();
         for dz in -self.r..=self.r {
             let z = i64::from(self.site.z) + dz;
-            if z < 0 || z >= self.depth {
-                continue;
-            }
+            let Some(z) = self.wrap.z(z) else { continue };
             for dx in -self.r..=self.r {
                 let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as usize;
                 for &(y, gi) in index.column(x, z as usize) {
@@ -2545,7 +2503,7 @@ impl MyceliumBox {
 
 /// The **mycelium box** of a saprotroph on `site`: `|dx| <= rooting_radius`, `|dz| <=
 /// rooting_radius`, `|dy| <= `[`SpeciesConfig::substrate_reach_up_down`], `x` wrapped and
-/// `z` and `y` clipped at the walls, read as support **sites** rather than as soil voxels,
+/// `z` wrapped on a torus (clipped on a ring), `y` clipped, read as support **sites** rather than as soil voxels,
 /// in a fixed geometric order, deduplicated.
 ///
 /// Sites, not voxels, because what a fungus eats is a *stock on the ground* and the ground
@@ -2577,12 +2535,10 @@ fn mycelium_sites_into(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig, out
     let width = c.width.max(1) as i64;
     // Only a box wider than the world can meet a column twice (the `x` wrap); otherwise
     // every site generated is new and the dedup scan is skipped.
-    let may_repeat = 2 * r + 1 > width;
+    let may_repeat = 2 * r + 1 > width || (c.wrap().wrap_z && 2 * r + 1 > i64::from(c.depth));
     for dz in -r..=r {
         let z = site.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue };
         for y in y_lo..=y_hi {
             for dx in -r..=r {
                 let x = (site.x as i64 + dx).rem_euclid(width) as u32;
@@ -3199,6 +3155,8 @@ fn grow(
         ground,
         ledger,
         death_log,
+        field,
+        tick,
         ..
     } = flora;
     // Every stand's ground slot first — a stand's growth draws on its site's pool and
@@ -3313,9 +3271,38 @@ fn grow(
         if let Some((visited, organic)) = b.crop_set {
             ledger.crops_set[usize::from(visited)] += 1;
             ledger.fruit_set[usize::from(visited)] += organic;
+            ledger.crops_set_by[s.species.index()][usize::from(visited)] += 1;
+            ledger.fruit_set_by[s.species.index()][usize::from(visited)] += organic;
         }
         ledger.fruit_overhead += b.overhead;
         ledger.fruit_fell[s.species.index()] += b.fell;
+        ledger.fruit_made[s.species.index()] += b.made;
+    }
+    // BLOOMCROWN-FRUIT: a fallen crop's seed lands in its own site's bank (the site the
+    // stand grew on, which its growth alone wrote), in stand order; a bank that was empty
+    // joins the check wheel below.
+    let mut sown_sites: Vec<Site> = Vec::new();
+    for (si, (b, s)) in books.iter().zip(stands.iter()).enumerate() {
+        let [so, sm] = b.sown;
+        if !(so > 0.0) {
+            continue;
+        }
+        let k = s.species.index();
+        let sc = config.species(s.species);
+        let g = &mut ground[slots[si]];
+        ledger.fruit_sown[k] += so;
+        if crate::groundcover::in_field(config, s.species) {
+            crate::groundcover_spread::add_seed(field, g.site, s.species, so, sm);
+        } else {
+            if g.seeds.is_empty() {
+                sown_sites.push(g.site);
+            }
+            crate::seeds::add_cohort(g, s.species, so, sm, *tick, sc);
+        }
+        let package = crate::seeds::package_of(sc);
+        if package > 0.0 {
+            ledger.seeds_landed[k] += (so / package).round() as u64;
+        }
     }
     for (b, s) in books.iter().zip(stands.iter()) {
         let k = s.species.index();
@@ -3333,6 +3320,9 @@ fn grow(
     remove_at(stands, &dead);
     // Growth moved the crowns and deaths emptied places: each face's plants by height.
     settle_places(config, stands, ledger);
+    for site in sown_sites {
+        crate::seeds::schedule(flora, site);
+    }
 }
 
 /// One stand's ledger lines from [`grow_stand`], in the order it booked them, so that
@@ -3367,6 +3357,11 @@ pub(crate) struct Booked {
     overhead: f64,
     /// NUTS: the uneaten crop fallen to the litter this tick, organic (`FloraLedger::fruit_fell`).
     fell: f64,
+    /// BLOOMCROWN-FRUIT: the fruit hung this tick (`FloraLedger::fruit_made`), and the fallen
+    /// crop's seed, `[organic, mineral]`, sown into this stand's own site's bank
+    /// ([`SpeciesConfig::fruit_fall_seed_share`], `FloraLedger::fruit_sown`).
+    made: f64,
+    sown: [f64; 2],
 }
 
 impl Booked {
@@ -3740,10 +3735,14 @@ pub(crate) fn grow_stand_cause(
     //
     // At night (1b) it is made at `night_bloom_scale` of the rate out of what the reflush
     // left of the night budget.
+    //
+    // BLOOMCROWN-FRUIT: between flowerings a species with a flowering stage makes a trickle,
+    // `nectar_between_share` of the rate up to that share of the cap (0: none).
     let open = sc.flower_s <= 0.0 || stand.crop.phase == CropPhase::Flower;
-    if open && sc.nectar_per_s > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
-        let room = (sc.nectar_cap - stand.nectar).max(0.0);
-        let rate = if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
+    let nectar_share = if open { 1.0 } else { sc.nectar_between_share.clamp(0.0, 1.0) };
+    if nectar_share > 0.0 && sc.nectar_per_s > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
+        let room = (nectar_share * sc.nectar_cap - stand.nectar).max(0.0);
+        let rate = nectar_share * if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
         let make = (rate * dt).min(room).min(stand.reserve.max(0.0)).min(night_left.unwrap_or(f64::INFINITY));
         if make > 0.0 {
             stand.reserve -= make;
@@ -3794,6 +3793,7 @@ pub(crate) fn grow_stand_cause(
             if make > 0.0 {
                 stand.reserve -= cost * make;
                 stand.fruit += make;
+                book.made += make;
                 stand.crop.to_make -= make;
                 if stand.crop.to_make <= 1e-15 {
                     stand.crop.to_make = 0.0;
@@ -3815,7 +3815,12 @@ pub(crate) fn grow_stand_cause(
             let o = std::mem::replace(&mut stand.fruit, 0.0);
             let m = (sc.fruit_mineral_fraction.max(0.0) * o).min(stand.mineral.max(0.0));
             stand.mineral -= m;
-            fell = (o, m);
+            // BLOOMCROWN-FRUIT: `fruit_fall_seed_share` of the fallen crop is its seed, sown
+            // where it falls (the post-pass banks it); the rest is litter.
+            let seed = sc.fruit_fall_seed_share.clamp(0.0, 1.0);
+            let (so, sm) = (seed * o, seed * m);
+            fell = (o - so, m - sm);
+            book.sown = [so, sm];
             book.fell += o;
             true
         } else {
@@ -4179,10 +4184,7 @@ pub fn fall_line(config: &FloraConfig, view: &VoxelView<'_>, stand: &Stand) -> V
             }
             let x = (i64::from(origin.x) + (k as f64 * sx).round() as i64).rem_euclid(width);
             let z = i64::from(origin.z) + (k as f64 * sz).round() as i64;
-            if z < 0 || z >= i64::from(c.depth) {
-                return None;
-            }
-            let z = z as u32;
+            let z = c.wrap().z(z)?;
             (0..=top.min(c.height.saturating_sub(1)))
                 .rev()
                 .find(|&y| view.is_support(x, y, z))
@@ -4657,6 +4659,8 @@ pub(crate) fn canopy_light(
 ) -> f64 {
     let voxel_m = view.config.voxel_m;
     let width = view.config.width;
+    let wrap = view.config.wrap();
+    let z_period = wrap.metres(1.0).z_m;
     let mut mine: Vec<Shade> = Vec::with_capacity(4);
     shade_layers_into(config, receiver, voxel_m, &mut mine);
     // Optical depth over each of the receiver's layers, summed.
@@ -4681,7 +4685,7 @@ pub(crate) fn canopy_light(
         let b = a + stands[a..].partition_point(|s| s.site.x <= x);
         for s in &stands[a..b] {
             if (s.site == receiver.site && !(shares_face && same_face_shades(s, receiver)))
-                || (i64::from(s.site.z) - z0).abs() > reach
+                || wrap.dz(z0, i64::from(s.site.z)).abs() > reach
             {
                 continue;
             }
@@ -4700,7 +4704,7 @@ pub(crate) fn canopy_light(
                         continue;
                     }
                     let dx = wrapped_delta(above.x, layer.x, f64::from(width));
-                    let dz = above.z - layer.z;
+                    let dz = wrapped_delta(above.z, layer.z, z_period);
                     if dx * dx + dz * dz > above.radius * above.radius {
                         continue;
                     }
@@ -4783,6 +4787,9 @@ pub struct Gates {
     /// `standing_depth_m >= water_depth_min_m` — and **always true** for a species with
     /// no standing-water requirement.
     pub standing_ok: bool,
+    /// The site is natural ground, not a built wall or door ([`built_site`]): nothing
+    /// establishes on a built cell (colony P1, MAT-BUILT).
+    pub ground_ok: bool,
 }
 
 impl Gates {
@@ -4801,6 +4808,7 @@ impl Gates {
             && self.light_ok
             && self.substrate_ok
             && self.standing_ok
+            && self.ground_ok
     }
 }
 
@@ -4894,7 +4902,17 @@ pub fn establishment_gates_with_sky(
         darkness,
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
+        ground_ok: !built_site(view, site),
     }
+}
+
+/// Whether `site`'s support cell is a **built** wall or door ([`Material::is_built`]). No
+/// plant, cover, vine or seed bank establishes on one, and a site whose cell is built over
+/// loses its plants as a buried one does ([`prune_unsupported`]).
+pub(crate) fn built_site(view: &VoxelView<'_>, site: Site) -> bool {
+    site.y < view.config.height
+        && site.z < view.config.depth
+        && view.material_at(i64::from(site.x), site.y, site.z).is_built()
 }
 
 /// The deepest **settled standing water** on `site`'s own face or beside it, metres:
@@ -4907,12 +4925,9 @@ pub(crate) fn standing_water_beside(view: &VoxelView<'_>, site: Site) -> f64 {
     let x = site.x as i64;
     let mut best = view.standing_depth_m(x, site.y, site.z);
     let bank_m = f64::from(site.y) * c.voxel_m;
-    for (dx, dz) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-        let z = site.z as i64 + dz;
-        if z < 0 || z >= c.depth as i64 {
-            continue;
-        }
-        let (nx, nz) = (x + dx, z as u32);
+    for col in c.wrap().neighbours4(site.z as usize * c.width as usize + site.x as usize) {
+        if col == usize::MAX { continue; }
+        let (nx, nz) = ((col % c.width as usize) as i64, (col / c.width as usize) as u32);
         // The neighbour's highest face at or below the site's: the ground beside the
         // bank. A face under that one is under solid and its water cannot be beside it.
         let Some(y) = (0..=site.y).rev().find(|&y| view.is_support(nx, y, nz)) else {
@@ -5728,6 +5743,72 @@ mod tests {
     }
 
     #[test]
+    fn sparse_drink_matches_dense_totals_and_stand_takes() {
+        for (width, depth, fill, base) in [(6, 5, 1.0, 4), (64, 24, 0.8, 30), (6, 5, 0.0, 4)] {
+            let (mut flora, mut world) = crowded_on(width, depth, fill, 7, base);
+            let mut reference = world.clone();
+            let mut scratch = DrinkScratch::default();
+            drink_reads(&flora, &[], &world, 4, &mut scratch, DT);
+            let mut memory = cubarium_voxel::memory::Report::default();
+            cubarium_voxel::memory::HeapBytes::heap_bytes(&scratch, &mut memory, "drink");
+            let bytes: usize = memory.rows.iter().filter(|(p, _)| p.starts_with("drink.cell"))
+                .map(|(_, usage)| usage.allocated).sum();
+            let cells = world.config().cells();
+            println!("DRINK_BYTES cells={cells} fill={fill} before={} after={bytes}", cells * 16 + cells.div_ceil(64) * 8);
+            if fill == 0.0 {
+                assert_eq!(bytes, scratch.cell.0.capacity() * std::mem::size_of::<Vec<(usize, [f64; 2])>>());
+            }
+            // Old dense accumulation, independently indexed by world cell.
+            let mut dense = vec![[0.0f64; 2]; world.config().cells()];
+            let mut counts = vec![0usize; dense.len()];
+            for chunk in scratch.chunks.iter().take(scratch.used) {
+                for &(v, _, share) in chunk.bands.iter().flatten() {
+                    dense[v as usize][0] += share;
+                    counts[v as usize] += 1;
+                }
+            }
+            let view = reference.view();
+            let mut batch = Vec::new();
+            for (v, total) in dense.iter_mut().enumerate() {
+                if counts[v] != 0 {
+                    total[1] = total[0].min(drinkable_m3(&view, v)).max(0.0);
+                    assert_eq!(scratch.cell[v].map(f64::to_bits), total.map(f64::to_bits));
+                    if total[1] > 0.0 { batch.push((v, total[1])); }
+                }
+            }
+            if fill > 0.0 {
+                assert!(counts.iter().any(|&n| n > 2), "many roots share a cell");
+            }
+            if base == 30 {
+                assert!(scratch.cell.0.iter().filter(|b| !b.is_empty()).count() > 1);
+            }
+            let mut gave = Vec::new();
+            reference.withdraw_pores(&batch, &mut gave);
+            let mut booked = 0.0;
+            for (&(v, _), &got) in batch.iter().zip(&gave) {
+                dense[v][1] = got;
+                booked += got;
+            }
+            let mut taken = vec![0.0f64; flora.stands.len()];
+            for chunk in scratch.chunks.iter().take(scratch.used) {
+                for &(v, stand, want) in chunk.bands.iter().flatten() {
+                    let [total, got] = dense[v as usize];
+                    taken[stand as usize] += split_proportional(got, want, total);
+                }
+            }
+            let before = flora.ledger.transpired_m3;
+            let got = drink_settle(&mut flora, &mut Target::Now(&mut world), 4, &mut scratch);
+            for (g, want) in got.iter().zip(taken) {
+                assert_eq!(g.taken_m3.to_bits(), want.to_bits());
+            }
+            assert_eq!(flora.ledger.transpired_m3, before + booked);
+            assert_eq!(world.view().ledger.transpiration_out, reference.view().ledger.transpiration_out);
+            assert_eq!(world.view().soil(), reference.view().soil());
+            assert!(scratch.cell.0.iter().all(Vec::is_empty));
+        }
+    }
+
+    #[test]
     fn the_scratch_drink_is_the_sorted_sweep() {
         // The first plain holds over a thousand stands, so four threads split it.
         for (width, depth, fill, seed, threads) in [
@@ -6203,3 +6284,199 @@ mod seedling_reflush_tests;
 #[cfg(test)]
 #[path = "step_sky_record_tests.rs"]
 mod sky_record_tests;
+
+cubarium_voxel::heap_struct!(DrinkSlot {0});
+cubarium_voxel::heap_struct!(DrinkPlan {0});
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.cell.0.heap_bytes(r, &child(p, "cell"));
+        r.vec(&child(p, "vine_wants"), &self.vine_wants);
+        r.vec(&child(p, "vine_box"), &self.vine_box);
+        r.vec(&child(p, "vine_drinkable"), &self.vine_drinkable);
+        r.vec(&child(p, "field_wants"), &self.field_wants);
+        r.vec(&child(p, "field_ids"), &self.field_ids);
+        r.vec(&child(p, "field_got"), &self.field_got);
+        r.vec(&child(p, "stand_ids"), &self.stand_ids);
+        r.vec(&child(p, "vine_ids"), &self.vine_ids);
+        r.vec(&child(p, "short"), &self.short);
+        r.vec(&child(p, "receipts"), &self.receipts);
+        r.vec(&child(p, "batch"), &self.batch);
+        r.vec(&child(p, "gave"), &self.gave);
+        self.chunks.heap_bytes(r, &child(p, "chunks"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for DrinkChunk {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "out"), &self.out);
+        r.vec(&child(p, "drinkable"), &self.drinkable);
+        self.bands.heap_bytes(r, &child(p, "bands"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootGeometry {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.boxes.heap_bytes(r, &child(p, "boxes"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for RootCoords {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "cells"), &self.cells);
+    }
+}
+
+
+#[cfg(test)]
+mod torus_tests {
+    use super::*;
+    use cubarium_voxel::{fixture, Command as WorldCommand};
+
+    fn soil_world(width: u32, depth: u32) -> World {
+        let mut w = fixture::flat(fixture::torus(width, 12, depth), 0);
+        for z in 0..depth {
+            for x in 0..width {
+                for y in 1..=2 {
+                    let pore = 0.3 + 0.05 * f64::from((x + z + y) % 4);
+                    let volume_m3 = pore * w.config().materials.pore_capacity(Material::Soil) * w.config().voxel_volume();
+                    w.apply(WorldCommand::AddWater { x: i64::from(x), y, z, volume_m3 });
+                    w.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Soil });
+                }
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn torus_root_boxes_cross_both_seams_and_never_count_a_cell_twice() {
+        for (width, depth, radius) in [(7, 5, 1), (4, 4, 5)] {
+            let world = soil_world(width, depth);
+            let view = world.view();
+            let site = Site { x: 0, y: 2, z: 0 };
+            let mut config = FloraConfig::for_voxel_size(world.config().voxel_m);
+            let sc = config.species_mut(Species::Bloomcrown);
+            sc.rooting_depth = 2;
+            sc.rooting_radius = radius;
+            let stand = crate::seeds::newborn_stand(&config, site, Species::Bloomcrown);
+            let sc = config.species(stand.species);
+            let got = root_box(&view, site, sc);
+            let mut want = Vec::new();
+            for z in 0..depth {
+                for y in 1..=2 {
+                    for x in 0..width {
+                        if x.min(width - x) <= radius && z.min(depth - z) <= radius {
+                            want.push(world.config().index(i64::from(x), y, z));
+                        }
+                    }
+                }
+            }
+            let mut unique = got.clone();
+            unique.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(unique, want);
+            unique.dedup();
+            assert_eq!(unique.len(), got.len());
+            assert!(got.contains(&world.config().index(-1, 2, depth - 1)));
+            let cached = RootCoords::new(&view, &stand, sc);
+            assert_eq!(cached.cells, got);
+            let (mut walked, mut water) = (Vec::new(), Vec::new());
+            read_root_box(&view, site, 2, radius, sc.saturated_pore, &mut walked, &mut water);
+            assert_eq!(walked, got);
+            let mut access = Vec::new();
+            crate::groundcover::root_access_into(&view, site, 2, radius, 0.5, &mut access);
+            let mut accessed: Vec<_> = access.iter().map(|&(i, _)| i as usize).collect();
+            accessed.sort_unstable();
+            assert_eq!(accessed, unique);
+            assert_eq!(access.iter().filter(|&&(_, w)| w == 1.0).count(), 2);
+        }
+    }
+
+    #[test]
+    fn torus_rolled_world_grows_the_same_stands_and_crown_coverage() {
+        let mut a = soil_world(9, 7);
+        let mut b = fixture::rolled(&a, 4, 3);
+        // CORE's roll fixture carries terrain/free water, but not soil pore water.
+        for z in 0..7 {
+            for x in 0..9 {
+                let (nx, nz) = a.config().wrap().step(x, z, 4, 3).unwrap();
+                for y in 1..=2 {
+                    let volume_m3 = a.view().pore_at(i64::from(x), y, z)
+                        * a.config().materials.pore_capacity(Material::Soil) * a.config().voxel_volume();
+                    b.apply(WorldCommand::SetMaterial { x: i64::from(nx), y, z: nz, material: Material::Air });
+                    b.apply(WorldCommand::AddWater { x: i64::from(nx), y, z: nz, volume_m3 });
+                    b.apply(WorldCommand::SetMaterial { x: i64::from(nx), y, z: nz, material: Material::Soil });
+                }
+            }
+        }
+        let mut config = FloraConfig::for_voxel_size(a.config().voxel_m);
+        for species in Species::ALL {
+            config.species_mut(species).propagule_rate = 0.0;
+        }
+        let mut fa = Flora::new(config.clone());
+        let mut fb = Flora::new(config);
+        let sites = [(0, 0, Species::Vaulttree), (0, 6, Species::Bloomcrown), (8, 0, Species::Bloomcrown)];
+        for (x, z, species) in sites {
+            let wood = if species == Species::Vaulttree { 0.6 } else { 0.12 };
+            for (flora, world, dx, dz) in [(&mut fa, &a, 0, 0), (&mut fb, &b, 4, 3)] {
+                let (x, z) = world.config().wrap().col(x + dx, z + dz).unwrap();
+                assert!(flora.apply(world, crate::Command::SeedOnFace { site: Site { x, y: 2, z }, species, wood }));
+            }
+        }
+        let initial: Vec<_> = fa.stands.iter().map(|s| s.wood).collect();
+        for _ in 0..8 {
+            fa.step(&mut a);
+            fb.step(&mut b);
+            for sa in &fa.stands {
+                let (x, z) = a.config().wrap().step(sa.site.x, sa.site.z, 4, 3).unwrap();
+                let sb = fb.stands.iter().find(|s| s.id == sa.id).unwrap();
+                assert_eq!(sb.site, Site { x, y: sa.site.y, z });
+                for (va, vb) in [(sa.wood, sb.wood), (sa.foliage, sb.foliage), (sa.reserve, sb.reserve), (sa.moisture, sb.moisture), (sa.light, sb.light)] {
+                    assert!((va - vb).abs() < 1e-11, "stand {}: {va} vs {vb}", sa.id);
+                }
+            }
+            for z in 0..7 {
+                for x in 0..9 {
+                    let (nx, nz) = a.config().wrap().col(x + 4, i64::from(z) + 3).unwrap();
+                    let near = |flora: &Flora, x, z| {
+                        let v = flora.view();
+                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().iter().map(|&i| flora.stands[i as usize].id).collect();
+                        ids.sort_unstable();
+                        ids
+                    };
+                    assert_eq!(near(&fa, x, z), near(&fb, i64::from(nx), nz));
+                }
+            }
+        }
+        assert!(fa.stands.iter().zip(initial).any(|(s, w)| s.wood > w), "fixture must actually grow");
+    }
+
+    #[test]
+    fn torus_sky_cone_invalidates_flora_across_z() {
+        let mut world = soil_world(9, 7);
+        let mut flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+        refresh_sky_cache(&mut flora, &world);
+        let site = Site { x: 0, y: 2, z: 0 };
+        let before = sky_at(&mut flora.sky, &world.view(), site);
+        // Build a roof on the far side of the seam, in the face's sky cone.
+        for x in -2..=2 {
+            for y in 4..=7 {
+                world.apply(WorldCommand::SetMaterial { x, y, z: 6, material: Material::Rock });
+            }
+        }
+        refresh_sky_cache(&mut flora, &world);
+        let cached = sky_at(&mut flora.sky, &world.view(), site);
+        let fresh = world.view().sky_visibility(0, 2, 0);
+        assert!(fresh < before, "fixture roof must change the sky");
+        assert_eq!(cached, fresh);
+    }
+}

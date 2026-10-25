@@ -55,6 +55,7 @@ fn foliage_at(t: f64) -> f64 {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut out, mut slow, mut px, mut scale) = (None, 1u32, 8u32, 3u32);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

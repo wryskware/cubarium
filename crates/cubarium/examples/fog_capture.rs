@@ -162,6 +162,7 @@ fn humidify(sim: &mut Sim, target: Option<f64>) {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a = args()?;
     let cfg = config(&a)?;
     let threads = cubarium_voxel::default_threads();
@@ -209,9 +210,9 @@ fn main() -> Result<()> {
         && !w.exists()
     {
         std::fs::create_dir_all(a.state.as_ref().unwrap())?;
-        std::fs::write(w, sim.world().save())?;
-        std::fs::write(f, cubarium_voxel_flora::snapshot::encode(sim.flora()))?;
-        std::fs::write(b, sim.fauna().save())?;
+        std::fs::write(w, cubarium_voxel::savefile::compress(&sim.world().save()))?;
+        std::fs::write(f, cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(sim.flora())))?;
+        std::fs::write(b, cubarium_voxel::savefile::compress(&sim.fauna().save()))?;
     }
 
     let s = a.px.unwrap_or_else(|| {

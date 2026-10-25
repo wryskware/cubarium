@@ -1,0 +1,31 @@
+# TERRAIN-STACK stacked rock masses round a big lake (Compose -> Stack -> Water -> Carve).
+# Wrysk judges the stills; no look is accepted here.
+# Ordinary map selection: --config config/desktop/terrain-stack-512.toml
+# The existing terrarium presets retain their original paths and remain the default.
+tilt_degrees = 30.0
+px_per_voxel = 1
+raster_height = 0
+lighting = "lit"
+vine_tiles = true
+water_every = 1
+
+[world]
+width = 512
+# 32 m (the least multiple of 32 voxels that fits): a landmark's summit is at most 24.5 m
+# (stack.landmark_max_m), soil up to 0.5 m over it, the tallest crown (vaulttree, 6.5 m over
+# its support) over that: 31.5 m. Flyers keep within 2.5 m of the ground (band_max_m).
+height = 256
+depth = 512
+voxel_m = 0.125
+topology = "torus"
+
+[world.landform]
+preset = "terrain-stack"
+
+[world.day]
+mode = "cycle"
+length_min = 120
+start_hour = 8.0
+
+[world.climate]
+preset = "tropical_jungle"

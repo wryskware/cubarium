@@ -24,9 +24,7 @@ fn world(seed: u64) -> World {
     plain_of_height(DayClock { mode: DayMode::Off, ..DayClock::default() }, seed, 16)
 }
 
-fn ring_of(world: &World) -> f64 {
-    f64::from(world.view().config.width) * world.view().config.voxel_m
-}
+
 
 /// Every lineage awake, remote senses every tick, a grazer that sees all round to 8 m (still
 /// bodies too) and hears nothing, its hunker off unless the case sets one.
@@ -153,6 +151,46 @@ fn a_flight_ends_on_the_tick_its_calm_has_run_and_not_one_before() {
     step(&mut fauna, &world, &flora, g);
     assert_eq!(fauna.tick, close + calm);
     assert!(!vigil(&fauna, g).fleeing, "the calm has run: the flight ends on tick {}", fauna.tick);
+}
+
+/// The last hunter leaving still lets an ongoing flight run its normal lost-threat calm.
+#[test]
+fn a_flight_ends_after_the_last_hunter_is_removed() {
+    let world = world(111);
+    let flora = Flora::new(FloraConfig::default());
+    let (calm_s, lost_calm_s) = (3.0 * crate::DT, 6.0 * crate::DT);
+    let mut c = config();
+    c.founders[GRAZER.index()].vigilance = Vigilance { lost_calm_s, ..flight_only(1.5, 3.0, calm_s) };
+    let mut fauna = Fauna::new(c);
+    fauna.set_births_enabled(false);
+    let g = body(&mut fauna, &world, GRAZER, 2.0, EAST, 0.0);
+    let vh = body(&mut fauna, &world, VH, 3.0, WEST, 1.0);
+    // Use the real controller stage (including its hunter gate), keeping the prey still
+    // inside the stop distance of the hunter's last position: only the lost calm can end it.
+    assert!(fauna.set_controller(g, crate::controller::heuristic(GRAZER, fauna.config.teachers)));
+    let sample = |fauna: &mut Fauna| {
+        fauna.tick += 1;
+        animal_mut(fauna, g).age_ticks = GRAZER.manifest().cadence_ticks();
+        let sky = super::Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 1.0 };
+        fauna.with_parts(|core, bodies| {
+            super::controllers(core, bodies, &world.view(), &flora, None, &sky, 1, Some(&[g]));
+        });
+    };
+    sample(&mut fauna);
+    assert!(vigil(&fauna, g).fleeing, "the nearby moving hunter starts the flight");
+    let hunter = animal(&fauna, vh);
+    assert!(fauna.apply(&world, crate::Command::Remove { x: i64::from(hunter.site.x), z: hunter.site.z }));
+    assert_eq!(fauna.animals().len(), 1, "only the prey remains");
+    sample(&mut fauna);
+    assert!(vigil(&fauna, g).fleeing, "removal does not bypass the normal calm-down");
+    let bound = 2 * fauna.config.perception.stagger_ticks() + 2 * cubarium_voxel::ticks_at_least_one(calm_s.max(lost_calm_s));
+    for _ in 0..bound {
+        sample(&mut fauna);
+        if !vigil(&fauna, g).fleeing {
+            break;
+        }
+    }
+    assert!(!vigil(&fauna, g).fleeing, "the flight ends after its lost-threat calm");
 }
 
 // ------------------------------------------------------------------ S2: the freeze's turn
@@ -348,10 +386,9 @@ fn with_the_hunker_off_a_stale_hunkered_flag_is_open_unpried_and_cleared() {
     }
     let guard = crate::vigil::guard(&fauna.config, &animal(&fauna, g), fauna.percept(g), fauna.tick);
     assert_eq!(guard, crate::vigil::Guard::Open);
-    let ring = ring_of(&world);
     for _ in 0..40 {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
     }
     assert_eq!(vigil(&fauna, g).pry, 0.0, "no pry with the switch off");
     assert_eq!(vigil(&fauna, g).opened_until, 0);
@@ -384,11 +421,10 @@ fn an_asleep_veilhound_and_a_pup_in_contact_add_no_pry() {
     let (mut fauna, g, hs) = pry_scene(c, &world, &[0.4, -0.4, 0.0]);
     animal_mut(&mut fauna, hs[1]).state = State::Asleep;
     animal_mut(&mut fauna, hs[2]).pack = Some(crate::PackMember { pack: 999, pup: true, calling_ticks: 0 });
-    let ring = ring_of(&world);
     let n = 10u64;
     for _ in 0..n {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
     }
     let want = n as f64 * cubarium_voxel::DT * (p - r);
     let got = vigil(&fauna, g).pry;
@@ -403,7 +439,6 @@ fn only_a_hunkered_kin_within_the_ring_adds_resistance() {
     let (p, r, k) = (0.5, 0.2, 0.5);
     let mut c = config();
     c.founders[GRAZER.index()].hunker = Hunker { pry_per_member_s: p, resist_per_s: r, ring_resist_per_kin: k, ring_kin_max: 3, ring_m: 1.0, ..hunker(1.5, 3.0, 1.0) };
-    let ring = ring_of(&world);
     let n = 10u64;
     for kin_hunkered in [false, true] {
         let (mut fauna, g, _) = pry_scene(c.clone(), &world, &[0.4]);
@@ -415,7 +450,7 @@ fn only_a_hunkered_kin_within_the_ring_adds_resistance() {
         }
         for _ in 0..n {
             fauna.tick += 1;
-            fauna.lane(|cx| crate::vigil::pry(cx, ring));
+            fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
         }
         let resist = if kin_hunkered { r * (1.0 + k) } else { r };
         let want = (n as f64 * cubarium_voxel::DT * (p - resist)).max(0.0);
@@ -436,10 +471,9 @@ fn members_whose_pry_exactly_balances_the_resistance_never_open_it() {
     let mut c = config();
     c.founders[GRAZER.index()].hunker = h;
     let (mut fauna, g, _) = pry_scene(c, &world, &[0.4, -0.4]);
-    let ring = ring_of(&world);
     for _ in 0..cubarium_voxel::ticks_at_least_one(60.0) {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
     }
     assert!(!crate::vigil::opened(&fauna, g) && vigil(&fauna, g).pry < 1e-9, "progress {}", vigil(&fauna, g).pry);
 }
@@ -454,11 +488,10 @@ fn progress_does_not_build_while_it_is_open_and_resumes_after() {
     let mut c = config();
     c.founders[GRAZER.index()].hunker = Hunker { pry_per_member_s: p, resist_per_s: r, ring_resist_per_kin: 0.0, opened_s: open_s, ..hunker(1.5, 3.0, 1.0) };
     let (mut fauna, g, _) = pry_scene(c, &world, &[0.4]);
-    let ring = ring_of(&world);
     let mut opened_at = None;
     for _ in 0..cubarium_voxel::ticks_at_least_one(10.0) {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
         if crate::vigil::opened(&fauna, g) {
             opened_at = Some(fauna.tick);
             break;
@@ -469,11 +502,11 @@ fn progress_does_not_build_while_it_is_open_and_resumes_after() {
     assert_eq!(until, at + cubarium_voxel::ticks_at_least_one(open_s), "open for opened_s");
     while fauna.tick + 1 < until {
         fauna.tick += 1;
-        fauna.lane(|cx| crate::vigil::pry(cx, ring));
+        fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
         assert_eq!(vigil(&fauna, g).pry, 0.0, "tick {}: no progress while open", fauna.tick);
     }
     fauna.tick += 1;
-    fauna.lane(|cx| crate::vigil::pry(cx, ring));
+    fauna.lane(|cx| crate::vigil::pry(cx, world.config().wrap_m()));
     let want = cubarium_voxel::DT * (p - r);
     assert!((vigil(&fauna, g).pry - want).abs() < 1e-12, "it resumes: {}", vigil(&fauna, g).pry);
     assert_eq!(fauna.ledger.vigil.opens[GRAZER.index()], 1);

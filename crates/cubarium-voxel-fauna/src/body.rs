@@ -151,6 +151,9 @@ const DAILY_LANTERNJAW: f64 = 0.07;
 const DAILY_SHREDDER: f64 = 0.03;
 const DAILY_CAPGNAWER: f64 = 0.03;
 const DAILY_RIPPLE_SNAIL: f64 = 0.02;
+/// COLONIST-BODY: the frondgrazer's 0.06, the colonist's size class (a 13 kg body against the
+/// grazer's 20 kg), raised by Kleiber's specific rule `(13 / 20)^(-1/4)` = 1.11: 0.067.
+const DAILY_COLONIST: f64 = 0.067;
 
 /// **Median lifespans** (repair 2 item 5, with Wrysk's 2026-10-03 change), world days:
 /// maturation at most a quarter of the median life.
@@ -172,6 +175,10 @@ const LIFE_GRAZER_DAYS: f64 = 12.0;
 const LIFE_SEEDPORTER_DAYS: f64 = 16.0;
 const LIFE_PREDATOR_DAYS: f64 = 12.0;
 const LIFE_LOFTSTRIDER_DAYS: f64 = 24.0;
+/// COLONIST-BODY: a colonist lives to Wrysk's cap (2 real days, 48 h: "2 days irl is probably
+/// about the right lifespan to cap at"), as the loftstrider: it does not breed by the animal
+/// rule (its colony's people are the colony layer's), so its life is the colony's horizon.
+const LIFE_COLONIST_DAYS: f64 = 24.0;
 
 /// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
 const LITTER_YIELD: f64 = 0.5;
@@ -273,6 +280,17 @@ pub const RIPPLE_SNAIL_VOLUME_RATIO: f64 = (0.19 * 0.19 * 0.063) / (0.375 * 0.12
 /// The loftstrider's **hull** volume over the frondgrazer's body (roster R1): 1.5 × 0.55
 /// × 0.45 m over 0.75 × 0.375 × 0.375 m. Its 2.2 × 2.2 × 3.4 m envelope is legs and
 /// fronds, so it is not used here.
+/// **COLONIST-BODY: the colonist's mass against the frondgrazer's**, the lineage of its size
+/// class: the roadmap's ~13 kg settler (`design/colony-sim-roadmap-2026-10-19.md` §8 Q2, "At
+/// ~13 kg, 100 colonists eat roughly what 30 people would") over the ~20 kg the harvest budget
+/// takes for a frondgrazer (`design/7_Research/harvest-budget-2026-10-19.md` §2: drawn 4
+/// voxels, a 10–30 kg animal). By mass, not by body box: an upright 0.25 × 0.25 × 1 m box is
+/// mostly limbs and air. With the frondgrazer's own mass factor
+/// ([`crate::gut_mass_factor`]) the colonist then holds the grazer's org-units per kilogram,
+/// as every body of that size should (Wrysk's food-budget decision: animals eat a real share).
+/// The knobs are the scaled `fauna.founders.colonist.core.*` stocks this builds.
+pub const COLONIST_MASS_RATIO: f64 = 13.0 / 20.0;
+
 pub const LOFTSTRIDER_VOLUME_RATIO: f64 = (1.5 * 0.55 * 0.45) / (0.75 * 0.375 * 0.375);
 
 /// **A living body's physical geometry**, in metres, resolved from its lineage's
@@ -2060,7 +2078,9 @@ impl Hunter {
         // only young (`prey_juveniles_only`), the snail only ashore (`prey_ashore_only`), and
         // `prey_weight` makes the bellwing and the capgnawer its main prey.
         // The colony (9, COLONY C1) is on no hunter's list: an anchored body is never prey.
-        prey: [true, true, false, true, false, true, true, true, false, false],
+        // The colonist (10, COLONIST-BODY) is on it like any animal: the size window decides
+        // (a grown colonist is far outside it), no weight, age or shore rule of its own.
+        prey: [true, true, false, true, false, true, true, true, false, false, true],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
         strike_reach_length_fraction: 0.6,
@@ -2076,10 +2096,10 @@ impl Hunter {
         // Main prey (bellwing, capgnawer) at 1; the littershredder and an ashore snail at
         // half; a young grazer or seedporter a quarter ("occasionally"). Not-listed lineages
         // carry 1, unread. Order: shredder, grazer, lanternjaw, capgnawer, loftstrider,
-        // ripple-snail, bellwing, seedporter, Veilhound, colony.
-        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0],
-        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false],
-        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false],
+        // ripple-snail, bellwing, seedporter, Veilhound, colony, colonist.
+        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0],
+        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false, false],
+        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false, false],
         lunge_blocks: false,
     };
 
@@ -3064,7 +3084,9 @@ impl FounderPhysiology {
                     // SP-SHREDDER (Wrysk 2026-10-10): littershredders are also
                     // opportunistic prey; the same size, reach and gain gates apply.
                     hunter: Some(Hunter {
-                        prey: [true, false, true, false, false, false, true, false, false, false],
+                        // COLONIST-BODY: no colonist (it catches small prey; the colonist is a
+                        // 1 m body).
+                        prey: [true, false, true, false, false, false, true, false, false, false, false],
                         strike_power: 4.0,
                         prey_max_ratio: 1.0,
                         strike_reach_length_fraction: 0.8,
@@ -3167,9 +3189,10 @@ impl FounderPhysiology {
                     // The lanternjaw's strike table, no lure, its own list (§2.14): the
                     // frondgrazer, the loftstrider (only a pack's window takes an adult),
                     // the lanternjaw, a grounded seedporter, and (the detritus web D2) a
-                    // bellwing at rest in reach.
+                    // bellwing at rest in reach. COLONIST-BODY: the colonist, like any
+                    // animal, in its size window.
                     hunter: Some(Hunter {
-                        prey: [false, true, true, false, true, false, true, true, false, false],
+                        prey: [false, true, true, false, true, false, true, true, false, false, true],
                         lure_power: 0.0,
                         vertical_reach_m: 2.25,
                         // The lanternjaw's strike, not its diet (LANTERNJAW-DIET).
@@ -3210,7 +3233,7 @@ impl FounderPhysiology {
             // - `body_min` the floor of `min_workers`, `birth_body` a bud's `found_workers`,
             //   `body_max` twice the split (a placeholder ceiling, read by no colony rule);
             // - the life cap (§12.4, the coordinator's call 2026-10-18): a ~48 h median, drawn
-            //   ×U[0.8, 1.2] as every body's ([`crate::draw_lifespan_ticks`]);
+            //   on the lifespan law as every body's ([`crate::draw_lifespan_ticks`]);
             // - founding `PerHost` (C3): one colony per crowned vaulttree and uncovered big
             //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
             //   stays 0 and is not read.
@@ -3241,6 +3264,88 @@ impl FounderPhysiology {
                     // character); its bodies carry `Temperament::NEUTRAL`.
                     temperament: crate::TemperamentTable::inert(),
                     ..shredder
+                }
+            }
+            // **The colonist** (COLONIST-BODY; roadmap §5 P0, §8 Q1–Q2): a biped settler about
+            // 1 m and ~13 kg, built from the frondgrazer by **mass** ([`COLONIST_MASS_RATIO`],
+            // the grazer's org-units per kilogram, its size class) and from the seedporter's
+            // forager and fruit gut. Every number is a plausible start, untuned:
+            // - body 0.25 × 0.25 × 1.0 m (2 × 2 × 8 cells of 0.125 m: Wrysk's "1 m, 8 voxels
+            //   tall"); it walks, never climbs walls or stems, and does not glide;
+            // - cruise one **height** a second (1 m/s; "pace in body lengths": an upright
+            //   body's length is its height), 4 of its 0.25 m box lengths;
+            // - an omnivore: fruit and meat (carrion), both at the fruit's yield, on the
+            //   seedporter's fruit stomach (k 0.05) with the GUT-MASS ceiling at 7× its upkeep
+            //   ([`gut_mass_gut`]); a stored meal is the colony layer's (later);
+            // - upkeep [`DAILY_COLONIST`], its life [`LIFE_COLONIST_DAYS`];
+            // - it **does not breed** by the animal rule (`reproduction.breeds` off): its
+            //   colony's people are the colony layer's (later), and a newborn would be no
+            //   colonist;
+            // - founded nowhere (`founding_count` 0): a god tool places it
+            //   (`cubarium_voxel_colony::spawn_colonist`).
+            Founder::Colonist => {
+                let grazer = FounderPhysiology::placeholder(Founder::Browser);
+                let sp = FounderPhysiology::placeholder(Founder::Seedporter);
+                let mut core = grazer.core;
+                core.scale_mass(COLONIST_MASS_RATIO);
+                core.maintenance_per_s = DAILY_COLONIST / DAY_S;
+                core.lifespan_median_s = LIFE_COLONIST_DAYS * DAY_S;
+                core.reproduction.breeds = false;
+                FounderPhysiology {
+                    core,
+                    adult_length_m: 0.25,
+                    adult_width_m: 0.25,
+                    adult_height_m: 1.0,
+                    // Its eyes near the top of its height; its hands reach a fifth above its
+                    // head and an arm's 0.25 m ahead of its feet.
+                    eye_height_fraction: 0.9,
+                    mouth_ceiling_fraction: 1.2,
+                    mouth_floor_fraction: 0.0,
+                    mouth_reach_length_fraction: 1.0,
+                    contact_height_fraction: CONTACT_HEIGHT_FRACTION,
+                    cruise_body_lengths_per_s: 1.0 / 0.25,
+                    yaw_cap_rad_per_s: 2.0,
+                    // A knee-high step (two cells) up; down half its height.
+                    step_up_m: 0.25,
+                    step_down_m: 0.5,
+                    climbs_walls: false,
+                    wall_climb_cost_factor: WALL_CLIMB_COST_FACTOR,
+                    climb_speed_fraction: 0.5,
+                    // It wades to its waist and drowns under its own height.
+                    wade_height_fraction: 0.5,
+                    drown_height_fraction: 1.0,
+                    drown_after_s: DROWN_AFTER_S,
+                    yield_by_food: {
+                        let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
+                        y[crate::Food::Fruit.index()] = FRUIT_YIELD;
+                        y[crate::Food::Carrion.index()] = FRUIT_YIELD;
+                        y
+                    },
+                    diet: crate::Diet::of(&[crate::Food::Fruit, crate::Food::Carrion]),
+                    active: crate::Activity::Leaning,
+                    // Nothing of the seedporter's catch, pollen, larvae or seeds: it hunts
+                    // nothing (hunting is a colony job, later).
+                    hunter: None,
+                    catch_bellwings: false,
+                    opportunist: false,
+                    pollen_by_contact: false,
+                    larva_sight_m: 0.0,
+                    larva_bite_half_stock: None,
+                    glider: None,
+                    gut_seeds: None,
+                    // No shield.
+                    armour: 0.0,
+                    agility: 0.5,
+                    counter: None,
+                    founding: Founding::Bodies,
+                    founding_site: FoundingSite::AtFood,
+                    founding_count: 0,
+                    egg_site: EggSite::Litter,
+                    motor_respiration_per_s: DAILY_COLONIST / DAY_S,
+                    // Fruit: k 0.05 (the seedporter's), τ 60 s before GUT-MASS.
+                    gut: Gut::of(0.05, 60.0),
+                    organ_structure_fraction: 0.10,
+                    ..sp
                 }
             }
             Founder::RippleSnail => {
@@ -3490,9 +3595,14 @@ pub(crate) fn resolve_motion_in(
     held: Actions,
     water_rule: Option<WaterRule>,
 ) -> Motion {
+    // DOOR-ROUTE: the motor's solid test is the lineage's passage predicate, the one its
+    // route graph reads (`crate::passage_view`): a door is void to the colonist alone, and
+    // every sub-step, bisection and slide below reads this view.
+    let open = crate::passage_view(view, manifest.founder.passes_doors());
+    let view = &open;
     // A stranded body is not held to the margin (it would never move again).
     let water_rule = water_rule.filter(|rule| {
-        pose.column(view.config.voxel_m, view.config.depth)
+        pose.column_in(view.config.voxel_m, view.config.wrap())
             .is_some_and(|(cx, cz)| {
                 let cx = cx.rem_euclid(i64::from(view.config.width));
                 rule.admits(view, cx, *standing_y, cz)
@@ -3782,9 +3892,7 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     // terrain's column bits instead of visiting every solid and air voxel in the sphere.
     for dz in -k..=k {
         let zz = i64::from(z) + dz;
-        if zz < 0 || zz >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(zz) = c.wrap().z(zz) else { continue };
         for dx in -k..=k {
             let horizontal = dx * dx + dz * dz;
             if horizontal as f64 > reach2 {
@@ -3872,15 +3980,15 @@ fn advance_candidate(
     let mut nz = pz + fz * step;
     // Wrap on x; the strip's z ends are walls, not wraps.
     nx = nx.rem_euclid(width_m);
-    if nz < r {
+    if c.topology.wraps_z() {
+        nz = c.wrap_m().canon(nx, nz)?.1;
+    } else if nz < r {
         nz = r;
     } else if nz > depth_m - r {
         nz = depth_m - r;
     }
     let cz = (nz / v).floor();
-    if cz < 0.0 || cz >= f64::from(c.depth) {
-        return None;
-    }
+    let cz = c.wrap().z(cz as i64)?;
     let cx = ((nx / v).floor() as i64).rem_euclid(i64::from(c.width));
     // The step rule: the centre column's support face nearest the body's own standing
     // layer, within the step. No such face is a wall or a cliff edge, and refuses.
@@ -3914,7 +4022,7 @@ fn advance_candidate(
     // A water-bound body (roster R2b): another face must have standing water within its
     // margin, or the step is refused as a wall's is.
     if let Some(rule) = water_rule {
-        let hz = ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1));
+        let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
         let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
         let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
         if !same_face && !rule.admits(view, cx, ny, cz as u32) {
@@ -3924,7 +4032,7 @@ fn advance_candidate(
     let there = view.water_depth_m(cx, ny, cz as u32);
     if there > wade_depth_m {
         // The escape: within the face it stands on, or to a face shallower than it.
-        let hz = ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1));
+        let hz = if c.topology.wraps_z() { c.wrap().z((pz / v).floor() as i64)? } else { ((pz / v).floor().max(0.0) as u32).min(c.depth.saturating_sub(1)) };
         let hx = ((px / v).floor() as i64).rem_euclid(i64::from(c.width));
         let same_face = (hx, hz) == (cx, cz as u32) && ny == standing_y;
         // No deeper (roster mechanics fix 2): across a flat-bottomed pool every face is as
@@ -3943,7 +4051,8 @@ fn advance_candidate(
     } else if dx < -width_m / 2.0 {
         dx += width_m;
     }
-    Some((nx, nz, (dx * fx + (nz - pz) * fz).max(0.0), ny))
+    let dz = if c.topology.wraps_z() { c.wrap_m().delta((px, pz), (nx, nz)).1 } else { nz - pz };
+    Some((nx, nz, (dx * fx + dz * fz).max(0.0), ny))
 }
 
 /// How much deeper in solid a step along a wall it is caught in may leave a body
@@ -3975,9 +4084,8 @@ fn disc_penetration(view: &VoxelView<'_>, (x0, x1, z0, z1): (i64, i64, i64, i64)
     let mut deepest: f64 = 0.0;
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) || !view.solid_in(x, z as u32, lo, hi) {
-                continue;
-            }
+            let Some(wz) = c.wrap().z(z) else { continue };
+            if !view.solid_in(x, wz, lo, hi) { continue; }
             let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
             let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
             let d = ((cx - qx).powi(2) + (cz - qz).powi(2)).sqrt();
@@ -4145,9 +4253,7 @@ fn disc_ground_layer(
     let mut best = standing_y;
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
+            let Some(wz) = c.wrap().z(z) else { continue };
             let qx = cx.clamp(x as f64 * v, (x as f64 + 1.0) * v);
             let qz = cz.clamp(z as f64 * v, (z as f64 + 1.0) * v);
             let (ddx, ddz) = (cx - qx, cz - qz);
@@ -4155,7 +4261,7 @@ fn disc_ground_layer(
                 continue;
             }
             // `x` is wrapped by the lookup itself.
-            if let Some(y) = step_target_layer(view, x, z as u32, standing_y, step) {
+            if let Some(y) = step_target_layer(view, x, wz, standing_y, step) {
                 best = best.max(y);
             }
         }
@@ -4197,10 +4303,8 @@ fn disc_hits_solid(
     }
     for x in x0..=x1 {
         for z in z0..=z1 {
-            if z < 0 || z >= i64::from(c.depth) {
-                continue;
-            }
-            if !view.solid_in(x, z as u32, lo, hi) {
+            let Some(wz) = c.wrap().z(z) else { continue };
+            if !view.solid_in(x, wz, lo, hi) {
                 continue;
             }
             // Nearest point of the voxel's square to the disc centre.
@@ -4253,7 +4357,8 @@ pub fn wall_ascent(
 ) -> Face {
     let c = view.config;
     let wz = i64::from(z) + dir.1;
-    if wz < 0 || wz >= i64::from(c.depth) || y + 1 >= c.height {
+    let Some(wz) = c.wrap().z(wz) else { return Face::Not };
+    if y + 1 >= c.height {
         return Face::Not;
     }
     let (wx, wz) = ((x + dir.0).rem_euclid(i64::from(c.width)), wz as u32);
@@ -4297,9 +4402,7 @@ pub fn wall_descent(
 ) -> Face {
     let c = view.config;
     let az = i64::from(z) + dir.1;
-    if az < 0 || az >= i64::from(c.depth) {
-        return Face::Not;
-    }
+    let Some(az) = c.wrap().z(az) else { return Face::Not };
     let (ax, az) = ((x + dir.0).rem_euclid(i64::from(c.width)), az as u32);
     if view.is_solid(ax, y, az) {
         return Face::Not;
@@ -4390,7 +4493,7 @@ pub(crate) fn contact_readings(
     climb: u32,
 ) -> ContactReading {
     let c = view.config;
-    let Some((cx, cz)) = pose.column(c.voxel_m, c.depth) else {
+    let Some((cx, cz)) = pose.column_in(c.voxel_m, c.wrap()) else {
         return ContactReading::UNRESOLVED;
     };
     if standing_y + 1 >= c.height {
@@ -4432,9 +4535,7 @@ fn boundary_arc(view: &VoxelView<'_>, pose: &crate::Pose, r: f64, own: u32, laye
         let px = pose.x + probe * a.sin();
         let pz = pose.z + probe * a.cos();
         let z = (pz / c.voxel_m).floor();
-        if z < 0.0 || z >= f64::from(c.depth) {
-            return 1.0;
-        }
+        let Some(z) = c.wrap().z(z as i64) else { return 1.0 };
         if layer >= c.height {
             continue;
         }
@@ -4504,12 +4605,10 @@ pub(crate) fn mouth_columns_each(view: &VoxelView<'_>, pose: &crate::Pose, body:
     let axis = 2.0 * r + reach;
     let axis_steps = ((axis / (0.5 * v)).ceil() as usize).max(1);
     let side_steps = ((2.0 * r / (0.5 * v)).ceil() as usize).max(1);
-    let (width, depth) = (i64::from(c.width), i64::from(c.depth));
+    let width = i64::from(c.width);
     let mut probe = |px: f64, pz: f64| {
         let z = floor_i64(pz / v);
-        if z < 0 || z >= depth {
-            return;
-        }
+        let Some(z) = c.wrap().z(z) else { return };
         each((wrap_x(floor_i64(px / v), width), z as u32));
     };
     for k in 0..=axis_steps {
@@ -4774,10 +4873,9 @@ pub(crate) fn mouth_field_offer(
 /// covers one of the mouth columns `cols`: a stand's layer disc on that face and of that
 /// radius ([`disc_covers`]), so a field cell is reached from exactly where such a stand is.
 pub(crate) fn field_disc_covers(view: &VoxelView<'_>, site: Site, radius_v: f64, cols: &[(i64, u32)]) -> bool {
-    let (width, depth) = (i64::from(view.config.width), i64::from(view.config.depth));
     let (span, r2) = (radius_v.max(0.0).floor() as i64, radius_v * radius_v);
     let (sx, sz) = (i64::from(site.x), i64::from(site.z));
-    cols.iter().any(|&(cx, cz)| disc_covers(sx, sz, span, r2, width, depth, cx, cz))
+    cols.iter().any(|&(cx, cz)| disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz))
 }
 
 /// Every field cell whose disc could reach a mouth column of `cols` — within its covers'
@@ -4791,11 +4889,9 @@ pub(crate) fn each_field_cell_near(
     cols: &[(i64, u32)],
     mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
 ) {
-    let (width, depth) = (view.config.width, view.config.depth);
-    let (w, d) = (i64::from(width), i64::from(depth));
-    each_field_cell_near_dims(fv, width, depth, cols, |c, span| {
+    each_field_cell_near_in(fv, view.config.wrap(), cols, |c, span| {
         let (sx, sz) = (i64::from(c.site.x), i64::from(c.site.z));
-        !cols.iter().any(|&(cx, cz)| within_span(sx, sz, span, w, d, cx, cz)) || f(c)
+        !cols.iter().any(|&(cx, cz)| within_span_in(sx, sz, span, view.config.wrap(), cx, cz)) || f(c)
     });
 }
 
@@ -4815,6 +4911,19 @@ pub(crate) fn each_field_cell_near_column(
     });
 }
 
+pub(crate) fn each_field_cell_near_column_in(
+    fv: &FloraView<'_>,
+    wrap: cubarium_voxel::Wrap,
+    cx: i64,
+    cz: u32,
+    mut f: impl FnMut(&cubarium_voxel_flora::FieldCell) -> bool,
+) {
+
+    each_field_cell_near_in(fv, wrap, &[(cx, cz)], |c, span| {
+        !within_span_in(i64::from(c.site.x), i64::from(c.site.z), span, wrap, cx, cz) || f(c)
+    });
+}
+
 /// The walk under [`each_field_cell_near`], with no per-cell filter: every field cell on the
 /// columns within [`cubarium_voxel_flora::field_reach_span`] of one of `cols`, by ascending
 /// `x`, each with its covers' widest span, until `f` returns `false`.
@@ -4823,12 +4932,21 @@ pub(crate) fn each_field_cell_near_dims<'f>(
     width: u32,
     depth: u32,
     cols: &[(i64, u32)],
+    f: impl FnMut(&'f cubarium_voxel_flora::FieldCell, i64) -> bool,
+) {
+    each_field_cell_near_in(fv, cubarium_voxel::Wrap { width, depth, wrap_z: false }, cols, f)
+}
+
+pub(crate) fn each_field_cell_near_in<'f>(
+    fv: &FloraView<'f>,
+    wrap: cubarium_voxel::Wrap,
+    cols: &[(i64, u32)],
     mut f: impl FnMut(&'f cubarium_voxel_flora::FieldCell, i64) -> bool,
 ) {
     if fv.field.is_empty() {
         return;
     }
-    let (width, depth) = (i64::from(width), i64::from(depth));
+    let (width, depth) = (i64::from(wrap.width), i64::from(wrap.depth));
     let mut spans = [0i64; cubarium_voxel_flora::Species::COUNT];
     for &sp in cubarium_voxel_flora::Species::ALL.iter() {
         spans[sp.index()] = cubarium_voxel_flora::reach_span(fv.config, sp);
@@ -4840,11 +4958,11 @@ pub(crate) fn each_field_cell_near_dims<'f>(
         if !(0..width).contains(&cx) || i64::from(cz) >= depth {
             continue;
         }
-        let (z0, z1) = ((i64::from(cz) - span).max(0) as u32, (i64::from(cz) + span).min(depth - 1) as u32);
+        let zs = wrap.z_span(cz, span as u32);
         let n = (2 * span + 1).min(width);
         for k in 0..n {
             let x = (cx - span.min((width - 1) / 2) + k).rem_euclid(width) as u32;
-            xs.push((x, z0, z1));
+            for run in zs.runs() { if !run.is_empty() { xs.push((x, run.start, run.end - 1)); } }
         }
     }
     xs.sort_unstable();
@@ -5117,8 +5235,6 @@ fn each_mouth_layer(
     if *layers.end() < lowest || *layers.start() > highest {
         return;
     }
-    let width = i64::from(view.config.width);
-    let depth = i64::from(view.config.depth);
     let (sx, sz) = (i64::from(stand.site.x), i64::from(stand.site.z));
     // The same bound across: no layer's disc reaches past the crown's widest span, so a
     // mouth with no column that near is skipped without reading a layer.
@@ -5126,7 +5242,7 @@ fn each_mouth_layer(
         let span = c.max_disc_span();
         if !cols
             .iter()
-            .any(|&(cx, cz)| within_span(sx, sz, span, width, depth, cx, cz))
+            .any(|&(cx, cz)| within_span_in(sx, sz, span, view.config.wrap(), cx, cz))
         {
             return;
         }
@@ -5145,7 +5261,7 @@ fn each_mouth_layer(
         let r2 = layer.radius_v * layer.radius_v;
         if cols
             .iter()
-            .any(|&(cx, cz)| disc_covers(sx, sz, span, r2, width, depth, cx, cz))
+            .any(|&(cx, cz)| disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz))
         {
             f(&layer);
         }
@@ -5166,8 +5282,6 @@ pub(crate) fn bitten_cell(
     layers: &std::ops::RangeInclusive<i64>,
 ) -> Option<Site> {
     let stand = fv.stand_in(root, place)?;
-    let width = i64::from(view.config.width);
-    let depth = i64::from(view.config.depth);
     let (sx, sz) = (i64::from(stand.site.x), i64::from(stand.site.z));
     let every = match fv.cached_crown(stand) {
         Some(c) => c.layers(fv.config, stand),
@@ -5181,10 +5295,10 @@ pub(crate) fn bitten_cell(
         let span = layer.radius_v.floor() as i64;
         let r2 = layer.radius_v * layer.radius_v;
         for &(cx, cz) in cols {
-            if !disc_covers(sx, sz, span, r2, width, depth, cx, cz) {
+            if !disc_covers_in(sx, sz, span, r2, view.config.wrap(), cx, cz) {
                 continue;
             }
-            let Some((dx, dz)) = nearest_offset(sx, sz, width, depth, cx, cz) else { continue };
+            let Some((dx, dz)) = nearest_offset_in(sx, sz, view.config.wrap(), cx, cz) else { continue };
             let key = (layer.cell, dx * dx + dz * dz);
             if best.is_none_or(|(k, _)| key < k) {
                 best = Some((key, Site { x: cx as u32, y: layer.cell as u32, z: cz }));
@@ -5208,7 +5322,11 @@ pub(crate) fn bitten_cell(
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn disc_covers(sx: i64, sz: i64, span: i64, r2: f64, width: i64, depth: i64, cx: i64, cz: u32) -> bool {
-    let Some((dx, dz)) = nearest_offset(sx, sz, width, depth, cx, cz) else {
+    disc_covers_in(sx, sz, span, r2, cubarium_voxel::Wrap { width: width as u32, depth: depth as u32, wrap_z: false }, cx, cz)
+}
+
+pub(crate) fn disc_covers_in(sx: i64, sz: i64, span: i64, r2: f64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> bool {
+    let Some((dx, dz)) = nearest_offset_in(sx, sz, wrap, cx, cz) else {
         return false;
     };
     dx <= span && dz.abs() <= span && !((dx * dx + dz * dz) as f64 > r2)
@@ -5218,14 +5336,19 @@ pub(crate) fn disc_covers(sx: i64, sz: i64, span: i64, r2: f64, width: i64, dept
 /// in `z`: the box every disc of that span lies in ([`disc_covers`] without the disc).
 #[inline]
 fn within_span(sx: i64, sz: i64, span: i64, width: i64, depth: i64, cx: i64, cz: u32) -> bool {
-    nearest_offset(sx, sz, width, depth, cx, cz).is_some_and(|(dx, dz)| dx <= span && dz.abs() <= span)
+    within_span_in(sx, sz, span, cubarium_voxel::Wrap { width: width as u32, depth: depth as u32, wrap_z: false }, cx, cz)
+}
+
+fn within_span_in(sx: i64, sz: i64, span: i64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> bool {
+    nearest_offset_in(sx, sz, wrap, cx, cz).is_some_and(|(dx, dz)| dx <= span && dz.abs() <= span)
 }
 
 /// The offset of the column `(cx, cz)` from `(sx, sz)` with the least `|dx|` of the
 /// `x` offsets that land on it, as `(|dx|, dz)`; `None` for a column no cell walk could
 /// produce (an unwrapped `x`, a `z` off the strip).
 #[inline]
-fn nearest_offset(sx: i64, sz: i64, width: i64, depth: i64, cx: i64, cz: u32) -> Option<(i64, i64)> {
+fn nearest_offset_in(sx: i64, sz: i64, wrap: cubarium_voxel::Wrap, cx: i64, cz: u32) -> Option<(i64, i64)> {
+    let (width, depth) = (i64::from(wrap.width), i64::from(wrap.depth));
     let cz = i64::from(cz);
     if cx < 0 || cx >= width || cz >= depth {
         return None;
@@ -5239,7 +5362,7 @@ fn nearest_offset(sx: i64, sz: i64, width: i64, depth: i64, cx: i64, cz: u32) ->
     } else {
         d.rem_euclid(width)
     };
-    Some((d.min(width - d), cz - sz))
+    Some((d.min(width - d), wrap.dz(sz, cz)))
 }
 
 /// Every foliage-bearing stand whose crown touches the actual mouth probe columns.
@@ -5591,6 +5714,9 @@ fn observation_v2(
                     valid: true,
                 }
             }
+            // COLONIST-BODY: a hand picker with no fruit in reach tastes what its mouth
+            // reaches (a carcass's carrion), as its bite then eats it.
+            None if crate::step::hand_picker(phys) => taste,
             None => TasteReading {
                 cue: 0.0,
                 resistance: resistance_of(manifest, "ground"),
@@ -5642,7 +5768,7 @@ fn observation_v2(
     // Light: uniform sky illumination × terrain exposure. Canopy shading and emission are
     // deferred, so a glowcap is invisible. Valid when the pose resolves to a support.
     if let Some(lm) = module_opt(manifest, "Light") {
-        if let Some((cx, cz)) = a.pose.column(view.config.voxel_m, view.config.depth) {
+        if let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) {
             let wx = cx.rem_euclid(i64::from(view.config.width));
             if view.is_support(wx, standing_y, cz) {
                 // A static episode's senses memo the reading per face (frozen terrain).
@@ -7460,6 +7586,25 @@ pub fn senses_of(founder: Founder) -> SenseTable {
         // COLONY C1: the colony senses nothing through the shared senses; its observation is
         // built by its own phase (colony plan §5, C5).
         Founder::Colony => SenseTable::default(),
+        // COLONIST-BODY: a primate's senses, the seedporter's (16 m by day, 3 m at night, a
+        // still body as far as a moving one, a forward 180°; a moving predator heard at 6–8 m;
+        // odour ~2 m), from eyes a metre up; it weighs six of its own (a group of settlers, the
+        // frondgrazer's herd count) and lays a large warm body's scent, the grazer's channel.
+        Founder::Colonist => SenseTable {
+            live: true,
+            kin_tracks: 6,
+            sight_m: 16.0,
+            sight_night_m: 3.0,
+            sight_still_fraction: 1.0,
+            sight_half_angle_deg: 90.0,
+            hearing_m: 8.0,
+            hearing_min: 1.96 / 6.0,
+            tremor_m: 0.5,
+            tremor_min: 0.003,
+            smell_min: SMELL_AT_2_M,
+            scent: Some(Grazer),
+            ..t
+        },
     }
 }
 
@@ -7492,6 +7637,8 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
         Founder::Chorister => 0.5,
         // The colony (COLONY C1) is anchored in a crown: no coat, no burrs.
         Founder::Colony => 0.0,
+        // The colonist: clothes and legs through the grass, the seedporter's half.
+        Founder::Colonist => 0.5,
     }
 }
 
@@ -7514,6 +7661,14 @@ fn gut_mass_gut(founder: Founder, gut: &mut Gut) {
         Founder::Chorister => (0.0003111106666666667, 1285.7161224516035),
         // COLONY C1: the colony has no gut (colony plan §3); its placeholder gut stays.
         Founder::Colony => return,
+        // COLONIST-BODY: the GUT-MASS rule on its own numbers: its fruit stomach `k` (0.05)
+        // empties at `τ = k · yield / (7 · upkeep)`, so a full stomach yields 7× its upkeep,
+        // and bites `2k / τ` (fruit and meat alike, both at the fruit's yield).
+        Founder::Colonist => {
+            let k = 0.05;
+            let tau = k * FRUIT_YIELD / (7.0 * DAILY_COLONIST / DAY_S);
+            (2.0 * k / tau, tau)
+        }
     };
     gut.bite_per_body_s = bite;
     for food in crate::Food::ALL {

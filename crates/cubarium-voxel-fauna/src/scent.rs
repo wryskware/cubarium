@@ -107,6 +107,8 @@ struct ScentGraph {
     width: u32,
     height: u32,
     depth: u32,
+    /// The topology it was built on (WRAP-CORE): part of its shape.
+    wrap_z: bool,
     /// Columns per cell side, and the step in voxels: the knobs the graph was built with.
     block: u32,
     step: u32,
@@ -129,7 +131,7 @@ impl ScentGraph {
     fn current(&self, view: &VoxelView<'_>, block: u32, step: u32) -> bool {
         let c = view.config;
         self.version == view.terrain_version
-            && (self.width, self.height, self.depth) == (c.width, c.height, c.depth)
+            && (self.width, self.height, self.depth, self.wrap_z) == (c.width, c.height, c.depth, c.topology.wraps_z())
             && (self.block, self.step) == (block, step)
             && !self.col_start.is_empty()
     }
@@ -181,8 +183,8 @@ impl ScentGraph {
             let (x, z) = face_col[f];
             let y = face_y[f];
             for (dx, dz) in [(1i64, 0u32), (0, 1)] {
-                let nz = z + dz;
-                if nz >= d || (dx == 1 && w < 2) {
+                let Some(nz) = c.wrap().z(i64::from(z) + i64::from(dz)) else { continue };
+                if dx == 1 && w < 2 {
                     continue;
                 }
                 let nx = i64::from(x) + dx;
@@ -256,14 +258,14 @@ impl ScentGraph {
             nb_start[k + 1] += nb_start[k];
         }
         let deg = |n: u32| (nb_start[n as usize + 1] - nb_start[n as usize]) as usize;
-        let ring = f64::from(w) * v;
+        let ring = c.wrap_m();
         let nb: Vec<u32> = pairs.iter().map(|&(_, b)| b).collect();
         let nb_w: Vec<f64> = pairs.iter().map(|&(a, b)| 1.0 / deg(a).max(deg(b)).max(4) as f64).collect();
         let nb_d: Vec<(f64, f64)> = pairs
             .iter()
             .map(|&(a, b)| {
                 let (pa, pb) = (centre[a as usize], centre[b as usize]);
-                crate::pose::wrapped_delta(pa.0, pa.1, pb.0, pb.1, ring)
+                ring.delta((pa.0, pa.1), (pb.0, pb.1))
             })
             .collect();
         ScentGraph {
@@ -271,6 +273,7 @@ impl ScentGraph {
             width: w,
             height: c.height,
             depth: d,
+            wrap_z: c.topology.wraps_z(),
             block,
             step,
             col_start,
@@ -542,7 +545,7 @@ pub(crate) fn nectar_plume_indexed(
     if !(c.scent.nectar_per_s > 0.0) {
         return Plume::default();
     }
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let indices = fauna.beacons.strongest_flowers(
         p,
         ring,
@@ -569,7 +572,7 @@ pub(crate) fn nectar_plume_indexed(
         .chain(lures.iter().copied())
         .collect();
     let level = |(src, q): ((f64, f64, f64), f64)| {
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, src.0, src.2, ring);
+        let (dx, dz) = ring.delta((p.0, p.2), (src.0, src.2));
         let dy = src.1 - p.1;
         q * amp * bessel_k0((dx * dx + dy * dy + dz * dz).sqrt().max(v) / spread)
     };
@@ -626,13 +629,13 @@ fn nectar_plume_from(
     floor: f64,
 ) -> Plume {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let Some((amp, l)) = plume_kernel(config, v) else { return Plume::default() };
     let threshold = config.scent.threshold.max(0.0);
     let mut near: Vec<(f64, f64, (f64, f64, f64), (f64, f64, f64))> = Vec::new();
     let mut total = 0.0;
     for (src, q) in sources {
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, src.0, src.2, ring);
+        let (dx, dz) = ring.delta((p.0, p.2), (src.0, src.2));
         let dy = src.1 - p.1;
         let r = (dx * dx + dy * dy + dz * dz).sqrt();
         let x = r.max(v) / l;
@@ -675,4 +678,42 @@ fn nectar_plume_from(
         }
     }
     out
+}
+
+crate::memory::owner!(ScentGraph { vectors [col_start, face_y, face_node, rep, nb_start, nb, nb_w, nb_d] maps [] fields [] });
+cubarium_voxel::heap_struct!(ScentField {
+    graph,
+    value,
+    emit,
+    next
+});
+
+#[cfg(test)]
+mod wrap_port_tests {
+    use super::*;
+
+    #[test]
+    fn scent_links_and_gradients_are_unchanged_by_a_roll_across_either_seam() {
+        let w = cubarium_voxel::fixture::flat(cubarium_voxel::fixture::torus(7, 6, 5), 1);
+        let graph = ScentGraph::build(&w.view(), 1, 0);
+        let rolled = cubarium_voxel::fixture::rolled(&w, 3, 2);
+        let twin = ScentGraph::build(&rolled.view(), 1, 0);
+        let wrap = w.config().wrap();
+        for z in 0..wrap.depth {
+            for x in 0..wrap.width {
+                let n = graph.node(i64::from(x), 1, z).unwrap() as usize;
+                let (tx, tz) = wrap.step(x, z, 3, 2).unwrap();
+                let m = twin.node(i64::from(tx), 1, tz).unwrap() as usize;
+                let deltas = |g: &ScentGraph, i: usize| {
+                    let mut ds = g.nb_d[g.nb_start[i] as usize..g.nb_start[i + 1] as usize].to_vec();
+                    ds.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                    ds
+                };
+                assert_eq!(deltas(&graph, n), deltas(&twin, m));
+                assert_eq!(deltas(&graph, n).len(), 4);
+                assert!(deltas(&graph, n).contains(&(0.0, 0.25)));
+                assert!(deltas(&graph, n).contains(&(0.0, -0.25)));
+            }
+        }
+    }
 }

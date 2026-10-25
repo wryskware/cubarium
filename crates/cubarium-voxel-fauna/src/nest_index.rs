@@ -42,6 +42,7 @@ pub(crate) struct NestIndex {
     animals: usize,
     clutches: usize,
     ring: f64,
+    wrap_z: bool,
     voxel: f64,
     cell: f64,
     cols: i64,
@@ -54,7 +55,7 @@ pub(crate) struct NestIndex {
 }
 
 impl NestIndex {
-    fn build(fauna: &(impl crate::live::AsSee + ?Sized), ring: f64, voxel: f64, depth_m: f64) -> NestIndex {
+    fn build(fauna: &(impl crate::live::AsSee + ?Sized), ring: f64, voxel: f64, depth_m: f64, wrap_z: bool) -> NestIndex {
         let fauna = &fauna.see();
         let mut cols = (ring / CELL_M).floor().max(1.0);
         let mut rows = (depth_m / CELL_M).ceil().max(1.0);
@@ -71,6 +72,7 @@ impl NestIndex {
             animals: fauna.animals.len(),
             clutches: fauna.clutches.len(),
             ring,
+            wrap_z,
             voxel,
             cell,
             cols,
@@ -132,12 +134,13 @@ impl NestIndex {
     }
 
     /// Whether this picture is still the layer as it stands.
-    fn current(&self, fauna: &(impl crate::live::AsSee + ?Sized), ring: f64, voxel: f64) -> bool {
+    fn current(&self, fauna: &(impl crate::live::AsSee + ?Sized), ring: f64, voxel: f64, wrap_z: bool) -> bool {
         let fauna = &fauna.see();
         self.tick == fauna.tick
             && self.animals == fauna.animals.len()
             && self.clutches <= fauna.clutches.len()
             && self.ring == ring
+            && self.wrap_z == wrap_z
             && self.voxel == voxel
     }
 
@@ -152,9 +155,13 @@ impl NestIndex {
             let lo = (((px - r) / self.cell).floor() as i64).saturating_sub(1);
             let hi = (((px + r) / self.cell).floor() as i64).saturating_add(1);
             let (c0, c1) = if hi.saturating_sub(lo).saturating_add(1) >= self.cols { (0, self.cols - 1) } else { (lo, hi) };
-            let r0 = (((pz - r) / self.cell).floor() as i64).saturating_sub(1).clamp(0, self.rows - 1);
-            let r1 = (((pz + r) / self.cell).floor() as i64).saturating_add(1).clamp(0, self.rows - 1);
+            let r0 = (((pz - r) / self.cell).floor() as i64).saturating_sub(1);
+            let r1 = (((pz + r) / self.cell).floor() as i64).saturating_add(1);
+            let (r0, r1) = if self.wrap_z {
+                if r1.saturating_sub(r0).saturating_add(1) >= self.rows { (0, self.rows - 1) } else { (r0, r1) }
+            } else { (r0.clamp(0, self.rows - 1), r1.clamp(0, self.rows - 1)) };
             for row in r0..=r1 {
+                let row = row.rem_euclid(self.rows);
                 for col in c0..=c1 {
                     let b = slot * cells + (row * self.cols + col.rem_euclid(self.cols)) as usize;
                     for it in &self.items[self.starts[b] as usize..self.starts[b + 1] as usize] {
@@ -228,12 +235,12 @@ pub(crate) fn count(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, f: Foun
     let voxel = view.config.voxel_m;
     let ring = f64::from(view.config.width) * voxel;
     let near = |x: f64, z: f64| {
-        let (dx, dz) = crate::pose::wrapped_delta(px, pz, x, z, ring);
+        let (dx, dz) = view.config.wrap_m().delta((px, pz), (x, z));
         dx * dx + dz * dz <= r * r
     };
     let indexed = (fauna.nest.open && ring > 0.0 && ring.is_finite())
-        .then(|| fauna.nest.index.get_or_init(|| NestIndex::build(fauna, ring, voxel, f64::from(view.config.depth) * voxel)))
-        .filter(|ix| ix.current(fauna, ring, voxel));
+        .then(|| fauna.nest.index.get_or_init(|| NestIndex::build(fauna, ring, voxel, f64::from(view.config.depth) * voxel, view.config.topology.wraps_z())))
+        .filter(|ix| ix.current(fauna, ring, voxel, view.config.topology.wraps_z()));
     let n = match indexed {
         Some(ix) => ix.count(fauna, me, f, px, pz, r, &near),
         None => scan(fauna, me, f, &near, voxel),
@@ -291,3 +298,6 @@ pub mod profile {
 #[cfg(test)]
 #[path = "nest_index_tests.rs"]
 mod tests;
+
+crate::memory::owner!(NestIndex { vectors [starts, items] maps [] fields [] });
+cubarium_voxel::heap_struct!(NestWindow { index });

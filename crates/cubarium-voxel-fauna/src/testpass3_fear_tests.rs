@@ -78,12 +78,12 @@ fn facing_boundary_is_a_threat_on_both_sides_of_heading() {
         let mut t = track(&a);
         t.heading = sign * FRAC_PI_2;
         assert!(
-            !calm_of(&f.config, &vg(&f), &a, &t, ring(&w)),
+            !calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()),
             "at configured facing boundary"
         );
         t.heading = sign * (FRAC_PI_2 + 0.01);
         assert!(
-            calm_of(&f.config, &vg(&f), &a, &t, ring(&w)),
+            calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()),
             "just outside it"
         );
     }
@@ -99,9 +99,9 @@ fn facing_reads_short_bearing_across_the_ring_seam() {
     t.x = ring(&w) - 2.0;
     t.z = a.pose.z;
     t.heading = FRAC_PI_2;
-    assert!(!calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(!calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
     t.heading = -FRAC_PI_2;
-    assert!(calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
 }
 
 #[test]
@@ -112,12 +112,12 @@ fn hearing_tremor_and_movement_override_sleeping_posture() {
         let mut t = track(&a);
         t.posture = posture::ASLEEP;
         t.modes = modes;
-        assert!(!calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+        assert!(!calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
     }
     let mut t = track(&a);
     t.posture = posture::ASLEEP;
     t.moving = true;
-    assert!(!calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(!calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
 }
 
 #[test]
@@ -126,12 +126,12 @@ fn contact_boundary_overrides_facing_away_but_not_sleep() {
     let a = f.animals()[0];
     let mut t = track(&a);
     t.z = a.pose.z - f.config.predation.still_threat_near_m;
-    assert!(!calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(!calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
     t.z -= 0.01;
-    assert!(calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
     t.z = a.pose.z;
     t.posture = posture::ASLEEP;
-    assert!(calm_of(&f.config, &vg(&f), &a, &t, ring(&w)));
+    assert!(calm_of(&f.config, &vg(&f), &a, &t, w.config().wrap_m()));
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn watch_off_restores_unwatched_contact_threat() {
     let mut t = track(&a);
     t.posture = posture::ASLEEP;
     t.z = a.pose.z - f.config.predation.still_threat_near_m;
-    let got = threat_readout(&f.config, &a, &record(t), 0, ring(&w), V);
+    let got = threat_readout(&f.config, &a, &record(t), 0, w.config().wrap_m(), V);
     assert_eq!((got[0].2, got[0].3), (true, false));
 }
 
@@ -163,7 +163,7 @@ fn calm_margin_boundary_uses_height_and_walks_without_food() {
         seen: true,
         pressing: false,
     };
-    let act = calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).expect("on the 3D margin");
+    let act = calm_walk(&f, &w.view(), &a, &vg(&f), &[t], w.config().wrap_m()).expect("on the 3D margin");
     assert_eq!((act.forward, act.feed), (1.0, 0.0));
     assert!(
         calm_walk(
@@ -175,7 +175,7 @@ fn calm_margin_boundary_uses_height_and_walks_without_food() {
                 d3: margin + 0.01,
                 ..t
             }],
-            ring(&w)
+            w.config().wrap_m()
         )
         .is_none()
     );
@@ -183,9 +183,9 @@ fn calm_margin_boundary_uses_height_and_walks_without_food() {
     sight.posture = posture::ASLEEP;
     sight.z = a.pose.z - 1.0;
     sight.y_m = a.pose.y_m + margin;
-    let th = threats(&f.config, &a, &record(sight), 0, ring(&w), V);
+    let th = threats(&f.config, &a, &record(sight), 0, w.config().wrap_m(), V);
     assert!(th[0].d < margin && th[0].d3 > margin);
-    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &th, ring(&w)).is_none());
+    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &th, w.config().wrap_m()).is_none());
 }
 
 #[test]
@@ -205,9 +205,9 @@ fn refused_calm_walk_stops_at_replan_boundary() {
     };
     let limit = cubarium_voxel::ticks_at_least_one(f.config.teachers.press_replan_s);
     f.side_mut(|s| { s.pressed.insert(a.id, limit - 1); });
-    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_some());
+    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], w.config().wrap_m()).is_some());
     f.side_mut(|s| { s.pressed.insert(a.id, limit); });
-    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], ring(&w)).is_none());
+    assert!(calm_walk(&f, &w.view(), &a, &vg(&f), &[t], w.config().wrap_m()).is_none());
 }
 
 fn fleeing(a: &Animal) -> Vigil {
@@ -227,9 +227,9 @@ fn lost_hunter_timer_ends_exactly_at_its_boundary() {
     let a = f.animals()[0];
     let mut v = fleeing(&a);
     let due = v.close_tick + ticks(vg(&f).lost_calm_s);
-    flight(&mut v, &vg(&f), &a, &[], 1, due - 1, ring(&w));
+    flight(&mut v, &vg(&f), &a, &[], 1, due - 1, w.config().wrap_m());
     assert!(v.fleeing);
-    flight(&mut v, &vg(&f), &a, &[], 1, due, ring(&w));
+    flight(&mut v, &vg(&f), &a, &[], 1, due, w.config().wrap_m());
     assert!(!v.fleeing);
 }
 
@@ -247,10 +247,10 @@ fn lost_hunter_release_obeys_the_longer_calm() {
         &[],
         1,
         10 + ticks(rule.lost_calm_s),
-        ring(&w),
+        w.config().wrap_m(),
     );
     assert!(v.fleeing);
-    flight(&mut v, &rule, &a, &[], 1, 10 + ticks(rule.calm_s), ring(&w));
+    flight(&mut v, &rule, &a, &[], 1, 10 + ticks(rule.calm_s), w.config().wrap_m());
     assert!(!v.fleeing);
 }
 
@@ -271,7 +271,7 @@ fn a_reappearing_hunter_restarts_the_lost_clock() {
         pressing: true,
     };
     let now = 10 + ticks(vg(&f).lost_calm_s);
-    flight(&mut v, &vg(&f), &a, &[t], 1, now, ring(&w));
+    flight(&mut v, &vg(&f), &a, &[t], 1, now, w.config().wrap_m());
     assert!(v.fleeing);
     assert_eq!(v.close_tick, now);
     flight(
@@ -281,7 +281,7 @@ fn a_reappearing_hunter_restarts_the_lost_clock() {
         &[],
         1,
         now + ticks(vg(&f).lost_calm_s) - 1,
-        ring(&w),
+        w.config().wrap_m(),
     );
     assert!(v.fleeing);
 }
@@ -300,7 +300,7 @@ fn zero_lost_calm_preserves_unseen_flight_hold() {
         &[],
         1,
         10 + 100 * ticks(rule.calm_s),
-        ring(&w),
+        w.config().wrap_m(),
     );
     assert!(v.fleeing);
 }
@@ -323,7 +323,7 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
         turn: 0.25,
         feed: 0.75,
     };
-    let act = arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held)
+    let act = arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held)
         .expect("refuge at start boundary");
     assert_eq!(
         (act.forward, act.turn, act.feed),
@@ -334,12 +334,12 @@ fn perched_watch_uses_start_then_stop_and_releases_at_lost_boundary() {
     t.tick = 11;
     f.side_mut(|s| { s.percepts.get_mut(&id).unwrap().tracks[0] = t; });
     f.tick = 11;
-    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
+    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held).is_some());
     f.side_mut(|s| { s.percepts.get_mut(&id).unwrap().n = 0; });
     f.tick = 11 + ticks(vg(&f).lost_calm_s) - 1;
-    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_some());
+    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held).is_some());
     f.tick += 1;
-    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_none());
+    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held).is_none());
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn zero_lost_calm_preserves_unseen_refuge_hold() {
         0,
         &w.view(),
         &flora.view(),
-        ring(&w),
+        w.config().wrap_m(),
         Actions::default(),
     );
     assert!(
@@ -406,14 +406,14 @@ fn reaching_a_perch_ends_flight_and_a_waking_facing_hunter_holds_refuge() {
         turn: 0.2,
         feed: 1.0,
     };
-    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held).is_none());
+    assert!(arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held).is_none());
     assert!(!f.side().percepts[&a.id].vigil.fleeing && !f.side().percepts[&a.id].vigil.refuge);
     t.posture = posture::REST;
     t.heading = 0.0; // still but facing the prey from the north
     t.tick = 11;
     f.tick = 11;
     f.side_mut(|s| { s.percepts.get_mut(&a.id).unwrap().tracks[0] = t; });
-    let act = arboreal(&mut f, 0, &w.view(), &flora.view(), ring(&w), held)
+    let act = arboreal(&mut f, 0, &w.view(), &flora.view(), w.config().wrap_m(), held)
         .expect("awake threat holds the perch");
     assert!(f.side().percepts[&a.id].vigil.refuge && !f.side().percepts[&a.id].vigil.fleeing);
     assert_eq!(

@@ -1,0 +1,400 @@
+//! **The settler colony's numbers** (`fauna.settlement.*`; colony P1 CONTRACT,
+//! `design/colony-p1-plan-2026-10-21.md` §3.1, the plan's `colony.*` knobs).
+//!
+//! The colony layer (`cubarium-voxel-colony`) keeps its state in this layer's world and its save,
+//! so its knobs ride in this layer's config: saved with it, set with `--set fauna.settlement.…`,
+//! listed in `design/parameters.md`. Named `settlement` because `fauna.colony` is the tree-guard
+//! colony's table ([`crate::colony::ColonyTable`]). Nothing in this crate reads them: with no
+//! colonist in the world they reach nothing.
+//!
+//! Every value here is an **interim engineering default** (the plan's §8 questions are Wrysk's):
+//! the flush caps aim at the roadmap's ≤ ~100 ms edit hitch at most once a second (§2.1.4), the
+//! display units are a readable size for the UI, nothing more.
+//!
+//! **FOOD-STAPLE (2026-10-22): nothing the sim decides reads the display units.** A load is a
+//! share of the carrier's body, work is paced per organic unit, a store's capacity is in each
+//! stock's own unit (organic units, cells, m³), and a trip is worth the walk by its net return in
+//! the colonist's own physiology ([`SettlementConfig::trip_margin`];
+//! `design/7_Research/colonist-food-2026-10-21/budget.md` §5).
+
+use serde::{Deserialize, Serialize};
+
+#[path = "settlement_dig.rs"]
+mod dig;
+pub use dig::{BuildCost, BuildStock, DigBuildConfig, ShelterShape, VAULTTREE_WOOD_PER_M3, WallKnobs, WallMaterial, WallTable};
+#[path = "settlement_wood_meat.rs"]
+mod wood_meat;
+pub use wood_meat::{saved_strike_hunter, strike_hunter, ColonistStrike, WoodMeatConfig};
+
+/// The settler colony's knobs ([`crate::FaunaConfig::settlement`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettlementConfig {
+    /// Seconds between terrain flushes: colony cell edits wait in a capped queue and are written
+    /// as one batch at most this often (plan §2.1.4), counted in sim ticks.
+    pub edit_period_s: f64,
+    /// Cells one flush writes at most; the rest wait (a visible backlog).
+    pub flush_max_cells: u32,
+    /// Dirty edit chunks (`cubarium_voxel::edit_log::chunk_of`) one flush touches at most.
+    pub flush_max_chunks: u32,
+    /// Seconds a cell op that would seal an animal waits (`Occupied`) before it is refused.
+    pub occupied_retry_s: f64,
+    /// Route fields (one per active destination) the colony keeps at most; the least recently
+    /// used is evicted first, ties by goal.
+    pub route_fields_max: u32,
+    /// Route steps the assignment pass searches outward from an idle colonist for work.
+    pub work_search_steps: u32,
+    /// Seconds an open designation nobody takes waits before it shows its most common reason.
+    pub blocked_after_s: f64,
+    /// Seconds a fleeing colonist keeps its job's reservations before releasing them.
+    pub yield_hold_s: f64,
+    /// Metres from a target a colonist works it from (horizontal, wrapped), and the most a
+    /// carry is set down or picked up from.
+    pub reach_m: f64,
+    /// Route steps ahead a travelling colonist steers at (`RouteGraph::pursue`).
+    pub pursue_steps: u32,
+    /// A store's capacity for organic stock (fruit, wood, meat, meals), organic units.
+    /// FOOD-STAPLE: 500, about one grown frondgrazer's carcass (~450) or five hours of six
+    /// colonists' raw food (~16 an hour each, the budget's §2).
+    pub store_organic: f64,
+    /// A store's capacity for stone and spoil, cells (today's 40 items of 8 cells: unchanged).
+    pub store_cells: f64,
+    /// A store's capacity for water, m³ (today's 40 items of 0.01 m³: unchanged).
+    pub store_m3: f64,
+    /// **The trip's margin** (FOOD-STAPLE, budget §5): a trip for food or wood is worth the walk
+    /// while `yield × take ≥ trip_margin × (maintenance + motor) × body × (walk / cruise + work)`,
+    /// in the colonist's own physiology. Dimensionless. 2: the trip pays its own upkeep and as
+    /// much again, for the hours the colonist does not work (it sleeps half the day; budget §2's
+    /// planning mean is half its walking cost).
+    pub trip_margin: f64,
+    /// TRAVEL-ARRIVE watchdog: seconds a travel may go without its route distance to its goal
+    /// falling by [`SettlementConfig::travel_progress_steps`] before its job is dropped
+    /// (`NoProgress`).
+    pub travel_progress_s: f64,
+    /// TRAVEL-ARRIVE watchdog: route steps a travel's distance to its goal must fall by within
+    /// [`SettlementConfig::travel_progress_s`].
+    pub travel_progress_steps: u32,
+    /// TRAVEL-ARRIVE: seconds a colonist whose travel was dropped for no progress leaves that
+    /// work to others before it may take it again.
+    pub travel_shun_s: f64,
+    /// **Display units**: how much stock one item is, per item kind, in the stock's own unit
+    /// (organic units for fruit, wood, meat and meals; cells for stone and spoil; m³ for water).
+    /// Only the UI's counts read them (FOOD-STAPLE): no load, work time, capacity or gate does.
+    pub units: ItemUnits,
+    /// J-GATHER: the gather job's numbers ([`GatherKnobs`]).
+    pub gather: GatherKnobs,
+    /// J-GATHER: when a colonist heads to a shelter to sleep ([`SleepKnobs`]).
+    pub sleep: SleepKnobs,
+    /// Dig, dump and build (J-DIG-BUILD): work times, loads, costs and blueprint shapes.
+    pub dig: DigBuildConfig,
+    /// Fell, hunt and butcher (J-WOOD-MEAT): work times, loads, the chase and the colonist's strike.
+    pub wood_meat: WoodMeatConfig,
+    /// ORDERS-SIM-A: orders are offers (priority dots, take or refuse) and the drones that
+    /// deliver them ([`OrderKnobs`]).
+    pub orders: OrderKnobs,
+    /// LANDING-PROVISIONS: the landing party and the meals it brings ([`LandingKnobs`]).
+    pub landing: LandingKnobs,
+    /// STATIONS-A: the hunter's rack and its posts ([`StationKnobs`]).
+    pub stations: StationKnobs,
+}
+
+/// **Stations** (STATIONS-A; Wrysk, 2026-10-23: "it could be done via stations - like a hunters
+/// rack ... someone will do it ... because its an open job role"; "probably need an upgrade path
+/// so that stations support more than a single worker"). A station opens posts while its need
+/// is unmet; the best-suited free colonist takes one. Engineering values: Wrysk tunes them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StationKnobs {
+    /// **The hunter's rack's "keep this much meat" dial** a new rack starts with, in world days
+    /// (`DayClock::day_s`) of meat per standing colonist (the landing's own per-colonist day,
+    /// `cubarium_voxel_colony::provisions_per_colonist`). Its post is open while the stores hold
+    /// less meat than this. 1 (his "about a day of food per colonist").
+    pub rack_keep_days: f64,
+    /// Posts each upgrade level of a station adds. 1: a level-1 rack has one post.
+    pub posts_per_level: u32,
+    /// Timber cells a rack blueprint stacks on its floor face (its stand-in block, built by the
+    /// Build job like any wall cell). 1.
+    pub rack_cells: u32,
+}
+
+impl Default for StationKnobs {
+    fn default() -> StationKnobs {
+        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1 }
+    }
+}
+
+/// **The landing** (LANDING-PROVISIONS; Wrysk, 2026-10-22: "shouldnt colonists land with enough
+/// provisions to get them through the first day or so? and id start with 3 tbh, but that can vary
+/// and depend on map size or adjust later"). Colonists arrive as a party with their store, and
+/// the store holds meals for the party: meat, the colony's staple (FOOD-STAPLE), sized from the
+/// colonist's own upkeep (`cubarium_voxel_colony::provisions`). The meat is an import, booked
+/// `landed_in` in the colony's books.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LandingKnobs {
+    /// Colonists a landing brings unless told otherwise. 3 (his pick). Scaling it with the map's
+    /// size would go here ("can vary and depend on map size"); not built.
+    pub party: u32,
+    /// World days (`DayClock::day_s`) of meals the landing's store holds for its party. 1.5
+    /// ("the first day or so"). 0: none.
+    pub provisions_days: f64,
+    /// SUMMON-READY: when a world is ready for a landing ([`ReadyKnobs`]).
+    pub ready: ReadyKnobs,
+}
+
+impl Default for LandingKnobs {
+    fn default() -> LandingKnobs {
+        LandingKnobs { party: 3, provisions_days: 1.5, ready: ReadyKnobs::default() }
+    }
+}
+
+/// **When a world is ready for colonists** (SUMMON-READY; Wrysk, 2026-10-24: "C was the plan",
+/// summoning unlocks once a world passes a readiness check, on any grown or saved world; the
+/// colonists' meat comes from hunting, not carrion). The check
+/// (`cubarium_voxel_colony::readiness`) asks whether the food in reach of a landing site feeds
+/// the party for `days` world days once its provisions are gone (they are not counted): the
+/// huntable prey in reach (a share `prey_take` of its standing meat) plus the fruit the reach
+/// sets over those days, at least `prey_share` of it from prey and `fruit_share` from fruit.
+/// Carcasses never count. Across the whole world, at least `born_share` of huntable bodies
+/// must have been born here. Interim engineering values, for Wrysk to tune.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadyKnobs {
+    /// Horizontal distance from the landing site, metres, within which food counts as in
+    /// reach. 30: half a minute's walk each way at a colonist's ~1 m/s cruise; from its middle
+    /// it covers most of the 80 m strip and of a 64 m square world.
+    pub reach_m: f64,
+    /// World days (`DayClock::day_s`) of the party's food the reach must hold. 3: "a few days"
+    /// past the provisions.
+    pub days: f64,
+    /// Share of the standing huntable meat in reach (the bodies' organic matter, what a kill
+    /// pools) the party may count on, 0..1. 0.25: a herd hunted out is no food supply, and the
+    /// wildlife's own hunters take their share.
+    pub prey_take: f64,
+    /// Least share of the need that must come from prey, 0..1. 0.5: meat is the staple
+    /// (FOOD-STAPLE), from hunting.
+    pub prey_share: f64,
+    /// Least share of the need that must come from fruit, 0..1. 0.05: fruit is the side food
+    /// (the 10-21 food budget: all of a grown wide world's fruit feeds about 0.6 colonist), but
+    /// a world with no fruit setting near the site is not yet the live world they find.
+    pub fruit_share: f64,
+    /// Least share of all huntable bodies in the world that must have been born here,
+    /// 0..1. An empty herd has share 0; 0 disables this gate. Interim 0.5 (Wrysk, 2026-10-25).
+    pub born_share: f64,
+    /// Spacing of the candidate landing sites the check weighs, metres (a square grid over
+    /// the world's dry land; the best one is where a summon lands). 4: a cost and resolution
+    /// value, not an ecological one.
+    pub site_step_m: f64,
+    /// SUMMON-2: **no landing near a pack**: a candidate site within this horizontal distance,
+    /// metres, of a pack's den or of any pack member (the Veilhound, the one lineage with a
+    /// pack table today) is not a landing site. 10: the Veilhound's `pack.territory_radius_m`
+    /// (a pack's heuristic never paths within that of another pack's den), the pack table's
+    /// own measure of the ground a den holds.
+    pub pack_clear_m: f64,
+    /// SUMMON-2: **what a colonist can hunt**: the least body (structure, organic units) a
+    /// huntable prey has, as a share of the colonist's adult body (`core.body_max`); flying
+    /// lineages never count. 0.1: a body a tenth of a colonist's (a ~1 m humanoid) or more —
+    /// the grazers and the tall browser; the shredders, gnawers, snails, seedporters and a
+    /// young lanternjaw are snacks, not a staple.
+    pub prey_min_body_share: f64,
+}
+
+impl Default for ReadyKnobs {
+    fn default() -> ReadyKnobs {
+        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
+    }
+}
+
+/// One item's worth of stock, per item kind ([`SettlementConfig::units`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ItemUnits {
+    /// Organic units in one fruit portion.
+    pub fruit: f64,
+    /// Organic units in one log.
+    pub wood: f64,
+    /// Cells in one stone.
+    pub stone: f64,
+    /// Organic units in one meat portion.
+    pub meat: f64,
+    /// Organic units in one meal.
+    pub meal: f64,
+    /// Cells in one load of spoil.
+    pub spoil: f64,
+    /// Cubic metres in one water load.
+    pub water: f64,
+}
+
+impl Default for ItemUnits {
+    fn default() -> ItemUnits {
+        ItemUnits { fruit: 0.5, wood: 2.0, stone: 8.0, meat: 1.0, meal: 1.0, spoil: 8.0, water: 0.01 }
+    }
+}
+
+impl Default for SettlementConfig {
+    fn default() -> SettlementConfig {
+        SettlementConfig {
+            edit_period_s: 1.0,
+            // An 8x8x2 dig (128 cells) is the readout's measured shape; 4 chunks bounds how
+            // spread one batch can be (plan §1, §2.1.4).
+            flush_max_cells: 128,
+            flush_max_chunks: 4,
+            occupied_retry_s: 10.0,
+            route_fields_max: 64,
+            work_search_steps: 320,
+            blocked_after_s: 30.0,
+            yield_hold_s: 60.0,
+            reach_m: 0.5,
+            pursue_steps: 8,
+            store_organic: 500.0,
+            store_cells: 320.0,
+            store_m3: 0.4,
+            trip_margin: 2.0,
+            // A walker covers several steps a second; twenty seconds without four is a loop.
+            travel_progress_s: 20.0,
+            travel_progress_steps: 4,
+            travel_shun_s: 120.0,
+            units: ItemUnits::default(),
+            gather: GatherKnobs::default(),
+            sleep: SleepKnobs::default(),
+            dig: DigBuildConfig::default(),
+            wood_meat: WoodMeatConfig::default(),
+            orders: OrderKnobs::default(),
+            landing: LandingKnobs::default(),
+            stations: StationKnobs::default(),
+        }
+    }
+}
+
+impl SettlementConfig {
+    /// [`SettlementConfig::edit_period_s`] in ticks at `tick_hz`, at least one.
+    pub fn edit_period_ticks(&self, tick_hz: u32) -> u64 {
+        ((self.edit_period_s * f64::from(tick_hz)).round().max(1.0)) as u64
+    }
+
+    /// A seconds knob in ticks at `tick_hz` (rounded, not below zero).
+    pub fn ticks(s: f64, tick_hz: u32) -> u64 {
+        (s * f64::from(tick_hz)).round().max(0.0) as u64
+    }
+
+    /// **One carried load** (FOOD-STAPLE-2): the organic units a carrier of `body` organic units
+    /// takes in its hands, `gather.carry_body_fraction` of its body. Every load a colonist picks,
+    /// gathers or cuts off a carcass is this size; the gates that need room for one load read it.
+    pub fn carry_load(&self, body: f64) -> f64 {
+        (self.gather.carry_body_fraction * body).max(0.0)
+    }
+}
+
+/// **The gather job's numbers** (J-GATHER, colony P1 §3 wave 2: fruit from designated stands and
+/// vine faces, and dead wood). FOOD-STAPLE: every one physiological, none in display units.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatherKnobs {
+    /// Work seconds per organic unit of fruit picked, off a stand or a vine face. 20: the old
+    /// pace (10 s a 0.5-unit portion), so a picker is no faster or slower than before.
+    pub fruit_s_per_org: f64,
+    /// Work seconds per organic unit of dead wood gathered off the ground. 10: the old pace
+    /// (20 s a 2-unit log).
+    pub wood_s_per_org: f64,
+    /// A carrier's load (gather, and a butcher's cut: [`SettlementConfig::carry_load`]), organic
+    /// units, as a share of its own body's organic units. 0.2: a
+    /// person carries about a fifth of their mass all day (a 13 kg colonist's 2.6 kg; 58.5 of
+    /// its 292.5).
+    pub carry_body_fraction: f64,
+    /// What a unit of dead wood is worth on the trip's scale, per organic unit, where food counts
+    /// at its eater's yield (`yield_by_food`). 1: its whole organic matter (no gut takes a share;
+    /// the colony burns or builds with all of it).
+    pub wood_yield: f64,
+}
+
+impl Default for GatherKnobs {
+    fn default() -> GatherKnobs {
+        GatherKnobs { fruit_s_per_org: 20.0, wood_s_per_org: 10.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
+    }
+}
+
+/// **When a colonist goes to a shelter to sleep** (J-GATHER, colony P1 §2.5.4: the colony adds
+/// "in the shelter"; the body's own rhythm still decides when it sleeps). Interim.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SleepKnobs {
+    /// An idle colonist with a shelter heads there while its lineage's waking chance
+    /// (`fauna.founders.colonist.rhythm`, at the hour) is below this, and stays until it is not.
+    /// Fraction; 0 never.
+    pub go_below: f64,
+}
+
+impl Default for SleepKnobs {
+    fn default() -> SleepKnobs {
+        SleepKnobs { go_below: 0.6 }
+    }
+}
+
+/// **Orders are offers** (ORDERS-SIM-A; Wrysk, 2026-10-22: "agree with 6 completely", "lets start
+/// with A", `design/colony-orders-brainstorm-2026-10-22.md` "Combined model"). Every designation
+/// carries a few **priority dots**, normal by default; a colonist weighs an offer against its
+/// danger, hunger and tiredness, and more dots raise what it accepts. A drone lays each new
+/// order: it opens when the drone arrives. Interim engineering values, Wrysk's to tune.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrderKnobs {
+    /// How many dot levels an offer has: dots run 1..=levels.
+    pub levels: u8,
+    /// The dots a new order gets unless the player sets them ("normal"), within 1..=levels.
+    pub normal: u8,
+    /// What one dot above normal adds to each allowance below (one below takes it off), in the
+    /// burdens' 0..1 scale.
+    pub allow_per_dot: f64,
+    /// The danger a colonist accepts at normal dots, 0..1: its fear reading (alert ½, fleeing 1)
+    /// or the nearness of a threat it senses to the work (1 on it, 0 at `danger_radius_m`). ½:
+    /// an alert body still takes normal work; one that knows a threat within half the radius of
+    /// the work does not. The bold accept more, the shy less (their lineage's temperament
+    /// amplitude on `bold`).
+    pub danger_allow: f64,
+    /// The hunger a colonist accepts at normal dots, 0..1 (its gut and reserve's reading, at
+    /// least ½ with its eating latch on). ¾: only a body whose reserve has run well down turns
+    /// a normal order away.
+    pub hunger_allow: f64,
+    /// The tiredness a colonist accepts at normal dots, 0..1 (1 while its lineage's rhythm says
+    /// its hour to rest is near, the sleep job's own test). 1: a normal order is taken at any
+    /// hour, as before offers; below normal a tired colonist declines.
+    pub tired_allow: f64,
+    /// How near the work a threat the colonist senses counts as danger, metres (0: threats near
+    /// the work never count). 16: the colonist's day sight, the scavenge radius.
+    pub danger_radius_m: f64,
+    /// **FLEE-SITE**: how long a colonist remembers a place it fled from, seconds (0: no
+    /// memory). Its danger there is the nearness to the work of the point it fled (1 on it, 0
+    /// at `danger_radius_m`, as a threat it senses) times the memory's freshness, which fades
+    /// from 1 when the flight ends to 0 after this long. 300 (5 sim-minutes): in the 2026-10-22
+    /// live capture the pack held its butcher sites for the whole 9 minutes and the same site
+    /// was fled again 29–111 s later; at normal dots (`danger_allow` ½) the place itself stays
+    /// refused for the first half of the memory (150 s), longer than those returns, and the
+    /// memory is gone within the capture's span, so a site the pack leaves is worked again.
+    pub fled_memory_s: f64,
+    /// A drone's straight-line speed from the colony's first store to a new order, m/s; the
+    /// order opens when it arrives (0 or below: no flight time, orders open at once).
+    pub drone_speed_mps: f64,
+}
+
+impl Default for OrderKnobs {
+    fn default() -> OrderKnobs {
+        OrderKnobs { levels: 5, normal: 3, allow_per_dot: 0.25, danger_allow: 0.5, hunger_allow: 0.75, tired_allow: 1.0, danger_radius_m: 16.0, fled_memory_s: 300.0, drone_speed_mps: 5.0 }
+    }
+}
+
+impl OrderKnobs {
+    /// `dots` held to 1..=levels.
+    pub fn dots(&self, dots: u8) -> u8 {
+        dots.clamp(1, self.levels.max(1))
+    }
+
+    /// The normal dots, held to 1..=levels.
+    pub fn normal_dots(&self) -> u8 {
+        self.dots(self.normal)
+    }
+
+    /// An allowance of `base` at normal dots, at `dots`: `base + allow_per_dot × (dots − normal)`.
+    pub fn allowance(&self, base: f64, dots: u8) -> f64 {
+        base + self.allow_per_dot * (f64::from(self.dots(dots)) - f64::from(self.normal_dots()))
+    }
+}

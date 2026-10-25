@@ -50,6 +50,14 @@ pub enum Phase {
     ExchangeHeads,
     ExchangeOffers,
     ExchangeApply,
+    /// The live exchange's parts (`water::exchange_run`), inside `Exchange`: the spring's
+    /// share of the substep, the virtual pipes, the local rule, the sleep update and the
+    /// sleeping pools' share.
+    ExchangeSpring,
+    ExchangePipes,
+    ExchangeRule,
+    ExchangeSleep,
+    ExchangeShare,
     Drain,
     WaterTable,
     Spring,
@@ -121,7 +129,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub const ALL: [Phase; 60] = [
+    pub const ALL: [Phase; 65] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -139,6 +147,11 @@ impl Phase {
         Phase::ExchangeHeads,
         Phase::ExchangeOffers,
         Phase::ExchangeApply,
+        Phase::ExchangeSpring,
+        Phase::ExchangePipes,
+        Phase::ExchangeRule,
+        Phase::ExchangeSleep,
+        Phase::ExchangeShare,
         Phase::Drain,
         Phase::WaterTable,
         Phase::Spring,
@@ -221,6 +234,11 @@ impl Phase {
             Phase::ExchangeHeads => "      head passes (part of exchange)",
             Phase::ExchangeOffers => "      proposals (part of exchange)",
             Phase::ExchangeApply => "      accept and apply (part of exchange)",
+            Phase::ExchangeSpring => "      spring share (part of exchange)",
+            Phase::ExchangePipes => "      virtual pipes (part of exchange)",
+            Phase::ExchangeRule => "      local rule (part of exchange)",
+            Phase::ExchangeSleep => "      sleep update (part of exchange)",
+            Phase::ExchangeShare => "      pool share (part of exchange)",
             Phase::Drain => "  drain",
             Phase::WaterTable => "  water_table",
             Phase::Spring => "  spring",
@@ -1251,8 +1269,9 @@ mod tests {
     use super::census::{self, Tag};
     use crate::{Command, Config, Material, World, water};
 
-    /// A bedrock floor, a soil cell, a two-cell column of water beside a dry cell and a
-    /// film on the soil, under evaporation: every kind of change the census attributes.
+    /// A bedrock floor, a soil cell, a two-cell column of water beside a dry cell, a drop over
+    /// dry air and a film on the soil, under evaporation: every kind of change the census
+    /// attributes.
     fn pond() -> World {
         let mut w = World::empty(Config {
             width: 4,
@@ -1269,7 +1288,9 @@ mod tests {
             z: 0,
             material: Material::Soil,
         });
-        for (x, y, volume_m3) in [(0, 1, 1.0), (0, 2, 0.5), (3, 2, 1e-6)] {
+        // The drop at (2, 3) falls through dry air: the pipes keep the full column at x 0 from
+        // making room under its top cell within three ticks, so the column alone shows no fall.
+        for (x, y, volume_m3) in [(0, 1, 1.0), (0, 2, 0.5), (2, 3, 0.25), (3, 2, 1e-6)] {
             w.apply(Command::AddWater {
                 x,
                 y,
@@ -1314,3 +1335,6 @@ mod tests {
         assert_eq!(census::totals().substeps, 12);
     }
 }
+
+/// The founding wall trace, which also builds without this feature.
+pub use crate::founding_profile as founding;

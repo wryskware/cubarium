@@ -142,6 +142,7 @@ class Launcher:
         lines = ["for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
                  f"  a=$({self.alive_check('$u', '$d')})",
+                 '  if [ -f "$d/gpu-failure.json" ]; then echo "$u GPUFAIL $(tr -d "\\n" < "$d/gpu-failure.json")"; continue; fi',
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
                  '  echo "$a"',
                  "done"]
@@ -152,9 +153,12 @@ class Launcher:
         for line in done.stdout.splitlines():
             unit, _, rest = line.partition(" ")
             word, _, payload = rest.partition(" ")
-            if word == "RC":
+            if word in ("RC", "GPUFAIL"):
                 try:
-                    result[unit] = (json.loads(payload), False)
+                    rc = json.loads(payload)
+                    if word == "GPUFAIL":
+                        rc = dict(rc=1, gpu_failure=rc["reason"])
+                    result[unit] = (rc, False)
                 except ValueError:
                     result[unit] = (None, True)
             elif word != "UNKNOWN":
@@ -189,6 +193,22 @@ class SystemdLauncher(Launcher):
                            f"systemctl --user stop {q}.service 2>/dev/null; "
                            f"systemctl --user reset-failed {q}.service 2>/dev/null; true\n")
 
+    def kill(self, entries, grace_s=10):
+        """Stop now (a GPU fault, labkit/gpuguard.py): thaw, SIGTERM every process of each unit, wait up
+        to `grace_s` for them all to go, then SIGKILL what is left. Never `systemctl stop`, which waits
+        the unit's whole TimeoutStopSec."""
+        if not entries:
+            return
+        units = " ".join(shlex.quote(f"{unit}.service") for unit, _ in entries)
+        tries = max(1, int(float(grace_s) / 0.5))
+        self.transport.run(
+            f'for u in {units}; do systemctl --user thaw "$u" 2>/dev/null; '
+            f'systemctl --user kill --signal=SIGTERM "$u" 2>/dev/null; done; '
+            f'for i in $(seq {tries}); do alive=0; for u in {units}; do '
+            f'systemctl --user is-active --quiet "$u" && alive=1; done; [ $alive = 0 ] && break; sleep 0.5; done; '
+            f'for u in {units}; do systemctl --user kill --signal=SIGKILL "$u" 2>/dev/null; '
+            f'systemctl --user stop --no-block "$u" 2>/dev/null; done; true\n', timeout=float(grace_s) + 30)
+
     def freeze(self, entries):
         """cgroup v2 freezer through systemd. entries: [(unit, lab_dir)] -> {unit: frozen now}."""
         return self._freezer(entries, "freeze")
@@ -196,6 +216,27 @@ class SystemdLauncher(Launcher):
     def thaw(self, entries):
         """-> {unit: nothing of it is frozen any more} (a unit that is gone counts as thawed)."""
         return self._freezer(entries, "thaw")
+
+    def freezer_states(self, entries):
+        """Read-only: {unit: (FreezerState, ActiveState)}, e.g. ("frozen", "active") for a unit
+        frozen from outside with `systemctl --user freeze`. A unit systemd does not know is absent."""
+        if not entries:
+            return {}
+        lines = []
+        for unit, _ in entries:
+            q = shlex.quote(f"{unit}.service")
+            lines.append(f"s=$(systemctl --user show -p FreezerState --value {q} 2>/dev/null); "
+                         f"a=$(systemctl --user show -p ActiveState --value {q} 2>/dev/null); "
+                         f'echo {shlex.quote(unit)} "${{s:-none}}" "${{a:-none}}"')
+        done = self.transport.run("\n".join(lines) + "\n", timeout=60)
+        if done.returncode:
+            raise RuntimeError(f"freezer states failed: {done.stderr.strip()[-300:]}")
+        result = {}
+        for line in done.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] != "none" and parts[2] not in ("none", "inactive"):
+                result[parts[0]] = (parts[1], parts[2])
+        return result
 
     def _freezer(self, entries, verb):
         if not entries:
@@ -254,6 +295,11 @@ class SetsidLauncher(Launcher):
             'for i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null || break; sleep 0.5; done; '
             '[ -n "$c" ] && kill -KILL -- -"$c" 2>/dev/null; [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; true\n')
 
+
+    def kill(self, entries, grace_s=10):
+        """Stop now: `stop` already sends SIGTERM, waits 5 s, then SIGKILLs the session."""
+        for unit, lab_dir in entries:
+            self.stop(unit, lab_dir)
 
     def freeze(self, entries):
         """SIGSTOP the child's whole session (taskwrap starts it with start_new_session, so the

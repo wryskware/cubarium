@@ -24,6 +24,49 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::Value;
 
+/// Free-camera water response, `[water.weather]`. Presentation only, never saved state.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterWeatherConfig {
+    /// Calm breakpoint, units of a dry breeze packet's full peak.
+    pub wind_calm: f32,
+    /// Lake breakpoint, dry packet peaks; strictly above calm.
+    pub wind_lake: f32,
+    /// Lively breakpoint, dry packet peaks; strictly above lake. Clamp beyond it.
+    pub wind_lively: f32,
+    /// Gain on plant breeze strength, including flutter and weather gains.
+    pub wind_gain: f32,
+    /// Wind exponential response time, frame-clock seconds.
+    pub wind_ease_s: f32,
+    /// Falling rain exponential response time, frame-clock seconds.
+    pub rain_ease_s: f32,
+    /// Added fractional ripple slope at full falling rain (rings' density, 0..1).
+    pub rain_roughness: f32,
+    /// Multiplier on existing rain rings; their density follows falling rain.
+    pub ring_gain: f32,
+}
+
+impl Default for WaterWeatherConfig {
+    fn default() -> Self {
+        Self { wind_calm: 0.0, wind_lake: 0.5, wind_lively: 1.0, wind_gain: 1.0,
+            wind_ease_s: 1.5, rain_ease_s: 2.0, rain_roughness: 0.35, ring_gain: 1.0 }
+    }
+}
+
+pub fn water_weather() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("water", vec![
+        Row::new("water.weather.wind_calm", "dry peak", Range::nonneg(), "calm anchor breeze strength"),
+        Row::new("water.weather.wind_lake", "dry peak", Range::positive(), "lake anchor breeze strength"),
+        Row::new("water.weather.wind_lively", "dry peak", Range::positive(), "lively anchor breeze strength; clamp above this"),
+        Row::new("water.weather.wind_gain", "factor", Range::nonneg(), "gain on actual plant breeze strength"),
+        Row::new("water.weather.wind_ease_s", "s", Range::positive(), "wind response time on the frame clock"),
+        Row::new("water.weather.rain_ease_s", "s", Range::positive(), "falling rain response time on the frame clock"),
+        Row::new("water.weather.rain_roughness", "fraction", Range::nonneg(), "extra slope at full rain-ring density"),
+        Row::new("water.weather.ring_gain", "factor", Range::nonneg(), "rain ring strength; density follows rainfall"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -673,6 +716,14 @@ impl Registry {
             let value = lookup(&tree, &rel).map(|v| v.to_string()).unwrap_or_default();
             out.push(DumpLine { path, value, row });
         }
+        // A **mode** row (a choice, not a number: `world.founding.water_preroll`) names a
+        // string or boolean leaf; it is listed with its value when the config writes one.
+        for row in self.rows.iter().filter(|r| !r.path.contains('*')) {
+            let Ok(rel) = self.relative(&row.path) else { continue };
+            if let Some(v @ (Value::String(_) | Value::Boolean(_))) = lookup(&tree, &rel) {
+                out.push(DumpLine { path: row.path.clone(), value: v.to_string(), row: row.clone() });
+            }
+        }
         Ok(out)
     }
 
@@ -828,4 +879,355 @@ pub fn world() -> &'static Registry {
         Registry::new("world", crate::world_rows::rows(), Vec::new(), Vec::new())
             .with_whole(vec!["world.landform".into()])
     })
+}
+
+/// Presentation distance-haze defaults, shared by the app and the generated registry dump.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorusHazeConfig {
+    /// Clear horizontal distance from the camera eye, in larger world-widths; haze starts at zero here.
+    pub torus_haze_start_worlds: f32,
+    /// Width of the fade, in larger world-widths (positive).
+    pub torus_haze_ramp_worlds: f32,
+    /// Fade exponent: 1 is linear, 2 is quadratic (positive).
+    pub torus_haze_curve: f32,
+    /// Enable torus distance haze; off also disables the old base haze.
+    pub torus_haze_enabled: bool,
+}
+
+impl Default for TorusHazeConfig {
+    fn default() -> Self {
+        Self {
+            torus_haze_start_worlds: 1.25,
+            torus_haze_ramp_worlds: 1.0,
+            torus_haze_curve: 2.0,
+            torus_haze_enabled: true,
+        }
+    }
+}
+
+/// The presentation knobs in `[light]` added for torus distance haze.
+pub fn torus_haze() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.torus_haze_start_worlds", "larger world-widths", Range::nonneg(),
+            "torus: clear ground distance from camera eye before haze starts at zero; rings unchanged"),
+        Row::new("light.torus_haze_ramp_worlds", "larger world-widths", Range::positive(),
+            "torus: fade reaches full at start plus ramp; lap cull shares this limit"),
+        Row::new("light.torus_haze_curve", "exponent", Range::positive(),
+            "torus: fade exponent; 1 is linear, 2 is quadratic; rings unchanged"),
+        Row::new("light.torus_haze_enabled", "bool", Range::fraction(),
+            "enable torus distance haze; false disables all torus haze; rings unchanged"),
+    ], Vec::new(), Vec::new()))
+}
+
+/// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
+/// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FineDetail {
+    /// [`FineConfig::normal_px`] at 1080 (4 px: 8 px at 4K).
+    #[default]
+    Normal,
+    /// [`FineConfig::fine_px`] at 1080 (2 px: 4 px at 4K).
+    Fine,
+}
+
+impl FineDetail {
+    pub fn name(self) -> &'static str {
+        match self {
+            FineDetail::Normal => "normal",
+            FineDetail::Fine => "fine",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<FineDetail> {
+        match name {
+            "normal" => Some(FineDetail::Normal),
+            "fine" => Some(FineDetail::Fine),
+            _ => None,
+        }
+    }
+}
+
+/// How a rigged fine animal is drawn from its posed skeleton.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FineAnimalDraw {
+    /// Bending voxels: the rest model's voxels moved by their bones' blend (FINE-RIG Arm SKIN).
+    #[default]
+    Skin,
+    /// The skinned mesh voxelised every frame (FINE-RIG Arm LIVE).
+    Live,
+}
+
+impl FineAnimalDraw {
+    pub fn name(self) -> &'static str {
+        match self {
+            FineAnimalDraw::Skin => "skin",
+            FineAnimalDraw::Live => "live",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<FineAnimalDraw> {
+        match name {
+            "skin" => Some(FineAnimalDraw::Skin),
+            "live" => Some(FineAnimalDraw::Live),
+            _ => None,
+        }
+    }
+}
+
+/// The frame height the detail's pixels are counted at.
+pub const FINE_REFERENCE_ROWS: f32 = 1080.0;
+
+/// Opt-in presentation trial; defaults shared with the viewer and registry dump.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FineConfig {
+    /// Draw fine model level chains in the free camera.
+    pub enabled: bool,
+    /// Which of the two sizes below a fine voxel takes on screen.
+    pub detail: FineDetail,
+    /// `normal` detail: screen pixels a fine voxel covers at its instance's anchor, in a frame
+    /// 1080 rows high (scaled with the frame's height: twice this at 4K).
+    pub normal_px: f32,
+    /// `fine` detail: the same, smaller.
+    pub fine_px: f32,
+    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    pub models_dir: std::path::PathBuf,
+    /// The frondgrazer's rig (a FRIG1 folder: `cubarium_gpu::frig`); empty: its static model.
+    pub rig_dir: std::path::PathBuf,
+    /// Fine voxels a world voxel along an edge at the rig's finest level (a power of two).
+    pub rig_per_world: u32,
+    /// How a rigged animal is drawn from its pose.
+    pub animal_draw: FineAnimalDraw,
+    /// Seconds a rigged animal's change of clip (rest, walk, graze) cross-fades over.
+    pub clip_fade_s: f64,
+    /// Body lengths a second of drawn ground speed above which a rigged animal walks.
+    pub walk_min_bl_s: f64,
+    /// Seconds the drawn ground speed is smoothed over before walking is decided.
+    pub speed_smooth_s: f64,
+}
+impl Default for FineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            detail: FineDetail::Normal,
+            normal_px: 4.0,
+            fine_px: 2.0,
+            models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            rig_dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(),
+            rig_per_world: 32,
+            animal_draw: FineAnimalDraw::Skin,
+            clip_fade_s: 0.3,
+            walk_min_bl_s: 0.05,
+            speed_smooth_s: 0.25,
+        }
+    }
+}
+
+impl FineConfig {
+    /// The detail's pixels at 1080 rows.
+    pub fn reference_px(&self) -> f32 {
+        match self.detail {
+            FineDetail::Normal => self.normal_px,
+            FineDetail::Fine => self.fine_px,
+        }
+    }
+
+    /// Screen pixels a fine voxel covers in a frame `rows` high: the detail's, scaled from
+    /// 1080 rows.
+    pub fn target_px(&self, rows: u32) -> f32 {
+        self.reference_px() * rows.max(1) as f32 / FINE_REFERENCE_ROWS
+    }
+}
+
+/// The presentation knobs in `[render.fine]`.
+pub fn fine_render() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.fine.enabled", "bool", Range::fraction(), "draw the fine model trial in the free camera"),
+        Row::new("render.fine.detail", "mode (normal, fine)", Range::any(), "which on-screen fine voxel size: normal_px or fine_px"),
+        Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "the rigged model's finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
+        Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
+        Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
+        Row::new("render.fine.speed_smooth_s", "s", Range::positive(), "the drawn ground speed's smoothing time before walking is decided"),
+    ], Vec::new(), Vec::new()))
+}
+
+#[cfg(test)]
+mod fine_detail_tests {
+    use super::*;
+
+    #[test]
+    fn the_detail_scales_its_1080_pixels_with_the_frame_height() {
+        // Hand-picked sizes, not the defaults: a fine voxel of 3 px at 1080 is 4 px at 1440
+        // and 6 px at 2160; the other detail's 5 px likewise.
+        let normal = FineConfig { detail: FineDetail::Normal, normal_px: 3.0, fine_px: 5.0, ..FineConfig::default() };
+        let fine = FineConfig { detail: FineDetail::Fine, ..normal.clone() };
+        for (rows, a, b) in [(1080, 3.0, 5.0), (1440, 4.0, 20.0 / 3.0), (2160, 6.0, 10.0)] {
+            assert!((normal.target_px(rows) - a).abs() < 1e-5, "{rows}: {}", normal.target_px(rows));
+            assert!((fine.target_px(rows) - b).abs() < 1e-5, "{rows}: {}", fine.target_px(rows));
+        }
+    }
+
+    #[test]
+    fn the_fine_knobs_read_by_name_and_dump() {
+        let doc = "detail = \"fine\"\nanimal_draw = \"live\"".parse::<toml::Table>().unwrap();
+        let cfg: FineConfig = from_value(Value::Table(doc)).unwrap();
+        assert_eq!((cfg.detail, cfg.animal_draw), (FineDetail::Fine, FineAnimalDraw::Live));
+        let wrapped = std::collections::BTreeMap::from([("fine", cfg)]);
+        let table = fine_render();
+        table.check(&wrapped).unwrap();
+        let dump = table.dump(&wrapped).unwrap();
+        assert!(dump.iter().any(|d| d.path == "render.fine.detail" && d.value == "\"fine\""), "{:?}", dump.iter().map(|d| (&d.path, &d.value)).collect::<Vec<_>>());
+        assert_eq!(FineDetail::from_name(FineDetail::Fine.name()), Some(FineDetail::Fine));
+    }
+}
+
+/// Pitch-aware free-camera limits, shared by the app and parameter dump.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorusZoomConfig {
+    /// Pitch in degrees through which the original maximum reach is kept.
+    pub torus_zoom_low_pitch_deg: f32,
+    /// Pitch in degrees at which the ground-frame limit is fully applied.
+    pub torus_zoom_steep_pitch_deg: f32,
+    /// Fraction of the haze-start radius available to the frame's ground corners.
+    pub torus_zoom_haze_fraction: f32,
+}
+
+impl Default for TorusZoomConfig {
+    fn default() -> Self {
+        Self {
+            torus_zoom_low_pitch_deg: 35.0,
+            torus_zoom_steep_pitch_deg: 75.0,
+            torus_zoom_haze_fraction: 0.9,
+        }
+    }
+}
+
+/// `[light]` free-camera controls; the renderer is unchanged for rings.
+pub fn torus_zoom() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.torus_zoom_low_pitch_deg", "degrees", Range::closed(5.0, 90.0).open_hi(),
+            "torus: keep original maximum zoom through this pitch"),
+        Row::new("light.torus_zoom_steep_pitch_deg", "degrees", Range::closed(5.0, 90.0),
+            "torus: fully apply the ground-corner zoom cap at this pitch; greater than low pitch"),
+        Row::new("light.torus_zoom_haze_fraction", "fraction", Range { lo: 0.0, hi: 1.0, lo_open: true, hi_open: false },
+            "torus: fraction of haze-start radius available to steep-view ground corners"),
+    ], Vec::new(), Vec::new()))
+}
+
+/// Free-camera far-zoom shade cap knobs, stored under `[light]` in the desktop config.
+///
+/// Both thresholds are measured in 1080p reference pixels and scaled by `render_height / 1080.0`
+/// so a 4K pixel (half the angle of a 1080p pixel) uses 2× the raw pixel threshold.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShadeCapConfig {
+    /// Face-texel span in 1080p pixels under which the extra pass caps shaded texels per pixel (`0` off).
+    pub shade_cap_under_px: f32,
+    /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
+    pub shade_cap_plants_under_px: f32,
+}
+
+impl Default for ShadeCapConfig {
+    fn default() -> Self {
+        Self {
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.0,
+        }
+    }
+}
+
+/// `[light]` free-camera far-zoom shade cap controls (in 1080p reference pixels).
+pub fn shade_cap() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.shade_cap_under_px", "1080p px", Range::nonneg(),
+            "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
+            "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+    ], Vec::new(), Vec::new()))
+}
+
+#[cfg(test)]
+mod torus_haze_tests {
+    use super::*;
+
+    #[test]
+    fn torus_haze_knobs_round_trip_and_dump_including_off() {
+        let cfg = TorusHazeConfig { torus_haze_start_worlds: 0.8, torus_haze_ramp_worlds: 0.4, torus_haze_curve: 1.0, torus_haze_enabled: false };
+        let value = to_value(&cfg).unwrap();
+        let copy: TorusHazeConfig = from_value(value).unwrap();
+        assert_eq!(copy.torus_haze_start_worlds, cfg.torus_haze_start_worlds);
+        assert_eq!(copy.torus_haze_ramp_worlds, cfg.torus_haze_ramp_worlds);
+        assert_eq!(copy.torus_haze_curve, cfg.torus_haze_curve);
+        assert!(!copy.torus_haze_enabled);
+        let table = torus_haze();
+        table.check(&copy).unwrap();
+        let dump = table.dump(&copy).unwrap();
+        assert_eq!(dump.len(), 4);
+        assert!(dump.iter().any(|d| d.path == "light.torus_haze_enabled" && d.value == "false"));
+        assert!(table.check(&TorusHazeConfig { torus_haze_ramp_worlds: 0.0, ..copy }).is_err());
+        for curve in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(table.check(&TorusHazeConfig { torus_haze_curve: curve, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod torus_zoom_tests {
+    use super::*;
+
+    #[test]
+    fn torus_zoom_knobs_round_trip_and_validate_ranges() {
+        let cfg = TorusZoomConfig {
+            torus_zoom_low_pitch_deg: 24.0,
+            torus_zoom_steep_pitch_deg: 82.0,
+            torus_zoom_haze_fraction: 0.8,
+        };
+        let value = to_value(&cfg).unwrap();
+        let copy: TorusZoomConfig = from_value(value).unwrap();
+        assert_eq!(copy.torus_zoom_low_pitch_deg, cfg.torus_zoom_low_pitch_deg);
+        assert_eq!(copy.torus_zoom_steep_pitch_deg, cfg.torus_zoom_steep_pitch_deg);
+        assert_eq!(copy.torus_zoom_haze_fraction, cfg.torus_zoom_haze_fraction);
+        let table = torus_zoom();
+        table.check(&copy).unwrap();
+        assert_eq!(table.dump(&copy).unwrap().len(), 3);
+        for fraction in [0.0, -0.1, 1.1, f32::NAN] {
+            assert!(table.check(&TorusZoomConfig { torus_zoom_haze_fraction: fraction, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod shade_cap_tests {
+    use super::*;
+
+    #[test]
+    fn shade_cap_knobs_round_trip_and_validate_ranges() {
+        let cfg = ShadeCapConfig {
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.5,
+        };
+        let value = to_value(&cfg).unwrap();
+        let copy: ShadeCapConfig = from_value(value).unwrap();
+        assert_eq!(copy.shade_cap_under_px, cfg.shade_cap_under_px);
+        assert_eq!(copy.shade_cap_plants_under_px, cfg.shade_cap_plants_under_px);
+        let table = shade_cap();
+        table.check(&copy).unwrap();
+        let dump = table.dump(&copy).unwrap();
+        assert_eq!(dump.len(), 2);
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
+        for bad in [-0.1, f32::NAN, f32::INFINITY] {
+            assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
+            assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
+        }
+    }
 }

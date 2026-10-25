@@ -361,34 +361,62 @@ pub fn in_size_window(hunter: &FounderPhysiology, hunter_body: f64, prey: &Found
     hunter.active_hunter().is_some_and(|h| size <= h.prey_max_ratio * hunter.size(hunter_body))
 }
 
-/// **A lifespan draw's survival** at age `age_s` (`draw_lifespan_ticks`, `lib.rs:2210-2233`):
-/// the span is uniform on `[min, min + span] × median`; an arriving founder's remaining
-/// span is that times a uniform `[arriving_share_min, 1)`. The share of a cohort still alive.
+/// **A lifespan draw's survival** at age `age_s` (`draw_lifespan_ticks`, LIFESPAN-SPREAD): the
+/// share of a cohort still alive.
+///
+/// - A newborn's lifespan is a Weibull of shape `lifespan_shape` and median 1 (in medians),
+///   truncated to `[lifespan_draw_min ≤ 1, lifespan_draw_max ≥ 1]` with each half of the
+///   probability kept whole: `S = 1 − ½ (F − F(lo)) / (½ − F(lo))` below the median,
+///   `½ (F(hi) − F) / (F(hi) − ½)` above it.
+/// - An arriving founder's remaining span is `(L − m) · U`, `L` length-biased by `L − m`
+///   (`m = arriving_age_min`), so `S(t) = E[(L − m − t)⁺] / E[(L − m)⁺]` over the newborn law,
+///   integrated on 512 quantile midpoints.
 pub fn lifespan_survival(life: &cubarium_voxel_fauna::LifeConfig, median_s: f64, age_s: f64, arriving: bool) -> f64 {
     if !(median_s > 0.0) {
         return 1.0;
     }
-    let lo = life.lifespan_draw_min * median_s;
-    let hi = (life.lifespan_draw_min + life.lifespan_draw_span) * median_s;
-    let uni = |t: f64, lo: f64, hi: f64| -> f64 {
-        if t <= lo {
+    let k = life.lifespan_shape;
+    let lo = if life.lifespan_draw_min.is_finite() { life.lifespan_draw_min.clamp(0.0, 1.0) } else { 0.0 };
+    let hi = if life.lifespan_draw_max.is_finite() { life.lifespan_draw_max.max(1.0) } else { 1.0 };
+    let shaped = k.is_finite() && k > 0.0;
+    let ln2 = std::f64::consts::LN_2;
+    let cdf = |x: f64| 1.0 - (-ln2 * x.powf(k)).exp();
+    let (flo, fhi) = (cdf(lo), cdf(hi));
+    // Newborn survival at `x` medians.
+    let newborn = |x: f64| -> f64 {
+        if !shaped {
+            return if x < 1.0 { 1.0 } else { 0.0 };
+        }
+        if x <= lo {
             1.0
-        } else if t >= hi {
+        } else if x >= hi {
             0.0
+        } else if x <= 1.0 {
+            1.0 - 0.5 * (cdf(x) - flo) / (0.5 - flo).max(1e-300)
         } else {
-            (hi - t) / (hi - lo)
+            0.5 * (fhi - cdf(x)) / (fhi - 0.5).max(1e-300)
         }
     };
+    let x = age_s / median_s;
     if !arriving {
-        return uni(age_s, lo, hi);
+        return newborn(x);
     }
-    // Remaining span L·U with L ~ U[lo, hi], U ~ U[a, 1): integrate over U (64 points).
-    let a = life.arriving_share_min.clamp(0.0, 1.0);
-    let n = 64;
-    let mut s = 0.0;
-    for k in 0..n {
-        let u = a + (1.0 - a) * (k as f64 + 0.5) / n as f64;
-        s += uni(age_s, lo * u, hi * u);
+    // The newborn law's quantile: invert each half's linear map, then the Weibull.
+    let quantile = |q: f64| -> f64 {
+        if !shaped {
+            return 1.0;
+        }
+        let p = if q < 0.5 { flo + (0.5 - flo) * q / 0.5 } else { 0.5 + (fhi - 0.5) * (q - 0.5) / 0.5 };
+        let v = (-(1.0 - p).ln() / ln2).powf(1.0 / k);
+        if v.is_nan() { 1.0 } else { v.clamp(lo, hi) }
+    };
+    let m = life.arriving_age_min.max(0.0);
+    let n = 512;
+    let (mut num, mut den) = (0.0, 0.0);
+    for i in 0..n {
+        let l = quantile((i as f64 + 0.5) / n as f64);
+        num += (l - m - x).max(0.0);
+        den += (l - m).max(0.0);
     }
-    s / n as f64
+    if den > 0.0 { num / den } else if x <= 0.0 { 1.0 } else { 0.0 }
 }

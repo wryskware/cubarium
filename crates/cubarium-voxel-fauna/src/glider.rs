@@ -107,12 +107,20 @@ fn floor_at(view: &VoxelView<'_>, x: f64, z: f64, y_m: f64) -> Option<(f64, Site
 /// climbing the stem a fruiting crown cell within its radius plus its mouth reach of its
 /// middle. A vine face in fruit is reached from anywhere within that reach (the beads hang
 /// on the wall down to its foot). `(the source, its stock)`.
+///
+/// **COLONIST-BODY: a walker's hands.** A body with no glider table whose diet holds fruit (the
+/// colonist) reaches any stand's fruiting crown cell, as a vine face, within the same reach
+/// of its middle: it picks from the ground what a glider climbs to.
 pub(crate) fn glider_fruit_in_reach(
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
     a: &Animal,
     phys: &crate::FounderPhysiology,
 ) -> Option<(Bloom, f64)> {
+    if hand_picker(phys) {
+        let (p, reach) = fruit_mouth(a, phys);
+        return flight::fruit_in_reach(view, fv, p, reach, Some(None));
+    }
     let held = match (a.mobility.mode, a.mobility.perch) {
         (
             MobilityMode::Perched | MobilityMode::Climb,
@@ -134,6 +142,35 @@ pub(crate) fn glider_fruit_in_reach(
     flight::fruit_in_reach(view, fv, p, reach, held.map(Some))
 }
 
+/// **COLONIST-BODY: a walker that picks fruit by hand**: no glider table, fruit in its eating
+/// diet. Its bite is [`hand_fruit_feed`] from the walker's own act.
+pub(crate) fn hand_picker(phys: &crate::FounderPhysiology) -> bool {
+    phys.glider.is_none() && phys.flight.is_none() && phys.eating_diet().eats(Food::Fruit)
+}
+
+/// **COLONIST-BODY: a hand picker's fruit bite** (the walker's act, [`super::founder_feed`]):
+/// the fruit in its hands' reach ([`glider_fruit_in_reach`]), bitten as a glider bites it
+/// ([`glider_fruit_bite`]: the gut's bite at fruit's yield, booked eaten, any seeds by the
+/// lineage's gut seed table). Only while the eating latch is on; `false` with no fruit in
+/// reach or no room for a bite.
+pub(super) fn hand_fruit_feed(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    effort: f64,
+) -> bool {
+    if !fauna.animals[i].eating || !hand_picker(phys) {
+        return false;
+    }
+    let Some((source, stock)) = glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], phys) else {
+        return false;
+    };
+    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, source, stock)
+}
+
 /// The mouth's point and reach for fruit: the body's middle, and its radius plus its mouth
 /// reach (VINE-C: every fruiting vine face within it is one patch).
 fn fruit_mouth(a: &Animal, phys: &crate::FounderPhysiology) -> ((f64, f64, f64), f64) {
@@ -148,9 +185,9 @@ fn fruit_mouth(a: &Animal, phys: &crate::FounderPhysiology) -> ((f64, f64, f64),
 fn stem_touched(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Shape, glider: &Glider) -> Option<Site> {
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let (fx, fz) = a.pose.forward();
-    let (cx, cz) = a.pose.column(v, c.depth)?;
+    let (cx, cz) = a.pose.column_in(v, c.wrap())?;
     let mut best: Option<(f64, Site)> = None;
     let mut consider = |stand: &cubarium_voxel_flora::Stand| {
         if stand.site.y.abs_diff(a.site.y) > 1 || !climbable(fv, stand, glider) {
@@ -162,7 +199,7 @@ fn stem_touched(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Sha
         let reach = (shape.r + 0.5 * v).max(low.radius_m);
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
         let d = (dx * dx + dz * dz).sqrt();
         if d > reach || dx * fx + dz * fz < -EPS {
             return;
@@ -194,7 +231,7 @@ fn vine_ahead(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Shape
     }
     let c = view.config;
     let v = c.voxel_m;
-    let (cx, cz) = a.pose.column(v, c.depth)?;
+    let (cx, cz) = a.pose.column_in(v, c.wrap())?;
     let (dir, _) = axis_of(a.pose.heading_rad);
     let face_dir = match dir {
         (1, 0) => FaceDir::NegX,
@@ -208,17 +245,17 @@ fn vine_ahead(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Shape
     let columns = ((shape.r + PRESSED_M) / v).ceil() as i64 + 1;
     for step in 1..=columns {
         let (wx, wz) = (cx + step * dir.0, i64::from(cz) + step * dir.1);
-        if wz < 0 || wz >= i64::from(c.depth) { continue; }
+        let Some(canonical_z) = c.wrap().z(wz) else { continue; };
         let plane = if dir.0 > 0 { wx as f64 * v } else if dir.0 < 0 { (wx + 1) as f64 * v }
             else if dir.1 > 0 { wz as f64 * v } else { (wz + 1) as f64 * v };
         let along = if dir.0 != 0 { a.pose.x } else { a.pose.z };
         if (plane - along).abs() > shape.r + PRESSED_M { continue; }
         let wx = wx.rem_euclid(i64::from(c.width));
         if let Some(face) = (lo..=hi).find_map(|y| {
-            if y < 0 || y >= i64::from(c.height) || !view.is_solid(wx, y as u32, wz as u32) {
+            if y < 0 || y >= i64::from(c.height) || !view.is_solid(wx, y as u32, canonical_z) {
                 return None;
             }
-            let face = VineFace::new(wx as u32, y as u32, wz as u32, face_dir);
+            let face = VineFace::new(wx as u32, y as u32, canonical_z, face_dir);
             fv.cover.face(face).map(|_| face)
         }) {
             return Some(face);
@@ -284,23 +321,32 @@ fn away_from(face: VineFace) -> f64 {
 /// when that point is itself blocked (the body stays and climbs down).
 fn off_face(view: &VoxelView<'_>, s: Shape, a: &Animal, face: VineFace) -> Option<crate::Pose> {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let want = s.r + PRESSED_M;
     let (mut x, mut z) = (a.pose.x, a.pose.z);
     match face.dir {
         FaceDir::NegX => {
             let wall = face.x as f64 * v;
-            let gap = crate::pose::wrapped_delta(x, 0.0, wall, 0.0, ring).0;
-            x = (x - (want - gap).max(0.0)).rem_euclid(ring);
+            let gap = ring.delta((x, 0.0), (wall, 0.0)).0;
+            x = (x - (want - gap).max(0.0)).rem_euclid(ring.x_m);
         }
         FaceDir::PosX => {
             let wall = (face.x + 1) as f64 * v;
-            let gap = -crate::pose::wrapped_delta(x, 0.0, wall, 0.0, ring).0;
-            x = (x + (want - gap).max(0.0)).rem_euclid(ring);
+            let gap = -ring.delta((x, 0.0), (wall, 0.0)).0;
+            x = (x + (want - gap).max(0.0)).rem_euclid(ring.x_m);
+        }
+        FaceDir::NegZ if ring.z_m > 0.0 => {
+            let gap = ring.delta((0.0, z), (0.0, face.z as f64 * v)).1;
+            z -= (want - gap).max(0.0);
+        }
+        FaceDir::PosZ if ring.z_m > 0.0 => {
+            let gap = -ring.delta((0.0, z), (0.0, (face.z + 1) as f64 * v)).1;
+            z += (want - gap).max(0.0);
         }
         FaceDir::NegZ => z = z.min(face.z as f64 * v - want),
         _ => z = z.max((face.z + 1) as f64 * v + want),
     }
+    if ring.z_m > 0.0 { z = ring.canon(x, z)?.1; }
     let from = crate::Pose { x, z, heading_rad: away_from(face), ..a.pose };
     (!flight::blocked(view, s, x, z, a.pose.y_m)).then_some(from)
 }
@@ -484,8 +530,8 @@ fn ground_tick(
             fauna.ledger_mut().climbs += 1;
             return;
         }
-        let ring = f64::from(view.config.width) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(before.x, before.z, a.pose.x, a.pose.z, ring);
+        let ring = view.config.wrap_m();
+        let (dx, dz) = ring.delta((before.x, before.z), (a.pose.x, a.pose.z));
         // At most cruise: a sprint the gate refused (winded) is not a blocked walk.
         let asked = held.forward.min(1.0) * manifest.cruise_m_per_s * DT;
         if (dx * dx + dz * dz).sqrt() < 0.5 * asked {
@@ -596,11 +642,11 @@ fn glide_off_edge(
     let v = view.config.voxel_m;
     let base = a.pose.y_m;
     let (fx, fz) = a.pose.forward();
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let n = (((2.0 * shape.r + v) / (0.125 * v)).ceil() as usize).max(1);
     for k in 1..=n {
         let d = k as f64 * 0.125 * v;
-        let (x, z) = ((a.pose.x + fx * d).rem_euclid(ring), a.pose.z + fz * d);
+        let (x, z) = ((a.pose.x + fx * d).rem_euclid(ring.x_m), a.pose.z + fz * d);
         if flight::blocked(view, shape, x, z, base) {
             return None;
         }
@@ -649,7 +695,7 @@ fn glide_motion(
     let floor = floor_at(view, pose.x, pose.z, y0);
     let floor_top = floor.map_or(0.0, |(t, _)| t);
     let y = (y0 - fall).max(floor_top);
-    let cz = (pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32;
+    let cz = if view.config.topology.wraps_z() { view.config.wrap().z((pose.z / v).floor() as i64).unwrap() } else { (pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32 };
     let cx = (pose.x / v).floor() as i64;
     let crown = flight::crown_layers_at(view, fv, cx, cz)
         .into_iter()
@@ -787,7 +833,7 @@ fn glide_tick(
         fauna.animals[i].mobility.falling = false;
         let fv = flora.view();
         let a = fauna.animals[i];
-        let cz = (a.pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32;
+        let cz = if view.config.topology.wraps_z() { view.config.wrap().z((a.pose.z / v).floor() as i64).unwrap() } else { (a.pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32 };
         let rest = flight::crown_layers_at(view, &fv, (a.pose.x / v).floor() as i64, cz)
             .into_iter()
             .filter_map(|(owner, l)| owner.stand().map(|site| (site, l)))
@@ -871,15 +917,16 @@ fn settle(view: &VoxelView<'_>, a: &mut Animal, phys: &crate::FounderPhysiology)
     if body::disc_clear(view, a.pose.x, a.pose.z, r, rows.clone()) {
         return;
     }
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     for k in 1..=8 {
         let d = 0.25 * r * f64::from(k);
         for j in 0..8 {
             let t = f64::from(j) * std::f64::consts::FRAC_PI_4;
-            let (x, z) = ((a.pose.x + d * t.sin()).rem_euclid(ring), a.pose.z + d * t.cos());
-            if !(z > r && z < f64::from(c.depth) * v - r) {
+            let (x, z) = ((a.pose.x + d * t.sin()).rem_euclid(ring.x_m), a.pose.z + d * t.cos());
+            if !c.topology.wraps_z() && !(z > r && z < f64::from(c.depth) * v - r) {
                 continue;
             }
+            let (x, z) = if c.topology.wraps_z() { ring.canon(x, z).unwrap() } else { (x, z) };
             let Some((top, site)) = floor_at(view, x, z, a.pose.y_m) else {
                 continue;
             };
@@ -1279,6 +1326,11 @@ fn glider_fruit_bite(
         return false;
     };
     let taken = fauna.ledger_mut().book_eaten(taken, Food::Fruit);
+    // COLONIST-BODY: a hand picker's fruit is in its lineage's food books as a walker's
+    // mouth bites are (`ingest_bite`); a glider's fruit keeps its own books below.
+    if hand_picker(phys) {
+        fauna.ledger_mut().eaten_by_founder_food[founder.index()][Food::Fruit.index()] += taken.organic;
+    }
     let k = match source {
         Bloom::Stand(_) => 0,
         Bloom::Vine(_) => 1,
@@ -1604,13 +1656,13 @@ fn mount(view: &VoxelView<'_>, fv: &FloraView<'_>, a: Animal, face: VineFace, s:
     }
     let site = Site { x: face.x, y: y1 - 1, z: face.z };
     let top = crate::surface_m(site.y, v);
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let h = into_face(face);
     let (fx, fz) = (h.sin(), h.cos());
     let n = (((2.0 * s.r + v) / (0.125 * v)).ceil() as usize).max(1);
     (1..=n).find_map(|k| {
         let d = k as f64 * 0.125 * v;
-        let (x, z) = ((a.pose.x + fx * d).rem_euclid(ring), a.pose.z + fz * d);
+        let (x, z) = ((a.pose.x + fx * d).rem_euclid(ring.x_m), a.pose.z + fz * d);
         if flight::blocked(view, s, x, z, top) {
             return None;
         }
@@ -1751,12 +1803,12 @@ pub(crate) fn on_ledge_top<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
         return false;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let s = shape(&phys, a.body);
     let safe = refuge_height_m(&fauna.layer().config);
     fauna.ledges(view, fv).iter().any(|l| {
         let (cx, cz) = crate::pack::centre(l.top, v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
         l.top.y == a.site.y && (dx * dx + dz * dz).sqrt() <= s.r + v
             && ledge_fits(l, s, v, glider.roost_ledge_min_m)
             && crate::surface_m(l.top.y, v) - crate::surface_m(l.foot.y, v) > safe
@@ -1801,7 +1853,7 @@ pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     if class == 0 {
         return None;
     }
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let s = shape(&phys, a.body);
     let g = phys.body_at(a.body);
     // Den rest's guard: the trip's cost against a share of the reserve over the emergency
@@ -1850,7 +1902,7 @@ pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             continue;
         }
         let (cx, cz) = crate::pack::centre(l.foot, v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
         let d = (dx * dx + dz * dz).sqrt();
         if d > budget || best.is_some_and(|b| matches!(b, Roost::Ledge(bd, _, _) if bd <= d)) {
             continue;
@@ -1873,14 +1925,14 @@ fn go_roost<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &Voxel
     let founder = a.founder?;
     let phys = *fauna.layer().core().config.founder(founder);
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let (key, target) = match roost {
         Roost::Crown(id, site) => (id, site),
         Roost::Ledge(_, l, true) => (ledge_key(&l), l.top),
         Roost::Ledge(_, l, false) => (ledge_key(&l), l.foot),
     };
     let (tx, tz) = crate::pack::centre(target, v);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
     if a.mobility.mode == MobilityMode::Perched {
         fauna.walking_to(a.id, key, crate::Steer::Roost);
         return Some(walk_toward(&a, dx, dz, 0.0));
@@ -1897,7 +1949,7 @@ fn go_roost<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &Voxel
         fauna.walking_to(a.id, key, crate::Steer::Roost);
         let (ax, az) = if (a.site.x, a.site.z) == (l.foot.x, l.foot.z) {
             let (wx, wz) = crate::pack::centre(Site { x: l.face.x, y: l.face.y, z: l.face.z }, v);
-            crate::pose::wrapped_delta(a.pose.x, a.pose.z, wx, wz, ring)
+            ring.delta((a.pose.x, a.pose.z), (wx, wz))
         } else {
             (dx, dz)
         };
@@ -2016,13 +2068,13 @@ pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &Vox
         let need = crate::crave::cravings(fauna, i).need();
         // NUTS: hidden fruit counts only within its sight of the body's eye.
         let v = view.config.voxel_m;
-        let ring = f64::from(view.config.width) * v;
+        let ring = view.config.wrap_m();
         let eye = crate::body_of(&fauna.config, &a)
             .map_or((a.pose.x, a.pose.y_m, a.pose.z), |g| crate::senses::cone_origin(view, &a.pose, a.sense_layer(v), &g));
         // LARVA: a crown's larvae count only within the eater's larva sight, as by sight.
         let larvae = phys.eating_diet().eats(Food::Larva) && !fauna.larvae.is_empty();
         let seen = |s: &cubarium_voxel_flora::Stand| {
-            let (dx, dz) = crate::pose::wrapped_delta(eye.0, eye.2, (f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v, ring);
+            let (dx, dz) = ring.delta((eye.0, eye.2), ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v));
             let my = crate::surface_m(s.site.y, v) + 0.5 * fv.config.species(s.species).crown_height_m_at(s.wood);
             let d3 = dx.hypot(dz).hypot(my - eye.1);
             (s.fruit > 0.0 && fruit_in_sight(fv, s, d3))
@@ -2092,8 +2144,8 @@ fn wall_approach(fauna: &mut crate::own::Own<'_>, _i: usize, view: &VoxelView<'_
     if fauna.walk_shunned(a.id, founder).contains(&id) { return None; }
     let (x, _, z) = face.front(view)?;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, ring);
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v));
     let s = shape(&phys, a.body);
     if dx.hypot(dz) > s.r + v { return None; }
     let (low, high) = body_rows(a.pose.y_m, s, v);
@@ -2112,7 +2164,7 @@ fn wall_approach(fauna: &mut crate::own::Own<'_>, _i: usize, view: &VoxelView<'_
         FaceDir::Down => return None,
     };
     let offset = 0.5 * v + s.r;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, wx + nx * offset, wz + nz * offset, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (wx + nx * offset, wz + nz * offset));
     let (dx, dz) = if dx.hypot(dz) <= PRESSED_M + EPS { (-nx, -nz) } else { (dx, dz) };
     let mut into = aim_toward(&a, dx, dz, 0.5 * v);
     into.feed = 1.0;
@@ -2151,7 +2203,7 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
     let table = phys.senses;
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let geometry = crate::body_of(&fauna.config, &a)?;
     let origin = crate::senses::cone_origin(view, &a.pose, a.sense_layer(v), &geometry);
     let cos_half = table.sight_half_angle_deg.to_radians().cos() - 1e-12;
@@ -2164,7 +2216,7 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
         for stand in stands_in_columns(fv, view, a.pose.x, range).filter(|s| s.fruit > 0.0 && climbable(fv, s, &glider)) {
             let sx = (f64::from(stand.site.x) + 0.5) * v;
             let sz = (f64::from(stand.site.z) + 0.5) * v;
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
             let dh = (dx * dx + dz * dz).sqrt();
             let my = crate::surface_m(stand.site.y, v) + 0.5 * fv.config.species(stand.species).crown_height_m_at(stand.wood);
             let d3 = (dh * dh + (my - origin.1).powi(2)).sqrt();
@@ -2186,13 +2238,13 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
         // REFLEX-FIX: the covered wall faces in the columns within `range` and one more
         // (a face's front voxel is at most a column off it), read at their slots (a face
         // lookup per wall face cost more than main's scan of every face).
-        let col_m = |x: u32| crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, a.pose.z, ring).0.abs();
+        let col_m = |x: u32| ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z)).0.abs();
         let walls = fv.cover.wall_covered_in_columns(|x| col_m(x) <= range + v);
         for fruit in walls.filter(|f| f.fruit > 0.0 && !f.face.dir.is_underside()) {
             let face = fruit.face;
             let Some((x, y, z)) = face.front(view) else { continue };
             let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
             let dh = dx.hypot(dz);
             let d3 = dh.hypot(my - origin.1);
             if d3 > range || (dh > 0.0 && (dx * fx + dz * fz) / dh < cos_half) { continue; }
@@ -2232,7 +2284,7 @@ fn fruit_offers(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &Vox
                     let Some((low, high)) = crate::larva::crown_band(fv, stand) else { continue };
                     let sx = (f64::from(stand.site.x) + 0.5) * v;
                     let sz = (f64::from(stand.site.z) + 0.5) * v;
-                    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
                     let dh = dx.hypot(dz);
                     let my = 0.5 * (low + high);
                     let d3 = dh.hypot(my - origin.1);
@@ -2290,9 +2342,9 @@ fn larva_vine_faces(
         return best;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let s = shape(phys, a.body);
-    let col_m = |x: u32| crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, a.pose.z, ring).0.abs();
+    let col_m = |x: u32| ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z)).0.abs();
     let mut seen: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, bool> = rustc_hash::FxHashMap::default();
     for face in fv.cover.wall_faces_in_columns(|x| col_m(x) <= near + v) {
         let Some(cf) = fv.cover.face(face) else { continue };
@@ -2304,7 +2356,7 @@ fn larva_vine_faces(
         }
         let Some((x, y, z)) = face.front(view) else { continue };
         let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
         let dh = dx.hypot(dz);
         let d3 = dh.hypot(my - origin.1);
         if d3 > near || (dh > 0.0 && (dx * forward.0 + dz * forward.1) / dh < cos_half) {
@@ -2389,9 +2441,9 @@ fn check_tree(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, f
             Some(got) => got,
             None => {
                 let v = view.config.voxel_m;
-                let ring = f64::from(view.config.width) * v;
+                let ring = view.config.wrap_m();
                 let site = walk[k].2;
-                let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v, ring);
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v));
                 fauna.walking_to(a.id, walk[k].1, crate::Steer::Check);
                 (walk_toward(&a, dx, dz, 1.0), k)
             }
@@ -2423,10 +2475,10 @@ fn vine_hosts_within(
     let fauna = &fauna.see();
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let shape = shape(phys, a.body);
     let col_m = |x: u32| {
-        let (dx, _) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(x) + 0.5) * v, a.pose.z, ring);
+        let (dx, _) = ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z));
         dx.abs()
     };
     // Per vine: (horizontal distance, 3-D distance, face, foot).
@@ -2438,7 +2490,7 @@ fn vine_hosts_within(
         }
         let Some((x, y, z)) = face.front(view) else { continue };
         let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
         let dh = dx.hypot(dz);
         if dh > search_m {
             continue;
@@ -2499,7 +2551,7 @@ fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_
     let a = *fauna.me;
     let phys = *fauna.config.founder(a.founder?);
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let now = fauna.tick;
     let range = phys.senses.sight_range_m(day) * phys.senses.sight_still_fraction.max(0.0);
     let need = crate::crave::cravings(fauna, i).need();
@@ -2544,7 +2596,7 @@ fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_
         return Some((go, crate::Steer::Check));
     }
     if let Some(into) = fruit_wall_approach(fauna, i, view, fv, m.id) { return Some((into, crate::Steer::Fruit)); }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, m.x, m.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (m.x, m.z));
     let site = Site { x: m.site.0, y: m.site.1, z: m.site.2 };
     walk_to_stand(fauna, i, view, fv, &[((dx * dx + dz * dz).sqrt(), m.id, site)], range, 1.0, crate::Steer::Fruit).map(|(go, _)| (go, crate::Steer::Fruit))
 }
@@ -2576,9 +2628,9 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
     let glider = phys.glider?;
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     let s = shape(&phys, a.body);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
     let dg = dx.hypot(dz);
     // The stand she is up: a climbable one whose stem or crown holds her at her height.
     let her_stand: Option<(f64, u64, Site)> = if lift_m > 0.5 * v {
@@ -2589,7 +2641,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
             }
             let Some((low, high)) = crown_span(fv, st.site) else { return };
             let (sx, sz) = ((f64::from(st.site.x) + 0.5) * v, (f64::from(st.site.z) + 0.5) * v);
-            let (ex, ez) = crate::pose::wrapped_delta(sx, sz, x, z, ring);
+            let (ex, ez) = ring.delta((sx, sz), (x, z));
             let reach = (s.r + 0.5 * v).max(low.radius_m).max(high.radius_m) + v;
             // From its foot (she may hang on the stem, eating) to its crown top.
             let (bottom, top) = (crate::surface_m(st.site.y, v) - EPS, (high.cell + 1) as f64 * v + EPS);
@@ -2599,7 +2651,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
             }
         };
         let col = ((x / v).floor() as i64).rem_euclid(i64::from(c.width));
-        let row = (z / v).floor().clamp(0.0, f64::from(c.depth.saturating_sub(1))) as u32;
+        let row = if c.topology.wraps_z() { c.wrap().z((z / v).floor() as i64).unwrap() } else { (z / v).floor().clamp(0.0, f64::from(c.depth.saturating_sub(1))) as u32 };
         match fv.stands_near(col, row, c.width, c.depth) {
             Some(near) => near.iter().for_each(|&k| consider(&fv.stands[k as usize])),
             None => fv.stands.iter().for_each(&mut consider),
@@ -2618,7 +2670,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
         MobilityMode::Ground => {
             if let Some((_, id, st)) = her_stand {
                 let (sx, sz) = ((f64::from(st.x) + 0.5) * v, (f64::from(st.z) + 0.5) * v);
-                let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+                let (ex, ez) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
                 return walk_to_stand(fauna, i, view, fv, &[(ex.hypot(ez), id, st)], search, 0.0, crate::Steer::Nurse).map(|(go, _)| go);
             }
             if dg <= s.r + v {
@@ -2681,14 +2733,14 @@ fn stands_within(
     keep: impl Fn(&cubarium_voxel_flora::Stand) -> bool,
 ) -> Vec<(f64, u64, Site)> {
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     // REFLEX-FIX: only the columns within `search_m`; sorted by distance and id below.
     let mut out: Vec<(f64, u64, Site)> = stands_in_columns(fv, view, a.pose.x, search_m)
         .filter(|s| keep(s))
         .filter_map(|s| {
             let sx = (f64::from(s.site.x) + 0.5) * v;
             let sz = (f64::from(s.site.z) + 0.5) * v;
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
             let d = (dx * dx + dz * dz).sqrt();
             (d <= search_m).then_some((d, s.id, s.site))
         })
@@ -2771,6 +2823,8 @@ pub(crate) fn off_graph_exit_own(fauna: &mut crate::own::Own<'_>, view: &VoxelVi
 fn off_graph_exit_on(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::RouteGraph, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
     let fauna = &fauna.see();
     let Some(founder) = a.founder else { return OffGraph::On };
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let tc = fauna.config.teachers;
     let phys = *fauna.config.founder(founder);
     let v = view.config.voxel_m;
@@ -2845,10 +2899,12 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
 ) -> Option<(Actions, usize)> {
     let a = fauna.animal(i);
     let founder = a.founder?;
+    let open = crate::passage_view(view, founder.passes_doors());
+    let view = &open;
     let phys = *fauna.layer().core().config.founder(founder);
     let tc = fauna.layer().config.teachers;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let shunned = fauna.walk_shunned(a.id, founder);
     if cands.is_empty() {
         return None;
@@ -2864,11 +2920,11 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
     if from.is_none() {
         let &(_, id, site) = cands.iter().find(|c| !shunned.contains(&c.1))?;
         let stem = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
-        let (sx, sz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, stem.0, stem.1, ring);
+        let (sx, sz) = ring.delta((a.pose.x, a.pose.z), (stem.0, stem.1));
         let exit_graph = fauna.routes(view, founder);
         let (dx, dz) = match off_graph_exit_on(&fauna.layer(), &exit_graph, view, _fv, &a, (sx, sz)) {
             OffGraph::On => (sx, sz),
-            OffGraph::Way(f) => crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v, ring),
+            OffGraph::Way(f) => ring.delta((a.pose.x, a.pose.z), ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v)),
             OffGraph::Glide(h) => (h.sin(), h.cos()),
             OffGraph::Cornered => return None,
         };
@@ -2900,7 +2956,7 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
             }
         };
         let Some((tx, tz)) = aim else { continue };
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
         return Some((walk_toward(&a, dx, dz, feed), k));
     }
     None

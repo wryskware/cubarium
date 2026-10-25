@@ -119,7 +119,7 @@ fn length(f: &Fauna, id: u64) -> f64 {
 /// What a hound `me` sees of body `id` now: a sight track as the senses would write it.
 fn seen(f: &Fauna, me: u64, id: u64, cls: u8) -> Track {
     let (m, o) = (animal(f, me), animal(f, id));
-    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(m.pose.x, m.pose.z, o.pose.x, o.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     Track {
         known: true,
         id,
@@ -176,13 +176,13 @@ fn norm((x, z): (f64, f64)) -> f64 {
 }
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     (dx * dx + dz * dz).sqrt()
 }
 
 /// The bearing from `a` to `b`, radians from `+z` toward `+x`.
 fn bearing(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(a.0, a.1, b.0, b.1, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     dx.atan2(dz)
 }
 
@@ -208,7 +208,7 @@ fn encircle_approaches_to_dc_and_repels_only_inside_da() {
     let (t, dc, da, _) = ring_of(&f);
     let target = (10.0, 8.0);
     let v = |me: (f64, f64), others: &[(f64, f64)]| {
-        encircle_velocity(me, target, others, dc, da, &t, 1.0, RING)
+        encircle_velocity(me, target, others, dc, da, &t, 1.0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
     };
     // Far out, with a packmate beside it: the approach alone, at full pace, straight in.
     let far = (target.0 - (da + t.approach_band_m + 3.0), target.1);
@@ -255,7 +255,7 @@ fn settle(f: &Fauna, start: &[(u64, (f64, f64))], target: (f64, f64), guards: &[
         let now = at.clone();
         for (k, &(id, _)) in start.iter().enumerate() {
             let others: Vec<(f64, f64)> = now.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, p)| *p).chain(guards.iter().copied()).collect();
-            let v = encircle_velocity(now[k], target, &others, dc, da, &t, side_of(id), RING);
+            let v = encircle_velocity(now[k], target, &others, dc, da, &t, side_of(id), cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
             let s = norm(v);
             if s >= t.still_pace {
                 let go = s.min(1.0) * step;
@@ -345,7 +345,7 @@ fn a_cut_off_point_lies_between_the_target_and_its_defender_outside_both_reaches
     let t = tac(&f);
     let (t_safe, d_safe) = (1.0, 1.5);
     for (calf, adult) in [((10.0, 8.0), (16.0, 10.0)), ((RING - 1.0, 4.0), (3.0, 5.0))] {
-        let p = cut_off_point(calf, adult, t_safe, d_safe, t.cut_fraction, RING, &mut |_| true).expect("a safe stretch");
+        let p = cut_off_point(calf, adult, t_safe, d_safe, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).expect("a safe stretch");
         let (l, a, b) = (dist(calf, adult), dist(calf, p), dist(p, adult));
         assert!((a + b - l).abs() < 1e-9, "on the line between them: {a} + {b} vs {l}");
         assert!(a >= t_safe - 1e-9 && b >= d_safe - 1e-9, "outside both reaches: {a}, {b}");
@@ -363,17 +363,17 @@ fn a_cut_off_point_that_fails_the_check_is_passed_over_and_none_is_none() {
     let f = Fauna::new(config());
     let t = tac(&f);
     let (calf, adult) = ((10.0, 8.0), (18.0, 8.0));
-    let first = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |_| true).unwrap();
+    let first = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).unwrap();
     let mut tried = Vec::new();
-    let other = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |p| {
+    let other = cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |p| {
         tried.push(p);
         dist(p, first) > 1e-6
     })
     .expect("another safe point");
     assert!(dist(other, first) > 1e-6 && tried.len() >= 2);
     assert!(dist(calf, other) >= 1.0 - 1e-9 && dist(other, adult) >= 1.0 - 1e-9);
-    assert_eq!(cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, RING, &mut |_| false), None, "none accepted");
-    assert_eq!(cut_off_point(calf, adult, 5.0, 4.0, t.cut_fraction, RING, &mut |_| true), None, "no safe stretch");
+    assert_eq!(cut_off_point(calf, adult, 1.0, 1.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| false), None, "none accepted");
+    assert_eq!(cut_off_point(calf, adult, 5.0, 4.0, t.cut_fraction, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None, "no safe stretch");
 }
 
 // ------------------------------------------------------------------ intercept (§4.2, §11.5)
@@ -388,7 +388,7 @@ fn a_feasible_interception_meets_the_target_where_both_arrive_together() {
     let me = (10.0, 8.0);
     let target = (14.0, 4.0);
     let vel = (0.0, 1.0);
-    let (p, lead) = intercept_point(me, target, vel, speed, t.lead_max_s, t.lead_min_s, RING, &mut |_| true).expect("feasible");
+    let (p, lead) = intercept_point(me, target, vel, speed, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).expect("feasible");
     assert!(lead > 0.0 && lead <= t.lead_max_s);
     assert!((dist(p, (target.0 + vel.0 * lead, target.1 + vel.1 * lead))) < 1e-9, "where the target will be");
     assert!((dist(me, p) - speed * lead).abs() < 1e-6, "where the hound gets in the same time");
@@ -404,18 +404,18 @@ fn failed_interceptions_return_none_and_a_blocked_lead_is_replanned_shorter() {
     let t = tac(&f);
     let me = (10.0, 8.0);
     // Faster and moving away.
-    assert_eq!(intercept_point(me, (12.0, 8.0), (3.0, 0.0), 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true), None);
+    assert_eq!(intercept_point(me, (12.0, 8.0), (3.0, 0.0), 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None);
     // Too far ahead for the lead.
     let far = (10.0 + 3.0 * t.lead_max_s * 2.0, 8.0);
-    assert_eq!(intercept_point(me, far, (0.0, 0.5), 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true), None);
+    assert_eq!(intercept_point(me, far, (0.0, 0.5), 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true), None);
     // A wall across the target's line: the lead halves to a point short of it.
     let target = (14.0, 4.0);
     let vel = (0.0, 1.0);
-    let (open, lead) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| true).unwrap();
+    let (open, lead) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| true).unwrap();
     let wall_z = 0.5 * (target.1 + open.1);
-    let (short, l2) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |p| p.1 < wall_z).expect("replanned");
+    let (short, l2) = intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |p| p.1 < wall_z).expect("replanned");
     assert!(l2 < lead && short.1 < wall_z, "a shorter lead short of the wall");
-    assert_eq!(intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, RING, &mut |_| false), None, "every lead blocked");
+    assert_eq!(intercept_point(me, target, vel, 2.0, t.lead_max_s, t.lead_min_s, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), &mut |_| false), None, "every lead blocked");
 }
 
 
@@ -424,7 +424,7 @@ fn failed_interceptions_return_none_and_a_blocked_lead_is_replanned_shorter() {
 /// The hound at `(15, 2)` assesses `t` among `prey` with no packmates at hand.
 fn value_of(f: &Fauna, t: &Track, prey: &[Track]) -> Assess {
     let pk = f.config.founder(CH).pack.unwrap();
-    assess(&f.config, &tac(f), &pk, &hound_me(f, 15.0, 2.0), &Hound::default(), t, prey, &[], 0, RING)
+    assess(&f.config, &tac(f), &pk, &hound_me(f, 15.0, 2.0), &Hound::default(), t, prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
 }
 
 /// **With config weights an isolated calf outscores a guarded one** (§7): two calves the same
@@ -501,8 +501,8 @@ fn the_give_up_rule_reads_its_own_wound_stamina_stall_and_value() {
     let pk = f.config.founder(CH).pack.unwrap();
     let adult = f.config.founder(LS).adult_length_m;
     let target = tr(1, LS, class::PREY, adult, (10.0, 8.0), 0.0);
-    let sound = assess(&f.config, &t, &pk, &ok, &Hound::default(), &target, &[target], &[], 0, RING);
-    let hurt = assess(&f.config, &t, &pk, &Me { wound: 0.5 * t.give_up_wound, ..ok }, &Hound::default(), &target, &[target], &[], 0, RING);
+    let sound = assess(&f.config, &t, &pk, &ok, &Hound::default(), &target, &[target], &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
+    let hurt = assess(&f.config, &t, &pk, &Me { wound: 0.5 * t.give_up_wound, ..ok }, &Hound::default(), &target, &[target], &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     assert!(hurt.risk > sound.risk && hurt.value < sound.value);
 }
 
@@ -534,21 +534,21 @@ fn a_hunt_cue_is_adopted_only_with_the_hearers_own_track_and_the_caller_seen_hea
     let at_q = bearing(caller_at, q);
     // Its own track on the quarry, the caller seen heading at it: adopted.
     let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), Some(60));
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(60));
     // No track of its own on the quarry: nothing (the cue carries no subject; the bystander is
     // not where the caller heads).
     let f = hearer(&[caller(at_q, SIGHT), bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller only heard, not seen: nothing.
     let f = hearer(&[caller(at_q, crate::perception::HEARING), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller seen heading elsewhere: the prey it heads at, if the hearer tracks it.
     let f = hearer(&[caller(bearing(caller_at, other), SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, RING), Some(61));
+    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(61));
     // No packmate in sight where the cue came from: nothing.
     let far = crate::calls::CallRecord { x: caller_at.0 - 3.0 * t.cue_caller_m - 1.0, ..cue };
     let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &far, &t, lost, RING), None);
+    assert_eq!(adopt_from_cue(&f, 900, &far, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
 }
 
 // ------------------------------------------------------------------ scenes: the tactic itself
@@ -1037,7 +1037,7 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
     let lunge_pace = reach / (hunter.windup_s + hunter.lunge_s);
     let calf_len = 0.5 * tac(&f).young_length_fraction * f.config.founder(LS).adult_length_m;
     let at = |x: f64| Track { tick: f.tick, ..tr(9, LS, class::PREY, calf_len, (x, MID_Z), EAST) };
-    let lands = |t: &Track, v: f64| lunge_lands(&f.config, &animal(&f, h), &geometry, &hunter, t, (v, 0.0), f.tick, RING);
+    let lands = |t: &Track, v: f64| lunge_lands(&f.config, &animal(&f, h), &geometry, &hunter, t, (v, 0.0), f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     assert_eq!(lands(&at(jaw + 0.9 * reach), 0.0), Some(true), "a standing target in the capsule");
     assert_eq!(lands(&at(jaw + 0.9 * reach), 2.0 * lunge_pace), Some(false), "fleeing faster than the lunge: held");
     assert_eq!(lands(&at(jaw + 0.1 * reach), 0.5 * lunge_pace), Some(true), "fleeing slower, near the jaw: struck");
@@ -1047,9 +1047,9 @@ fn a_lunge_is_timed_to_land_on_the_target_as_it_moves() {
     let run = Actions { forward: 1.0, turn: 0.0, feed: 1.0 };
     let mem = Hound { vel: [2.0 * lunge_pace, 0.0], ..Hound::default() };
     let moving = Track { moving: true, ..at(jaw + 0.9 * reach) };
-    assert_eq!(timed(&f, &t, &animal(&f, h), &geometry, &hunter, &moving, &mem, RING, run).feed, 0.0, "held");
+    assert_eq!(timed(&f, &t, &animal(&f, h), &geometry, &hunter, &moving, &mem, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), run).feed, 0.0, "held");
     let off = Tactics { time_strikes: false, ..t };
-    assert_eq!(timed(&f, &off, &animal(&f, h), &geometry, &hunter, &moving, &mem, RING, run).feed, 1.0, "the switch off strikes at once");
+    assert_eq!(timed(&f, &off, &animal(&f, h), &geometry, &hunter, &moving, &mem, cubarium_voxel::WrapM::ring(RING, f64::INFINITY), run).feed, 1.0, "the switch off strikes at once");
 }
 
 /// **A lone calf in the open within a hound's reach is caught** (VH-FIX step 1, "Checks"): a
@@ -1144,18 +1144,18 @@ fn a_pack_that_cannot_eat_an_adult_values_an_exposed_calf_above_a_guarded_adult(
     let other = tr(3, LS, class::PREY, adult_len, (at.0 + 0.4 * t.guard_m, at.1), bearing(at, hound));
     let prey = [calf, adult, other];
     let mut me = hound_me(&f, hound.0, hound.1);
-    let whole = |x: &Track| assess(&f.config, &t, &pk, &me, &Hound::default(), x, &prey, &[], 0, RING).meat_raw;
+    let whole = |x: &Track| assess(&f.config, &t, &pk, &me, &Hound::default(), x, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).meat_raw;
     assert!(whole(&adult) > whole(&calf), "an adult carries more meat than a calf");
     me.usable = whole(&calf);
     let (c, a) = (
-        assess(&f.config, &t, &pk, &me, &Hound::default(), &calf, &prey, &[], 0, RING),
-        assess(&f.config, &t, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, RING),
+        assess(&f.config, &t, &pk, &me, &Hound::default(), &calf, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)),
+        assess(&f.config, &t, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)),
     );
     assert!(a.meat < a.meat_raw && (a.meat - me.usable).abs() < 1e-12, "the adult counts only what the pack can eat: {a:?}");
     assert!((c.meat - c.meat_raw).abs() < 1e-12, "the calf is eaten whole");
     assert!(c.value > a.value, "the exposed calf {} over the guarded adult {}", c.value, a.value);
     let off = Tactics { usable_meals: false, ..t };
-    assert_eq!(assess(&f.config, &off, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, RING).meat, a.meat_raw, "the switch off counts the whole carcass");
+    assert_eq!(assess(&f.config, &off, &pk, &me, &Hound::default(), &adult, &prey, &[], 0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).meat, a.meat_raw, "the switch off counts the whole carcass");
 }
 
 /// **A break-off when the value falls below zero during a test** (VH-FIX step 2, "Checks"):
@@ -1749,11 +1749,11 @@ fn a_hound_keeps_clear_of_a_kicker_it_last_sensed_after_losing_it_from_its_sense
     f.tick += 1;
     sees(&mut f, h, &[(ls, class::PREY)]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "sensed out of the stance: not kept clear of");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "sensed out of the stance: not kept clear of");
     f.tick += 1;
     sees(&mut f, h, &[]);
     let _ = decide(&mut f, &w, &flora, h);
-    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).is_none(), "then unsensed: not remembered as guarding");
+    assert!(!kept(&f) && keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "then unsensed: not remembered as guarding");
 
     // The switch off: nothing remembered.
     let (w, flora, mut f, h, ls) = kicker_scene((8.0 - inside, MID_Z), EAST);
@@ -1774,10 +1774,10 @@ fn keep_clear_skips_kickers_of_the_hunted_lineage() {
     shows_guard(&mut f, h, ls);
     let i = index(&f, h);
     let t = tac(&f);
-    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, RING).expect("hunting nothing: kept clear of");
+    let (_, k) = keep_clear(&f, i, &w.view(), &t, None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("hunting nothing: kept clear of");
     assert_eq!(k.id, ls);
-    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), RING).is_some(), "hunting another lineage: kept clear of");
-    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), RING).is_none(), "hunting its lineage: the chase meets it");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(Founder::Browser.index() as u8), cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_some(), "hunting another lineage: kept clear of");
+    assert!(keep_clear(&f, i, &w.view(), &t, Some(LS.index() as u8), cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).is_none(), "hunting its lineage: the chase meets it");
 }
 
 /// **At the strip's end a hound keeping clear walks along it, away from the kicker**
@@ -1800,7 +1800,7 @@ fn at_the_strips_end_a_hound_keeping_clear_walks_along_it_away_from_the_kicker()
                 place(&mut f, h, 8.0, z, heading);
                 sees(&mut f, h, &[(ls, class::PREY)]);
                 shows_guard(&mut f, h, ls);
-                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, RING).expect("inside its distance of a guard: kept clear of").0
+                keep_clear(&f, index(&f, h), &w.view(), &tac(&f), None, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("inside its distance of a guard: kept clear of").0
             };
             let south = facing(SOUTH);
             if z > r {
@@ -2015,14 +2015,14 @@ fn a_starving_hound_risks_a_guarded_carcass_and_a_wounded_one_does_not() {
 fn a_guarded_carcass_is_weighed_by_hunger_and_wound() {
     let weigh = |f: &Fauna, h: u64, site: Site| {
         let i = index(f, h);
-        weigh_carcass(f, i, &tac(f), site, animal(f, h).body, VOXEL_M, RING)
+        weigh_carcass(f, i, &tac(f), site, animal(f, h).body, VOXEL_M, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
     };
     let (_w, _flora, f, h, ls, site, _) = guarded_carcass_scene(0.5);
     let base = weigh(&f, h, site).expect("guarded: weighed");
     assert_eq!(base.over, vec![ls]);
     assert_eq!(base.kicker.id, ls);
     let i = index(&f, h);
-    let less = weigh_carcass(&f, i, &tac(&f), site, 0.01 * animal(&f, h).body, VOXEL_M, RING).expect("weighed");
+    let less = weigh_carcass(&f, i, &tac(&f), site, 0.01 * animal(&f, h).body, VOXEL_M, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).expect("weighed");
     assert!(less.value < base.value, "less left on it: worth less");
 
     let (_w, _flora, f, h, _, site, _) = guarded_carcass_scene(0.9);
@@ -2166,7 +2166,7 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     assert_eq!(f.side().hounds[&h].target, None, "given up");
     let d = |f: &Fauna| {
         let (a, k) = (animal(f, h), animal(f, ls));
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, RING);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, k.pose.x, k.pose.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
         dx.hypot(dz)
     };
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
@@ -2179,4 +2179,447 @@ fn after_a_give_up_beside_a_kicker_the_hound_backs_away_from_it() {
     }
     assert!(ds.windows(2).all(|p| p[1] >= p[0] - 1e-6), "its distance to the kicker never shrinks: {ds:?}");
     assert!(ds.last().unwrap() > &(ds[0] + 0.5), "it grows: {ds:?}");
+}
+
+// ------------------------------------------------------------------ SCENT-CARRION: the trail
+
+/// Steps the scent field `updates` times (0.5 s each) over the bodies as they stand.
+fn settle_scent(f: &mut Fauna, w: &World, flora: &Flora, updates: u32) {
+    for _ in 0..updates {
+        let mut field = std::mem::take(&mut f.scent);
+        field.update(&w.view(), &flora.view(), &f.animals(), &f.config);
+        f.scent = field;
+    }
+}
+
+/// Lays `organic` of carrion on the plain at `x_m` on the middle row, with a carcass record
+/// (`record`) or without (a smear under the record's cut-off, which no mouth takes).
+fn lay_carrion(flora: &mut Flora, x_m: f64, organic: f64, record: bool) -> Site {
+    let site = Site { x: (x_m / VOXEL_M) as u32, y: SURFACE_Y, z: (MID_Z / VOXEL_M) as u32 };
+    assert!(flora.deposit(site, cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Carrion, organic, mineral: 0.05 * organic, energy: organic }));
+    if record {
+        assert!(flora.lay_carcass(site, cubarium_voxel_flora::Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic }));
+    }
+    site
+}
+
+/// A pack of two on the arena: hound `h` at x 8 facing east, hungry, its packmate far west
+/// (x 28 on the 32 m ring is 12 m behind it); a carcass of a hound's body `ahead_m` east of it,
+/// beyond its carcass scan, and the scent field settled (`settle` updates). The hound senses
+/// no body.
+fn trail_scene(ahead_m: f64, record: bool, settle: u32, configure: impl FnOnce(&mut FaunaConfig)) -> (World, Flora, Fauna, u64, Site) {
+    let w = arena(23);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut c = config();
+    configure(&mut c);
+    let mut f = Fauna::new(c);
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    place(&mut f, h, 8.0, MID_Z, EAST);
+    place(&mut f, hs[1], 28.0, MID_Z, WEST);
+    let body = animal(&f, h).body;
+    let site = lay_carrion(&mut flora, 8.0 + ahead_m, body, record);
+    settle_scent(&mut f, &w, &flora, settle);
+    set_percept(&mut f, h, &[]);
+    (w, flora, f, h, site)
+}
+
+/// How far east of the hound the carcass in [`trail_scene`] lies: its scan and 5 m more.
+fn beyond_scan(c: &FaunaConfig) -> f64 {
+    c.hunt.carcass_scan_m + 5.0
+}
+
+/// The Veilhound follows carrion (it is an active hunter, eats carrion and smells); with the
+/// switch off no lineage does.
+#[test]
+fn the_veilhound_follows_carrion_and_the_switch_turns_every_lineage_off() {
+    let mut c = FaunaConfig::default();
+    assert!(crate::perception::follows_carrion(&c, CH));
+    assert!(crate::perception::patch_channels(&c, CH)[crate::ScentChannel::Carrion.index()]);
+    c.hunt.carrion_scent = false;
+    assert!(Founder::ALL.iter().all(|&g| !crate::perception::follows_carrion(&c, g)));
+}
+
+/// **A hungry hound smells a carcass beyond its scan and walks up the scent** (SCENT-CARRION):
+/// off a hunt, with nothing in its carcass scan, it reads the carrion gradient (east, toward
+/// the carcass) at its smell floor or above and walks there, feed off, labelled feeding; one
+/// trail sample is booked.
+#[test]
+fn a_hound_beyond_its_scan_walks_up_the_carrion_scent() {
+    let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let act = decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min && r.gx > 0.0, "fixture: it smells the carcass east of it: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 1, "{}", decision(&f, act, h));
+    assert!(act.forward > 0.0 && act.feed == 0.0 && act.turn.abs() < 0.5, "it walks east, feed off: {act:?}");
+    assert_eq!(held_of(&f, h).0, "feed");
+}
+
+/// **No scent, no detour**: the same scene with the carrion scent switch off, and with the
+/// switch on but no carrion scent laid (`scent.carrion_per_s` 0), takes no trail: no trail
+/// sample, and not labelled feeding.
+#[test]
+fn without_the_carrion_scent_the_hound_takes_no_trail() {
+    let ahead = beyond_scan(&FaunaConfig::default());
+    for (name, cfg) in [("switch off", (|c: &mut FaunaConfig| c.hunt.carrion_scent = false) as fn(&mut FaunaConfig)), ("nothing laid", |c: &mut FaunaConfig| c.scent.carrion_per_s = 0.0)] {
+        let (w, flora, mut f, h, _site) = trail_scene(ahead, true, 600, cfg);
+        let act = decide(&mut f, &w, &flora, h);
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "{name}: {}", decision(&f, act, h));
+        assert_ne!(held_of(&f, h).0, "feed", "{name}");
+    }
+}
+
+/// **The trail ends at the carcass and the hound eats there**: stepped as the world steps it,
+/// the hound reaches the carcass it smelled beyond its scan and eats carrion; the trail is booked
+/// as a find.
+#[test]
+fn a_hound_on_a_carrion_trail_reaches_the_carcass_and_eats() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let before = f.ledger.eaten_carrion_by_founder[CH.index()];
+    let max = (90.0 * f64::from(cubarium_voxel::TICK_HZ)) as u32;
+    let ate = fixture::step_until(&mut f, &w, &mut flora, max, |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > before);
+    let a = animal(&f, h);
+    let (cx, cz) = centre(site, VOXEL_M);
+    assert!(ate.is_some(), "it eats within 90 s: at ({:.2}, {:.2}), the carcass at ({cx:.2}, {cz:.2}); {}", a.pose.x, a.pose.z, decision(&f, Actions::REST, h));
+    assert!(f.ledger.carrion_trail_samples > 0 && f.ledger.carrion_trail_finds > 0, "by the trail: {} samples, {} finds", f.ledger.carrion_trail_samples, f.ledger.carrion_trail_finds);
+    assert!(dist((a.pose.x, a.pose.z), (cx, cz)) <= f.config.hunt.carcass_scan_m, "it ate at the carcass");
+}
+
+/// **A carcass it knows comes before one it smells** (the carcass rule's order): its kill a
+/// metre ahead (a carcass it knows, in its scan) and a bigger carcass beyond its scan whose
+/// scent it reads: it goes to its kill and takes no trail.
+#[test]
+fn a_hound_with_its_kill_in_reach_eats_there_not_up_a_farther_scent() {
+    let (w, mut flora, mut f, h, _far) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let kill = lay_carrion(&mut flora, 9.0, 0.25 * animal(&f, h).body, true);
+    f.side_mut(|s| { s.hounds.entry(h).or_default().carcass = Some(kill); });
+    let act = decide(&mut f, &w, &flora, h);
+    assert_eq!(f.ledger.carrion_trail_samples, 0, "{}", decision(&f, act, h));
+    assert_eq!(held_of(&f, h).0, "feed");
+    assert_eq!(f.side().hounds[&h].carcass, Some(kill), "its kill stays the carcass it knows");
+}
+
+/// **A trail that finds nothing is given up** (`carrion_trail_give_up_s`): carrion with no
+/// carcass record (no mouth takes it) beyond its scan. Sample after sample it walks up the
+/// scent until the trail has run the give-up; then the trail ends, booked once, the place is
+/// remembered fruitless, and from there it takes the trail no more.
+#[test]
+fn a_carrion_trail_that_finds_no_carcass_is_given_up_and_not_taken_again() {
+    let (w, flora, mut f, h, _smear) = trail_scene(beyond_scan(&FaunaConfig::default()), false, 600, |_| {});
+    let period = f.config.manifest(CH).cadence_ticks();
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let bound = (give_up / (period as f64 * DT)).ceil() as usize + 3;
+    let start = f.tick;
+    let mut ended = None;
+    for _ in 0..bound {
+        f.tick += period;
+        set_percept(&mut f, h, &[]);
+        decide(&mut f, &w, &flora, h);
+        if f.ledger.carrion_trail_give_ups > 0 {
+            ended = Some(f.tick);
+            break;
+        }
+    }
+    let ended = ended.expect("given up within the bound");
+    let ran = (ended - start - period) as f64 * DT;
+    assert!(ran >= give_up && ran < give_up + 2.0 * period as f64 * DT, "it ran the give-up: {ran} s against {give_up} s");
+    let samples = f.ledger.carrion_trail_samples;
+    for _ in 0..3 {
+        f.tick += period;
+        set_percept(&mut f, h, &[]);
+        decide(&mut f, &w, &flora, h);
+    }
+    assert_eq!((f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups), (samples, 1), "no trail from the given-up place");
+}
+
+// ------------------------------------------------------------------ SCENT-CARRION: independent tests
+//
+// Written from the package's requirements (SCENT-CARRION-TESTS brief), not from the
+// implementation: whole-scene stepping where the claim is about where a hound goes and what it
+// eats; single samples where it is about which rule wins. Every knob a case leans on is read
+// from the config or set explicitly by the case.
+
+/// Matter in the closed scene, per stock, with what has left it booked back in: the plants'
+/// ground and the bodies, plus respiration (organic) and heat (energy), plus anything the
+/// fauna layer removed. Eating, spillage and dung only move matter inside this sum.
+fn closed_totals(f: &Fauna, flora: &Flora) -> [f64; 3] {
+    let v = f.view();
+    let l = v.ledger;
+    let flora = flora.view();
+    [
+        flora.organic() + v.organic() + l.respired_out + l.removed_organic_out,
+        flora.mineral() + v.mineral() + l.removed_mineral_out,
+        flora.energy() + v.energy() + l.heat_out + l.removed_energy_out,
+    ]
+}
+
+fn carrion_at(flora: &Flora, s: Site) -> f64 {
+    flora.view().ground_at(s).map_or(0.0, |g| g.carrion)
+}
+
+fn ticks_s(s: f64) -> u32 {
+    (s * f64::from(cubarium_voxel::TICK_HZ)).ceil() as u32
+}
+
+/// **A trail ends in a meal and the pack is called as at a kill, with every unit of matter
+/// accounted for**: the hound starts beyond its scan, walks the scent, eats at that carcass (the
+/// carrion the site lost is exactly what the Veilhounds' mouths took), howls the regroup howl
+/// from the carcass, and the scene's organic, mineral and energy close to rounding. Rejects a
+/// trail that stalls short of the scan, a feed that skips the carcass rule's howl, and a feed
+/// path that creates or loses matter.
+#[test]
+fn scent_trail_meal_is_eaten_at_the_carcass_with_the_howl_and_matter_conserved() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    let (cx, cz) = centre(site, VOXEL_M);
+    let a0 = animal(&f, h);
+    assert!(dist((a0.pose.x, a0.pose.z), (cx, cz)) > f.config.hunt.carcass_scan_m, "fixture: beyond its scan");
+    let t0 = closed_totals(&f, &flora);
+    let c0 = carrion_at(&flora, site);
+    let mut howled_at_carcass = false;
+    let scan = f.config.hunt.carcass_scan_m;
+    let max = ticks_s(90.0);
+    let ate = fixture::step_until(&mut f, &w, &mut flora, max, |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0);
+    assert!(ate.is_some(), "it eats within 90 s: {}", decision(&f, Actions::REST, h));
+    assert!(f.ledger.carrion_trail_samples > 0, "it got there by the trail");
+    // The howl: the carcass it now knows calls the pack, as at a kill.
+    fixture::step_until(&mut f, &w, &mut flora, ticks_s(10.0), |fa| {
+        let a = animal(fa, h);
+        howled_at_carcass |= dist((a.pose.x, a.pose.z), (cx, cz)) <= scan && fa.calls.iter().any(|c| c.caller == h && usize::from(c.kind) == REGROUP_HOWL);
+        howled_at_carcass
+    });
+    assert!(howled_at_carcass, "it howls the regroup howl at the carcass: {}", decision(&f, Actions::REST, h));
+    let taken = c0 - carrion_at(&flora, site);
+    let eaten = f.ledger.eaten_carrion_by_founder[CH.index()];
+    assert!(taken > 0.0 && (taken - eaten).abs() <= 1e-9 * c0, "the site lost what the mouths took: {taken} vs {eaten}");
+    let t1 = closed_totals(&f, &flora);
+    for (k, what) in ["organic", "mineral", "energy"].iter().enumerate() {
+        assert!((t1[k] - t0[k]).abs() <= 1e-9 * t0[k].abs().max(1.0), "{what}: {} -> {}", t0[k], t1[k]);
+    }
+    fixture::assert_closes(&f, "after the trail and the meal");
+}
+
+/// **Round a wall the way the scent goes round**: a rock wall stands across the line between
+/// the hound and a carcass beyond its scan, open only at the far end of the arena's depth. The
+/// scent comes round through the gap, so the gradient the hound reads points toward the gap
+/// side (+z), and it walks round and eats. Rejects a trail that heads straight at the carcass
+/// (it would press into the wall until the give-up) and a gradient that leaks through rock.
+#[test]
+fn a_hound_walks_round_a_wall_the_way_the_carrion_scent_comes_round() {
+    let mut w = arena(31);
+    // Columns 48–49 (x 12–12.5 m), rows 0–47 (z 0–12 m): the gap is z 12–16 m.
+    wall(&mut w, (48, 49), (0, 47), 8);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    place(&mut f, h, 8.0, MID_Z, EAST);
+    place(&mut f, hs[1], 28.0, MID_Z, WEST);
+    let site = lay_carrion(&mut flora, 16.0, animal(&f, h).body, true);
+    assert!(8.0 > f.config.hunt.carcass_scan_m, "fixture: the carcass is beyond the scan");
+    settle_scent(&mut f, &w, &flora, 600);
+    set_percept(&mut f, h, &[]);
+    decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: it smells the carcass round the wall: {r:?}");
+    assert!(r.gz > 0.0, "the scent comes from the gap side: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 1);
+    let mut max_z: f64 = 0.0;
+    let ate = fixture::step_until(&mut f, &w, &mut flora, ticks_s(90.0), |fa| {
+        max_z = max_z.max(animal(fa, h).pose.z);
+        fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0
+    });
+    let a = animal(&f, h);
+    let (cx, cz) = centre(site, VOXEL_M);
+    assert!(ate.is_some(), "it eats within 90 s: at ({:.2}, {:.2}), max z {max_z:.2}, the carcass at ({cx:.2}, {cz:.2}); {}", a.pose.x, a.pose.z, decision(&f, Actions::REST, h));
+    assert!(max_z > 12.0, "it went round by the gap: max z {max_z:.2}");
+    assert_eq!(f.ledger.carrion_trail_give_ups, 0, "found, not given up");
+}
+
+/// **Two carcasses: the nearer scent wins**: equal carcasses beyond the scan, one east nearer,
+/// one west farther (the ring's wrap included, the east one is nearer both ways round). The
+/// hound eats at the nearer; the farther is untouched. Rejects a trail that reads the gradient's
+/// sign wrong (it would walk west) or that settles between two sources.
+#[test]
+fn of_two_carcasses_smelled_the_hound_eats_at_the_nearer() {
+    let w = arena(37);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    let hs = pack(&mut f, &w, 2);
+    let h = hs[0];
+    let scan = f.config.hunt.carcass_scan_m;
+    let (near_m, far_m) = (scan + 5.0, scan + 8.0);
+    assert!(near_m + far_m < RING - far_m, "fixture: the near one is nearer round the ring too");
+    place(&mut f, h, 8.0, MID_Z, 0.0);
+    // The packmate beside the hound, a little behind it, so it is nearer the east carcass too.
+    place(&mut f, hs[1], 9.0, MID_Z + 3.0, 0.0);
+    let body = animal(&f, h).body;
+    let near = lay_carrion(&mut flora, 8.0 + near_m, body, true);
+    let far = lay_carrion(&mut flora, (8.0 - far_m).rem_euclid(RING), body, true);
+    let far0 = carrion_at(&flora, far);
+    let near0 = carrion_at(&flora, near);
+    settle_scent(&mut f, &w, &flora, 600);
+    set_percept(&mut f, h, &[]);
+    let ate = fixture::step_until(&mut f, &w, &mut flora, ticks_s(90.0), |fa| fa.ledger.eaten_carrion_by_founder[CH.index()] > 0.0);
+    assert!(ate.is_some(), "it eats within 90 s: {}", decision(&f, Actions::REST, h));
+    assert!(carrion_at(&flora, near) < near0, "the nearer carcass was eaten");
+    assert_eq!(carrion_at(&flora, far), far0, "the farther carcass is untouched");
+}
+
+/// **A smelled carcass comes before a new hunt**: with a lone calf it could hunt in its senses
+/// and a carcass smelled beyond its scan, a hungry hound with no hunt in hand takes the trail and
+/// starts no hunt. The same scene with the switch off shows the calf is one it would hunt.
+#[test]
+fn a_smelled_carcass_comes_before_starting_a_hunt() {
+    for scent_on in [true, false] {
+        let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |c| c.hunt.carrion_scent = scent_on);
+        let calf = strider(&mut f, &w, true, 11.0, MID_Z - 3.0, EAST);
+        sees(&mut f, h, &[(calf, class::PREY)]);
+        let act = decide(&mut f, &w, &flora, h);
+        let m = f.side().hounds.get(&h).copied().unwrap_or_default();
+        if scent_on {
+            assert_eq!(f.ledger.carrion_trail_samples, 1, "{}", decision(&f, act, h));
+            assert_eq!(m.target, None, "no hunt started");
+            assert_eq!((f.ledger.hound_tests, f.ledger.pack_chases), (0, 0));
+            assert_eq!(held_of(&f, h).0, "feed");
+        } else {
+            assert_eq!(m.target, Some(calf), "control: the calf is a hunt it takes: {}", decision(&f, act, h));
+        }
+    }
+}
+
+/// **A hunt in hand is never dropped for a smell**: a hound committed to a lone calf, and one
+/// testing a family (a hunt in hand not yet committed), each started before any carrion scent
+/// reached it; the scent then settles round them. Next sample each keeps its quarry and takes no
+/// trail.
+#[test]
+fn a_hunt_in_hand_is_kept_when_a_carrion_scent_arrives() {
+    for committed in [true, false] {
+        let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 0, |_| {});
+        let quarry: Vec<u64> = if committed {
+            vec![strider(&mut f, &w, true, 11.0, MID_Z - 3.0, EAST)]
+        } else {
+            tactics_mut(&mut f).test_floor = f64::MIN;
+            vec![
+                strider(&mut f, &w, false, 12.0, MID_Z - 4.5, EAST),
+                strider(&mut f, &w, true, 12.5, MID_Z - 3.0, EAST),
+                strider(&mut f, &w, false, 12.0, MID_Z - 1.5, EAST),
+            ]
+        };
+        let all: Vec<(u64, u8)> = quarry.iter().map(|&id| (id, class::PREY)).collect();
+        sees(&mut f, h, &all);
+        decide(&mut f, &w, &flora, h);
+        let m = f.side().hounds[&h];
+        assert!(m.target.is_some_and(|t| quarry.contains(&t)) && m.committed == committed, "fixture ({committed}): a hunt in hand: {m:?}");
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "fixture: no scent yet");
+        settle_scent(&mut f, &w, &flora, 600);
+        f.tick += 1;
+        sees(&mut f, h, &all);
+        let act = decide(&mut f, &w, &flora, h);
+        let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+        assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: now it smells the carcass: {r:?}");
+        let m2 = f.side().hounds[&h];
+        assert!(m2.target.is_some_and(|t| quarry.contains(&t)), "({committed}) the hunt is kept: {}", decision(&f, act, h));
+        assert_eq!(f.ledger.carrion_trail_samples, 0, "({committed}) no trail: {}", decision(&f, act, h));
+        assert_ne!(held_of(&f, h).0, "feed");
+    }
+}
+
+/// **A sated hound takes no trail**: the same smelled carcass, the hound not hungry (not eating,
+/// not in an emergency): it rests, it does not walk the scent.
+#[test]
+fn a_sated_hound_smelling_carrion_takes_no_trail() {
+    let (w, flora, mut f, h, _site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, |_| {});
+    animal_mut(&mut f, h).eating = false;
+    assert!(!animal(&f, h).emergency, "fixture: no emergency");
+    let act = decide(&mut f, &w, &flora, h);
+    let r = f.percept(h).expect("a record").scent[crate::ScentChannel::Carrion.index()];
+    assert!(r.level >= f.config.founder(CH).senses.smell_min, "fixture: it smells the carcass: {r:?}");
+    assert_eq!(f.ledger.carrion_trail_samples, 0, "{}", decision(&f, act, h));
+    assert_ne!(held_of(&f, h).0, "feed");
+}
+
+/// Steps `secs`, returning the tick of every controller sample on which the trail-sample count
+/// grew, and the tick of each give-up.
+fn trail_log(f: &mut Fauna, w: &World, flora: &mut Flora, secs: f64) -> (Vec<u64>, Vec<u64>) {
+    let (mut samples, mut give_ups) = (Vec::new(), Vec::new());
+    let (mut s0, mut g0) = (f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups);
+    for _ in 0..ticks_s(secs) {
+        f.step_with(w, flora, 1);
+        if f.ledger.carrion_trail_samples > s0 {
+            samples.push(f.tick);
+        }
+        if f.ledger.carrion_trail_give_ups > g0 {
+            give_ups.push(f.tick);
+        }
+        (s0, g0) = (f.ledger.carrion_trail_samples, f.ledger.carrion_trail_give_ups);
+    }
+    (samples, give_ups)
+}
+
+/// The trail knobs for the give-up cases, set by the case: a 20 s give-up and a fruitless
+/// memory far past the case's length.
+fn give_up_knobs(c: &mut FaunaConfig) {
+    c.hunt.carrion_trail_give_up_s = 20.0;
+    c.hunt.fruitless_memory_s = 3600.0;
+}
+
+/// **A smear is never eaten, and the trail to it is given up without a loop**: carrion with no
+/// carcass record (under the cut-off) laid beyond the scan, stepped as the world steps: the hound
+/// walks up its scent, eats none of it, gives the trail up once after `carrion_trail_give_up_s`
+/// of trail, and over the next stretch walks no trail again (the place is shunned, it does not
+/// wander out and back up the same scent). Rejects a trail with no give-up (it circles the smear
+/// for ever) and a shun so local that it walks straight back.
+#[test]
+fn a_trail_to_a_smear_is_given_up_once_and_not_walked_again() {
+    let (w, mut flora, mut f, h, smear) = trail_scene(beyond_scan(&FaunaConfig::default()), false, 600, give_up_knobs);
+    let mate = index_id(&f, h, 1);
+    animal_mut(&mut f, mate).eating = false;
+    let c0 = carrion_at(&flora, smear);
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 45.0);
+    let first = *samples.first().expect("it walks the smear's scent");
+    let given = *give_ups.first().unwrap_or_else(|| panic!("given up: {} samples, last at {:?}; {}", samples.len(), samples.last(), decision(&f, Actions::REST, h)));
+    let ran = (given - first) as f64 * DT;
+    let period = f.config.manifest(CH).cadence_ticks() as f64 * DT;
+    assert!(ran >= give_up - period && ran <= give_up + 3.0 * period, "given up after the give-up: {ran} s, knob {give_up} s");
+    assert_eq!(give_ups.len(), 1, "given up once: {give_ups:?}");
+    let after: Vec<u64> = samples.iter().copied().filter(|&t| t > given).collect();
+    assert!(after.is_empty(), "no trail after the give-up (a loop): {} samples after tick {given}, first {:?}", after.len(), after.first());
+    assert_eq!(carrion_at(&flora, smear), c0, "the smear is never eaten");
+    assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
+}
+
+/// **A carcass eaten by another before the hound arrives**: the hound is on the trail when
+/// most of the carcass is taken from under it (down past the record's cut-off, the record gone,
+/// a remnant left). It does not eat the remnant, its trail ends (given up or the scent lost)
+/// within the give-up, and it takes no trail again.
+#[test]
+fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
+    let (w, mut flora, mut f, h, site) = trail_scene(beyond_scan(&FaunaConfig::default()), true, 600, give_up_knobs);
+    let mate = index_id(&f, h, 1);
+    animal_mut(&mut f, mate).eating = false;
+    let (early, _) = trail_log(&mut f, &w, &mut flora, 3.0);
+    assert!(!early.is_empty(), "fixture: on the trail");
+    let organic = flora.view().ground_at(site).and_then(|g| g.carcass).expect("the record").organic;
+    let gone = flora.config().carcass_gone_fraction;
+    let c = carrion_at(&flora, site);
+    flora.take_carrion(site, c - 0.5 * gone * organic).expect("taken by another");
+    assert!(flora.view().ground_at(site).is_some_and(|g| g.carcass.is_none() && g.carrion > 0.0), "fixture: the record gone, a remnant left");
+    let rem = carrion_at(&flora, site);
+    let give_up = f.config.hunt.carrion_trail_give_up_s;
+    let (samples, give_ups) = trail_log(&mut f, &w, &mut flora, give_up + 40.0);
+    let end = f.tick;
+    let start = early[0];
+    let limit = start + u64::from(ticks_s(give_up + 3.0 * f.config.manifest(CH).controller_period_s));
+    assert!(samples.iter().all(|&t| t <= limit), "the trail ends within the give-up: last sample {:?}, limit {limit}, end {end}", samples.last());
+    assert!(give_ups.len() <= 1, "at most one give-up: {give_ups:?}");
+    assert_eq!(carrion_at(&flora, site), rem, "the remnant is not eaten");
+    assert_eq!(f.ledger.eaten_carrion_by_founder[CH.index()], 0.0);
+}
+
+/// The id of hound `h`'s packmate number `k` (in id order, `h` excluded).
+fn index_id(f: &Fauna, h: u64, k: usize) -> u64 {
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && a.pack.is_some()).map(|a| a.id).collect();
+    ids.sort_unstable();
+    ids[k - 1]
 }

@@ -179,7 +179,7 @@ pub(crate) use glider::{better_roost, safe_crown, Roost};
 pub(crate) use glider::{ledges_of, ledges_current, off_graph_exit_own};
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates;
-pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, leafy_vine_in_reach};
+pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, hand_picker, leafy_vine_in_reach};
 #[cfg(test)]
 pub(crate) use glider::off_graph_exit;
 #[cfg(test)]
@@ -367,7 +367,7 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         bodies.lane(fauna, |fauna| {
             // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
             let kicks = crate::kick::advance(fauna, &view, seed);
-            let ring = f64::from(view.config.width) * view.config.voxel_m;
+            let ring = view.config.wrap_m();
             // HUNKER: the pack's work on its hunkered prey, before this tick's strikes land.
             crate::vigil::pry(fauna, ring);
             for hit in hits {
@@ -535,6 +535,10 @@ mod fuel_tests;
 #[cfg(test)]
 #[path = "../hunt_tests.rs"]
 mod hunt_tests;
+// WRAP-FAUNA-JOIN-TESTS: the independent pass on animals across the torus seams.
+#[cfg(test)]
+#[path = "../wrap_join_indep_tests.rs"]
+mod wrap_join_indep_tests;
 #[cfg(test)]
 #[path = "../hunt_meal_tests.rs"]
 mod hunt_meal_tests;
@@ -606,6 +610,18 @@ mod body_actions_tests;
 #[cfg(test)]
 #[path = "../testpass_vigil_tests.rs"]
 mod testpass_vigil_tests;
+#[cfg(test)]
+#[path = "../colonist_tests.rs"]
+mod colonist_tests;
+#[cfg(test)]
+#[path = "../colonist_indep_tests.rs"]
+mod colonist_indep_tests;
+#[cfg(test)]
+#[path = "../door_route_tests.rs"]
+mod door_route_tests;
+#[cfg(test)]
+#[path = "../door_route_indep_tests.rs"]
+mod door_route_indep_tests;
 #[cfg(test)]
 #[path = "../testpass_pack_tests.rs"]
 mod testpass_pack_tests;

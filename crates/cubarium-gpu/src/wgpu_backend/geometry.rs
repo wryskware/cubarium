@@ -1,5 +1,6 @@
 //! Safe geometry passes. CPU packing is shared with the original presenter.
 #![forbid(unsafe_code)]
+use super::render_core::plant_cull::{self, PlantBlock, Sway};
 use super::upload::{self, Upload};
 use super::{
     Gpu,
@@ -188,9 +189,24 @@ fn pipeline(
             source: wgpu::ShaderSource::Wgsl(s.runtime_source().into()),
         })
     };
-    let (vs, fs) = (module(vertex), module(fragment));
+    // WGPU-WALK-GAP diagnostic: an offline-optimised fragment module in place of the WGSL,
+    // when one is supplied (`shader::spirv_override`); it has no overrides left to set.
+    // SHADER-INLINE: an inlined module is specialised already and sets no constants either.
+    let spirv = super::shader::spirv_override(fragment, spec);
+    let (fs, set_constants) = match spirv {
+        Some(words) => (
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(fragment.name()),
+                source: wgpu::ShaderSource::SpirV(words.into()),
+            }),
+            false,
+        ),
+        None => gpu.fragment_module(fragment, spec),
+    };
+    let vs = module(vertex);
     let constants = |s: Shader| -> Result<Vec<(String, f64)>> { s.runtime_constants(spec) };
-    let (vc_owned, fc_owned) = (constants(vertex)?, constants(fragment)?);
+    let fc_owned = if set_constants { constants(fragment)? } else { Vec::new() };
+    let vc_owned = constants(vertex)?;
     let vc: Vec<_> = vc_owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     let fc: Vec<_> = fc_owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     gpu.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -321,7 +337,9 @@ impl Figures {
         emission_format: Option<wgpu::TextureFormat>,
         weather: bool,
         spec: Specialization,
+        strip: bool,
     ) -> Result<Self> {
+        let target_raster = if strip { raster } else { (1, 1) };
         let data_layout = gpu.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("figure data"),
             entries: &(0..5).map(storage).collect::<Vec<_>>(),
@@ -374,7 +392,7 @@ impl Figures {
             Some(wgpu::CompareFunction::Greater),
             false,
         )?;
-        let atlas = (figures::ATLAS_W, figures::ATLAS_H);
+        let atlas = if strip { (figures::ATLAS_W, figures::ATLAS_H) } else { (1, 1) };
         let models = upload::buffer(
             gpu,
             "append-only figure models",
@@ -398,7 +416,7 @@ impl Figures {
             .map(|b| data_group(gpu, &data_layout, b))
             .collect();
         Ok(Self {
-            walk_depth: Plane::new(gpu, "walk depth", raster, wgpu::TextureFormat::R32Float),
+            walk_depth: Plane::new(gpu, "walk depth", target_raster, wgpu::TextureFormat::R32Float),
             sun: Plane::new(
                 gpu,
                 "figure sun",
@@ -408,14 +426,14 @@ impl Figures {
             comp_depth: Plane::new(
                 gpu,
                 "figure composite depth",
-                raster,
+                target_raster,
                 wgpu::TextureFormat::Depth32Float,
             ),
             weather_surface: weather.then(|| {
                 Plane::new(
                     gpu,
                     "figure weather",
-                    raster,
+                    target_raster,
                     wgpu::TextureFormat::Rgba16Float,
                 )
             }),
@@ -455,6 +473,20 @@ impl Figures {
             stats: FigureAtlasStats::default(),
         })
     }
+    /// Materialize the fixed view without replacing the model buffer the free camera shares.
+    pub fn build_strip_targets(&mut self, gpu: &Gpu) {
+        self.walk_depth = Plane::new(gpu, "walk depth", self.raster, wgpu::TextureFormat::R32Float);
+        self.comp_depth = Plane::new(gpu, "figure composite depth", self.raster, wgpu::TextureFormat::Depth32Float);
+        if self.weather_surface.is_some() {
+            self.weather_surface = Some(Plane::new(gpu, "figure weather", self.raster, wgpu::TextureFormat::Rgba16Float));
+        }
+        let atlas = (figures::ATLAS_W, figures::ATLAS_H);
+        self.colour = Plane::new(gpu, "figure colour", atlas, wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.emit = Plane::new(gpu, "figure emission", atlas, wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.z = Plane::new(gpu, "figure atlas z", atlas, wgpu::TextureFormat::R32Float);
+        self.tile_depth = Plane::new(gpu, "figure atlas depth", atlas, wgpu::TextureFormat::Depth32Float);
+    }
+
     pub fn put_models(&mut self, first: usize, cells: &[FigureVoxel]) -> bool {
         let Some(end) = first
             .checked_add(cells.len())
@@ -716,6 +748,10 @@ pub struct Plants {
     spare_tips: Vec<Vec<f32>>,
     cell_version: u64,
     cell_written: Vec<u64>,
+    /// PLANT-CULL: the drawn cells' blocks and the `cell_version` they were cut from (rebuilt
+    /// only when the cells change), and each slot's tips' sway as [`Self::prepare`] wrote them.
+    blocks: (u64, Vec<PlantBlock>),
+    slot_sway: Vec<Sway>,
     buffers: Vec<[wgpu::Buffer; 2]>,
     groups: Vec<wgpu::BindGroup>,
     seconds: f64,
@@ -757,17 +793,20 @@ impl Plants {
         motion: PlantMotion,
         walk_depth: &wgpu::TextureView,
         staging: usize,
+        strip: bool,
     ) -> Result<Self> {
         let aa = motion.supersample.clamp(1, plants::MAX_SUPERSAMPLE);
         let layer = (raster.0 * aa, raster.1 * aa);
-        let ids = Plane::new(gpu, "plant ids", layer, wgpu::TextureFormat::R32Uint);
-        let depth = Plane::new(gpu, "plant depth", layer, wgpu::TextureFormat::Depth32Float);
-        let occluder = Plane::new(gpu, "plant occluder", raster, wgpu::TextureFormat::R32Float);
+        let target_raster = if strip { raster } else { (1, 1) };
+        let target_layer = if strip { layer } else { (1, 1) };
+        let ids = Plane::new(gpu, "plant ids", target_layer, wgpu::TextureFormat::R32Uint);
+        let depth = Plane::new(gpu, "plant depth", target_layer, wgpu::TextureFormat::Depth32Float);
+        let occluder = Plane::new(gpu, "plant occluder", target_raster, wgpu::TextureFormat::R32Float);
         let weather_surface = weather.then(|| {
             Plane::new(
                 gpu,
                 "plant weather",
-                raster,
+                target_raster,
                 wgpu::TextureFormat::Rgba16Float,
             )
         });
@@ -837,6 +876,8 @@ impl Plants {
             spare_tips: vec![],
             cell_version: 0,
             cell_written: vec![u64::MAX; crate::voxel::STAGING_RING],
+            blocks: (u64::MAX, Vec::new()),
+            slot_sway: vec![Sway { tip: f32::INFINITY, tips: 0 }; crate::voxel::STAGING_RING],
             buffers,
             groups,
             seconds: 0.,
@@ -849,6 +890,22 @@ impl Plants {
             shade_pipeline,
         })
     }
+    /// Keep staged cells, tips and their buffers; only the fixed-view attachments change.
+    pub fn build_strip_targets(&mut self, gpu: &Gpu, walk_depth: &wgpu::TextureView) {
+        self.ids = Plane::new(gpu, "plant ids", self.layer, wgpu::TextureFormat::R32Uint);
+        self.depth = Plane::new(gpu, "plant depth", self.layer, wgpu::TextureFormat::Depth32Float);
+        self.occluder = Plane::new(gpu, "plant occluder", self.raster, wgpu::TextureFormat::R32Float);
+        if self.weather_surface.is_some() {
+            self.weather_surface = Some(Plane::new(gpu, "plant weather", self.raster, wgpu::TextureFormat::Rgba16Float));
+        }
+        let layout = image_layout(gpu, &[
+            wgpu::TextureSampleType::Uint,
+            wgpu::TextureSampleType::Depth,
+            wgpu::TextureSampleType::Float { filterable: false },
+        ]);
+        self.images = image_group(gpu, &layout, &[&self.ids.view, &self.depth.view, walk_depth]);
+    }
+
     pub fn motion(&self) -> PlantMotion {
         self.motion
     }
@@ -915,12 +972,16 @@ impl Plants {
             )?;
             self.cell_written[slot] = self.cell_version;
         }
+        if self.blocks.0 != self.cell_version {
+            self.blocks = (self.cell_version, plant_cull::blocks(&self.drawn.cells[..n]));
+        }
         writer.bytes(
             encoder,
             &self.buffers[slot][1],
             0,
             bytemuck::cast_slice(&self.drawn_tips),
         )?;
+        self.slot_sway[slot] = Sway::of(&self.drawn_tips);
         self.data = Some(self.groups[slot].clone());
         self.data_slot = slot;
         Ok(())
@@ -966,6 +1027,14 @@ impl Plants {
         self.data.as_ref()?;
         let [cells, tips] = self.buffers.get(self.data_slot)?;
         Some((cells, tips))
+    }
+
+    /// PLANT-CULL: the blocks of the cells the last prepared slot holds, and the sway its tips
+    /// allow, or `None` where they are not those cells (a discarded or stale slot: draw all).
+    pub(crate) fn core_blocks(&self) -> Option<(&[PlantBlock], Sway)> {
+        self.data.as_ref()?;
+        let written = *self.cell_written.get(self.data_slot)?;
+        (written == self.blocks.0).then(|| (&self.blocks.1[..], self.slot_sway[self.data_slot]))
     }
 
     pub(crate) fn core_inputs(&self) -> Option<(&wgpu::BindGroup, u32, u32, f32, f32)> {
@@ -1056,5 +1125,48 @@ impl Plants {
         pass.set_bind_group(2, &self.images, &[]);
         pass.set_immediates(0, bytemuck::bytes_of(&self.push(geom, view_x, 0.)));
         pass.draw(0..3, 0..1);
+    }
+}
+
+impl Figures {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.models"), &self.models);
+        crate::memory::vec(
+            visit,
+            &format!("{path}.model_recorded"),
+            &self.model_recorded,
+        );
+        crate::memory::vec(visit, &format!("{path}.buffers"), &self.buffers);
+        crate::memory::vec(visit, &format!("{path}.groups"), &self.groups);
+        self.packed.cpu_heap_bytes(&format!("{path}.packed"), visit);
+    }
+}
+
+impl Plants {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.staged"), &self.staged);
+        crate::memory::vec(visit, &format!("{path}.tips"), &self.tips);
+        crate::memory::vec(visit, &format!("{path}.drawn_tips"), &self.drawn_tips);
+        crate::memory::vec(visit, &format!("{path}.spare_tips"), &self.spare_tips);
+        crate::memory::vec(visit, &format!("{path}.cell_written"), &self.cell_written);
+        crate::memory::vec(visit, &format!("{path}.blocks"), &self.blocks.1);
+        crate::memory::vec(visit, &format!("{path}.slot_sway"), &self.slot_sway);
+        crate::memory::vec(visit, &format!("{path}.buffers"), &self.buffers);
+        crate::memory::vec(visit, &format!("{path}.groups"), &self.groups);
+        crate::memory::deque(visit, &format!("{path}.recorded_tips"), &self.recorded_tips);
+        for list in self.staged.iter().chain(std::iter::once(&self.drawn)) {
+            crate::memory::vec(visit, &format!("{path}.lists.cells"), &list.cells);
+            crate::memory::vec(visit, &format!("{path}.lists.plants"), &list.plants);
+        }
+        for v in self
+            .recorded_tips
+            .iter()
+            .flatten()
+            .chain(self.spare_tips.iter())
+        {
+            crate::memory::vec(visit, &format!("{path}.tips.items"), v);
+        }
     }
 }

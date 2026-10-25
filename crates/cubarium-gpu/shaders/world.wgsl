@@ -93,10 +93,17 @@ struct VoxelScene {
     // How much of each rain mode's haze hangs in the air (drizzle, shower, downpour; eased
     // far slower than `rainK`, so the veil gathers and thins rather than switching).
     rainH: vec4<f32>,
-    camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2), -
+    camera: vec4<i32>,        // vertical origin, full projected height, weather planes (plant=1, figure=2),
+                              // the walk starts past the empty air (WALK-SKIP, 1) or at slab 0 (0)
     // Thin water (WATER-FADE, `cubarium_gpu::voxel::WaterFilm`), in cells of depth: the wet
     // darkening's ramp (from, full), the surface's ramp (from, full).
     waterF: vec4<f32>,
+    // MAT-BUILT (colony P1), WALL-MATERIALS: the built cells' looks, interim until the art pass.
+    wallC: vec4<f32>,         // the stone wall's base colour; w: its pattern (0 planks, 1 dressed stone, 2 packed earth)
+    doorC: vec4<f32>,         // the door's base colour; w: its pattern (0 boards, 1 neon panel, 2 hide curtain)
+    timberC: vec4<f32>,       // the timber wall's, likewise
+    earthC: vec4<f32>,        // the packed-earth wall's, likewise
+
 }
 
 @group(0) @binding(0) var<uniform> u: VoxelScene;
@@ -164,8 +171,9 @@ struct VoxelScene {
 // cell under it (the fan from the open cell's foot), 255 for open sky. Keyed on the
 // terrain and computed off the loop thread.
 @group(0) @binding(7) var skyTex: texture_3d<u32>;
-// Lit tier only. The model's canopy per column: texels (x, 2z) and (x, 2z+1) hold four
-// (cell, cumulative transmission) steps, highest cell first; a cell of 0 ends the list.
+// Lit tier only. The model's canopy per column: RGBA16Uint texels (x, 2z) and (x, 2z+1)
+// hold four 16-bit (cell, cumulative transmission) steps, highest cell first; a cell of
+// 0 ends the list.
 @group(0) @binding(8) var canopyTex: texture_2d<u32>;
 // Lit tier only. The local light of the frame's emitters, one texel per 4x4x4 voxels
 // (`GLOW_CELL`), in units of full ambient light: built on the CPU from the emitter list,
@@ -230,9 +238,24 @@ fn wrapMod(a: i32, m: i32) -> i32 {
 
 fn wrapX(x: i32) -> i32 { return wrapMod(x, W); }
 
+// WRAP-RENDER (`design/wrap-both-ways-plan-2026-10-23.md` §3.1): the world wraps in z too (a
+// torus, `VoxelParams::wrap_z`), set by name for the free camera's passes on a torus world.
+// Off (every ring, and the fixed view) each use below is dead code and the shaders are the
+// ring's: z has a front (z < 0) and a back (z >= D) outside the world. On a torus a z any
+// lap round is a cell of the world, read at its first lap (`wrapZ`), as x always is.
+override WRAP_Z: bool = false;
+
+fn wrapZ(z: i32) -> i32 {
+    if (WRAP_Z) { return wrapMod(z, D); }
+    return z;
+}
+// Whether `z` lies off the world: before its front or past its back on a ring; never on a
+// torus.
+fn offZ(z: i32) -> bool { return !WRAP_Z && (z < 0 || z >= D); }
+
 fn inY(y: i32) -> bool { return y >= 0 && y < H; }
 
-fn at(x: i32, y: i32, z: i32) -> vec4<u32> { return textureLoad(voxels, vec3(wrapX(x), y, z), 0); }
+fn at(x: i32, y: i32, z: i32) -> vec4<u32> { return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0); }
 
 fn matOf(v: vec4<u32>) -> i32 { return i32(v.r & 3u); }
 fn partOf(v: vec4<u32>) -> i32 { return i32((v.r >> 2u) & 7u); }
@@ -393,6 +416,98 @@ fn vineTexel(v: vec4<u32>, x: i32, y: i32, z: i32, dx: i32, dy: i32) -> vec4<f32
 
 // --- colour ---------------------------------------------------------------------------
 
+// MAT-BUILT, WALL-MATERIALS: a built stone wall (1), door (2), timber wall (3) or earth wall
+// (4) packs as rock's material code with no part, its kind in the style byte
+// (`VoxelTexel::pack_built`); 0 for every other texel.
+fn builtOf(v: vec4<u32>) -> i32 {
+    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 4u);
+}
+
+// A built wall kind's uniform row: its base colour and its pattern.
+fn wallRow(b: i32) -> vec4<f32> {
+    if (b == 3) { return u.timberC; }
+    if (b == 4) { return u.earthC; }
+    return u.wallC;
+}
+
+fn bHash(a: i32, b: i32, c: i32) -> f32 {
+    return f32(cellHash(a, b, c, 41) & 1023u) / 1023.0;
+}
+
+// A built face's colour at face texel (dx, dy) of cell (x, y, z): `salt` 0 a side (dy 0 its
+// top row, S rows), 1 a top (RISE rows). Patterns run in world voxels so they continue from
+// cell to cell: along a side `x + z` (a front face's x, a side face's z), up it y. INTERIM
+// candidates for Wrysk's pick (plan §8 Q3), none decided.
+fn builtTexel(b: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+    let rows = select(S, RISE, salt == 1);
+    let fu = (f32(dx) + 0.5) / f32(S);
+    let fv = (f32(dy) + 0.5) / f32(rows);
+    // h along the face, up the height (a side) or into the depth (a top).
+    var h = f32(x + z) + fu;
+    var up = f32(y) + 1.0 - fv;
+    if (salt == 1) { h = f32(x) + fu; up = f32(z) + fv; }
+    let px = 1.0 / f32(S);   // one face texel, in voxels
+    if (b != 2) {
+        let base = wallRow(b).rgb;
+        let look = i32(wallRow(b).w + 0.5);
+        if (look == 0) {
+            // Timber: plank courses a voxel high, butt joints staggered every 8 voxels (a
+            // metre), a dark seam under each course, each plank its own tone.
+            let course = i32(floor(up));
+            let off = f32((course * 3) % 8);
+            let plank = i32(floor((h + off) / 8.0));
+            let seam = fract(up) < px || fract((h + off) / 8.0) * 8.0 < px;
+            let tone = 0.82 + 0.3 * bHash(course, plank, 1);
+            let grain = 0.96 + 0.08 * bHash(course, i32(floor(h * f32(S))), 2);
+            return select(base * tone * grain, base * 0.42, seam);
+        }
+        if (look == 1) {
+            // Dressed stone: courses two voxels high, blocks three long in running bond, a
+            // pale mortar line.
+            let course = i32(floor(up / 2.0));
+            let shift = select(0.0, 1.5, (course & 1) == 1);
+            let block = i32(floor((h + shift) / 3.0));
+            let joint = fract(up / 2.0) * 2.0 < px || fract((h + shift) / 3.0) * 3.0 < px;
+            let tone = 0.88 + 0.2 * bHash(course, block, 3);
+            return select(base * tone, mix(base, vec3(1.0), 0.35), joint);
+        }
+        // Packed earth: rammed layers, a band every half voxel or so, gently wavy, no seams.
+        let wave = 0.12 * sin(h * 0.9 + f32(y) * 0.3);
+        let band = i32(floor((up + wave) * 2.2));
+        let tone = 0.8 + 0.28 * bHash(band, 0, 4);
+        let speck = 0.95 + 0.1 * bHash(i32(floor(h * f32(S))), i32(floor(up * f32(S))), 5);
+        return base * tone * speck;
+    }
+    let base = u.doorC.rgb;
+    let look = i32(u.doorC.w + 0.5);
+    if (look == 0) {
+        // Boards: vertical, a voxel wide, dark seams, a cross ledge every third row.
+        let board = i32(floor(h));
+        let seam = fract(h) < px;
+        let ledge = (((y % 3) + 3) % 3) == 1 && fract(up) > 0.3 && fract(up) < 0.7;
+        let tone = 0.85 + 0.25 * bHash(board, 0, 6);
+        if (seam) { return base * 0.45; }
+        return select(base * tone, base * tone * 0.7, ledge);
+    }
+    if (look == 1) {
+        // Neon panel: a dark inset with seams of the light's cyan round panels two voxels
+        // wide and four high.
+        let ph = h / 2.0;
+        let pv = up / 4.0;
+        let e = min(min(fract(ph), 1.0 - fract(ph)) * 2.0, min(fract(pv), 1.0 - fract(pv)) * 4.0);
+        let rim = e < 1.5 * px;
+        return select(base, mix(base, u.lightC.rgb, 0.7), rim);
+    }
+    // Hide curtain: soft vertical folds, two tones, a little sag.
+    let fold = 0.5 + 0.5 * sin(6.2831853 * (h * 1.5 + 0.08 * sin(up * 2.0)));
+    return base * (0.72 + 0.4 * fold);
+}
+
+// A built cell's flat colour (where no face texel is at hand: a reflected underside).
+fn builtFlat(b: i32) -> vec3<f32> {
+    return select(wallRow(b).rgb, u.doorC.rgb, b == 2);
+}
+
 fn strataOf(m: i32) -> vec3<f32> {
     if (m == 0) { return u.skyC.rgb; }
     if (m == 1) { return u.bedrockC.rgb; }
@@ -422,7 +537,7 @@ fn roofShade(gap: i32) -> f32 {
 // its own column, 0 where the column is open to the sky. Either read from the table the
 // CPU built or walked here; the two give the same number.
 fn roofGap(x: i32, y: i32, z: i32) -> i32 {
-    if (u.geom.w != 0) { return i32(textureLoad(roofTex, vec3(wrapX(x), y, z), 0).r); }
+    if (u.geom.w != 0) { return i32(textureLoad(roofTex, vec3(wrapX(x), y, wrapZ(z)), 0).r); }
     for (var yy = y + 1; yy < H; yy++) {
         if (solidV(at(x, yy, z))) { return yy - y; }
     }
@@ -448,7 +563,7 @@ const EMIT_VINES = 1u << 20u;
 fn cellEntry(x: i32, y: i32, z: i32) -> i32 {
     let cap = u32(u.view.w) & (EMIT_VINES - 1u);
     if (cap == 0u) { return -1; }
-    let key = u32((z * H + y) * W + wrapX(x)) + 1u;
+    let key = u32((wrapZ(z) * H + y) * W + wrapX(x)) + 1u;
     var h = ((key * 0x9E3779B1u) >> u32(32 - min(i32(firstTrailingBit(cap)), 31))) & (cap - 1u);
     for (var i = 0; i < 32; i++) {
         let c = emitCells[u.view.z + i32(h)];
@@ -546,7 +661,9 @@ fn plantLit(c: vec3<f32>, shade: f32) -> vec3<f32> {
 
 // A solid face's colour before wetness and light: its texture's texel where the slot is
 // present, the material's strata colour where it is not.
-fn faceBase(m: i32, slot: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+fn faceBase(v: vec4<u32>, m: i32, slot: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> vec3<f32> {
+    let b = builtOf(v);
+    if (b != 0) { return builtTexel(b, x, y, z, salt, dx, dy); }
     if (!texOn(slot)) { return strataOf(m); }
     return srgbToLinear(faceTexel(slot, x, y, z, salt, dx, dy).rgb);
 }
@@ -579,7 +696,7 @@ fn blockLit(body: vec3<f32>, shade: f32) -> vec3<f32> {
 // world in y or z is open. A plant cell part way through arriving or leaving darkens them
 // by its size (`plantSize`): 1 is a whole cell, 0 none.
 fn occluder(x: i32, y: i32, z: i32) -> f32 {
-    if (!inY(y) || z < 0 || z >= D) { return 0.0; }
+    if (!inY(y) || offZ(z)) { return 0.0; }
     let v = at(x, y, z);
     if (!PLANT_LIGHT) {
         return select(0.0, 1.0, solidV(v) || (isBlockPart(partOf(v)) && !softMark(v) && !cordCell(v)));
@@ -697,20 +814,20 @@ fn aoTop(x: i32, y: i32, z: i32, dx: i32, dy: i32) -> f32 {
 // The plane is lifted toward open sky by clock.w (`VoxelRenderer::set_sky_lift`): a
 // picture first drawn under open sky eases its plane in rather than switching to it.
 fn skyOpen(x: i32, y: i32, z: i32) -> f32 {
-    if (y >= H || z < 0) { return 1.0; }
-    if (y < 0 || z >= D) { return 0.0; }
-    return mix(f32(textureLoad(skyTex, vec3(wrapX(x), y, z), 0).r) / 255.0, 1.0, u.clock.w);
+    if (y >= H || (!WRAP_Z && z < 0)) { return 1.0; }
+    if (y < 0 || (!WRAP_Z && z >= D)) { return 0.0; }
+    return mix(f32(textureLoad(skyTex, vec3(wrapX(x), y, wrapZ(z)), 0).r) / 255.0, 1.0, u.clock.w);
 }
 
 // The model's canopy over column (x, z) for a face of a voxel at height yv: the product
 // of every foliage layer whose disc sits in a cell above yv (`shade_layers_into`'s
 // attenuation, straight down).
 fn canopyAt(x: i32, z: i32, yv: i32) -> f32 {
-    if (z < 0 || z >= D) { return 1.0; }
-    let a = textureLoad(canopyTex, vec2(wrapX(x), 2 * z), 0);
+    if (offZ(z)) { return 1.0; }
+    let a = textureLoad(canopyTex, vec2(wrapX(x), 2 * wrapZ(z)), 0);
     if (i32(a.r) <= yv) { return 1.0; }
     if (i32(a.b) <= yv) { return f32(a.g) / 255.0; }
-    let b = textureLoad(canopyTex, vec2(wrapX(x), 2 * z + 1), 0);
+    let b = textureLoad(canopyTex, vec2(wrapX(x), 2 * wrapZ(z) + 1), 0);
     if (i32(b.r) <= yv) { return f32(a.a) / 255.0; }
     if (i32(b.b) <= yv) { return f32(b.g) / 255.0; }
     return f32(b.a) / 255.0;
@@ -800,7 +917,7 @@ const SUN_MARCH = 128;
 
 // Does a ray get through crown cell `c`? The same answer for every ray through the cell.
 fn crownLets(v: vec4<u32>, c: vec3<i32>) -> bool {
-    let h = cellHash(wrapX(c.x), c.y, c.z, 32);
+    let h = cellHash(wrapX(c.x), c.y, wrapZ(c.z), 32);
     return f32(h & 0xFFFFu) / 65536.0 < crownPass(v);
 }
 
@@ -812,6 +929,19 @@ fn figureShades(p: vec3<f32>) -> bool {
     let fx = p.x - p.y * u.figSun.x;
     let fz = p.z - p.y * u.figSun.y - u.figSun.z;
     let t = vec2((fx - f32(W) * floor(fx / f32(W))) * u.figMap.x, fz * u.figMap.y);
+    if (WRAP_Z) {
+        // A torus: the map's z runs past the world's ends either side (rays through the box),
+        // and a figure across the z seam shades `p` from a lap away: read `p`'s first-lap
+        // place and its copies a lap either way.
+        let zc = p.z - f32(D) * floor(p.z / f32(D)) - p.y * u.figSun.y - u.figSun.z;
+        for (var k = -1; k <= 1; k++) {
+            let ty = (zc + f32(k * D)) * u.figMap.y;
+            if (ty < 0.0 || ty >= u.figMap.w) { continue; }
+            let top = textureLoad(figSunTex, vec2<i32>(min(vec2(t.x, ty), u.figMap.zw - 1.0)), 0) * f32(H);
+            if (top > p.y + 0.25) { return true; }
+        }
+        return false;
+    }
     if (t.y < 0.0 || t.y >= u.figMap.w) { return false; }
     let top = textureLoad(figSunTex, vec2<i32>(min(t, u.figMap.zw - 1.0)), 0) * f32(H);
     return top > p.y + 0.25;
@@ -838,7 +968,7 @@ fn sunReaches(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         select(p.z - f32(c.z), f32(c.z + 1) - p.z, dir.z > 0) * inv.z);
     var through = 1.0;
     for (var i = 0; i < SUN_MARCH; i++) {
-        if (c.y >= H || c.z < 0 || c.z >= D) { return through; }
+        if (c.y >= H || offZ(c.z)) { return through; }
         if (c.y < 0) { return 0.0; }
         let axis = select(select(2, 1, next.y < next.z), 0, next.x < next.y && next.x < next.z);
         let v = at(c.x, c.y, c.z);

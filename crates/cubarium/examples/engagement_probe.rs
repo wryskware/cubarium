@@ -115,6 +115,7 @@ fn film(
     Ok(())
 }
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |key: &str| args.iter().find_map(|a| a.strip_prefix(key));
     let mut cfg = Config::read(&PathBuf::from(

@@ -133,15 +133,15 @@ pub fn mask(face: Face, world: &WorldConfig, covered: impl Fn(Face) -> bool) -> 
 }
 
 /// The face one voxel along `(dx, dy, dz)` from `face`, looking the same way; `None` off
-/// the world's top, bottom or walls.
+/// the world's top, bottom or a ring's walls (z wraps on a torus, x always).
 fn step_face(face: Face, (dx, dy, dz): (i64, i64, i64), world: &WorldConfig) -> Option<Face> {
     let y = i64::from(face.y) + dy;
-    let z = i64::from(face.z) + dz;
-    if y < 0 || y >= i64::from(world.height) || z < 0 || z >= i64::from(world.depth) {
+    let z = world.wrap().z(i64::from(face.z) + dz)?;
+    if y < 0 || y >= i64::from(world.height) {
         return None;
     }
     let x = (i64::from(face.x) + dx).rem_euclid(i64::from(world.width));
-    Some(Face::new(x as u32, y as u32, z as u32, face.dir))
+    Some(Face::new(x as u32, y as u32, z, face.dir))
 }
 
 /// The side face one step up (`dy = 1`) or down (`dy = −1`) a staircase from `face`: one
@@ -228,10 +228,13 @@ pub fn exits(face: Face, mask: u8, world: &WorldConfig) -> u8 {
             FaceDir::Down => (x, 0, z),
         };
         let a = flat((face.x, face.y, face.z));
+        // The neighbour's z as the world names it (across the seam on a torus), so the faces
+        // either side of a seam edge hash the same edge.
+        let bz = i64::from(face.z) + dz;
         let b = flat((
             (i64::from(face.x) + dx).rem_euclid(i64::from(world.width)) as u32,
             (i64::from(face.y) + dy) as u32,
-            (i64::from(face.z) + dz) as u32,
+            world.wrap().z(bz).map_or(bz as u32, |z| z),
         ));
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         let mut h = 0x9E37_79B9_7F4A_7C15u64 ^ face.dir as u64;
@@ -362,15 +365,16 @@ pub fn face_cell(
     let f = d.face;
     let (ox, oy, oz) = f.dir.offset();
     let y = i64::from(f.y) + oy;
-    let z = i64::from(f.z) + oz;
-    if y < 0 || y >= i64::from(world.height) || z < 0 || z >= i64::from(world.depth) {
+    // The air cell in front: across the seam on a torus, none past a ring's walls.
+    let z = world.wrap().z(i64::from(f.z) + oz)?;
+    if y < 0 || y >= i64::from(world.height) {
         return None;
     }
     let x = (i64::from(f.x) + ox).rem_euclid(i64::from(world.width)) as u32;
     let cell = VineCell {
         x,
         y: y as u32,
-        z: z as u32,
+        z,
         kind,
         rooted: d.rooted,
         hanging: d.rooted && root.is_some_and(|r| hanging(f, r)),

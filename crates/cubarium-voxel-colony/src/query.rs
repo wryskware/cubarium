@@ -1,0 +1,494 @@
+//! **The colony's API shapes** (colony P1 §2.7.3–4; Astra 21): the serde types for
+//! `edit({"colony": …})` and the replies to `query("colony")` and `query("colonist", {id})`,
+//! frozen here so UI-SHELL's gdscript and SESSION-COLONY's Rust read the same fixture files
+//! (`examples/colony_fixtures.rs` writes them from these types).
+//!
+//! **The drag payload**: `{"colony": {"op": "designate", "kind": …, "box": {"x": [x0, len],
+//! "y": [y0, y1], "z": [z0, len]}, "layer": "top" | "slice", "face": [nx, ny, nz]}}`.
+//! - `x` and `z` are canonical intervals, a start (in `0..width`, `0..depth`) and a length
+//!   (≥ 1): `x` wraps on every world and `z` on a torus, so a box across either seam is one
+//!   box; on a ring `z` never crosses (`z0 + len <= depth`). One format for every world
+//!   (WRAP-APP, 2026-10-23: `z` was `[z0, z1]`). `y` is inclusive bounds;
+//! - `layer` is explicit: the top face under the box (`top`), or a slice at the picked height
+//!   (`slice`, `y0 == y1`);
+//! - `face` is the picked face's normal: where a build goes when it is placed on a face.
+
+use serde::{Deserialize, Serialize};
+
+use crate::buildings::BuildingKind;
+use crate::stock::Item;
+
+/// The envelope: `{"colony": <op>}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditEnvelope {
+    pub colony: ColonyEdit,
+}
+
+/// **A colony edit** (its `op` tag).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ColonyEdit {
+    /// A designation from a drag or a click.
+    Designate {
+        kind: DesignateKind,
+        #[serde(rename = "box")]
+        bounds: BoxSel,
+        layer: Layer,
+        face: [i8; 3],
+        /// ORDERS-SIM-A: its priority dots (normal when absent; held to the levels).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        /// ORDERS-SIM-A, dev/test: open at once, no drone flight.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
+    },
+    /// Paint picked cells with one brush job; radius is horizontal cells, x wrapped.
+    Paint {
+        kind: BrushKind,
+        at: Vec<[i64; 3]>,
+        radius: f64,
+        animals: Vec<u64>,
+        /// PICK-STAND: the plant stand ids under the cursor during the stroke (`free_pick`'s
+        /// `stand`), so a stroke on a tree's crown reaches that tree; fell and gather take
+        /// them by their own filters, hunt ignores them. Absent: none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stands: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
+    },
+    /// ORDERS-SIM-A: set designation `id`'s priority dots (held to the levels).
+    Priority { id: u64, dots: u8 },
+    /// Cancel designation (or blueprint) `id`.
+    Cancel { id: u64 },
+    /// Place a blueprint of `kind` with its origin at `at` (a cell), on the picked face; a
+    /// shelter's walls of `wall` (WALL-MATERIALS: timber, stone or earth; none: the knob
+    /// `dig.shelter_wall`).
+    Blueprint {
+        kind: BuildingKind,
+        at: [i64; 3],
+        face: [i8; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>,
+    },
+    /// Dev: land `n` colonists round `at` (metres), with their store and its provisions
+    /// (LANDING-PROVISIONS); none: the landing party knob (`fauna.settlement.landing.party`).
+    Spawn {
+        at: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        n: Option<u32>,
+    },
+    /// SUMMON-READY: land the landing party (`fauna.settlement.landing.party`), with its store
+    /// and provisions, at the site the readiness check (`crate::readiness`) judged best;
+    /// refused, with the check's words, while the world is not ready.
+    Summon {},
+    /// Dev: grant an unlock (no research in P1).
+    Unlock { what: String },
+}
+
+/// What a designate tool orders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignateKind {
+    Fell,
+    Gather,
+    Hunt,
+    Dig,
+    Dump,
+}
+
+/// The P1 brush's fixed verb order: fell, gather, hunt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushKind {
+    Fell,
+    Gather,
+    Hunt,
+}
+
+/// The picked target's kind, even when it currently offers no brush job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushTarget {
+    Stand,
+    Vine,
+    Animal,
+    Ground,
+    None,
+}
+
+/// `query("jobs_at", {cell: [x,y,z], animal: id or -1})`; PICK-STAND adds the optional
+/// `stand` (a stand id or −1, `free_pick`'s `stand`) and `face` (`free_pick`'s face number,
+/// or −1), so a crown pick names its tree and a wall pick its vine face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JobsAtReply {
+    pub jobs: Vec<BrushKind>,
+    pub target: BrushTarget,
+    /// Display name used by the field guide, when a species is present.
+    pub species: Option<String>,
+}
+
+/// **A box of cells** (module note): `x = [x0, len]` and `z = [z0, len]` canonical intervals
+/// (x wrapping, z wrapping on a torus), `y` inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoxSel {
+    pub x: [i64; 2],
+    pub y: [i64; 2],
+    pub z: [i64; 2],
+}
+
+/// One axis of [`BoxSel::from_corners`]: `[start, len]` from picks `a` and `b` on an axis of
+/// `n` cells, the shorter way round when it wraps (ties forward from `a`), their bounds when it
+/// does not.
+fn interval(a: i64, b: i64, n: i64, wraps: bool) -> [i64; 2] {
+    let n = n.max(1);
+    if !wraps {
+        return [a.min(b), (a - b).abs() + 1];
+    }
+    let (a, b) = (a.rem_euclid(n), b.rem_euclid(n));
+    let fwd = (b - a).rem_euclid(n);
+    let (start, len) = if fwd <= n - fwd { (a, fwd + 1) } else { (b, n - fwd + 1) };
+    [start, len.min(n)]
+}
+
+impl BoxSel {
+    /// The box from two picked cells `a` and `b` in the world `wrap`: x the shorter way round
+    /// from `a` to `b` (so a drag across the seam is one box), z the same on a torus and their
+    /// bounds on a ring, y their bounds.
+    pub fn from_corners(a: [i64; 3], b: [i64; 3], wrap: cubarium_voxel::Wrap) -> BoxSel {
+        BoxSel {
+            x: interval(a[0], b[0], i64::from(wrap.width), true),
+            y: [a[1].min(b[1]), a[1].max(b[1])],
+            z: interval(a[2], b[2], i64::from(wrap.depth), wrap.wrap_z),
+        }
+    }
+
+    /// **The box as a [`Region`](cubarium_voxel::Region) of the world `wrap`, `height` rows
+    /// tall**: its intervals checked canonical (a start inside the axis, a length of 1 up to the
+    /// axis; on a ring's z, no crossing of the walls) and its rows inside.
+    pub fn region(&self, wrap: cubarium_voxel::Wrap, height: u32) -> Result<cubarium_voxel::Region, String> {
+        use cubarium_voxel::Span;
+        self.validate()?;
+        let axis = |v: [i64; 2], n: u32, wraps: bool, name: &str| -> Result<Span, String> {
+            let n64 = i64::from(n);
+            if v[0] < 0 || v[0] >= n64 || v[1] > n64 || (!wraps && v[0] + v[1] > n64) {
+                return Err(format!("box {name} interval {v:?} is outside the world or not canonical"));
+            }
+            Ok(Span { start: v[0] as u32, len: v[1] as u32, n, wraps })
+        };
+        let x = axis(self.x, wrap.width, true, "x")?;
+        let z = axis(self.z, wrap.depth, wrap.wrap_z, "z")?;
+        if self.y[0] < 0 || self.y[1] >= i64::from(height) {
+            return Err(format!("box y {:?} is outside the world", self.y));
+        }
+        Ok(cubarium_voxel::Region { x, y: (self.y[0] as u32, self.y[1] as u32), z })
+    }
+
+    /// Every column `(x, z)` in it, canonical, x fastest (z outer), each once; nothing for a
+    /// box [`Self::region`] refuses.
+    pub fn columns(&self, wrap: cubarium_voxel::Wrap) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        if let Ok(r) = self.region(wrap, u32::MAX) {
+            r.for_each_col(|x, z| out.push((x, z)));
+        }
+        out
+    }
+
+    /// Its rules: lengths of at least one, y bounds in order.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.x[1] < 1 {
+            return Err(format!("box x length {} is below 1", self.x[1]));
+        }
+        if self.z[1] < 1 {
+            return Err(format!("box z length {} is below 1", self.z[1]));
+        }
+        if self.y[0] > self.y[1] {
+            return Err(format!("box bounds out of order: y {:?}", self.y));
+        }
+        Ok(())
+    }
+}
+
+/// Which cells of a box a designation takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layer {
+    /// The top face under each column of the box.
+    Top,
+    /// The cells at the picked height (`y0 == y1`).
+    Slice,
+}
+
+/// The reply to an edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditReply {
+    pub ok: bool,
+    /// The new record's id (a designation, a blueprint, the first colonist).
+    pub id: Option<u64>,
+    /// How many records it made (cells designated, colonists spawned).
+    pub count: u32,
+    /// Every designation made by this edit, in creation order.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    pub error: Option<String>,
+}
+
+/// A stock as the UI shows it: its item and item units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StockRow {
+    pub id: u64,
+    pub item: Item,
+    pub items: f64,
+}
+
+/// One colonist in `query("colony")`, and the head of `query("colonist", {id})`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColonistRow {
+    pub id: u64,
+    /// Its job kind and phase (`crate::jobs::JobKind::name`, `Phase::name`).
+    pub job: String,
+    pub phase: String,
+    /// Why its job stopped, if it did (`Blocked::name`): the **impossible** case.
+    pub blocked: Option<String>,
+    pub carry: Option<StockRow>,
+    pub hunger: f64,
+    pub rest: f64,
+    pub fear: f64,
+    /// Metres.
+    pub at: [f64; 3],
+    /// ORDERS-SIM-A **interrupted**: what last took it off an order's job (the newest), until
+    /// it resumes or the order is taken again.
+    pub interrupted: Option<InterruptRow>,
+    /// ORDERS-SIM-A **refused**: the open orders it weighed and declined, by order id.
+    pub refused: Vec<RefusalRow>,
+}
+
+/// One designation in `query("colony")`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignationRow {
+    pub id: u64,
+    /// Metres, from Designation::place; hunts follow their live target.
+    pub at: Option<[f64; 3]>,
+    pub kind: String,
+    pub status: String,
+    /// The colonist working it.
+    pub by: Option<u64>,
+    pub cells: u32,
+    /// The **impossible** case: its blocked reason (`Blocked::name`).
+    pub blocked: Option<String>,
+    /// ORDERS-SIM-A: its priority dots.
+    pub priority: u8,
+    /// ORDERS-SIM-A **not delivered**: its drone en route (with its arrival) or failed.
+    pub not_delivered: Option<NotDeliveredRow>,
+    /// ORDERS-SIM-A **interrupted**: what took its colonist off its job.
+    pub interrupted: Option<InterruptRow>,
+    /// ORDERS-SIM-A **refused**: who declined it, why, when; by colonist id.
+    pub refused: Vec<RefusalRow>,
+}
+
+/// ORDERS-SIM-A: an order not yet delivered: `reason` is `en_route` (its drone flying, arriving
+/// at `eta_tick`, `eta_s` seconds from the query) or why it never will be
+/// (`crate::designate::Undelivered::name`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotDeliveredRow {
+    pub reason: String,
+    pub eta_tick: Option<u64>,
+    pub eta_s: Option<f64>,
+    /// Drone launch origin in metres; null when no origin exists.
+    pub from: Option<[f64; 3]>,
+    pub launched_tick: u64,
+}
+
+/// ORDERS-SIM-A: an order's interruption: colonist `by` was taken off order `designation` by
+/// `cause` (`fled`, `ate`, `slept`) at tick `since`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InterruptRow {
+    pub designation: u64,
+    pub by: u64,
+    pub cause: String,
+    pub since: u64,
+}
+
+/// ORDERS-SIM-A: colonist `by` declined order `designation` for `why` (`danger`, `hunger`,
+/// `tired`), first at tick `since` for that reason, last at `last`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefusalRow {
+    pub designation: u64,
+    pub by: u64,
+    pub why: String,
+    pub since: u64,
+    pub last: u64,
+}
+
+/// ORDERS-SIM-A: designation `d`'s **not delivered** row at `tick`, when it is not.
+pub fn not_delivered(d: &crate::Designation, tick: u64) -> Option<NotDeliveredRow> {
+    match d.delivery {
+        crate::Delivery::Instant => None,
+        crate::Delivery::Drone { eta } if tick >= eta => None,
+        crate::Delivery::Drone { eta } => Some(NotDeliveredRow {
+            reason: "en_route".into(),
+            from: d.delivery_from,
+            launched_tick: d.since,
+            eta_tick: Some(eta),
+            eta_s: Some((eta - tick) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)),
+        }),
+        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None, from: d.delivery_from, launched_tick: d.since }),
+    }
+}
+
+/// ORDERS-SIM-A: designation `d`'s **interrupted** row (none once done).
+pub fn interrupted(d: &crate::Designation) -> Option<InterruptRow> {
+    let i = d.interrupted.filter(|_| d.status != crate::Status::Done)?;
+    Some(InterruptRow { designation: d.id, by: i.by, cause: i.cause.name().into(), since: i.since })
+}
+
+/// ORDERS-SIM-A: designation `d`'s **refused** rows, by colonist (none once done).
+pub fn refused(d: &crate::Designation) -> Vec<RefusalRow> {
+    if d.status == crate::Status::Done {
+        return Vec::new();
+    }
+    d.refusals.iter().map(|r| RefusalRow { designation: d.id, by: r.by, why: r.why.name().into(), since: r.since, last: r.last }).collect()
+}
+
+/// ORDERS-SIM-A: colonist `id`'s **interrupted** row (its newest) and **refused** rows (by order
+/// id), from the orders in `state`.
+pub fn colonist_offers(state: &crate::ColonyState, id: u64) -> (Option<InterruptRow>, Vec<RefusalRow>) {
+    let mut last: Option<InterruptRow> = None;
+    let mut refusals = Vec::new();
+    for d in &state.designations.list {
+        if let Some(i) = interrupted(d).filter(|i| i.by == id)
+            && last.as_ref().is_none_or(|l| (i.since, i.designation) > (l.since, l.designation))
+        {
+            last = Some(i);
+        }
+        refusals.extend(refused(d).into_iter().filter(|r| r.by == id));
+    }
+    (last, refusals)
+}
+
+/// One store in `query("colony")`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoreRow {
+    pub id: u64,
+    pub building: u64,
+    pub capacity: f64,
+    pub held_items: f64,
+    pub lots: Vec<StockRow>,
+}
+
+/// The terrain queue in `query("colony")`: ops and cells waiting to commit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Backlog {
+    pub ops: u32,
+    pub next_flush_tick: u64,
+}
+
+/// Priority dot controls, from the running world's order knobs.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrderLevels {
+    pub levels: u8,
+    pub normal: u8,
+}
+
+/// **STATIONS-A: one station in `query("colony")`**: its building and place, whether its need is
+/// unmet (its posts open), its dial and what the stores hold against it (organic units of meat),
+/// and its posts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StationRow {
+    pub id: u64,
+    /// Its kind's name (`hunters_rack`).
+    pub kind: String,
+    pub building: u64,
+    pub level: u32,
+    /// Its building's origin face, metres.
+    pub at: [f64; 3],
+    /// Its building is built.
+    pub built: bool,
+    pub open: bool,
+    /// The dial, organic units of meat, and the meat the stores hold.
+    pub keep: f64,
+    pub meat: f64,
+    pub posts: Vec<PostRow>,
+}
+
+/// One post of a [`StationRow`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PostRow {
+    pub holder: Option<u64>,
+    /// The colonist holding its kit (none: on the rack).
+    pub kit: Option<u64>,
+    /// Who last took it and why (`PickWhy`'s name).
+    pub taken_by: Option<u64>,
+    pub taken_why: Option<String>,
+    /// Who last left it and why (`LeftWhy`'s name).
+    pub left_by: Option<u64>,
+    pub left_why: Option<String>,
+}
+
+/// **`query("colony")`'s reply.**
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColonyReply {
+    pub orders: OrderLevels,
+    pub colonists: Vec<ColonistRow>,
+    pub designations: Vec<DesignationRow>,
+    pub stores: Vec<StoreRow>,
+    pub loose: Vec<StockRow>,
+    pub backlog: Backlog,
+    /// STATIONS-A: the stations (none: an older reply).
+    #[serde(default)]
+    pub stations: Vec<StationRow>,
+}
+
+/// **STATIONS-A: the stations' rows** from `state`, with `colonists` standing, a world day of
+/// `day_s` seconds and the voxel edge `voxel_m`.
+pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64) -> Vec<StationRow> {
+    let meat = crate::stations::meat(state);
+    state
+        .stations
+        .0
+        .iter()
+        .map(|s| {
+            let b = state.buildings.get(s.building);
+            StationRow {
+                id: s.id,
+                kind: s.kind.name().into(),
+                building: s.building,
+                level: s.level,
+                at: b.map_or([0.0; 3], |b| b.at(voxel_m)),
+                built: b.is_some_and(|b| b.complete),
+                open: s.open,
+                keep: crate::stations::keep(config, s, colonists, day_s),
+                meat,
+                posts: s
+                    .posts
+                    .iter()
+                    .map(|p| PostRow {
+                        holder: p.holder,
+                        kit: match p.kit {
+                            crate::Kit::Rack => None,
+                            crate::Kit::Held(c) => Some(c),
+                        },
+                        taken_by: p.pick.map(|k| k.by),
+                        taken_why: p.pick.map(|k| k.why.name().into()),
+                        left_by: p.left.map(|l| l.by),
+                        left_why: p.left.map(|l| l.why.name().into()),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// **`query("colonist", {id})`'s reply**: the row, its job's fields and its last receipts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColonistReply {
+    pub colonist: ColonistRow,
+    pub designation: Option<u64>,
+    pub target: Option<String>,
+    pub dest: Option<String>,
+    pub op: Option<u64>,
+    pub progress: f64,
+}

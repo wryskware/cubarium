@@ -341,7 +341,7 @@ impl Builder<'_> {
             let dz = (f64::from(t.z) - f64::from(site.z)) * v;
             dx.atan2(dz)
         });
-        match self.fauna.place_body(&self.world, &self.flora, founder, Spot::Face(site), BodySpec { stage, fullness, group, heading_rad })? {
+        match self.fauna.place_body(&self.world, &self.flora, founder, Spot::Face(site), BodySpec { stage, fullness, stomach: None, group, heading_rad })? {
             Placed::Body { id, pack } => Ok((id, pack)),
             Placed::Eggs { .. } => Err(format!("{}: placed eggs, not a body", founder.name())),
         }

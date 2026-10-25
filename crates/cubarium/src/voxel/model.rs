@@ -59,6 +59,8 @@
 //!     height_m f64 (a bin's length for an animal), radius_m f64, n_variants u8,
 //!     per variant, per state: n_cells u32, then per cell: dx i8, dy i8, dz i8, material u8, tag u8
 //! tag: 0x00 trunk, 0x10|i foliage i, 0x20|i drape i, 0x30 accent, 0x40|i fallen foliage i
+//!      (a fruit plate, `Tag::Fruit`, is dressed on at the stamp and never baked: a file
+//!      carrying its byte 0x50 is refused)
 //! ```
 //!
 //! An animal file has one state. A founder with a rig (FEED-RIG: its bones and sampled
@@ -91,6 +93,10 @@ pub enum Tag {
     /// with no height shading, so it reads in the crown's own colour and not in the dark
     /// base a ground-level cell would take.
     Fallen(u8),
+    /// A plate of a fruit drawn on the model (BLOOMCROWN-FRUIT, [`super::fruit::dress`]):
+    /// never baked, only dressed on at the stamp. Its material is the plate's parity (0 or
+    /// 1), which the colours ignore.
+    Fruit,
 }
 
 impl Tag {
@@ -114,6 +120,7 @@ impl Tag {
             Tag::Drape(i) => 0x20 | (i & 0x0f),
             Tag::Accent => 0x30,
             Tag::Fallen(i) => 0x40 | (i & 0x0f),
+            Tag::Fruit => 0x50,
         }
     }
 }
@@ -980,13 +987,15 @@ pub(crate) fn each_plant_cell(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let (ay, az) = (i64::from(anchor.y), i64::from(anchor.z));
     for m in cells {
         let (dx, dz) = turn(quarter, m.offset[0], m.offset[2]);
         let y = ay + i64::from(m.offset[1]);
         let z = az + i64::from(dz);
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
         if let Tag::Foliage(i) | Tag::Drape(i) = m.tag {
@@ -996,7 +1005,7 @@ pub(crate) fn each_plant_cell(
             }
         }
         let x = anchor.x + i64::from(dx);
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }
@@ -1050,17 +1059,19 @@ pub(crate) fn each_animal_cell(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let q = quarter_turns(heading_rad);
     for m in cells {
         let (dx, dz) = turn(q, m.offset[0], m.offset[2]);
         let y = i64::from(anchor.y) + i64::from(m.offset[1]);
         let z = i64::from(anchor.z) + i64::from(dz);
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
         let x = anchor.x + i64::from(dx);
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }
@@ -1086,7 +1097,7 @@ pub(crate) fn each_animal_cell_on_wall(
     mut f: impl FnMut(Cell, ModelCell),
 ) {
     let c = view.config;
-    let (h, d) = (i64::from(c.height), i64::from(c.depth));
+    let (h, wrap) = (i64::from(c.height), c.wrap());
     let fy: i64 = if head_up { 1 } else { -1 };
     // Back: out of the face. Side: forward × back.
     let (ux, uz) = (-i64::from(toward.0), -i64::from(toward.1));
@@ -1100,10 +1111,12 @@ pub(crate) fn each_animal_cell_on_wall(
         let x = anchor.x + oy * ux + oz * sx;
         let y = i64::from(anchor.y) + ox * fy + oz * sy;
         let z = i64::from(anchor.z) + oy * uz + oz * sz;
-        if y < 0 || y >= h || z < 0 || z >= d {
+        // WRAP-RENDER: z wraps on a torus (`Wrap::z`) and ends on a ring.
+        let Some(z) = wrap.z(z) else { continue };
+        if y < 0 || y >= h {
             continue;
         }
-        let (y, z) = (y as u32, z as u32);
+        let y = y as u32;
         if view.material_at(x, y, z).is_solid() {
             continue;
         }
@@ -1597,3 +1610,11 @@ mod tests {
         }
     }
 }
+
+cubarium_voxel::heap_struct!(ModelCell {});
+cubarium_voxel::heap_struct!(StateInfo { name });
+cubarium_voxel::heap_struct!(PlantStep { variants, states });
+cubarium_voxel::heap_struct!(PlantModel { steps, states });
+cubarium_voxel::heap_struct!(AnimalBin { cells });
+cubarium_voxel::heap_struct!(AnimalModel { bins });
+cubarium_voxel::heap_struct!(ModelLibrary { plants, animals, specimens, rigs });

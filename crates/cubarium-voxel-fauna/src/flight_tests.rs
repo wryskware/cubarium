@@ -823,6 +823,9 @@ fn flowering_vines() -> FloraConfig {
         fruit_per_face_s: 0.02 / 31.5,
         spread_cost: 1e12,
         sister_cost: 1e12,
+        // Every face its own flower: these fixtures test the per-face rules (VINE-C, the
+        // sip's books); the clusters (POLLINATION) have their own below.
+        faces_per_bloom: 0.0,
         ..c.latticevine
     };
     c
@@ -1735,7 +1738,7 @@ fn indexed_nest_search_matches_full_scan_across_seam_height_and_candidate_ties()
                         return None;
                     }
                     let (dx, dz) = crate::pose::wrapped_delta(x, a.pose.z,
-                        (f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V, ring);
+                        (f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V, view.config.wrap_m());
                     let d = (dx * dx + dz * dz).sqrt();
                     (d <= reach).then_some((d, face))
                 }).collect();
@@ -1799,6 +1802,122 @@ fn one_visit_pollinates_the_open_vine_flowers_within_its_span_and_none_beyond() 
     }
     assert!(visited >= 2, "one visit reached more than one flower: {visited}");
     assert_eq!(flora.view().ledger.flower_visits[1], visited as u64, "each visited flower booked once");
+}
+
+/// [`flowering_vines`] with blooms of about `faces_per_bloom` faces (POLLINATION), cut from
+/// 2 m root cubes (8 voxels on the 0.25 m grid); 0: every face its own.
+fn clustered_vines(faces_per_bloom: f64) -> FloraConfig {
+    let mut c = flowering_vines();
+    c.latticevine.faces_per_bloom = faces_per_bloom;
+    c.latticevine.bloom_span_m = 2.0;
+    c
+}
+
+/// The faces of `faces` by bloom ([`cubarium_voxel_flora::Cover::bloom_of`]).
+fn blooms_of(flora: &Flora, faces: &[Face]) -> std::collections::BTreeMap<Face, Vec<Face>> {
+    let mut out: std::collections::BTreeMap<Face, Vec<Face>> = std::collections::BTreeMap::new();
+    for &f in faces {
+        out.entry(flora.view().cover.bloom_of(f)).or_default().push(f);
+    }
+    out
+}
+
+/// **POLLINATION (Wrysk 2026-10-22: one bloom spans many faces; one sip pollinates the cluster):
+/// a sip draws on the whole pool of the bloom it reaches and visits every face of it.** A sheet
+/// of vine in flower in blooms of about 9 faces, every face holding the same nectar; a hungry bellwing
+/// hovers sipping at it. After its first sip:
+/// - every bloom is visited whole or not at all, and the far end of the sheet is not;
+/// - the plant layer books one visit per bloom visited;
+/// - the faces drunk from are whole blooms, every one of them left holding the same nectar
+///   (the pool drawn in proportion), and what the sheet lost is what the bellwing ate.
+#[test]
+fn a_sip_draws_on_the_whole_bloom_and_visits_every_face_of_it() {
+    let (world, mut flora, faces) = vine_sheet(clustered_vines(9.0));
+    let n_blooms = blooms_of(&flora, &faces).len();
+    assert!(n_blooms * 3 <= faces.len() && n_blooms >= 4, "fixture: several blooms of several faces ({n_blooms} for {})", faces.len());
+    let full = 1.0e-3;
+    for &f in &faces {
+        assert!(flora.set_spur(f, SpurPhase::Flower, full), "fixture: a flower on {f:?}");
+    }
+    let before: f64 = faces.len() as f64 * full;
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let r = bellwing_flight(&fauna).span_m / 2.0;
+    let (_, z) = centre(0, WALL_Z);
+    let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V + 0.05, EAST, StartingStores::HUNGRY);
+    fly(&mut fauna, id, 0.0, 1.0, 0.0);
+    let n = until(&mut fauna, &world, &mut flora, 40, |f| f.view().ledger.bites_by_food[Food::Nectar.index()] >= 1);
+    assert_eq!(fauna.view().ledger.bites_by_food[Food::Nectar.index()], 1, "one sip ({n} ticks)");
+    let mut by_bloom: std::collections::BTreeMap<Face, Vec<(bool, f64)>> = std::collections::BTreeMap::new();
+    for &f in &faces {
+        let c = flora.view().cover.face(f).copied().expect("covered");
+        by_bloom.entry(flora.view().cover.bloom_of(f)).or_default().push((c.visits > 0, c.nectar));
+    }
+    let mut visited_blooms = 0u64;
+    let mut drunk: Vec<f64> = Vec::new();
+    for (b, members) in &by_bloom {
+        let v = members[0].0;
+        assert!(members.iter().all(|m| m.0 == v), "the bloom at {b:?} is visited whole or not at all: {members:?}");
+        visited_blooms += u64::from(v);
+        let d = members[0].1 < full - 1e-15;
+        assert!(members.iter().all(|m| (m.1 < full - 1e-15) == d), "the bloom at {b:?} is drunk from whole or not at all: {members:?}");
+        if d {
+            drunk.extend(members.iter().map(|m| m.1));
+        }
+    }
+    assert!(visited_blooms >= 1, "the sip visited a bloom");
+    assert!(visited_blooms < by_bloom.len() as u64, "not every bloom on the sheet");
+    assert_eq!(flora.view().ledger.flower_visits[1], visited_blooms, "one visit booked per bloom");
+    assert!(!drunk.is_empty(), "the sip drank from a bloom");
+    assert!(drunk.iter().all(|&q| (q - drunk[0]).abs() <= 1e-15), "the pool drawn in proportion: {drunk:?}");
+    let after: f64 = faces.iter().map(|&f| flora.view().cover.face(f).expect("covered").nectar).sum();
+    let eaten = fauna.view().ledger.eaten_by_food[Food::Nectar.index()];
+    assert!((before - after - eaten).abs() <= 1e-12, "what the sheet lost ({}) the bellwing ate ({eaten})", before - after);
+}
+
+/// **POLLINATION: a bloom is one flower to the eye and the nose.** The beacons over a sheet in
+/// flower in blooms of about 9 faces: one flower beacon per bloom, its scent share the bloom's nectar
+/// together over `nectar_full`, its power that share up to 1, and it stands on one of the
+/// bloom's faces. With the blooms off the same sheet gives one beacon per face.
+#[test]
+fn a_vine_bloom_is_one_beacon_holding_its_faces_nectar() {
+    let full = 1.0e-3;
+    let nectar_full = 0.02;
+    let mut counts = Vec::new();
+    for per_bloom in [9.0, 0.0] {
+        let (world, mut flora, faces) = vine_sheet(clustered_vines(per_bloom));
+        for (k, &f) in faces.iter().enumerate() {
+            // Unequal flowers, so a share is the bloom's sum and not one face's.
+            assert!(flora.set_spur(f, SpurPhase::Flower, full * (1.0 + (k % 3) as f64)), "fixture: a flower on {f:?}");
+        }
+        let fv = flora.view();
+        let mut pools: std::collections::BTreeMap<Face, f64> = std::collections::BTreeMap::new();
+        for &f in &faces {
+            *pools.entry(fv.cover.bloom_of(f)).or_default() += fv.cover.face(f).expect("covered").nectar;
+        }
+        let (list, scent) = crate::light::Beacons::build(&world.view(), &fv, nectar_full);
+        let flowers: Vec<(usize, &crate::light::Beacon)> =
+            list.iter().enumerate().filter(|(_, b)| b.kind == crate::light::BeaconKind::Flower).collect();
+        assert_eq!(flowers.len(), pools.len(), "faces_per_bloom {per_bloom}: one beacon per bloom");
+        let mut shares: Vec<f64> = flowers.iter().map(|&(i, _)| scent[i]).collect();
+        let mut want: Vec<f64> = pools.values().map(|p| p / nectar_full).collect();
+        shares.sort_by(f64::total_cmp);
+        want.sort_by(f64::total_cmp);
+        for (got, w) in shares.iter().zip(&want) {
+            assert!((got - w).abs() <= 1e-12, "faces_per_bloom {per_bloom}: a share is its bloom's nectar over nectar_full: {got} vs {w}");
+        }
+        for &(i, b) in &flowers {
+            assert!((b.power - scent[i].min(1.0)).abs() <= 1e-12, "the power is the share up to 1");
+            let on_face = faces.iter().any(|&f| {
+                let (x, y, z) = f.front(&world.view()).expect("in the world");
+                ((f64::from(x) + 0.5) * V - b.x).abs() <= 0.5 * V + 1e-9
+                    && ((f64::from(y) + 0.5) * V - b.y_m).abs() <= 1e-9
+                    && ((f64::from(z) + 0.5) * V - b.z).abs() <= 1e-9
+            });
+            assert!(on_face, "the beacon stands at one of the bloom's faces: {b:?}");
+        }
+        counts.push(flowers.len());
+    }
+    assert!(counts[0] < counts[1], "blooms make fewer beacons than faces: {counts:?}");
 }
 
 /// A bellwing config ready to lay at once: a one-tick hold, no clutch wait, no nest brake,

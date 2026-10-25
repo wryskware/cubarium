@@ -59,6 +59,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
+use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
@@ -79,9 +80,24 @@ mod hosted_warm_tests;
 #[cfg(test)]
 #[path = "hosted_frame_tests.rs"]
 mod hosted_frame_tests;
+/// FREE-CAM-OOM: the free camera when its allocations fail; its VRAM study (GPU).
+#[cfg(test)]
+#[path = "free_fit_tests.rs"]
+mod free_fit_tests;
+
+#[cfg(test)]
+#[path = "strip_lazy_study.rs"]
+mod strip_lazy_study;
 
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
+/// FIGURE-PICK: how far behind the surface under the cursor (voxels, view depth) a figure's
+/// cell may lie and still pick by nearness: a figure standing on that surface, not one
+/// behind a wall or a hill.
+const FIGURE_FRONT_SLACK: f32 = 1.0;
+/// FIGURE-PICK: free frames whose figures are kept for their picks (the frames in flight,
+/// the probes between them, and room).
+const FREE_FIGURES: usize = 8;
 /// How many still worlds stage at once in this process ([`StageTurns`]).
 const STATIC_STAGERS: usize = 2;
 /// How often a waiting stager looks at its quit flag (a shutdown joins it, on the app's
@@ -333,6 +349,8 @@ pub struct PickMap {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// Whether z wraps too (a torus world; WRAP-APP): set by [`Self::wrapping_z`].
+    pub wrap_z: bool,
     /// `(z · width + x) · height + y` → animal id.
     cells: FxHashMap<u32, u64>,
     by_animal: FxHashMap<u64, Vec<(u32, u32, u32)>>,
@@ -359,11 +377,23 @@ impl PickMap {
             width: proj.width,
             height: proj.height,
             depth: proj.depth,
+            wrap_z: false,
             cells: map,
             by_animal,
             solid,
             version,
         }
+    }
+
+    /// The same map on a world that wraps in z too when `wrap_z` (a torus).
+    pub fn wrapping_z(mut self, wrap_z: bool) -> PickMap {
+        self.wrap_z = wrap_z;
+        self
+    }
+
+    /// Which ways its world repeats, for the free camera's laps and follow.
+    pub fn wraps(&self) -> free_cam::Wraps {
+        free_cam::Wraps::of(self.width, self.depth, self.wrap_z)
     }
 
     /// The solid bits of a world, in its own order.
@@ -386,12 +416,19 @@ impl PickMap {
         (self.width * self.s) as i32
     }
 
-    /// The top of the highest solid voxel of column `(x, z)` (`x` wraps round the ring),
-    /// voxels up; `None` for an empty column or one off the strip.
+    /// The top of the highest solid voxel of column `(x, z)` (`x` wraps round the ring, and
+    /// `z` on a torus), voxels up; `None` for an empty column or one off a ring's strip.
     pub fn ground(&self, x: i32, z: i32) -> Option<f32> {
-        if self.width == 0 || z < 0 || z >= self.depth as i32 {
+        if self.width == 0 || self.depth == 0 {
             return None;
         }
+        let z = if self.wrap_z {
+            z.rem_euclid(self.depth as i32)
+        } else if (0..self.depth as i32).contains(&z) {
+            z
+        } else {
+            return None;
+        };
         let x = x.rem_euclid(self.width as i32) as u32;
         (0..self.height).rev().find(|&y| self.is_solid(x, y, z as u32)).map(|y| (y + 1) as f32)
     }
@@ -605,6 +642,9 @@ pub struct HostedFrame {
     /// is the picture the app asked for, shown one to one; the raster fields above are the
     /// overview's.
     pub free: bool,
+    /// FRAME-HANDOFF: the shared slot the picture is in, finished on the GPU (`rgba` is then
+    /// empty unless the handoff verifies); dropping the frame unshown gives the slot back.
+    pub handoff: Option<Arc<cubarium_gpu::handoff::SlotTicket>>,
 }
 
 /// What the presenter has spent, cumulatively.
@@ -647,7 +687,50 @@ pub struct HostedStats {
     /// because the last one was still on the GPU.
     pub free_latency_ms: f64,
     pub free_uploads_owed: u64,
+    /// Cumulative hardware build CPU ms, build count, slots written and BLASes built;
+    /// instances and total slots describe the most recently submitted hardware frame.
+    pub rtx_wall_ms: f64,
+    pub rtx_builds: u64,
+    pub rtx_slots_written: u64,
+    pub rtx_blas_built: u64,
+    pub rtx_instances: u64,
+    pub rtx_slots_total: u64,
+    /// APP-PERF-AB: cumulative GPU ms per pass, named by [`PASS_NAMES`]; the fixed view's
+    /// (the last retired frame's split, once per delivery: `pass_fixed_n` samples) and the free
+    /// camera's (every free frame's [`CoreTimes`](cubarium_gpu::wgpu_backend::render_core::CoreTimes):
+    /// `pass_free_n` samples). A measurement only; nothing reads it but the stats.
+    pub passes: [f64; PASS_NAMES.len()],
+    pub pass_fixed_n: u64,
+    pub pass_free_n: u64,
+    /// FREE-CAM-OOM: free frames whose allocations failed (not submitted; the fit stepped
+    /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
+    pub free_faults: u64,
+    pub free_fit_step: u32,
+    /// PERF-MEASURE: cumulative `CoreTimes.water_listed` and `water_tiles` over `pass_free_n`
+    /// timed free frames, and the latest fixed-walk step diagnostic sample when
+    /// `CUBARIUM_WALK_DIAG=1`.
+    pub free_water_listed: u64,
+    pub free_water_tiles: u64,
+    pub walk_diag: Option<cubarium_gpu::wgpu_backend::WalkDiagSample>,
+    /// FRAME-HANDOFF: frames handed over in a shared slot (the rest were read back).
+    pub handoff_frames: u64,
 }
+
+/// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
+/// then the walk, the plants, the span from the walk's end to the figures' end (plants and
+/// figures) and the weather. `free_*`: the render core's passes (primary, of it raster/shade/
+/// extra on the mesh path, water, flag, refine, plants, figures, atmos, particles, bloom,
+/// resolve) and the particles' CPU preparation and upload. APP-PERF-4K: then the fixed view's
+/// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
+/// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
+/// its pass over the listed pixels (their sum is `free_water`).
+pub const PASS_NAMES: [&str; 29] = [
+    "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
+    "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
+    "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
+    "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
+    "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
+];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -658,6 +741,10 @@ pub struct FreePick {
     pub hit: Option<SurfaceHit>,
     /// The animal under it, or the nearest within the pick radius in front of the surface.
     pub animal: Option<u64>,
+    /// PICK-STAND: the flora stand whose drawn cell the surface is (a stamped plant cell:
+    /// trunk, crown, a model's voxel), read from the packer's own stand-owner grid at that
+    /// cell; `None` for terrain, sky, an animal, a ground mark, a log or a vine.
+    pub stand: Option<u64>,
     /// The camera and picture size of the frame the pick was read from, and that frame's tag
     /// in the free camera's flight (it is handed over with or before the pick).
     pub cam: CoreCamera,
@@ -715,8 +802,8 @@ fn detail_factor(base_s: u32, zoom: f32) -> u32 {
     [4, (64 / base_s.max(1)).clamp(1, 4), 2, 1].into_iter().find(|&f| f as f32 <= zoom + 0.001 && (f == 1 || base_s * f <= 64)).unwrap_or(1)
 }
 
-/// A detail tier covers the fitted screen at its entry zoom. Extra room allows
-/// fractional panning without a new allocation on every wheel or mouse event.
+/// A detail tier covers the fitted screen at its entry zoom. One voxel of pad
+/// absorbs the centered whole-voxel vertical snap and fractional panning.
 fn detail_projection(overview: Projection, factor: u32, screen: (u32, u32)) -> Result<(Projection, Projection)> {
     let mut full = overview;
     full.s *= factor;
@@ -729,11 +816,20 @@ fn detail_projection(overview: Projection, factor: u32, screen: (u32, u32)) -> R
         let (w, h) = (screen.0.max(1), screen.1.max(1));
         let step = (f64::from(overview.raster_w) / f64::from(w))
             .max(f64::from(overview.raster_h) / f64::from(h));
-        let pad = 4 * full.s;
+        let pad = full.s;
         target.raster_w = ((f64::from(w) * step).ceil() as u32 + pad).min(u32::from(full.raster_w)) as u16;
         target.raster_h = ((f64::from(h) * step).ceil() as u32 + pad).min(u32::from(full.raster_h)) as u16;
     }
     Ok((full, target))
+}
+
+fn detail_origin(center: [f32; 2], factor: u32, raster_w: u32, raster_h: u32, s: u32) -> (i32, i32) {
+    let f = factor as f32;
+    let x = (center[0] * f - raster_w as f32 * 0.5).floor() as i32;
+    // set_view_y floors to a whole voxel; offset by half a voxel so the
+    // remaining displacement is centered inside the crop's one-voxel pad.
+    let y = (center[1] * f - (raster_h as f32 - s as f32) * 0.5).floor() as i32;
+    (x, y)
 }
 
 struct Controls {
@@ -748,6 +844,14 @@ struct Controls {
     drawn: Option<FigureMotion>,
     /// The free camera, while it is on.
     free: Option<FreeState>,
+    /// The particle level a viewer picked ([`Hosted::set_particle_level`]); `None`: the
+    /// config's `[particles]` as they are.
+    particles: Option<ParticleLevel>,
+    fine: Option<bool>,
+    /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
+    fine_detail: Option<crate::voxel::FineDetail>,
+    /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
+    fine_draw: Option<crate::voxel::FineAnimalDraw>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -766,6 +870,30 @@ struct FreeState {
     collide: Collide,
     /// Read each frame back synchronously instead of through the ring (the fallback).
     sync: bool,
+    /// FREE-CAM-OOM: the picture's size as last drawn (`size`, or smaller while the free
+    /// camera's fit draws it smaller): what the app's picture pixels are.
+    drawn: (u32, u32),
+}
+
+impl FreeState {
+    /// The free camera as it is first asked for, at picture `size`: framed by the presenter
+    /// from today's view, with the free-camera look resolved from `[water]`.
+    fn fresh(size: (u32, u32), look: CoreLook) -> FreeState {
+        FreeState {
+            rig: None,
+            size,
+            // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
+            // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
+            look,
+            perspective: true,
+            pointer: None,
+            follow: None,
+            last: None,
+            collide: free_cam::COLLIDE,
+            sync: false,
+            drawn: size,
+        }
+    }
 }
 
 /// What a free frame in flight hands over with its picture.
@@ -778,7 +906,7 @@ struct FreeMeta {
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
 /// is dropped first: it waits for its frames, then the sink frees the device.
 struct SinkState {
-    ring: ReadbackRing,
+    ring: Option<ReadbackRing>,
     sink: VoxelGpuSink<Offscreen>,
     generation: u64,
     /// The lit tier's sky plane has arrived (or the flat tier, which has none): frames may
@@ -790,11 +918,16 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64)>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw))>,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
     free_flight: FreeFlight<FreeMeta>,
+    /// FREE-CAM-OOM: the free camera has drawn (or tried to) since it was last put away.
+    free_held: bool,
+    /// FIGURE-PICK: the figures each free frame drew, by its tag, newest last
+    /// ([`FREE_FIGURES`] of them): a pick names the figure its frame drew at the pixel.
+    free_figures: VecDeque<(u64, Arc<FigurePick>)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
@@ -814,7 +947,9 @@ struct SinkState {
 
 impl Drop for SinkState {
     fn drop(&mut self) {
-        if let Err(error) = self.ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {}) {
+        if let Some(ring) = &mut self.ring
+            && let Err(error) = ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {})
+        {
             eprintln!("cubarium: hosted readback completion failed: {error:#}");
         }
         if let Err(error) = self.sink.free_drop(&mut self.free_flight) {
@@ -855,6 +990,9 @@ struct Shared {
     quit: AtomicBool,
     /// [`HostedStats::unlit`].
     unlit: AtomicBool,
+    /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
+    /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
+    torus: AtomicBool,
     /// [`StillLighting`] as a number (0 fast, 1 refined), read when a still world stages.
     still_lighting: std::sync::atomic::AtomicU8,
     /// The newest still world asked for: an older stager still opening its renderer
@@ -876,6 +1014,8 @@ struct Shared {
     /// The render core's pipelines to compile on a thread of their own (RCG-WARM): claimed
     /// by the presenter ([`warm::claim_core`]), started by its loop.
     core_job: Mutex<Option<CoreJob>>,
+    /// FRAME-HANDOFF: where frames go instead of being read back ([`Hosted::set_handoff`]).
+    handoff: Mutex<Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -924,7 +1064,11 @@ impl Shared {
 
     /// Install a renderer for a world just staged into it. Returns its generation.
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool) -> Result<u64> {
-        let ring = ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?;
+        let ring = if sink.renderer.params().wrap_z {
+            None
+        } else {
+            Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
+        };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -942,6 +1086,8 @@ impl Shared {
             free_uploaded: None,
             free_picked: None,
             free_flight: FreeFlight::default(),
+            free_held: false,
+            free_figures: VecDeque::new(),
             flight: VecDeque::new(),
             highlight_drawn: None,
             proj,
@@ -999,7 +1145,7 @@ impl Shared {
     /// Publish the pick map of the pack just staged.
     fn publish_pick(&self, sink: &VoxelGpuSink<Offscreen>, proj: &Projection, solid: Arc<Vec<u64>>) {
         let version = self.pick.lock().ok().and_then(|p| p.as_ref().map(|m| m.version)).unwrap_or(0) + 1;
-        let map = PickMap::new(proj, solid, &sink.packer.animals.owned_cells(), version);
+        let map = PickMap::new(proj, solid, &sink.packer.animals.owned_cells(), version).wrapping_z(sink.renderer.params().wrap_z);
         if let Ok(mut p) = self.pick.lock() {
             *p = Some(Arc::new(map));
         }
@@ -1014,6 +1160,7 @@ impl Shared {
         if st.generation != snap.generation {
             return Packed::Stale;
         }
+        self.apply_particles(&mut st.sink);
         let started = Instant::now();
         let staged = st.sink.stage_snapshot(snap);
         let pack_ms = if staged { started.elapsed().as_secs_f64() * 1e3 } else { 0.0 };
@@ -1054,19 +1201,52 @@ impl Shared {
         packed
     }
 
+    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
+    /// to traced water. The fixed view and cube never use this look.
+    fn free_water(&self) -> CoreLook {
+        let mut look = free_cam::app_look();
+        if let Err(e) = self.cfg.water.apply(&mut look) {
+            eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
+        }
+        look
+    }
+
+    fn apply_particles(&self, sink: &mut VoxelGpuSink<Offscreen>) {
+        if let Some(enabled) = self.controls.lock().ok().and_then(|c| c.fine) {
+            sink.set_fine_enabled(enabled);
+        }
+        if let Some(detail) = self.controls.lock().ok().and_then(|c| c.fine_detail) {
+            sink.set_fine_detail(detail);
+        }
+        if let Some(draw) = self.controls.lock().ok().and_then(|c| c.fine_draw) {
+            sink.set_fine_animal_draw(draw);
+        }
+        if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
+            sink.set_particles(level.config(&self.cfg.particles));
+        }
+    }
+
     /// One pass of the presenter: hand back finished frames, and draw a new one if one is
     /// due and the picture would change. Returns whether frames are in flight.
     fn present(&self, due: bool) -> Result<bool> {
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let Some(st) = guard.as_mut() else { return Ok(false) };
+        self.apply_particles(&mut st.sink);
+        // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
+        let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
+        // The strip ring exists only once a strip is drawn (STRIP-LAZY); each pass sets it again.
+        if let Some(ring) = st.ring.as_mut() {
+            ring.set_handoff(handoff.clone());
+        }
+        st.free_flight.set_handoff(handoff);
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
         let gpu = st.sink.gpu.clone();
-        {
+        if let Some(ring) = &mut st.ring {
             let flight = &mut st.flight;
             let (trace, traced) = (st.trace, &mut st.traced);
-            st.ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
+            ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
                 let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
                 buf.clear();
@@ -1080,6 +1260,7 @@ impl Shared {
                             traced.1 |= meta.lighting_ready;
                         }
                         meta.rgba = std::mem::take(&mut buf);
+                        meta.handoff = bytes.handoff.cloned();
                         out.push(meta);
                         break;
                     }
@@ -1090,6 +1271,16 @@ impl Shared {
                     s.push(buf);
                 }
             })?;
+        }
+        // A torus world is drawn through the free camera only: it opens in it, and the fixed
+        // view is never asked for it (`set_free(false)` is refused while it is staged).
+        let torus = st.ready && st.sink.renderer.params().wrap_z;
+        self.torus.store(torus, Ordering::SeqCst);
+        if torus
+            && let Ok(mut c) = self.controls.lock()
+            && c.free.is_none()
+        {
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_water()));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -1113,8 +1304,10 @@ impl Shared {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
             drop(out);
-            if st.ring.in_flight() > 0 {
-                st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring
+                && ring.in_flight() > 0
+            {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
                 st.flight.clear();
             }
             st.drawn_version = None;
@@ -1123,6 +1316,7 @@ impl Shared {
             let mut frames = Vec::new();
             self.free_deliver(st, false, &mut frames)?;
             if due && st.ready {
+                st.free_held = true;
                 self.present_free(st, &mut frames)?;
             }
             let busy = st.free_flight.in_flight() > 0;
@@ -1137,8 +1331,16 @@ impl Shared {
             }
             return Ok(busy);
         }
-        if st.free_flight.in_flight() > 0 {
-            // Off the free camera: its frames still in flight are not shown.
+        // There is no fixed picture to show while the torus core is warming.
+        if torus {
+            return Ok(false);
+        }
+        if st.free_held {
+            // Off the free camera: its frames still in flight are not shown, and what the core
+            // sized by its picture is freed (FREE-CAM-OOM: today's view does not keep it).
+            st.sink.free_release(&mut st.free_flight)?;
+            st.free_held = false;
+        } else if st.free_flight.in_flight() > 0 {
             st.sink.free_drop(&mut st.free_flight)?;
         }
         if st.free_drawn.take().is_some() {
@@ -1150,20 +1352,28 @@ impl Shared {
             }
         }
         let gpu_ms = (!out.is_empty()).then(|| st.sink.renderer.gpu_split(&gpu)).flatten();
+        let more = gpu_ms.map(|_| {
+            let r = &st.sink.renderer;
+            let (walk, plants) = r.walk_plant_gpu_ms(&gpu).unwrap_or((0.0, 0.0));
+            let stage = r.stage_gpu_ms(&gpu).unwrap_or([0.0; 3]);
+            ([walk, plants, r.figure_gpu_ms(&gpu).unwrap_or(0.0), r.weather_gpu_ms(&gpu).unwrap_or(0.0)], stage)
+        });
         let camera = self.controls.lock().ok().and_then(|c| c.camera);
         let factor = camera.map_or(1, |c| detail_factor(st.overview.s, c.zoom));
         let (proj, target) = detail_projection(st.overview, factor, camera.map_or((1, 1), |c| c.screen))?;
         let p = st.sink.renderer.params();
         if due && st.ready && (factor != st.factor || u32::from(target.raster_w) != p.raster_w || u32::from(target.raster_h) != p.raster_h) {
             // Retire readbacks before replacing their renderer resources.
-            st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            }
             st.flight.clear();
             let mut next = st.sink.projected_renderer(&self.cfg, target)?;
             let ring = match ReadbackRing::new(&gpu, next.raster_size(), RING) {
                 Ok(ring) => ring,
                 Err(e) => { next.destroy(&gpu); return Err(e.into()); }
             };
-            drop(std::mem::replace(&mut st.ring, ring));
+            drop(st.ring.replace(ring));
             st.sink.replace_renderer(next);
             st.proj = proj; st.factor = factor;
             st.drawn_version = None; st.highlight_drawn = None;
@@ -1174,7 +1384,11 @@ impl Shared {
                 *map = Some(Arc::new(new));
             }
         }
-        if due && st.ready && st.ring.can_submit_source(&st.sink.renderer) {
+        // Normally eager on a ring. Keep this lazy fallback for any later fixed-view request.
+        if due && st.ready && st.ring.is_none() {
+            st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
+        }
+        if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
             let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
             let (view_x, highlight, motion) =
                 self.controls.lock().map(|c| (c.view_x, c.highlight, c.motion)).unwrap_or((0, None, None));
@@ -1194,10 +1408,7 @@ impl Shared {
             }
             let p = st.sink.renderer.params();
             let (x, y) = camera.map_or((view_x, 0), |c| {
-                let f = st.factor as f32;
-                let x = (c.center[0] * f - p.raster_w as f32 * 0.5).floor() as i32;
-                let y = (c.center[1] * f - p.raster_h as f32 * 0.5).floor() as i32;
-                (x, y)
+                detail_origin(c.center, st.factor, p.raster_w, p.raster_h, p.s)
             });
             st.sink.renderer.set_view_x(x);
             st.sink.renderer.set_view_y(y, u32::from(st.overview.raster_h) * st.factor);
@@ -1222,7 +1433,9 @@ impl Shared {
                     sv.frame(st.sink.clock_s, st.sink.renderer.params().sun, &mut st.sink.renderer);
                 }
                 let tag = st.sink.frames;
-                if st.ring.submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                    // APP-CACHE: what this frame compiled reaches the disk even on a kill.
+                    warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
                     st.flight.push_back((tag, HostedFrame {
                         width: p.raster_w, height: p.raster_h,
@@ -1240,12 +1453,20 @@ impl Shared {
                 }
             }
         }
-        let busy = st.ring.in_flight() > 0;
+        let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
             s.copy_ms += copy_ms;
             if let Some(g) = gpu_ms {
                 s.gpu_ms += g.iter().sum::<f64>();
+                let (four, stage) = more.unwrap_or_default();
+                for (acc, ms) in s.passes.iter_mut().zip(g.iter().chain(four.iter())) {
+                    *acc += ms;
+                }
+                for (acc, ms) in s.passes[22..].iter_mut().zip(stage) {
+                    *acc += ms;
+                }
+                s.pass_fixed_n += 1;
             }
             s.frames += out.len() as u64;
         }
@@ -1272,22 +1493,50 @@ impl Shared {
             let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
             rows.copy_into(&mut buf);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
-            done.push((meta, buf, times, latency));
+            done.push((meta, buf, times, latency, rows.handoff.cloned()));
         })?;
         // ASTRA D4: the picks read with those frames (or between them), each published with
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
         // picks taken before the pointer was cleared or left the picture are forgotten).
-        let width = st.sink.renderer.params().width;
+        let (width, depth, wrap_z) = {
+            let p = st.sink.renderer.params();
+            (p.width, p.depth, p.wrap_z)
+        };
         let mut picks = Vec::new();
         st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
-            let animal = self.free_animal(hit, &p.cam, p.size, p.at, p.radius, width);
+            // The figures that frame drew (the newest, for a frame no longer kept).
+            let figures = st
+                .free_figures
+                .iter()
+                .rev()
+                .find(|(t, _)| *t == tag)
+                .map(|(_, f)| f.clone())
+                .or_else(|| self.figures.lock().ok().and_then(|f| f.clone()));
+            let animal = self.free_animal(hit, figures.as_deref(), &p.cam, p.size, p.at, p.radius);
+            // A figure's texel carries its frame index, not a cell: the pick names the cell
+            // the animal stands in.
+            let hit = hit.map(|h| match h.figure().and_then(|i| figures.as_ref()?.figures.get(i)) {
+                Some(f) => {
+                    let w = i64::from(width.max(1));
+                    let x = (f.pos[0].floor() as i64).rem_euclid(w) as u32;
+                    // z on the first lap on a torus (a figure walking over the z seam), held
+                    // at the front on a ring.
+                    let z = if wrap_z { (f.pos[2].floor() as i64).rem_euclid(i64::from(depth.max(1))) as u32 } else { f.pos[2].floor().max(0.0) as u32 };
+                    SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, z], ..h }
+                }
+                None => h,
+            });
+            // What you see is what you pick: the stand the packer stamped in the hit cell.
+            let stand = hit
+                .filter(|h| h.kind == 2 && animal.is_none())
+                .and_then(|h| st.sink.packer.stands.owner_id(i64::from(h.cell[0]), h.cell[1], h.cell[2]));
             if let Ok(mut slot) = self.free_pick.lock() {
-                *slot = Some(FreePick { at: p.at, hit, animal, cam: p.cam, size: p.size, tag });
+                *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
             }
         }
         let n = done.len();
-        for (meta, buf, times, latency) in done {
+        for (meta, buf, times, latency, handoff) in done {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 s.frames += 1;
@@ -1295,6 +1544,20 @@ impl Shared {
                 if let Some(t) = times {
                     s.free_gpu_ms += t.core() + t.resolve;
                     s.gpu_ms += t.core() + t.resolve;
+                    let each = [
+                        t.primary, t.raster, t.shade, t.extra, t.water, t.flag, t.refine, t.plants, t.figures,
+                        t.atmos, t.particles, t.bloom, t.resolve, t.particle_prep, t.particle_upload,
+                    ];
+                    for (acc, ms) in s.passes[7..].iter_mut().zip(each) {
+                        *acc += ms;
+                    }
+                    let water = [t.water_build, t.water_raster - t.water_build, t.water - t.water_raster - t.water_extra, t.water_extra];
+                    for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
+                        *acc += ms;
+                    }
+                    s.free_water_listed += u64::from(t.water_listed);
+                    s.free_water_tiles += u64::from(t.water_tiles);
+                    s.pass_free_n += 1;
                 }
             }
             if let Ok(mut s) = self.free_shown.lock() {
@@ -1303,7 +1566,7 @@ impl Shared {
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
-            out.push(HostedFrame { rgba: buf, ..meta.frame });
+            out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -1321,7 +1584,11 @@ impl Shared {
     /// or the picture changed.
     fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
         let now = Instant::now();
-        let width = st.sink.renderer.params().width;
+        // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
+        let wraps = {
+            let p = st.sink.renderer.params();
+            free_cam::Wraps::of(p.width, p.depth, p.wrap_z)
+        };
         let follow = self.controls.lock().ok().and_then(|c| c.free.and_then(|f| f.follow));
         let followed = follow.map(|id| self.animal_world(id));
         let today = self.controls.lock().ok().and_then(|c| c.camera);
@@ -1343,31 +1610,51 @@ impl Shared {
             let collide = fs.collide;
             let rig = fs.rig.as_mut().unwrap();
             match followed {
-                Some(Some(p)) => rig.look_at(p, width),
+                Some(Some(p)) => rig.look_at(p, wraps),
                 Some(None) => fs.follow = None,
                 None => {}
             }
-            rig.advance_over(dt, width, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)));
+            rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
+                fs.size, &st.sink.renderer.params());
             *fs
         };
         let cam = fs.rig.unwrap().camera();
+        // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
+        // allocation failed); nothing when nothing fits (the last frame stays shown).
+        let plan = st.free_flight.fit.plan(fs.size, st.sink.free_plant_supersample());
+        if let Ok(mut s) = self.stats.lock() {
+            s.free_fit_step = st.free_flight.fit.step() as u32;
+        }
+        let Some(plan) = plan else { return Ok(()) };
+        let size = plan.size;
+        if size != fs.drawn
+            && let Ok(mut c) = self.controls.lock()
+            && let Some(f) = c.free.as_mut()
+        {
+            f.drawn = size;
+        }
         let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
         st.sink.set_clock(t.floor() as u64, t.fract());
-        if st.sink.figures_on()
+        let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
+        if let Some(d) = &drawn_figures
             && let Ok(mut f) = self.figures.lock()
         {
-            *f = Some(st.sink.figure_pick());
+            *f = Some(d.clone());
         }
         let version = st.sink.renderer.content_version();
-        let key = (cam, fs.size, fs.look, version);
-        let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size: fs.size });
-        if st.free_drawn != Some(key) {
+        // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
+        // not `version`, which also owns the upload).
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw));
+        let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
+        // A level fading, or a rigged fine animal walking, grazing or changing clip.
+        let fine_fading = st.sink.fine_animating();
+        if st.free_drawn != Some(key) || fine_fading {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
                 frame: HostedFrame {
-                    width: fs.size.0,
-                    height: fs.size.1,
+                    width: size.0,
+                    height: size.1,
                     s: st.overview.s,
                     rise: st.overview.rise,
                     base_s: st.overview.s,
@@ -1382,11 +1669,22 @@ impl Shared {
                     ..Default::default()
                 },
                 cam,
-                size: fs.size,
+                size,
             };
             st.free_flight.set_probe(probe);
-            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(fs.size), fs.look, fs.size, upload, meta)?;
+            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            if sub.faulted
+                && let Ok(mut s) = self.stats.lock()
+            {
+                s.free_faults += 1;
+            }
             if sub.submitted {
+                if let Some(d) = drawn_figures {
+                    if st.free_figures.len() >= FREE_FIGURES {
+                        st.free_figures.pop_front();
+                    }
+                    st.free_figures.push_back((sub.tag, d));
+                }
                 if !sub.upload_owed {
                     st.free_uploaded = Some(version);
                 }
@@ -1399,6 +1697,15 @@ impl Shared {
                     s.free_wall_ms += sub.wall_ms;
                     s.free_uploads += u64::from(sub.uploaded);
                     s.free_uploads_owed += u64::from(sub.upload_owed);
+                    #[cfg(feature = "rtx")]
+                    if let Some(b) = sub.rtx {
+                        s.rtx_wall_ms += b.wall_ms;
+                        s.rtx_builds += u64::from(b.built);
+                        s.rtx_slots_written += b.slots_written as u64;
+                        s.rtx_blas_built += (b.blas + b.stop_blas) as u64;
+                        s.rtx_instances = b.instances as u64;
+                        s.rtx_slots_total = b.slots_total as u64;
+                    }
                 }
                 if fs.sync {
                     self.free_deliver(st, true, out)?;
@@ -1411,7 +1718,7 @@ impl Shared {
             // Cleared or off the picture: no pick, at once, and none of the picks still in
             // flight for where it was.
             match probe {
-                Some(p) if p.at.0 < fs.size.0 && p.at.1 < fs.size.1 => {
+                Some(p) if p.at.0 < size.0 && p.at.1 < size.1 => {
                     if st.free_drawn == Some(key) && st.sink.free_probe(&mut st.free_flight, p)? {
                         st.free_picked = Some(fs.pointer);
                     }
@@ -1460,51 +1767,70 @@ impl Shared {
         let map = self.pick.lock().ok().and_then(|p| p.clone())?;
         let cells = map.cells_of(id);
         let first = cells.first()?;
-        let w = map.width.max(1) as f32;
+        let wraps = map.wraps();
         let mut sum = [0.0f32; 3];
         for &(x, y, z) in cells {
-            let dx = x as f32 - first.0 as f32;
-            sum[0] += first.0 as f32 + dx - w * (dx / w).round();
+            // Each cell at its lap nearest the first (x always, z on a torus).
+            let p = wraps.nearest([first.0 as f32, 0.0, first.2 as f32], [x as f32, y as f32, z as f32]);
+            sum[0] += p[0];
             sum[1] += y as f32;
-            sum[2] += z as f32;
+            sum[2] += p[2];
         }
         let n = cells.len() as f32;
         Some([sum[0] / n + 0.5, sum[1] / n, sum[2] / n + 0.5])
     }
 
-    /// The animal under picture pixel `at`: a stamped animal's cell, or the model whose
-    /// place lands nearest within `radius` pixels (and 1.5 voxels) and not behind the
-    /// surface there.
-    fn free_animal(&self, hit: Option<SurfaceHit>, cam: &CoreCamera, size: (u32, u32), at: (u32, u32), radius: f32, width: u32) -> Option<u64> {
+    /// The animal under picture pixel `at`: a stamped animal's cell; the figure the figure
+    /// pass drew there (FIGURE-PICK: `hit` a kind-3 texel, an index into `figures`, the
+    /// frame's own); else, for a small figure or a cursor at a figure's edge, the figure
+    /// with a body cell within `radius` pixels and half a voxel of the cursor, not behind the
+    /// surface there ([`FigurePick::near_on_screen`]).
+    fn free_animal(&self, hit: Option<SurfaceHit>, figures: Option<&FigurePick>, cam: &CoreCamera, size: (u32, u32), at: (u32, u32), radius: f32) -> Option<u64> {
         if let Some(h) = hit
             && h.kind == 2
             && let Some(id) = self.pick.lock().ok().and_then(|p| p.clone()).and_then(|m| m.animal(h.cell[0], h.cell[1], h.cell[2]))
         {
             return Some(id);
         }
-        let figures = self.figures.lock().ok().and_then(|f| f.clone())?;
+        let figures = figures?;
+        if let Some(f) = hit.and_then(|h| h.figure()).and_then(|i| figures.figures.get(i)) {
+            return Some(f.id);
+        }
         let view = cam.view(size);
         let (eye, fwd) = (cam.eye(), view.forward);
-        let w = width.max(1) as f32;
+        let depth = |p: [f32; 3]| (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+        // A voxel's size in pixels at depth `d`.
+        let voxel_px = |d: f32| {
+            size.1 as f32 / cam.picture_height()
+                * match cam.projection {
+                    cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. } => cam.zoom / d.max(0.25),
+                    cubarium_gpu::wgpu_backend::render_core::Projection::Orthographic => 1.0,
+                }
+        };
+        let surface = hit.map(|h| h.depth);
         let q = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
-        let mut best: Option<(f32, u64)> = None;
-        for f in &figures.figures {
-            let dx = f.pos[0] - cam.focus[0];
-            let p = [cam.focus[0] + dx - w * (dx / w).round(), f.pos[1] + 0.5, f.pos[2]];
-            let Some(s) = view.project(p, size) else { continue };
-            let depth = (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
-            // A voxel's size in pixels at that depth.
-            let voxel_px = size.1 as f32 / cam.picture_height() * match cam.projection {
-                cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. } => cam.zoom / depth.max(0.25),
-                cubarium_gpu::wgpu_backend::render_core::Projection::Orthographic => 1.0,
-            };
-            let d = ((s[0] - q.0).powi(2) + (s[1] - q.1).powi(2)).sqrt();
-            let in_front = hit.is_none_or(|h| depth <= h.depth + 2.0);
-            if in_front && d <= radius + 1.5 * voxel_px && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, f.id));
-            }
-        }
-        best.map(|(_, id)| id)
+        // The cull: a cell at depth d passes only within radius / voxel_px(d) + ½ voxels of
+        // the cursor's ray (a pixel and a voxel spare, for the ray's pixel centre and the pose).
+        let (o, dir) = view.rays.at([q.0, q.1]);
+        let k = size.1 as f32 / cam.picture_height();
+        let perspective = matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. });
+        let may_reach = |c: [f32; 3], r: f32| {
+            let v = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+            let along = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
+            let perp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - along * along).max(0.0).sqrt();
+            let px_vox = if perspective { (depth(c) + r).max(0.25) / (k * cam.zoom) } else { 1.0 / k };
+            perp - r - 1.0 <= (radius + 1.0) * px_vox + 0.5
+        };
+        let z_period = self.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps().z)).unwrap_or(0);
+        figures.near_on_screen_in(
+            cam.focus,
+            z_period,
+            q,
+            |p| view.project(p, size).map(|s| ([s[0], s[1]], depth(p))),
+            |d| radius + 0.5 * voxel_px(d),
+            |d| surface.is_none_or(|s| d <= s + FIGURE_FRONT_SLACK),
+            may_reach,
+        )
     }
 }
 
@@ -1632,6 +1958,10 @@ impl Hosted {
         let pins = cfg.figures.apply_env_overrides()?;
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
+        cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
+        if !cfg.render.fine.rig_dir.as_os_str().is_empty() {
+            cfg.render.fine.rig_dir = rooted(&cfg.render.fine.rig_dir);
+        }
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let shared = Arc::new(Shared {
             options,
@@ -1641,7 +1971,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None }),
+            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -1650,6 +1980,7 @@ impl Hosted {
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
+            torus: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
             light_wait: Mutex::new(STATIC_LIGHT_WAIT),
@@ -1659,6 +1990,7 @@ impl Hosted {
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
+            handoff: Mutex::new(None),
         });
         let presenter = {
             let shared = shared.clone();
@@ -1741,7 +2073,21 @@ impl Hosted {
 
     /// The newest frame not yet taken.
     pub fn take_frame(&self) -> Option<HostedFrame> {
-        self.shared.mailbox.take()
+        let frame = self.shared.mailbox.take();
+        if frame.as_ref().is_some_and(|f| f.handoff.is_some())
+            && let Ok(mut s) = self.shared.stats.lock()
+        {
+            s.handoff_frames += 1;
+        }
+        frame
+    }
+
+    /// FRAME-HANDOFF: hand frames over through `handoff` from the next frame on (`None`: read
+    /// them back, the default).
+    pub fn set_handoff(&self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        if let Ok(mut h) = self.shared.handoff.lock() {
+            *h = handoff;
+        }
     }
 
     /// Give a taken frame's buffer back for reuse.
@@ -1777,21 +2123,9 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => {
-                    c.free = Some(FreeState {
-                        rig: None,
-                        size: self.shared.options.screen,
-                        // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
-                        // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
-                        look: free_cam::app_look(),
-                        perspective: true,
-                        pointer: None,
-                        follow: None,
-                        last: None,
-                        collide: free_cam::COLLIDE,
-                        sync: false,
-                    });
-                }
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
+                // A torus world has no fixed view (WRAP-APP): the free camera stays.
+                (false, Some(_)) if self.shared.torus.load(Ordering::SeqCst) => {}
                 (false, Some(_)) => c.free = None,
                 _ => {}
             }
@@ -1805,6 +2139,13 @@ impl Hosted {
         self.shared.controls.lock().is_ok_and(|c| c.free.is_some())
     }
 
+    /// Whether the world staged is drawn through the free camera only (a torus: WRAP-APP, his
+    /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
+    /// does nothing then.
+    pub fn free_only(&self) -> bool {
+        self.shared.torus.load(Ordering::SeqCst)
+    }
+
     fn with_free(&self, f: impl FnOnce(&mut FreeState)) {
         if let Ok(mut c) = self.shared.controls.lock()
             && let Some(fs) = c.free.as_mut()
@@ -1815,7 +2156,7 @@ impl Hosted {
 
     fn with_rig(&self, f: impl FnOnce(&mut FreeRig, (u32, u32))) {
         self.with_free(|fs| {
-            let size = fs.size;
+            let size = fs.drawn;
             if let Some(r) = fs.rig.as_mut() {
                 f(r, size);
             }
@@ -1854,7 +2195,7 @@ impl Hosted {
         if dx.is_finite() && dy.is_finite() {
             self.with_free(|fs| {
                 fs.follow = None;
-                let size = fs.size;
+                let size = fs.drawn;
                 if let Some(r) = fs.rig.as_mut() {
                     r.pan_pixels(dx, dy, size);
                 }
@@ -1951,15 +2292,101 @@ impl Hosted {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
     }
 
+    /// The camera of the newest free frame handed over (`None` before one).
+    pub fn free_shown_camera(&self) -> Option<CoreCamera> {
+        self.shared.free_shown.lock().ok()?.map(|(c, _)| c)
+    }
+
     /// Where animal `id` is in the free camera's newest frame, picture pixels.
     pub fn free_animal_screen(&self, id: u64) -> Option<(f32, f32)> {
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
         let p = self.shared.animal_world(id)?;
-        let w = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.width)).unwrap_or(1).max(1) as f32;
-        let dx = p[0] - cam.focus[0];
-        let p = [cam.focus[0] + dx - w * (dx / w).round(), p[1] + 0.5, p[2]];
+        let wraps = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps())).unwrap_or(free_cam::Wraps { x: 1, z: 0 });
+        // The animal's lap nearest the focus (x always, z on a torus).
+        let p = wraps.nearest(cam.focus, p);
+        let p = [p[0], p[1] + 0.5, p[2]];
         let s = cam.view(size).project(p, size)?;
         Some((s[0], s[1]))
+    }
+
+    /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point
+    /// uses the nearest lap of the ring (and of the torus in z); `None` before a frame or
+    /// behind the camera.
+    pub fn free_world_screen(&self, p: [f32; 3]) -> Option<(f32, f32)> {
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let wraps = self.shared.pick.lock().ok()?.as_ref()?.wraps();
+        let p = wraps.nearest(cam.focus, p);
+        let view = cam.view(size);
+        let depth: f32 = (0..3).map(|i| (p[i] - view.rays.origin[i]) * view.forward[i]).sum();
+        if depth <= 0.0 {
+            return None;
+        }
+        let s = view.project(p, size)?;
+        Some((s[0], s[1]))
+    }
+
+    /// Move the asked focus to `p` (voxels), keeping yaw, pitch and zoom. Stops following.
+    pub fn free_set_focus(&self, p: [f32; 3]) {
+        if !p.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(wraps) = self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps())) else { return };
+        self.with_free(|fs| {
+            fs.follow = None;
+            if let Some(r) = fs.rig.as_mut() {
+                r.look_at(p, wraps);
+            }
+        });
+    }
+
+    /// The Settings tab's particle level, from the next frame on, in this world and every
+    /// one after: over the config's `[particles]` once a viewer has picked one. Kinds it
+    /// turns off fade out, kinds it turns on ease in.
+    pub fn set_particle_level(&self, level: ParticleLevel) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.particles = Some(level);
+        }
+    }
+
+    /// The level in force: the viewer's, else what the config's `[particles]` read as.
+    pub fn particle_level(&self) -> ParticleLevel {
+        self.shared.controls.lock().ok().and_then(|c| c.particles)
+            .unwrap_or_else(|| ParticleLevel::of(&self.shared.cfg.particles))
+    }
+
+    /// The Settings checkbox overrides the config in this and subsequent worlds.
+    pub fn set_fine_enabled(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine = Some(enabled); }
+    }
+
+    pub fn fine_enabled(&self) -> bool {
+        self.shared.controls.lock().ok().and_then(|c| c.fine)
+            .unwrap_or(self.shared.cfg.render.fine.enabled)
+    }
+
+    /// The Settings page's fine detail ("normal" or "fine": a fine voxel's 1080-row pixels)
+    /// over the config's, in this and subsequent worlds.
+    pub fn set_fine_detail(&self, detail: crate::voxel::FineDetail) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine_detail = Some(detail); }
+    }
+
+    pub fn fine_detail(&self) -> crate::voxel::FineDetail {
+        self.shared.controls.lock().ok().and_then(|c| c.fine_detail)
+            .unwrap_or(self.shared.cfg.render.fine.detail)
+    }
+
+    /// The Settings page's animal style ("skin" or "live": how rigged fine animals draw) over
+    /// the config's, in this and subsequent worlds; a switch cross-fades each animal in view.
+    pub fn set_fine_animal_draw(&self, draw: crate::voxel::FineAnimalDraw) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine_draw = Some(draw); }
+    }
+
+    pub fn fine_animal_draw(&self) -> crate::voxel::FineAnimalDraw {
+        self.shared.controls.lock().ok().and_then(|c| c.fine_draw)
+            .unwrap_or(self.shared.cfg.render.fine.animal_draw)
     }
 
     /// Draw animal `id` highlighted, or none.
@@ -2057,6 +2484,7 @@ impl Hosted {
         {
             s.packs_refused = st.sink.packs_skipped;
             (s.upload_bytes, s.uploads) = st.sink.renderer.upload_totals();
+            s.walk_diag = st.sink.renderer.walk_diag_sample();
         }
         s
     }
@@ -2282,6 +2710,43 @@ mod tests {
         assert_eq!(super::detail_factor(80, 1.0), 1);
         assert_eq!(super::detail_factor(7, 1.9), 1);
         assert_eq!(super::detail_factor(7, 2.2), 2);
+    }
+
+    #[test]
+    fn detail_crop_covers_subpixel_pan_bounds() {
+        let c = cubarium_voxel::Config { width: 288, height: 138, depth: 48, ..Default::default() };
+        // Hand-built scales exercise rounding, both detail factors, and portrait crops.
+        for (s, screen, factor) in [
+            (3, (192, 108), 2), (7, (1920, 1080), 4),
+            (13, (3840, 2160), 4), (14, (2160, 3840), 4),
+        ] {
+            let overview = Projection::new(30.0, s, 0, &c).unwrap();
+            let (_, fit) = super::detail_projection(overview, 1, screen).unwrap();
+            assert_eq!((fit.raster_w, fit.raster_h), (overview.raster_w, overview.raster_h));
+            let (_, crop) = super::detail_projection(overview, factor, screen).unwrap();
+            let step = (f64::from(overview.raster_w) / f64::from(screen.0))
+                .max(f64::from(overview.raster_h) / f64::from(screen.1));
+            let vis_w = f64::from(screen.0) * step;
+            let vis_h = f64::from(screen.1) * step;
+            let base_cx = f32::from(overview.raster_w) * 0.5;
+            let base_cy = f32::from(overview.raster_h) * 0.5;
+            // Sweep sub-pixel offsets across a full voxel in both axes.
+            for ix in 0..=(s * factor * 2) {
+                for iy in 0..=(s * factor * 2) {
+                    let center = [base_cx + ix as f32 * 0.125, base_cy + iy as f32 * 0.125];
+                    let (vx, vy_raw) = super::detail_origin(center, factor, u32::from(crop.raster_w), u32::from(crop.raster_h), crop.s);
+                    let vy = vy_raw.div_euclid(crop.s as i32) * crop.s as i32;
+                    let src_x = f64::from(center[0]) * f64::from(factor) - f64::from(vx);
+                    let src_y = f64::from(center[1]) * f64::from(factor) - f64::from(vy);
+                    let lo_x = (src_x - 0.5 * vis_w).floor() as i32;
+                    let hi_x = (src_x + 0.5 * vis_w).ceil() as i32 - 1;
+                    let lo_y = (src_y - 0.5 * vis_h).floor() as i32;
+                    let hi_y = (src_y + 0.5 * vis_h).ceil() as i32 - 1;
+                    assert!(lo_x >= 0 && hi_x < i32::from(crop.raster_w), "x bounds {lo_x}..={hi_x} outside {}", crop.raster_w);
+                    assert!(lo_y >= 0 && hi_y < i32::from(crop.raster_h), "y bounds {lo_y}..={hi_y} outside {}", crop.raster_h);
+                }
+            }
+        }
     }
 
     use super::*;
@@ -2905,4 +3370,5 @@ mod tests {
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
         report("polled");
     }
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pad-1s/fixed_study.rs"));
 }

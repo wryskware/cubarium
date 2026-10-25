@@ -1,0 +1,12 @@
+{
+  "colony": {
+    "op": "paint",
+    "kind": "hunt",
+    "at": [],
+    "radius": 0.0,
+    "animals": [
+      8001
+    ],
+    "priority": 4
+  }
+}

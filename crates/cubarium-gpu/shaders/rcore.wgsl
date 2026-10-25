@@ -62,7 +62,8 @@ struct CoreCam {
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
                          // plant pass draws the dry plant cells (bit 1); haze; skip off
     haze: vec4<f32>,     // RC-SKY: x the view depth the haze by distance starts at, y the rule
-                         // (0 today's by world z, 1 by view distance)
+                         // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds, y the fade exponent,
+                         // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
 }
 
@@ -125,7 +126,14 @@ fn rcSetup() {
 
 // --- the volume, cut at the slicer ---------------------------------------------------------
 
-fn rcInZ(z: i32) -> bool { return z >= 0 && z < D; }
+fn rcInZ(z: i32) -> bool { return !offZ(z); }
+
+// WRAP-RENDER: on a torus the rastered layers (`mesh_raster.wgsl`, `mesh_water.wgsl`) name a
+// sample's laps in x and z by their slot (`mesh_core::Laps::slot`): laps -32..32 in
+// each, x fastest. The 12-bit slot splits across `v.w[8..15]` and `cell[28..31]` in `rgba16uint`.
+fn rcLapsOf(slot: i32) -> vec2<i32> {
+    return vec2(slot % 64 - 32, slot / 64 - 32);
+}
 fn rcShown(c: vec3<i32>) -> bool { return c.y >= 0 && c.y < TOP && rcInZ(c.z); }
 fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
 fn rcCell(c: vec3<i32>) -> vec4<u32> {
@@ -135,10 +143,38 @@ fn rcCell(c: vec3<i32>) -> vec4<u32> {
 // Today's haze by world z, or (RC-SKY, a study choice) by view depth: today's colour and
 // amount per voxel, starting `cam.haze.x` along the view axis (the focus less half the strip).
 fn rcHaze(z: f32) -> f32 {
-    if (!HAZE_ON) { return 0.0; }
+    if (WRAP_Z || !HAZE_ON) { return 0.0; }
     if (cam.haze.y > 0.5) { return hazeAt(RC_DEPTH - cam.haze.x); }
     return hazeAt(z);
 }
+// Torus-only fade to the sky, exactly clear through the configured start.
+// All material base haze is disabled on a torus; the atmosphere blends this once.
+fn rcGroundDistance(point: vec3<f32>, eye: vec3<f32>) -> f32 {
+    return length(point.xz - eye.xz);
+}
+// Far intersection with the ground-radius cylinder. Parallel rays use the
+// centre of their origin plane as the eye, just like CoreView::parallel.
+fn rcEye() -> vec3<f32> {
+    return cam.origin.xyz + (0.5 * cam.origin.w) * cam.originX.xyz
+        + (0.5 * cam.originX.w) * cam.originY.xyz;
+}
+fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, radius: f32) -> f32 {
+    let delta = o.xz - eye.xz;
+    let a = dot(d.xz, d.xz);
+    let b = dot(delta, d.xz);
+    let c = dot(delta, delta) - radius * radius;
+    if (a <= 1e-12) { return select(0.0, SKY_DEPTH, c <= 0.0); }
+    let discriminant = b * b - a * c;
+    if (discriminant < 0.0) { return 0.0; }
+    return max(0.0, (-b + sqrt(discriminant)) / a);
+}
+fn rcFullHaze(distance: f32) -> f32 {
+    if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
+    if (distance >= cam.haze.z) { return 1.0; }
+    let t = (distance - cam.haze.x) / (cam.haze.z - cam.haze.x);
+    return pow(t, cam.haze.y);
+}
+
 fn rcSrgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3(0.0), vec3(1.0));
     return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
@@ -171,12 +207,18 @@ fn rcBounds(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i
 }
 
 // The cell after the `B`^3 brick holding `c`, where the ray leaves it. A brick at the ring's
-// seam stops at the seam.
+// seam stops at the seam (and on a torus, at the z seam too).
 fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32>, B: i32) -> Cursor {
     let wx = wrapX(c.x);
     let bx = (wx / B) * B;
-    let lo = vec3(c.x - (wx - bx), (c.y / B) * B, (c.z / B) * B);
-    let hi = lo + vec3(min(B, W - bx), B, B);
+    var lo = vec3(c.x - (wx - bx), (c.y / B) * B, (c.z / B) * B);
+    var hi = lo + vec3(min(B, W - bx), B, B);
+    if (WRAP_Z) {
+        let wz = wrapZ(c.z);
+        let bz = (wz / B) * B;
+        lo.z = c.z - (wz - bz);
+        hi.z = lo.z + min(B, D - bz);
+    }
     let bound = vec3<f32>(select(lo, hi, st > vec3(0)));
     let tb = select(vec3(1e30), (bound - o) * rcp, abs(d) > vec3(1e-7));
     var cur: Cursor;
@@ -190,8 +232,8 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
     return cur;
 }
 
-fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, c.z >> 2u); }
-fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, c.z >> 4u); }
+fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
+fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
 
 struct Hit {
     c: vec3<i32>,
@@ -212,7 +254,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
     h.found = false;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (cur.t > t1 || c.y < 0 || c.y >= TOP || c.z < 0 || c.z >= D) { break; }
+        if (cur.t > t1 || c.y < 0 || c.y >= TOP || offZ(c.z)) { break; }
         RC_STEPS += 1u;
         if (SKIP) {
             let b1 = rcB1(c);
@@ -278,7 +320,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (c.y >= TOP || c.z < 0 || c.z >= D || cur.t > tCap) { return through; }
+        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { return through; }
         if (c.y < 0) { return 0.0; }
         if (SKIP) {
             let b1 = rcB1(c);
@@ -411,7 +453,7 @@ fn rcCrease(o: vec3<i32>, U: vec3<i32>, V: vec3<i32>, du: i32, dv: i32) -> f32 {
 // blocked is added back (`rcSkyCut`), so the cut is air to the sky light as it is to rays,
 // sun and AO, and the plane is read unchanged where the cut opens nothing.
 fn rcSky(o: vec3<i32>) -> f32 {
-    if (o.y >= TOP || o.z >= D) { return 1.0; }
+    if (o.y >= TOP || (!WRAP_Z && o.z >= D)) { return 1.0; }
     let plane = skyOpen(o.x, o.y, o.z);
     if (TOP >= H || plane >= 1.0) { return plane; }
     return min(plane + rcSkyCutAt(o) * (1.0 - u.clock.w), 1.0);
@@ -420,8 +462,8 @@ fn rcSky(o: vec3<i32>) -> f32 {
 // `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
 // where the image holds a negative value (the per-pixel reference) or not this cell.
 fn rcSkyCutAt(o: vec3<i32>) -> f32 {
-    if (o.y < 0 || o.z < 0) { return rcSkyCut(o); }
-    let v = skyCut[(u32(o.z) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
+    if (o.y < 0 || (!WRAP_Z && o.z < 0)) { return rcSkyCut(o); }
+    let v = skyCut[(u32(wrapZ(o.z)) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
     if (v < 0.0) { return rcSkyCut(o); }
     return v;
 }
@@ -436,7 +478,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
     var k = 1;
     for (var i = 0; i < MAX_STEPS; i++) {
         let q = p + d * (0.25 * f32(k));
-        if (q.y >= f32(H) || q.z < 0.0 || q.z >= f32(D)) { return 0; }
+        if (q.y >= f32(H) || (!WRAP_Z && (q.z < 0.0 || q.z >= f32(D)))) { return 0; }
         let c = vec3<i32>(floor(q));
         var B = 0;
         if (SKIP) {
@@ -524,6 +566,7 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     var s: Shade;
     s.bands = 0u;
     let xw = wrapX(c.x);
+    let zw = wrapZ(c.z);
     let m = matOf(v);
     let up = vec3(0, 1, 0);
     let openUp = !rcSolid(c + up);
@@ -535,10 +578,10 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
     } else {
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
-    var body = blockBody(v, faceBase(m, slot, xw, c.y, c.z, select(0, 1, !side), f.du, tdv));
+    var body = blockBody(v, faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv));
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
-        body = body * (1.0 + faceGrain(xw, c.y, c.z, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
+        body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
     let o = c + n;
     var own: vec3<f32>;
@@ -631,11 +674,11 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     if (i32(q >> 2u) == TONE_EMIT || emitsWhole(pigment.a)) {
         var e = styleEmit(i32(v.a));
         var on = 1.0;
-        cellEmit(wrapX(c.x), c.y, c.z, &e, &on);
+        cellEmit(wrapX(c.x), c.y, wrapZ(c.z), &e, &on);
         if (any(e > vec3(0.0)) && on >= 1.0) { return true; }
     }
     var base = pigment.rgb;
-    return plantTexel(wrapX(c.x), c.y, c.z, v, top, f.du, localY, &base);
+    return plantTexel(wrapX(c.x), c.y, wrapZ(c.z), v, top, f.du, localY, &base);
 }
 
 // `crownEdge` (CELL-SHRINK) at this texel: the outline columns beside a crown cell that is
@@ -643,7 +686,7 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
 // cap; the faces across z keep the glyph's own edge.
 fn rcCrownEdge(c: vec3<i32>, f: RcFace) -> f32 {
     if (f.k == 3 || f.k == 4) { return 1.0; }
-    return crownEdge(wrapX(c.x), c.y, c.z, select(f.du, S - 1 - f.du, f.k == 2));
+    return crownEdge(wrapX(c.x), c.y, wrapZ(c.z), select(f.du, S - 1 - f.du, f.k == 2));
 }
 
 fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<function, vec3<f32>>) -> bool {
@@ -651,6 +694,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     if (softMark(v)) { return false; }
     if (part == SPROUT && n.y != 0) { return false; }
     let xw = wrapX(c.x);
+    let zw = wrapZ(c.z);
     let top = n.y > 0;
     var q: u32;
     var localY = f.dv;
@@ -672,7 +716,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     if (tone == TONE_EMIT || emitsWhole(pigment.a)) {
         var e = styleEmit(i32(v.a));
         var on = 1.0;
-        cellEmit(xw, c.y, c.z, &e, &on);
+        cellEmit(xw, c.y, zw, &e, &on);
         if (any(e > vec3(0.0))) {
             if (on >= 1.0) {
                 *rgb = hazed(e, hz);
@@ -684,7 +728,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
             keep = 1.0 - on;
         }
     }
-    if (!plantTexel(xw, c.y, c.z, v, top, f.du, localY, &base)) { return false; }
+    if (!plantTexel(xw, c.y, zw, v, top, f.du, localY, &base)) { return false; }
     let o = c + n;
     var cf = plantCanopy(v);
     var ct = cf;
@@ -792,9 +836,11 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     pr.t = SKY_DEPTH;
     pr.c = vec3(0);
     RC_SEEN = select(0u, 0xFFFFFFFFu, !SKIP);
-    // The world is a slab in y (cut at the slicer) and z and a ring in x.
+    // The world is a slab in y (cut at the slicer) and z and a ring in x (on a torus a slab
+    // in y alone: the ray runs on in z as it does in x, to its reach).
     var t0 = tStart;
     var t1 = cam.originY.w;
+    if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, rcGroundExit(o, d, rcEye(), cam.haze.w)); }
     var axis = 1;
     if (abs(d.y) < 1e-7) {
         if (o.y < 0.0 || o.y > f32(TOP)) { return pr; }
@@ -804,13 +850,15 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
         if (min(a, b) > t0) { t0 = min(a, b); axis = 1; }
         t1 = min(t1, max(a, b));
     }
-    if (abs(d.z) < 1e-7) {
-        if (o.z < 0.0 || o.z > f32(D)) { return pr; }
-    } else {
-        let a = (0.0 - o.z) / d.z;
-        let b = (f32(D) - o.z) / d.z;
-        if (min(a, b) > t0) { t0 = min(a, b); axis = 2; }
-        t1 = min(t1, max(a, b));
+    if (!WRAP_Z) {
+        if (abs(d.z) < 1e-7) {
+            if (o.z < 0.0 || o.z > f32(D)) { return pr; }
+        } else {
+            let a = (0.0 - o.z) / d.z;
+            let b = (f32(D) - o.z) / d.z;
+            if (min(a, b) > t0) { t0 = min(a, b); axis = 2; }
+            t1 = min(t1, max(a, b));
+        }
     }
     if (t0 >= t1) { return pr; }
     let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
@@ -818,7 +866,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     var cur: Cursor;
     cur.c = vec3<i32>(floor(o + d * (t0 + 1e-4)));
     cur.c.y = clamp(cur.c.y, 0, TOP - 1);
-    cur.c.z = clamp(cur.c.z, 0, D - 1);
+    if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
     cur.t = t0;
     cur.axis = axis;
     let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
@@ -850,7 +898,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
 // nothing else (but the Facing edge weights, which turn smoothly with the ray).
 fn rcKey(pr: Probe) -> vec2<u32> {
     if (pr.kind == KIND_SKY) { return vec2(0u, 7u); }
-    let cell = u32(wrapX(pr.c.x)) | (u32(pr.c.y) << 12u) | (u32(pr.c.z) << 21u);
+    let cell = u32(wrapX(pr.c.x)) | (u32(pr.c.y) << 12u) | (u32(wrapZ(pr.c.z)) << 21u);
     return vec2(cell, u32(pr.f.k) | (u32(pr.f.du) << 3u) | (u32(pr.f.dv) << 7u) | (pr.kind << 11u));
 }
 

@@ -446,7 +446,7 @@ fn a_breeder_conceiving_away_from_its_den_gives_birth_at_its_den() {
     let pups: Vec<(f64, f64)> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).map(|a| (a.pose.x, a.pose.z)).collect();
     assert!(!pups.is_empty(), "fixture: pups");
     for (x, z) in pups {
-        let (dx, dz) = crate::pose::wrapped_delta(x, z, cx, cz, 48.0 * VOXEL_M);
+        let (dx, dz) = crate::pose::wrapped_delta(x, z, cx, cz, cubarium_voxel::WrapM::ring(48.0 * VOXEL_M, f64::INFINITY));
         assert!((dx * dx + dz * dz).sqrt() <= 0.5 * radius + VOXEL_M, "a pup born at ({x:.2}, {z:.2}), {:.2} m from the den (breeder at ({bx:.2}, {bz:.2}))", (dx * dx + dz * dz).sqrt());
     }
 }

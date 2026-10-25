@@ -129,7 +129,7 @@ fn the_sky_memo_after_orders_reads_as_a_fresh_world() {
         if got.changed == 0 {
             continue;
         }
-        local += usize::from(w.sky_memo.version.load(std::sync::atomic::Ordering::Relaxed) == w.terrain_version);
+        local += usize::from(w.sky_memo.data.version.load(std::sync::atomic::Ordering::Relaxed) == w.terrain_version);
         let memo = fill_memo(&w);
         let fresh = World::load(&w.save()).expect("round trip");
         let truth = fill_memo(&fresh);
@@ -173,4 +173,162 @@ fn void_runs_patched_after_orders_equal_a_whole_build() {
         assert_eq!(a.sky_floor, b.sky_floor, "order {k}: sky floors");
     }
     assert!(patched >= 8, "fixture: most orders patched locally ({patched})");
+}
+
+#[test]
+fn shared_sky_survives_digs_fills_lends_restores_and_saves() {
+    use std::sync::Arc;
+    use crate::memory::{HeapBytes, Report};
+    let mut live = hills();
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    let copy_id = copy.sky_memo.id();
+    let mut snapshot = fill_memo(&live);
+    copy.take_readable_from(&mut live, &mut lend);
+    assert!(Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+    assert_eq!(copy.sky_memo.id(), copy_id);
+    live.restore_water_from(&copy, &mut lend, 1);
+    let mut report = Report::default();
+    live.sky_memo.heap_bytes(&mut report, "live");
+    let one = report.total();
+    println!("SKY_BYTES before={} after={one}", live.config.cells() * 16);
+    copy.sky_memo.heap_bytes(&mut report, "copy");
+    assert_eq!(report.total(), one, "shared allocation counted once");
+    assert_eq!(report.rows["live.slots.values"].allocated, live.config.width as usize * live.config.depth as usize * SKY_SEGMENT_ROWS * 8);
+    for order in orders(&live.config).into_iter().take(6) {
+        // The old read copy remains valid even while live invalidates its own memo.
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| fill_memo(&copy));
+            live.apply_batch(&order);
+            assert_eq!(reader.join().unwrap(), snapshot);
+        });
+        assert!(!Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+        assert_eq!(fill_memo(&copy), snapshot);
+        let saved = live.save();
+        let fresh = World::load(&saved).expect("round trip");
+        assert_eq!(live, fresh);
+        let truth = fill_memo(&fresh);
+        snapshot = fill_memo(&live);
+        assert_eq!(snapshot, truth, "shared cache agrees with cold direct rays");
+        copy.take_readable_from(&mut live, &mut lend);
+        assert!(Arc::ptr_eq(&live.sky_memo.data, &copy.sky_memo.data));
+        assert_eq!(fill_memo(&copy), snapshot);
+        live.restore_water_from(&copy, &mut lend, 1);
+        assert_eq!(fill_memo(&live), snapshot);
+        live.tick += 1;
+    }
+}
+
+#[test]
+fn shared_sky_lazy_reset_does_not_mix_versions_during_detach() {
+    let mut live = hills();
+    let _ = fill_memo(&live);
+    // A broad cone leaves the warm slots at the previous version until a reader
+    // clears them. Lend that lazy memo, then edit while the old reader fills it.
+    let roof: Vec<_> = (0..live.config.width).map(|x| ce(i64::from(x), 8, 10, Material::Rock)).collect();
+    live.apply_batch(&roof);
+    assert_ne!(live.sky_memo.data.version.load(std::sync::atomic::Ordering::Relaxed), live.terrain_version);
+    let truth = fill_memo(&World::load(&live.save()).unwrap());
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    copy.take_readable_from(&mut live, &mut lend);
+    live.restore_water_from(&copy, &mut lend, 1);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| fill_memo(&copy));
+        live.apply_batch(&[ce(52, 8, 10, Material::Air)]);
+        assert_eq!(reader.join().unwrap(), truth);
+    });
+    assert_eq!(fill_memo(&live), fill_memo(&World::load(&live.save()).unwrap()));
+}
+
+#[test]
+fn sky_paged_allocates_only_queried_column_segments() {
+    use crate::memory::{HeapBytes, Report};
+    let w = World::empty(Config { width: 8, depth: 4, height: 35, ..Config::default() });
+    assert!(w.sky_memo.data.slots.get().is_none());
+    for y in [0, 15, 16, 31, 32, 33] {
+        let view = w.view();
+        assert_eq!(view.sky_visibility(3, y, 2), view.sky_visibility_direct(3, y, 2));
+    }
+    let pages = w.sky_memo.data.slots.get().unwrap();
+    assert_eq!(pages.segments.iter().filter(|s| s.get().is_some()).count(), 3);
+    let mut report = Report::default();
+    w.sky_memo.heap_bytes(&mut report, "sky");
+    assert_eq!(report.rows["sky.slots.values"].allocated, 3 * SKY_SEGMENT_ROWS * 8);
+    println!("SKY_PAGED_BYTES dense={} paged={}", w.config.cells() * 8, report.total());
+}
+
+#[test]
+fn sky_paged_parallel_reads_match_direct_across_segments_edits_and_lends() {
+    let mut live = World::empty(Config { width: 8, depth: 4, height: 35, ..Config::default() });
+    let roof: Vec<_> = (0..8).flat_map(|x| (0..4).map(move |z| ce(x, 17, z, Material::Rock))).collect();
+    live.apply_batch(&roof);
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    let check = |world: &World| std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let view = world.view();
+                for y in 0..world.config.height {
+                    for z in 0..world.config.depth {
+                        for x in -1..=i64::from(world.config.width) {
+                            assert_eq!(view.sky_visibility(x, y, z), view.sky_visibility_direct(x, y, z), "({x},{y},{z})");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    for order in [vec![], vec![ce(0, 17, 2, Material::Air), ce(7, 17, 2, Material::Air)], vec![ce(3, 32, 1, Material::Rock)]] {
+        live.apply_batch(&order);
+        check(&live);
+        check(&copy);
+        copy.take_readable_from(&mut live, &mut lend);
+        check(&copy);
+        live.restore_water_from(&copy, &mut lend, 1);
+        live.tick += 1;
+    }
+}
+
+#[test]
+fn material_share_detaches_for_digs_and_doors_and_rejoins_on_lend() {
+    use std::sync::Arc;
+    use crate::memory::{HeapBytes, Report};
+    let mut live = hills();
+    let mut copy = live.clone();
+    let mut lend = crate::WaterLend::default();
+    assert!(Arc::ptr_eq(&live.material, &copy.material));
+    // No-op material commands must not allocate a terrain copy.
+    live.apply_batch(&[ce(52, 8, 10, Material::Air)]);
+    assert!(Arc::ptr_eq(&live.material, &copy.material));
+    for material in [Material::Rock, Material::Air, Material::Door, Material::StoneWall, Material::Door, Material::Air] {
+        let old = copy.material.as_ref().clone();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| assert_eq!(copy.view().material, old));
+            live.apply_batch(&[ce(52, 8, 10, material)]);
+            reader.join().unwrap();
+        });
+        assert!(!Arc::ptr_eq(&live.material, &copy.material));
+        assert_eq!(*copy.material, old, "an old read copy is an immutable snapshot");
+        let decoded = World::load(&live.save()).unwrap();
+        assert_eq!(decoded.material, live.material);
+        copy.take_readable_from(&mut live, &mut lend);
+        assert!(Arc::ptr_eq(&live.material, &copy.material));
+        assert_eq!(copy.view().material, live.view().material);
+        assert_eq!(copy.solid.bits, live.solid.bits);
+        live.restore_water_from(&copy, &mut lend, 1);
+        live.tick += 1;
+    }
+    let mut report = Report::default();
+    live.material.heap_bytes(&mut report, "live");
+    let one = report.total();
+    copy.material.heap_bytes(&mut report, "copy");
+    assert_eq!(report.total(), one, "shared terrain counted once");
+    println!("MATERIAL_SHARE_BYTES before={} after={one}", live.material.capacity() * 2);
+    // Arc serialization has exactly the previous Vec wire representation.
+    assert_eq!(postcard::to_stdvec(&live.material).unwrap(), postcard::to_stdvec(&*live.material).unwrap());
+    drop(copy);
+    let unique = Arc::as_ptr(&live.material);
+    live.apply_batch(&[ce(52, 8, 10, Material::Rock)]);
+    assert_eq!(Arc::as_ptr(&live.material), unique, "unshared terrain edits stay in place");
 }

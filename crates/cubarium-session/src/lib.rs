@@ -23,17 +23,23 @@ pub mod founding;
 pub mod guide;
 pub mod hook;
 pub mod params;
+pub mod replies;
 mod session;
 pub mod store;
 pub mod view_state;
 pub mod vitals;
+pub mod watch;
 
 #[cfg(test)]
 mod feed_tests;
 #[cfg(test)]
+mod feed_edit_tests;
+#[cfg(test)]
 mod guide_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};
@@ -41,8 +47,10 @@ pub use params::{SimParams, VitalsConfig, WorldSpec};
 pub use hook::{HookClock, LoopHook};
 pub use founding::FoundingInfo;
 pub use session::{
-    CandidateInfo, CandidateSource, Notice, Prepared, Session, SessionOptions, SessionStop, Status, prepare_loaded, prepare_new,
+    CandidateInfo, CandidateSource, LoopStage, LoopStages, Notice, Prepared, Session, SessionOptions, SessionStop, Status, colony_edit_value,
+    prepare_loaded, prepare_new,
 };
+pub use replies::{Lost, Reply};
 pub use store::{LoadError, SaveMeta, SlotInfo};
 
 use cubarium_voxel_fauna::{Founder, MobilityMode, State};
@@ -102,7 +110,7 @@ pub fn species_table() -> Value {
             "wounded": feed::FLAG_WOUNDED,
             "starving": feed::FLAG_STARVING,
         },
-        "materials": ["air", "bedrock", "rock", "soil"],
+        "materials": cubarium_voxel::Material::ALL.map(cubarium_voxel::Material::name),
         "plant_ripe_at": view_state::RIPE_AT,
         "mark_kinds": feed::MARK_KINDS,
         "decay_states": feed::DECAY_STATES,

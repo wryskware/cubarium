@@ -28,6 +28,7 @@ fn main() {
         Some("elig") => elig(&args[2..]),
         Some("hetero") => hetero(&args[2..]),
         Some("run") => run(&args[2..]),
+        Some("fruit") => fruit(&args[2..]),
         _ => eprintln!(
             "usage: flora_model dump [CONFIG] | census DIR | export SAVE OUT [config=FILE] [overlay=FILE] [set=P=V].. | physio SPECIES L WATER SAT N DAYS newborn|adult [trace=S] [set=P=V].. | elig DIR.. | hetero DIR SPECIES MINUTES\n  \
              run start=DIR snaps=DIR,.. [log=SOAKLOG] [minutes=1200] [every=30] [weather=frozen] [wseed=N] [config=FILE] [set=P=V].. \
@@ -110,6 +111,72 @@ fn physio(a: &[String]) {
             pk += stand::fund(sc, &mut st, dt).0;
         }
         println!("model dt {dt:>5}: died {:?} W {:.4} P {:.4} Q {:.4} fixed {:.4} packages {}", died, st.wood, st.foliage, st.reserve, fixed, pk);
+    }
+}
+
+/// `fruit SPECIES L WATER N HOURS [visits=V] [adults=A1,A2] [config=FILE] [set=P=V]..`
+/// (BLOOMCROWN-FRUIT budget): one full-grown stand of SPECIES stepped by the model's stand law
+/// (1 s steps) for HOURS under the config's day clock at a held raw light L, water and site
+/// mineral N, with V pollinator visits booked to every flowering (default 0: the floor).
+/// Prints its crops, fruit made, fallen and sown, reserve spent on fruit and gross income per
+/// hour, and those scaled to A fruiting adults (default 400,600: the pitch's §3), with the
+/// visits a full set of every flowering would need.
+fn fruit(a: &[String]) {
+    use cubarium_voxel_flora::Species;
+    use cubarium_voxel_flora::study::{Start, start_stand};
+    use cubarium_webmodel::flora::{climate::DayModel, stand};
+    let sp = Species::parse(&a[0]).unwrap();
+    let f = |i: usize| a[i].parse::<f64>().unwrap();
+    let (l, water, n, hours) = (f(1), f(2), f(3), f(4));
+    let visits: f64 = kv(a, "visits=").map_or(0.0, |v| v.parse().unwrap());
+    let adults: Vec<f64> = kv(a, "adults=").map_or(vec![400.0, 600.0], |v| v.split(',').map(|x| x.parse().unwrap()).collect());
+    let cfg = kv(a, "config=").unwrap_or("config/desktop/terrarium-wide.toml");
+    let sets: Vec<String> = a.iter().filter_map(|x| x.strip_prefix("set=")).map(String::from).collect();
+    let p = config::resolve(Path::new(cfg), &sets).unwrap();
+    let fc = config::flora_of(&p);
+    let sc = fc.species(sp);
+    let dm = DayModel::of(&p.world, fc.upkeep_q10);
+    let s0 = start_stand(&fc, sp, Start::Adult);
+    let mut st = stand::StandState { wood: s0.wood, foliage: s0.foliage, reserve: s0.reserve, ..Default::default() };
+    let site = stand::Site { light_eff: stand::light_response(sc, l), available: water, saturated: 0.0, mineral: n, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+    let dt = 1.0;
+    let steps = (hours * 3600.0 / dt) as usize;
+    let (mut income, mut made, mut fell, mut sown, mut crops, mut died) = (0.0, 0.0, 0.0, 0.0, 0.0, None);
+    let (mut flower_s, mut hang_s) = (0.0, 0.0);
+    for k in 0..steps {
+        if st.crop_phase == cubarium_voxel_flora::CropPhase::Flower {
+            st.visits = visits;
+            flower_s += dt;
+        }
+        if st.fruit > 0.0 {
+            hang_s += dt;
+        }
+        let c = dm.at(k as f64 * dt, dt);
+        let (fl, d) = stand::grow(sc, &mut st, site, c);
+        income += fl.income;
+        made += fl.fruit_made;
+        fell += fl.fruit_fell;
+        sown += fl.sown;
+        crops += fl.crops_set;
+        if d.is_some() {
+            died = Some(k as f64 * dt);
+            break;
+        }
+        stand::fund(sc, &mut st, dt);
+    }
+    let h = hours;
+    let cost = sc.fruit_cost.max(1.0);
+    println!(
+        "fruit {} L {l} water {water} N {n} {h} h visits {visits}: died {:?} crops {crops} ({:.3}/h) made {:.4} ({:.4}/h) fell {:.4} sown {:.4} \
+         reserve on fruit {:.4}/h gross {:.4}/h ({:.1} %) in flower {:.2} of the time, fruit hanging {:.2}; end W {:.3} P {:.3} Q {:.3}",
+        sp.name(), died, crops / h, made, made / h, fell, sown, cost * made / h, income / h, 100.0 * cost * made / income.max(1e-12),
+        flower_s / (h * 3600.0), hang_s / (h * 3600.0), st.wood, st.foliage, st.reserve,
+    );
+    for a in adults {
+        println!(
+            "  x {a} adults: fruit {:.0}/h, reserve {:.0}/h, flowerings {:.1}/h, visits for full sets {:.0}/h, in flower at once {:.0}, fallen {:.0}/h (sown {:.1}/h)",
+            a * made / h, a * cost * made / h, a * crops / h, a * crops / h * sc.pollination_visits, a * flower_s / (h * 3600.0), a * fell / h, a * sown / h,
+        );
     }
 }
 

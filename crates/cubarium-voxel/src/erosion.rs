@@ -27,6 +27,7 @@ use std::collections::BinaryHeap;
 
 use crate::generate::Heightfield;
 use crate::recipe::Erosion;
+use cubarium_rules::wrap::Wrap;
 
 /// The gradient the drainage surface gives a flat, metres per sample. Small enough that
 /// no terrain notices it, large enough to order a lake's cells toward its spill.
@@ -52,11 +53,36 @@ pub fn erode(
     soft_hardness: f64,
     hardness: impl Fn(usize, usize, f64) -> f64,
 ) {
+    erode_with_flow(field, e, soft_hardness, hardness, false);
+}
+
+/// Distributed hillslope transport for planned terrain. All physically downhill
+/// neighbours share discharge and sediment by their Euclidean slope. Closed lows
+/// retain their load; the priority-flood surface is analysis, never an incision
+/// path. Deliberate drainage channels belong to the plan's smoothed-course pass.
+/// The legacy single-receiver solver remains unchanged for existing map recipes.
+pub fn erode_sheet(
+    field: &mut Heightfield,
+    e: &Erosion,
+    soft_hardness: f64,
+    hardness: impl Fn(usize, usize, f64) -> f64,
+) {
+    erode_with_flow(field, e, soft_hardness, hardness, true);
+}
+
+fn erode_with_flow(
+    field: &mut Heightfield,
+    e: &Erosion,
+    soft_hardness: f64,
+    hardness: impl Fn(usize, usize, f64) -> f64,
+    sheet: bool,
+) {
     let (w, d) = (field.width, field.depth);
     let n = w * d;
     if n == 0 {
         return;
     }
+    let wrap = wrap_of(field);
     read_hardness(field, &hardness);
     if e.iterations == 0 {
         return;
@@ -76,16 +102,19 @@ pub fn erode(
         for i in 0..n {
             surface[i] = field.bedrock_m[i] + field.sediment_m[i];
         }
-        flood(
-            &surface,
-            w,
-            d,
-            &mut filled,
-            &mut drain,
-            &mut seen,
-            &mut heap,
-        );
-        field.spill_m.copy_from_slice(&filled);
+        if sheet {
+            drain.copy_from_slice(&surface);
+        } else {
+            flood(
+                &surface,
+                wrap,
+                &mut filled,
+                &mut drain,
+                &mut seen,
+                &mut heap,
+            );
+            field.spill_m.copy_from_slice(&filled);
+        }
 
         // Upstream first, so a column's discharge and load are complete when it is cut.
         order.sort_by(|&a, &b| drain[b as usize].total_cmp(&drain[a as usize]));
@@ -97,12 +126,24 @@ pub fn erode(
         let (mut cut_bedrock, mut cut_sediment, mut dropped) = (0.0, 0.0, 0.0);
         for &oi in &order {
             let i = oi as usize;
-            let down = receiver(i, w, d, &drain);
-            // The real surface, not the drainage one: inside a lake the slope is flat,
-            // the capacity is nothing, and the load falls out where it arrived.
-            let slope = match down {
-                Some(j) => ((surface[i] - surface[j]) / cell).max(0.0),
-                None => 0.0,
+            let mut flow = [(i, 0.0); 8];
+            let down = if sheet {
+                None
+            } else {
+                receiver(i, wrap, &drain)
+            };
+            // Only the physical slope supplies carrying capacity. The filled
+            // analysis surface must never supply a grade to cut into the ground.
+            let slope = if sheet {
+                sheet_flow(i, wrap, &surface, cell, &mut flow)
+            } else {
+                match down {
+                    Some(j) => {
+                        flow[0] = (j, 1.0);
+                        ((surface[i] - surface[j]) / cell).max(0.0)
+                    }
+                    None => 0.0,
+                }
             };
             let capacity = e.capacity * field.discharge[i] * slope;
             // Layer-aware: the cap is the bed's, read where the water is cutting.
@@ -134,19 +175,20 @@ pub fn erode(
                 dropped += drop;
                 load[i] -= drop;
             }
-            match down {
-                Some(j) => {
-                    field.discharge[j] += field.discharge[i];
-                    load[j] += load[i];
-                    load[i] = 0.0;
+            if flow.iter().any(|&(_, weight)| weight > 0.0) {
+                for (j, weight) in flow {
+                    if weight > 0.0 {
+                        field.discharge[j] += field.discharge[i] * weight;
+                        load[j] += load[i] * weight;
+                    }
                 }
-                None => {
-                    // The bottom of a ring: nowhere left to go, so it all lands here.
-                    field.sediment_m[i] += load[i];
-                    dropped += load[i];
-                    load[i] = 0.0;
-                }
+            } else {
+                // A physical low retains all incoming sediment, with no virtual
+                // uphill transport across a filled depression in sheet mode.
+                field.sediment_m[i] += load[i];
+                dropped += load[i];
             }
+            load[i] = 0.0;
         }
 
         field.budget.removed_bedrock_m += cut_bedrock;
@@ -155,7 +197,11 @@ pub fn erode(
         field.budget.in_transport_m = load.iter().sum();
 
         for _ in 0..e.repose_sweeps {
-            relax(field, e.repose, &mut surface, &mut delta);
+            if sheet {
+                relax_sheet(field, e.repose, &mut surface, &mut delta);
+            } else {
+                relax(field, e.repose, &mut surface, &mut delta);
+            }
         }
         read_hardness(field, &hardness);
     }
@@ -166,14 +212,93 @@ pub fn erode(
     }
     flood(
         &surface,
-        w,
-        d,
+        wrap,
         &mut filled,
         &mut drain,
         &mut seen,
         &mut heap,
     );
     field.spill_m.copy_from_slice(&filled);
+}
+
+fn neighbours8(i: usize, wrap: Wrap) -> [(Option<usize>, f64); 8] {
+    let (x, z) = (
+        (i % wrap.width as usize) as i64,
+        (i / wrap.width as usize) as i64,
+    );
+    [
+        (-1, 0),
+        (1, 0),
+        (0, -1),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+    ]
+    .map(|(dx, dz)| {
+        (
+            wrap.col(x + dx, z + dz)
+                .map(|(x, z)| (z * wrap.width + x) as usize),
+            (dx as f64).hypot(dz as f64),
+        )
+    })
+}
+
+fn sheet_flow(
+    i: usize,
+    wrap: Wrap,
+    surface: &[f64],
+    cell: f64,
+    flow: &mut [(usize, f64); 8],
+) -> f64 {
+    let mut sum = 0.0;
+    let mut squared = 0.0;
+    for (slot, (j, distance)) in flow.iter_mut().zip(neighbours8(i, wrap)) {
+        if let Some(j) = j {
+            let slope = ((surface[i] - surface[j]) / (cell * distance)).max(0.0);
+            *slot = (j, slope);
+            sum += slope;
+            squared += slope * slope;
+        }
+    }
+    if sum == 0.0 {
+        return 0.0;
+    }
+    for (_, weight) in flow {
+        *weight /= sum;
+    }
+    squared / sum
+}
+
+/// Symmetric eight-neighbour relaxation. Diagonal separation and transfer use
+/// Euclidean distance; each endpoint budgets at most 1/8 of its loose layer per
+/// edge, so simultaneous updates cannot overdraw it.
+fn relax_sheet(field: &mut Heightfield, repose: f64, surface: &mut [f64], delta: &mut [f64]) {
+    let wrap = wrap_of(field);
+    for i in 0..field.samples() {
+        surface[i] = field.surface_m(i);
+        delta[i] = 0.0;
+    }
+    for i in 0..field.samples() {
+        for (j, distance) in neighbours8(i, wrap) {
+            let Some(j) = j.filter(|&j| j > i) else {
+                continue;
+            };
+            let diff = surface[i] - surface[j];
+            let excess = diff.abs() - repose * field.cell_m * distance;
+            if excess <= 0.0 {
+                continue;
+            }
+            let (high, low) = if diff > 0.0 { (i, j) } else { (j, i) };
+            let moved = (excess / (distance * distance)).min(field.sediment_m[high]) / 8.0;
+            delta[high] -= moved;
+            delta[low] += moved;
+        }
+    }
+    for i in 0..field.samples() {
+        field.sediment_m[i] = (field.sediment_m[i] + delta[i]).max(0.0);
+    }
 }
 
 fn read_hardness(field: &mut Heightfield, hardness: &impl Fn(usize, usize, f64) -> f64) {
@@ -186,26 +311,27 @@ fn read_hardness(field: &mut Heightfield, hardness: &impl Fn(usize, usize, f64) 
     }
 }
 
-/// The four neighbours of a sample: `x` wraps, front and back are walls.
-fn neighbours(i: usize, w: usize, d: usize) -> [Option<usize>; 4] {
-    let (x, z) = (i % w, i / w);
-    [
-        Some(z * w + (x + w - 1) % w),
-        Some(z * w + (x + 1) % w),
-        if z > 0 { Some((z - 1) * w + x) } else { None },
-        if z + 1 < d {
-            Some((z + 1) * w + x)
-        } else {
-            None
-        },
-    ]
+/// The four neighbours of a sample, `-x, +x, -z, +z`: `x` wraps; on a ring front and back
+/// are walls, on a torus ([`Heightfield::wrap_z`]) `z` wraps too ([`Wrap::neighbours4`]).
+fn neighbours(i: usize, wrap: Wrap) -> [Option<usize>; 4] {
+    wrap.neighbours4(i)
+        .map(|nb| (nb != cubarium_rules::wrap::NONE).then_some(nb))
+}
+
+/// The field's topology in samples.
+fn wrap_of(field: &Heightfield) -> Wrap {
+    Wrap {
+        width: field.width as u32,
+        depth: field.depth as u32,
+        wrap_z: field.wrap_z,
+    }
 }
 
 /// Where a sample sends its water: the neighbour lowest on the drainage surface. `None`
 /// only at the ring's single lowest column, which has nowhere to send it.
-fn receiver(i: usize, w: usize, d: usize, drain: &[f64]) -> Option<usize> {
+fn receiver(i: usize, wrap: Wrap, drain: &[f64]) -> Option<usize> {
     let mut best: Option<usize> = None;
-    for nb in neighbours(i, w, d).into_iter().flatten() {
+    for nb in neighbours(i, wrap).into_iter().flatten() {
         if drain[nb] < drain[i] && best.is_none_or(|b| drain[nb] < drain[b]) {
             best = Some(nb);
         }
@@ -253,18 +379,18 @@ impl Ord for Node {
 /// flood's own path, so every column but the sink has a strictly lower neighbour and a
 /// lake routes toward its outlet instead of stalling on a flat.
 ///
-/// There is no boundary to seed from: `x` wraps and both `z` edges are walls. The seed
-/// is the ring's lowest column, which is the only place water can end up.
+/// There is no boundary to seed from: `x` wraps and both `z` edges are walls (or wrap, on
+/// a torus). The seed is the field's lowest column, which is the only place water can end
+/// up.
 fn flood(
     surface: &[f64],
-    w: usize,
-    d: usize,
+    wrap: Wrap,
     filled: &mut [f64],
     drain: &mut [f64],
     seen: &mut [bool],
     heap: &mut BinaryHeap<Node>,
 ) {
-    let n = w * d;
+    let n = wrap.columns();
     seen.fill(false);
     heap.clear();
     let sink = (0..n)
@@ -279,7 +405,7 @@ fn flood(
         i: sink,
     });
     while let Some(c) = heap.pop() {
-        for nb in neighbours(c.i, w, d).into_iter().flatten() {
+        for nb in neighbours(c.i, wrap).into_iter().flatten() {
             if seen[nb] {
                 continue;
             }
@@ -303,6 +429,7 @@ fn flood(
 /// loses the next gains.
 fn relax(field: &mut Heightfield, repose: f64, surface: &mut [f64], delta: &mut [f64]) {
     let (w, d, cell) = (field.width, field.depth, field.cell_m);
+    let wrap = wrap_of(field);
     let limit = repose * cell;
     for i in 0..w * d {
         surface[i] = field.bedrock_m[i] + field.sediment_m[i];
@@ -311,14 +438,8 @@ fn relax(field: &mut Heightfield, repose: f64, surface: &mut [f64], delta: &mut 
     for z in 0..d {
         for x in 0..w {
             let i = z * w + x;
-            let pairs = [
-                Some(z * w + (x + 1) % w),
-                if z + 1 < d {
-                    Some((z + 1) * w + x)
-                } else {
-                    None
-                },
-            ];
+            let [_, east, _, south] = neighbours(i, wrap);
+            let pairs = [east, south];
             for j in pairs.into_iter().flatten() {
                 let diff = surface[i] - surface[j];
                 if diff.abs() <= limit {
@@ -350,10 +471,11 @@ fn relax(field: &mut Heightfield, repose: f64, surface: &mut [f64], delta: &mut 
 /// runs whatever the iteration budget was.
 pub fn flag_hard_caps(field: &mut Heightfield, drop_m: f64, min_hardness: f64) {
     let (w, d) = (field.width, field.depth);
+    let wrap = wrap_of(field);
     let surface: Vec<f64> = (0..w * d).map(|i| field.surface_m(i)).collect();
     for i in 0..w * d {
         let capped = field.hardness[i] >= min_hardness
-            && neighbours(i, w, d)
+            && neighbours(i, wrap)
                 .into_iter()
                 .flatten()
                 .any(|nb| surface[i] - surface[nb] >= drop_m);
@@ -386,6 +508,7 @@ mod tests {
             depth: d,
             cell_m,
             circumference_m: w as f64 * cell_m,
+            wrap_z: false,
             bedrock_m: surface.iter().map(|e| e - mantle_m).collect(),
             sediment_m: vec![mantle_m; w * d],
             hardness: vec![0.5; w * d],
@@ -407,6 +530,67 @@ mod tests {
 
     fn constant_hardness(h: f64) -> impl Fn(usize, usize, f64) -> f64 {
         move |_, _, _| h
+    }
+
+    #[test]
+    fn sheet_transport_conserves_layers_and_crosses_both_seams() {
+        let (w, d) = (24, 20);
+        let mut start = field(w, d, 0.25, 0.2, |x, z| {
+            let (dx, dz) = (x as f64 - 11.0, z as f64 - 9.0);
+            2.0 - (-0.08 * (dx * dx + dz * dz)).exp()
+        });
+        start.wrap_z = true;
+        let e = Erosion {
+            iterations: 3,
+            ..Erosion::DEFAULT
+        };
+        let mut reference = start.clone();
+        erode_sheet(&mut reference, &e, 0.4, constant_hardness(0.5));
+        let volume = |f: &Heightfield| (0..f.samples()).map(|i| f.surface_m(i)).sum::<f64>();
+        assert!((volume(&start) - volume(&reference)).abs() < 1e-9);
+        assert!(reference.budget.removed_sediment_m > 0.0);
+        assert!(reference.budget.imbalance_m().abs() < 1e-9);
+        for (sx, sz) in [(13, 0), (0, 11), (13, 11)] {
+            let at = |i: usize| ((i / w + sz) % d) * w + (i % w + sx) % w;
+            let mut shifted = start.clone();
+            for i in 0..start.samples() {
+                shifted.bedrock_m[at(i)] = start.bedrock_m[i];
+                shifted.sediment_m[at(i)] = start.sediment_m[i];
+            }
+            erode_sheet(&mut shifted, &e, 0.4, constant_hardness(0.5));
+            for i in 0..start.samples() {
+                let j = at(i);
+                assert!(shifted.sediment_m[j] >= 0.0);
+                assert!(shifted.bedrock_m[j] <= start.bedrock_m[i]);
+                assert!((shifted.surface_m(j) - reference.surface_m(i)).abs() < 1e-12);
+            }
+            assert!(shifted.budget.imbalance_m().abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn sheet_flow_shares_physical_descent_and_stops_at_closed_lows() {
+        let wrap = Wrap::torus(5, 5);
+        let mut surface = vec![2.0; 25];
+        let mut flow = [(12, 0.0); 8];
+        // Equal physical grades in a cardinal and diagonal direction share rain
+        // equally. A filled analysis surface cannot force either uphill.
+        surface[11] = 1.0;
+        surface[6] = 2.0 - 2.0_f64.sqrt();
+        sheet_flow(12, wrap, &surface, 0.25, &mut flow);
+        let wet: Vec<_> = flow
+            .iter()
+            .copied()
+            .filter(|&(_, weight)| weight > 0.0)
+            .collect();
+        assert_eq!(wet.len(), 2);
+        assert!(
+            wet.iter()
+                .all(|&(i, weight)| surface[i] < surface[12] && (weight - 0.5).abs() < 1e-12)
+        );
+        surface[12] = 0.0;
+        assert_eq!(sheet_flow(12, wrap, &surface, 0.25, &mut flow), 0.0);
+        assert!(flow.iter().all(|&(_, weight)| weight == 0.0));
     }
 
     /// A plane tilted across the ring, with a shallow dip so the flow has somewhere to
@@ -490,6 +674,49 @@ mod tests {
                 assert!(
                     (a - b).abs() < 1e-9,
                     "({x}, {z}): {a:.9} against the shifted {b:.9}"
+                );
+            }
+        }
+    }
+
+    /// On a torus the `z` seam is no wall either (WRAP-TERRAIN): a wedge whose one descent
+    /// runs through `z = d - 1` into `z = 0, 1, 2` carries material across it, and rolling the
+    /// field in `z` and eroding is eroding and rolling.
+    #[test]
+    fn on_a_torus_flux_crosses_the_z_seam_and_a_rolled_field_erodes_to_the_rolled_result() {
+        let (w, d, shift) = (4usize, 16usize, 7usize);
+        let wedge = |_x: usize, z: usize| {
+            let from_low = ((z as f64 - 2.0) + d as f64) % d as f64;
+            3.0 + 0.25 * from_low.min(d as f64 - from_low)
+        };
+        let torus = |e: &dyn Fn(usize, usize) -> f64| {
+            let mut f = field(w, d, 0.25, 0.3, e);
+            f.wrap_z = true;
+            f
+        };
+        let start = torus(&wedge);
+        let mut plain = start.clone();
+        erode(&mut plain, &budget(), 0.45, constant_hardness(0.5));
+        let row = |f: &Heightfield, z: usize| (0..w).map(|x| f.sediment_m[z * w + x]).sum::<f64>();
+        assert!(
+            row(&plain, 1) - row(&start, 1) > 0.0,
+            "nothing was deposited past the z seam"
+        );
+        assert!(
+            row(&start, 13) - row(&plain, 13) > 0.0,
+            "nothing left the far side of the seam"
+        );
+        let mut rolled = torus(&|x, z| wedge(x, (z + d - shift) % d));
+        erode(&mut rolled, &budget(), 0.45, constant_hardness(0.5));
+        for z in 0..d {
+            for x in 0..w {
+                let (a, b) = (
+                    plain.surface_m(z * w + x),
+                    rolled.surface_m((z + shift) % d * w + x),
+                );
+                assert!(
+                    (a - b).abs() < 1e-9,
+                    "({x}, {z}): {a:.9} against the rolled {b:.9}"
                 );
             }
         }

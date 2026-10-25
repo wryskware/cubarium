@@ -5,7 +5,9 @@
 #     names another tree (a copied `target` symlink shares one target: stale rlibs; seed each
 #     worktree with scripts/seed-target.sh), and
 #   - runs rustc, and the linker it spawns, at idle CPU and IO priority.
-# WRYSK_CARGO_FOREGROUND=1 skips the priority change.
+# Normal priority only for Wrysk's own terminal: WRYSK_CARGO_FOREGROUND=1 (his interactive fish
+# sets it, ~/.config/fish/conf.d/cargo-foreground.fish) and no agent or lab marker (CLAUDECODE,
+# CODEX_*, LABD_TASK). Anything else, a process whose environment was cleared included, is gentle.
 set -euo pipefail
 
 rustc=$1
@@ -34,7 +36,11 @@ if [[ -n ${CARGO_PRIMARY_PACKAGE:-} && -n ${CARGO_MANIFEST_DIR:-} ]]; then
     fi
 fi
 
-if [[ ${WRYSK_CARGO_FOREGROUND:-0} == 1 ]]; then
+foreground() {
+    [[ ${WRYSK_CARGO_FOREGROUND:-0} == 1 && -z ${CLAUDECODE:-} && -z ${LABD_TASK:-} ]] || return 1
+    ! compgen -e | grep -q '^CODEX_'
+}
+if foreground; then
     exec "$rustc" "$@"
 fi
 /usr/bin/renice -n 19 -p $$ >/dev/null 2>&1 || true   # absolute niceness 19, not relative

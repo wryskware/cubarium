@@ -14,8 +14,13 @@ publish = false
 anyhow = { workspace = true }
 bytemuck = { version = "1", features = ["derive"] }
 png = { workspace = true }
+# WATER-V2: the screen water's numbers are the app config's `[water]` knobs.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wgpu = { version = "=30.0.1", features = ["spirv", "naga-ir"] }
+# FRAME-HANDOFF: the Vulkan bindings wgpu-hal 30 uses (the same version, so its raw handles
+# and tables are ours); `loaded` opens the loader Godot already has open.
+ash = { version = "=0.38.0", optional = true }
 naga = { version = "=30.0.1", features = ["glsl-in", "msl-out", "hlsl-out", "wgsl-out"] }
 pollster = "0.4"
 sha2 = "0.10"
@@ -36,6 +41,10 @@ gpu-counters = ["counters"]
 # (`wgpu_backend::allow_ray_queries`), and on RTX-TRIAL's headless device. The one approved
 # `unsafe` (`src/rtx_token.rs`) is compiled only with this feature.
 rtx = []
+# FRAME-HANDOFF (Wrysk approved its `unsafe`, 2026-10-24): frames handed to Godot's GPU
+# texture through Vulkan external memory instead of read back. Its `unsafe` is all in
+# `src/handoff_vk.rs`, compiled only with this feature.
+frame-handoff = ["dep:ash"]
 
 [[example]]
 name = "synthetic"

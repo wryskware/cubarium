@@ -92,17 +92,16 @@ fn scene(c: FaunaConfig) -> (World, Fauna, u64, usize, u64, u64) {
 /// The pack's choice at the member `i` with every member at hand.
 fn choice(world: &World, fauna: &mut Fauna, own: u64, i: usize) -> Option<u64> {
     let view = world.view();
-    let ring = f64::from(view.config.width) * V;
     let phys = *fauna.config.founder(CH);
     let (t, h) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
     let geometry = phys.body_at(fauna.animals()[i].body);
     let n = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == own)).count() as u32;
     let cruise = fauna.config.manifest(CH).cruise_m_per_s;
-    fauna.lane(|cx| choose(cx, i, &view, own, CH, &t, &geometry, &h, cruise, n, ring, None, 0.0, Weigh::Choice)).0.map(|c| c.id)
+    fauna.lane(|cx| choose(cx, i, &view, own, CH, &t, &geometry, &h, cruise, n, view.config.wrap_m(), None, 0.0, Weigh::Choice)).0.map(|c| c.id)
 }
 
 fn knows(fauna: &Fauna, i: usize, id: u64, ring: f64) -> bool {
-    known(fauna, i, ring).iter().any(|t| t.id == id)
+    known(fauna, i, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)).iter().any(|t| t.id == id)
 }
 
 #[test]
@@ -119,8 +118,8 @@ fn of_an_isolated_grazer_and_one_in_a_herd_at_equal_reach_the_pack_takes_the_iso
     let o_lone = *fauna.view().animal(lone).unwrap();
     let o_herd = *fauna.view().animal(herded).unwrap();
     let t = fauna.config.founder(CH).pack.unwrap();
-    assert_eq!(straggler(&fauna, &o_lone, &t, ring), 1.0, "off: no factor");
-    assert_eq!(straggler(&fauna, &o_herd, &t, ring), 1.0, "off: no factor");
+    assert_eq!(straggler(&fauna, &o_lone, &t, world.view().config.wrap_m()), 1.0, "off: no factor");
+    assert_eq!(straggler(&fauna, &o_herd, &t, world.view().config.wrap_m()), 1.0, "off: no factor");
 }
 
 #[test]

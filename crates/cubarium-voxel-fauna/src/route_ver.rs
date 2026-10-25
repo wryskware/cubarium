@@ -43,6 +43,15 @@ pub(crate) fn chunk_at(across: usize, x: u32, z: u32) -> usize {
     (z as usize >> CHUNK_SHIFT) * across + (x as usize >> CHUNK_SHIFT)
 }
 
+impl RouteGraph {
+    /// WRAP-FAUNA: the graph's columns as a [`cubarium_voxel::Wrap`] (its width, depth and
+    /// topology), for the route modules' steps and spans.
+    #[inline]
+    pub(crate) fn route_wrap(&self) -> cubarium_voxel::Wrap {
+        cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }
+    }
+}
+
 /// **The per-world version counter**: every number it hands out is new.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Versions {
@@ -154,7 +163,7 @@ impl FieldKey {
 /// `steps`) and the mask bit of every node in those rows, which lie in the node's column or
 /// one of its four neighbours (`RouteGraph`'s edges); every node it reaches is in `field`.
 pub(crate) fn touched(graph: &RouteGraph, stamp: &Stamp, field: &FxHashMap<usize, u32>, steps: u32) -> Box<[(u32, u64)]> {
-    let (w, d) = (graph.width, graph.depth);
+    let wrap = graph.route_wrap();
     let across = stamp.across;
     let mut seen = vec![0u64; stamp.chunks.len().div_ceil(64)];
     let mut mark = |k: usize| seen[k >> 6] |= 1 << (k & 63);
@@ -162,13 +171,12 @@ pub(crate) fn touched(graph: &RouteGraph, stamp: &Stamp, field: &FxHashMap<usize
         let f = graph.faces[i];
         mark(chunk_at(across, f.x, f.z));
         if s < steps {
-            mark(chunk_at(across, if f.x + 1 == w { 0 } else { f.x + 1 }, f.z));
-            mark(chunk_at(across, if f.x == 0 { w - 1 } else { f.x - 1 }, f.z));
-            if f.z + 1 < d {
-                mark(chunk_at(across, f.x, f.z + 1));
-            }
-            if f.z > 0 {
-                mark(chunk_at(across, f.x, f.z - 1));
+            // The four neighbouring columns: x round the ring; z across a torus's seam, and
+            // none past a ring's walls.
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some((x, z)) = wrap.step(f.x, f.z, dx, dz) {
+                    mark(chunk_at(across, x, z));
+                }
             }
         }
     }
@@ -227,4 +235,17 @@ pub(crate) fn renumber(now: &RouteGraph, goal: usize, want: usize, field: &FxHas
         out.insert(at(i)?, s);
     }
     Some(out)
+}
+
+cubarium_voxel::heap_struct!(Stamp { chunks, remap });
+impl cubarium_voxel::memory::HeapBytes for FieldKey {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        if let Self::Bounded { touched, .. } = self {
+            cubarium_voxel::memory::HeapBytes::heap_bytes(
+                touched,
+                r,
+                &cubarium_voxel::memory::child(p, "touched"),
+            );
+        }
+    }
 }

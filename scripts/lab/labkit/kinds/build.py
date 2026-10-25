@@ -7,9 +7,11 @@
     target = "voxel_census"  # recipe: package + example/bin; or give package/example/bin
     arch = "x86_64"          # aarch64 builds natively on an approved EC2 host
 
-The build runs scripts/lab/labkit/snaprun.py in a detached worktree under the cache's
-trees/ (never the live checkout), seeding target/<profile> by reflink. Other kinds never
-submit builds themselves: they name the key (ctx.binary) and the core plans this kind.
+The build runs scripts/lab/labkit/snaprun.py in one of a fixed pool of build slots, persistent
+worktrees under the cache's slots/ (never the live checkout) reset to the commit in place, so
+nothing is created or deleted per commit (`[build] slots`; 0 falls back to one tree per commit
+under trees/). Other kinds never submit builds themselves: they name the key (ctx.binary) and the
+core plans this kind.
 """
 
 import functools
@@ -68,6 +70,32 @@ def seeds(ctx, repo):
     return result
 
 
+# Build slots (snaprun.py, "Build slots"). The pool is sized to labd's real maximum of concurrent
+# local build-lane tasks: on the desktop usable 28 threads + build_overcommit_threads 8 = 36 fit four
+# tasks at [build] threads = 8 (five would need 40), and labd's own history to 2026-10-22 peaked at
+# four concurrent build / cargo-test tasks (646 tasks). The scheduler never runs more distinct local
+# commits at once than there are slots (Daemon.schedule), so the lease wait is only a backstop.
+DEFAULT_SLOTS = 4
+DEFAULT_SLOT_WAIT_S = 900
+
+
+def slot_count(ctx):
+    build = ctx.inventory.build if ctx.inventory else {}
+    return max(0, int(build.get("slots", DEFAULT_SLOTS)))
+
+
+def workspace_args(ctx, commit):
+    """snaprun's workspace arguments and the task meta for a local build or test at `commit`: a
+    build slot, or with [build] slots = 0 a per-commit tree under trees/."""
+    count = slot_count(ctx)
+    if count:
+        wait = ctx.inventory.build.get("slot_wait_s", DEFAULT_SLOT_WAIT_S) if ctx.inventory else DEFAULT_SLOT_WAIT_S
+        return (["--slots", str(ctx.paths.cache / "slots"), "--slot-count", str(count), "--slot-wait-s", str(wait)],
+                dict(slot=commit))
+    trees = ctx.paths.cache / "trees"
+    return ["--trees", str(trees)], dict(tree=str(trees / commit[:16]))
+
+
 def cargo_args(spec):
     profile = spec.get("profile", "release")
     argv = ["cargo", "build", "--locked"] if spec.get("locked") else ["cargo", "build"]
@@ -119,25 +147,25 @@ class Build(Kind):
         return spec
 
     def key(self, spec):
-        return binary_key(spec["commit"], spec["arch"], spec["target"])
+        return binary_key(spec["commit"], spec["arch"], spec["target"], spec.get("features"))
 
     def plan(self, job, ctx):
         spec = job.spec
         key = ctx.binary(spec["repo"], spec["commit"], spec["target"], arch=spec["arch"],
                          package=spec.get("package"), example=spec.get("example"), bin=spec.get("bin"),
-                         dirty=spec.get("dirty", False))
+                         features=spec.get("features"), dirty=spec.get("dirty", False))
         cached = ctx.artifact(key)
         if cached:
             job.state["cached"] = str(cached)
             return []
         cargo, relative = cargo_args(spec)
-        trees = ctx.paths.cache / "trees"
+        workspace, meta = workspace_args(ctx, spec["commit"]) if spec["arch"] == ctx.arch else ([], {})
         common = dict(threads=spec["threads"], mem_gb=spec["mem_gb"], produces={key: f"artifact/{spec['target']}"},
                       est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 2), priority=10,
-                      meta=dict(tree=str(trees / spec["commit"][:16]), key=key, kind="build"))
+                      meta=dict(meta, key=key, kind="build"))
         if spec["arch"] == ctx.arch:
             argv = [ctx.python, str(ctx.lab_dir / "snaprun.py"), "--repo", spec["repo"], "--commit", spec["commit"],
-                    "--trees", str(trees), *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
+                    *workspace, *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
                     "--profile", spec.get("profile", "release"), "--artifact", f"{spec['target']}={relative}",
                     "--out", "{out}", "--", *cargo]
             return [Task(name="build", argv=argv, local_only=True, arch=ctx.arch, **common)]

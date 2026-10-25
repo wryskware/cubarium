@@ -1,14 +1,16 @@
-"""cargo-test: a test suite at one exact commit, in a snapshot tree, with its exit status.
+"""cargo-test: a test suite at one exact commit, in a build slot (or a snapshot tree on a remote
+host), with its exit status. The suite runs in the slot, so it holds the slot's lease to the end.
 
     kind = "cargo-test"
     repo = "."
     commit = "working"     # or a ref / sha
     command = ["cargo", "nextest", "run", "--workspace", "--exclude", "cubarium-gpu"]
     profile = "debug"      # which target/<profile> to seed by reflink
+    gpu = true             # the suite uses the GPU (one GPU task at a time per GPU; labkit/hosts.py)
 """
 
 from ..core import Kind, SpecError, Task
-from .build import pin, seeds, source_key
+from .build import pin, seeds, source_key, workspace_args
 
 
 class CargoTest(Kind):
@@ -27,9 +29,9 @@ class CargoTest(Kind):
 
     def plan(self, job, ctx):
         spec = job.spec
-        trees = ctx.paths.cache / "trees"
+        workspace, meta = workspace_args(ctx, spec["commit"])
         argv = [ctx.python, str(ctx.lab_dir / "snaprun.py"), "--repo", spec["repo"], "--commit", spec["commit"],
-                "--trees", str(trees), *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
+                *workspace, *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
                 "--profile", spec["profile"], "--out", "{out}", "--", *spec["command"]]
         source = source_key(ctx, spec["repo"], spec["commit"])
         remote = ["{python}", "{lab}/snaprun.py", "--commit", spec["commit"], "--trees", "{lab}/../trees",
@@ -38,9 +40,10 @@ class CargoTest(Kind):
                   "--", *spec["command"]]
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
                      hosts=spec.get("hosts"), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
-                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1),
+                     est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=spec.get("gpu", False), vram_gb=spec.get("vram_gb"),
+                     gpu_share=spec.get("gpu_share", False),
                      env={"CARGO_BUILD_JOBS": str(spec["threads"])},
-                     meta=dict(tree=str(trees / spec["commit"][:16]), kind="cargo-test"))]
+                     meta=dict(meta, kind="cargo-test"))]
 
     def finish(self, job, ctx):
         view = job.tasks.get("test")

@@ -96,6 +96,7 @@ fn parse() -> Result<Args> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = parse()?;
     std::fs::create_dir_all(&args.out)?;
     let world_cfg = Config::default();

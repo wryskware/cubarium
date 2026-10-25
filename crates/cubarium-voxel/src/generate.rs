@@ -99,6 +99,7 @@ pub fn landform(world: &mut World) -> Option<crate::terrarium::Report> {
             None
         }
         Landform::Terrarium(t) => Some(crate::terrarium::build(world, &t)),
+        Landform::Planned(p) => { crate::terrain_plan::finish::install(world, &p); None },
     }
 }
 
@@ -224,9 +225,9 @@ fn ridge(world: &mut World) {
                         m = Material::Bedrock;
                     }
                 }
-                world.material[c.index(x as i64, y as u32, z as u32)] = m;
+                std::sync::Arc::make_mut(&mut world.material)[c.index(x as i64, y as u32, z as u32)] = m;
             }
-            world.material[c.index(x as i64, 0, z as u32)] = Material::Bedrock;
+            std::sync::Arc::make_mut(&mut world.material)[c.index(x as i64, 0, z as u32)] = Material::Bedrock;
         }
     }
 
@@ -251,7 +252,7 @@ fn ridge(world: &mut World) {
                     }
                     let i = c.index(x as i64, y as u32, z as u32);
                     if world.material[i] == Material::Rock {
-                        world.material[i] = Material::Soil;
+                        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Soil;
                     }
                 }
             }
@@ -458,7 +459,8 @@ fn outlet_and_spring(
 }
 
 /// The terrain before it is voxels: two layers in metres per sample column, on the same
-/// `width * depth` grid the voxels use. `x` wraps; front and back are walls.
+/// `width * depth` grid the voxels use. `x` wraps; on a ring front and back are walls, on
+/// a torus `z` wraps as well ([`Heightfield::wrap_z`]).
 ///
 /// This is the value the stages pass between them. Erosion acts here, on lengths;
 /// [`voxelise`] turns it into a [`Volume`], slice 2b carves that volume, and [`prepare`]
@@ -470,6 +472,9 @@ pub struct Heightfield {
     /// Edge length of one sample, metres. The same as the voxel size.
     pub cell_m: f64,
     pub circumference_m: f64,
+    /// Whether `z` wraps (the world is a torus): erosion's flow, flood and repose then cross
+    /// the `z` seam as they cross the `x` one.
+    pub wrap_z: bool,
     /// Top of the bedrock, metres above `y = 0`.
     pub bedrock_m: Vec<f64>,
     /// Loose sediment lying on the bedrock, metres.
@@ -564,7 +569,7 @@ fn staged(world: &mut World, r: &Recipe) {
         return;
     }
     let (_, volume, report) = staged_terrain(&c, r);
-    world.material = volume.material;
+    world.material = std::sync::Arc::new(volume.material);
     outlet_and_spring(world, &volume.surface, w, d, h, Some(report.lake));
     // **The river's loop closes underground** (WX1b), as the terrariums' does: when the
     // recipe draws its stream from the aquifer and drains its lake, the drain is the
@@ -1050,6 +1055,7 @@ pub fn heightfield(c: &Config, r: &Recipe) -> Heightfield {
         depth: d,
         cell_m: vm,
         circumference_m,
+        wrap_z: c.topology.wraps_z(),
         bedrock_m: elevation.iter().map(|e| e - mantle).collect(),
         sediment_m: vec![mantle; w * d],
         hardness: vec![0.0; w * d],
@@ -1570,7 +1576,11 @@ pub fn prepare(volume: &mut Volume, field: &mut Heightfield, r: &Recipe) -> usiz
             }
         })
         .collect();
-    visibility_pass(&mut wanted, w, d, FLOOR_Y);
+    // A torus has no fixed view (Wrysk 2026-10-23: "square can be free only"), so no column
+    // is lowered for one; the hollows keep only the sky-connected rule.
+    if !volume.config.topology.wraps_z() {
+        visibility_pass(&mut wanted, w, d, FLOOR_Y);
+    }
     let mut moved = 0;
     for z in 0..d {
         for x in 0..w {
@@ -1682,11 +1692,11 @@ pub fn isolated_voids(world: &World) -> Vec<usize> {
         if y + 1 < c.height {
             push(c.index(x, y + 1, z), &mut seen, &mut stack);
         }
-        if z > 0 {
-            push(c.index(x, y, z - 1), &mut seen, &mut stack);
-        }
-        if z + 1 < c.depth {
-            push(c.index(x, y, z + 1), &mut seen, &mut stack);
+        // Past a ring's wall there is nothing; a torus steps across its `z` seam.
+        for nz in [i64::from(z) - 1, i64::from(z) + 1] {
+            if let Some(nb) = c.index_at(x, y, nz) {
+                push(nb, &mut seen, &mut stack);
+            }
         }
     }
     (0..n)
@@ -1705,7 +1715,7 @@ pub fn repair_isolated(world: &mut World) -> usize {
     let mut edits = Vec::with_capacity(pockets.len());
     for &i in &pockets {
         edits.push(crate::edit_log::Edit { cell: i as u32, was: world.material[i], now: Material::Rock, version: 0 });
-        world.material[i] = Material::Rock;
+        std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         world.solid.set(&world.config, i, Material::Rock);
         world.free[i] = 0.0;
     }
@@ -1769,7 +1779,7 @@ mod tests {
             })
             .collect();
         let mut world = World::empty(config.clone());
-        world.material = volume.material;
+        world.material = std::sync::Arc::new(volume.material);
         repair_isolated(&mut world);
         (world, water)
     }
@@ -1934,7 +1944,7 @@ mod tests {
                 // The stages already built it; wrapping their volume is a world, and
                 // generating a second one for the same seed is a second of wall clock.
                 let mut world = World::empty(config);
-                world.material = volume.material;
+                world.material = std::sync::Arc::new(volume.material);
                 repair_isolated(&mut world);
                 world.rebuild_active_sets();
                 assert!(
@@ -2955,13 +2965,13 @@ mod tests {
         for z in 0..config.depth {
             for x in 0..config.width as i64 {
                 for y in 1..=4 {
-                    world.material[config.index(x, y, z)] = Material::Rock;
+                    std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Rock;
                 }
             }
         }
         let air = |world: &mut World, x: i64, y: u32| {
             for z in 0..config.depth {
-                world.material[config.index(x, y, z)] = Material::Air;
+                std::sync::Arc::make_mut(&mut world.material)[config.index(x, y, z)] = Material::Air;
             }
         };
         // A shaft open to the sky at x = 5, and a roofed slot beside it at x = 4:

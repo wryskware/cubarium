@@ -31,6 +31,10 @@ $L wait --any-new           # the one agent waiter: exits on any job end or appr
 $L wait --job ID            # exits when that job ends (0 done, 2 aborted/cancelled)
 $L cancel ID
 $L priority ID N [--preempt]  # change a job's priority; --preempt: may freeze lower work (Preemption)
+$L pause ID[/TASK]          # freeze running tasks and free their threads (Pause); a job also holds its pending tasks
+$L resume ID[/TASK]         # run them again now
+$L gpu status               # the GPU fault watch and any held GPU lane (GPU, under Placement)
+$L gpu resume [HOST]        # reopen a GPU lane a GPU fault closed
 $L approve ec2 REQUEST --max-hours H --max-usd D [--type c6g.16xlarge]
 $L events -n 50             # tail of events.jsonl
 $L kinds                    # registered kinds
@@ -208,12 +212,25 @@ end to end with no core edit.
 
 - **command**: any headless argv with resources, the escape hatch. `binary = {commit,
   name}` adds a cached build as `{bin}`. A windowed `--gpu-target window` is refused unless
-  `hidden = true`.
+  `hidden = true`. `files = {local = "{job}/inputs/NAME"}` (or a list of local paths, staged
+  to `{job}/inputs/files/NAME`) stages files or dirs to a remote host as the batch kind stages
+  its inputs: argv names the local path (relative to the submitter's cwd, or absolute) and a
+  remote run gets the staged copy's path; a `.toml`'s relative include/path references come
+  along; local hosts use the files in place. `gpu = true` (also on cargo-test) takes the GPU slot
+  (GPU, under Placement).
+  Optional `prebuild = [argv...]` with an explicit `gpu` lane plans a CPU-only
+  `<task>-prebuild` followed by the ordinary GPU task. Both use the declared
+  threads/memory and the same cwd on the same host; separate units, logs and
+  result files reuse cancellation, pause, retries, timeouts and restart recovery.
+  The gap between phases holds no resources. GPU budget/guards apply only to
+  the second phase. `timeout_h` is per phase; `{out}` is phase-specific, so shared
+  build products belong in cwd or `{job}`. Usage and examples:
+  `scripts/lab/README.md` (Build before reserving the GPU).
 - **build**: `cargo build` of one target at one commit, cached as `binary:<commit>:<arch>:<target>`.
   It runs `labkit/snaprun.py` as a task. Other arches build natively on their host from a
   `source:<commit>` archive (EC2; untested against AWS).
 - **cargo-test**: a suite (default `cargo nextest run --workspace --exclude cubarium-gpu`)
-  in a snapshot tree, on desktop or eidolon. Remotes use the same `source:<commit>` archive
+  in a build slot (local) or snapshot tree (remote), on desktop or eidolon. Remotes use the same `source:<commit>` archive
   provider as cross-arch builds, unpack into `<root>/trees/<sha16>`, and keep a warm
   `<root>/target` across commits/suites. The exit status is the verdict; logs are fetched.
   Same-arch binary builds still run locally and populate the shared artifact cache.
@@ -368,6 +385,66 @@ so a frozen run's results do not change; it only finishes later.
 - Use it for short checks (minutes to an hour or so) that would otherwise wait hours behind
   long studies; never for long studies.
 
+### Pause
+
+Wrysk, 2026-10-20: he froze a running unit with `systemctl --user freeze` to free the desktop,
+labd still charged its 12 threads, and higher-priority GPU jobs waited ~4 h for idle capacity.
+Code: `labkit/preempt.py` (record, rule), `Daemon.pause_control` / `Daemon.watch_freezer`;
+tests: `tests/test_pause_gpu.py`.
+
+- **Commands.** `lab pause JOB` freezes the job's running tasks and holds its pending ones
+  (job spec `paused`); `lab pause JOB/TASK` freezes one running task. `lab resume` undoes either.
+  Same mechanism as preemption (cgroup freezer for systemd units, SIGSTOP for setsid). EC2 tasks
+  are refused (the host bills while they wait). A systemd task with `timeout_h` may be paused,
+  but its RuntimeMaxSec keeps counting (the `task-paused` event says so).
+- **Accounting.** A paused task gives its threads back to every task; its memory and GPU slot
+  stay charged (the process keeps them). The thaw pass never thaws it, `max_freeze_h` never
+  expires it, and paused time does not count towards `max_freeze_h`. Liveness, quick caps and
+  the stall timer treat it as frozen.
+- **From outside.** Every `[lab] freezer_poll_s` (10) labd reads `FreezerState` of its local
+  systemd units: a unit frozen from outside is recorded as paused (`by = "external"`), and a
+  recorded freeze or pause whose unit was thawed from outside is cleared. At start this runs
+  before the freeze reconcile, so a unit frozen while labd was down stays frozen and paused
+  instead of being thawed as an unrecorded freeze.
+- **Resume rule: run now and count it.** The task thaws at once and its threads are charged
+  again even if that oversubscribes the host; labd then starts nothing new there until the load
+  is back under the limit. Waiting for room instead could keep a task he resumed (and the memory
+  and GPU it holds) stopped for as long as whatever took its threads runs: the same fault in
+  reverse. labd's tasks run at idle priority, so a short oversubscription only time-slices
+  labd's own work. Exception: a task that a still-running preemptor had frozen returns to that
+  freeze and thaws when its room returns, as before the pause.
+- **State.** The preemption record in the task row's `live` JSON, plus `frozen.paused = {at, by}`
+  while paused and `paused_s` (earlier paused seconds); no schema change. Events: `task-paused`,
+  `task-resumed`, `pause-failed`, `job-paused`, `job-resumed`, and `task-thawed` on a thaw.
+  `lab status` marks `PAUSED`, and the hosts line counts paused tasks' freed threads.
+
+### GPU
+
+- **Slot.** `gpu = true` on a task needs a free GPU slot (`gpus` in a host's inventory; default
+  1 on a local host, 0 elsewhere). A running, frozen or paused GPU task holds its slot, so GPU
+  tasks remain exclusive unless sharing is enabled (see `scripts/lab/README.md`).
+  A task kept off every host only by a taken GPU waits as `waiting for
+  the GPU on HOST` and reserves no CPU threads.
+- **Lane.** A GPU task of at most `[lab] gpu_lane_max_threads` (8) threads that fits a host now
+  is not held back by that host's reservations when every reservation it would otherwise have
+  to respect is held by a CPU-only task that would fit beside the host's GPU tasks (this one
+  included) once labd's other work there has ended, by labd's capacity alone
+  (`hosts.gpu_lane_ok`). A reservation held by a waiting GPU task blocks it as before.
+- **Starvation bound.** A reserved CPU task always fits beside the host's GPU tasks, so no
+  stream of GPU work can hold it back: it starts at the latest once the CPU work running ahead
+  of it (and the reserved tasks ahead of it) has run, as without the lane. What the lane can
+  cost it is the time between the moment it would have fitted a partly drained host and the
+  moment the host has drained enough to take it beside the GPU tasks: bounded by the run of
+  the CPU tasks already running there, never by GPU arrivals. Outside load (which `fits` still
+  counts) is the exception: a reserved task that fits beside the GPU tasks only without it waits
+  for a GPU task to end, at most one GPU task per slot at a time.
+- **Flagging and the fault guard** (2026-10-21 desktop freeze: three unflagged GPU jobs ran while
+  the kernel logged NVRM Xid 109 for 30 minutes). `lab submit` infers `gpu = true` from a spec's
+  argv, scripts and binaries, every planned task gets the same check, `gpu = false` opts out; labd
+  watches the kernel log and GPU task logs and, on the first fault, stops the host's GPU tasks and
+  holds its GPU lane until `lab gpu resume`. Rules, sources and commands: `scripts/lab/README.md`
+  (GPU); code `labkit/gpuguard.py`; tests `tests/test_gpu_guard.py`.
+
 ## Execution, restart, reconcile
 
 Every task runs `labkit/taskwrap.py LAUNCH.json`, which:
@@ -456,17 +533,36 @@ final. For `ab` that run is dropped and the job keeps the rest; other kinds abor
 
 `lab status` reads sqlite directly, so it works with the daemon down.
 
-**Builds never touch a live checkout.** The snapshot is a detached worktree at the exact
-commit under `$LABD_CACHE/trees/<sha16>`. Its `target/<profile>` is seeded once by
-`cp -a --reflink=always` from the newest candidate: other trees or the configured
-`seed_targets`. If the reflink fails, the build runs cold; it never falls back to a full
-copy. After a seed, the snapshot's source mtimes are aligned with the seed's source tree
-(identical files take its mtimes, the rest are stamped now), so cargo rebuilds every crate
-whose sources differ instead of serving a stale rlib whose mtime beats an older checkout.
-Reflinks need one filesystem: with the build drive mounted, `$LABD_CACHE` is `/build/labd`,
-beside the checkouts' targets in `/build/targets` (`scripts/seed-target.sh`). `/tmp` and tmpfs are refused for the state, cache, trees and outputs. A janitor keeps
-the newest `keep_trees` trees. A commit made in the source checkout during a build cannot
+**Builds never touch a live checkout.** Local builds and cargo-tests run in one of a fixed
+pool of build slots (`[build] slots`, default 4: labd's peak of concurrent local build-lane
+tasks), persistent detached worktrees at `$LABD_CACHE/slots/<k>`, each with its own
+`target/` subvolume. Nothing is made or deleted per commit: making and deleting a tree per
+commit kept the build drive in garbage collection (2026-10-22). A job leases a slot with
+`flock` (`snaprun.py`, "Build slots"): the slot already at its commit (shared with any other
+job there), else the free slot whose commit differs in the fewest files (ties: most recently
+used), else the least recently used, else a slot not yet made. It resets the slot in place
+(`git update-index --refresh`, `git checkout --detach --force <sha>`, `git clean -ffdx -e
+/target`): git rewrites only the paths that differ, stamping them now, newer than every
+artifact in the slot's target, so cargo rebuilds exactly the crates whose sources changed. A
+build holds the lease through its artifact copy; a cargo-test, whose suite runs in the slot,
+to its end (the command inherits the lease). The scheduler starts no more distinct local
+commits than there are slots ("waiting for a build slot"); a lease that still finds every
+slot busy waits `[build] slot_wait_s` (900) and then fails the task with exit 75, never
+making a tree. A new slot's `target/` is seeded once: a snapshot of the newest seed target
+(`seed_targets`; main's) when it is a subvolume, else `cp -a --reflink=always` of its
+profile, else cold; then the slot's source mtimes are aligned with the seed's source tree
+(identical files take its mtimes, the rest are stamped now). A slot is never reseeded or
+realigned. The nightly sweep (`scripts/host/sweep-build-cache.sh`) prunes stale units inside
+slot targets under each slot's lease. Reflinks and snapshots need one filesystem: with the
+build drive mounted, `$LABD_CACHE` is `/build/labd`, beside the checkouts' targets in
+`/build/targets` (`scripts/seed-target.sh`). `/tmp` and tmpfs are refused for the state,
+cache, slots, trees and outputs. A commit made in the source checkout during a build cannot
 reach it (tested).
+
+With `slots = 0`, and on remote hosts, each commit gets its own snapshot tree under
+`trees/<sha16>` instead, seeded the same way, and a janitor keeps the newest `keep_trees`.
+With slots on, every tree left under `$LABD_CACHE/trees` drains through the paced janitor,
+one delete per tick.
 
 ## State model
 
@@ -482,7 +578,7 @@ reach it (tested).
 - `events.jsonl`, `incoming/`, `control/`, `rejected/` and `labd.lock` (one daemon per
   state dir).
 - `$LABD_CACHE` (`/build/labd` when the build drive is a mounted btrfs, else `~/.cache/labd`;
-  the installed unit pins it) holds `artifacts/` and `trees/`.
+  the installed unit pins it) holds `artifacts/`, `slots/` and (draining) `trees/`.
 - Job output goes to `runs/lab/<job-id>/` (`$LABD_RUNS`): the kind's files, `.lab/<task>/`
   (`launch.json`, `pid.json`, `rc.json`, `wrap.log`), `summary.txt` and `DONE` (the reason).
 

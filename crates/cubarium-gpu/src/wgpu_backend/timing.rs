@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 pub struct Timing {
-    values: Arc<Mutex<BTreeMap<u64, Vec<u64>>>>,
+    values: Arc<Mutex<BTreeMap<u64, (Vec<u64>, [u32; 2])>>>,
     pending: VecDeque<Option<(u64, usize)>>,
     next: u64,
     done: Option<u64>,
@@ -58,7 +58,7 @@ impl Timing {
                     }),
                     read: gpu.buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: u64::from(count) * 8,
+                        size: u64::from(count) * 8 + 8,
                         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                         mapped_at_creation: false,
                     }),
@@ -99,20 +99,26 @@ impl Timing {
         let buffer = frame.read.clone();
         let values = self.values.clone();
         let ticket = frame.ticket;
+        let count = frame.count as usize;
         let ready = frame.ready.clone();
         encoder.map_buffer_on_submit(&frame.read, wgpu::MapMode::Read, .., move |result| {
             if result.is_ok() {
                 if let Ok(view) = buffer.slice(..).get_mapped_range() {
-                    let stamps = view
+                    let end = count * 8;
+                    let stamps = view[..end]
                         .chunks_exact(8)
                         .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
                         .collect();
+                    let aux = [
+                        u32::from_le_bytes(view[end..end + 4].try_into().unwrap()),
+                        u32::from_le_bytes(view[end + 4..end + 8].try_into().unwrap()),
+                    ];
                     drop(view);
                     buffer.unmap();
                     values
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(ticket, stamps);
+                        .insert(ticket, (stamps, aux));
                 }
             }
             ready.store(true, std::sync::atomic::Ordering::Release);
@@ -139,6 +145,9 @@ impl Timing {
         }
     }
     pub fn stamps(&self) -> Option<Vec<u64>> {
+        self.stamps_and_aux().map(|(s, _)| s)
+    }
+    pub fn stamps_and_aux(&self) -> Option<(Vec<u64>, [u32; 2])> {
         self.values
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -149,5 +158,11 @@ impl Timing {
 impl Frame {
     pub fn stamp(&self, encoder: &mut wgpu::CommandEncoder, index: u32) {
         encoder.write_timestamp(&self.queries, index);
+    }
+    pub fn read_buffer(&self) -> &wgpu::Buffer {
+        &self.read
+    }
+    pub fn aux_offset(&self) -> u64 {
+        u64::from(self.count) * 8
     }
 }

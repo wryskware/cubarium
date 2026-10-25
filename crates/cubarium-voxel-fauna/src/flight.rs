@@ -56,12 +56,38 @@ fn wrap(x: i64, width: u32) -> i64 {
     x.rem_euclid(i64::from(width))
 }
 
-/// The columns (unwrapped `x`, `z`) a disc at `(x, z)` of radius `r` overlaps strictly, or
-/// `None` when it leaves the strip in `z` (the edge is a wall).
+/// **WRAP-FAUNA: the row a `z` (metres) falls in**: wrapped onto the world on a torus; `None`
+/// off a ring's front or back, or for a `z` that is not finite.
+fn row_of(c: &cubarium_voxel::Config, z: f64) -> Option<u32> {
+    let cz = (z / c.voxel_m).floor();
+    if !cz.is_finite() {
+        return None;
+    }
+    c.wrap().z(cz as i64)
+}
+
+/// WRAP-FAUNA: the rows `lo ..= hi` (unwrapped) a reach covers: cut at a ring's walls; on a
+/// torus unwrapped, at most the depth of them (each row once), as the columns' are round the
+/// ring.
+fn rows_reached(c: &cubarium_voxel::Config, lo: i64, hi: i64) -> (i64, i64) {
+    let d = i64::from(c.depth);
+    if c.topology.wraps_z() { (lo, hi.min(lo + d - 1)) } else { (lo.max(0), hi.min(d - 1)) }
+}
+
+/// WRAP-FAUNA: coordinate `b` moved by whole periods to the copy nearest `p` (`period` 0:
+/// as it is), as a face's `x` is taken round the ring to the copy nearest the body.
+fn nearest_copy(b: f64, p: f64, period: f64) -> f64 {
+    if period > 0.0 { b + ((p - b) / period).round() * period } else { b }
+}
+
+/// The columns (unwrapped `x`, `z` on the world) a disc at `(x, z)` of radius `r` overlaps
+/// strictly, or `None` when it leaves a ring's strip in `z` (the edge is a wall). On a torus
+/// it never leaves: the rows it overlaps are wrapped, the overlap tested in its own frame.
 fn disc_columns(view: &VoxelView<'_>, x: f64, z: f64, r: f64) -> Option<Vec<(i64, u32)>> {
     let c = view.config;
     let v = c.voxel_m;
-    if z - r < -EPS || z + r > f64::from(c.depth) * v + EPS {
+    let wrap = c.wrap();
+    if !wrap.wrap_z && (z - r < -EPS || z + r > f64::from(c.depth) * v + EPS) {
         return None;
     }
     let (x0, x1) = (((x - r) / v).floor() as i64, ((x + r) / v).floor() as i64);
@@ -69,14 +95,14 @@ fn disc_columns(view: &VoxelView<'_>, x: f64, z: f64, r: f64) -> Option<Vec<(i64
     let mut out = Vec::with_capacity(4);
     for cx in x0..=x1 {
         for cz in z0..=z1 {
-            if cz < 0 || cz >= i64::from(c.depth) {
+            let Some(zw) = wrap.z(cz) else {
                 continue;
-            }
+            };
             let qx = x.clamp(cx as f64 * v, (cx as f64 + 1.0) * v);
             let qz = z.clamp(cz as f64 * v, (cz as f64 + 1.0) * v);
             let (dx, dz) = (x - qx, z - qz);
             if dx * dx + dz * dz < r * r || (cx as f64 * v <= x && x < (cx as f64 + 1.0) * v && cz as f64 * v <= z && z < (cz as f64 + 1.0) * v) {
-                out.push((cx, cz as u32));
+                out.push((cx, zw));
             }
         }
     }
@@ -93,20 +119,17 @@ pub(crate) fn row_at(y: f64, v: f64) -> i64 {
 pub(crate) fn support_below(view: &VoxelView<'_>, x: f64, z: f64, y_m: f64) -> Option<Site> {
     let c = view.config;
     let v = c.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
-        return None;
-    }
+    let cz = row_of(c, z)?;
     let cx = wrap((x / v).floor() as i64, c.width);
     let top_row = row_at(y_m, v) - 1;
     if top_row < 0 {
         return None;
     }
-    let y = view.highest_support_in(cx, cz as u32, 0, top_row.min(i64::from(u32::MAX)) as u32)?;
+    let y = view.highest_support_in(cx, cz, 0, top_row.min(i64::from(u32::MAX)) as u32)?;
     Some(Site {
         x: cx as u32,
         y,
-        z: cz as u32,
+        z: cz,
     })
 }
 
@@ -220,11 +243,10 @@ pub(crate) fn overhead_clear(view: &VoxelView<'_>, shape: Shape, x: f64, z: f64,
 pub(crate) fn clear_height(view: &VoxelView<'_>, x: f64, z: f64, base: f64, cap: f64) -> f64 {
     let c = view.config;
     let v = c.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
+    let Some(cz) = row_of(c, z) else {
         return 0.0;
-    }
-    let (cx, cz) = (wrap((x / v).floor() as i64, c.width), cz as u32);
+    };
+    let cx = wrap((x / v).floor() as i64, c.width);
     let from = row_at(base, v).max(0);
     let to = (((base + cap) / v).ceil() as i64).min(i64::from(c.height) - 1);
     for y in from..=to {
@@ -282,7 +304,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
         if !(stand.foliage > 0.0) {
             return;
         }
-        let dz = i64::from(cz) - i64::from(stand.site.z);
+        let dz = c.wrap().dz(i64::from(stand.site.z), i64::from(cz));
         let mut dx = wx - i64::from(stand.site.x);
         let w = i64::from(c.width);
         dx = dx.rem_euclid(w);
@@ -332,12 +354,11 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
 /// Whether the cell holding the body's middle is inside a crown's foliage layer.
 pub(crate) fn inside_foliage(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shape, x: f64, z: f64, base: f64) -> bool {
     let v = view.config.voxel_m;
-    let cz = (z / v).floor();
-    if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+    let Some(cz) = row_of(view.config, z) else {
         return false;
-    }
+    };
     let row = ((base + 0.5 * shape.h) / v).floor() as i64;
-    crown_layers_at(view, fv, (x / v).floor() as i64, cz as u32)
+    crown_layers_at(view, fv, (x / v).floor() as i64, cz)
         .iter()
         .any(|(_, l)| l.cell == row)
 }
@@ -493,9 +514,14 @@ pub(crate) fn vine_cling(
     // The wall's plane is half a voxel from the cell's centre; the body stands off it.
     let off = 0.5 * v + shape.r + 0.5 * CLING_M;
     let (x, z) = ((cx - ix * off).rem_euclid(f64::from(c.width) * v), cz - iz * off);
-    if !(z >= 0.0 && z < f64::from(c.depth) * v) {
+    // Across a torus's seam in z; off a ring's front or back there is no room.
+    let z = if c.topology.wraps_z() {
+        c.wrap_m().canon(x, z)?.1
+    } else if z >= 0.0 && z < f64::from(c.depth) * v {
+        z
+    } else {
         return None;
-    }
+    };
     let row = f64::from(face.y) * v;
     let heading = ix.atan2(iz);
     for y in [row + 0.5 * (v - shape.h), row, row + v - shape.h] {
@@ -608,6 +634,12 @@ pub(crate) fn move_through_air(
             out.distance_m += (dx * dx + dz * dz).sqrt();
         }
         pose.x = pose.x.rem_euclid(f64::from(c.width) * v);
+        // WRAP-FAUNA: across a torus's z seam as across x (a ring's walls held it inside).
+        let zm = c.wrap_m().z_m;
+        if zm > 0.0 {
+            pose.z = c.wrap_m().canon(pose.x, pose.z).map_or(pose.z, |p| p.1);
+            debug_assert!((0.0..zm).contains(&pose.z), "a flyer's z on the torus");
+        }
     }
 
     let y0 = pose.y_m;
@@ -711,11 +743,11 @@ pub(crate) fn vine_contact(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shap
         (0, -1, FaceDir::PosZ),
     ] {
         let (sx, sz) = (cx + dx, cz + dz);
-        if sz < 0 || sz >= i64::from(c.depth) {
+        let Some(wz) = c.wrap().z(sz) else {
             continue;
-        }
+        };
         let wx = wrap(sx, c.width);
-        if !view.is_solid(wx, row as u32, sz as u32) {
+        if !view.is_solid(wx, row as u32, wz) {
             continue;
         }
         let gap = match dir {
@@ -727,7 +759,7 @@ pub(crate) fn vine_contact(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Shap
         if gap > reach || gap < 0.0 {
             continue;
         }
-        let face = VineFace::new(wx as u32, row as u32, sz as u32, dir);
+        let face = VineFace::new(wx as u32, row as u32, wz, dir);
         if fv.cover.face(face).is_some() && best.is_none_or(|(g, _)| gap < g) {
             best = Some((gap, face));
         }
@@ -785,11 +817,15 @@ pub(crate) fn vine_faces_within(
     let lo = |q: f64| ((q - reach) / v).floor() as i64;
     let hi = |q: f64| ((q + reach) / v).floor() as i64;
     let (x0, x1) = (lo(p.0), hi(p.0).min(lo(p.0) + i64::from(c.width) - 1));
+    // The rows: unwrapped and at most the depth of them on a torus, as the columns are;
+    // inside a ring's walls.
+    let (z0, z1) = rows_reached(c, lo(p.2), hi(p.2));
     for sy in lo(p.1).max(0)..=hi(p.1).min(i64::from(c.height) - 1) {
-        for sz in lo(p.2).max(0)..=hi(p.2).min(i64::from(c.depth) - 1) {
+        for sz in z0..=z1 {
+            let wz = c.wrap().z(sz).expect("a row inside the world") as i64;
             for sx in x0..=x1 {
                 let wx = wrap(sx, c.width);
-                if !view.is_solid(wx, sy as u32, sz as u32) {
+                if !view.is_solid(wx, sy as u32, wz as u32) {
                     continue;
                 }
                 let (bx, by, bz) = (sx as f64 * v, sy as f64 * v, sz as f64 * v);
@@ -810,7 +846,7 @@ pub(crate) fn vine_faces_within(
                     if d > reach {
                         continue;
                     }
-                    let face = VineFace::new(wx as u32, sy as u32, sz as u32, dir);
+                    let face = VineFace::new(wx as u32, sy as u32, wz as u32, dir);
                     let Some(stock) = fv.cover.face(face).and_then(&mut read) else {
                         continue;
                     };
@@ -837,8 +873,49 @@ pub(crate) fn vine_patch(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64,
     vine_faces_within(view, fv, p, p, reach, |cf| spur_held(cf, phase))
 }
 
+/// **The flowers of the blooms `faces` belong to** (POLLINATION, Wrysk 2026-10-22: one bloom
+/// spans many faces and holds one pool): every face in flower holding nectar of each bloom
+/// ([`cubarium_voxel_flora::Cover::bloom_of`]) any of
+/// `faces` is in, with its nectar; each bloom once, in the order its first face comes in
+/// `faces`. With every face its own bloom, the faces in `faces` that hold nectar.
+pub(crate) fn bloom_flowers(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<(VineFace, f64)> {
+    let mut seen: Vec<VineFace> = Vec::new();
+    let mut out = Vec::new();
+    for f in faces {
+        let b = fv.cover.bloom_of(f);
+        if seen.contains(&b) {
+            continue;
+        }
+        seen.push(b);
+        for slot in fv.cover.bloom_slots(f) {
+            if let Some(cf) = fv.cover.in_slot(slot)
+                && let Some(n) = spur_held(cf, SpurPhase::Flower)
+            {
+                out.push((cf.face, n));
+            }
+        }
+    }
+    out
+}
+
+/// The faces of `faces` one to a bloom (POLLINATION): the first of each, so a visit to them
+/// is one visit per bloom ([`cubarium_voxel_flora::Flora::visit_face`] visits the whole bloom).
+pub(crate) fn one_per_bloom(fv: &FloraView<'_>, faces: impl IntoIterator<Item = VineFace>) -> Vec<VineFace> {
+    let mut seen: Vec<VineFace> = Vec::new();
+    let mut out = Vec::new();
+    for f in faces {
+        let b = fv.cover.bloom_of(f);
+        if !seen.contains(&b) {
+            seen.push(b);
+            out.push(f);
+        }
+    }
+    out
+}
+
 /// The mouth's patch at a vine: `(the nearest face, its distance, the patch's whole stock)`.
-/// The first face scanned wins a tie.
+/// The first face scanned wins a tie. In flower the stock is the whole pool of every bloom
+/// the patch touches (POLLINATION, [`bloom_flowers`]).
 fn vine_patch_stock(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, phase: SpurPhase) -> Option<(VineFace, f64, f64)> {
     let patch = vine_patch(view, fv, p, reach, phase);
     let mut nearest: Option<&VineReach> = None;
@@ -848,7 +925,12 @@ fn vine_patch_stock(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
         }
     }
     let n = nearest?;
-    Some((n.face, n.d, patch.iter().map(|r| r.stock).sum()))
+    let total = if phase == SpurPhase::Flower {
+        bloom_flowers(fv, patch.iter().map(|r| r.face)).iter().map(|f| f.1).sum()
+    } else {
+        patch.iter().map(|r| r.stock).sum()
+    };
+    Some((n.face, n.d, total))
 }
 
 /// **The flowers one pollinator visit reaches** (VINE-C, Wrysk 2026-10-09: "one visit
@@ -872,7 +954,9 @@ pub(crate) fn pollinated_faces(
     let ring = f64::from(c.width) * v;
     let mut bx = f64::from(at.x) * v;
     bx += ((p.0 - bx) / ring).round() * ring;
-    let (xr, yr, zr) = face_square(at.dir, (bx, f64::from(at.y) * v, f64::from(at.z) * v), v);
+    // Its `z` likewise across a torus's seam.
+    let bz = nearest_copy(f64::from(at.z) * v, p.2, c.wrap_m().z_m);
+    let (xr, yr, zr) = face_square(at.dir, (bx, f64::from(at.y) * v, bz), v);
     let contact = (p.0.clamp(xr.0, xr.1), p.1.clamp(yr.0, yr.1), p.2.clamp(zr.0, zr.1));
     for r in vine_faces_within(view, fv, contact, p, half_span.max(0.0), |cf| (cf.spur == SpurPhase::Flower).then_some(0.0)) {
         if !out.contains(&r.face) {
@@ -895,7 +979,8 @@ pub(crate) fn body_face_gap(view: &VoxelView<'_>, pose: &crate::Pose, shape: Sha
     let ring = f64::from(c.width) * v;
     let mut bx = f64::from(face.x) * v;
     bx += ((pose.x - bx) / ring).round() * ring;
-    let (by, bz) = (f64::from(face.y) * v, f64::from(face.z) * v);
+    // Its `z` likewise across a torus's seam.
+    let (by, bz) = (f64::from(face.y) * v, nearest_copy(f64::from(face.z) * v, pose.z, c.wrap_m().z_m));
     let mid = pose.y_m + 0.5 * shape.h;
     let front = match face.dir {
         FaceDir::NegX => pose.x < bx,
@@ -936,17 +1021,18 @@ pub(crate) fn vine_faces_touching(
     let grow = shape.r + touch;
     let cell = |q: f64| (q / v).floor() as i64;
     let (x0, x1) = (cell(pose.x - grow), cell(pose.x + grow).min(cell(pose.x - grow) + i64::from(c.width) - 1));
-    let (z0, z1) = (cell(pose.z - grow).max(0), cell(pose.z + grow).min(i64::from(c.depth) - 1));
+    let (z0, z1) = rows_reached(c, cell(pose.z - grow), cell(pose.z + grow));
     let (y0, y1) = (cell(pose.y_m - touch).max(0), cell(pose.y_m + shape.h + touch).min(i64::from(c.height) - 1));
     for sy in y0..=y1 {
         for sz in z0..=z1 {
+            let wz = c.wrap().z(sz).expect("a row inside the world");
             for sx in x0..=x1 {
                 let wx = wrap(sx, c.width);
-                if !view.is_solid(wx, sy as u32, sz as u32) {
+                if !view.is_solid(wx, sy as u32, wz) {
                     continue;
                 }
                 for dir in FaceDir::ALL {
-                    let face = VineFace::new(wx as u32, sy as u32, sz as u32, dir);
+                    let face = VineFace::new(wx as u32, sy as u32, wz, dir);
                     if body_face_gap(view, pose, shape, face).is_some_and(|g| g <= touch)
                         && fv.cover.face(face).is_some_and(&mut keep)
                     {
@@ -983,21 +1069,24 @@ pub(crate) fn brushed_flowers(
     carried: Option<Bloom>,
 ) -> (Vec<VineFace>, Option<Bloom>) {
     let touching = vine_faces_touching(view, fv, now, shape, touch, |cf| cf.spur == SpurPhase::Flower);
+    // POLLINATION: pollen is carried from a bloom, not a face: faces of the bloom it came
+    // from bring nothing new, and a bloom it newly touches is visited once.
     let mut visited = Vec::new();
     let mut carries = carried;
     for &f in &touching {
         if body_face_gap(view, before, shape, f).is_some_and(|g| g <= touch) {
             continue;
         }
-        if carried.is_some_and(|b| b != Bloom::Vine(f)) {
+        let bloom = Bloom::Vine(fv.cover.bloom_of(f));
+        if carried.is_some_and(|b| b != bloom) {
             visited.push(f);
         }
-        carries = Some(Bloom::Vine(f));
+        carries = Some(bloom);
     }
     if carries.is_none() {
-        carries = touching.first().map(|&f| Bloom::Vine(f));
+        carries = touching.first().map(|&f| Bloom::Vine(fv.cover.bloom_of(f)));
     }
-    (visited, carries)
+    (one_per_bloom(fv, visited), carries)
 }
 
 /// The square of the `dir` face of the cell whose low corner is `(bx, by, bz)`, as
@@ -1040,12 +1129,12 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
     // within reach too. The upper boundary already includes its touching cell.
     let x0 = ((p.0 - reach) / v).ceil() as i64 - 1;
     let x1 = ((p.0 + reach) / v).floor() as i64;
-    let z0 = (((p.2 - reach) / v).ceil() as i64 - 1).max(0);
-    let z1 = ((p.2 + reach) / v).floor() as i64;
+    let (z0, z1) = rows_reached(c, ((p.2 - reach) / v).ceil() as i64 - 1, ((p.2 + reach) / v).floor() as i64);
     let mut near = Vec::new();
-    for z in z0..=z1.min(i64::from(c.depth) - 1) {
+    for z in z0..=z1 {
+        let z = c.wrap().z(z).expect("a row inside the world");
         for x in x0..=x1.min(x0 + i64::from(c.width) - 1) {
-            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z as u32, c.width, c.depth)?);
+            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
         }
     }
     near.sort_unstable();
@@ -1061,12 +1150,12 @@ pub(crate) fn bloom_in_reach_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (
 fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
     for stand in stands.filter(|s| s.nectar > 0.0) {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, sx, sz, ring);
+        let (dx, dz) = wrap_m.delta((p.0, p.2), (sx, sz));
         let Some(layer) = bloom_layer(fv, stand) else {
             continue;
         };
@@ -1080,8 +1169,7 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
                 if ((ddx * ddx + ddz * ddz) as f64) > r2 {
                     continue;
                 }
-                let gz = i64::from(stand.site.z) + ddz;
-                if gz < 0 || gz >= i64::from(c.depth) {
+                if c.wrap().z(i64::from(stand.site.z) + ddz).is_none() {
                     continue;
                 }
                 let bx = ox + ddx as f64 * v;
@@ -1184,7 +1272,7 @@ fn bloom_at_hit(
         if ddx > w / 2 {
             ddx -= w;
         }
-        let face_dir = match (ddx, py - y, pz - i64::from(z)) {
+        let face_dir = match (ddx, py - y, c.wrap().dz(i64::from(z), pz)) {
             (-1, 0, 0) => FaceDir::NegX,
             (1, 0, 0) => FaceDir::PosX,
             (0, 0, -1) => FaceDir::NegZ,
@@ -1207,7 +1295,7 @@ fn bloom_at_hit(
         if dx > w / 2 {
             dx -= w;
         }
-        let dz = i64::from(z) - sz;
+        let dz = c.wrap().dz(sz, i64::from(z));
         ((dx * dx + dz * dz) as f64) <= r2
     })
 }
@@ -1234,7 +1322,7 @@ fn entered_face(
     if ddx > w / 2 {
         ddx -= w;
     }
-    let face_dir = match (ddx, py - y, pz - i64::from(z)) {
+    let face_dir = match (ddx, py - y, c.wrap().dz(i64::from(z), pz)) {
         (-1, 0, 0) => FaceDir::NegX,
         (1, 0, 0) => FaceDir::PosX,
         (0, 0, -1) => FaceDir::NegZ,
@@ -1275,6 +1363,78 @@ pub(crate) fn fruit_at_hit(
         .any(|(owner, l)| l.cell == y && owner.stand().and_then(|site| fv.stand_at(site)).is_some_and(|s| s.fruit > 0.0))
 }
 
+/// Walk the open segment to the nearest crown-box point. Coordinates are in the
+/// picker's unwrapped ring image; VoxelView wraps x for the solidity query.
+/// Each step crosses a voxel boundary, so work is O(reach / voxel_m).
+fn fruit_segment_clear(view: &VoxelView<'_>, p: (f64, f64, f64), q: [f64; 3]) -> bool {
+    let v = view.config.voxel_m;
+    let p = [p.0 / v, p.1 / v, p.2 / v];
+    let d = std::array::from_fn::<_, 3, _>(|i| q[i] / v - p[i]);
+    let mut cell = p.map(|a| a.floor() as i64);
+    let step = d.map(|a| {
+        if a > 0.0 {
+            1
+        } else if a < 0.0 {
+            -1
+        } else {
+            0
+        }
+    });
+    let delta = d.map(|a| {
+        if a == 0.0 {
+            f64::INFINITY
+        } else {
+            1.0 / a.abs()
+        }
+    });
+    let mut next = std::array::from_fn::<_, 3, _>(|i| {
+        if step[i] == 0 {
+            f64::INFINITY
+        } else {
+            let boundary = cell[i] + i64::from(step[i] > 0);
+            (boundary as f64 - p[i]) / d[i]
+        }
+    });
+    loop {
+        if cell[1] < 0
+            || cell[1] >= i64::from(view.config.height)
+            || view.config.wrap().z(cell[2]).is_none_or(|z| view.is_solid(cell[0], cell[1] as u32, z))
+        {
+            return false;
+        }
+        let t = next.into_iter().fold(f64::INFINITY, f64::min);
+        // The endpoint's crown voxel is checked separately. Do not enter the
+        // voxel beyond an endpoint on a box face.
+        if t >= 1.0 {
+            return true;
+        }
+        for i in 0..3 {
+            if next[i] == t {
+                cell[i] += step[i];
+                next[i] += delta[i];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fruit_segment_stops_at_intervening_rock_including_across_the_ring() {
+    use cubarium_voxel::{Command, Config, Material, World};
+    let mut world = World::empty(Config { width: 8, height: 8, depth: 8, voxel_m: 1.0, ..Config::default() });
+    // Both endpoints are air. One path crosses x=3; the other crosses the seam at x=0.
+    for (wall, p, q) in [
+        (3, (2.5, 3.5, 3.5), [4.0, 3.5, 3.5]),
+        (0, (7.5, 3.5, 3.5), [9.0, 3.5, 3.5]),
+    ] {
+        assert!(fruit_segment_clear(&world.view(), p, q));
+        world.apply(Command::SetMaterial { x: wall, y: 3, z: 3, material: Material::Rock });
+        assert!(!fruit_segment_clear(&world.view(), p, q));
+        assert!(!fruit_segment_clear(&world.view(), (q[0], q[1], q[2]), [p.0, p.1, p.2]));
+        world.apply(Command::SetMaterial { x: wall, y: 3, z: 3, material: Material::Air });
+    }
+}
+
 /// **The nearest fruit within `reach` of `p`** (F3): a foliage cell of a stand hanging
 /// fruit (any of its foliage layers holding foliage), or a latticevine face in fruit holding
 /// beads and facing `p`. `(the source, its fruit stock)`; a stand wins a tie.
@@ -1289,7 +1449,7 @@ pub(crate) fn fruit_in_reach(
 ) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
-    let ring = f64::from(c.width) * v;
+    let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
     for stand in fv
         .stands
@@ -1298,7 +1458,7 @@ pub(crate) fn fruit_in_reach(
     {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
-        let (dx, dz) = crate::pose::wrapped_delta(p.0, p.2, sx, sz, ring);
+        let (dx, dz) = wrap_m.delta((p.0, p.2), (sx, sz));
         if (dx * dx + dz * dz).sqrt() > reach + 3.0 * v + 1.0 {
             continue;
         }
@@ -1315,14 +1475,27 @@ pub(crate) fn fruit_in_reach(
                     if ((ddx * ddx + ddz * ddz) as f64) > r2 {
                         continue;
                     }
-                    let gz = i64::from(stand.site.z) + ddz;
-                    if gz < 0 || gz >= i64::from(c.depth) {
+                    let Some(gz) = c.wrap().z(i64::from(stand.site.z) + ddz) else {
                         continue;
-                    }
+                    };
                     let bx = ox + ddx as f64 * v;
                     let bz = oz + ddz as f64 * v;
                     let d = box_distance(p, (bx, bx + v), y, (bz, bz + v));
-                    if d <= reach && best.as_ref().is_none_or(|b| d < b.0) {
+                    if d <= reach
+                        && best.as_ref().is_none_or(|b| d < b.0)
+                        && layer.cell >= 0
+                        && layer.cell < i64::from(c.height)
+                        && !view.is_solid(i64::from(stand.site.x) + ddx, layer.cell as u32, gz as u32)
+                        && fruit_segment_clear(
+                            view,
+                            p,
+                            [
+                                p.0.clamp(bx, bx + v),
+                                p.1.clamp(y.0, y.1),
+                                p.2.clamp(bz, bz + v),
+                            ],
+                        )
+                    {
                         best = Some((d, Bloom::Stand(stand.site), stand.fruit));
                     }
                 }
@@ -1381,11 +1554,10 @@ pub(crate) fn cover_overhead(view: &VoxelView<'_>, fv: &FloraView<'_>, shape: Sh
     if roof_over(view, shape, pose.x, pose.z, top0, highest - top0).is_some_and(|(bottom, _)| bottom <= highest) {
         return true;
     }
-    let cz = (pose.z / v).floor();
-    if !(0.0..f64::from(c.depth)).contains(&cz) {
+    let Some(cz) = row_of(c, pose.z) else {
         return false;
-    }
-    crown_layers_at(view, fv, (pose.x / v).floor() as i64, cz as u32).iter().any(|(_, l)| {
+    };
+    crown_layers_at(view, fv, (pose.x / v).floor() as i64, cz).iter().any(|(_, l)| {
         let bottom = l.cell as f64 * v;
         bottom >= top0 - EPS && bottom <= highest
     })
@@ -1400,12 +1572,11 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
     if clear_height(view, a.pose.x, a.pose.z, base, band_max_m) < band_max_m {
         return true;
     }
-    let cz = (a.pose.z / v).floor();
-    if !(0.0..f64::from(view.config.depth)).contains(&cz) {
+    let Some(cz) = row_of(view.config, a.pose.z) else {
         return false;
-    }
+    };
     let head = base + 0.01;
-    crown_layers_at(view, fv, (a.pose.x / v).floor() as i64, cz as u32)
+    crown_layers_at(view, fv, (a.pose.x / v).floor() as i64, cz)
         .iter()
         .any(|(_, l)| l.cell as f64 * v >= head - EPS && l.cell as f64 * v <= base + band_max_m)
 }
@@ -1417,13 +1588,13 @@ pub fn flyer_sheltered(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, ban
 pub(crate) struct OpenAir {
     width: usize,
     height: usize,
-    comp: Vec<u32>,
-    open: u32,
+    cells: usize,
+    open: Vec<u64>,
 }
 
 impl std::fmt::Debug for OpenAir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OpenAir {{ cells: {}, open: {} }}", self.comp.len(), self.open)
+        write!(f, "OpenAir {{ cells: {} }}", self.cells)
     }
 }
 
@@ -1432,6 +1603,7 @@ impl OpenAir {
         let c = view.config;
         let v = c.voxel_m;
         let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
+        let wrap_z = c.topology.wraps_z();
         let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
         let air = |x: usize, y: usize, z: usize| -> bool {
             if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
@@ -1445,48 +1617,78 @@ impl OpenAir {
             let base = y as f64 * v;
             base <= top + band_max_m + EPS && base + EPS >= top + water
         };
-        let mut comp = vec![u32::MAX; w * h * d];
-        let mut sizes: Vec<u64> = Vec::new();
+        let cells = w * h * d;
+        let mut visited = vec![0u64; cells.div_ceil(64)];
         let mut stack = Vec::new();
+        // Keep only membership, not component labels. A second flood from the winning
+        // seed avoids retaining a world-sized list of that component's cells.
+        let mut flood = |seed: usize, bits: &mut [u64], allowed: Option<&[u64]>| {
+            bits[seed / 64] |= 1 << (seed % 64);
+            stack.push(seed);
+            let mut n = 0usize;
+            while let Some(k) = stack.pop() {
+                n += 1;
+                let (x, y, z) = (k % w, k / w % h, k / w / h);
+                let mut visit = |a: usize, b: usize, cc: usize| {
+                    let k = idx(a, b, cc);
+                    let mask = 1 << (k % 64);
+                    if bits[k / 64] & mask == 0
+                        && allowed.map_or_else(|| air(a, b, cc), |air| air[k / 64] & mask != 0)
+                    {
+                        bits[k / 64] |= mask;
+                        stack.push(k);
+                    }
+                };
+                visit((x + 1) % w, y, z);
+                visit((x + w - 1) % w, y, z);
+                if y + 1 < h {
+                    visit(x, y + 1, z);
+                }
+                if y > 0 {
+                    visit(x, y - 1, z);
+                }
+                // z's neighbours: across a torus's seam, none past a ring's walls.
+                if z + 1 < d {
+                    visit(x, y, z + 1);
+                } else if wrap_z {
+                    visit(x, y, 0);
+                }
+                if z > 0 {
+                    visit(x, y, z - 1);
+                } else if wrap_z {
+                    visit(x, y, d - 1);
+                }
+            }
+            n
+        };
+        let mut largest = 0;
+        let mut seed = None;
         for z in 0..d {
             for y in 0..h {
                 for x in 0..w {
-                    if comp[idx(x, y, z)] != u32::MAX || !air(x, y, z) {
+                    let k = idx(x, y, z);
+                    if visited[k / 64] & (1 << (k % 64)) != 0 || !air(x, y, z) {
                         continue;
                     }
-                    let id = sizes.len() as u32;
-                    comp[idx(x, y, z)] = id;
-                    stack.push((x, y, z));
-                    let mut n = 0u64;
-                    while let Some((x, y, z)) = stack.pop() {
-                        n += 1;
-                        let mut visit = |a: usize, b: usize, cc: usize, stack: &mut Vec<(usize, usize, usize)>| {
-                            if comp[idx(a, b, cc)] == u32::MAX && air(a, b, cc) {
-                                comp[idx(a, b, cc)] = id;
-                                stack.push((a, b, cc));
-                            }
-                        };
-                        visit((x + 1) % w, y, z, &mut stack);
-                        visit((x + w - 1) % w, y, z, &mut stack);
-                        if y + 1 < h {
-                            visit(x, y + 1, z, &mut stack);
-                        }
-                        if y > 0 {
-                            visit(x, y - 1, z, &mut stack);
-                        }
-                        if z + 1 < d {
-                            visit(x, y, z + 1, &mut stack);
-                        }
-                        if z > 0 {
-                            visit(x, y, z - 1, &mut stack);
-                        }
+                    let n = flood(k, &mut visited, None);
+                    // max_by_key selected the last component when sizes tied.
+                    if n >= largest {
+                        largest = n;
+                        seed = Some(k);
                     }
-                    sizes.push(n);
                 }
             }
         }
-        let open = (0..sizes.len()).max_by_key(|&k| sizes[k]).map_or(u32::MAX, |k| k as u32);
-        OpenAir { width: w, height: h, comp, open }
+        let mut open = vec![0u64; visited.len()];
+        if let Some(seed) = seed {
+            flood(seed, &mut open, Some(&visited));
+        }
+        OpenAir {
+            width: w,
+            height: h,
+            cells,
+            open,
+        }
     }
 
     /// Whether the air cell over support face `site` is in the open air.
@@ -1497,11 +1699,196 @@ impl OpenAir {
     /// Whether the air cell `(x, y, z)` is part of the open air.
     pub(crate) fn cell_is_open(&self, x: u32, y: u32, z: u32) -> bool {
         let y = y as usize;
-        if y >= self.height || self.open == u32::MAX {
+        if y >= self.height {
             return false;
         }
         let k = (z as usize * self.height + y) * self.width + x as usize;
-        self.comp.get(k).is_some_and(|&c| c == self.open)
+        k < self.cells && self.open[k / 64] & (1 << (k % 64)) != 0
     }
 }
 
+crate::memory::owner!(OpenAir { vectors [open] maps [] fields [] });
+
+#[cfg(test)]
+mod open_air_bits_tests {
+    use super::*;
+    struct DenseOpenAir {
+        width: usize,
+        height: usize,
+        comp: Vec<u32>,
+        open: u32,
+    }
+
+    impl std::fmt::Debug for DenseOpenAir {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "DenseOpenAir {{ cells: {}, open: {} }}",
+                self.comp.len(),
+                self.open
+            )
+        }
+    }
+
+    impl DenseOpenAir {
+        fn build(view: &VoxelView<'_>, band_max_m: f64) -> DenseOpenAir {
+            let c = view.config;
+            let v = c.voxel_m;
+            let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
+            let wrap_z = c.topology.wraps_z();
+            let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
+            let air = |x: usize, y: usize, z: usize| -> bool {
+                if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
+                    return false;
+                }
+                let Some(s) = view.highest_support_in(x as i64, z as u32, 0, (y - 1) as u32) else {
+                    return false;
+                };
+                let top = surface_m(s, v);
+                let water = view.standing_depth_m(x as i64, s, z as u32);
+                let base = y as f64 * v;
+                base <= top + band_max_m + EPS && base + EPS >= top + water
+            };
+            let mut comp = vec![u32::MAX; w * h * d];
+            let mut sizes: Vec<u64> = Vec::new();
+            let mut stack = Vec::new();
+            for z in 0..d {
+                for y in 0..h {
+                    for x in 0..w {
+                        if comp[idx(x, y, z)] != u32::MAX || !air(x, y, z) {
+                            continue;
+                        }
+                        let id = sizes.len() as u32;
+                        comp[idx(x, y, z)] = id;
+                        stack.push((x, y, z));
+                        let mut n = 0u64;
+                        while let Some((x, y, z)) = stack.pop() {
+                            n += 1;
+                            let mut visit = |a: usize, b: usize, cc: usize, stack: &mut Vec<(usize, usize, usize)>| {
+                            if comp[idx(a, b, cc)] == u32::MAX && air(a, b, cc) {
+                                comp[idx(a, b, cc)] = id;
+                                stack.push((a, b, cc));
+                            }
+                        };
+                            visit((x + 1) % w, y, z, &mut stack);
+                            visit((x + w - 1) % w, y, z, &mut stack);
+                            if y + 1 < h {
+                                visit(x, y + 1, z, &mut stack);
+                            }
+                            if y > 0 {
+                                visit(x, y - 1, z, &mut stack);
+                            }
+                            if z + 1 < d {
+                                visit(x, y, z + 1, &mut stack);
+                            } else if wrap_z {
+                                visit(x, y, 0, &mut stack);
+                            }
+                            if z > 0 {
+                                visit(x, y, z - 1, &mut stack);
+                            } else if wrap_z {
+                                visit(x, y, d - 1, &mut stack);
+                            }
+                        }
+                        sizes.push(n);
+                    }
+                }
+            }
+            let open = (0..sizes.len())
+                .max_by_key(|&k| sizes[k])
+                .map_or(u32::MAX, |k| k as u32);
+            DenseOpenAir {
+                width: w,
+                height: h,
+                comp,
+                open,
+            }
+        }
+
+        /// Whether the air cell over support face `site` is in the open air.
+        fn over_face_is_open(&self, site: Site) -> bool {
+            self.cell_is_open(site.x, site.y + 1, site.z)
+        }
+
+        /// Whether the air cell `(x, y, z)` is part of the open air.
+        fn cell_is_open(&self, x: u32, y: u32, z: u32) -> bool {
+            let y = y as usize;
+            if y >= self.height || self.open == u32::MAX {
+                return false;
+            }
+            let k = (z as usize * self.height + y) * self.width + x as usize;
+            self.comp.get(k).is_some_and(|&c| c == self.open)
+        }
+    }
+
+    fn parity(world: &cubarium_voxel::World) {
+        let view = world.view();
+        for band in [0.0, 0.25, 0.75, 4.0] {
+            let dense = DenseOpenAir::build(&view, band);
+            let bits = OpenAir::build(&view, band);
+            for z in 0..=view.config.depth {
+                for y in 0..=view.config.height {
+                    for x in 0..view.config.width {
+                        assert_eq!(
+                            bits.cell_is_open(x, y, z),
+                            dense.cell_is_open(x, y, z),
+                            "cell ({x},{y},{z}), band {band}"
+                        );
+                        let site = Site { x, y, z };
+                        assert_eq!(bits.over_face_is_open(site), dense.over_face_is_open(site));
+                    }
+                }
+            }
+            assert_eq!(bits.open.len(), bits.cells.div_ceil(64));
+        }
+    }
+
+    #[test]
+    fn open_air_bits_match_dense_caves_overhangs_seam_edges_and_digs() {
+        use cubarium_voxel::{Command, Config, Material, World};
+        let mut world = World::empty(Config {
+            width: 9,
+            height: 8,
+            depth: 5,
+            voxel_m: 0.25,
+            ..Config::default()
+        });
+        parity(&world); // no supported air
+        for z in 0..5 {
+            for y in 1..8 {
+                for x in 0..9 {
+                    // Floor, roof, and walls: isolated rooms, an overhang, a room
+                    // connected only through the x seam, and bounded z edges.
+                    if y == 1 || y == 5 || x == 2 || x == 6 || z == 2 {
+                        world.apply(Command::SetMaterial {
+                            x,
+                            y,
+                            z,
+                            material: Material::Rock,
+                        });
+                    }
+                }
+            }
+        }
+        parity(&world); // equal-sized enclosed rooms also exercise ties
+        world.apply(Command::AddWater {
+            x: 0,
+            y: 2,
+            z: 0,
+            volume_m3: 0.25f64.powi(3),
+        });
+        parity(&world);
+        for (x, y, z) in [(2, 3, 0), (6, 3, 4), (0, 5, 0), (8, 5, 4), (4, 3, 2)] {
+            world.apply(Command::SetMaterial {
+                x,
+                y,
+                z,
+                material: Material::Air,
+            });
+            parity(&world);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "wrap_flight_tests.rs"]
+mod wrap_flight_tests;

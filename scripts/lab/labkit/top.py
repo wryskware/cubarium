@@ -10,7 +10,7 @@ import sys
 import time
 
 from .hosts import Host, Inventory, group_label, lane
-from .preempt import frozen_info
+from .preempt import frozen_info, paused_info
 from .store import Store, TERMINAL
 from .stops import rule_labels
 
@@ -199,7 +199,7 @@ class Dashboard:
         for name, host in hosts.items():
             probe = self.store.kv_get(f'host:{name}', {})
             mine = [t for t in tasks if t['state'] == 'running' and t['host'] == name]
-            running = [json.loads(t['spec']) for t in mine if not frozen_info(t)]  # frozen: memory only
+            running = [json.loads(t['spec']) for t in mine if not frozen_info(t)]  # frozen/paused: memory only
             used = sum(t.get('threads', 1) for t in running)
             build, quick = (sum(t.get('threads', 1) for t in running if lane(t) == which)
                             for which in ('build', 'quick'))
@@ -244,8 +244,13 @@ class Dashboard:
                 if row['state'] == 'running':
                     label = self.task(job, row, now).label()
                     location = f"{row['host']}:{group_label(row['grp'])}"
-                    prefix = f"  {location} {row['name']}" + (" FROZEN" if frozen_info(row) else "")
+                    prefix = f"  {location} {row['name']}" + (" PAUSED" if paused_info(row) else
+                                                               " FROZEN" if frozen_info(row) else "")
                     lines.append(f'{prefix[:max(10, width - len(label) - 1)]} {label}')
+                spec = json.loads(row['spec'])
+                if spec.get('meta', {}).get('timing_for') and row['state'] in ('pending', 'running'):
+                    lines.append(f"    timing phase {row['state']}; exclusive; {spec['timeout_h'] * 60:g} min cap"
+                                 + (f"; {row['reason']}" if row['reason'] else ''))
         incoming = self.paths.state / 'incoming'
         for spec in sorted(incoming.glob('*.json')):
             lines.append(f'{spec.stem} spooled (waiting for labd) progress ? ETA ?')

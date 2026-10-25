@@ -16,8 +16,8 @@
 
 use core::marker::PhantomData;
 use core::ops::Range;
-use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
 use super::column::{self, Cells, Ground, Rows, Sets, Store, Table, Words};
 use super::sleep::SleepPass;
@@ -97,15 +97,30 @@ struct Scratch {
     /// The parallel driver's columns that proposed this substep, per chunk.
     #[cfg_attr(not(feature = "par"), allow(dead_code))]
     gave: Vec<Vec<u32>>,
-    /// The parallel driver's columns proposed into this substep.
-    #[cfg_attr(not(feature = "par"), allow(dead_code))]
-    took: Vec<u8>,
     /// Set when the buffers are (re)made: the next exchange computes every wet column's heads,
     /// since a sleeper's are only kept, never recomputed, while it sleeps.
     fresh: bool,
 }
 
 impl Scratch {
+    /// Each per-cell and per-column buffer's address range, `(name, start, bytes)`: for a
+    /// resident-page reading; addresses as numbers, never dereferenced.
+    fn spans(&self) -> [(&'static str, usize, usize); 8] {
+        fn s<T>(name: &'static str, v: &Vec<T>) -> (&'static str, usize, usize) {
+            (name, v.as_ptr() as usize, v.capacity() * core::mem::size_of::<T>())
+        }
+        [
+            s("head", &self.head),
+            s("drive0", &self.drive[0]),
+            s("drive1", &self.drive[1]),
+            s("proposed", &self.proposed),
+            s("delta", &self.delta),
+            s("full", &self.full),
+            s("confined", &self.confined),
+            s("touched", &self.touched),
+        ]
+    }
+
     /// Bytes of buffer held (capacity).
     fn bytes(&self) -> usize {
         16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
@@ -150,6 +165,11 @@ impl Serial {
     /// Bytes of working buffer this driver holds (capacity).
     pub fn scratch_bytes(&self) -> usize {
         self.sc.bytes()
+    }
+
+    /// Each dense buffer's `(name, start, bytes)`, for a resident-page reading.
+    pub fn scratch_spans(&self) -> [(&'static str, usize, usize); 8] {
+        self.sc.spans()
     }
 }
 
@@ -235,14 +255,15 @@ fn serial_exchange<L: Layout>(
         let fm = &mut full[col * words..(col + 1) * words];
         let cm = &mut confined[col * words..(col + 1) * words];
         if w.iter().all(|&m| m == 0) {
-            fm.fill(0);
-            cm.fill(0);
+            clear_words(fm);
+            clear_words(cm);
             continue;
         }
         if !(fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
             continue;
         }
         let [d0, d1] = drive;
+        // These per-cell outputs are cheaper to store than to load and compare first.
         column_heads_words(grid, layout, col, w, fm, free, |i, h| {
             head[i] = h;
             d0[i] = h;
@@ -267,7 +288,7 @@ fn serial_exchange<L: Layout>(
             for col in 0..plane {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
-                        dst[i] = h
+                        dst[i] = h;
                     });
                 }
             }
@@ -339,8 +360,11 @@ fn serial_exchange<L: Layout>(
         }
         for k in 0..words {
             let at = col * words + k;
-            let mut rows = if ran { wet[at] | touched[at] } else { touched[at] };
-            touched[at] = 0;
+            let t = touched[at];
+            let mut rows = if ran { wet[at] | t } else { t };
+            if t != 0 {
+                touched[at] = 0;
+            }
             let word = &mut wet[at];
             while rows != 0 {
                 let bit = rows.trailing_zeros() as usize;
@@ -348,8 +372,8 @@ fn serial_exchange<L: Layout>(
                 rows &= rows - 1;
                 let i = y * plane + col;
                 let d = delta[i];
-                delta[i] = 0.0;
-                proposed[i] = 0.0;
+                zero(&mut delta[i]);
+                zero(&mut proposed[i]);
                 if d != 0.0 {
                     let old = free[i];
                     let new = commit(old, d);
@@ -360,6 +384,50 @@ fn serial_exchange<L: Layout>(
         }
     }
     count
+}
+
+/// Zero a column's scratch mask words, writing only the words that are not zero already.
+/// Every dry column passes through here each substep and almost all of its words are zero:
+/// a store would dirty their cache lines (on a tall world, twice the bytes per column) for
+/// nothing, and the memory traffic was most of what a taller world's air cost the exchange
+/// (WATER-AIR-SKIP). The words end exactly as a fill would leave them.
+#[inline(always)]
+fn clear_words(words: &mut [u128]) {
+    for m in words {
+        if *m != 0 {
+            *m = 0;
+        }
+    }
+}
+
+/// Zero one per-cell scratch value, storing only when its bits are not already `+0.0`: the
+/// value ends exactly as `*v = 0.0` leaves it, without dirtying a clean line.
+#[inline(always)]
+fn zero(v: &mut f64) {
+    if v.to_bits() != 0 {
+        *v = 0.0;
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u32(a: &AtomicU32, v: u32) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u16(a: &AtomicU16, v: u16) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
+}
+
+#[inline(always)]
+pub(super) fn put_u8(a: &AtomicU8, v: u8) {
+    if a.load(Relaxed) != v {
+        a.store(v, Relaxed);
+    }
 }
 
 /// Whether sleeper `col` is **looked at** this substep: beside an awake wet column (the heads
@@ -463,6 +531,22 @@ impl<'a> F64s<'a> {
     #[inline(always)]
     pub(super) fn store(&self, i: usize, v: f64) {
         self.0[i].store(v.to_bits(), Relaxed)
+    }
+    /// Entry `i` set to `v`, stored only when its bits are not already `v.to_bits()`.
+    #[inline(always)]
+    pub(super) fn put(&self, i: usize, v: f64) {
+        let b = v.to_bits();
+        if self.0[i].load(Relaxed) != b {
+            self.0[i].store(b, Relaxed);
+        }
+    }
+    /// Entry `i` set to `+0.0`, stored only when it is not already (see [`zero`]).
+    #[cfg_attr(not(feature = "par"), allow(dead_code))]
+    #[inline(always)]
+    pub(super) fn clear(&self, i: usize) {
+        if self.0[i].load(Relaxed) != 0 {
+            self.0[i].store(0, Relaxed)
+        }
     }
 }
 
@@ -1222,15 +1306,15 @@ pub use par::{Parallel, pool};
 
 #[cfg(feature = "par")]
 mod par {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
     use super::{
         ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
-        SleepPass, Stride, awake, column_credits_words, column_drive_pass, column_edges,
-        column_heads_words, commit, flip_wet, looked, moved, on,
+        SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
+        column_edges, column_heads_words, commit, flip_wet, looked, moved, on,
     };
 
     /// The process's water pool of `threads` workers: built on the first call for that
@@ -1290,6 +1374,11 @@ mod par {
         /// Bytes of working buffer this driver holds (capacity); the pool is shared.
         pub fn scratch_bytes(&self) -> usize {
             self.sc.bytes()
+        }
+
+        /// Each dense buffer's `(name, start, bytes)`, for a resident-page reading.
+        pub fn scratch_spans(&self) -> [(&'static str, usize, usize); 8] {
+            self.sc.spans()
         }
     }
 
@@ -1351,7 +1440,6 @@ mod par {
             delta,
             edges,
             gave: gave_lists,
-            took: took_buf,
             confined,
             ..
         } = sc;
@@ -1370,10 +1458,11 @@ mod par {
                     .for_each(|(col, (fm, cm))| {
                         let w = layout.column(wet, col);
                         if w.iter().all(|&m| m == 0) {
-                            fm.fill(0);
-                            cm.fill(0);
+                            clear_words(fm);
+                            clear_words(cm);
                         } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
                             // Otherwise a wet column keeps what it had (as Serial).
+                            // Store each visited cell directly; comparing adds three loads.
                             column_heads_words(grid, layout, col, w, fm, free, |i, v| {
                                 h.store(i, v);
                                 d0.store(i, v);
@@ -1401,7 +1490,7 @@ mod par {
                         .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
                         .map(|col| {
                             column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.store(i, v)
+                                dst.store(i, v);
                             })
                         })
                         .reduce(|| false, |a, b| a | b);
@@ -1493,33 +1582,41 @@ mod par {
             }
             // D: commit, keeping each chunk's wet words and counting its flips.
             let (fr, d, pr) = (F64s::new(free), F64s::new(delta), F64s::new(proposed));
-            let woke: Option<&[u8]> = out.as_ref().map(|(w, _, _)| &**w);
-            took_buf.resize(plane, 0);
+            let (woke, took) = match out.as_mut() {
+                Some((w, _, t)) => (Some(&**w), Some(&*AtomicU8::from_mut_slice(*t))),
+                None => (None, None),
+            };
             let counts: Vec<isize> = touched
                 .par_chunks_mut(grain * words)
                 .zip(wet.par_chunks_mut(grain * words))
-                .zip(took_buf.par_chunks_mut(grain))
                 .enumerate()
-                .map(|(c, ((tch, wt), tk))| {
+                .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
-                    for (j, t) in tch.chunks(words).enumerate() {
-                        tk[j] = u8::from(t.iter().any(|&m| m != 0));
+                    if let Some(tk) = took {
+                        for (j, t) in tch.chunks(words).enumerate() {
+                            tk[c * grain + j].store(u8::from(t.iter().any(|&m| m != 0)), Ordering::Relaxed);
+                        }
                     }
                     for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
                         let col = c * grain + k / words;
                         // A sleeper that did not run has no debits: only the rows proposed
                         // into change (as Serial).
                         let ran = awake(asleep, col) || woke.is_some_and(|w| w[col] != 0);
-                        let mut rows = if ran { *word | *t } else { *t };
-                        *t = 0;
+                        let tv = *t;
+                        if tv != 0 {
+                            *t = 0;
+                        }
+                        let mut rows = if ran { *word | tv } else { tv };
                         while rows != 0 {
                             let bit = rows.trailing_zeros() as usize;
                             let y = (k % words) * MASK_ROWS + bit;
                             rows &= rows - 1;
                             let i = y * plane + col;
                             let dv = d.load(i);
-                            d.store(i, 0.0);
-                            pr.store(i, 0.0);
+                            if dv.to_bits() != 0 {
+                                d.store(i, 0.0);
+                            }
+                            pr.clear(i);
                             if dv != 0.0 {
                                 let old = fr.load(i);
                                 let new = commit(old, dv);
@@ -1531,9 +1628,6 @@ mod par {
                     count
                 })
                 .collect();
-            if let Some((_, _, took)) = out.as_mut() {
-                took.copy_from_slice(took_buf);
-            }
             counts.into_iter().sum()
         })
     }

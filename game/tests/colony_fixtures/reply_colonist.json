@@ -1,0 +1,36 @@
+{
+  "colonist": {
+    "id": 9001,
+    "job": "haul",
+    "phase": "deliver",
+    "blocked": null,
+    "carry": {
+      "id": 61,
+      "item": "wood",
+      "items": 1.5
+    },
+    "hunger": 0.25,
+    "rest": 0.0,
+    "fear": 0.0,
+    "at": [
+      17.5,
+      5.25,
+      12.0
+    ],
+    "interrupted": null,
+    "refused": [
+      {
+        "designation": 59,
+        "by": 9001,
+        "why": "danger",
+        "since": 71900,
+        "last": 72010
+      }
+    ]
+  },
+  "designation": null,
+  "target": "item 61",
+  "dest": "store 12",
+  "op": null,
+  "progress": 0.0
+}

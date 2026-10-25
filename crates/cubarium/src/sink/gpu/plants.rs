@@ -109,6 +109,21 @@ pub(super) struct PlantTracker {
     /// ([`PlantTracker::take_held`]): a leaving cell's texel stays in the volume while it
     /// shrinks, so the light it casts (the AO crease, the sun's shadow) fades with it.
     held: Vec<u32>,
+    /// FINE-VOXEL trial: a species whose cells the list leaves out (the trial draws its own
+    /// models of it); its texels stay in the volume, so it still shades and casts.
+    hide: Option<cubarium_voxel_flora::Species>,
+}
+
+/// FINE-VOXEL trial: one plant of the plant pass's list this tick ([`PlantTracker::slots`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlantSlot {
+    pub stand: u64,
+    pub species: cubarium_voxel_flora::Species,
+    /// Its index in the list's plants (the pass's `tips`).
+    pub plant: u32,
+    /// Its root cell (the stand's drawn site, one up), and its highest cell over the root.
+    pub root: [i64; 3],
+    pub top: i64,
 }
 
 fn bit(bits: &[u64], i: u32) -> bool {
@@ -152,7 +167,26 @@ impl PlantTracker {
             cache_valid: false,
             scratch: Vec::new(),
             held: Vec::new(),
+            hide: None,
         }
+    }
+
+    /// FINE-VOXEL trial: leave `species`' cells out of the list (`None`: draw every one).
+    pub(super) fn set_hidden(&mut self, species: Option<cubarium_voxel_flora::Species>) {
+        if self.hide != species {
+            self.hide = species;
+            self.cache_valid = false;
+        }
+    }
+
+    /// FINE-VOXEL trial: this tick's plants, as the next list numbers them.
+    pub(super) fn slots(&self) -> Vec<PlantSlot> {
+        self.plants
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(k, p)| PlantSlot { stand: p.stand, species: p.species, plant: k as u32, root: p.root, top: p.top })
+            .collect()
     }
 
     /// A leaving cell's texel as it was stamped and the style it holds, while it shrinks:
@@ -530,6 +564,9 @@ impl PlantTracker {
         let grow = self.grow_s();
         let mut settled_at = f64::NEG_INFINITY;
         for c in &self.cur {
+            if self.hide.is_some() && c.plant != 0 && Some(self.plants[c.plant as usize].species) == self.hide {
+                continue;
+            }
             let time = match self.changes.get(&c.index) {
                 Some(ch) if !ch.dying => {
                     settled_at = settled_at.max(ch.time + grow);
@@ -876,7 +913,9 @@ mod tests {
                 parcel: 0.0,
             };
             let cell = FieldCell { site: Site { x: 12, y: 0, z: 4 }, faces: 1, stocks: vec![stock] };
-            serde_json::from_value(serde_json::json!({ "cells": [cell] })).expect("a field")
+            // The field's cells are saved compact (SAVE-FORMAT): built as their bytes.
+            let cells = cubarium_voxel::statecodec::compact::encode(&vec![cell]);
+            serde_json::from_value(serde_json::json!({ "cells": cells })).expect("a field")
         };
         let mut stands = Stands::empty(c.width, c.height, c.depth);
         stands.track_owners();
@@ -917,5 +956,37 @@ mod tests {
         assert!(leaving.iter().all(|&(at, dying)| dying && at >= t1), "every cell leaves, from the tick on");
         assert!(leaving.iter().all(|&(at, _)| scale(t1, at, true) == 1.0), "all of it still shown at the tick");
         assert!(leaving.iter().all(|&(at, _)| scale(t1 + FADE + 1e-3, at, true) == 0.0), "gone after the fade");
+    }
+}
+
+// Retained CPU allocations; inline fields belong to their enclosing container.
+impl cubarium_voxel::memory::HeapBytes for PlantTracker {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(path, "cur"), &self.cur);
+        r.vec(&child(path, "prev"), &self.prev);
+        r.vec(&child(path, "now_bits"), &self.now_bits);
+        r.vec(&child(path, "was_bits"), &self.was_bits);
+        r.vec(&child(path, "plants"), &self.plants);
+        r.vec(&child(path, "slot_of"), &self.slot_of);
+        r.vec(&child(path, "scratch"), &self.scratch);
+        r.vec(&child(path, "held"), &self.held);
+        crate::memory::map(
+            r,
+            &child(path, "by_stand.payload_lower_bound"),
+            &self.by_stand,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "prev_plants.payload_lower_bound"),
+            &self.prev_plants,
+        );
+        crate::memory::map(
+            r,
+            &child(path, "changes.payload_lower_bound"),
+            &self.changes,
+        );
+        r.vec(&child(path, "cache.cells"), &self.cache.cells);
+        r.vec(&child(path, "cache.plants"), &self.cache.plants);
     }
 }

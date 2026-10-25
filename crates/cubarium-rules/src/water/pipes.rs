@@ -68,9 +68,9 @@
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU8, AtomicU32};
 
-use super::host::{Exec, F64s};
+use super::host::{Exec, F64s, put_u8, put_u32};
 use super::sleep::SleepPass;
-use super::{Grid, MASK_ROWS, has_row, is_full};
+use super::{Grid, MASK_ROWS, NONE, has_row, is_full};
 use crate::math;
 
 /// Standard gravity, m/s². A physical constant, not a knob.
@@ -112,6 +112,18 @@ pub struct PipeParams {
     /// [`PipeParams::deadband`]) whose discharge has decayed to no more than this stops
     /// exactly.
     pub q_stop: f64,
+    /// **Still water** (LAKE-SLEEP), cells of head: with sleeping columns, a face whose
+    /// surfaces differ by no more than this and whose flow is no faster than
+    /// [`PipeParams::still_speed`] is still. Water crossing a still face moves as always but
+    /// marks nothing for the sleep rule: it keeps no column awake and wakes no sleeper. Both
+    /// zero: every face that moves water marks, as before.
+    pub still_head: f64,
+    /// Metres per second, depth-averaged (`|q| / h`): the fastest a still face carries water.
+    pub still_speed: f64,
+    /// How many times the still thresholds a face must pass to wake a sleeper (at least 1):
+    /// the hysteresis that keeps a column on the edge of still from sleeping and waking every
+    /// few substeps.
+    pub still_wake: f64,
 }
 
 /// One side of a face, as the scan saw it.
@@ -183,6 +195,36 @@ pub fn face(q_old: f64, q_line: f64, a: Side, b: Side, dt: f64, p: &PipeParams) 
     (q.clamp(-most, most), h)
 }
 
+/// **A face's steady discharge** per metre of face, m²/s: what [`face`] carries in a steady,
+/// uniform flow, where the face carries what the faces in line with it do (`q_old = q_line =
+/// q`) and a step leaves it as it was. `h` is the **conducting** depth, m (the flow depth over
+/// the retention the water runs off), `s` the surface's fall over the run (dimensionless:
+/// cells of head over cells of run) and `n` the bed's Manning roughness. Putting `q' = q` into
+/// the face's update, `dt` cancels and
+///
+/// ```text
+/// q (g n² q / h^(7/3) + d) = g h s,    d the face's damping at that depth,
+/// ```
+///
+/// whose positive root this returns: Manning's `h^(5/3) √s / n` where `d` is zero, less where
+/// the water is deep enough to be damped. It keeps the face's other rules: nothing over a
+/// film no deeper than the held one or a slope within the deadband, and the Froude cap. The
+/// step count and substeps do not enter it, so it is what a channel carries at any fidelity.
+pub fn steady(h: f64, s: f64, n: f64, p: &PipeParams) -> f64 {
+    if !(h > p.hold.max(0.0) * p.voxel_m) || !(s > p.deadband) {
+        return 0.0;
+    }
+    let damp = if p.damping_depth > 0.0 { p.damping * (h / p.damping_depth).min(1.0) } else { p.damping };
+    let friction = GRAVITY * n * n / (h * h * math::cbrt(h));
+    let drive = GRAVITY * h * s;
+    // The quadratic's positive root, written so neither term vanishing divides by zero.
+    let mut q = 2.0 * drive / (damp + math::sqrt(damp * damp + 4.0 * friction * drive));
+    if p.froude_max > 0.0 {
+        q = q.min(p.froude_max * h * math::sqrt(GRAVITY * h));
+    }
+    q
+}
+
 /// **A column's supported stack**: the row of its surface cell (the first row at or above
 /// `bed` that is not full; `height` when the run is full to the ceiling) and its surface,
 /// cells. `None` for a column with no sky-open run (`bed >= height`). `wet` is the column's
@@ -211,7 +253,7 @@ pub fn stack(grid: Grid, col: usize, bed: u32, wet: &[u128], free: &[f64]) -> Op
 /// the wet set's per-column mask words (`grid.mask_words()` each, kept in step), the soil
 /// rows (empty: every floor rock), each column's sky-open floor (`height`: none), and the
 /// faces' discharges, m²/s, per column: `qx` to the `+x` neighbour (wrapping), `qz` to the
-/// `+z` one (zero at the last row).
+/// `+z` one (zero at a ring's last row; on a torus the last row's is the seam face to row 0).
 pub struct Surface<'a> {
     pub grid: Grid,
     pub free: &'a mut [f64],
@@ -234,6 +276,10 @@ pub struct PipeScratch {
     lam: Vec<f64>,
     nx: Vec<f64>,
     nz: Vec<f64>,
+    /// Per column, its two owned faces this step: nonzero when the face stirs (it is not still,
+    /// [`PipeParams::still_head`]).
+    sx: Vec<u8>,
+    sz: Vec<u8>,
 }
 
 impl PipeScratch {
@@ -248,6 +294,8 @@ impl PipeScratch {
                 lam: vec![1.0; plane],
                 nx: vec![0.0; plane],
                 nz: vec![0.0; plane],
+                sx: vec![0; plane],
+                sz: vec![0; plane],
             };
         }
     }
@@ -258,6 +306,8 @@ impl PipeScratch {
             + 4 * self.top.len()
             + self.mat.len()
             + self.on.len()
+            + self.sx.len()
+            + self.sz.len()
     }
 }
 
@@ -338,7 +388,7 @@ pub fn step(
         if k > 0 {
             scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
         }
-        let fast = faces(exec, grid, sky, &*qx, &*qz, sc, p, sub);
+        let fast = faces(exec, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
         rep.speed = rep.speed.max(fast);
         limit(exec, grid, sc, p, sub);
         apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep);
@@ -346,9 +396,18 @@ pub fn step(
     rep
 }
 
-/// **Scan**: every column's supported surface, its water over retention, its floor's
-/// material, and whether it takes part this step (it holds supported water or has a face
-/// flowing, and is awake or looked at). Returns the deepest active column's depth, cells.
+/// Whether column `c`'s sky-open floor `b` rests on a soil cell (`1`) or rock (`0`).
+#[inline(always)]
+fn floor_mat(soil: &[u128], words: usize, c: usize, b: u32) -> u8 {
+    u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1))
+}
+
+/// **Scan**: every active column's supported surface, its water over retention, its floor's
+/// material, and whether each column takes part this step (it holds supported water or has a
+/// face flowing, and is awake or looked at). Only active columns (`on == 1`) write their
+/// surface, available depth and material: an inactive sky-open column (`on == 0`) is dry at
+/// `sky[c]`, so its scratch lines and `soil` mask words stay untouched unless it takes part
+/// (PIPES-SCAN). Returns the deepest active column's depth, cells.
 #[allow(clippy::too_many_arguments)]
 fn scan(
     exec: &Exec<'_>,
@@ -372,24 +431,37 @@ fn scan(
     let parts = exec.columns(plane, |cols| {
         let mut deepest = 0.0f64;
         for c in cols {
+            // A **dormant** sleeper (asleep, and the exchange does not look at it) takes no
+            // part and no face of it is computed (`DORMANT`): its water is a fixed point of its
+            // faces, or shared by its pool (LAKE-SLEEP), so its stack is not even read.
+            if sleep.is_some_and(|sp| sp.asleep[c] != 0 && sp.heads[c] == 0) {
+                put_u8(&on[c], DORMANT);
+                continue;
+            }
             let b = sky[c];
             let Some((t, e)) = stack(grid, c, b, &wet[c * words..(c + 1) * words], free) else {
-                on[c].store(0, Relaxed);
+                put_u8(&on[c], 0);
                 continue;
             };
-            let m = u8::from(b > 0 && !soil.is_empty() && has_row(&soil[c * words..(c + 1) * words], b as usize - 1));
             let depth = e - b as f64;
-            let z = c / width;
             let (_, w) = east_west(width, c);
-            let live = depth > 0.0 || qx[c] != 0.0 || qx[w] != 0.0 || qz[c] != 0.0 || (z > 0 && qz[c - width] != 0.0);
-            let allowed = sleep.is_none_or(|sp| sp.asleep[c] == 0 || sp.heads[c] != 0);
-            let active = live && allowed;
-            eta.store(c, e);
-            avail.store(c, (depth - p.retain[m as usize]).max(0.0));
-            top[c].store(t, Relaxed);
-            mat[c].store(m, Relaxed);
-            on[c].store(u8::from(active), Relaxed);
-            if active && depth > deepest {
+            let s = grid.south(c);
+            let active = depth > 0.0
+                || qx[c] != 0.0
+                || qx[w] != 0.0
+                || qz[c] != 0.0
+                || (s != NONE && qz[s] != 0.0);
+            if !active {
+                put_u8(&on[c], 0);
+                continue;
+            }
+            let m = floor_mat(soil, words, c, b);
+            eta.put(c, e);
+            avail.put(c, (depth - p.retain[m as usize]).max(0.0));
+            put_u32(&top[c], t);
+            put_u8(&mat[c], m);
+            put_u8(&on[c], 1);
+            if depth > deepest {
                 deepest = depth;
             }
         }
@@ -404,54 +476,89 @@ fn scan(
 fn faces(
     exec: &Exec<'_>,
     grid: Grid,
+    soil: &[u128],
     sky: &[u32],
     qx: &[f64],
     qz: &[f64],
     sc: &mut PipeScratch,
     p: &PipeParams,
     dt: f64,
+    stir: bool,
 ) -> f64 {
-    let (plane, width, depth, height) = (grid.plane(), grid.width, grid.depth, grid.height as u32);
+    let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height as u32);
     let PipeScratch {
-        eta, mat, on, nx, nz, ..
+        eta, mat, on, nx, nz, sx, sz, ..
     } = sc;
     let (eta, mat, on): (&[f64], &[u8], &[u8]) = (eta, mat, on);
     let nx = F64s::new(nx);
     let nz = F64s::new(nz);
-    let side = |c: usize| Side {
-        bed: sky[c],
-        eta: eta[c],
-        mat: mat[c],
+    let sx: &[AtomicU8] = AtomicU8::from_mut_slice(sx);
+    let sz: &[AtomicU8] = AtomicU8::from_mut_slice(sz);
+    let eta_of = |c: usize| if on[c] == 1 { eta[c] } else { sky[c] as f64 };
+    // A face stirs unless its surfaces (each clamped to the sill, as the face sees them) are
+    // within the still head and its flow within the still speed (LAKE-SLEEP).
+    let stirs = |a: usize, b: usize, q: f64, h: f64| {
+        let zf = sky[a].max(sky[b]) as f64;
+        let d = (eta_of(a).max(zf) - eta_of(b).max(zf)).abs();
+        let awake = d > p.still_head || q.abs() > p.still_speed * h;
+        let k = p.still_wake.max(1.0);
+        let asleep = d > k * p.still_head || q.abs() > k * p.still_speed * h;
+        u8::from(awake) | (u8::from(asleep) << 1)
+    };
+    let side = |c: usize| {
+        let b = sky[c];
+        Side {
+            bed: b,
+            eta: if on[c] == 1 { eta[c] } else { b as f64 },
+            mat: if on[c] == 1 { mat[c] } else { floor_mat(soil, words, c, b) },
+        }
     };
     let speed = |q: f64, h: f64| if h > 0.0 { q.abs() / h + math::sqrt(GRAVITY * h) } else { 0.0 };
     let parts = exec.columns(plane, |cols| {
         let mut fastest = 0.0f64;
         for c in cols {
-            let z = c / width;
             let (e, w) = east_west(width, c);
-            let mut q = 0.0;
-            if width > 1 && (on[c] | on[e]) != 0 && sky[c] < height && sky[e] < height {
+            let (mut q, mut st) = (0.0, 0u8);
+            if width > 1 && takes_part(on[c], on[e]) && sky[c] < height && sky[e] < height {
                 let (qn, h) = face(qx[c], line(qx[c], qx[w], qx[e]), side(c), side(e), dt, p);
                 q = qn;
+                st = if stir && qn != 0.0 { stirs(c, e, qn, h) } else { 0 };
                 fastest = fastest.max(speed(qn, h));
             }
-            nx.store(c, q);
-            let mut q = 0.0;
-            if z + 1 < depth {
-                let n = c + width;
-                if (on[c] | on[n]) != 0 && sky[c] < height && sky[n] < height {
-                    let before = if z > 0 { qz[c - width] } else { qz[c] };
-                    let after = if z + 2 < depth { qz[n] } else { qz[c] };
+            nx.put(c, q);
+            put_u8(&sx[c], st);
+            let (mut q, mut st) = (0.0, 0u8);
+            // The +z face, to the next row: on a torus the last row's is the seam face to row 0,
+            // and its in-line faces (the second-order fit) are read across the seam too, so the
+            // seam face is a face like any other.
+            let n = grid.north(c);
+            if n != NONE {
+                if takes_part(on[c], on[n]) && sky[c] < height && sky[n] < height {
+                    let s = grid.south(c);
+                    let before = if s != NONE { qz[s] } else { qz[c] };
+                    let after = if grid.north(n) != NONE { qz[n] } else { qz[c] };
                     let (qn, h) = face(qz[c], line(qz[c], before, after), side(c), side(n), dt, p);
                     q = qn;
+                    st = if stir && qn != 0.0 { stirs(c, n, qn, h) } else { 0 };
                     fastest = fastest.max(speed(qn, h));
                 }
             }
-            nz.store(c, q);
+            nz.put(c, q);
+            put_u8(&sz[c], st);
         }
         fastest
     });
     parts.into_iter().fold(0.0, f64::max)
+}
+
+/// [`scan`]'s mark for a dormant sleeper: no part, no faces, no stack read.
+const DORMANT: u8 = 2;
+
+/// Whether a face between columns marked `a` and `b` by [`scan`] is computed: one side takes
+/// part and neither is dormant.
+#[inline(always)]
+fn takes_part(a: u8, b: u8) -> bool {
+    (a == 1 || b == 1) && a != DORMANT && b != DORMANT
 }
 
 /// The mean of a face's two in-line neighbours for θ-centring, a neighbour that carries no
@@ -468,7 +575,7 @@ fn line(own: f64, before: f64, after: f64) -> f64 {
 /// **Limiter**: per column, the factor its outflows are scaled by so that one step never
 /// takes more than its water over retention.
 fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: f64) {
-    let (plane, width, depth) = (grid.plane(), grid.width, grid.depth);
+    let (plane, width) = (grid.plane(), grid.width);
     let k = dt / (p.voxel_m * p.voxel_m);
     let PipeScratch {
         avail, nx, nz, lam, ..
@@ -477,7 +584,6 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
     let lam = F64s::new(lam);
     exec.columns(plane, |cols| {
         for c in cols {
-            let z = c / width;
             let (_, w) = east_west(width, c);
             let mut out = 0.0;
             if nx[c] > 0.0 {
@@ -486,15 +592,16 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
             if nx[w] < 0.0 {
                 out -= nx[w];
             }
-            if z + 1 < depth && nz[c] > 0.0 {
+            if grid.north(c) != NONE && nz[c] > 0.0 {
                 out += nz[c];
             }
-            if z > 0 && nz[c - width] < 0.0 {
-                out -= nz[c - width];
+            let s = grid.south(c);
+            if s != NONE && nz[s] < 0.0 {
+                out -= nz[s];
             }
             let vol = out * k;
-            let l = if vol > avail[c] { avail[c] / vol } else { 1.0 };
-            lam.store(c, l);
+            let l = if out > 0.0 && vol > avail[c] { avail[c] / vol } else { 1.0 };
+            lam.put(c, l);
         }
     });
 }
@@ -581,9 +688,10 @@ fn apply(
     sleep: Option<&mut SleepPass<'_>>,
     rep: &mut PipeReport,
 ) {
-    let (plane, width, depth, words, height) = (grid.plane(), grid.width, grid.depth, grid.mask_words(), grid.height);
+    let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
-    let (eta, top, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
+    let (eta, top, on, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.on[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
+    let (sx, sz) = (&sc.sx[..], &sc.sz[..]);
     let free = F64s::new(free);
     let qx = F64s::new(qx);
     let qz = F64s::new(qz);
@@ -600,15 +708,22 @@ fn apply(
         let mut moved = 0.0;
         let mut unplaced = Vec::new();
         for (j, c) in cols.enumerate() {
-            let z = c / width;
             let (e, w) = east_west(width, c);
             let mut out = 0.0;
             let mut surf = 0.0;
             let mut lips = [(0u32, 0.0f64); 4];
             let mut nl = 0;
+            // Whether water left or reached the column across a stirring face (LAKE-SLEEP):
+            // only those mark it for the sleep rule.
+            let (mut stir_out, mut stir_in) = (false, false);
+            let bit = match &marks {
+                Some((asleep, ..)) if asleep[c] != 0 => 2u8,
+                _ => 1u8,
+            };
+            let ec = if on[c] == 1 { eta[c] } else { sky[c] as f64 };
             let inflow = |v: f64, from: usize, lips: &mut [(u32, f64); 4], nl: &mut usize, surf: &mut f64| {
                 let zf = sky[c].max(sky[from]);
-                if eta[c] >= zf as f64 {
+                if ec >= zf as f64 {
                     *surf += v;
                 } else {
                     lips[*nl] = (zf, v);
@@ -623,12 +738,14 @@ fn apply(
             }
             if lim > 0.0 {
                 out += lim * k;
+                stir_out |= sx[c] & bit != 0;
             } else if lim < 0.0 {
                 inflow(-lim * k, e, &mut lips, &mut nl, &mut surf);
+                stir_in |= sx[c] & bit != 0;
             }
-            // The +z face, owned.
-            if z + 1 < depth {
-                let n = c + width;
+            // The +z face, owned (a torus's last row owns the seam face).
+            let n = grid.north(c);
+            if n != NONE {
                 let q = nz[c];
                 let lim = if q > 0.0 { q * lam[c] } else if q < 0.0 { q * lam[n] } else { 0.0 };
                 if qz.load(c) != lim {
@@ -636,8 +753,10 @@ fn apply(
                 }
                 if lim > 0.0 {
                     out += lim * k;
+                    stir_out |= sz[c] & bit != 0;
                 } else if lim < 0.0 {
                     inflow(-lim * k, n, &mut lips, &mut nl, &mut surf);
+                    stir_in |= sz[c] & bit != 0;
                 }
             }
             // The -x face, the western neighbour's: the same product it keeps.
@@ -645,18 +764,22 @@ fn apply(
             let lim = if q > 0.0 { q * lam[w] } else if q < 0.0 { q * lam[c] } else { 0.0 };
             if lim > 0.0 {
                 inflow(lim * k, w, &mut lips, &mut nl, &mut surf);
+                stir_in |= sx[w] & bit != 0;
             } else if lim < 0.0 {
                 out -= lim * k;
+                stir_out |= sx[w] & bit != 0;
             }
-            // The -z face, the southern neighbour's.
-            if z > 0 {
-                let s = c - width;
+            // The -z face, the southern neighbour's (across the seam from row 0 on a torus).
+            let s = grid.south(c);
+            if s != NONE {
                 let q = nz[s];
                 let lim = if q > 0.0 { q * lam[s] } else if q < 0.0 { q * lam[c] } else { 0.0 };
                 if lim > 0.0 {
                     inflow(lim * k, s, &mut lips, &mut nl, &mut surf);
+                    stir_in |= sz[s] & bit != 0;
                 } else if lim < 0.0 {
                     out -= lim * k;
+                    stir_out |= sz[s] & bit != 0;
                 }
             }
             if out == 0.0 && surf == 0.0 && nl == 0 {
@@ -671,11 +794,12 @@ fn apply(
                 col: c,
             };
             let net = surf - out;
+            let tc = if on[c] == 1 { top[c] } else { sky[c] };
             let mut left = 0.0;
             if net > 0.0 {
-                left += col.add(top[c], net);
+                left += col.add(tc, net);
             } else if net < 0.0 {
-                col.take(top[c], sky[c], -net);
+                col.take(tc, sky[c], -net);
             }
             for &(row, v) in &lips[..nl] {
                 left += col.add(row, v);
@@ -686,13 +810,13 @@ fn apply(
                 unplaced.push((c as u32, left));
             }
             if let Some((asleep, woke, gave, took)) = &marks {
-                if out > 0.0 {
+                if stir_out {
                     gave[c].store(1, Relaxed);
                 }
-                if surf > 0.0 || nl > 0 {
+                if stir_in {
                     took[c].store(1, Relaxed);
                 }
-                if asleep[c] != 0 {
+                if asleep[c] != 0 && (stir_out || stir_in) {
                     woke[c].store(1, Relaxed);
                 }
             }

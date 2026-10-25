@@ -22,6 +22,7 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     let tick = fauna.tick;
     let view = world.view();
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
+    fauna.world_wrap = Some(view.config.wrap_m());
     let seed = view.config.seed;
     // Dusk (the egg bank's hour, predation §2.13): the tick the world's daylight first
     // falls below the day line, with the clock on.
@@ -119,24 +120,76 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     TickStart { tick, seed, dusk, sky }
 }
 
-/// Step 1: an animal standing on what is no longer a support face leaves the world.
+/// Step 1: **an animal whose support face was dug away falls** to the floor below it in its
+/// column (colony P1 J-DIG-BUILD; the parent's call, 2026-10-21: a body never vanishes when its
+/// ground is dug), each body reading the terrain as its own lineage does (DOOR-ROUTE): a walker
+/// lands there through DROP's landing (`jump.rs`: the drop's wound beyond its step down,
+/// softened by water deeper than it wades, booked as a drop; a wound of 1 is `Fell`), a perched
+/// flyer goes over to flight's falling motion. An animal still standing on what is no longer a
+/// support face — its face covered, or nothing below it — leaves the world, as before.
 pub(super) fn terrain(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
-    if fauna
-        .animals
-        .iter()
-        .all(|a| view.is_support(i64::from(a.site.x), a.site.y, a.site.z))
-    {
+    // DOOR-ROUTE: a body stands on a support face as its own lineage reads the terrain
+    // (`crate::passage_view`): the floor under a doorway holds the colonist, whose motor
+    // walks it, and no one else.
+    let open = view.doors_open();
+    let view_of = |a: &Animal| if a.founder.is_some_and(crate::Founder::passes_doors) { &open } else { view };
+    // Flight owns its height and landing; the remembered ground face is not support.
+    let in_air = |a: &Animal| matches!(a.mobility.mode, crate::MobilityMode::Fly | crate::MobilityMode::Glide) || a.mobility.falling;
+    let supported = |a: &Animal| in_air(a) || view_of(a).is_support(i64::from(a.site.x), a.site.y, a.site.z);
+    if fauna.animals.iter().all(supported) {
         return;
     }
-    let gone: Vec<Animal> = fauna
-        .animals
-        .iter()
-        .filter(|a| !view.is_support(i64::from(a.site.x), a.site.y, a.site.z))
-        .copied()
-        .collect();
-    fauna
-        .animals
-        .retain(|a| view.is_support(i64::from(a.site.x), a.site.y, a.site.z));
+    let config = fauna.config.clone();
+    let v = view.config.voxel_m;
+    let mut dropped: Vec<(u64, usize, f64, f64)> = Vec::new();
+    for a in fauna.animals.iter_mut() {
+        let own = view_of(a);
+        let (x, y, z) = (i64::from(a.site.x), a.site.y, a.site.z);
+        if in_air(a) || own.is_support(x, y, z) || own.is_solid(x, y, z) {
+            continue;
+        }
+        let Some(land) = (0..y).rev().find(|&ly| own.is_support(x, ly, z)) else { continue };
+        let land = Site { x: a.site.x, y: land, z: a.site.z };
+        if a.mobility.mode == crate::MobilityMode::Perched {
+            a.mobility.mode = crate::MobilityMode::Fly;
+            a.mobility.perch = None;
+            a.mobility.falling = true;
+            a.site = land;
+            continue;
+        }
+        let (k, w, drop_m) = match a.founder {
+            Some(f) => {
+                let phys = config.founder(f);
+                let depth = own.water_depth_m(x, land.y, land.z);
+                let drop_m = if depth > phys.wade_depth_m(&phys.body_at(a.body)) {
+                    (crate::surface_m(y, v) - (crate::surface_m(land.y, v) + depth)).max(0.0)
+                } else {
+                    f64::from(y - land.y) * v
+                };
+                (Some(f.index()), phys.drop.wound(phys, drop_m), drop_m)
+            }
+            None => (None, 0.0, f64::from(y - land.y) * v),
+        };
+        a.site = land;
+        a.pose.y_m = crate::surface_m(land.y, v);
+        a.wound += w;
+        if let Some(k) = k {
+            dropped.push((a.id, k, drop_m, w));
+        }
+    }
+    for (id, k, drop_m, w) in dropped {
+        fauna.side.drop_plans.remove(&id);
+        fauna.side.trapped.remove(&id);
+        let l = fauna.ledger_mut();
+        l.drops_by_founder[k] += 1;
+        l.drop_m_by_founder[k] += drop_m;
+        l.drop_wound_by_founder[k] += w;
+    }
+    if fauna.animals.iter().all(supported) {
+        return;
+    }
+    let gone: Vec<Animal> = fauna.animals.iter().filter(|a| !supported(a)).copied().collect();
+    fauna.animals.retain(supported);
     for a in &gone {
         // As with a death: the body left the world, so its controller does too.
         fauna.controllers.take(a.id);

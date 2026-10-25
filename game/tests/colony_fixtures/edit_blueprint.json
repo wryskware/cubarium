@@ -1,0 +1,16 @@
+{
+  "colony": {
+    "op": "blueprint",
+    "kind": "store",
+    "at": [
+      140,
+      41,
+      96
+    ],
+    "face": [
+      0,
+      1,
+      0
+    ]
+  }
+}

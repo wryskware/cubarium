@@ -141,21 +141,18 @@ fn young(f: &mut Fauna, w: &World, x: f64, z: f64, heading: f64, mother: Option<
     id
 }
 
-fn ring(w: &World) -> f64 {
-    f64::from(w.view().config.width) * w.view().config.voxel_m
-}
 
 /// The 3D distance between two bodies, metres.
 fn apart(f: &Fauna, w: &World, a: u64, b: u64) -> f64 {
     let (p, q) = (animal(f, a).pose, animal(f, b).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, ring(w));
+    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, w.config().wrap_m());
     dx.hypot(dz).hypot(p.y_m - q.y_m)
 }
 
 /// The ground distance between two bodies, metres.
 fn ground_apart(f: &Fauna, w: &World, a: u64, b: u64) -> f64 {
     let (p, q) = (animal(f, a).pose, animal(f, b).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, ring(w));
+    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, w.config().wrap_m());
     dx.hypot(dz)
 }
 

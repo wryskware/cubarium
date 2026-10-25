@@ -12,6 +12,41 @@ pub enum Material {
     Rock = 2,
     /// Soil: solid to bodies, holds pore water, lets water infiltrate and drain.
     Soil = 3,
+    /// **A built wall of dressed stone** (colony P1, MAT-BUILT; WALL-MATERIALS): solid to
+    /// bodies, light, sky and routes like rock, with its own pore numbers
+    /// (`[world.materials.stone_wall]`). Plants never root on it. Only the colony builds it;
+    /// the generator never places it. Code 4 (MAT-BUILT's one wall; saves by name before
+    /// WALL-MATERIALS call it `Wall`).
+    #[serde(alias = "Wall")]
+    StoneWall = 4,
+    /// **A built door** (colony P1, MAT-BUILT): solid by default — to water, light, scent,
+    /// every body's motor and every lineage's routes — with its own pore numbers
+    /// (`[world.materials.door]`). Its [`Passage`] class is [`Passage::Door`], so the one
+    /// lineage a later slice lets through can tell it from a wall by one predicate; nothing
+    /// else reads it differently. Plants never root on it. The generator never places it.
+    Door = 5,
+    /// **A built wall of timber** (WALL-MATERIALS, Wrysk's Q3 2026-10-22): solid like the stone
+    /// wall, its own pore numbers (`[world.materials.timber_wall]`), paid in felled wood.
+    TimberWall = 6,
+    /// **A built wall of packed earth** (WALL-MATERIALS): solid like the stone wall, its own
+    /// pore numbers (`[world.materials.earth_wall]`: compacted soil, so rain soaks it), paid in
+    /// dug spoil. Water wears it back to soil (the colony's wear pass).
+    EarthWall = 7,
+}
+
+/// **A cell's passage class**: what a terrain edit changes for routes and motion. The terrain
+/// change record counts an edit as a flip when this changes
+/// ([`crate::edit_log::Edit::flips`]), so Air↔Door and Door↔Wall/Rock/Soil all move the
+/// solid version and every warm route graph patches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Passage {
+    /// Open space: air.
+    Void,
+    /// Shut to every body and every route.
+    Solid,
+    /// Solid to everything, as [`Passage::Solid`] is, except to whatever a later slice's
+    /// passage predicate lets through it.
+    Door,
 }
 
 /// The cell the material constants were authored on.
@@ -88,9 +123,30 @@ impl MaterialProps {
         field_capacity: 0.65,
         wilting_point: 0.28,
     };
+    /// **A dressed-stone wall**: rock's crevice numbers (it is dug rock, dressed and laid), so
+    /// it passes water as little as the rock it stands in. MAT-BUILT's interim wall.
+    pub const STONE_WALL: MaterialProps = MaterialProps::ROCK;
+    /// **A timber wall** (WALL-MATERIALS, interim): rock's crevice numbers — sawn wood takes
+    /// water slowly and holds little against gravity; nothing measured sets it apart yet.
+    pub const TIMBER_WALL: MaterialProps = MaterialProps::ROCK;
+    /// **A packed-earth wall** (WALL-MATERIALS, interim): soil rammed to about 1.9 t/m³ from the
+    /// ~1.4 of dug ground, so its pores shrink from soil's 0.35 to **0.25** of the volume
+    /// (1 − 1.9/2.65 grain density ≈ 0.28; a rammed-earth range of 0.2–0.3) and water moves
+    /// through it a tenth as fast (**0.02**: compaction cuts conductivity by one to two orders);
+    /// it holds water as loam does (soil's field capacity and wilting point).
+    pub const EARTH_WALL: MaterialProps = MaterialProps {
+        pore_capacity: 0.25,
+        permeability_per_s: 0.02,
+        field_capacity: 0.65,
+        wilting_point: 0.28,
+    };
+    /// **Interim** built door: sealed, no pore space and no flow, so water stands against a
+    /// shut door as against bedrock.
+    pub const DOOR: MaterialProps = MaterialProps::NONE;
 }
 
-/// `[world.materials]`: what the two porous materials hold and how fast they pass water.
+/// `[world.materials]`: what the porous and the built materials hold and how fast they pass
+/// water.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Materials {
@@ -98,6 +154,15 @@ pub struct Materials {
     pub rock: MaterialProps,
     /// Soil.
     pub soil: MaterialProps,
+    /// A dressed-stone wall's water rule ([`MaterialProps::STONE_WALL`]).
+    #[serde(alias = "wall")]
+    pub stone_wall: MaterialProps,
+    /// A built door's water rule (interim; [`MaterialProps::DOOR`], sealed).
+    pub door: MaterialProps,
+    /// A timber wall's water rule ([`MaterialProps::TIMBER_WALL`]).
+    pub timber_wall: MaterialProps,
+    /// A packed-earth wall's water rule ([`MaterialProps::EARTH_WALL`]).
+    pub earth_wall: MaterialProps,
 }
 
 impl Materials {
@@ -105,6 +170,10 @@ impl Materials {
     pub const DEFAULT: Materials = Materials {
         rock: MaterialProps::ROCK,
         soil: MaterialProps::SOIL,
+        stone_wall: MaterialProps::STONE_WALL,
+        door: MaterialProps::DOOR,
+        timber_wall: MaterialProps::TIMBER_WALL,
+        earth_wall: MaterialProps::EARTH_WALL,
     };
 
     /// One material's numbers (`Air` and `Bedrock` have none).
@@ -114,6 +183,10 @@ impl Materials {
             Material::Air | Material::Bedrock => &MaterialProps::NONE,
             Material::Rock => &self.rock,
             Material::Soil => &self.soil,
+            Material::StoneWall => &self.stone_wall,
+            Material::Door => &self.door,
+            Material::TimberWall => &self.timber_wall,
+            Material::EarthWall => &self.earth_wall,
         }
     }
 
@@ -170,8 +243,85 @@ impl Default for Materials {
 }
 
 impl Material {
+    /// Every material, in the order of its discriminant.
+    pub const ALL: [Material; 8] = [
+        Material::Air,
+        Material::Bedrock,
+        Material::Rock,
+        Material::Soil,
+        Material::StoneWall,
+        Material::Door,
+        Material::TimberWall,
+        Material::EarthWall,
+    ];
+
+    /// The three built walls (WALL-MATERIALS): timber, dressed stone, packed earth.
+    pub const WALLS: [Material; 3] = [Material::TimberWall, Material::StoneWall, Material::EarthWall];
+
     pub fn is_solid(self) -> bool {
         !matches!(self, Material::Air)
+    }
+
+    /// The cell's [`Passage`] class. A door is solid ([`Material::is_solid`]) and its own class.
+    #[inline]
+    pub fn passage(self) -> Passage {
+        match self {
+            Material::Air => Passage::Void,
+            Material::Bedrock
+            | Material::Rock
+            | Material::Soil
+            | Material::StoneWall
+            | Material::TimberWall
+            | Material::EarthWall => Passage::Solid,
+            Material::Door => Passage::Door,
+        }
+    }
+
+    /// **DOOR-ROUTE: the passage predicate** — whether the cell blocks a reader that
+    /// `passes_doors` or not: void never blocks, solid always does, and a door blocks every
+    /// reader but one that passes doors (the colonist lineage alone). `blocks(false)` is
+    /// [`Material::is_solid`]. The one test a door-passing lineage's route graph (its L0 bits
+    /// and standable faces) and its motor read solidity by, through the door-open column
+    /// bits it builds (`VoxelView::doors_open`).
+    #[inline]
+    pub fn blocks(self, passes_doors: bool) -> bool {
+        match self.passage() {
+            Passage::Void => false,
+            Passage::Solid => true,
+            Passage::Door => !passes_doors,
+        }
+    }
+
+    /// Whether the colony builds it: a wall (of any of the three) or a door. Plants never
+    /// establish on, in or against a built cell, and the generator never places one.
+    #[inline]
+    pub fn is_built(self) -> bool {
+        matches!(self, Material::StoneWall | Material::Door | Material::TimberWall | Material::EarthWall)
+    }
+
+    /// Whether it is one of the three built walls (not a door).
+    #[inline]
+    pub fn is_wall(self) -> bool {
+        matches!(self, Material::StoneWall | Material::TimberWall | Material::EarthWall)
+    }
+
+    /// Its lower-case name, as the console, the session's API and `game/README.md` spell it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Air => "air",
+            Material::Bedrock => "bedrock",
+            Material::Rock => "rock",
+            Material::Soil => "soil",
+            Material::StoneWall => "stone_wall",
+            Material::Door => "door",
+            Material::TimberWall => "timber_wall",
+            Material::EarthWall => "earth_wall",
+        }
+    }
+
+    /// The material [`Material::name`] spells, if any.
+    pub fn from_name(name: &str) -> Option<Material> {
+        Material::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 
@@ -179,12 +329,19 @@ impl Material {
 mod tests {
     use super::*;
 
-    const ALL: [Material; 4] = [
-        Material::Air,
-        Material::Bedrock,
-        Material::Rock,
-        Material::Soil,
-    ];
+    const ALL: [Material; 8] = Material::ALL;
+
+    /// A config written before WALL-MATERIALS names the stone wall's water rule `wall`: it
+    /// still loads, into `stone_wall`.
+    #[test]
+    fn the_old_wall_key_loads_as_the_stone_wall() {
+        let mut row = Materials::DEFAULT.stone_wall;
+        row.pore_capacity = 0.0123;
+        let text = format!("[wall]\n{}", toml::to_string(&row).expect("a row"));
+        let m: Materials = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.stone_wall, row);
+        assert_eq!(m.rock, Materials::DEFAULT.rock, "the other rows keep their defaults");
+    }
 
     /// Every material that holds water holds some of it against gravity, and roots can
     /// draw some of what it holds: `0 < wilting_point < field_capacity < 1`.
@@ -223,3 +380,5 @@ mod tests {
         );
     }
 }
+
+crate::heap_struct!(Material {});

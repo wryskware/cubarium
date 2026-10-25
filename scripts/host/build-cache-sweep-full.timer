@@ -1,0 +1,12 @@
+# Installed by scripts/host/sweep-build-cache.sh --install; enable it with
+#   systemctl --user enable --now build-cache-sweep-full.timer
+[Unit]
+Description=Hourly check that sweeps the build drive when it is nearly full
+
+[Timer]
+OnCalendar=hourly
+Persistent=false
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

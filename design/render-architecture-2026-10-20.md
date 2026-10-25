@@ -24,6 +24,16 @@ plans the work in slices. It is a recommendation and a plan. It decides nothing 
 - **Budget.** The whole free-camera frame takes at most 16 ms at 1080p at normal zoom on his RTX 5080.
   The GPU is shared with vLLM, Blender and agents' runs, so every number here carries ±20–60% noise.
   Roadmap §6 adds at least 30 fps while the camera moves, and an edit batch hitches at most ~100 ms.
+- **4K target and the engine question (2026-10-23).** After the wgpu-port slowdown, asked whether to trial
+  Godot's own renderer side by side: "idk actually ... i feel like theres more stuff we can focus on first. my goal
+  would be to at least reach 60 fps at 4k, though really id expect this to run closer to 120 on my card.. that gives
+  a 8ms budget or so." So: at least 60 fps at 3840×2160 on his RTX 5080, aiming for ~8 ms a frame; the engine
+  trial is deferred, not refused.
+- **VRAM target (2026-10-23).** After the colony view ran out of GPU memory above ~1080p on his 5080 (vLLM
+  resident): "a game like this should say it requires 4gb at most probably. 6-8 maybe for 4k? tbh idk what industry
+  guidelines are." So: the whole app within 4 GB at 1080p and 6–8 GB at 4K. The free camera at 4K measured ~7.25 GB
+  (550 B a pixel). Cut per-pixel memory look-neutral first; thinner AA is his option. DLSS "would be hella interesting
+  to try at some point".
 - **Elsewhere.** Animals move into bevy ECS in other lanes. Colonists dig single 0.125 m voxels through
   TerrainLog, and the snapshot carries `PackSnapshot::dirty_bricks()`
   (`crates/cubarium/src/sink/gpu/snapshot.rs:218`).

@@ -299,7 +299,7 @@ pub(crate) fn candidates_of(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
     if k_all == 0 {
         return Candidates::default();
     }
-    let ring = fauna.world_geometry.map_or(f64::INFINITY, |(r, _)| r);
+    let ring = fauna.geometry_wrap();
     let frame = Frame::of(a, ring, fauna.tick);
     let range = manifest.slot_range_m;
     let lost_s = knobs.subject_lost_s;
@@ -434,3 +434,6 @@ pub fn decision_prep(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, found
         early_end,
     }
 }
+
+crate::memory::owner!(Candidates { vectors [rows] maps [] fields [] });
+crate::memory::owner!(DecisionPrep { vectors [intent_mask, flat, kinds, keys, candidate_mask] maps [] fields [candidates] });

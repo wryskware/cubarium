@@ -326,7 +326,7 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
         return;
     }
     let tick = fauna.tick;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let fraction = fauna.config.parasite_detach_body_fraction;
     // In id order (a BTreeMap's before ECS-S7b): a quest's end can reach the state.
     let mut quests: Vec<(u64, u64)> = fauna.side.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
@@ -389,9 +389,9 @@ pub(super) fn host_seek(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, vi
         return None;
     }
     let lineage = a.founder?;
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let host = bearing_host(fauna, &[], lineage, a.body, (a.pose.x, a.pose.z), fauna.config.parasite_switch_radius_m, ring)?;
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, host.pose.x, host.pose.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (host.pose.x, host.pose.z));
     Some(glider::walk_toward(a, dx, dz, 0.0))
 }
 
@@ -738,7 +738,7 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
     // A dark-active body reads the light at its own face (§3.1B): the face's terrain sky,
     // cached per face. So does a leaning that takes shade for night.
     let sky = if c.clock_on && (phys.active.reads_face_light() || shade) {
-        match a.pose.column(v, view.config.depth) {
+        match a.pose.column_in(v, view.config.wrap()) {
             Some((cx, cz)) => {
                 let wx = cx.rem_euclid(i64::from(view.config.width));
                 let y = a.sense_layer(v);
@@ -1060,6 +1060,30 @@ pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: 
     settle_full(fauna, i);
 }
 
+/// **Colony P1 (CONTRACT): food from colony stock into body `i`'s stomach, bounded by its
+/// room** — [`swallow`] of what fits: the stomach's capacity less what it holds now (the bound
+/// [`gut_bite`] puts on a bite, without the mouth's rate or spill: the colonist is handed the
+/// food). What it takes is `t` pro rata ([`take_from_pool`]), booked `swallowed` (by `swallow`)
+/// and `swallowed_colony`, the colony's boundary inflow; the rest is `t` less it, left with
+/// its owner. A body with no lineage, or a full stomach, takes nothing. Returns what it took.
+pub(crate) fn swallow_bounded(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken) -> Taken {
+    let a = &fauna.animals[i];
+    let Some(f) = a.founder else { return Taken::default() };
+    let gut = fauna.config.founder(f).gut;
+    let room = (gut.capacity(a.body) - a.stomach.organic()).max(0.0);
+    let mut lot = t;
+    let took = take_from_pool(&mut lot, room);
+    if !(took.organic > 0.0) && !(took.mineral > 0.0) && !(took.energy > 0.0) {
+        return Taken::default();
+    }
+    let l = fauna.ledger_mut();
+    l.swallowed_colony.organic += took.organic;
+    l.swallowed_colony.mineral += took.mineral;
+    l.swallowed_colony.energy += took.energy;
+    swallow(fauna, i, food, took);
+    took
+}
+
 /// `organic` of raw food out of a pool, with its mineral and energy pro rata; the whole
 /// pool when that is all of it, so no float dust is left.
 pub(crate) fn take_from_pool(pool: &mut Taken, organic: f64) -> Taken {
@@ -1207,8 +1231,10 @@ pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         // sleeping while it rains").
         let m = a.mobility;
         let rain_rest = m.rain_grounded && m.mode == crate::MobilityMode::Perched;
+        // WALL-MATERIALS: asleep in a shelter, its cover saves its share of the sleep upkeep.
+        let cover = if a.state == State::Asleep { (1.0 - a.founder_state.sleep_cover).clamp(0.0, 1.0) } else { 1.0 };
         let rest = match a.founder {
-            Some(founder) if a.state == State::Asleep || rain_rest => config.founder(founder).sleep_upkeep,
+            Some(founder) if a.state == State::Asleep || rain_rest => config.founder(founder).sleep_upkeep * cover,
             _ => 1.0,
         };
         a.age_ticks = a.age_ticks.saturating_add(1);
@@ -1411,7 +1437,7 @@ pub(super) fn disperse(
     candidates: &[u64],
     at: crate::DispersalAt,
 ) {
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let mut pack_changed = false;
     for (k, &id) in candidates.iter().enumerate() {
         let pending = &candidates[k + 1..];

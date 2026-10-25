@@ -38,3 +38,165 @@ time-based estimates, and `?` means progress or ETA is unknown.
 Browsing reads the database without writing it or contacting remote hosts.
 Confirmed cancellation uses labd's existing control queue; it never edits job
 state directly. Other CLI commands remain available through `lab --help`.
+
+## Scheduling
+
+Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
+Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
+
+## GPU
+
+Code: `labkit/gpuguard.py` (inference, kernel-log watch, the hold), `labkit/hosts.py` (slots, lane);
+tests: `tests/test_gpu_guard.py`, `tests/test_pause_gpu.py`. Why: on 2026-10-21 a GPU submission hung
+the RTX 5080 ("device lost"), the kernel logged NVRM Xid 109 for 30 minutes while labd kept starting
+GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
+
+- **Every GPU job is flagged.** `lab submit` (and labd, for a spec dropped into `incoming/`) sets
+  `gpu = true` when the spec's argv, `command`, env, cached binary or a shell script it runs touches
+  the GPU, and says so on stderr (stdout stays the job id). Signals: a cargo test run
+  (`cargo test`, `cargo nextest run`, `cargo bench`) of `cubarium-gpu`, `cubarium` or `cubarium-godot` (`[lab] gpu_packages`: the latter two run GPU tests when a device is present), of the
+  whole workspace (`--workspace`/`--all` without `--exclude cubarium-gpu`, or a bare `cargo test` in
+  the workspace root), or with `--features rtx`; `cargo run -p cubarium-gpu`; `--gpu`, `gpu=on`,
+  `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`, `CUBARIUM_GPU=`/`CUBARIUM_GODOT_GPU=`;
+  `godot` (`--headless` is no opt-out: the Rust renderer still draws; `--import`, `--no-gpu`,
+  `--rendering-driver dummy`, `--version`, `--export-*` are); `nvidia-smi`; `blender` rendering
+  (`-f`, `-a`, `--render-*`, `bpy.ops.render.render`); a binary (`binary = {...}`,
+  `target/*/examples/NAME`) whose example or `src/bin` source names `cubarium_gpu`, `sink::gpu` or
+  `wgpu`, unless its argv says `gpu=off`. `bash script.sh` (or a `.sh` command) has its text scanned,
+  comments dropped, nested scripts too (three levels); `-c` code is scanned as text. Python scripts
+  are not scanned. `cargo check`/`build`/`clippy` only compile and are never GPU. Every planned task
+  (any kind, spawned ones too) gets the same check on its argv; the event is `gpu-flagged`.
+- **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
+  signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
+  refused at submit.
+- **Exclusive GPU tasks by default**, with opt-in sharing on the 5090 as below.
+- **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
+  (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
+  `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
+  off, env `LABD_GPU_WATCH` overrides; an unavailable log is retried every `[lab] gpu_watch_retry_s`
+  (60) and reported as `gpu-watch-unavailable`), and each running local GPU task's stdout, stderr
+  and top-level `{out}/*.log` (only what was written since the task started) for device loss
+  (`Device is lost`, `device lost`, `VK_ERROR_DEVICE_LOST`, `DeviceLost`). On the first one labd
+  stops every GPU task on that host, frozen and paused ones included (SIGTERM to the whole unit,
+  SIGKILL after `[lab] gpu_stop_grace_s` (10)); they end `failed` with the fault in their reason and
+  their jobs react as to any failed task. It then holds the host's GPU lane closed: no GPU task
+  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). CPU tasks keep running.
+  Events: `gpu-fault` (wakes `lab wait --any-new`), `gpu-task-stopped`, `gpu-resumed`. Later fault
+  lines only count as repeats on the hold.
+- **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
+  watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
+  prints a `gpu: HELD` line. `lab gpu resume [HOST]` reopens the lane (every held host by default).
+
+For work that does not need clean timing, set `gpu = true` (or `"5090"`),
+`gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack
+up to `[hosts.desktop] gpu_share_max` (default 3) if their combined declared peaks plus a
+3 GiB reserve fit current free VRAM (conservatively counting already-allocated peaks too).
+Paused/frozen tasks retain budgets. Old specs remain exclusive; an eligible exclusive task
+at the head of priority/FIFO order blocks later shared starts. CPU/memory limits still apply.
+The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd units.
+`lab status` shows shared tasks and budgets. `lab share JOB --vram N` updates pending 5090
+tasks and future defaults; running tasks retain settings, and already-launching tasks cause
+refusal (see `lab events`).
+
+Use **exclusive only for measuring; long work shares**. When a ready GPU task has
+waited behind an exclusive task whose process tree averages under 10% SM for ten
+minutes, its waiting reason and `lab status` identify the holder and average. This
+is visibility only: labd never demotes or preempts a task for low GPU use. The
+guard samples process SM with bounded `nvidia-smi pmon` calls every 30 seconds,
+only on a local device with an exclusive holder and a ready waiter. Other apps'
+GPU use is excluded. Unsupported/failed samples reset the observation window;
+daemon restart starts a fresh window.
+
+### Separate shared work from exclusive timing
+
+A `command` job can supply `timing`, a nonempty argv executed after successful
+`argv`. It requires `gpu = true` or `"5090"` and a positive finite `vram_gb` peak.
+Optional `prebuild` runs CPU-only first, then `argv` always shares the GPU (even
+if `gpu_share` is omitted or false), then `<task>-timing` waits for exclusive use
+of the same GPU on the same host. Waiting phases hold no resources. Existing
+priority/FIFO admission applies, including draining shared tasks before timing.
+
+`timing_max_min` is a positive finite minute cap, default 15, starting when timing
+launches; a smaller `timeout_h` or quick-task cap still applies. Exceeding the cap
+kills the timing task with an explicit timing reason. Systemd also enforces the
+cap while labd is down. Pause/resume follows ordinary task timeout semantics
+(systemd's wall-time cap keeps counting while paused); cancel and restart recovery
+use the timing task's persisted unit and result, without repeating completed work.
+`lab status`, `lab gpu status` and `lab top` label the timing phase and cap.
+
+`timing` supports the same placeholders, binary and staged files as `argv`.
+Both GPU phases share `{out}` and `cwd`, so timing can measure the work's outputs;
+timing logs go to `{job}/<task>-timing/`. `done_marker` and produced artifacts are
+checked/published only after timing; `fail_marker` still applies to both GPU
+phases. Liveness and `resume_argv` apply to the work phase. Prebuild keeps its own
+`{out}` as described below. Specs without `timing` keep their existing behavior.
+
+```json
+{
+  "kind": "command", "gpu": "5090", "vram_gb": 4,
+  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "threads": 4, "mem_gb": 8,
+  "prebuild": ["cargo", "build", "--release", "--example", "my_probe"],
+  "argv": ["target/release/examples/my_probe", "prepare", "{out}"],
+  "timing": ["target/release/examples/my_probe", "measure", "{out}"],
+  "timing_max_min": 5, "done_marker": "DONE"
+}
+```
+
+### Build before reserving the GPU
+
+For a `command` job, move CPU-only compilation into the optional `prebuild` argv.
+Declare `gpu` explicitly. For example (JSON):
+
+```json
+{
+  "kind": "command", "gpu": "5090", "gpu_share": true, "vram_gb": 4,
+  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "threads": 4, "mem_gb": 8, "timeout_h": 1,
+  "prebuild": ["cargo", "build", "-p", "cubarium-godot"],
+  "argv": ["godot", "--headless", "--path", "game", "--quit-after", "2"]
+}
+```
+
+labd plans `<task>-prebuild` (default `run-prebuild`) and `<task>` (`run`). The build
+uses the declared threads and memory, with **no GPU slot, VRAM reservation, device
+selector or GPU watchdog**. `prebuild` is a CPU-only contract: do not render or run
+GPU tests there (`cargo test --no-run` is fine). The GPU phase waits for a successful
+build, then reacquires CPU/memory and the usual GPU budget on that same host. Its
+wait holds **no threads, memory or VRAM**. A missing/down build host must return;
+compiled files are not automatically moved to a different host.
+
+Both phases share `cwd`, env, inputs and file staging. The remote default cwd is
+the GPU phase's output directory. `{out}` and logs belong to each phase separately:
+put shared build products in `cwd` or under `{job}`, rather than the prebuild's
+`{out}`. Results/markers, liveness and produced artifacts belong only to the GPU
+phase; `timeout_h` and retries apply independently to each phase (queue time is
+excluded). Job pause/resume and cancellation cover both phases. Restart recovery
+uses each phase's existing unit and result file. `lab gpu status` and task reasons
+report prebuild versus GPU admission/running; pending GPU work still reports VRAM,
+exclusive/count limits and fault holds.
+
+For an existing script that does `cargo build ...; godot ...`, move the build
+command into `prebuild` and leave the render command in `argv` (or keep a run-only
+script there). Both phases must use the same Cargo target directory and cwd;
+`prebuild` does not pin a mutable source checkout. Specs without `prebuild` retain
+their current admission and reservation behavior. No new CLI command is needed.
+
+Eidolon's RTX 3070 is the `gpu = "3070"` lane for small headless stills and captures.
+It always shares by budget: declare a positive finite `vram_gb` peak; up to
+`[hosts.eidolon] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
+live free VRAM. CPU/memory limits and paused/frozen GPU claims still apply.
+The selector is `MESA_VK_DEVICE_SELECT=10de:2484!`; binaries, saves and configs use
+the usual SSH artifact/`files` staging and outputs sync home. A task-local 2 s
+watchdog survives daemon restarts and stops only its own systemd unit or setsid
+child session below 1.5 GiB free or on probe failure. Cursor-based `journalctl -k`
+reads over the existing SSH transport persist across restarts; an Xid stops this
+lane's labd tasks and holds `eidolon-3070` until `lab gpu resume eidolon-3070`.
+New tasks wait if the remote journal cannot be read. `lab gpu status` shows the
+lane, budgets and SSH kernel-watch state. After the parent deploys and restarts
+labd, submit `runs/lab-eidolon-gpu-2026-10-23/smoke.json`; its small specimen render
+checks headless wgpu and binary compatibility without a display.
+
+After merging into the main checkout, run `systemctl --user restart labd.service`:
+the installed daemon runs from that checkout. Running task units survive and are reattached;
+compare `lab status` before and after. Sharing controls need no further restart.

@@ -15,6 +15,10 @@ quick_timeout_min = 15 # quick tasks (quick = true, `lab quick`) are killed past
 preempt_max_est_h = 2       # a preempting task needs 0 < est_h <= this: long work never freezes long work
 max_freeze_h = 3            # a task frozen this long in all is thawed regardless and never frozen again
 preempt_nearly_done_min = 15 # tasks with less known time left than this are frozen last
+freezer_poll_s = 10         # how often labd reads its local units' FreezerState: a unit frozen from
+                            # outside (systemctl --user freeze) counts as paused and frees its threads
+gpu_lane_max_threads = 8    # GPU lane: a gpu = true task this small passes CPU-only reservations it
+                            # cannot delay (labkit/hosts.py, gpu_lane_ok)
 # Transfers run in worker threads, never on the daemon loop (design/lab-daemon.md, Execution).
 upload_floor_mb_s = 0.5     # an upload may take upload_base_s + its bytes at this floor rate. Note:
                             # Wrysk's upload is under ~2.2 MB/s (2026-10-12); a fixed 600 s cut every
@@ -30,9 +34,18 @@ threads = 8           # cargo -j and the thread charge for build / cargo-test ta
 mem_gb = 12           # memory charge for build / cargo-test tasks: measured peak + ~25 % (the
                       # workspace + GPU suites at -j 8 peaked at 9.8 GB, 2026-10-12; was 16).
                       # Every task's peak is in labd's events (mem_peak_gb); follow those.
-keep_trees = 3        # snapshot trees kept (newest first) under $LABD_CACHE/trees as seeds (/build/labd/trees on the build drive)
-# Seed candidates for target/<profile>, relative to the built tree and to this checkout.
-# The newest existing one is reflinked (cp -a --reflink=always); failure means a cold build.
+slots = 4             # build slots: persistent worktrees $LABD_CACHE/slots/<k> (/build/labd/slots), each with its
+                      # own target subvolume, leased per job and reset to its commit in place (Wrysk 2026-10-22:
+                      # no tree made and deleted per commit). 4 = labd's real peak of concurrent local builds and
+                      # cargo-tests (28 usable + 8 build overcommit threads fit four at threads = 8; history peak 4).
+                      # 0 = the old per-commit trees under $LABD_CACHE/trees.
+slot_wait_s = 900     # how long a build waits inside snaprun for a slot before failing (exit 75); the scheduler
+                      # already holds tasks back when every slot is taken, so this only covers outside holders
+keep_trees = 3        # only with slots = 0: per-commit trees kept (newest first) under $LABD_CACHE/trees as seeds.
+                      # With slots on, every old tree drains through the paced janitor.
+# Seed candidates for target/<profile>, relative to the built tree and to this checkout. A new slot is
+# seeded once from the newest: a snapshot when it is a subvolume, else a reflink copy
+# (cp -a --reflink=always); failure means a cold build.
 seed_targets = ["target"]
 
 [hosts.desktop]
@@ -51,6 +64,14 @@ max_cpu_fraction = 0.9
 reserve_cpus = 4      # Wrysk's app / desktop
 build_overcommit_threads = 8 # shared extra threads for build / cargo-test only
 quick_overcommit_threads = 8 # separate extra threads for quick tasks only (Wrysk 2026-10-11)
+gpus = 2              # one task per named device, including paused/frozen tasks; true = 5090
+# 5080 drives the desktop and holds vLLM: only small, proven headless stills/captures <= 1440p,
+# GPU unit tests and short indicative timings (noisy: shared with the desktop).
+# Never unsafe/experimental GPU paths, 4K free-camera, VRAM-stress or out-of-memory studies.
+# gpu = "5080" requires vram_gb; admission keeps 3 GiB free and waits for the Godot app to exit.
+# Its 2 s watchdog kills the unit below 1.5 GiB free; Xid holds only the affected lane.
+gpu_lanes = ["5090", "5080"]
+gpu_pci_buses = { "5090" = "0000:01:00", "5080" = "0000:03:00" } # nvidia-smi PCI bus IDs
 reserve_mem_gb = 2    # live MemAvailable must keep this free after a placement (Wrysk 2026-10-12: 12 → 2)
 idle = true           # SCHED_IDLE + nice 19 for every task (= chrt -i 0 nice -n 19)
 external_load = true  # subtract load labd does not own (loadavg - labd's threads)
@@ -62,6 +83,10 @@ speed = 1.0
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
 kind = "ssh"
+gpu_lanes = ["3070"]
+gpu_pci_buses = { "3070" = "0000:01:00" }
+# Always budget-shared: vram_gb required; combined peaks + 3 GiB reserve fit free VRAM.
+gpu_share_max = 3
 address = "eidolon.local"   # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 24
@@ -72,7 +97,7 @@ max_mem_gb = 48
 max_cpu_fraction = 1.0
 reserve_cpus = 0
 idle = true
-external_load = true        # other eidolon jobs are respected via its loadavg
+external_load = true        # other eidolon jobs are respected via its busy CPU (probe sample)
 launcher = "auto"
 root = "~/cubarium-train/lab"   # labd writes only here
 python = "python3"

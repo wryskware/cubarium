@@ -160,6 +160,45 @@ fn a_diurnal_browser_sleeps_at_midnight_and_pays_half_upkeep() {
     assert_closes(&fauna, "asleep");
 }
 
+/// **WALL-MATERIALS comfort**: asleep under a shelter's cover `c`, a body pays its sleep upkeep
+/// less that share, `sleep_upkeep × (1 − c) × basal`; so a larger cover (timber's) leaves it
+/// paying less than a smaller one (stone's), and no cover is the open's sleep upkeep. Awake, the
+/// cover changes nothing. Covers 0.3, 0.15, 0.1 and 0 are explicit inputs.
+#[test]
+fn a_sleepers_cover_cuts_its_sleep_upkeep_by_its_share() {
+    let mut paid_by = Vec::new();
+    for cover in [0.3, 0.15, 0.1, 0.0] {
+        let world = at_hour(0.0);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(crate::rhythm::fixed_config());
+        let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
+        let id = fauna.animals()[i].id;
+        fauna.body_mut(id).founder_state.sleep_cover = cover;
+        let phys = *fauna.config.founder(Founder::Browser);
+        let body = fauna.animals()[i].body;
+        let paid = respired_by_one_tick(&mut fauna, &world, &mut flora);
+        assert_eq!(fauna.animals()[i].state, State::Asleep);
+        let want = phys.sleep_upkeep * (1.0 - cover) * phys.core.maintenance_per_s * body * DT;
+        assert!((paid - want).abs() <= 1e-15, "cover {cover}: paid {paid}, want {want}");
+        assert_closes(&fauna, "covered");
+        paid_by.push(paid);
+    }
+    assert!(paid_by.windows(2).all(|w| w[0] < w[1]), "more cover, less upkeep: {paid_by:?}");
+    // Awake at noon the cover is unread.
+    let world = at_hour(12.0);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(crate::rhythm::fixed_config());
+    let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
+    let id = fauna.animals()[i].id;
+    fauna.body_mut(id).founder_state.sleep_cover = 0.3;
+    let phys = *fauna.config.founder(Founder::Browser);
+    let body = fauna.animals()[i].body;
+    let paid = respired_by_one_tick(&mut fauna, &world, &mut flora);
+    assert_ne!(fauna.animals()[i].state, State::Asleep);
+    let basal = phys.core.maintenance_per_s * body * DT;
+    assert!(paid >= basal - 1e-15, "awake with a cover it still pays its whole basal: {paid} < {basal}");
+}
+
 /// The same browser at noon is awake and pays the whole basal upkeep.
 #[test]
 fn the_same_browser_is_awake_at_noon_and_pays_full_upkeep() {

@@ -29,6 +29,10 @@ extends Control
 ##   (`CUBARIUM_ANIMALS`, `CUBARIUM_ANIMAL_SUBPIXEL`); a change while it runs applies whole.
 ##   Kept and applied when the renderer starts if it has not yet. `animal_motion()` is the
 ##   renderer's view of them (`WorldRenderer.animal_motion`), {} before it starts.
+## - `set_particle_level(level)`: the Settings tab's particle effects, "off", "low",
+##   "medium" or "high", over the config's `[particles]`; kept and applied when the renderer
+##   starts if it has not yet. `particle_level()` is the level in force ("" before it starts
+##   with none asked).
 ## - `capture(size) -> Image`: the latest frame as framed, fitted into `size`.
 ## - `problem() -> String`: why nothing is drawn yet, when the renderer did not start or
 ##   gave up ("" otherwise), so a thumbnail can say so instead of staying blank.
@@ -46,6 +50,11 @@ extends Control
 ## screen's edge pan, Q/E turn, left drag pans with the ground under the cursor, Home
 ## frames it from today's view again. A click picks what the core's surface output names
 ## under the cursor: `animal_clicked(id)`, and `cell_clicked(cell)` for the voxel.
+##
+## **A tool** (ORDERS-UI-SHELL): `tool` (the colony HUD, ui/colony/colony_hud.gd) sees pointer
+## events and keys first, through `tool_input(event) -> bool` and `tool_key(event) -> bool`;
+## what it uses the view leaves alone (an armed brush takes the left button; Shift + wheel
+## sizes it). For it: `free_pick()`, `world_screen(voxels)`, `set_focus(voxels)`, `free_focus()`.
 
 signal animal_hovered(id: int)
 signal animal_clicked(id: int)
@@ -56,6 +65,9 @@ signal cell_clicked(cell: Vector3i)
 ## repository root.
 const DEFAULT_CONFIG := "config/desktop/terrarium.toml"
 const FPS := 60.0
+## FRAME-HANDOFF: frames through the shared slots compared byte for byte with their
+## read-back before the slots are shown ([method _checked]).
+const HANDOFF_CHECK_FRAMES := 3
 const SCOPE := preload("res://ui/neon/zoom_scope.gdshader")
 const ZOOM_MIN := 1.0
 const ZOOM_MAX := 4.0
@@ -82,6 +94,9 @@ const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
 const FREE_EDGE_PX := 6.0
+## A plain map-editor overview, steered through the normal free-camera controls.
+const MAP_YAW := 45.0
+const MAP_PITCH := 45.0
 
 ## Area-average in linear light for fractional fits; nearest at whole pixel scales.
 ## All samples use the same baseline camera transform as picking, follow and captures.
@@ -155,6 +170,8 @@ var config_path := ""
 
 var session = null
 var renderer = null
+## The colony HUD while colony mode is on (see the header), else null.
+var tool = null
 ## The free camera is asked for (it draws once the renderer's free frames arrive), and the
 ## latest frame shown is one of its frames.
 var free_camera := false
@@ -175,6 +192,13 @@ var frame_factor := 1.0
 var frame_s := 1
 var frame_base_s := 1
 var scope_enabled := true
+## The particle level asked for (`set_particle_level`); "" for the config's.
+var particles := ""
+var fine_override: Variant = null
+## The fine detail asked for (`set_fine_detail`); "" for the config's.
+var fine_detail_override := ""
+## The rigged fine animals' style asked for (`set_fine_animal_draw`); "" for the config's.
+var fine_draw_override := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -185,8 +209,41 @@ var settled := false
 ## How a candidate shown here is lit: "refined" or "fast" (a renderer option a lighting
 ## setting can switch; read when the view starts drawing).
 var still_lighting := "refined"
-## Milliseconds spent turning frames into the texture (create + upload), cumulative.
+## Milliseconds spent taking frames into Godot's `PackedByteArray`, cumulative.
+var take_ms := 0.0
+## Milliseconds spent turning frames into the texture (create/set_data + upload), cumulative.
 var upload_ms := 0.0
+var _last_take_ms := 0.0
+var _last_upload_ms := 0.0
+var _last_handoff_service_ms := 0.0
+var _last_handoff_upload_ms := 0.0
+var _last_cpu_upload_ms := 0.0
+var _last_took := false
+var _last_frame_path := ""
+var _frame_log: FileAccess
+var _frame_log_prev := {}
+## FRAME-HANDOFF: how a live world's frames reach the texture this view draws, chosen once
+## when the renderer starts: "gpu" (the default where it can run: they come in images shared
+## with the renderer's GPU device and are copied into the texture on the GPU, once the first
+## few passed a byte-for-byte self-check; any frame that cannot comes the CPU way), "verify"
+## (as "gpu", every frame read back too and compared once copied: the harnesses'), or "cpu"
+## (their bytes: `CUBARIUM_FRAME_HANDOFF=cpu`, `frame_handoff = false` under [view] in the
+## settings file ([method set_frame_handoff]), or no RenderingDevice: headless, Compatibility).
+var frame_path := ""
+## The settings file's switch ([method set_frame_handoff]); the environment's wins.
+var frame_handoff := true
+## FRAME-HANDOFF: what the GPU handoff is doing ("" before it was asked for; then the
+## renderer's `handoff_state()` or why it never started), frames that came through it, and
+## the verify mode's comparisons (the same bytes, or not).
+var handoff_state := ""
+var handoff_frames := 0
+var verify_same := 0
+var verify_differ := 0
+var verify_first_differ := []
+## How the newest frame came: "gpu" or "cpu".
+var last_frame_path := ""
+## S1 BRIDGE-REUSE: reuse one `Image` via `set_data` (`false` in A/B base arm uses `create_from_data`).
+var reuse_image := true
 ## The free camera's falling-water look ([constant STREAM_KEY]).
 var free_stream := FREE_STREAM_DEFAULT
 
@@ -205,8 +262,35 @@ var _dragging := false
 var _drag_moved := false
 var _press_at := Vector2.ZERO
 var _mouse := Vector2(-1, -1)
+## The newest frame as an Image: the CPU path's, or read back from the GPU texture on demand
+## ([method frame_image]).
 var _image: Image
-var _texture: ImageTexture
+var _texture: Texture2D
+## FRAME-HANDOFF: the RenderingDevice, the texture the shared slots are copied into, its size,
+## and the Texture2DRD over it this view draws while frames come that way.
+var _rd: RenderingDevice
+var _display := RID()
+var _display_size := Vector2i.ZERO
+var _rd_texture: Texture2DRD
+## FRAME-HANDOFF: the shared slots' textures by generation, a 4-byte buffer whose read-backs
+## say when a Godot frame finished on its GPU, the 1x1 target of the slots' arming copies, the
+## generations to forget a frame from now, the self-check's texture and the bytes it and the
+## verify mode compare against, and the negative control (slots given back when taken).
+var _slot_rids := {}
+var _tick := RID()
+var _scratch := RID()
+var _forget_next: Array = []
+var _check := RID()
+var _check_size := Vector2i.ZERO
+## Keyed by Vector2i(generation, serial): each generation's serials start again at 1.
+var _check_bytes := {}
+var _verify_bytes := {}
+var _early := false
+## FRAME-HANDOFF's fault injection (the harnesses'): `CUBARIUM_FRAME_HANDOFF_FAULT=download:N`
+## fails the Nth slot frame's GPU-done download as Godot does when it cannot make one; the
+## frames that follow must come the CPU way. -1: none.
+var _fault_at := -1
+var _slot_frames := 0
 var _material: ShaderMaterial
 ## What to draw once the view has a size: ["live", session] or ["candidate", session, i].
 var _pending: Array = []
@@ -214,6 +298,10 @@ var _static := false
 var _process_ms := 0.0
 ## Why the renderer did not start, or "".
 var _refused := ""
+var _map_info := {}
+var _map_generation := -1
+var _map_pending := false
+var _map_applied_frame := -1
 
 
 func _ready() -> void:
@@ -234,8 +322,306 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
+
+
+## FRAME-HANDOFF: the path frames take ([member frame_path]), chosen once.
+func _frame_path() -> String:
+	if frame_path == "":
+		var asked := OS.get_environment("CUBARIUM_FRAME_HANDOFF").strip_edges().to_lower()
+		_rd = RenderingServer.get_rendering_device()
+		if _rd == null or asked in ["cpu", "legacy", "off"] or (asked == "" and not frame_handoff):
+			frame_path = "cpu"
+		elif asked == "verify":
+			frame_path = "verify"
+		else:
+			frame_path = "gpu"
+	return frame_path
+
+
+## The settings file's switch: false keeps frames on the CPU path (read when the renderer
+## starts; `CUBARIUM_FRAME_HANDOFF` wins over it).
+func set_frame_handoff(on: bool) -> void:
+	frame_handoff = on
+
+
+## FRAME-HANDOFF: ask the renderer to hand a live world's frames over on the GPU. Needs
+## Godot on Vulkan with its render thread being this one (the "safe" thread model, the
+## project's: the shared slots' textures, the acquires and the GPU-done callbacks are all
+## used from here). Any refusal is one log line; frames then come the CPU way.
+func _handoff_start() -> void:
+	if not renderer.has_method("handoff_enable"):
+		handoff_state = "off: this build has no GPU handoff"
+	elif RenderingServer.get_current_rendering_driver_name() != "vulkan":
+		handoff_state = "off: Godot is not on Vulkan"
+	elif not RenderingServer.is_on_render_thread():
+		handoff_state = "off: Godot renders on a thread of its own"
+	else:
+		_early = OS.get_environment("CUBARIUM_FRAME_HANDOFF_EARLY") == "1"
+		var why: String = renderer.handoff_enable(
+			_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_TOPMOST_OBJECT, RID(), 0),
+			_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_PHYSICAL_DEVICE, RID(), 0),
+			_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0),
+			_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE, RID(), 0),
+			_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_QUEUE_FAMILY, RID(), 0),
+			frame_path == "verify", HANDOFF_CHECK_FRAMES, _early)
+		handoff_state = renderer.handoff_state() if why == "" else "off: " + why
+	if handoff_state.begins_with("off"):
+		print("WorldView: frames come the CPU way (%s)" % handoff_state)
+		return
+	_fault_at = fault_frame(OS.get_environment("CUBARIUM_FRAME_HANDOFF_FAULT"))
+	var objects_refused := _handoff_objects()
+	if objects_refused != "":
+		_handoff_fail(objects_refused)
+	print("WorldView: frame handoff asked (%s%s): %s" % [frame_path, ", early release" if _early else "",
+		JSON.stringify(renderer.handoff_probe())])
+
+
+## The handoff's own Godot objects on `_rd`: the 4-byte buffer whose download says a frame
+## finished on Godot's GPU, and the 1x1 texture each new slot is armed into. "" once both
+## exist, else why not (world_view_handoff_gpu_test makes them on a real device).
+func _handoff_objects() -> String:
+	_tick = _rd.storage_buffer_create(4)
+	var fmt := RDTextureFormat.new()
+	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	fmt.width = 1
+	fmt.height = 1
+	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	_scratch = _rd.texture_create(fmt, RDTextureView.new(), [])
+	if not _tick.is_valid() or not _scratch.is_valid():
+		return "Godot could not make the handoff's buffer or arming texture"
+	return ""
+
+
+## The fault injection's frame: "download:N" -> N (from 1), anything else -> -1.
+static func fault_frame(spec: String) -> int:
+	var parts := spec.strip_edges().split(":")
+	if parts.size() == 2 and parts[0] == "download" and parts[1].is_valid_int() and int(parts[1]) >= 1:
+		return int(parts[1])
+	return -1
+
+
+## FRAME-HANDOFF: something on Godot's side failed: the handoff goes off for good (one log
+## line, from the renderer), frames come the CPU way from the next one on, and the slots whose
+## release can no longer be confirmed stay Godot's (the renderer never writes them again).
+func _handoff_fail(why: String) -> void:
+	if renderer != null:
+		renderer.handoff_disable(why)
+		handoff_state = renderer.handoff_state()
+
+
+## Ask Godot to call `done` once the frame being recorded has finished on its GPU (a 4-byte
+## download, the callback after Godot waited on that frame's fence); false when it would not
+## (the fault injection fails the Nth slot frame's).
+func _when_done(done: Callable, slot_frame := false) -> bool:
+	if slot_frame and _slot_frames == _fault_at:
+		print("WorldView: frame handoff fault injected: slot frame %d's download fails" % _slot_frames)
+		return false
+	return _rd.buffer_get_data_async(_tick, done, 0, 4) == OK
+
+
+## FRAME-HANDOFF, each frame before the take: wrap and arm a generation of slots the
+## renderer made, free the textures of retired ones (and forget them a frame later).
+func _handoff_service() -> void:
+	for gen in _forget_next:
+		if not _when_done(_handoff_forgotten.bind(gen)):
+			# Never confirmed: Godot's side of it stays until the renderer goes.
+			_handoff_fail("could not ask when generation %d's textures were done with" % gen)
+	_forget_next = []
+	var s: Dictionary = renderer.handoff_service()
+	if s.has("failed"):
+		print("WorldView: frame handoff off, frames come the CPU way: " + str(s["failed"]))
+	if s.has("import_gen"):
+		var gen := int(s["import_gen"])
+		var usage := (RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
+			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT)
+		var rids: Array[RID] = []
+		var ok := _scratch.is_valid()
+		for image in s["images"]:
+			if not ok:
+				break
+			var rid := _rd.texture_create_from_extension(RenderingDevice.TEXTURE_TYPE_2D,
+				RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.TEXTURE_SAMPLES_1, usage, image,
+				int(s["width"]), int(s["height"]), 1, 1, 1)
+			if not rid.is_valid():
+				ok = false
+				break
+			rids.append(rid)
+			# Godot's tracker meets the image here, while the renderer may not write it yet:
+			# cleared (from UNDEFINED), then copied from, so it holds it in
+			# TRANSFER_SRC_OPTIMAL from now on, the layout the renderer's copies leave it in.
+			ok = (_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1) == OK
+				and _rd.texture_copy(rid, _scratch, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1, 1), 0, 0, 0, 0) == OK)
+		ok = ok and _when_done(_handoff_armed.bind(gen))
+		if not ok:
+			# Never armed: the renderer never writes these, and they go with the renderer.
+			for r in rids:
+				_rd.free_rid(r)
+			renderer.handoff_armed(gen, false)
+		else:
+			_slot_rids[gen] = rids
+	for gen in s.get("retire", []):
+		for rid in _slot_rids.get(gen, []):
+			_rd.free_rid(rid)
+		_slot_rids.erase(gen)
+		_forget_next.append(gen)
+	handoff_state = renderer.handoff_state()
+
+
+## The arming frame of generation `gen` finished on Godot's GPU (the callbacks below all run
+## once Godot has waited on the fence of the frame that asked for them).
+func _handoff_armed(_data: PackedByteArray, gen: int) -> void:
+	if renderer != null:
+		renderer.handoff_armed(gen, true)
+
+
+func _handoff_forgotten(_data: PackedByteArray, gen: int) -> void:
+	if renderer != null:
+		renderer.handoff_forget(gen)
+
+
+## The frame that copied `slot` finished on Godot's GPU: the renderer may write it again.
+func _handoff_done(_data: PackedByteArray, gen: int, slot: int, serial: int) -> void:
+	if renderer != null:
+		renderer.handoff_release(gen, slot, serial)
+
+
+## The self-check: a slot as Godot's copy left it, against the same frame read back. Any
+## difference turns the handoff off (the renderer logs it once).
+func _checked(data: PackedByteArray, gen: int, serial: int) -> void:
+	var key := Vector2i(gen, serial)
+	var want = _check_bytes.get(key)
+	_check_bytes.erase(key)
+	if want == null or renderer == null:
+		return
+	renderer.handoff_checked(data == want)
+
+
+## The verify mode: the texture as the copy left it, against the same frame read back.
+func _verified(data: PackedByteArray, gen: int, serial: int) -> void:
+	var key := Vector2i(gen, serial)
+	var want = _verify_bytes.get(key)
+	_verify_bytes.erase(key)
+	if want == null:
+		return
+	if data == want:
+		verify_same += 1
+	else:
+		verify_differ += 1
+		if verify_first_differ.size() < 8:
+			verify_first_differ.append(key)
+
+
+## A texture of `w` x `h` the slots are copied into: the one this view draws (Texture2DRD,
+## sampled as an ImageTexture of FORMAT_RGBA8 is: R8G8B8A8_UNORM with its sRGB view), or the
+## self-check's. Made again when the size changes (RenderingDevice frees the old one once the
+## frames using it are done); an invalid RID when it cannot be, and then the old one stays.
+func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
+	if old.is_valid() and old_size == Vector2i(w, h):
+		return old
+	var fmt := RDTextureFormat.new()
+	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	fmt.width = w
+	fmt.height = h
+	fmt.usage_bits = (RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
+		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT)
+	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
+	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB)
+	var made := _rd.texture_create(fmt, RDTextureView.new(), [])
+	if not made.is_valid():
+		return RID()
+	if old.is_valid():
+		if _rd_texture != null and _rd_texture.texture_rd_rid == old:
+			_rd_texture.texture_rd_rid = made
+		_rd.free_rid(old)
+	return made
+
+
+## False (nothing changed) when the texture of the new size cannot be made.
+func _ensure_display(w: int, h: int) -> bool:
+	var made := _rd_target(_display, _display_size, w, h)
+	if not made.is_valid():
+		return false
+	_display = made
+	_display_size = Vector2i(w, h)
+	if _rd_texture == null:
+		_rd_texture = Texture2DRD.new()
+	if _rd_texture.texture_rd_rid != _display:
+		_rd_texture.texture_rd_rid = _display
+	_texture = _rd_texture
+	return true
+
+
+## FRAME-HANDOFF: a frame in a shared slot, finished on the renderer's GPU and acquired on
+## Godot's queue: copied on Godot's GPU in this frame into the texture this view draws (true),
+## or, while the self-check runs, into the check texture only and compared with its bytes,
+## which are what is shown (false: the CPU path draws them). False too for frames with no slot.
+## Any failure on the way (no texture for the slot, a texture or copy Godot refuses, a download
+## it will not make) turns the handoff off: a frame with bytes is then drawn from them (false),
+## one without keeps the last picture (true). The slot is given back only by the GPU-done
+## callback of this frame, which also covers the acquire; with none, it stays Godot's.
+func _handoff_upload(f: Dictionary, w: int, h: int) -> bool:
+	if not f.has("slot"):
+		return false
+	var gen := int(f["slot_gen"])
+	var slot := int(f["slot"])
+	var serial := int(f["slot_serial"])
+	var key := Vector2i(gen, serial)
+	var has_bytes := f.has("rgba")
+	var rids: Array = _slot_rids.get(gen, [])
+	var check := bool(f.get("check", false))
+	var why := ""
+	var shown := false
+	_slot_frames += 1
+	if slot >= rids.size():
+		why = "a frame came in a slot the view has no texture for"
+	elif check:
+		var target := _rd_target(_check, _check_size, w, h)
+		if not target.is_valid():
+			why = "Godot could not make the self-check's texture"
+		else:
+			_check = target
+			_check_size = Vector2i(w, h)
+			if _rd.texture_copy(rids[slot], _check, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
+				why = "Godot refused the self-check's copy"
+			else:
+				_check_bytes[key] = f["rgba"]
+				if _rd.texture_get_data_async(_check, 0, _checked.bind(gen, serial)) != OK:
+					_check_bytes.erase(key)
+					why = "Godot refused the self-check's download"
+	elif not _ensure_display(w, h):
+		why = "Godot could not make the view's texture"
+	elif _rd.texture_copy(rids[slot], _display, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
+		why = "Godot refused the copy into the view's texture"
+	else:
+		shown = true
+		if has_bytes:
+			_verify_bytes[key] = f["rgba"]
+			if _rd.texture_get_data_async(_display, 0, _verified.bind(gen, serial)) != OK:
+				_verify_bytes.erase(key)
+				why = "Godot refused the verify mode's download"
+	# The acquire went on Godot's queue for this frame whatever was recorded after it: the slot
+	# is the renderer's again only once a frame from now on has finished on Godot's GPU.
+	if not _early and not _when_done(_handoff_done.bind(gen, slot, serial), true) and why == "":
+		why = "Godot will not say when frame %d's copy finished" % serial
+	if why != "":
+		_handoff_fail(why)
+	if shown:
+		handoff_frames += 1
+		last_frame_path = "gpu"
+		_image = null
+		return true
+	return not has_bytes
+
+
+## The newest frame as an Image (null before one): the CPU path keeps it; the GPU texture's
+## is read back here, once per frame asked for (captures only: it waits on the GPU).
+func frame_image() -> Image:
+	if _image == null and _texture != null and _texture == _rd_texture:
+		_image = _rd_texture.get_image()
+	return _image
 
 
 # --- the contract --------------------------------------------------------------------------
@@ -247,10 +633,13 @@ func attach(p_session) -> void:
 
 
 func detach() -> void:
+	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
 	session = null
 	_pending = []
+	_map_info = {}
+	_map_pending = false
 
 
 func show_view(view: Dictionary) -> void:
@@ -263,6 +652,7 @@ func show_view(view: Dictionary) -> void:
 
 
 func reset_framing() -> void:
+	_map_pending = not _map_info.is_empty()
 	if free_camera and renderer != null:
 		renderer.free_reset()
 	stop_follow()
@@ -272,6 +662,40 @@ func reset_framing() -> void:
 	_center = Vector2(baseline_size) * 0.5
 	_center_to = _center
 	_apply_pan()
+
+
+## Installation can finish before the new renderer and its free rig exist. Keep the
+## request until a free frame of this installed generation arrives.
+func frame_map(info: Dictionary) -> void:
+	_map_info = info.duplicate()
+	_map_generation = int(session.status().get("generation", -1))
+	reset_framing()
+
+
+func map_framing_ready() -> bool:
+	return frame_free and not _map_pending and frames_shown > _map_applied_frame
+
+
+func _apply_map_overview() -> void:
+	if not _map_pending or not frame_free or frame_generation != _map_generation:
+		return
+	var camera: Dictionary = renderer.free_camera()
+	if camera.is_empty():
+		return
+	var w := float(_map_info["width"])
+	var h := float(_map_info["height"])
+	var d := float(_map_info["depth"])
+	var distance := maxf(h * 1.5, minf(w, d) * 0.5)
+	if _map_info.get("topology") == "torus":
+		distance = minf(distance, minf(w, d) * 0.5)
+	var focus_y := maxf(h * 0.5, h + 1.0 - distance * sin(deg_to_rad(MAP_PITCH)))
+	renderer.free_follow(-1)
+	renderer.free_set_focus(Vector3(w * 0.5, focus_y, d * 0.5))
+	renderer.free_orbit(MAP_YAW - float(camera["yaw"]), MAP_PITCH - float(camera["pitch"]))
+	# Torus overviews stay within half the shortest lap; normal zoom limits still apply.
+	renderer.free_zoom(distance / maxf(float(camera["zoom"]), 0.001))
+	_map_pending = false
+	_map_applied_frame = frames_shown
 
 
 func set_scope_enabled(enabled: bool) -> void:
@@ -285,6 +709,60 @@ func set_scope_enabled(enabled: bool) -> void:
 ## renderer to start opens the device with ray queries only if they are allowed then.
 func set_ray_queries(on: bool) -> void:
 	WorldRenderer.set_ray_queries(on)
+
+
+func set_fine_enabled(enabled: bool) -> void:
+	fine_override = enabled
+	if renderer != null:
+		renderer.set_fine_enabled(enabled)
+
+
+func set_fine_detail(detail: String) -> void:
+	fine_detail_override = detail
+	if renderer != null:
+		renderer.set_fine_detail(detail)
+
+
+func fine_detail() -> String:
+	if fine_detail_override != "":
+		return fine_detail_override
+	return renderer.fine_detail() if renderer != null else "normal"
+
+
+func set_fine_animal_draw(draw: String) -> void:
+	fine_draw_override = draw
+	if renderer != null:
+		renderer.set_fine_animal_draw(draw)
+
+
+func fine_animal_draw() -> String:
+	if fine_draw_override != "":
+		return fine_draw_override
+	return renderer.fine_animal_draw() if renderer != null else "skin"
+
+
+func fine_enabled() -> bool:
+	if fine_override != null:
+		return bool(fine_override)
+	return renderer.fine_enabled() if renderer != null else false
+
+
+func set_particle_level(level: String) -> void:
+	particles = level
+	if renderer != null:
+		_apply_particles()
+
+
+func particle_level() -> String:
+	return renderer.particle_level() if renderer != null else particles
+
+
+func _apply_particles() -> void:
+	if particles == "":
+		return
+	var refused: String = renderer.set_particle_level(particles)
+	if refused != "":
+		push_warning("WorldView: particle level refused (%s)" % refused)
 
 
 func set_highlight(id: int) -> void:
@@ -326,12 +804,23 @@ func stop_follow() -> void:
 		renderer.free_follow(-1)
 
 
-## Draw through the free camera (true) or today's view (false).
+## Draw through the free camera (true) or today's view (false). A torus world is free camera
+## only (WRAP-APP, his 2026-10-23 call): there `false` is refused and the V key does nothing.
 func set_free_camera(on: bool) -> void:
+	if not on and free_only():
+		on = true
 	free_camera = on
 	_orbiting = false
 	if renderer != null:
 		_apply_free()
+	material = null if free_camera or frame_free else _material
+	queue_redraw()
+
+
+## Whether the world shown has no fixed view (a torus world): the renderer says so once the
+## world is staged.
+func free_only() -> bool:
+	return renderer != null and renderer.has_method("free_only") and renderer.free_only()
 
 
 func _apply_free() -> void:
@@ -348,7 +837,8 @@ func _apply_free() -> void:
 func capture(target_size: Vector2i) -> Image:
 	var out := Image.create_empty(maxi(target_size.x, 1), maxi(target_size.y, 1), false, Image.FORMAT_RGBA8)
 	out.fill(Color.BLACK)
-	if _image == null or size.x <= 0.0 or size.y <= 0.0:
+	var image := frame_image()
+	if image == null or size.x <= 0.0 or size.y <= 0.0:
 		return out
 	var scale := minf(float(target_size.x) / size.x, float(target_size.y) / size.y)
 	var fit := Vector2i(maxi(1, int(size.x * scale)), maxi(1, int(size.y * scale)))
@@ -358,7 +848,7 @@ func capture(target_size: Vector2i) -> Image:
 			var p := Vector2((x + 0.5) * size.x / fit.x, (y + 0.5) * size.y / fit.y)
 			var source := _screen_to_frame(p)
 			if source.x >= 0.0:
-				out.set_pixel(origin.x + x, origin.y + y, _image.get_pixel(int(source.x), int(source.y)))
+				out.set_pixel(origin.x + x, origin.y + y, image.get_pixel(int(source.x), int(source.y)))
 	return out
 
 
@@ -390,9 +880,20 @@ func perf_line() -> String:
 
 func _process(delta: float) -> void:
 	var started := Time.get_ticks_usec()
+	_last_took = false
+	_last_frame_path = ""
+	_last_take_ms = 0.0
+	_last_upload_ms = 0.0
+	_last_handoff_service_ms = 0.0
+	_last_handoff_upload_ms = 0.0
+	_last_cpu_upload_ms = 0.0
 	if not _pending.is_empty() and size.x >= 1.0 and size.y >= 1.0:
 		_begin()
 	if renderer != null:
+		if _tick.is_valid():
+			var servicing := Time.get_ticks_usec()
+			_handoff_service()
+			_last_handoff_service_ms = (Time.get_ticks_usec() - servicing) / 1000.0
 		_take_frame()
 	_input_pan(delta)
 	_follow()
@@ -412,6 +913,8 @@ func _process(delta: float) -> void:
 	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
+	if _frame_log != null:
+		_write_frame_log(delta)
 
 
 ## Start the renderer (once, at this view's size) and hand it what to draw.
@@ -433,14 +936,28 @@ func _begin() -> void:
 		if highlighted >= 0:
 			renderer.set_highlight(highlighted)
 		_apply_motion()
+		_apply_particles()
+		if fine_override != null:
+			renderer.set_fine_enabled(bool(fine_override))
+		if fine_detail_override != "":
+			renderer.set_fine_detail(fine_detail_override)
+		if fine_draw_override != "":
+			renderer.set_fine_animal_draw(fine_draw_override)
 		if free_camera:
 			_apply_free()
+		# FRAME-HANDOFF: a live world's view (any view under CUBARIUM_FRAME_HANDOFF_ALL=1: a
+		# candidate's stills, for the byte comparisons). Thumbnails and candidates keep the
+		# CPU path: they are small, short-lived, and a handoff's slots cost VRAM per view.
+		var any_view := OS.get_environment("CUBARIUM_FRAME_HANDOFF_ALL") == "1"
+		if _frame_path() != "cpu" and (what[0] == "live" or any_view):
+			_handoff_start()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)
 	if lighting_refused != "":
 		push_warning("WorldView: " + lighting_refused)
 	match what[0]:
 		"live":
 			renderer.attach(what[1])
+			_open_frame_log()
 		"candidate":
 			if input_enabled:
 				renderer.show_candidate(what[1], what[2])
@@ -448,20 +965,117 @@ func _begin() -> void:
 				renderer.show_thumbnail(what[1], what[2])
 
 
-func _take_frame() -> void:
-	var f = renderer.take_frame()
-	if f == null:
+func _open_frame_log() -> void:
+	var path := OS.get_environment("CUBARIUM_FRAME_LOG").strip_edges()
+	if path == "" or _static or _frame_log != null:
 		return
+	_frame_log = FileAccess.open(path, FileAccess.WRITE)
+	if _frame_log != null:
+		_frame_log_prev = renderer.stats() if renderer != null else {}
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+
+
+func _close_frame_log() -> void:
+	if _frame_log != null:
+		_frame_log.flush()
+		_frame_log.close()
+		_frame_log = null
+	_frame_log_prev = {}
+
+
+func _write_frame_log(delta: float) -> void:
+	var s1: Dictionary = renderer.stats() if renderer != null else {}
+	var s0 := _frame_log_prev
+	_frame_log_prev = s1
+	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
+	var nf: float = d.call("pass_fixed_n")
+	var nfree: float = d.call("pass_free_n")
+	var passes := {}
+	for k in s1.keys():
+		var key := str(k)
+		if key.begins_with("pass_") and key.ends_with("_ms"):
+			var n := nf if key.begins_with("pass_fixed_") else nfree
+			if n > 0.0:
+				passes[key.trim_prefix("pass_").trim_suffix("_ms")] = d.call(key) / n
+	var vp := get_viewport().get_viewport_rid()
+	var line := {
+		"t_ms": Time.get_ticks_msec(),
+		"frame_ms": delta * 1000.0,
+		"fps": Performance.get_monitor(Performance.TIME_FPS),
+		"process_ms": Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+		"view_process_ms": _process_ms,
+		"took": _last_took,
+		"frame_path": _last_frame_path,
+		"handoff_mode": frame_path,
+		"handoff_state": handoff_state,
+		"handoff_frames": d.call("handoff_frames"),
+		"handoff_service_ms": _last_handoff_service_ms,
+		"handoff_upload_ms": _last_handoff_upload_ms,
+		"cpu_upload_ms": _last_cpu_upload_ms,
+		"take_ms": _last_take_ms,
+		"upload_ms": _last_upload_ms,
+		"bridge_ms": _last_handoff_service_ms + _last_take_ms + _last_upload_ms,
+		"raster": [raster_size.x, raster_size.y],
+		"free": frame_free,
+		"zoom": _zoom,
+		"godot": {
+			"render_gpu_ms": RenderingServer.viewport_get_measured_render_time_gpu(vp),
+			"render_cpu_ms": RenderingServer.viewport_get_measured_render_time_cpu(vp),
+			"setup_cpu_ms": RenderingServer.get_frame_setup_time_cpu(),
+		},
+		"renderer_frames": d.call("frames"),
+		"gpu_ms": d.call("gpu_ms"),
+		"record_ms": d.call("record_ms"),
+		"copy_ms": d.call("copy_ms"),
+		"free_gpu_ms": d.call("free_gpu_ms"),
+		"free_wall_ms": d.call("free_wall_ms"),
+		"free_latency_ms": d.call("free_latency_ms"),
+		"free_water_listed": d.call("free_water_listed") / maxf(nfree, 1.0) if nfree > 0.0 else 0.0,
+		"passes": passes,
+	}
+	_frame_log.store_line(JSON.stringify(line))
+
+
+func _take_frame() -> void:
+	_last_frame_path = ""
+	_last_handoff_upload_ms = 0.0
+	_last_cpu_upload_ms = 0.0
+	var t0 := Time.get_ticks_usec()
+	var f = renderer.take_frame()
+	var t_take := (Time.get_ticks_usec() - t0) / 1000.0
+	if f == null:
+		_last_took = false
+		_last_take_ms = 0.0
+		_last_upload_ms = 0.0
+		return
+	take_ms += t_take
+	_last_took = true
+	_last_take_ms = t_take
 	var at := Time.get_ticks_usec()
 	var w := int(f["width"])
 	var h := int(f["height"])
-	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
-	if _texture == null or Vector2i(w, h) != raster_size:
-		_texture = ImageTexture.create_from_image(img)
-	else:
-		_texture.update(img)
-	upload_ms += (Time.get_ticks_usec() - at) / 1000.0
-	_image = img
+	var handoff_before := handoff_frames
+	var handed := _handoff_upload(f, w, h)
+	if handoff_frames > handoff_before:
+		_last_frame_path = "gpu"
+	_last_handoff_upload_ms = (Time.get_ticks_usec() - at) / 1000.0
+	if not handed:
+		var uploading := Time.get_ticks_usec()
+		# The CPU way: one Image reused through set_data (BRIDGE-REUSE), a fresh one after a
+		# GPU frame (that left _image null) or when reuse is off.
+		if _image == null or not reuse_image:
+			_image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+		else:
+			_image.set_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+		if not (_texture is ImageTexture) or Vector2i(w, h) != raster_size:
+			_texture = ImageTexture.create_from_image(_image)
+		else:
+			(_texture as ImageTexture).update(_image)
+		last_frame_path = "cpu"
+		_last_frame_path = "cpu"
+		_last_cpu_upload_ms = (Time.get_ticks_usec() - uploading) / 1000.0
+	_last_upload_ms = (Time.get_ticks_usec() - at) / 1000.0
+	upload_ms += _last_upload_ms
 	var fresh := int(f["generation"]) != frame_generation or baseline_size == Vector2i.ZERO
 	raster_size = Vector2i(w, h)
 	baseline_size = Vector2i(int(f.get("ring_width", w)), int(f.get("full_height", h)))
@@ -473,8 +1087,12 @@ func _take_frame() -> void:
 	frame_generation = int(f["generation"])
 	frame_tick = int(f["tick"])
 	frame_free = bool(f.get("free", false))
-	material = null if frame_free else _material
+	if frame_free and not free_camera and free_only():
+		# A torus world opened in the free camera: the view follows it (its size, follow, keys).
+		set_free_camera(true)
+	material = null if free_camera or frame_free else _material
 	frames_shown += 1
+	_apply_map_overview()
 	lighting_ready = bool(f.get("lighting_ready", true))
 	settled = bool(f.get("settled", lighting_ready))
 	if fresh and not frame_free:
@@ -488,9 +1106,21 @@ func _take_frame() -> void:
 
 func _draw() -> void:
 	if _texture != null:
-		draw_texture_rect(_texture, Rect2(Vector2.ZERO, size), false)
+		if free_camera and not frame_free:
+			# While the free core warms, cover the view with the temporary strip image.
+			# Its fixed-projection shader deliberately adds bars and must not size this view.
+			draw_texture_rect_region(_texture, Rect2(Vector2.ZERO, size), _cover_source_rect())
+		else:
+			draw_texture_rect(_texture, Rect2(Vector2.ZERO, size), false)
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+
+
+func _cover_source_rect() -> Rect2:
+	var raster := Vector2(raster_size)
+	var scale := maxf(size.x / maxf(raster.x, 1.0), size.y / maxf(raster.y, 1.0))
+	var source := size / maxf(scale, 0.001)
+	return Rect2((raster - source) * 0.5, source)
 
 
 # --- framing -------------------------------------------------------------------------------
@@ -605,6 +1235,11 @@ func _gui_input(event: InputEvent) -> void:
 		_dragging = false
 		_orbiting = false
 		return
+	if event is InputEventMouseMotion:
+		_mouse = event.position
+	if tool != null and tool.tool_input(event):
+		accept_event()
+		return
 	if free_camera and renderer != null:
 		_free_gui_input(event)
 		return
@@ -678,7 +1313,20 @@ func _picture_delta(d: Vector2) -> Vector2:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_MOUSE_EXIT:
+	if what == NOTIFICATION_PREDELETE and _rd != null:
+		# FRAME-HANDOFF: the GPU textures go with the view (RenderingDevice frees each once
+		# the frames using it are done); the shared images go with the renderer, once a later
+		# frame confirms Godot is done with them (its deferred owner).
+		if _rd_texture != null:
+			_rd_texture.texture_rd_rid = RID()
+		for gen in _slot_rids:
+			for rid in _slot_rids[gen]:
+				_rd.free_rid(rid)
+		_slot_rids.clear()
+		for rid in [_display, _check, _tick, _scratch]:
+			if rid.is_valid():
+				_rd.free_rid(rid)
+	elif what == NOTIFICATION_MOUSE_EXIT:
 		_mouse = Vector2(-1, -1)
 		if not _dragging:
 			_set_hovered(-1)
@@ -795,6 +1443,9 @@ func _input_allowed() -> bool:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (_input_allowed() and event is InputEventKey and event.pressed and not event.echo):
 		return
+	if tool != null and tool.tool_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.physical_keycode == KEY_HOME:
 		reset_framing()
 		get_viewport().set_input_as_handled()
@@ -846,6 +1497,39 @@ func animal_screen(id: int) -> Vector2:
 		return Vector2(-1, -1) if q.x < 0.0 or raster_size.x <= 0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
 	var at: Vector2 = renderer.animal_at(id)
 	return Vector2(-1, -1) if at.x < 0.0 else raster_to_screen(at)
+
+
+## The free camera's newest pick under the cursor (`WorldRenderer.free_pick`); {} when the
+## free camera is off or has not picked yet.
+func free_pick() -> Dictionary:
+	if renderer == null or not free_camera:
+		return {}
+	return renderer.free_pick()
+
+
+## Where voxel point `p` is on screen in the free camera's newest frame, or (-1, -1) when it is
+## behind the camera, not known, or the renderer has no `free_world_screen` (ORDERS-BRUSH).
+func world_screen(p: Vector3) -> Vector2:
+	if renderer == null or not frame_free or raster_size.x <= 0 or not renderer.has_method("free_world_screen"):
+		return Vector2(-1, -1)
+	var q: Vector2 = renderer.free_world_screen(p)
+	return Vector2(-1, -1) if q.x < 0.0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
+
+
+## Move the free camera's focus to voxel point `p`, keeping yaw, pitch and zoom.
+func set_focus(p: Vector3) -> void:
+	if renderer == null or not free_camera or not renderer.has_method("free_set_focus"):
+		return
+	stop_follow()
+	renderer.free_set_focus(p)
+
+
+## The free camera's focus (voxels), or null while it is off.
+func free_focus() -> Variant:
+	if renderer == null or not free_camera:
+		return null
+	var c: Dictionary = renderer.free_camera()
+	return c.get("focus")
 
 
 func _hover(p: Vector2) -> void:

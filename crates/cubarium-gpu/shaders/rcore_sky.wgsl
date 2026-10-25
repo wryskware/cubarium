@@ -32,7 +32,7 @@ struct SkyCam {
                        // w: perspective (1) or parallel rays (0)
     k: vec4<f32>,      // x: radians a sky raster pixel; y: sky raster pixels round the
                        // horizon; z: the camera's yaw (radians, from +z toward +x); w: weather
-    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y, z, w: -
+    v: vec4<f32>,      // x: voxels a pixel (parallel rays); y: weather anchor; z, w: -
 }
 
 // The colour and the surface (its depth's bits and the emission packed in: the world's
@@ -136,7 +136,9 @@ fn skStar(sx: f32, sy: f32, t: f32, fp: f32) -> vec4<f32> {
 fn skStrike() -> vec3<f32> {
     var x = u.strikeK.x;
     x += f32(W) * round((sk.eye.x - x) / f32(W));
-    return vec3(x, u.strikeK.y + 1.0, u.strikeK.z);
+    var z = u.strikeK.z;
+    if (WRAP_Z) { z += f32(D) * round((sk.eye.z - z) / f32(D)); }
+    return vec3(x, u.strikeK.y + 1.0, z);
 }
 
 // `litSky` at the pixel: the gradient, the band, the stars, the flash, the clouds. `.a` is the
@@ -212,7 +214,9 @@ fn skSky(q: vec2<f32>) -> vec4<f32> {
 // and last t.
 fn skStrip(o: vec3<f32>, d: vec3<f32>) -> vec2<f32> {
     var r = vec2(0.0, 1e30);
-    if (abs(d.z) < 1e-7) {
+    if (WRAP_Z) {
+        // A torus has no front or back: the ray is in the world's z everywhere.
+    } else if (abs(d.z) < 1e-7) {
         if (o.z < 0.0 || o.z > f32(D)) { return vec2(1.0, 0.0); }
     } else {
         let a = (0.0 - o.z) / d.z;
@@ -296,7 +300,7 @@ fn skSplash(w: vec2<f32>, copy: i32, vpp: f32) -> f32 {
     let slot = floor(tt);
     let phase = tt - slot;
     let c = vec2<i32>(floor(w + 0.5 * f32(copy)));
-    let h = cellHash(wrapI(c.x, W), c.y, i32(slot), 180 + copy);
+    let h = cellHash(wrapI(c.x, W), wrapZ(c.y), i32(slot), 180 + copy);
     let chance = dot(u.rainK.xyz, SPLASH_CHANCE);
     let hv = f32(h & 0xFFFFu) / 65535.0;
     if (hv >= chance) { return 0.0; }
@@ -314,7 +318,7 @@ fn skSplash(w: vec2<f32>, copy: i32, vpp: f32) -> f32 {
 
 // Whether rain falls at world point p: open to the sky straight up, or outside the strip.
 fn skRainOpen(p: vec3<f32>) -> bool {
-    if (p.y >= f32(H) || p.z < 0.0 || p.z >= f32(D)) { return true; }
+    if (p.y >= f32(H) || (!WRAP_Z && (p.z < 0.0 || p.z >= f32(D)))) { return true; }
     if (p.y < 0.0) { return false; }
     let c = vec3<i32>(floor(p));
     return !solidAt(c.x, c.y, c.z) && roofGap(c.x, c.y, c.z) == 0;
@@ -348,6 +352,27 @@ fn skRainStreak(px: f32, py: f32, fp: f32, mode: i32, layer: i32) -> f32 {
     let l = len * (0.75 + 0.5 * f32((hc >> 16u) & 0xFFu) / 255.0);
     let cy = skOver(pos - 0.5 * l, 0.5 * l, max(fp / Sf, 1e-4));
     return cx * cy * (0.35 + 0.65 * clamp(pos / l, 0.0, 1.0));
+}
+
+// Periodise the camera-facing rain plane over the torus. Projecting onto `right`
+// alone is not periodic in either world axis at an arbitrary yaw. Blend the four
+// translated planes: opposite edges (and their slopes) meet, with today's streak
+// widths, speeds and slant. Rings call the original plane exactly as before.
+fn skRainAt(p: vec3<f32>, fp: f32, mode: i32, layer: i32) -> f32 {
+    let Sf = f32(S);
+    let py = -p.y * Sf;
+    if (!WRAP_Z) { return skRainStreak(dot(p, sk.right.xyz) * Sf, py, fp, mode, layer); }
+    let size = vec2(f32(W), f32(D));
+    let q = p.xz - floor(p.xz / size) * size;
+    let blend = smoothstep(vec2(0.0), size, q);
+    let a = vec3(q.x, p.y, q.y);
+    let dx = vec3(f32(W), 0.0, 0.0);
+    let dz = vec3(0.0, 0.0, f32(D));
+    let r00 = skRainStreak(dot(a, sk.right.xyz) * Sf, py, fp, mode, layer);
+    let r10 = skRainStreak(dot(a - dx, sk.right.xyz) * Sf, py, fp, mode, layer);
+    let r01 = skRainStreak(dot(a - dz, sk.right.xyz) * Sf, py, fp, mode, layer);
+    let r11 = skRainStreak(dot(a - dx - dz, sk.right.xyz) * Sf, py, fp, mode, layer);
+    return mix(mix(r00, r10, blend.x), mix(r01, r11, blend.x), blend.y);
 }
 
 // `boltAt` in the vertical plane through the struck column facing the camera: the light the
@@ -415,7 +440,7 @@ fn skBolt(o: vec3<f32>, d: vec3<f32>, depth: f32) -> vec3<f32> {
 
 // The haze at today's z `z` (the core's switch on, by world z whatever its rule: the layers
 // and the veil are placed by it already).
-fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON); }
+fn skHazeAt(z: f32) -> f32 { return select(0.0, hazeAt(z), HAZE_ON && !WRAP_Z); }
 
 // `weatherAt` for the pixel's ray o + t d ending at view depth `depth` (SKY_DEPTH: none), over
 // colour `bg`; premultiplied (colour, coverage).
@@ -423,10 +448,14 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
     var c = vec3(0.0);
     var a = 0.0;
     let along = max(dot(d, cam.fwd.xyz), 1e-4);
-    let sky = depth >= SKY_DEPTH;
+    let torusHaze = WRAP_Z && HAZE_ON && cam.haze.z > 0.0;
+    let fullT = select(SKY_DEPTH, rcGroundExit(o, d, sk.eye.xyz, cam.haze.z), torusHaze);
+    let full = select(SKY_DEPTH, fullT * along, torusHaze);
+    let sky = depth >= full;
     let strip = skStrip(o, d);
-    let tEnd = select(depth / along, cam.originY.w, sky);
-    let d0 = cam.haze.x;
+    let endDepth = min(depth, full);
+    let tEnd = min(select(depth / along, cam.originY.w, depth >= SKY_DEPTH), fullT);
+    let d0 = select(cam.haze.x, sk.v.y, WRAP_Z);
 
     if (!VOLUMETRIC && u.fogK.x > 0.0) {
         let ta = strip.x;
@@ -451,7 +480,7 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
         var zEq = f32(D);
         if (!sky) {
             let pe = o + d * tEnd;
-            zEq = select(clamp(pe.z, 0.0, f32(D)), clamp(depth - d0, 0.0, f32(D)), cam.haze.y > 0.5);
+            zEq = select(clamp(pe.z, 0.0, f32(D)), clamp(endDepth - d0, 0.0, f32(D)), cam.haze.y > 0.5 || WRAP_Z);
         }
         var gust = 1.0;
         if (u.rainK.z > 0.0 || u.rainH.z > 0.0) {
@@ -487,17 +516,15 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
         for (var l = 2; l >= 0; l--) {
             let zl = RAIN_DEPTH[l] * f32(D);
             let L = d0 + zl;
-            if (L <= 0.0 || depth <= L) { continue; }
+            if (L <= 0.0 || endDepth <= L) { continue; }
             let pl = o + d * (L / along);
             if (!skRainOpen(pl)) { continue; }
             let rc = mix(hazed(u.rainC.rgb, skHazeAt(zl)), curtain, dark);
             let fp = skVpp(L) * f32(S);
-            let px = dot(pl, sk.right.xyz) * f32(S);
-            let py = -pl.y * f32(S);
             for (var m = 0; m < 3; m++) {
                 let wm = u.rainK[m];
                 if (wm <= 0.0) { continue; }
-                let st = skRainStreak(px, py, fp, m, l);
+                let st = skRainAt(pl, fp, m, l);
                 if (st <= 0.0) { continue; }
                 let g = select(1.0, gust, m == 2);
                 let cover = st * wm * g * RAIN_ALPHA[m] * RAIN_LAYER_ALPHA[l];
@@ -507,7 +534,7 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
     }
 
     if (u.strikeK.w > 0.0) {
-        c += skBolt(o, d, depth);
+        c += skBolt(o, d, endDepth);
     }
     return vec4(c, a);
 }
@@ -533,6 +560,18 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
         let full = skSky(q);
         rgb += share * (full.rgb - rcSkyDir(d));
         emit += vec3(share * full.a);
+    }
+    // All world passes have completed, including hardware sun and water composition.
+    // Use this pixel's actual sky sample, including the horizon gradient and weather's
+    // current illumination, so a fully hazed surface and an empty ray have no seam.
+    // Reconstruct the drawn surface position; copies keep their own coordinates.
+    let depth = bitcast<f32>(surface.z);
+    let point = o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6));
+    let fullHaze = rcFullHaze(rcGroundDistance(point, sk.eye.xyz));
+    if (fullHaze > 0.0 && c.a > 0.0) {
+        let horizon = skSky(q);
+        rgb = mix(rgb, horizon.rgb, fullHaze);
+        emit = mix(emit, vec3(horizon.a), fullHaze);
     }
     if (sk.k.w > 0.5) {
         let depth = bitcast<f32>(surface.z);

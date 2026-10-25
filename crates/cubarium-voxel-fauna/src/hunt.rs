@@ -114,6 +114,7 @@ pub struct HuntMemory {
     pub productive: [FruitlessPatch; FRUITLESS_SLOTS],
     /// **The search image**: seconds of contact with size-eligible prey per lineage, decayed
     /// with [`HuntConfig::search_memory_s`].
+    #[serde(with = "crate::keys::by_founder")]
     pub image: [f64; Founder::COUNT],
     /// The tick the image was last decayed to.
     pub image_tick: u64,
@@ -153,13 +154,15 @@ impl HuntMemory {
 
     /// Whether `(x, z)` is within [`HuntConfig::fruitless_radius_m`] of a fruitless patch
     /// still remembered at `tick`.
-    pub fn is_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: f64) -> bool {
+    pub fn is_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
         near_any(&self.fruitless, cfg.fruitless_radius_m, x, z, tick, ring)
     }
 
     /// Remember a kill at `(x, z)` as a productive place until `until_tick`, over the slot
     /// forgotten soonest, and forget any fruitless patch there.
-    pub fn remember_productive(&mut self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, until_tick: u64, ring: f64) {
+    pub fn remember_productive(&mut self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, until_tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+        let ring = ring.into();
         let slot = self
             .productive
             .iter_mut()
@@ -173,18 +176,27 @@ impl HuntMemory {
         }
     }
 
+    /// Whether `(x, z)` is within `radius` of a fruitless place still remembered at `tick`
+    /// (SCENT-CARRION: a carrion trail given up, [`HuntConfig::carrion_trail_shun_m`]).
+    pub fn near_fruitless(&self, radius: f64, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
+        near_any(&self.fruitless, radius, x, z, tick, ring)
+    }
+
     /// Whether `(x, z)` is within [`HuntConfig::fruitless_radius_m`] of a productive place
     /// still remembered at `tick`.
-    pub fn is_productive(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: f64) -> bool {
+    pub fn is_productive(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
         near_any(&self.productive, cfg.fruitless_radius_m, x, z, tick, ring)
     }
 }
 
 /// Whether `(x, z)` is within `radius` of a place in `places` still remembered at `tick`.
-fn near_any(places: &[FruitlessPatch], radius: f64, x: f64, z: f64, tick: u64, ring: f64) -> bool {
+fn near_any(places: &[FruitlessPatch], radius: f64, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    let ring = ring.into();
     places.iter().any(|p| {
         p.until_tick > tick && {
-            let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, x, z, ring);
+            let (dx, dz) = ring.delta((p.x, p.z), (x, z));
             dx * dx + dz * dz <= radius * radius
         }
     })
@@ -368,7 +380,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     let cfg = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunt(&fauna.config.hunt);
     let tick = fauna.tick;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let pm = cfg.patch_m.max(v);
     let scan = cfg.cue_scan_m.max(0.0);
     let route = route_from(fauna, i, view);
@@ -376,11 +388,17 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
         fauna.ledger_mut().hunt_off_route += 1;
     }
     let a = fauna.animals[i];
-    // Which foods mark which prey lineage's habitat.
-    let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f)).collect();
+    // Which foods mark which prey lineage's habitat. COLONIST-BODY: only a lineage the world
+    // founds or holds now: a prey neither founded nor placed (the colonist in an ambient
+    // world, placed only by a god tool) is no reason to patrol its foods.
+    let held = |f: Founder| {
+        fauna.config.founder(f).founding_count > 0 || fauna.animals.iter().any(|o| o.founder == Some(f))
+    };
+    let lineages: Vec<Founder> = Founder::ALL.iter().copied().filter(|&f| h.hunts(f) && held(f)).collect();
     let mut weight: Vec<f64> = lineages.iter().map(|&f| attack_preference(&cfg, h, &a.hunt.image, f)).collect();
     // S2: one more cue, the scent its prey lay (its record's channels, review §4 item 3).
-    let followed = a.founder.map(|f| crate::perception::prey_channels(&fauna.config, f)).unwrap_or_default();
+    // SCENT-CARRION: and the carrion it would eat ([`crate::perception::patch_channels`]).
+    let followed = a.founder.map(|f| crate::perception::patch_channels(&fauna.config, f)).unwrap_or_default();
     let smells = cfg.patch_scent_weight > 0.0 && followed.iter().any(|&c| c);
     weight.push(if smells { cfg.patch_scent_weight } else { 0.0 });
     let n = weight.len();
@@ -396,12 +414,12 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             return;
         }
         let (x, z) = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
         if dx * dx + dz * dz > scan * scan {
             return;
         }
         let reach = route.as_ref().and_then(|r| r.reach(site, v).map(|(j, d)| (d, j)));
-        let key = ((x.rem_euclid(ring) / pm).floor() as i64, (z / pm).floor() as i64);
+        let key = ((x.rem_euclid(ring.x_m) / pm).floor() as i64, (z / pm).floor() as i64);
         let sq = squares.entry(key).or_insert_with(|| Square { cues: vec![0.0; n], node: None });
         for (c, &cue) in sq.cues.iter_mut().zip(cues) {
             *c += cue;
@@ -445,7 +463,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     for cell in fv.field.cells().iter().filter(|_| foliage) {
         // Out of the scan, `add` drops it: skip the cue's layer read.
         let (x, z) = ((f64::from(cell.site.x) + 0.5) * v, (f64::from(cell.site.z) + 0.5) * v);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
         if dx * dx + dz * dz > scan * scan {
             continue;
         }
@@ -470,7 +488,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
     let mut unreachable = 0u64;
     for (&key, sq) in &squares {
         let (x, z) = centre(key);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
         let d = (dx * dx + dz * dz).sqrt();
         if d < cfg.patch_min_hop_m {
             continue;
@@ -532,7 +550,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
                 }
                 _ => {
                     fauna.animals[i].hunt.patch_face = None;
-                    (p.0.0.rem_euclid(ring), p.0.1)
+                    (p.0.0.rem_euclid(ring.x_m), p.0.1)
                 }
             }
         }
@@ -547,7 +565,7 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
                     .copied()
                     .filter(|&j| {
                         let (x, z) = r.graph.centre(j);
-                        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+                        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
                         let d = (dx * dx + dz * dz).sqrt();
                         d >= cfg.patch_min_hop_m && d <= scan.max(cfg.patch_min_hop_m)
                     })
@@ -565,8 +583,8 @@ pub(crate) fn choose_patch(fauna: &mut crate::live::Cx<'_>, i: usize, view: &Vox
             let r = 0.5 * scan.max(cfg.patch_min_hop_m);
             let depth_m = f64::from(view.config.depth) * v;
             (
-                (a.pose.x + r * angle.sin()).rem_euclid(ring),
-                (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)),
+                (a.pose.x + r * angle.sin()).rem_euclid(ring.x_m),
+                if view.config.topology.wraps_z() { ring.canon(a.pose.x, a.pose.z + r * angle.cos()).unwrap().1 } else { (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)) },
             )
         }
     }
@@ -731,7 +749,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
     }
     let tick = fauna.tick;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let geometry = phys.body_at(a.body);
     let mut m = a.hunt;
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched
@@ -770,7 +788,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         .iter()
         .filter_map(|&s| {
             let (x, z) = centre(s);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
             let d = (dx * dx + dz * dz).sqrt();
             ((only.is_some() || d <= scan) && !a.hunt.is_fruitless(&cfg, x, z, tick, ring)).then_some((s, d))
         })
@@ -783,7 +801,7 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         // through the same perception scan; a crown cannot eat through empty air.
         return near.iter().min_by(|x, y| x.1.total_cmp(&y.1)).map(|(site, _)| {
             let (x, z) = centre(*site);
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
             head(a.pose.heading_rad, dx.atan2(dz), fauna.config.teachers.stalk, 0.0)
         });
     }
@@ -851,12 +869,12 @@ fn meal_step_among(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
         let side = if draw(DOMAIN_ESCAPE, a.id, tick / u64::from(t.escape_samples.max(1)), 1) < 0.5 { -1.0 } else { 1.0 };
         Actions { forward: t.escape_creep, turn: side, feed: 0.0 }
     } else {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (go.0, go.1));
         // GAIT, the arrival: no faster than covers what is left to the carcass's column (a
         // voxel at least) in one controller interval, so a fast walker does not overshoot it
         // and circle (the Veilhound at 1.4 m/s did, on a carcass a step up).
         let (cx, cz) = centre(site);
-        let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, ring);
+        let (ex, ez) = ring.delta((a.pose.x, a.pose.z), (cx, cz));
         let interval_m = fauna.config.manifest(founder).cruise_m_per_s * founder.manifest().cadence_ticks() as f64 * cubarium_voxel::DT;
         let left = (ex * ex + ez * ez).sqrt().max(v);
         let forward = if interval_m > 0.0 { (left / interval_m).min(1.0) } else { 1.0 };
@@ -895,7 +913,8 @@ fn samples_for(s: f64, cadence_s: f64) -> u32 {
 
 /// A kill by `striker` of a prey that stood at `(x, z)` (HUNTER-MEAL): the place is
 /// remembered productive in the striker's memory for [`HuntConfig::success_memory_s`].
-pub(crate) fn remember_kill(fauna: &mut crate::live::Cx<'_>, striker: u64, x: f64, z: f64, ring: f64) {
+pub(crate) fn remember_kill(fauna: &mut crate::live::Cx<'_>, striker: u64, x: f64, z: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+    let ring = ring.into();
     let cfg = fauna.config.hunt;
     if !(cfg.success_memory_s > 0.0) {
         return;
@@ -930,8 +949,8 @@ pub(crate) fn steer(
         return None;
     }
     let tick = fauna.tick;
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let cadence_s = fauna.config.manifest(founder).controller_period_s;
     let samples_of = |s: f64| -> u32 {
         if cadence_s > 0.0 && s.is_finite() {
@@ -978,7 +997,7 @@ pub(crate) fn steer(
         if !crate::is_prey_of(&fauna.config, &a, &o) {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > reach {
             continue;
@@ -1071,7 +1090,7 @@ pub(crate) fn steer(
         m.mode = HuntMode::Idle;
     }
     if m.mode == HuntMode::Travel {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, m.patch.0, m.patch.1, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (m.patch.0, m.patch.1));
         let d = (dx * dx + dz * dz).sqrt();
         if d <= cfg.patch_arrive_m {
             m.mode = HuntMode::Wait;
@@ -1111,7 +1130,7 @@ pub(crate) fn steer(
         // HUNTER-MEAL: along its route graph where the straight line is not walkable.
         fauna.animals[i].hunt = m;
         let go = travel_point(fauna, i, view).unwrap_or(m.patch);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (go.0, go.1));
         head(a.pose.heading_rad, dx.atan2(dz), 1.0, 0.0)
     };
     fauna.animals[i].hunt = m;
@@ -1127,7 +1146,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
         return None;
     }
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let light_m = fauna.config.founder(Founder::Bellwing).senses.light_m;
     let mut flowers: Vec<_> = fauna
         .beacons
@@ -1135,7 +1154,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
         .iter()
         .filter(|b| b.kind == crate::light::BeaconKind::Flower)
         .filter_map(|b| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, b.x, b.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (b.x, b.z));
             let d = dx.hypot(dz);
             (d <= fauna.config.hunt.cue_scan_m).then_some((d, *b))
         })
@@ -1172,7 +1191,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
                         let &fd = r.field.get(&j)?;
                         let site = r.graph.faces[j];
                         let (x, z) = r.graph.centre(j);
-                        let (dx, dz) = crate::pose::wrapped_delta(x, z, b.x, b.z, ring);
+                        let (dx, dz) = ring.delta((x, z), (b.x, b.z));
                         let d = dx.hypot(dz);
                         (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m)
                             .then_some((d, fd, r.graph.node_key(j), j))
@@ -1199,7 +1218,7 @@ fn flower_ambush(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
         m.mode = HuntMode::Travel;
         m.patch = patch;
         m.samples = 0;
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, go.0, go.1, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (go.0, go.1));
         fauna.ledger_mut().hunt_travel_samples += 1;
         return Some(head(
             a.pose.heading_rad,
@@ -1273,14 +1292,14 @@ pub(crate) fn catch_step(
 fn catch_wait_target(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, geometry: &crate::Body, h: &crate::Hunter) -> Option<(f64, f64, f64, u64)> {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     fauna
         .animals
         .iter()
         // Any prey of its catch's list: bellwings, shredders and small lanternjaws.
         .filter(|o| crate::is_prey_of(&fauna.config, a, o))
         .filter_map(|o| {
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
             let d = dx.hypot(dz);
             let pg = crate::body_of(&fauna.config, o)?;
             let radii = geometry.footprint_radius() + pg.footprint_radius();
@@ -1337,7 +1356,7 @@ fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
         fauna.animals[i].hunt.mode = HuntMode::Idle;
         return None;
     }
-    let ring = f64::from(view.config.width) * view.config.voxel_m;
+    let ring = view.config.wrap_m();
     let cfg = fauna.config.hunt;
     let now = fauna.tick;
     let memory = cubarium_voxel::ticks_at_least_one(fauna.config.perception.give_up_s);
@@ -1350,7 +1369,7 @@ fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
             let prey = fauna.animals.iter().find(|b| b.id == t.id)?;
             if !crate::is_prey_of(&fauna.config, &a, prey)
                 || a.hunt.is_fruitless(&cfg, t.x, t.z, now, ring) { return None; }
-            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
             let d = dx.hypot(dz);
             (d <= phys.catch_foray_m).then_some((d, *t))
         }).collect();
@@ -1378,7 +1397,7 @@ fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
             let pick = |nodes: &mut dyn Iterator<Item = usize>| nodes.filter_map(|j| {
                 let &fd = r.field.get(&j)?;
                 let (x, z) = r.graph.centre(j);
-                let (dx, dz) = crate::pose::wrapped_delta(x, z, target.x, target.z, ring);
+                let (dx, dz) = ring.delta((x, z), (target.x, target.z));
                 let dy = target.y_m - crate::surface_m(r.graph.faces[j].y, view.config.voxel_m);
                 (dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m
                     && dy.abs() <= h.strike_height_m(&g))
@@ -1399,7 +1418,7 @@ fn catch_foray(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, 
         m.samples = m.samples.saturating_add(1);
         m.patch = (target.x, target.z);
         crate::perception::approach(fauna, a.id, target.id);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
         return Some(head(a.pose.heading_rad, dx.atan2(dz), 1.0, 0.0));
     }
     None

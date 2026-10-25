@@ -222,7 +222,7 @@ impl Arena {
                     .map(|t| format!("threat modes {:#x} moving {} posture {} age {}", t.modes, t.moving, t.posture, self.tick.saturating_sub(t.tick)))
                     .collect();
                 let fv = self.sim.fauna().view();
-                let readout = cubarium_voxel_fauna::vigil::threat_readout(fv.config, &a, rec, self.tick, ring_m(), VOXEL_M);
+                let readout = cubarium_voxel_fauna::vigil::threat_readout(fv.config, &a, rec, self.tick, self.sim.world().config().wrap_m(), VOXEL_M);
                 eprintln!(
                     "    readout {readout:?} flees {} sample {} executed {:?} speed {:.2} alert {}",
                     fv.ledger.vigil.flees[PREY.index()],
@@ -260,6 +260,7 @@ impl Arena {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let (mut amplitude, mut px, mut scale) = (0.8f64, 8u32, 1u32);
     let (mut gap_m, mut lead_s, mut tail_s, mut max_s) = (15.5f64, 2.0f64, 4.0f64, 20.0f64);

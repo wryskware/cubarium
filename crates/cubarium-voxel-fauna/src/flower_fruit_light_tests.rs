@@ -60,6 +60,9 @@ fn a_built_flower_beacon_carries_its_nectar_fill() {
     let mut world = clock_off(71);
     let mut fc = FloraConfig::default();
     fc.bloomcrown.nectar_per_s = 1.0;
+    // The fixture's flower fills to a full flower's nectar (POLLINATION: the shipped cap is a
+    // quarter of the reference since 2026-10-22).
+    fc.bloomcrown.nectar_cap = FaunaConfig::default().scent.nectar_full;
     let full_n = fc.bloomcrown.nectar_cap;
     let mut flora = Flora::new(fc);
     let wood = flora.config().bloomcrown.wood_max;

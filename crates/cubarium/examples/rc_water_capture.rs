@@ -206,6 +206,7 @@ impl Wet {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("rc_water_capture OUT CONFIG SAVE [CLIP_FRAMES]");

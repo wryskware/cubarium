@@ -60,7 +60,7 @@ fn put(fauna: &mut Fauna, id: u64, col: u32, row: u32) {
 /// Within `radius` of `p` by the field's own metric: the old pick's candidates' distances.
 fn dist(g: &RouteGraph, p: (f64, f64), j: usize) -> f64 {
     let (x, z) = g.centre(j);
-    let (dx, dz) = crate::pose::wrapped_delta(x, z, p.0, p.1, f64::from(W) * V);
+    let (dx, dz) = crate::pose::wrapped_delta(x, z, p.0, p.1, cubarium_voxel::WrapM::ring(f64::from(W) * V, f64::INFINITY));
     dx.hypot(dz)
 }
 
@@ -104,7 +104,7 @@ fn the_ambush_goal_exactly_at_the_radius_is_found_on_the_seam_and_a_depth_edge()
             assert!(r.graph.faces[want].x > W / 2, "{what}: fixture: the nearest node across the seam ({:?})", r.graph.faces[want]);
         }
         let a = fauna.animals()[i];
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, flower.0, flower.1, f64::from(W) * V);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, flower.0, flower.1, cubarium_voxel::WrapM::ring(f64::from(W) * V, f64::INFINITY));
         assert!(dx.hypot(dz) > 4.0 * dstar, "fixture: the lanternjaw is not beside the flower");
         for (radius, found) in [(dstar, true), (under(dstar), false)] {
             let mut f = fauna.clone();

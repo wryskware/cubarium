@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cubarium Map Editor layouts</title>
+<link rel="stylesheet" href="https://use.typekit.net/ctc3iah.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400..700&display=block">
+<style>
+/* ---------- page chrome: not part of the proposal ---------- */
+html,body{margin:0;background:#101014;color:#d8d8e0;font:14px/1.4 system-ui,sans-serif}
+body{display:flex;align-items:flex-start}
+.bar{position:sticky;top:0;flex:none;width:340px;height:100vh;overflow:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:16px;padding:16px 18px 28px;background:#16161c;border-right:1px solid #2a2a34}
+.bar h1{font-size:15px;margin:0;font-weight:600;color:#fff}
+.ctl{display:flex;flex-direction:column;gap:6px;color:#8a8a99}
+.seg{display:flex;flex-wrap:wrap;gap:2px;background:#22222b;border-radius:8px;padding:2px}
+.seg button{all:unset;cursor:pointer;padding:5px 10px;border-radius:6px;color:#b8b8c6}
+.seg button.on{background:#3a3a48;color:#fff}
+.legend{color:#8a8a99;font-size:12px}
+.legend b{color:#c8c8d4;font-weight:600}
+main.page{flex:1;min-width:0;padding:24px 28px 60px;display:flex;flex-direction:column;gap:40px}
+h2{margin:0;color:#fff;font-size:17px;font-weight:600}
+.sub{color:#8a8a99;margin-top:2px;max-width:1300px}
+.sub ul{margin:6px 0 0;padding-left:18px}
+.frame{position:relative;overflow:hidden;border-radius:6px;box-shadow:0 0 0 1px #2a2a34;background:#0B0525;margin-top:12px}
+.frame>.screen{transform-origin:0 0;position:absolute;left:0;top:0}
+.wide .frame{overflow:visible}
+.shot .frame{margin:0;border-radius:0;box-shadow:none}
+/* placeholder tags: page chrome too, drawn over the proposal */
+.showph .phx{outline:1px dashed rgba(255,255,255,.55);outline-offset:3px}
+.showph .phx::before{content:'placeholder: ' attr(data-ph);position:absolute;left:0;top:-22px;z-index:20;white-space:nowrap;
+  font:600 12px/16px system-ui,sans-serif;letter-spacing:0;text-transform:none;font-variation-settings:normal;color:#fff;background:rgba(10,10,14,.82);padding:1px 6px;border-radius:3px;pointer-events:none}
+.showph .phx.phb::before{top:auto;bottom:-22px}
+
+/* ---------- decided in rounds 2–4 (design/ui/design-language.md, D-0006) ---------- */
+.neon{--ink:#F7F0FF;--ink2:#DCD1F7;--accent:#42C5F8;--hot:#F25BDB;--warm:#FDA243;--line:rgba(176,55,196,.32);--panel:#C23FD3;
+  --lab:#A595D8;--tab:#E6DEFF;--kick:#F25BDB;--tabs-bg:rgba(11,5,37,.88);
+  --lf:'gridlite-pe-variable',monospace;--lfv:'wght' 691,'BACK' 135,'RECT' 71,'ELSH' 2.65;--neg:'wght' 1,'BACK' 700,'RECT' 700,'ELSH' 2.65;
+  --sec:'wght' 691,'BACK' 320,'RECT' 220,'ELSH' 2.65;
+  --hf:'gridlite-pe-variable',sans-serif;--hfv:'wght' 700,'BACK' 90,'RECT' 120,'ELSH' 3.5;
+  --tf:'Pixelify Sans',sans-serif;--t1:23px;--t2:21px;--t3:18px;
+  color:var(--ink);font-family:var(--tf);font-variation-settings:'wght' 400;font-synthesis:none}
+.neon *{box-sizing:border-box}
+.lt{font-family:var(--lf);font-variation-settings:var(--lfv);font-size:26px;letter-spacing:2px;text-transform:uppercase;line-height:1.15;font-weight:400}
+.lbl{color:var(--lab)}
+.kick{color:var(--kick)}
+.fill-dither{background-color:#1D0D50;background-size:100% 100%;image-rendering:pixelated}
+.btn{position:relative;top:0;white-space:nowrap;display:inline-flex;align-items:center;gap:12px;height:54px;padding:0 26px 0 14px;border:none;background:transparent;color:var(--ink2);cursor:pointer}
+.btn.primary{color:#FFD6F6}
+.btn.primary .bl{font-variation-settings:var(--neg);letter-spacing:0}
+.btn.secondary .bl{font-variation-settings:var(--sec);letter-spacing:0}
+.key{position:relative;display:inline-flex;align-items:center;justify-content:center;height:38px;letter-spacing:0;text-transform:none;font-variation-settings:var(--neg)}
+.chip{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:4px 14px;font-size:var(--t2);color:var(--ink2);white-space:nowrap;cursor:pointer}
+.tabs{position:relative;display:flex;align-items:center;gap:6px;padding:6px;background:var(--tabs-bg)}
+.tab{position:relative;display:flex;align-items:center;padding:0 18px;height:52px;color:var(--tab);white-space:nowrap;cursor:pointer}
+.tab.on{padding:0 12px;color:var(--hot);font-variation-settings:var(--neg);letter-spacing:0}
+.row{position:relative;display:flex;align-items:center;gap:14px;height:46px;padding:0 16px;font-size:var(--t2);color:var(--ink2);white-space:nowrap;cursor:pointer}
+.grp{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 16px 8px}
+.note{font-size:var(--t3);color:var(--lab)}
+.box{position:relative;background:rgba(11,5,37,.5)}
+.vl{font-size:var(--t2);color:var(--ink)}
+.ar{display:flex;color:var(--lab)}
+.cyc{position:relative;display:flex;align-items:center;width:420px;height:60px;padding:0 16px}
+.cyc .vl{flex:1;text-align:center;padding-bottom:12px}
+.pips{position:absolute;left:0;right:0;bottom:10px;display:flex;justify-content:center;gap:6px}
+.pips i{width:6px;height:6px;background:rgba(165,149,216,.3)}
+.pips i.on{background:var(--hot)}
+.sl{position:relative;padding:4px 0 0}
+.trk{position:relative;height:36px;display:flex;align-items:center;gap:3px}
+.trk i{width:6px;height:6px;flex:none;background:rgba(165,149,216,.25)}
+.trk i.on{background:var(--accent)}
+.knob{position:absolute;top:0;width:12px;height:36px}
+.tks{display:flex;justify-content:space-between;margin-top:8px}
+.tks span{color:var(--lab);font-size:26px}
+.tks span.on{color:var(--ink)}
+.cbw{position:relative;display:inline-flex;align-items:center;gap:16px;height:52px;padding:0 12px 0 9px;white-space:nowrap}
+.cb{position:relative;width:33px;height:33px;flex:none;display:flex;align-items:center;justify-content:center}
+.cbt{font-size:var(--t2);color:var(--ink2)}
+.pg{display:flex;align-items:center;gap:18px}
+.pg .pct{color:var(--ink2);min-width:78px;text-align:right}
+.pd{display:flex;gap:3px}
+.pd i{width:6px;height:6px;flex:none;background:rgba(165,149,216,.22)}
+.pd i.on{background:var(--accent)}
+.pd i.edge{background:#fff}
+.tf{position:relative;display:flex;align-items:center;height:52px;padding:0 16px;font-size:var(--t2);color:var(--ink)}
+.big{font-family:var(--hf);font-variation-settings:var(--hfv);font-size:52px;line-height:1;color:var(--accent)}
+.paused{color:var(--warm);padding:6px 10px;background:rgba(253,162,67,.12)}
+.screen{position:relative;width:1920px;height:1080px;overflow:hidden;background:#0B0525}
+.world{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;image-rendering:pixelated}
+
+/* ---------- this mockup: arrangements of the pieces above ---------- */
+.abs{position:absolute}
+.panel{position:absolute;display:flex;flex-direction:column}
+.band{position:absolute;display:flex;align-items:center;gap:22px;background:var(--tabs-bg)}
+.vsep{width:3px;align-self:stretch;flex:none;margin:12px 0;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px)}
+.hsep{height:3px;flex:none;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px)}
+.fld{display:flex;flex-direction:column;gap:6px}
+.inl{display:flex;align-items:center;gap:16px}
+.chips{display:flex;flex-wrap:wrap;gap:10px}
+.water{display:flex;align-items:baseline;gap:12px;white-space:nowrap}
+.water .u{font-size:var(--t2);color:var(--ink2)}
+.chk{position:relative;display:flex;align-items:flex-start;gap:14px;padding:9px 16px;font-size:var(--t2);line-height:1.3;color:var(--ink2)}
+.chk .sq{width:10px;height:10px;flex:none;margin-top:9px}
+.chk.err .sq{background:var(--warm)}
+.chk.ok .sq{background:var(--accent)}
+.chk.wait .sq{background:rgba(165,149,216,.35)}
+.chk.ok{color:var(--lab)}
+.chkhd{display:flex;justify-content:space-between;align-items:center}
+.cursor{position:absolute;z-index:6;pointer-events:none}
+.brushc{position:absolute;border-radius:50%;border:2px solid rgba(255,181,71,.55);pointer-events:none}
+.ring{position:absolute;width:0;height:0;z-index:5}
+.ring .chip{position:absolute;transform:translate(-50%,-50%)}
+.mark{position:absolute;color:var(--warm)}
+.rep{display:grid;grid-template-columns:auto 1fr;column-gap:24px}
+.rep dt,.rep dd{margin:0;padding:10px 0;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px) top/100% 3px no-repeat}
+.rep dt{color:var(--lab);font-size:var(--t3);padding-top:13px}
+.rep dd{font-size:var(--t2);color:var(--ink);text-align:right}
+</style>
+</head>
+<body>
+<aside class="bar">
+  <h1>Cubarium · Map Editor · where the controls live</h1>
+  <div class="ctl">Show <div class="seg" data-k="opt"><button data-v="a">A · Stage tabs</button><button data-v="b">B · Rail + panel</button><button data-v="c">C · Bottom bar + ring</button><button data-v="d">D · Bar + ring + tabs</button><button data-v="all">All four</button></div></div>
+  <div class="ctl">Stage <div class="seg" data-k="stage"><button data-v="terrain">Terrain</button><button data-v="water">Water</button><button data-v="life">Life</button></div></div>
+  <div class="ctl">D's panel tab <div class="seg" data-k="dtab"><button data-v="stage">Stage</button><button data-v="checks">Checks</button><button data-v="map">Map</button></div></div>
+  <div class="ctl">Size <div class="seg" data-k="size"><button data-v="fit">Fit the window</button><button data-v="px">Native pixels (1920 × 1080)</button></div></div>
+  <div class="ctl">Placeholder tags <div class="seg" data-k="ph"><button data-v="on">Shown</button><button data-v="off">Hidden</button></div></div>
+  <div class="legend">Function only: the four options hold the same content (map name, Save, Load, Back to title, the three stages and their tools, brush size, the world's water and its live sim, the checks list with Run checks) and differ only in where it sits. <b>The look is yours.</b> Everything is built from the decided pieces (D-0006, rounds 3 and 4: notched lines, dithered panels, tab bar, lit-dot buttons and keycaps, chips, list rows, arrows, dot slider, checkbox, dot progress row, big Gridlite numbers) and the colony HUD's ring and brush circle. Anything those don't cover is drawn plainly and tagged <b>placeholder</b> on the screen. Click a tab, chip or row to switch stage or tool. Sample text only; no number is real. Map: the 512² torus render from reed-habitat-2026-10-23.</div>
+</aside>
+<main class="page" id="page"></main>
+<script>
+// ---------- content (the same in every option) ----------
+const STAGES={
+  terrain:{name:'Terrain',tools:[['raise','Raise / lower','brush'],['smooth','Smooth','brush'],['paint','Paint material','brush']],
+    acts:[['gen','Generate…','G'],['blank','Blank…','N'],['erode','Erode one unit','E']]},
+  water:{name:'Water',tools:[['hose','Hose','brush'],['drain','Drain','brush'],['spring','Spring','point']],acts:[]},
+  life:{name:'Life',tools:[['place','Place species','point'],['den','Veilhound den','point'],['move','Move / remove','point']],
+    acts:[['populate','Populate automatically','P']]}};
+const NOTES={raise:'Click raises; Shift lowers.',smooth:'Evens out the ground under the brush.',paint:'Paints the surface with the chosen material.',
+  hose:'Pours where you point, for as long as you hold.',drain:'Takes water out under the brush.',spring:'Click a cell; water rises there at the rate below.',
+  place:'Click to place one of the chosen species.',den:'Click a sheltered cell for the pack’s den.',move:'Drag to move; Delete removes.'};
+const CHECKS=[['err','Veilhound den: no prey within range'],['err','Lanternjaw needs dark habitat: none found'],
+  ['ok','Lake holds water'],['ok','Frondgrazers: enough browse for 12'],['wait','Springturf meadow patch: checking']];
+const BRUSH=['1','2','4','8','16'];
+
+let st={opt:'all',stage:'water',dtab:'stage',size:'fit',ph:'on',tool:{terrain:'raise',water:'hose',life:'place'},mat:0,sp:2,rate:1};
+const KEY='cub-map-editor-mock';
+try{Object.assign(st,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){}
+function save(){if(document.body.classList.contains('shot'))return;try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
+
+// ---------- rules written with helpers (round 3's) ----------
+const R=c=>`0 -3px 0 0 ${c},0 3px 0 0 ${c},-3px 0 0 0 ${c},3px 0 0 0 ${c}`;
+const DOTS=(c,p)=>`conic-gradient(from 270deg at 2px 2px,${c} 0 25%,transparent 0) 0 0/${p}px ${p}px`;
+const RULES=`
+.fr{box-shadow:${R('var(--line)')}}
+.fr.main{box-shadow:${R('var(--panel)')},0 0 48px rgba(176,55,196,.30)}
+.focus::after{content:'';position:absolute;inset:-6px;pointer-events:none;box-shadow:${R('var(--accent)')},0 0 18px 2px rgba(66,197,248,.55)}
+.row.sel{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.chip{background:${DOTS('rgba(194,63,211,.30)',4)}}
+.chip.on{color:#fff;background:${DOTS('rgba(242,91,219,.65)',4)}}
+.btn.secondary{box-shadow:${R('rgba(165,149,216,.35)')}}
+.cb{box-shadow:${R('var(--line)')};background:rgba(11,5,37,.5)}
+.cb.on{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.65)',4)}}
+.knob{background:${DOTS('#FFD6F6',3)};box-shadow:${R('var(--hot)')}}
+`;
+const ruleTag=document.createElement('style');ruleTag.textContent=RULES;document.head.appendChild(ruleTag);
+
+// ---------- dithered bands (round 3) ----------
+const BANDS=[['#2A1470',.18],['#24115F',.36],['#1D0D50',.56],['#160A41',.76],['#100632',1]];
+const BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+.5)/16);
+const ditherCache={};
+function ditherURL(w,h){
+  const cw=Math.max(1,Math.round(w/3)),ch=Math.max(1,Math.round(h/3)),k=cw+'x'+ch;
+  if(ditherCache[k])return ditherCache[k];
+  const c=document.createElement('canvas');c.width=cw;c.height=ch;const g=c.getContext('2d');
+  const rgb=BANDS.map(([hex])=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
+  const img=g.createImageData(cw,ch);const z=5;
+  for(let y=0;y<ch;y++){
+    let b=BANDS.findIndex(([,e])=>(y+.5)/ch<e);if(b<0)b=BANDS.length-1;
+    for(let x=0;x<cw;x++){
+      let col=b;
+      const eb=Math.round(BANDS[b][1]*ch),ea=b>0?Math.round(BANDS[b-1][1]*ch):-1e9;
+      const th=BAYER[(y%4)*4+(x%4)];
+      if(b<BANDS.length-1&&eb-y<=z){const t=(z-(eb-y)+.5)/(2*z);if(t>th)col=b+1;}
+      if(b>0&&y-ea<z){const t=(z-(y-ea)-.5)/(2*z);if(t>th)col=b-1;}
+      const o=(y*cw+x)*4;img.data[o]=rgb[col][0];img.data[o+1]=rgb[col][1];img.data[o+2]=rgb[col][2];img.data[o+3]=255;
+    }
+  }
+  g.putImageData(img,0,0);
+  return ditherCache[k]=`url(${c.toDataURL()})`;
+}
+function paintDither(){document.querySelectorAll('.fill-dither').forEach(el=>{el.style.backgroundImage=ditherURL(el.offsetWidth,el.offsetHeight);});}
+
+// ---------- pixel glyphs ----------
+const px=(w,h,cells,s=4)=>`<svg width="${w*s}" height="${h*s}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" fill="currentColor">${cells.map(([x,y])=>`<rect x="${x}" y="${y}" width="1" height="1"/>`).join('')}</svg>`;
+const CHR=px(3,5,[[0,0],[1,1],[2,2],[1,3],[0,4]]);
+const CHL=px(3,5,[[2,0],[1,1],[0,2],[1,3],[2,4]]);
+const TICK=`<span style="color:#fff;display:flex">${px(7,6,[[6,0],[5,1],[4,2],[0,2],[1,3],[3,3],[2,4]],3)}</span>`;
+// the system pointer (not part of the proposal)
+const POINTER=`<svg class="cursor" width="24" height="36" viewBox="0 0 12 18" shape-rendering="crispEdges"><path d="M0 0v15l4-4 3 6 2-1-3-6h5z" fill="#fff" stroke="#000" stroke-width="1"/></svg>`;
+
+// ---------- markup pieces (round 4's) ----------
+const lit=t=>`&nbsp;${t}&nbsp;`;
+const key=t=>`<span class="key lt">${lit(t)}</span>`;
+const btn=(kind,label,k,extra='')=>`<button class="btn ${kind} lt" type="button" ${extra}>${k?key(k):''}<span class="bl">${lit(label)}</span></button>`;
+const PH=(t,below)=>` phx${below?' phb':''}" data-ph="${t}`;   // spliced into a class attribute
+function cycle(opts,cur,w=420){return `<div class="cyc box fr" style="width:${w}px"><span class="ar">${CHL}</span><span class="vl">${opts[cur]}</span><span class="ar">${CHR}</span><span class="pips">${opts.map((_,i)=>`<i class="${i===cur?'on':''}"></i>`).join('')}</span></div>`;}
+function slider(opts,cur,w=420){
+  const n=Math.floor((w+3)/9),at=Math.round(cur/(opts.length-1)*(n-1));
+  return `<div class="sl" style="width:${n*9-3}px"><div class="trk">${Array.from({length:n},(_,i)=>`<i class="${i<=at?'on':''}"></i>`).join('')}<span class="knob" style="left:${at*9-3}px"></span></div><div class="tks">${opts.map((o,i)=>`<span class="lt${i===cur?' on':''}">${o}</span>`).join('')}</div></div>`;
+}
+const checkbox=(on,text)=>`<span class="cbw"><span class="cb${on?' on':''}">${on?TICK:''}</span><span class="cbt">${text}</span></span>`;
+function progress(p,w=420){const n=Math.floor((w+3)/9),k=Math.round(p*n);
+  return `<div class="pg"><div class="pd">${Array.from({length:n},(_,i)=>`<i class="${i<k-1?'on':i===k-1?'edge':''}"></i>`).join('')}</div><span class="pct lt">${Math.round(p*100)}%</span></div>`;}
+
+// ---------- the shared content, as pieces ----------
+const S=()=>STAGES[st.stage];
+const toolOf=s=>STAGES[s].tools.find(t=>t[0]===st.tool[s]);
+const cur=()=>toolOf(st.stage);
+const isBrush=()=>cur()[2]==='brush';
+const nameField=(w=340)=>`<span class="tf box fr" style="width:${w}px">Reed basin</span>`;
+const fileBtns=()=>btn('primary','Save','S')+btn('secondary','Load','L')+btn('secondary','Back to title','Esc');
+const actBtns=s=>STAGES[s].acts.map(([,l,k])=>btn('secondary',l,k)).join('');
+const toolChip=(s,[id,l])=>`<span class="chip${st.tool[s]===id?' on':''}" data-tool="${s}:${id}">${l}</span>`;
+const stageTabs=(extra='')=>`<nav class="tabs fr ${extra}">${Object.entries(STAGES).map(([k,v])=>`<span class="tab lt${st.stage===k?' on':''}" data-stage="${k}">${st.stage===k?lit(v.name):v.name}</span>`).join('')}</nav>`;
+const brushCtl=(w=420)=>`<div class="fld"><span class="lt lbl">Brush size</span>${slider(BRUSH,3,w)}</div>`;
+function propCtl(){   // the active tool's own setting, if it has one
+  const t=cur()[0];
+  if(t==='paint')return `<div class="fld"><span class="lt lbl">Material</span>${cycle(['Rock','Soil'],st.mat,300)}</div>`;
+  if(t==='place')return `<div class="fld"><span class="lt lbl">Species</span>${cycle(['Frondgrazer','Lanternjaw','Veilhound','Loftstrider','Seedporter','Bellwing'],st.sp,300)}</div>`;
+  if(t==='spring')return `<div class="fld"><span class="lt lbl">Rate</span>${slider(['Trickle','Stream','River'],st.rate,330)}</div>`;
+  return '';
+}
+const waterTotal=()=>`<div class="fld"><span class="lt lbl">World water</span><div class="water"><span class="big">48 310</span><span class="u">m³</span></div></div>`;
+const liveWater=()=>`<div class="inl">${checkbox(false,'Live water')}<span class="paused lt">Paused</span></div>`;
+function checksList(){
+  return `<div class="chkhd"><span class="lt lbl">Checks</span><span class="lt" style="color:var(--warm)">2 errors</span></div>
+  <div class="${PH('colour per check: warm = error, cyan = met, dim = running',true)}" style="position:relative;display:flex;flex-direction:column">${CHECKS.map(([k,t])=>`<div class="chk ${k}"><i class="sq"></i><span>${t}${k==='wait'?'…':''}</span></div>`).join('')}</div>`;
+}
+const runChecks=(w=330)=>`<div class="fld" style="gap:12px">${btn('primary','Run checks','C')}${progress(.45,w)}<span class="note">Checking water…</span></div>`;
+function mapOverlay(ringAt){
+  // the active brush's circle (colony HUD's footprint circle) and a check's mark
+  const r=[0,12,22,40,64][3];
+  let h=`<div class="mark key lt${PH('map mark for a check, as the colony marks',true)}" style="left:700px;top:300px">${lit('!')}</div>`;
+  if(isBrush()&&!ringAt)h+=`<div class="brushc${PH('brush circle: the colony HUD’s interim footprint',true)}" style="left:${760-r}px;top:${700-r}px;width:${2*r}px;height:${2*r}px"></div>`;
+  if(!ringAt)h+=`<div style="position:absolute;left:760px;top:700px">${POINTER}</div>`;
+  return h;
+}
+function ring(x,y){
+  // the colony brush's ring: kit chips on a circle round the press point, segment 0 to the left, clockwise
+  const items=S().tools, n=items.length, rad=n<=4?78:150;
+  const chips=items.map(([id,l],i)=>{const a=Math.PI+2*Math.PI*i/n;
+    return `<span class="chip${st.tool[st.stage]===id?' on':''}" data-tool="${st.stage}:${id}" style="left:${Math.round(Math.cos(a)*rad)}px;top:${Math.round(Math.sin(a)*rad)}px">${l}</span>`;}).join('');
+  return `<div class="ring" style="left:${x}px;top:${y}px">${chips}</div><div style="position:absolute;left:${x+30}px;top:${y+16}px">${POINTER}</div>`;
+}
+const shell=inner=>`<div class="screen neon"><img class="world" src="assets/map-512.png" alt="">${inner}</div>`;
+
+// ---------- A: stage tabs, each with its own tool row ----------
+function optA(){
+  const s=st.stage;
+  const top=`<div class="band fr${PH('tab-bar box stretched to hold the name and file buttons')}" style="left:32px;right:32px;top:32px;height:80px;padding:0 14px 0 26px">
+    <span class="lt kick">Map editor</span>${nameField(320)}<span class="vsep"></span>
+    <div style="display:flex;gap:6px">${Object.entries(STAGES).map(([k,v])=>`<span class="tab lt${s===k?' on':''}" data-stage="${k}">${s===k?lit(v.name):v.name}</span>`).join('')}</div>
+    <span style="flex:1"></span>${fileBtns()}</div>`;
+  const parts=[`<div class="chips">${S().tools.map(t=>toolChip(s,t)).join('')}</div>`];
+  if(S().acts.length)parts.push(`<div class="inl">${actBtns(s)}</div>`);
+  if(isBrush())parts.push(brushCtl(330));
+  const p=propCtl();if(p)parts.push(p);
+  if(s==='water')parts.push(waterTotal(),liveWater());
+  const tools=`<div class="band fr${PH('tool row: a tab bar box under the tabs')}" style="left:32px;top:136px;max-width:1856px;min-height:112px;padding:14px 26px;flex-wrap:wrap;align-items:center">
+    ${parts.join('<span class="vsep"></span>')}</div>`;
+  const checks=`<div class="panel fr main fill-dither" style="left:1408px;top:300px;width:480px;padding:26px 24px;gap:14px">${checksList()}<div class="hsep"></div>${runChecks(330)}</div>`;
+  return shell(mapOverlay()+top+tools+checks);
+}
+
+// ---------- B: a tool rail on one side, a properties panel on the other ----------
+function optB(){
+  const rail=`<div class="panel fr main fill-dither" style="left:32px;top:32px;width:420px;height:1016px;padding:26px 14px 20px">
+    <div style="padding:0 12px 14px;display:flex;flex-direction:column;gap:12px"><span class="lt kick">Map editor</span>${nameField(368)}</div>
+    ${Object.entries(STAGES).map(([k,v])=>`<div class="grp"><span class="lt ${st.stage===k?'kick':'lbl'}" data-stage="${k}" style="cursor:pointer">${v.name}</span></div>
+      ${v.acts.filter(a=>a[0]!=='erode').map(([,l])=>`<div class="row">${l}</div>`).join('')}
+      ${v.tools.map(([id,l])=>`<div class="row${st.tool[k]===id&&st.stage===k?' sel':''}" data-tool="${k}:${id}">${l}</div>`).join('')}
+      ${v.acts.filter(a=>a[0]==='erode').map(([,l])=>`<div class="row">${l}</div>`).join('')}`).join('')}
+  </div>`;
+  const files=`<div class="band fr${PH('a tab-bar box holding the file buttons')}" style="right:32px;top:32px;height:72px;padding:0 10px;gap:14px">${fileBtns()}</div>`;
+  const t=cur();
+  const props=`<div class="panel fr main fill-dither" style="left:1392px;top:128px;width:496px;padding:24px 30px 22px;gap:14px">
+    <div class="fld"><span class="lt kick">${S().name}</span><span style="font-size:var(--t1);color:var(--ink)">${t[1]}</span><span class="note">${NOTES[t[0]]}</span></div>
+    ${isBrush()?brushCtl(420):''}${propCtl()}
+    <div class="hsep"></div>
+    ${waterTotal()}${liveWater()}
+    <div class="hsep"></div>
+    ${checksList()}${runChecks(330)}
+  </div>`;
+  return shell(mapOverlay()+rail+files+props);
+}
+
+// ---------- C: a bottom bar, and the colony brush's ring to pick a tool ----------
+function barC(withTabs){
+  const s=st.stage,t=cur();
+  const parts=[];
+  if(withTabs)parts.push(`<div class="fld"><span class="lt lbl">Stage</span><span class="lt" style="color:var(--ink);height:40px;display:flex;align-items:center">${S().name}</span></div>`);
+  else parts.push(stageTabs());
+  parts.push(`<div class="fld"><span class="lt lbl">Tool</span><div class="inl"><span class="chip on">${t[1]}</span><span class="note">Hold right button: tools</span></div></div>`);
+  if(isBrush())parts.push(brushCtl(330));
+  const p=propCtl();if(p)parts.push(p);
+  if(!withTabs&&S().acts.length)parts.push(`<div class="inl">${actBtns(s)}</div>`);
+  if(withTabs)parts.push(liveWater(),`<span class="chip" data-dtab="checks" style="color:var(--warm)">2 errors</span>`);
+  else if(s==='water')parts.push(waterTotal(),liveWater());
+  else parts.push(liveWater());
+  return `<div class="band fr${PH('bottom bar: a tab-bar box across the screen',false)}" style="left:0;right:0;bottom:0;min-height:128px;padding:12px 32px;flex-wrap:wrap;gap:12px 26px">${parts.join('<span class="vsep"></span>')}</div>`;
+}
+function optC(){
+  const top=`<div class="band fr${PH('a tab-bar box holding the name and file buttons')}" style="left:32px;top:32px;height:80px;padding:0 10px 0 26px">
+    <span class="lt kick">Map editor</span>${nameField(320)}<span class="vsep"></span>${fileBtns()}</div>`;
+  const checks=`<div class="panel fr main fill-dither" style="left:1408px;top:150px;width:480px;padding:24px 24px;gap:12px">${checksList()}<div class="hsep"></div>${runChecks(330)}</div>`;
+  const n=S().tools.length;
+  const ringTag=n>4?`<div class="abs${PH('ring radius widened from 78 px for this many entries')}" style="left:610px;top:520px;width:300px;height:1px"></div>`:'';
+  return shell(mapOverlay(true)+ring(760,700)+ringTag+top+checks+barC(false));
+}
+
+// ---------- D: C's bar and ring, plus a tabbed panel for actions, reports and checks ----------
+function optD(){
+  const s=st.stage;
+  const tabNames=[...Object.entries(STAGES).map(([k,v])=>[k,v.name]),['checks','Checks'],['map','Map']];
+  const onTab=st.dtab==='stage'?s:st.dtab;
+  const tabs=`<nav class="tabs fr" style="margin:0 0 4px">${tabNames.map(([k,n])=>`<span class="tab lt${onTab===k?' on':''}" ${STAGES[k]?`data-stage="${k}" data-dtab="stage"`:`data-dtab="${k}"`}>${onTab===k?lit(n):n}</span>`).join('')}</nav>`;
+  let body='';
+  if(st.dtab==='checks')body=checksList()+'<div class="hsep"></div>'+runChecks(330);
+  else if(st.dtab==='map')body=`<div class="fld"><span class="lt lbl">Map name</span>${nameField(560)}</div>
+    <dl class="rep${PH('report rows: the field guide’s facts list')}" style="position:relative">
+      <dt>Size</dt><dd>512 × 128 × 512, wraps both ways</dd><dt>Stage reached</dt><dd>Water</dd><dt>Saved</dt><dd>Not since the last edit</dd></dl>
+    <div class="fld" style="gap:14px;align-items:flex-start">${fileBtns()}</div>`;
+  else{
+    const reps={terrain:[['Made by','Generate · terrarium, seed 41'],['Highest ground','14 m'],['Rock / soil','62% / 38%']],
+      water:[['Lakes','3 basins, 1 raised'],['Springs','1, stream rate'],['Aquifer','71% full']],
+      life:[['Placed by hand','Veilhound den, 4 frondgrazers'],['Placed automatically','Not yet'],['Species','6 of 9']]}[s];
+    body=(S().acts.length?`<div class="fld" style="gap:14px;align-items:flex-start">${actBtns(s)}</div><div class="hsep"></div>`:'')+
+      (s==='water'?waterTotal():'')+
+      `<dl class="rep${PH('report rows: the field guide’s facts list')}" style="position:relative">${reps.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`;
+  }
+  const panel=`<div class="panel fr main fill-dither" style="left:1196px;top:32px;width:692px;padding:20px 22px 26px;gap:16px">${tabs}${body}</div>`;
+  return shell(mapOverlay(true)+ring(760,700)+panel+barC(true));
+}
+
+// ---------- page ----------
+const OPTS={a:['A · Stage tabs','Tabs for Terrain, Water and Life across the top; each tab has its own tool row under it. Checks sit in a panel on the right.',optA,
+    ['the long bar holding name, tabs and file buttons is the tab bar’s box stretched','the tool row under it is the same box','the colour per check']],
+  b:['B · Tool rail + properties panel','Every stage’s tools listed in a rail on the left (stage names as group headers); the active tool’s settings, the world’s water and the checks in a panel on the right.',optB,
+    ['the file-button box at top right','the colour per check']],
+  c:['C · Bottom bar + brush ring','Hold the right button on the map and the colony brush’s ring opens with the stage’s tools; the bar along the bottom holds the stage tabs, the tool’s settings and the water.',optC,
+    ['the bar across the bottom and the name/file box are the tab bar’s box','the colour per check','Terrain’s ring with all six entries needs a wider ring than the colony’s 78 px']],
+  d:['D · Bar + ring + tabbed panel','C’s bottom bar and ring for tools, plus a tabbed panel: Terrain, Water and Life hold the stage’s action buttons and a short report; Checks holds the list and Run checks; Map holds the name, Save, Load and Back to title.',optD,
+    ['the bottom bar is the tab bar’s box','report rows borrow the field guide’s facts list','the colour per check']]};
+function render(){
+  save();
+  document.body.classList.toggle('showph',st.ph==='on');
+  document.body.classList.toggle('wide',st.size==='px');
+  const page=document.getElementById('page');
+  const shot=document.body.classList.contains('shot');
+  const keys=st.opt==='all'?['a','b','c','d']:[st.opt];
+  page.innerHTML=keys.map(k=>{const [t,d,f,ph]=OPTS[k];
+    return `<section>${shot?'':`<h2>${t}</h2><div class="sub">${d}<ul><li>The brush circle${k==='c'||k==='d'?' and the tool ring are':' is'} the colony HUD’s, in its own interim look; the check’s mark on the map borrows the colony marks (placeholder).</li>${ph.map(p=>`<li>Placeholder: ${p}.</li>`).join('')}</ul></div>`}<div class="frame">${f()}</div></section>`;}).join('');
+  page.querySelectorAll('[data-stage]').forEach(el=>el.addEventListener('click',()=>{st.stage=el.dataset.stage;if(el.dataset.dtab)st.dtab='stage';sync();render();}));
+  page.querySelectorAll('[data-dtab]:not([data-stage])').forEach(el=>el.addEventListener('click',()=>{st.dtab=el.dataset.dtab;sync();render();}));
+  page.querySelectorAll('[data-tool]').forEach(el=>el.addEventListener('click',()=>{const [s,t]=el.dataset.tool.split(':');st.stage=s;st.tool[s]=t;sync();render();}));
+  fit();paintDither();
+}
+function fit(){
+  document.querySelectorAll('.frame').forEach(fr=>{
+    const w=(document.body.classList.contains('shot')||st.size==='px')?1920:Math.min(1920,fr.parentElement.clientWidth);
+    fr.style.width=w+'px';const s=w/1920;fr.style.height=(1080*s)+'px';
+    fr.firstElementChild.style.transform=`scale(${s})`;
+  });
+}
+function sync(){document.querySelectorAll('.seg[data-k]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===st[s.dataset.k])));}
+document.querySelectorAll('.seg[data-k] button').forEach(b=>b.onclick=()=>{st[b.parentElement.dataset.k]=b.dataset.v;sync();render();});
+// #shot&opt=a&stage=water&dtab=checks renders one screen at 1:1 for the PNGs
+const hp=new URLSearchParams(location.hash.slice(1));
+if(hp.has('shot')){document.body.classList.add('shot');document.querySelector('.bar').style.display='none';document.getElementById('page').style.padding='0';
+  for(const k of ['opt','stage','dtab','ph'])if(hp.get(k))st[k]=hp.get(k);}
+window.addEventListener('resize',()=>{fit();});
+sync();
+document.fonts.ready.then(()=>{render();});
+render();
+</script>
+</body>
+</html>

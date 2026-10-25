@@ -24,7 +24,20 @@ build never takes a quick task's extra threads or the reverse. Normal tasks get 
 still need every charged thread to fit inside usable. Memory and L3 limits apply to all.
 
 Frozen tasks (labkit/preempt.py) stay charged in full, except that a preempting task of higher
-priority sees their threads as free (Usage.release); their memory is always charged.
+priority sees their threads as free (Usage.release); their memory is always charged. Paused tasks
+(`lab pause`, or a unit frozen from outside) give their threads back to everyone; their memory and
+GPU slot stay charged.
+
+GPU: true requests the 5090; a device name requests that lane (Host.gpu_lanes). Each device
+  admits one exclusive task, including paused/frozen tasks. Opt-in shared 5090 tasks
+  may overlap up to Host.gpu_share_max, subject to the guard's VRAM budget. Legacy
+  hosts default to a single 5090. Paused/frozen tasks retain their GPU claims.
+GPU lane (Wrysk 2026-10-20: GPU stills waited hours behind CPU sims): a GPU task of at most
+[lab] gpu_lane_max_threads threads whose own CPU need fits now is not held back by reservations of
+CPU-only waiting tasks, provided each of them would fit beside the host's GPU tasks (this one
+included) once labd's other work there has ended (`gpu_lane_ok`). GPU work therefore never
+starves a reserved CPU task: it starts at the latest once the CPU work ahead of it has run,
+outside load aside. A reservation held by a waiting GPU task blocks the lane as before.
 """
 
 from collections import Counter
@@ -63,6 +76,23 @@ class Host:
     price_usd_h: float = 0.0
     build_overcommit_threads: int = 0
     quick_overcommit_threads: int = 0
+    gpus: int | None = None          # GPU slots; None: 1 on a local host, 0 elsewhere
+
+    gpu_lanes: list | None = None    # named devices; true always requests 5090
+    gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
+    gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
+
+    @property
+    def gpu_names(self):
+        return self.gpu_lanes if self.gpu_lanes is not None else (["5090"] if self.gpu_slots else [])
+
+    @property
+    def gpu_slots(self):
+        if self.gpu_lanes is not None:
+            return len(self.gpu_lanes)
+        if self.gpus is None:
+            return 1 if self.kind == "local" else 0
+        return max(0, int(self.gpus))
 
     @property
     def usable(self):
@@ -149,14 +179,19 @@ class Usage:
     l3: dict = field(default_factory=dict)
     build: float = 0                 # threads of running build-lane tasks
     quick: float = 0                 # threads of running quick-lane tasks
+    gpu: int = 0                     # GPU slots held (running, frozen or paused GPU tasks)
+    gpu_tasks: list = field(default_factory=list)   # [(task, group)] holding them (the GPU lane check)
 
     def add(self, task, group, mem=True):
         self._threads(task, group, 1)
         if mem:
             self.mem += task.mem_gb
+            if getattr(task, "gpu", False):
+                self.gpu += 1
+                self.gpu_tasks.append((task, group))
 
     def release(self, task, group):
-        """A frozen task gives its threads back; its memory stays charged (labkit/preempt.py)."""
+        """A frozen or paused task gives its threads back; its memory and GPU slot stay charged."""
         self._threads(task, group, -1)
 
     def _threads(self, task, group, sign):
@@ -171,7 +206,7 @@ class Usage:
                 self.l3[index] = self.l3.get(index, 0) + sign * threads
 
     def copy(self):
-        return replace(self, l3=dict(self.l3))
+        return replace(self, l3=dict(self.l3), gpu_tasks=list(self.gpu_tasks))
 
 
 def decode_group(group):
@@ -282,7 +317,11 @@ def fits(task, host, usage, live_mem=None):
         return None
     if live_mem is not None and task.mem_gb > live_mem - host.reserve_mem_gb:
         return None
-    external = host.external_threads if host.external_load else 0
+    if task.gpu and gpu_waiting(task, host, usage):
+        return None
+    # Whole threads only: a fraction of a thread of outside noise (ssh, monitors) takes no core, and
+    # counting it kept a task that fills an L3 group off an idle host (eidolon at load 0.07, 2026-10-23).
+    external = math.floor(host.external_threads) if host.external_load else 0
     # Charge every running task: each pool is shared across its lane on the host, not per task.
     if not host.threads_fit(task, usage, external):
         return None
@@ -335,9 +374,47 @@ def refits(task, host, usage, group, external=0):
     return True
 
 
+def gpu_waiting(task, host, usage):
+    """Is a GPU task kept off this host by its GPU slots alone being taken?"""
+    from .core import gpu_lane
+    name = gpu_lane(task.gpu)
+    if not task.gpu:
+        return False
+    held = [t for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == name]
+    if name not in host.gpu_names:
+        return True
+    if task.gpu_share and name in ("5090", "3070"):
+        return ((host.kind != "local" and not (host.kind == "ssh" and name == "3070"))
+                or len(held) >= host.gpu_share_max
+                or any(not t.gpu_share for t in held))
+    return bool(held)
+
+
+def gpu_lane_ok(task, host, group, usage, blockers, max_threads):
+    """May GPU task `task`, which fits `host` now at `group`, pass the reservations of the waiting
+    tasks `blockers`? Only a small GPU task, only past CPU-only reservations, and only when each
+    reserved task would fit beside every GPU task on the host (this one included) with labd's other
+    work gone, by labd's capacity alone. So GPU work can never starve a reserved task: it starts at
+    the latest once the CPU work ahead of it has run (outside load aside)."""
+    if not task.gpu or task.threads > max_threads or any(other.gpu for other in blockers):
+        return False
+    beside = Usage()
+    for held, held_group in usage.gpu_tasks:
+        beside.add(held, held_group)
+    beside.add(task, group)
+    bare = replace(host, external_load=False)
+    return all(fits(other, bare, beside) is not None for other in blockers)
+
+
 def could_ever_fit(task, host):
     """Would the task fit on this host with nothing else running? (plan-time check)"""
     if not allowed(task, host) or task.mem_gb > host.max_mem_gb or task.threads > host.thread_limit(task):
+        return False
+    from .core import gpu_lane
+    if task.gpu and gpu_lane(task.gpu) not in host.gpu_names:
+        return False
+    if task.gpu_share and ((host.kind != "local" and not (host.kind == "ssh" and gpu_lane(task.gpu) == "3070"))
+                           or host.gpu_share_max < 1):
         return False
     if task.l3 and host.groups is not None:
         if any(task.threads <= host.group_cap(g) for g in range(len(host.groups))):

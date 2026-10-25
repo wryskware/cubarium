@@ -134,7 +134,7 @@ fn range_is_three_dimensional() {
     }
     sense(&mut fauna, &world);
     assert_eq!(modes(&fauna, me, bw), 0, "3 m off and 4 m up: past a 4 m range in 3D");
-    let dx = crate::pose::wrapped_delta(2.0, 0.0, 5.0, 0.0, RING).0.abs();
+    let dx = crate::pose::wrapped_delta(2.0, 0.0, 5.0, 0.0, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)).0.abs();
     assert!(dx < 4.0, "horizontally it is within range (the case can tell): {dx}");
 }
 

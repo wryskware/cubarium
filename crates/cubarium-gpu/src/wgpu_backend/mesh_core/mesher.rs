@@ -7,7 +7,9 @@
 //!
 //! Open and solid follow the core (`rcore.wgsl`'s `rcSolid`): above the world and outside it
 //! in z is open, so the strip's cut front and back are drawn; below the floor counts as
-//! solid, so the world's underside (which no camera above it sees) is not.
+//! solid, so the world's underside (which no camera above it sees) is not. On a torus
+//! (WRAP-RENDER-MESH, [`Solid::with_wrap_z`]) z wraps as x does: the world has no front or back,
+//! and a cell at `z = 0` meets the one at `z = d - 1`.
 //!
 //! MESH-GLYPHS: the volume's stamped plant and animal cells (logs, trunks, crowns, sprouts,
 //! interim animals: `rcore.wgsl`'s `drawnCell`) get faces of their own, on every side that
@@ -76,6 +78,8 @@ pub fn pack_cell(x: u32, y: u32, z: u32) -> u32 {
 pub struct Solid {
     dims: [u32; 3],
     cells: Vec<u8>,
+    /// The world wraps in z too (a torus): z round the world as x, no open front and back.
+    wrap_z: bool,
 }
 
 impl Solid {
@@ -84,7 +88,19 @@ impl Solid {
         Self {
             dims,
             cells: vec![0; (dims[0] * dims[1] * dims[2]) as usize],
+            wrap_z: false,
         }
+    }
+
+    /// The same classes on a world that wraps in z too (`true`, a torus) or not.
+    pub fn with_wrap_z(mut self, wrap_z: bool) -> Self {
+        self.wrap_z = wrap_z;
+        self
+    }
+
+    /// Whether z wraps (a torus).
+    pub fn wrap_z(&self) -> bool {
+        self.wrap_z
     }
 
     /// From the renderer's voxel volume read back (`rgba8uint` texels, `row_bytes` a row of x,
@@ -117,8 +133,8 @@ impl Solid {
         s
     }
 
-    /// Class the cells of `boxes` (origin, extent; x may run past the ring's seam and wraps),
-    /// or of the whole world (`None`), afresh from `cells` (as [`Solid::from_cells`]), and
+    /// Class the cells of `boxes` (origin, extent; x may run past the ring's seam and wraps, z
+    /// too on a torus), or of the whole world (`None`), afresh from `cells` (as [`Solid::from_cells`]), and
     /// return the chunks whose meshes that can change: each changed cell's own, and the
     /// neighbours across any chunk border it lies on ([`touching`]), sorted, once each.
     pub fn reload(&mut self, cells: &[[u8; 4]], boxes: Option<&[([u32; 3], [u32; 3])]>) -> Vec<[u32; 3]> {
@@ -128,8 +144,9 @@ impl Solid {
         let dims = self.dims;
         // Rows of x (one y and z) to class, and the chunk bits they set.
         let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let wrap_z = self.wrap_z;
         let mark = |hit: &mut [bool], x: u32, y: u32, z: u32| {
-            touching(dims, [x, y, z], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+            touching(dims, wrap_z, [x, y, z], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
         };
         match boxes {
             None => {
@@ -166,10 +183,15 @@ impl Solid {
             }
             Some(boxes) => {
                 for &(o, e) in boxes {
-                    let (z0, z1) = (o[2].min(d), (o[2] + e[2]).min(d));
+                    // z clipped to the strip; on a torus it may run past the seam and wraps, as x.
+                    let zs: Vec<u32> = if wrap_z {
+                        (0..e[2].min(d)).map(|dz| (o[2] + dz) % d).collect()
+                    } else {
+                        (o[2].min(d)..(o[2] + e[2]).min(d)).collect()
+                    };
                     let (y0, y1) = (o[1].min(h), (o[1] + e[1]).min(h));
                     let len = e[0].min(w);
-                    for z in z0..z1 {
+                    for z in zs {
                         for y in y0..y1 {
                             for dx in 0..len {
                                 let x = (o[0] + dx) % w;
@@ -201,17 +223,17 @@ impl Solid {
         ((z * self.dims[1] + y) * self.dims[0] + x) as usize
     }
 
-    /// The class bits at cell (x round the ring): below the floor terrain, above the world
-    /// and outside it in z nothing.
+    /// The class bits at cell (x round the ring; z round the world on a torus): below the
+    /// floor terrain, above the world and (not a torus) outside it in z nothing.
     pub fn class(&self, x: i32, y: i32, z: i32) -> u8 {
         let [w, h, d] = self.dims.map(|v| v as i32);
         if y < 0 {
             return TERRAIN;
         }
-        if y >= h || z < 0 || z >= d {
+        if y >= h || (!self.wrap_z && (z < 0 || z >= d)) {
             return 0;
         }
-        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z as u32)]
+        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z.rem_euclid(d) as u32)]
     }
 
     /// Terrain at cell (x round the ring).
@@ -353,20 +375,21 @@ pub fn greedy(mask: &mut [bool], stride: usize, nu: usize, nv: usize, mut emit: 
 }
 
 /// The chunks (in chunks) whose meshes a change to `cell` can alter: its own, and the one
-/// across each chunk face it lies on (x round the ring), as the faces it can show or hide
-/// are its own and its six neighbours'.
-pub fn touching(dims: [u32; 3], cell: [u32; 3], mut f: impl FnMut([u32; 3])) {
+/// across each chunk face it lies on (x round the ring; z round the world too on a torus,
+/// `wrap_z`), as the faces it can show or hide are its own and its six neighbours'.
+pub fn touching(dims: [u32; 3], wrap_z: bool, cell: [u32; 3], mut f: impl FnMut([u32; 3])) {
     let c = dims.map(|v| v.div_ceil(CHUNK));
     let own = cell.map(|v| v / CHUNK);
     f(own);
     for i in 0..3 {
         let (v, k, n) = (cell[i], own[i], c[i]);
+        let wraps = i == 0 || (i == 2 && wrap_z);
         let mut other = own;
-        if v % CHUNK == 0 && (k > 0 || i == 0) && n > 1 {
+        if v % CHUNK == 0 && (k > 0 || wraps) && n > 1 {
             other[i] = if k > 0 { k - 1 } else { n - 1 };
             f(other);
         }
-        if (v % CHUNK == CHUNK - 1 || v + 1 == dims[i]) && (k + 1 < n || i == 0) && n > 1 {
+        if (v % CHUNK == CHUNK - 1 || v + 1 == dims[i]) && (k + 1 < n || wraps) && n > 1 {
             other[i] = if k + 1 < n { k + 1 } else { 0 };
             f(other);
         }
@@ -607,6 +630,37 @@ mod tests {
         assert_eq!(area(&first, 4) + area(&last, 3), 2.0);
     }
 
+    /// WRAP-RENDER-MESH: on a torus a cell at z = 0 meets the one at z = d - 1, as x's seam
+    /// joins (no faces between the two); on a ring both still face the open front and back.
+    #[test]
+    fn a_torus_seam_joins_chunks_across_z_and_a_ring_keeps_its_front_and_back() {
+        let mut ring = Solid::new([16, 16, 40]);
+        ring.set(3, 3, 0, true);
+        ring.set(3, 3, 39, true);
+        let torus = ring.clone().with_wrap_z(true);
+        for (s, seam) in [(&ring, 1.0), (&torus, 0.0)] {
+            let (first, last) = (mesh_chunk(s, [0, 0, 0]), mesh_chunk(s, [0, 0, 2]));
+            assert_eq!(area(&first, 0), seam, "cell z 0's face toward -z (torus: {})", s.wrap_z());
+            assert_eq!(area(&last, 2), seam, "cell z 39's face toward +z (torus: {})", s.wrap_z());
+            assert_eq!(area(&first, 2) + area(&last, 0), 2.0, "the faces away from the seam stay");
+        }
+    }
+
+    #[test]
+    fn on_a_torus_a_seam_cell_touches_the_chunk_across_z() {
+        let all = |wrap_z, cell| {
+            let mut v = Vec::new();
+            touching([16, 16, 40], wrap_z, cell, |c| v.push(c));
+            v.sort();
+            v
+        };
+        assert_eq!(all(false, [5, 5, 0]), vec![[0, 0, 0]]);
+        assert_eq!(all(true, [5, 5, 0]), vec![[0, 0, 0], [0, 0, 2]]);
+        // z 39 is the last cell of a part chunk (40 = 2 x 16 + 8): it meets z 0.
+        assert_eq!(all(false, [5, 5, 39]), vec![[0, 0, 2]]);
+        assert_eq!(all(true, [5, 5, 39]), vec![[0, 0, 0], [0, 0, 2]]);
+    }
+
     #[test]
     fn a_full_chunk_meshes_only_what_meets_air() {
         let mut s = Solid::new([16, 32, 16]);
@@ -734,11 +788,11 @@ mod tests {
     fn touching_names_the_neighbours_across_borders_and_the_seam() {
         // A one-chunk ring is its own neighbour: named once.
         let mut one = Vec::new();
-        touching([16, 16, 16], [0, 0, 0], |c| one.push(c));
+        touching([16, 16, 16], false, [0, 0, 0], |c| one.push(c));
         assert_eq!(one, vec![[0, 0, 0]]);
         let all = |dims, cell| {
             let mut v = Vec::new();
-            touching(dims, cell, |c| v.push(c));
+            touching(dims, false, cell, |c| v.push(c));
             v.sort();
             v
         };
@@ -855,5 +909,12 @@ mod tests {
         // A part change that keeps the class (the shader reads the part) names nothing.
         cells[idx(16, 2, 16)] = texel(0, LOG);
         assert!(s.reload(&cells, Some(&[([16, 2, 16], [1, 1, 1])])).is_empty());
+    }
+}
+
+impl Solid {
+    /// Visit retained CPU containers; GPU/driver allocations are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.cells"), &self.cells);
     }
 }

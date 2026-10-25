@@ -180,10 +180,16 @@ pub enum Founder {
     /// senses or body of its own in the shared phases ([`crate::anchored`]); its own phase
     /// is [`crate::colony::step`]. Undrawn. `founding_count` 0 by default.
     Colony,
+    /// **The colonist** (COLONIST-BODY, `design/colony-sim-roadmap-2026-10-19.md` §5 P0 and
+    /// §8 Q1–Q2): the colony sim's settler, a biped humanoid about 1 m (8 voxels) tall, a real
+    /// animal that walks, eats fruit and meat, sleeps, flees and can be hunted. The seedporter's
+    /// 37-input layout (a cone that counts fruit) on its own ground-walking body. Placed only by
+    /// a god tool (`founding_count` 0); the colony layer's components attach to it.
+    Colonist,
 }
 
 impl Founder {
-    pub const ALL: [Founder; 10] = [
+    pub const ALL: [Founder; 11] = [
         Founder::Blind,
         Founder::Browser,
         Founder::Lanternjaw,
@@ -194,6 +200,7 @@ impl Founder {
         Founder::Seedporter,
         Founder::Chorister,
         Founder::Colony,
+        Founder::Colonist,
     ];
     pub const COUNT: usize = Founder::ALL.len();
 
@@ -211,6 +218,7 @@ impl Founder {
             Founder::Seedporter => 7,
             Founder::Chorister => 8,
             Founder::Colony => 9,
+            Founder::Colonist => 10,
         }
     }
 
@@ -227,6 +235,7 @@ impl Founder {
             Founder::Seedporter => "seedporter",
             Founder::Chorister => "chorister",
             Founder::Colony => "colony",
+            Founder::Colonist => "colonist",
         }
     }
 
@@ -243,6 +252,7 @@ impl Founder {
             Founder::Seedporter => "glider",
             Founder::Chorister => "pack_hunter",
             Founder::Colony => "tree_guard",
+            Founder::Colonist => "settler",
         }
     }
 
@@ -262,6 +272,7 @@ impl Founder {
             Founder::Seedporter => Manifest::seedporter(),
             Founder::Chorister => Manifest::chorister(),
             Founder::Colony => Manifest::colony(),
+            Founder::Colonist => Manifest::colonist(),
         }))[self.index()]
     }
 }
@@ -1764,6 +1775,48 @@ impl Manifest {
             taste_resistances: &SEEDPORTER_TASTE_RESISTANCES,
             cone_counts_fruit: true,
             ..Manifest::browser()
+        }
+    }
+
+    /// The colonist (COLONIST-BODY): the seedporter's layout (the browser's 37 inputs with a
+    /// cone that counts fruit, its taste reading fruit in the mouth's reach, the sprint action)
+    /// on the colonist's own anchors and `Self` references, and the plain one-item menu. Its
+    /// forager is the seedporter's, on this layout ([`crate::controller::FruitForager`]).
+    pub fn colonist() -> Manifest {
+        let a = anchors(Founder::Colonist);
+        let r = SelfReferences::of(Founder::Colonist);
+        Manifest {
+            founder: Founder::Colonist,
+            body_length_m: a.length,
+            body_width_m: a.width,
+            body_height_m: a.height,
+            eye_height_fraction: a.eye,
+            mouth_ceiling_fraction: a.mouth_ceiling,
+            mouth_floor_fraction: a.mouth_floor,
+            contact_height_fraction: a.contact,
+            step_up_m: a.step_up,
+            step_down_m: a.step_down,
+            climbs_walls: a.walls,
+            wade_height_fraction: a.wade,
+            drown_height_fraction: a.drown,
+            drown_after_s: a.drown_after,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
+            cruise_m_per_s: a.cruise,
+            yaw_cap_rad_per_s: a.yaw,
+            forward_reference_m: a.cruise * CONTROLLER_PERIOD_S,
+            mouth_reach_body_lengths: a.reach,
+            mass_scale: a.mass,
+            slot_range_m: a.slot_range,
+            menu: crate::intent::menu_of(Founder::Colonist),
+            kin_slots: a.slots[0],
+            threat_slots: a.slots[1],
+            prey_slots: a.slots[2],
+            place_slots: a.slots[3],
+            taste_reference: a.taste_ref,
+            ..Manifest::seedporter()
         }
     }
 

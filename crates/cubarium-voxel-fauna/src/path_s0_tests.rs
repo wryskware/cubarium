@@ -67,6 +67,7 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, climb:
         climb,
         width,
         depth,
+        wrap_z: false,
         voxel_m: V,
     }
 }
@@ -106,6 +107,7 @@ fn renumbered(raw: &RawGraph, perm: &[usize], mut scramble: Option<&mut Rng>) ->
         climb: raw.climb,
         width: raw.width,
         depth: raw.depth,
+        wrap_z: raw.wrap_z,
         voxel_m: raw.voxel_m,
     }
 }
@@ -656,7 +658,7 @@ fn old_node_near_where(g: &RouteGraph, site: Site, (x, z): (f64, f64), radius: u
                 }
                 let Some(j) = g.face(Site { x: nx, y: ny as u32, z: nz as u32 }).filter(|&j| keep(g.faces[j])) else { continue };
                 let (cx, cz) = g.centre(j);
-                let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, ring);
+                let (ddx, ddz) = crate::pose::wrapped_delta(x, z, cx, cz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
                 let dd = ddx * ddx + ddz * ddz;
                 if best.is_none_or(|(b, bj)| dd < b || (dd == b && j < bj)) {
                     best = Some((dd, j));

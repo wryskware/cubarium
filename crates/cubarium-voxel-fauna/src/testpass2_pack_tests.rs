@@ -99,7 +99,7 @@ fn grazer(fauna: &mut Fauna, world: &World, x: f64, z: f64, fraction: f64) -> u6
 
 fn distance(fauna: &Fauna, a: u64, b: u64) -> f64 {
     let (p, q) = (animal(fauna, a).pose, animal(fauna, b).pose);
-    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, RING);
+    let (dx, dz) = crate::pose::wrapped_delta(p.x, p.z, q.x, q.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
     (dx * dx + dz * dz).sqrt()
 }
 
@@ -628,7 +628,7 @@ fn a_breeder_carrying_a_litter_in_an_emergency_hunts() {
         }
         assert_eq!(animal(&fauna, b).emergency, emergency, "fixture: the latch");
         let a = animal(&fauna, b);
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, RING);
+        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, cx, cz, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
         ((dx * dx + dz * dz).sqrt(), r)
     };
     let (d, r) = run(false);

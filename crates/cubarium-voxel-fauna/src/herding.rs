@@ -99,6 +99,9 @@ pub fn herding_of(founder: Founder) -> Herding {
         // a sated one goes with the family when it walks on.
         Founder::Loftstrider => Herding { comfort_m: 6.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: true },
         Founder::Seedporter => Herding { comfort_m: 4.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: false },
+        // COLONIST-BODY: settlers keep together as the seedporter's troop does on the ground:
+        // within 4 m (four heights, a quarter of its sight), half its turn, a minute's memory.
+        Founder::Colonist => Herding { comfort_m: 4.0, pull: 0.5, herd_max: 0, memory_s: 60.0, young_only: false, follow_moving: false },
         _ => Herding::default(),
     }
 }
@@ -130,7 +133,8 @@ fn ticks(s: f64) -> u64 {
 /// SP-NURSE: a dependent young that senses its mother is pulled toward her instead, on its
 /// lineage's nursing table's `follow_m` and `follow_pull` and not `comfort_m`
 /// ([`crate::nurse::mother_pull`]).
-pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64, comfort_m: f64) -> Option<Pull> {
+pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy, comfort_m: f64) -> Option<Pull> {
+    let ring = ring.into();
     if let Some(follow) = crate::nurse::mother_pull(fauna, i, ring) {
         return follow;
     }
@@ -142,7 +146,7 @@ pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, rin
     let comfort = comfort_m.max(0.0);
     let (mut sx, mut sz, mut n, mut nearest) = (0.0, 0.0, 0usize, f64::INFINITY);
     for t in p.tracks().iter().filter(|t| t.class == class::KIN && t.id != a.id && now.saturating_sub(t.tick) <= fresh) {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         sx += dx;
         sz += dz;
         n += 1;
@@ -160,7 +164,7 @@ pub(crate) fn group_pull<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, rin
     if !best.known || best.id == a.id || now.saturating_sub(best.tick) > ticks(h.memory_s) || ticks(h.memory_s) == 0 {
         return None;
     }
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, best.x, best.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (best.x, best.z));
     let d = dx.hypot(dz);
     (d > comfort).then(|| Pull { dx, dz, kin: 0, nearest_m: d, weight: h.pull.clamp(0.0, 1.0) })
 }
@@ -182,7 +186,8 @@ fn turn_to(heading: f64, want: f64) -> f64 {
 /// walk at full forward toward the kin's mean point (turning in place when it lies more than
 /// 60° off), not feeding; `None` within it, or knowing no kin. Any lineage may call it; a
 /// lineage with no table is comfortable nowhere but beside its kin (`comfort_m` 0).
-pub fn stay_with_group(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: f64) -> Option<Actions> {
+pub fn stay_with_group(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     use crate::own::Layer;
     let a = fauna.layer().animals.get(i)?;
@@ -200,7 +205,8 @@ pub fn stay_with_group(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, rin
 /// the kin it senses walking beyond `comfort_m` (fresh tracks of its record only), at full
 /// forward, turning on the spot when they lie more than 60° off, not feeding. `None` when
 /// none is.
-pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: f64, comfort_m: f64) -> Option<Actions> {
+pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy, comfort_m: f64) -> Option<Actions> {
+    let ring = ring.into();
     let a = fauna.layer().animals.get(i)?;
     let p = fauna.percept_now(a.id)?;
     let now = fauna.layer().tick;
@@ -208,7 +214,7 @@ pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize,
     let comfort = comfort_m.max(0.0);
     let (mut sx, mut sz, mut n) = (0.0, 0.0, 0usize);
     for t in p.tracks().iter().filter(|t| t.class == class::KIN && t.id != a.id && t.moving && now.saturating_sub(t.tick) <= fresh) {
-        let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
         if dx.hypot(dz) > comfort {
             sx += dx;
             sz += dz;
@@ -229,7 +235,8 @@ pub(crate) fn go_with_moving<L: crate::own::Layer + ?Sized>(fauna: &L, i: usize,
 /// toward its kin by the pull's weight. `None` leaves them: within comfort, knowing no kin,
 /// holding still to feed, steering out of the way of something, off the ground, a grown body
 /// under a `young_only` table, or no table.
-pub(crate) fn steer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, actions: Actions, seek: Seek, ring: f64) -> Option<Actions> {
+pub(crate) fn steer<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, actions: Actions, seek: Seek, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let a = fauna.animal(i);
     let founder = a.founder?;
     let phys = fauna.layer().core().config.founder(founder);
@@ -291,7 +298,8 @@ impl crate::Fauna {
     /// the distance to its nearest other body of the lineage, metres, on the ground plane with
     /// x wrapping on the ring; `None` with fewer than two. `ring` is the world's x
     /// circumference, metres.
-    pub fn mean_nearest_kin_m(&self, founder: Founder, ring: f64) -> Option<f64> {
+    pub fn mean_nearest_kin_m(&self, founder: Founder, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<f64> {
+        let ring = ring.into();
         let pts: Vec<(f64, f64)> = self.roster().iter().filter(|a| a.founder == Some(founder)).map(|a| (a.pose.x, a.pose.z)).collect();
         if pts.len() < 2 {
             return None;
@@ -304,7 +312,7 @@ impl crate::Fauna {
                     .enumerate()
                     .filter(|&(j, _)| j != k)
                     .map(|(_, &(x2, z2))| {
-                        let (dx, dz) = crate::pose::wrapped_delta(x, z, x2, z2, ring);
+                        let (dx, dz) = ring.delta((x, z), (x2, z2));
                         dx.hypot(dz)
                     })
                     .fold(f64::INFINITY, f64::min)

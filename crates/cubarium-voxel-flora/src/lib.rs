@@ -45,6 +45,8 @@
 #![forbid(unsafe_code)]
 
 pub mod cover;
+mod bloom;
+pub use bloom::BloomShape;
 mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
@@ -72,6 +74,8 @@ mod glowcap_sun_tests;
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;
+#[cfg(test)]
+mod built_landing_tests;
 mod film;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
 pub mod groundcover;
@@ -90,6 +94,8 @@ mod film_tests;
 mod seeds;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
+/// Per-key arrays saved as maps by name (SAVE-FORMAT).
+pub mod keys;
 mod step;
 #[doc(hidden)]
 pub mod study;
@@ -489,6 +495,38 @@ pub struct Crop {
     pub to_make: f64,
 }
 
+/// **What a stand's crop looks like** ([`Stand::crop_look`], BLOOMCROWN-FRUIT): the stage a
+/// renderer draws, read-only from the crop's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropStage {
+    /// No crop and no rest: a stand that has not cropped yet (or a species that makes none),
+    /// and the one plant tick between a rest's end and the next flowering.
+    Bare,
+    /// The flowers are open ([`CropPhase::Flower`]).
+    Flower,
+    /// The crop has set and is still making fruit ([`Crop::to_make`] > 0).
+    Swelling,
+    /// The set is made and fruit hangs: ripe until it is eaten out or falls.
+    Ripe,
+    /// The crop is over (fallen or eaten out) and the stand rests ([`Stand::fruit_rest_s`]).
+    Spent,
+}
+
+/// [`Stand::crop_look`]: the stage, the fruit hanging and the crop's set size, each a share
+/// of the species' [`SpeciesConfig::fruit_cap`] (0 for a species with no cap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropLook {
+    pub stage: CropStage,
+    /// Fruit hanging ÷ `fruit_cap`.
+    pub fill: f64,
+    /// The crop's set (hanging + still to make) ÷ `fruit_cap`: where `fill` is heading.
+    pub set: f64,
+    /// Spent only (else 0): the rest still to go ÷ the species' mean rest
+    /// ([`SpeciesConfig::fruit_rest_s`]), at most 1. It runs down to 0 by the next flowering,
+    /// so a crown that gave way to its fruit can grow back over the rest.
+    pub rest: f64,
+}
+
 /// A runner daughter's tie to the parent that feeds it ([`Stand::support`]): the parent's
 /// id and site, so the parent is found by the stands' own key and checked by its id, and
 /// the seconds of support left.
@@ -500,6 +538,26 @@ pub struct Support {
 }
 
 impl Stand {
+    /// **The crop as a renderer reads it** (BLOOMCROWN-FRUIT): its [`CropStage`] and the fruit
+    /// hanging and set as shares of `sc.fruit_cap` (`sc` this stand's species' config).
+    pub fn crop_look(&self, sc: &SpeciesConfig) -> CropLook {
+        let stage = match self.crop.phase {
+            CropPhase::Flower => CropStage::Flower,
+            CropPhase::Fruit if self.crop.to_make > 0.0 => CropStage::Swelling,
+            CropPhase::Fruit => CropStage::Ripe,
+            CropPhase::Idle if self.fruit_rest_s > 0.0 => CropStage::Spent,
+            CropPhase::Idle => CropStage::Bare,
+        };
+        let of = |x: f64| if sc.fruit_cap > 0.0 { (x / sc.fruit_cap).max(0.0) } else { 0.0 };
+        let set = if self.crop.phase == CropPhase::Fruit { self.fruit + self.crop.to_make } else { 0.0 };
+        let rest = if stage == CropStage::Spent && sc.fruit_rest_s > 0.0 {
+            (self.fruit_rest_s / sc.fruit_rest_s).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        CropLook { stage, fill: of(self.fruit), set: of(set), rest }
+    }
+
     /// `W + P + Q`: the organic matter this stand's **tissue** holds. Not the parcel: that
     /// is paid-out material in transit, and a stand cannot live on it.
     pub fn organic(&self) -> f64 {
@@ -1364,6 +1422,9 @@ pub struct SpeciesConfig {
     /// [`SpeciesConfig::overtop_per_check`] can come up through. The role, not a name:
     /// springturf, velvetpad and stonecushion carry it.
     pub ground_cover: bool,
+    /// **Fellable role**: a standing stand can receive a colony fell order.
+    /// FELLABLE-FLAG: the HUD owner's interim role call, independent of ground cover.
+    pub fellable: bool,
     /// **Overtopping**: the chance, per check of its site, that this species' banked seed
     /// comes up through a [`SpeciesConfig::ground_cover`] holding the site — one its
     /// [`SpeciesConfig::overtop_covers`] allows. The site's gates must pass for it as if
@@ -1431,8 +1492,9 @@ pub struct SpeciesConfig {
     /// **Fruit** (F3, the roster brief's Brief F3; predation-and-flight §3.7): organic
     /// matter an adult stand moves from its reserve into its [`Stand::fruit`] stock per
     /// second, in daylight only, until the stock reaches [`SpeciesConfig::fruit_cap`].
-    /// Zero makes none: every species but lanternberry. "Adult" is past the seedling
-    /// profile (`profile_stage >= 1`); "daylight" is the world's `life_daylight` above zero.
+    /// Zero makes none: every species but lanternberry, vaulttree and bloomcrown. "Adult" is
+    /// past the seedling profile (`profile_stage >= 1`); "daylight" is the world's
+    /// `life_daylight` above zero.
     #[serde(default)]
     pub fruit_per_s: f64,
     /// The most fruit an adult stand holds, organic units.
@@ -1454,7 +1516,8 @@ pub struct SpeciesConfig {
     /// nectar of the bush's flowers), reflect near-IR like any flower, and count the
     /// pollinators' visits; what nectar is left when they close goes back to the reserve.
     /// 0: no flowering stage — every crop sets in full at once, unpollinated (a species
-    /// that makes nectar with no flowering stage, bloomcrown, makes it all the time).
+    /// that makes nectar with no flowering stage makes it all the time; the bloomcrown did
+    /// until BLOOMCROWN-FRUIT gave it a crop).
     #[serde(default)]
     pub flower_s: f64,
     /// **What a unit of edible fruit costs the stand**, units of reserve (Wrysk
@@ -1495,6 +1558,21 @@ pub struct SpeciesConfig {
     /// the eater sees, every species but the vaulttree).
     #[serde(default)]
     pub fruit_sight_m: f64,
+    /// **BLOOMCROWN-FRUIT: nectar between flowerings**, a fraction: a species with a
+    /// flowering stage ([`SpeciesConfig::flower_s`] > 0) makes nectar while its crop is not in
+    /// flower at this share of [`SpeciesConfig::nectar_per_s`], up to this share of
+    /// [`SpeciesConfig::nectar_cap`] — a trickle that keeps nectar feeders fed between crops.
+    /// Sips at it are no pollinator visits (only open flowers count them). 0: nectar only in
+    /// flower. A species with no flowering stage makes its nectar all the time and ignores it.
+    #[serde(default)]
+    pub nectar_between_share: f64,
+    /// **BLOOMCROWN-FRUIT: fallen fruit sows its seeds**, a fraction of the fallen fruit's
+    /// organic matter: when an uneaten crop falls at [`SpeciesConfig::fruit_drop_s`], this
+    /// share of it (with that share of its mineral) lands in the seed bank of the stand's own
+    /// site as the species' seed; the rest is litter. 0: all litter (the seed of a fruit no
+    /// one ate dies in it).
+    #[serde(default)]
+    pub fruit_fall_seed_share: f64,
     /// **The night budget** (`design/ecology-timescales-2026-10-02.md` 1b): while the sun
     /// is down on the ecological clock, a photosynthetic stand's reserve funds the leaf
     /// reflush (below [`SpeciesConfig::reflush_below`]), then nectar, then fruit, out of
@@ -2063,6 +2141,7 @@ impl SpeciesConfig {
             spore_tries: 8,
             seed_mass: 1,
             ground_cover: false,
+            fellable: false,
             overtop_per_check: 0.0,
             overtop_covers: Vec::new(),
             crown_height_m: [0.25, 0.75],
@@ -2088,6 +2167,8 @@ impl SpeciesConfig {
             fruit_handling: default_fruit_handling(),
             fruit_seeds_in_gut: default_fruit_seeds_in_gut(),
             fruit_sight_m: 0.0,
+            nectar_between_share: 0.0,
+            fruit_fall_seed_share: 0.0,
             // 1b: the night budget's knobs, plausible defaults (not tuned).
             night_bloom_scale: default_night_bloom_scale(),
             night_floor: default_night_floor(),
@@ -2144,6 +2225,7 @@ impl SpeciesConfig {
     /// sketch says they must: light need, rooting, water tolerance, crown and hop.
     pub fn bloomcrown() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.25,
             founder_colony: 3,
             founder_cap: 64,
@@ -2225,13 +2307,51 @@ impl SpeciesConfig {
             ],
             // F1 (predation-and-flight §3.7): the flower's nectar, paid from the reserve in
             // daylight. 1e-4 a second is about 2 % of a full-grown stand's gross income at
-            // full light (assimilation 0.004/s × foliage 1.2); the cap, 0.02, is 200 s of
-            // it and under a tenth of the reserve cap (0.3), so an unvisited flower costs
-            // the plant a bounded, small store. The mineral share 0.01 is half the
-            // bellwing's tissue mineral (0.02): a sip funds half its organic matter.
+            // full light (assimilation 0.004/s × foliage 1.2). The mineral share 0.01 is
+            // half the bellwing's tissue mineral (0.02): a sip funds half its organic matter.
+            // POLLINATION (Wrysk 2026-10-22, "lets do 2"): the cap is a quarter of the
+            // first 0.02, the lanternberry flower's 0.005 (50 s of the rate), so the
+            // bloomcrown is a rival to the fruiting flowers, not a free buffet
+            // (`design/7_Research/eco-waste-2026-10-22/report.md` §1 P2).
             nectar_per_s: 1e-4,
-            nectar_cap: 0.02,
+            nectar_cap: 0.005,
             nectar_mineral_fraction: 0.01,
+            // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
+            // swelling heart, one big fruit per plant at pineapple scale; the values are the
+            // pitch's §3, `design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, on the
+            // lanternberry's crop machine, untuned starts):
+            // - rest a mean 2 h after a crop ends (`fruit_rest_s` 7,200), then flower 1.5 h
+            //   (`flower_s` 5,400): nectar only while in flower, so the crown is no longer a
+            //   standing buffet; the cycle rest + flower + 7.5 h of fruit is ~11 h, about one
+            //   crop per 10-h year;
+            // - the set: a full crop after 3 pollinator visits, a fifth of it with none
+            //   (`pollination_visits` 3, `pollination_floor` 0.2: the plan's reading);
+            // - one fruit of 4 org (`fruit_cap`; the leaf map's 0.038 kg dry per org puts it at
+            //   ~150 g dry, ~1 kg fresh, a pineapple on a 1-m plant), swelling at 2.8e-4/s by
+            //   day (and the night scale's 0.3 of it at night): ~4 daylight hours to full;
+            // - it hangs 7.5 h from the set (`fruit_drop_s` 27,000), ripe ~2 h, then falls;
+            // - `fruit_cost` 2.0 (the vaulttree's: plates and stalk respired as overhead),
+            //   `fruit_mineral_fraction` 0.01 (the lanternberry's: energy-rich pulp);
+            // - eaten as plain fruit seen from afar (`fruit_handling` 1, `fruit_sight_m` 0); its
+            //   seeds ride an eater's gut (`fruit_seeds_in_gut`, the default true), and a fallen
+            //   fruit sows a tenth of itself as seed where it lands (`fruit_fall_seed_share`
+            //   0.1, the seedporter gut's `seeds_per_fruit_organic`, the same seed share of a
+            //   fruit). Only seedporters and colonists eat fruit (their diets).
+            fruit_rest_s: 7_200.0,
+            flower_s: 5_400.0,
+            pollination_visits: 3.0,
+            pollination_floor: 0.2,
+            fruit_cap: 4.0,
+            fruit_per_s: 2.8e-4,
+            fruit_drop_s: 27_000.0,
+            fruit_cost: 2.0,
+            fruit_mineral_fraction: 0.01,
+            fruit_handling: 1.0,
+            fruit_sight_m: 0.0,
+            fruit_fall_seed_share: 0.1,
+            // The nectar trickle between flowerings (the plan's fallback for the bellwings): off
+            // until the census A/B says the bellwings need it.
+            nectar_between_share: 0.0,
             // Foliage states (Wrysk's picks 2026-10-08; the thresholds are start values):
             // browsed below 0.66 of capacity, stripped below 0.25.
             foliage_state_below: vec![0.66, 0.25],
@@ -2241,6 +2361,7 @@ impl SpeciesConfig {
 
     pub fn umbrellafrond() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.15,
             founder_colony: 3,
             founder_cap: 40,
@@ -2945,6 +3066,7 @@ impl SpeciesConfig {
     ///   the profile is anatomy §3's table.
     pub fn vaulttree() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.1,
             founder_colony: 1,
             founder_cap: 12,
@@ -3112,6 +3234,7 @@ impl SpeciesConfig {
     /// crown above it. A young adult is inside the band entirely.
     pub fn lanternberry() -> SpeciesConfig {
         SpeciesConfig {
+            fellable: true,
             founder_per_m2: 0.25,
             founder_colony: 3,
             founder_cap: 40,
@@ -3418,6 +3541,13 @@ pub struct FloraConfig {
     /// eagerly on every support face at creation. [`Provision::Lazy`] by default, which is
     /// the only rule that existed before the replacement study and changes nothing.
     pub provision: Provision,
+    /// Fraction of a felled stand's woody tissue carried to the colony (dimensionless).
+    pub fell_wood_fraction: f64,
+    /// Fraction of a felled stand's woody tissue left as stump dead wood; the remaining
+    /// wood and all foliage, fruit, reserve and saved propagules become litter.
+    pub fell_dead_wood_fraction: f64,
+    /// Fate of seed banks returned with colony spoil (ride, rot, or vanish).
+    pub spoil_seeds: SpoilSeeds,
     /// **How often a banked site is tested**, seconds: germination, attrition
     /// and age are read at each site's own check, staggered across this period, and at the
     /// end of every shower — never in between. **30 s**, the fast end of the brief's
@@ -3672,6 +3802,9 @@ impl Default for FloraConfig {
             litter_energy_cap: 2.0,
             initial_mineral: 1.0,
             provision: Provision::Lazy,
+            fell_wood_fraction: 0.8,
+            fell_dead_wood_fraction: 0.2,
+            spoil_seeds: SpoilSeeds::Ride,
             seed_check_s: 30.0,
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
@@ -3751,6 +3884,13 @@ impl FloraConfig {
     /// own input boundary).
     pub fn for_voxel_size(voxel_m: f64) -> FloraConfig {
         FloraConfig::default().rescaled_to(voxel_m)
+    }
+
+    /// **How latticevine blooms are cut** on this config's grid (POLLINATION-2,
+    /// [`VineConfig::faces_per_bloom`] and [`VineConfig::bloom_span_m`] over
+    /// [`FloraConfig::voxel_m`]): what [`Cover::bloom_of`] groups by.
+    pub fn vine_bloom_shape(&self) -> BloomShape {
+        self.latticevine.bloom_shape(self.voxel_m)
     }
 
     /// This config, authored on the reference 0.25 m voxel, expressed for `voxel_m`: the
@@ -4098,6 +4238,14 @@ pub struct FloraLedger {
     pub consumed_organic_out: f64,
     pub consumed_mineral_out: f64,
     pub consumed_energy_out: f64,
+    /// Stocks handed to the colony, distinct from wildlife consumption and exports.
+    pub colony_organic_out: f64,
+    pub colony_mineral_out: f64,
+    pub colony_energy_out: f64,
+    /// Stocks the colony returned, distinct from ordinary consumer deposits.
+    pub colony_organic_in: f64,
+    pub colony_mineral_in: f64,
+    pub colony_energy_in: f64,
     /// The same boundary, **entering**: what [`Flora::deposit`] put back as carrion or as
     /// litter — a consumer's corpse, or its droppings. Not `seeded_*`, which is material
     /// this layer created out of nothing for a founder or for a new site's pool: a deposit
@@ -4141,8 +4289,11 @@ pub struct FloraLedger {
     /// Requested, funded and landed are kept apart because raising a rate that is already
     /// not the binding constraint creates no income. `funded − landed` is the material
     /// standing in parcels, plus whatever parcels have gone to litter with their donors.
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_requested: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_funded: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub propagule_landed: [f64; Species::COUNT],
     /// **The night budget's spend** (1b), per species, indexed by [`Species::index`]:
     /// reserve spent while the sun was down on `[reflush, nectar, fruit]`, organic units,
@@ -4150,6 +4301,7 @@ pub struct FloraLedger {
     /// (reserve into foliage, nectar and fruit, and the respiration already booked in
     /// `respired_out`), so in none of the `expected_*` totals.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub night_spend: [[f64; 3]; Species::COUNT],
     /// **Pollinator visits** booked (FLOWER-FRUIT), `[stands in flower, latticevine faces
     /// in flower]`, cumulative: a diagnostic count ([`Flora::visit_stand`],
@@ -4173,7 +4325,29 @@ pub struct FloraLedger {
     /// (at the crop's `fruit_drop_s`): a diagnostic subset of the litter's inputs, in none of
     /// the `expected_*` totals.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub fruit_fell: [f64; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: crops set per species**, `[unvisited, visited]`, cumulative: the
+    /// stands' share of [`FloraLedger::crops_set`] by species (vine bunches stay in the lump).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub crops_set_by: [[u64; 2]; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fruit set per species**, organic, `[unvisited, visited]`,
+    /// cumulative: the stands' share of [`FloraLedger::fruit_set`] by species.
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_set_by: [[f64; 2]; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fruit made per species**, organic, cumulative: the fruit the
+    /// stands' crops actually hung (a set the reserve could not fund makes less). Diagnostic.
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_made: [f64; Species::COUNT],
+    /// **BLOOMCROWN-FRUIT: fallen fruit sown as seed per species**, organic, cumulative
+    /// ([`SpeciesConfig::fruit_fall_seed_share`]): the part of `fruit_fell` that went to the
+    /// seed bank instead of the litter (so `fruit_fell − fruit_sown` is the fruit's litter).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
+    pub fruit_sown: [f64; Species::COUNT],
     /// Organic matter the saprotrophs have withdrawn from dead wood and litter, per
     /// species, indexed by [`Species::index`]: a **diagnostic flux and not a boundary flow**, exactly like
     /// the three `propagule_*` arrays, and therefore in none of the three
@@ -4187,18 +4361,22 @@ pub struct FloraLedger {
     /// study could no longer tell what an animal ate from what the fungi digested. What
     /// leaves the system out of that uptake is the part the fungus does not keep, and that
     /// is `respired_out` like every other respiration.
+    #[serde(with = "crate::keys::by_species")]
     pub substrate_uptake: [f64; Species::COUNT],
     /// Fungal consumption split into [dead wood, litter], internal diagnostic flows.
     pub substrate_by_pool: [f64; 2],
     /// Decomposition split into [litter, dead wood, carrion], organic matter respired.
     pub decomposed_by_pool: [f64; 3],
     /// Mycelium eaten by animals, a diagnostic subset of consumed_organic_out.
+    #[serde(with = "crate::keys::by_species")]
     pub mycelium_taken: [f64; Species::COUNT],
     /// Cap tissue and mycelium the sun dried to the litter (GLOWCAP-2,
     /// [`SpeciesConfig::sun_mycelium_loss_per_s`]): a diagnostic, organic matter moved
     /// stand → litter inside the layer, no boundary term.
+    #[serde(with = "crate::keys::by_species")]
     pub sun_dried: [f64; Species::COUNT],
     /// Organic matter respired by each stand species (substrate loss and metabolism).
+    #[serde(with = "crate::keys::by_species")]
     pub stand_respired: [f64; Species::COUNT],
     /// **Seed counts per species**, indexed by [`Species::index`], cumulative:
     /// diagnostics like the `propagule_*` arrays, in no `expected_*` total.
@@ -4210,10 +4388,15 @@ pub struct FloraLedger {
     /// - `clonal_births`: runner and rhizome daughters — recruits without a seed.
     ///
     /// `establishments` is `seeds_germinated + clonal_births` summed over species.
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_landed: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_germinated: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_died: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub seeds_lost: [u64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub clonal_births: [u64; Species::COUNT],
     /// **The canopy gate** ([`SpeciesConfig::establish_light_margin`]), per species, as
     /// cumulative diagnostics in no `expected_*` total: seed-bank checks at which a
@@ -4221,10 +4404,13 @@ pub struct FloraLedger {
     /// could not pay its newborn's upkeep (the seeds stayed banked); runner faces it
     /// refused; runner packages that found no face and stayed in the parent's parcel.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub canopy_refused: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_canopy_refused: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_kept: [u64; Species::COUNT],
     /// **Runner support** ([`SpeciesConfig::runner_support_s`]), per species: organic
     /// matter (and its mineral) parents moved from their reserves into their runner
@@ -4232,12 +4418,16 @@ pub struct FloraLedger {
     /// ended because the daughter paid its own upkeep (weaned) or because the time ran out
     /// or the parent was gone (ended).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_mineral: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_weaned: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_support_ended: [u64; Species::COUNT],
     /// **Latticevine counters** ([`cover`]), cumulative diagnostics in no `expected_*`
     /// total: founders and hand-seeded vines, sisters rooted, vines dead, faces covered by
@@ -4256,21 +4446,25 @@ pub struct FloraLedger {
     /// Ground covers killed by a seedling coming up through them, per
     /// **cover** species: a death, counted in `deaths` too, with its tissue booked to
     /// dead wood and litter like any other.
+    #[serde(with = "crate::keys::by_species")]
     pub overtopped: [u64; Species::COUNT],
     /// **Replacement events** by pair, `[cover][seedling]`, both indexed by
     /// [`Species::index`]: each overtopped death above, under the species that came up
     /// through it (velvetpad → springturf, velvetpad → a woody plant, springturf → a woody
     /// plant). A diagnostic counter in no `expected_*` total; each row sums to
     /// `overtopped[cover]`.
+    #[serde(with = "crate::keys::by_species_species")]
     pub overtop_pairs: [[u64; Species::COUNT]; Species::COUNT],
     /// Of the `overtopped` deaths, those a **runner** caused, rooting on the cover's face
     /// ([`SpeciesConfig::runners_overtop`]), per **cover** species. Counted under their
     /// pair in `overtop_pairs` as well.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub runner_displaced: [u64; Species::COUNT],
     /// **Deaths by cause** (`[cause][species]`, [`DeathCause::index`]): every stand death
     /// in `deaths`, once, under what killed it. A diagnostic in no `expected_*` total.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub deaths_by_cause: [[u64; Species::COUNT]; DeathCause::COUNT],
     /// **The contest** ([`FaceLayer::Under`]), diagnostics in no `expected_*` total:
     /// - `recruits`: woody seeds that came up beside a ground cover, per species;
@@ -4280,10 +4474,13 @@ pub struct FloraLedger {
     ///   a recruit dying in its cover, a cover starving under a crown — each also in
     ///   `deaths_by_cause`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub recruits: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub escapes: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub under_deaths: [[u64; Species::COUNT]; DeathCause::COUNT],
     /// **Burrs**, per seed species, cumulative counts and organic matter — diagnostics in
     /// no `expected_*` total, since the carried seed is still this layer's material
@@ -4297,24 +4494,33 @@ pub struct FloraLedger {
     /// `picked = carried + dropped + dropped_at_carcass`, seed for seed and organic unit
     /// for organic unit.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_picked: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_dropped: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burrs_dropped_at_carcass: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_picked_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_dropped_organic: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub burr_carcass_organic: [f64; Species::COUNT],
     /// **Curing**, per species: stands that cured, cured stands that woke, and the foliage
     /// curing dropped to the litter (also in `shed_organic`).
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cures: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cure_wakes: [u64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cure_shed_organic: [f64; Species::COUNT],
     /// **Food-side diagnostics** per species, indexed by [`Species::index`], cumulative
     /// organic matter, in no `expected_*` total (plant succession, Astra finding 5):
@@ -4327,9 +4533,13 @@ pub struct FloraLedger {
     /// - `foliage_taken`: foliage the consumers took ([`Flora::take_foliage`]).
     ///
     /// And `litter_taken`, the litter the consumers took ([`Flora::take_litter`]).
+    #[serde(with = "crate::keys::by_species")]
     pub foliage_built: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub shed_organic: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub overtopped_organic: [f64; Species::COUNT],
+    #[serde(with = "crate::keys::by_species")]
     pub foliage_taken: [f64; Species::COUNT],
     pub litter_taken: f64,
     /// **Glassfilm budget** (R2a), organic matter, cumulative diagnostics: what
@@ -4347,10 +4557,13 @@ pub struct FloraLedger {
     /// (`[cause][species]`, faces: a retreat to what the base holds, drowning, a remnant
     /// dying whole); and stocks that died whole.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_founded: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_cause_species")]
     pub cover_lost: [[f64; Species::COUNT]; DeathCause::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_extinct: [u64; Species::COUNT],
     /// **The field's slice 2** ([`groundcover_spread`]), diagnostics in no `expected_*`
     /// total, per species: cover taken by a Clear or a terrain edit (faces: the cause line
@@ -4360,12 +4573,16 @@ pub struct FloraLedger {
     /// `seeds_landed`, `seeds_lost`, `seeds_died`, `seeds_germinated`, `canopy_refused`,
     /// `propagule_*`, the burr counters and `recruits`.
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_removed: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_runner: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub cover_seeded: [f64; Species::COUNT],
     #[serde(default)]
+    #[serde(with = "crate::keys::by_species")]
     pub field_seed_decayed: [f64; Species::COUNT],
 }
 
@@ -4375,12 +4592,16 @@ impl FloraLedger {
             - self.respired_out
             - self.removed_organic_out
             - self.consumed_organic_out
+            + self.colony_organic_in
+            - self.colony_organic_out
     }
 
     pub fn expected_mineral(&self) -> f64 {
         self.seeded_mineral_in + self.deposited_mineral_in + self.seep_mineral_in
             - self.removed_mineral_out
             - self.consumed_mineral_out
+            + self.colony_mineral_in
+            - self.colony_mineral_out
     }
 
     pub fn expected_energy(&self) -> f64 {
@@ -4388,6 +4609,8 @@ impl FloraLedger {
             - self.heat_out
             - self.removed_energy_out
             - self.consumed_energy_out
+            + self.colony_energy_in
+            - self.colony_energy_out
     }
 }
 
@@ -4410,6 +4633,126 @@ pub struct Taken {
     /// The energy that was in it: the tissue's `energy_density` for foliage, and the dead
     /// pool's own retained energy pro rata for litter and dead wood.
     pub energy: f64,
+}
+
+/// Fate of seeds in returned spoil. Only the seed banks are affected; the rest of
+/// an excavated face always travels with the spoil. Seeds ride by default (Wrysk 2026-10-25,
+/// P1 plan Q6): they join the dump site's bank and may sprout there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpoilSeeds {
+    #[default]
+    Ride,
+    Rot,
+    Vanish,
+}
+
+/// A fell's complete split. Only `wood` leaves the plant layer; `litter` and
+/// `dead_wood` are already set down at the stump. Their energy may shed heat there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Felled {
+    pub wood: Taken,
+    pub litter: Taken,
+    pub dead_wood: Taken,
+}
+
+/// An excavated face held by the colony. Living plants die into litter; film and
+/// seed banks retain their identity until return. No water is held here: the world
+/// owns pore and free water. Serializable for the colony's pending and carried stocks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DugParcel {
+    pub litter: Taken,
+    pub dead_wood: Taken,
+    pub carrion: Taken,
+    pub film: Taken,
+    pub mineral: f64,
+    pub seeds: Vec<SeedCohort>,
+    pub vine_seeds: Option<VineSeedLot>,
+    pub field_seeds: Vec<groundcover::SeedDensity>,
+}
+
+impl Taken {
+    fn add(&mut self, other: Taken) {
+        self.organic += other.organic;
+        self.mineral += other.mineral;
+        self.energy += other.energy;
+    }
+
+    fn valid(self) -> bool {
+        [self.organic, self.mineral, self.energy]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.0)
+    }
+}
+
+impl DugParcel {
+    fn seed_stock(&self, config: &FloraConfig) -> Taken {
+        let mut total = Taken::default();
+        for seed in &self.seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.species(seed.species).energy_density * seed.organic,
+            });
+        }
+        for seed in &self.field_seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.species(seed.species).energy_density * seed.organic,
+            });
+        }
+        if let Some(seed) = self.vine_seeds {
+            total.add(Taken {
+                organic: seed.organic,
+                mineral: seed.mineral,
+                energy: config.latticevine.energy_density * seed.organic,
+            });
+        }
+        total
+    }
+
+    /// All three currencies the colony owns in this parcel, including every seed bank.
+    pub fn total(&self, config: &FloraConfig) -> Taken {
+        let mut total = self.seed_stock(config);
+        for stock in [self.litter, self.dead_wood, self.carrion, self.film] {
+            total.add(stock);
+        }
+        total.mineral += self.mineral;
+        total
+    }
+
+    fn valid(&self, config: &FloraConfig) -> bool {
+        [
+            self.litter,
+            self.dead_wood,
+            self.carrion,
+            self.film,
+            self.total(config),
+        ]
+        .into_iter()
+        .all(Taken::valid)
+            && self.mineral.is_finite()
+            && self.mineral >= 0.0
+            && self.seeds.iter().all(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+            && self.field_seeds.iter().all(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+            && self.vine_seeds.is_none_or(|s| {
+                s.organic.is_finite()
+                    && s.organic >= 0.0
+                    && s.mineral.is_finite()
+                    && s.mineral >= 0.0
+            })
+    }
 }
 
 /// What a **layer-bounded** withdrawal took: the ledger entry, and the organic matter
@@ -4462,6 +4805,7 @@ struct TerrainKey {
     height: u32,
     depth: u32,
     material: u64,
+    wrap_z: bool,
 }
 
 impl SkyCache {
@@ -4497,6 +4841,7 @@ impl SkyCache {
             height: view.config.height,
             depth: view.config.depth,
             material: terrain_fingerprint(view.material),
+            wrap_z: view.config.wrap().wrap_z,
         };
         if self.key != Some(key) {
             self.entries.clear();
@@ -4800,6 +5145,7 @@ impl Crown {
 #[derive(Clone, Debug, Default)]
 pub struct CrownCache {
     crowns: Vec<Crown>,
+    wrap_z: bool,
     /// The index's world, and the stand count it was built for.
     width: u32,
     depth: u32,
@@ -4830,6 +5176,7 @@ impl CrownCache {
     pub fn none() -> &'static CrownCache {
         static NONE: CrownCache = CrownCache {
             crowns: Vec::new(),
+            wrap_z: false,
             width: 0,
             depth: 0,
             indexed: None,
@@ -4845,7 +5192,7 @@ impl CrownCache {
     /// the middle moves no other entry out of reach), and rebuild the reach index for a
     /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
     /// hand; reuse the previously indexed dimensions when known.
-    fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<(u32, u32)>) {
+    fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let voxel_bits = config.voxel_m.to_bits();
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
@@ -4871,19 +5218,20 @@ impl CrownCache {
                 self.crowns.push(crown);
             }
         }
-        let dims = dims.or_else(|| self.indexed.map(|_| (self.width, self.depth)));
+        let dims = dims.or_else(|| self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }));
         match dims {
             None => self.indexed = None,
-            Some((w, d)) => {
-                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth) != (w, d) {
-                    self.build_index(w, d);
+            Some(wrap) => {
+                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth, self.wrap_z) != (wrap.width, wrap.depth, wrap.wrap_z) {
+                    self.build_index(wrap);
                 }
             }
         }
     }
 
     /// Every stand's box of columns, `site ± max_disc_span` in wrapped `x` and in `z`.
-    fn build_index(&mut self, width: u32, depth: u32) {
+    fn build_index(&mut self, wrap: cubarium_voxel::Wrap) {
+        let (width, depth) = (wrap.width, wrap.depth);
         let (w, d) = (i64::from(width), i64::from(depth));
         let plane = width as usize * depth as usize;
         // A column list per stand: its box's distinct columns.
@@ -4892,18 +5240,12 @@ impl CrownCache {
                 return;
             }
             let span = c.max_disc_span.clamp(0, w.max(d));
-            let (sx, sz) = (i64::from(c.site.x), i64::from(c.site.z));
-            // The box's distinct columns, `x` wrapped, in the order they were listed.
-            let (x0, xn) = if 2 * span + 1 >= w {
-                (0, w)
-            } else {
-                (sx - span, 2 * span + 1)
+            let region = cubarium_voxel::Region {
+                x: wrap.x_span(c.site.x, span as u32),
+                y: (0, 0),
+                z: wrap.z_span(c.site.z, span as u32),
             };
-            for z in (sz - span).max(0)..=(sz + span).min(d - 1) {
-                for x in x0..x0 + xn {
-                    f(z as usize * width as usize + x.rem_euclid(w) as usize);
-                }
-            }
+            region.for_each_col(|x, z| f(z as usize * width as usize + x as usize));
         };
         let mut count = vec![0u32; plane + 1];
         for c in &self.crowns {
@@ -4922,6 +5264,7 @@ impl CrownCache {
         }
         self.width = width;
         self.depth = depth;
+        self.wrap_z = wrap.wrap_z;
         self.col_start = count;
         self.near = near;
         self.indexed = Some(self.crowns.len());
@@ -5295,7 +5638,7 @@ impl<'a> FloraView<'a> {
                     let cell_x = i64::from(stand.site.x) + dx;
                     let d = (cell_x - i64::from(from.x)).rem_euclid(width);
                     let wrapped = d.min(width - d);
-                    let dz_abs = (i64::from(stand.site.z) + dz - i64::from(from.z)).abs();
+                    let dz_abs = world.config.wrap().dz(i64::from(from.z), i64::from(stand.site.z) + dz).abs();
                     if wrapped <= horizontal && dz_abs <= horizontal {
                         within = true;
                         break;
@@ -5686,13 +6029,20 @@ pub struct Flora {
     config: FloraConfig,
     tick: u64,
     stands: Vec<Stand>,
+    /// A record per support cell: saved **compact** (SAVE-FORMAT: positional bytes inside the
+    /// named envelope, [`cubarium_voxel::statecodec::compact`]), since by name it was ~85% of
+    /// the plant layer's save, two thirds of that the field names. A change to [`Ground`] (or
+    /// what it holds) is therefore a layout change: bump [`snapshot::SCHEMA`].
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
     ground: Vec<Ground>,
     ledger: FloraLedger,
     /// The latticevines and their covered faces ([`cover`]).
     cover: Cover,
     /// Sky visibility per site, sorted by site: pure terrain geometry, so it is dropped
     /// whole when the world's `terrain_version` moves and refilled lazily. A `Vec` with
-    /// a binary search, never a `HashMap`: this layer iterates nothing unordered.
+    /// a binary search, never a `HashMap`: this layer iterates nothing unordered. Saved
+    /// compact (a value per site, like `ground`).
+    #[serde(with = "cubarium_voxel::statecodec::compact")]
     sky: Vec<(Site, f64)>,
     /// The `terrain_version` `sky` was filled against, `None` before the first tick.
     sky_version: Option<u64>,
@@ -5853,7 +6203,7 @@ impl Flora {
     /// world in hand, reuse its previously indexed dimensions if known; a worldless
     /// decode has none until the next plant step or command.
     pub(crate) fn refresh_crowns(&mut self, world: Option<&World>) {
-        let dims = world.map(|w| (w.config().width, w.config().depth));
+        let dims = world.map(|w| w.config().wrap());
         self.crowns.refresh(&self.config, &self.stands, dims);
     }
 
@@ -6097,6 +6447,9 @@ impl Flora {
                 let Some(site) = highest_support(&view, x, z) else {
                     return false;
                 };
+                if step::built_site(&view, site) {
+                    return false;
+                }
                 self.seed_founder(site, species, wood)
             }
             Command::SeedOnFace {
@@ -6109,6 +6462,7 @@ impl Flora {
                     || site.z >= c.depth
                     || site.y + 1 >= c.height
                     || !view.is_support(i64::from(site.x), site.y, site.z)
+                    || step::built_site(&view, site)
                 {
                     return false;
                 }
@@ -6355,7 +6709,7 @@ impl Flora {
             let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
             let dx = dx.min(width - dx);
             let dy = f64::from(ground.site.y) - f64::from(site.y);
-            let dz = f64::from(ground.site.z) - f64::from(site.z);
+            let dz = world.config.wrap().dz(i64::from(site.z), i64::from(ground.site.z)) as f64;
             if dx * dx + dy * dy + dz * dz <= radius * radius {
                 ground.fragmented_s = self.config.litter_fragment_duration_s;
             }
@@ -7032,6 +7386,20 @@ impl Flora {
         taken
     }
 
+    /// Reclassify exactly one `take_*` receipt as colony stock. Call once per receipt.
+    pub fn book_to_colony(&mut self, taken: Taken) {
+        self.ledger.consumed_organic_out -= taken.organic;
+        self.ledger.consumed_mineral_out -= taken.mineral;
+        self.ledger.consumed_energy_out -= taken.energy;
+        self.book_colony_out(taken);
+    }
+
+    fn book_colony_out(&mut self, taken: Taken) {
+        self.ledger.colony_organic_out += taken.organic;
+        self.ledger.colony_mineral_out += taken.mineral;
+        self.ledger.colony_energy_out += taken.energy;
+    }
+
     /// **Re-book a withdrawal as an export** (HARVEST-PROBE,
     /// `design/colony-sim-roadmap-2026-10-19.md` §5 P0): what one of the `take_*`
     /// withdrawals handed out and booked as `consumed_*_out` is carried off the world by a
@@ -7154,4 +7522,105 @@ pub fn highest_support(view: &VoxelView<'_>, x: i64, z: u32) -> Option<Site> {
         y,
         z,
     })
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Flora {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "stands"), &self.stands);
+        r.vec(&child(p, "sky"), &self.sky);
+        r.vec(&child(p, "deliveries"), &self.deliveries);
+        r.vec(&child(p, "burrs"), &self.burrs);
+        r.vec(&child(p, "burr_marks"), &self.burr_marks);
+        r.vec(&child(p, "death_log"), &self.death_log);
+        self.config.heap_bytes(r, &child(p, "config"));
+        self.ground.heap_bytes(r, &child(p, "ground"));
+        self.cover.heap_bytes(r, &child(p, "cover"));
+        self.bank_wheel.heap_bytes(r, &child(p, "bank_wheel"));
+        self.attempts.heap_bytes(r, &child(p, "attempts"));
+        self.crowns.heap_bytes(r, &child(p, "crowns"));
+        self.drink.heap_bytes(r, &child(p, "drink"));
+        self.field.heap_bytes(r, &child(p, "field"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Ground {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "seeds"), &self.seeds);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for CrownCache {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "crowns"), &self.crowns);
+        r.vec(&child(p, "col_start"), &self.col_start);
+        r.vec(&child(p, "near"), &self.near);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for SpeciesConfig {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "overtop_covers"), &self.overtop_covers);
+        r.vec(&child(p, "foliage_state_below"), &self.foliage_state_below);
+        self.profile.heap_bytes(r, &child(p, "profile"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for FloraConfig {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        self.bloomcrown.heap_bytes(r, &child(p, "bloomcrown"));
+        self.umbrellafrond.heap_bytes(r, &child(p, "umbrellafrond"));
+        self.springturf.heap_bytes(r, &child(p, "springturf"));
+        self.stonecushion.heap_bytes(r, &child(p, "stonecushion"));
+        self.velvetpad.heap_bytes(r, &child(p, "velvetpad"));
+        self.glowcap.heap_bytes(r, &child(p, "glowcap"));
+        self.vaulttree.heap_bytes(r, &child(p, "vaulttree"));
+        self.lanternberry.heap_bytes(r, &child(p, "lanternberry"));
+        self.siphonreed.heap_bytes(r, &child(p, "siphonreed"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Stand {});
+
+cubarium_voxel::heap_struct!(Burr {});
+
+cubarium_voxel::heap_struct!(Site {});
+
+impl Flora {
+    /// Drop founding-time slack once, without changing any ecological state.
+    pub fn trim_capacity(&mut self) -> usize {
+        use cubarium_voxel::memory::trim_vec;
+        let mut saved = trim_vec(&mut self.stands) + trim_vec(&mut self.ground);
+        for ground in &mut self.ground { saved += trim_vec(&mut ground.seeds); }
+        saved + self.field.trim_capacity()
+    }
+}
+
+#[cfg(test)]
+mod memory_trim_tests {
+    use super::*;
+    #[test]
+    fn compacting_flora_preserves_ground_and_seed_state() {
+        let mut flora=Flora::new(FloraConfig::default());
+        let mut ground=Ground::new(Site{x:2,y:3,z:4},7.0);
+        ground.litter=2.0;
+        ground.seeds=Vec::with_capacity(16);
+        ground.seeds.push(SeedCohort{species:Species::Springturf,organic:1.0,mineral:0.1,bin_start_tick:0});
+        flora.ground=Vec::with_capacity(32);
+        flora.ground.push(ground);
+        let before=flora.ground.clone();
+        let saved=flora.trim_capacity();
+        assert_eq!(flora.ground,before);
+        assert!(saved>0);
+        assert_eq!(flora.trim_capacity(),0);
+    }
 }

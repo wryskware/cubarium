@@ -21,7 +21,6 @@ use cubarium::voxel::{LayerConfig, VoxelConfig, params_of};
 use cubarium_gpu::Gpu;
 use cubarium_gpu::wgpu_backend::mesh_core::MeshCore;
 use cubarium_gpu::wgpu_backend::mesh_core::rtx::{MeshRtx, MeshSun, REACH};
-use cubarium_gpu::wgpu_backend::render_core::rtx::RtxTrial;
 use cubarium_gpu::wgpu_backend::render_core::{Antialias, CoreCamera, CoreLook, CoreView, EdgeRules, HazeRule, RenderCore, SkyLook, TileBox};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
@@ -43,6 +42,8 @@ const LOOK: CoreLook = CoreLook {
     water_smooth: false,
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
+    water_screen: None,
+    water_weather: None,
     // RTX-APP: these arms set the mesh path's sun themselves; the core marches.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
@@ -99,6 +100,12 @@ fn diff_x(a: &[u8], b: &[u8], k: u8) -> Vec<u8> {
             [d(0), d(1), d(2), 255]
         })
         .collect()
+}
+
+/// Bytes of GPU memory wgpu counts for acceleration structures (the `counters` feature).
+fn as_memory(gpu: &Gpu) -> Option<isize> {
+    let m = gpu.device.get_internal_counters().hal.acceleration_structure_memory.read();
+    (m != 0).then_some(m)
 }
 
 fn gpu_mib() -> Option<u64> {
@@ -330,6 +337,7 @@ fn digs(run: &mut Run, w: &mut World<'_>, x: i32, z: i32, n: i32) -> Result<()> 
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("rtx_mesh OUT CONFIG WORLD study|scale [WxH]");
@@ -384,9 +392,9 @@ fn main() -> Result<()> {
         "meshes: built in {:.1} ms, {} chunks ({} with faces), {} quads = {} triangles; vertices {:.1} MB in a {:.1} MB pool",
         mesh.build_ms, st.chunks, st.nonempty, st.quads, 2 * st.quads, st.vertex_bytes as f64 / 1e6, st.pool_bytes as f64 / 1e6
     ));
-    let (as0, mib0) = (RtxTrial::memory(&gpu), gpu_mib());
+    let (as0, mib0) = (as_memory(&gpu), gpu_mib());
     let (mut rtx, built) = MeshRtx::new(&gpu, &mut mesh)?;
-    let (as1, mib1) = (RtxTrial::memory(&gpu), gpu_mib());
+    let (as1, mib1) = (as_memory(&gpu), gpu_mib());
     run.note(format!(
         "first build: terrain {} BLASes ({} triangles); sun-stopping cells {} ({} BLASes, {} triangles; faces meshed from the CPU-side classes {:.1} ms); TLAS {} instances ({} laps either side of the first); BLAS+TLAS GPU {:.3} ms, wall {:.2} ms",
         built.blas, built.triangles, built.stop_cells, built.stop_blas, built.stop_triangles, built.stop_ms, built.instances, rtx.side_laps(), built.gpu_ms, built.wall_ms

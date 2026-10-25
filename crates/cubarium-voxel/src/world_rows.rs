@@ -22,7 +22,13 @@ pub(crate) fn rows() -> Vec<Row> {
         p("width", "voxels", Range::at_least(1.0), "voxels along the strip (x wraps)").prov("structural"),
         p("height", "voxels", Range::at_least(1.0), "voxels of vertical extent").prov("structural"),
         p("depth", "voxels", Range::at_least(1.0), "voxels into the habitat").prov("structural"),
+        // WRAP-CORE (Wrysk 2026-10-23: "yeah wrap both ways, go with A"): a choice, not a
+        // number. A ring writes no key, so the row is optional (no leaf on the default).
+        p("topology", "mode (ring, torus)", Range::any(), "which axes wrap: ring (the default, written as no key: x wraps, front and back walls in z) or torus (x and z wrap); square presets say torus")
+            .optional()
+            .prov("decision"),
         p("voxel_m", "m", positive, "edge length of one voxel").grade("N").prov("decision"),
+        p("flat_ground_m", "m", positive, "flat map surface height above the foundation, rounded down to a voxel boundary").prov("placeholder"),
         p("seed", "-", nonneg, "seed for every deterministic stream").prov("structural"),
         p("noise_seed", "-", nonneg, "seed for the landform's final wobble alone (0: from `seed`)")
             .prov("structural"),
@@ -48,6 +54,18 @@ pub(crate) fn rows() -> Vec<Row> {
             .grade("N")
             .prov("numerics"),
         p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.still_head_cells", "cells of head", nonneg, "sleeping water: a sky-open face whose surfaces differ by no more than this (and no faster than still_speed_m_per_s) is still; water across it neither keeps a column awake nor wakes a sleeper (0 with the speed 0: every flow stirs)")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.still_speed_m_per_s", "m/s", nonneg, "sleeping water: the fastest depth-averaged flow a still face carries")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.wake_factor", "x the still thresholds", Range::at_least(1.0), "sleeping water: how many times the still head and speed a face must pass to wake a sleeper (hysteresis)")
+            .grade("N")
+            .prov("numerics"),
+        p("water_sleep.pool_wake_cells", "cells of water", Range::closed(0.0, 0.5), "sleeping water: asleep sky-open columns joined over submerged faces share every change as one pool; a member whose own change differs from the pool's mean by more than this wakes (0: no pools)")
             .grade("N")
             .prov("numerics"),
         p("pipes.manning_rock", "s/m^(1/3)", positive, "virtual pipes: Manning roughness of a face whose bed is rock or bedrock")
@@ -332,6 +350,45 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 4.0)
             .prov("placeholder"),
     ]);
+    // Map editor checkpoint 2: the editor's water tools (`config::MapEditor`).
+    rows.extend([
+        p("map_editor.hose_m3_s", "m3/s", positive, "the map editor's hose: water poured per second of pouring at its default rate (the editor offers a few multiples of it)")
+            .prov("placeholder"),
+        p("map_editor.books_refresh_ms", "ms", positive, "the map editor's books (every store and the ledger's residual) are refreshed at most this often while its water runs; always after an authoring action")
+            .grade("N")
+            .prov("numerics"),
+        p("map_editor.hose_reach_m", "m", nonneg, "the map editor's hose spreads what the cell under it cannot hold into the void cells with room within this distance across the ground, lowest first, nearest first within a row; the rest is refused")
+            .prov("placeholder"),
+    ]);
+    // FOUNDING-FAST-B (Wrysk 2026-10-23: "waay too much time spent on water physics"): how a
+    // fresh world's water is founded (`poured::Founding`).
+    rows.extend([
+        p("founding.water_preroll", "mode (direct, simulate)", Range::any(), "how a fresh world's water reaches the state its founders are placed on: direct (poured from the geometry: a short settle, the opening shower poured into the sky-fed perched basins, a static flood map) or simulate (the opening shower, drain, lake rest and stream watch stepped tick for tick)")
+            .prov("decision"),
+        p("founding.settle_ticks", "ticks", nonneg, "the direct founding's settle before the lake gate reads the world (the gate's own settle in the simulated founding)")
+            .grade("N")
+            .prov("numerics"),
+        p("founding.flood_margin_m", "m", nonneg, "direct founding's flood map: head over a basin's resting level (its spill, or the lake's datum) still counted as under water")
+            .search(0.0, 0.3)
+            .prov("placeholder"),
+        p("founding.stream_flood_m", "m", nonneg, "direct founding's flood map: water stood on every face of the stream's traced course from the spring to the lake")
+            .search(0.0, 0.3)
+            .prov("placeholder"),
+    ]);
+    // RAISED-LAKES (Wrysk 2026-10-23: "yah go with A"): lakes above the water table, declared
+    // by their generator (`raised::RaisedLake`; its `sealed` switch is a bool, no row). None by
+    // default, written as no key, so the rows are optional.
+    rows.extend([
+        p("raised_lakes.*.at.*", "voxel index", nonneg, "a raised lake's declared cell, x then y then z: a void cell inside its bowl, written by the generator")
+            .optional()
+            .prov("structural"),
+        p("raised_lakes.*.level_y", "row", nonneg, "a raised lake's level: its water stands in the rows below this one, never past its bowl's spill")
+            .optional()
+            .prov("structural"),
+        p("raised_lakes.*.feed_m3_per_s", "m3/s", nonneg, "a raised lake's own spring, out of the aquifer above the stream's floor; what tops the lake runs out over its lip (0: rain and the lakes above feed it)")
+            .optional()
+            .prov("placeholder"),
+    ]);
     for (mat, pore, perm, fc, wp, grade, prov) in [
         ("rock", 0.02, 0.001, 0.5, 0.2, "-", "placeholder ('provisional crevice number')"),
         ("soil", 0.35, 0.2, 0.65, 0.28, "-", "derived: a loam (voxel-plant-viability W)"),
@@ -352,6 +409,26 @@ pub(crate) fn rows() -> Vec<Row> {
                 .search((wp - 0.15_f64).max(0.02), (wp + 0.15_f64).min(0.9)),
         ]);
     }
+    // Colony P1 MAT-BUILT, WALL-MATERIALS: the built materials' water rules (Wrysk's Q3
+    // 2026-10-22: timber, stone and earth are all building materials); the door is sealed by
+    // default. Not searched: what a wall is made of is his call, not an ecological fit.
+    for (mat, prov) in [
+        ("stone_wall", "placeholder (rock's crevice numbers: dressed rock)"),
+        ("door", "placeholder (interim: a sealed door, no pore space)"),
+        ("timber_wall", "placeholder (interim: rock's crevice numbers)"),
+        ("earth_wall", "derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's)"),
+    ] {
+        let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
+            p(&format!("materials.{mat}.{field}"), unit, range, what).prov(prov)
+        };
+        let unit_range = Range::closed(0.0, 1.0);
+        rows.extend([
+            m("pore_capacity", "fraction of voxel volume", unit_range, "the share of a built cell that holds pore water"),
+            m("permeability_per_s", "fraction of pore capacity per s on a 0.25 m cell", nonneg, "how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m)"),
+            m("field_capacity", "fraction of pore capacity", unit_range, "the share of the pores the built cell holds against gravity"),
+            m("wilting_point", "fraction of pore capacity", unit_range, "the share of the pores held too tightly for roots to draw (no root reaches a built cell)"),
+        ]);
+    }
     for mode in ["drizzle", "shower", "downpour"] {
         let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
             p(&format!("climate.{mode}.{field}"), unit, range, what).prov("tuned")
@@ -370,5 +447,6 @@ pub(crate) fn rows() -> Vec<Row> {
         ]);
     }
     rows.extend(crate::landform_rows::rows());
+    rows.extend(crate::terrain_plan::rows());
     rows
 }

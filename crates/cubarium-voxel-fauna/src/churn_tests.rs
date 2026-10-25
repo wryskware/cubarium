@@ -95,7 +95,7 @@ fn nearest(fauna: &Fauna, members: &[u64], prey: u64) -> f64 {
         .iter()
         .map(|&m| {
             let a = animal(fauna, m).pose;
-            let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, p.x, p.z, RING);
+            let (dx, dz) = crate::pose::wrapped_delta(a.x, a.z, p.x, p.z, cubarium_voxel::WrapM::ring(RING, f64::INFINITY));
             (dx * dx + dz * dz).sqrt()
         })
         .fold(f64::INFINITY, f64::min)

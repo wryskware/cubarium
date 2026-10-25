@@ -1452,14 +1452,13 @@ fn no_lanternjaw_rider_takes_a_colony_as_host() {
     let c = colony_on(&mut fauna, &world, &flora, LarvaHost::Stand(tree.1), t.world_found_workers, 0.0);
     let at = animal(&fauna, c).pose;
     let rider = fauna.config().founder(Founder::Lanternjaw).core.body_min;
-    let ring = ring_m(&world);
     for radius in [1.0, 10.0, 1.0e6] {
-        let host = super::bearing_host(&fauna, &[], Founder::Lanternjaw, rider, (at.x, at.z), radius, ring);
+        let host = super::bearing_host(&fauna, &[], Founder::Lanternjaw, rider, (at.x, at.z), radius, world.config().wrap_m());
         assert!(host.is_none(), "radius {radius}: a colony is no host: {host:?}");
     }
     assert!(fauna.apply(&world, Command::IntroduceFounder { x: 21, z: 8, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: EAST }));
     let grazer = fauna.animals().last().expect("introduced").id;
-    let host = super::bearing_host(&fauna, &[], Founder::Lanternjaw, rider, (at.x, at.z), 1.0e6, ring).expect("the frondgrazer bears it");
+    let host = super::bearing_host(&fauna, &[], Founder::Lanternjaw, rider, (at.x, at.z), 1.0e6, world.config().wrap_m()).expect("the frondgrazer bears it");
     assert_eq!(host.id, grazer, "the host is the frondgrazer, never the nearer colony");
 }
 
@@ -1620,7 +1619,7 @@ fn a_colony_buds_only_above_its_split_and_only_toward_an_unguarded_host() {
     assert_eq!(fauna.view().ledger.colony.buds, 1, "counted");
     let core = fauna.config().founder(COL).core;
     let life = fauna.config().life;
-    let (lo, hi) = (life.lifespan_draw_min * core.lifespan_median_s, (life.lifespan_draw_min + life.lifespan_draw_span) * core.lifespan_median_s);
+    let (lo, hi) = { let (a, b) = crate::lifespan_bounds(&life); (a * core.lifespan_median_s, b * core.lifespan_median_s) };
     let span = d.lifespan_ticks as f64 * DT;
     assert!(span >= lo - DT && span <= hi + DT, "a newborn's lifespan draw: {span} s in {lo}..{hi}");
 

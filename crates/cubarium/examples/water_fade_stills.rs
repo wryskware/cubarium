@@ -124,7 +124,7 @@ fn readout(sim: &Sim, minute: u64) {
         *hist.entry(c.2).or_default() += 1;
     }
     let lake = hist.iter().max_by_key(|e| *e.1).map_or(-1, |e| *e.0);
-    let asleep = |x: i64, z: i64| if world.water_column_asleep(x as u32, z as u32) { "sleeps" } else { "flows" };
+    let asleep = |x: i64, z: i64| if world.water_column_asleep(z as usize * world.config.width as usize + x as usize) { "sleeps" } else { "flows" };
     let spring = world.spring_cell();
     println!(
         "== m{minute} tick {} water_every {} | lake surface y {lake} ({} cols >= 2 cells deep) | raining {} | spring {:?} streaming {:.2e} m3/s | aquifer head {:.2} m",
@@ -158,7 +158,7 @@ fn readout(sim: &Sim, minute: u64) {
         deep_hill,
         max_hill * vm,
         max_hill,
-        hill.iter().filter(|c| world.water_column_asleep(c.0 as u32, c.1 as u32)).count()
+        hill.iter().filter(|c| world.water_column_asleep(c.1 as usize * world.config.width as usize + c.0 as usize)).count()
     );
     // The hill's profile: per 4-column x band, its wettest column.
     for x0 in HILL_X.step_by(4) {

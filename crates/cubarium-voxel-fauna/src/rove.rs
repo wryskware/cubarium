@@ -108,8 +108,9 @@ struct Leg {
 
 impl Leg {
     /// Whether the leg has run out: its net way made, or its time up.
-    fn lapsed(&self, here: (f64, f64), now: u64, leg_m: f64, ring: f64) -> bool {
-        let (dx, dz) = crate::pose::wrapped_delta(self.from.0, self.from.1, here.0, here.1, ring);
+    fn lapsed(&self, here: (f64, f64), now: u64, leg_m: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
+        let (dx, dz) = ring.delta((self.from.0, self.from.1), (here.0, here.1));
         now >= self.until || dx.hypot(dz) >= leg_m
     }
 }
@@ -180,7 +181,8 @@ impl Rove {
     /// ends, its heading is closed to the next leg, and the ground a cell ahead counts as
     /// covered, as much as the most covered cell it remembers (at least `period_s`).
     #[allow(clippy::too_many_arguments)]
-    fn run_into(&mut self, ahead: (f64, f64), here: (f64, f64), cell_m: f64, period_s: f64, now: u64, half_ticks: f64, ring: f64) {
+    fn run_into(&mut self, ahead: (f64, f64), here: (f64, f64), cell_m: f64, period_s: f64, now: u64, half_ticks: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+        let ring = ring.into();
         if let Some(leg) = self.leg.take() {
             self.blocked = Some(leg.heading);
             let most = self.cells.iter().map(|c| faded(c.w, c.at, now, half_ticks)).fold(period_s, f64::max);
@@ -188,10 +190,11 @@ impl Rove {
         }
     }
 
-    fn mark(&mut self, here: (f64, f64), cell_m: f64, add: f64, floor: f64, now: u64, half_ticks: f64, ring: f64) {
+    fn mark(&mut self, here: (f64, f64), cell_m: f64, add: f64, floor: f64, now: u64, half_ticks: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+        let ring = ring.into();
         let mut near: Option<(usize, f64)> = None;
         for (k, c) in self.cells.iter().enumerate() {
-            let (dx, dz) = crate::pose::wrapped_delta(c.x, c.z, here.0, here.1, ring);
+            let (dx, dz) = ring.delta((c.x, c.z), (here.0, here.1));
             let d = dx.hypot(dz);
             if d <= 0.5 * cell_m && near.is_none_or(|(_, b)| d < b) {
                 near = Some((k, d));
@@ -226,7 +229,8 @@ impl Rove {
     /// obstacle (`blocked`, the heading it ended) only headings square to it or turned away
     /// from it are taken.
     #[allow(clippy::too_many_arguments)]
-    fn least_covered(&self, here: (f64, f64), facing: f64, blocked: Option<f64>, leg_m: f64, now: u64, half_ticks: f64, ring: f64) -> f64 {
+    fn least_covered(&self, here: (f64, f64), facing: f64, blocked: Option<f64>, leg_m: f64, now: u64, half_ticks: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
+        let ring = ring.into();
         let mut best = (f64::INFINITY, facing);
         for k in 0..HEADINGS {
             // Straight on first, then alternately right and left, widening.
@@ -239,7 +243,7 @@ impl Rove {
             let (fx, fz) = (h.sin(), h.cos());
             let mut score = 0.0;
             for c in &self.cells {
-                let (dx, dz) = crate::pose::wrapped_delta(here.0, here.1, c.x, c.z, ring);
+                let (dx, dz) = ring.delta((here.0, here.1), (c.x, c.z));
                 let d = dx.hypot(dz);
                 if d <= f64::EPSILON {
                     continue;
@@ -260,12 +264,14 @@ impl Rove {
 /// the actions: the leg's heading at the heuristic's own pace. `period_s` is the body's
 /// controller period, `ring` the world's x circumference, metres.
 #[cfg(test)]
-pub(crate) fn search(fauna: &mut crate::Fauna, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
+pub(crate) fn search(fauna: &mut crate::Fauna, i: usize, actions: Actions, seek: Seek, period_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     fauna.lane(|cx| Own::run(cx, i, |o| search_own(o, actions, seek, period_s, ring)))
 }
 
 /// [`search`] for the deciding body ([`crate::own`]).
-pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, period_s: f64, ring: f64) -> Option<Actions> {
+pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, period_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
     let tc = fauna.config.teachers;
     let a = *fauna.me;
     if !(tc.search_leg_bl > 0.0) || seek == Seek::Unknown && !side!(fauna, rove).contains() {
@@ -366,7 +372,8 @@ pub(crate) fn search_own(fauna: &mut Own<'_>, actions: Actions, seek: Seek, peri
 ///
 /// On the acting body ([`crate::own`]): its own rove entry (ECS-S4: the act's parallel
 /// motion pass).
-pub(crate) fn turned_back_own(o: &mut Own<'_>, period_s: f64, ring: f64) {
+pub(crate) fn turned_back_own(o: &mut Own<'_>, period_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) {
+    let ring = ring.into();
     let tc = o.config.teachers;
     let a = *o.me;
     let length = crate::body_of(&o.config, &a).map_or(0.0, |b| b.length_m);
@@ -428,3 +435,5 @@ impl crate::Fauna {
         self.side().rove.get(&id).map_or(0.0, |r| r.lead_s)
     }
 }
+
+crate::memory::owner!(Rove { vectors [cells] maps [] fields [] });

@@ -21,6 +21,9 @@ toml = "0.8"
 # The staged runs' counter lookup reads the ledgers by field name (`staged`).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The map population digest `P#` (`found::intent::digest`).
+sha2 = "0.10"
+rustc-hash.workspace = true
 
 [features]
 # Forwarded to the three layers so a profiling build of the schedule times the same
@@ -36,6 +39,8 @@ profile = [
 bevy_ecs.workspace = true
 # ASTRA-FIX-1: the colony-load tests write malformed colony payloads byte by byte.
 postcard = { version = "1", features = ["use-std"] }
+# SAVE-FORMAT: the save-by-name tests edit a real save as a value tree.
+ciborium = "0.2"
 
 # The tick-profile bench needs the phase timers, so it only builds with them.
 [[example]]
@@ -44,6 +49,10 @@ required-features = ["profile"]
 
 [[example]]
 name = "terrain_edit_cost"
+required-features = ["profile"]
+
+[[example]]
+name = "water_height_cost"
 required-features = ["profile"]
 
 [lints]

@@ -91,8 +91,10 @@ wrapper (Wrysk: "do we need a cargo wrapper? ... so we dont break on updates"), 
 `scripts/host/install-cargo-hooks.sh`: `~/.cargo/config.toml` sets `[build] jobs = 4`,
 `build.rustc-wrapper = ~/.local/bin/rustc-gentle` (every rustc, and the linker it spawns, at
 SCHED_IDLE, niceness 19 and the idle IO class) and the x86_64 target `runner =
-~/.local/bin/run-gentle` (run/test binaries likewise). `WRYSK_CARGO_FOREGROUND=1` skips the
-priority change. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
+~/.local/bin/run-gentle` (run/test binaries likewise). Since 2026-10-23 his own terminal builds run at
+normal priority ("id prefer i guess if it only appied to agents and labd"): his interactive fish sets
+`WRYSK_CARGO_FOREGROUND=1`, and the hooks honour it only when no agent or lab marker is present
+(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
 `background-build.slice` is retired: builds write to `/build`, so its IO caps on the system drive
 guarded nothing.
 
@@ -104,17 +106,30 @@ symlink to its own `/build/targets/cubarium/<main | worktree-name>`, so `target/
 keep working. labd's cache is `/build/labd`: reflinks only work within one filesystem.
 
 - **Seed a new worktree's target with `scripts/seed-target.sh <worktree> [--from <tree>]`**,
-  run from the main checkout. It reflinks main's (or `--from`'s) target, without
-  `incremental/` and `examples/`, and aligns the source mtimes so cargo rebuilds what differs.
-  Without `/build` mounted, it seeds a real `target/` directory as before.
+  run from the main checkout. Each target is a btrfs subvolume: the seed is a writable snapshot
+  of main's (or `--from`'s) target (instant, whatever its size), and the source mtimes are
+  aligned so cargo rebuilds what differs. A source that is not yet a subvolume is reflink-copied
+  as before (slow); `scripts/host/migrate-target-subvol.sh <tree>` converts it. Without `/build`
+  mounted, it seeds a real `target/` directory as before.
+- **Remove a worktree with `scripts/remove-worktree.sh <worktree> [--force]`**, not a bare
+  `git worktree remove`: it deletes the tree's target subvolume at once (`btrfs subvolume
+  delete`; the cleaner frees the space in the background). Git has no removal hook.
+- **After merging a branch, the parent removes its worktree at once** with that script, unless
+  it thinks work may continue in the worktree (a follow-up round, an open soak or job reading
+  it, uncommitted work). Say which worktrees were kept and why. Nothing else removes a merged
+  worktree automatically except the sweep's slow backstop below, and every worktree left
+  behind keeps a 5 to 100+ GB target (Wrysk, 2026-10-24: /build filled with 26 merged trees).
+  To protect a worktree from the sweep's merged-tree pass, touch `.keep-worktree` in it.
 - **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
   one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
   `.wrysk-tree` marker names another tree. A
   trailing slash (`cp -a target/ ...`) copies the data across filesystems instead.
-- `scripts/host/migrate-build-targets.sh` moved the existing trees. A weekly user timer
-  (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) deletes the targets of
-  removed worktrees, incremental sessions older than 7 days and artifacts unchanged for 14
-  days. Whatever it deletes rebuilds.
+- A nightly user timer (`build-cache-sweep.timer`, `scripts/host/sweep-build-cache.sh`) is the
+  backstop: it deletes the targets of removed worktrees one at a time (at most
+  `SWEEP_MAX_DELETES`, default 20, a night; deferred while IO pressure is high or builds run),
+  incremental sessions older than 7 days and artifacts unchanged for 14 days. Whatever it
+  deletes rebuilds. Background deletes use `ionice -c 2 -n 7`, never idle class: BFQ can
+  starve idle IO that holds a btrfs commit. They run in `background-build.slice` when it exists.
 - Dev builds carry line tables only (`[profile.dev] debug = "line-tables-only"`, none for
   dependencies). Backtraces keep file:line for our crates.
 
@@ -208,6 +223,29 @@ and build job goes through `scripts/lab/lab submit SPEC`.
   `lab approve ec2 ID --max-hours H --max-usd D`, and labd tears the host down when the
   queue drains.
 - **Until labd is installed,** the launchers above stay the path.
+
+### GPU lanes — Wrysk, 2026-10-23
+
+`gpu = true` (or `gpu = "5090"`) selects the desktop's RTX 5090, one task at a time.
+`gpu = "5080"` selects the display GPU and must declare a positive `vram_gb` peak budget.
+labd sets the selected device's `MESA_VK_DEVICE_SELECT` and refuses a conflicting spec env.
+Each named lane holds its slot even while paused or frozen. Timing work needing a quiet GPU
+belongs on the 5090.
+
+Only small, proven jobs go on the 5080: headless stills and captures at <= 1440p, GPU unit tests,
+and short indicative timings (noisy because Wrysk's desktop shares it). Never put unsafe or
+experimental GPU paths, 4K free-camera runs, VRAM-stress or out-of-memory studies there.
+This lane waits while the Godot app is running, or until free VRAM minus the declared budget
+leaves at least 3 GiB. While running, a task-local watchdog samples every 2 s and kills the
+job's systemd unit below 1.5 GiB free (or if monitoring fails); it continues across labd restarts.
+The daemon also checks running 5080 tasks and recovers the watchdog's saved failure reason. vLLM, ComfyUI and other GPU processes are never stopped by labd.
+A kernel Xid holds the affected lane until `lab gpu resume desktop-5080` or
+`lab gpu resume desktop-5090`; CPU tasks and the other lane continue. `lab gpu status` and
+`lab status` show both lanes. Holds persist over daemon restarts.
+
+Running tasks are separate units. Restarting `labd.service` leaves them running; startup polls
+stored units and their `rc.json` results to reattach. Restart after labd code/config changes,
+and compare `lab status` before and after.
 
 ## Lean orchestration — correction, 2026-09-17
 
@@ -400,3 +438,8 @@ What prompted it (2026-10-08):
   - `cubarium-godot`'s one `unsafe impl ExtensionLibrary`, which gdext requires.
   - Everything else goes: CPU pinning, perf counters and topology move to safe wrapper crates,
     and `save.rs`, `placement.rs`, `state.rs`, the web sink and `render_bench` become safe code.
+  - **GPU frame handoff (Wrysk, 2026-10-24, "hey what happened to the unsafe handoff thing that
+    bypasses cpu? we should definitely be doing that"):** the `ash` Vulkan interop that exports
+    the renderer's frame images and imports them into Godot's VkDevice, only in
+    `crates/cubarium-gpu/src/handoff_vk.rs` (a narrow `#![allow(unsafe_code)]`, a `// SAFETY:`
+    invariant on every block; the rest of the crate stays `forbid`). Nothing else.

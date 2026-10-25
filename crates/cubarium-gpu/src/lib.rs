@@ -15,11 +15,35 @@ pub mod cord;
 mod cord_tests;
 #[forbid(unsafe_code)]
 pub mod figures;
+/// FRAME-HANDOFF: the slots frames are handed to the app in (safe bookkeeping).
+#[forbid(unsafe_code)]
+pub mod handoff;
+/// FRAME-HANDOFF's pool and its Vulkan side: the handoff's one `unsafe` module
+/// (`handoff_vk`, approved by Wrysk 2026-10-24), behind the `frame-handoff` feature.
+#[cfg(feature = "frame-handoff")]
+#[forbid(unsafe_code)]
+pub mod handoff_pool;
+#[cfg(feature = "frame-handoff")]
+pub mod handoff_vk;
+#[forbid(unsafe_code)]
+pub mod fine;
+// FINE-RIG trial, Arm SKIN: rigged models' voxels bent by their skin (`fine_skin`), read from
+// the engine's rig form (`frig`).
+pub mod fine_skin;
+// FINE-RIG Arm LIVE: the posed mesh voxelised afresh every frame, its CPU reference (the GPU
+// side is `wgpu_backend::render_core::fine_live`).
+pub mod fine_live;
+pub mod frig;
+// FINE-SKIN-APP: rigged fine animals' poses from the sim (rest, walk, graze), for any drawing.
+pub mod fine_pose;
+pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod figures_order_tests;
 #[forbid(unsafe_code)]
 pub mod palette;
+#[forbid(unsafe_code)]
+pub mod particles;
 pub mod pipeline_cache;
 #[forbid(unsafe_code)]
 pub mod plants;

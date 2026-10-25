@@ -176,7 +176,9 @@ pub(super) fn eligibility_tick(a: &mut Animal, sc: &SpeciesConfig, rule: &crate:
     if a.reproduction.escrow.is_some() {
         return;
     }
-    let eligible = a.body >= sc.birth_body
+    // COLONIST-BODY: a lineage that does not breed by the animal rule is never eligible.
+    let eligible = rule.breeds
+        && a.body >= sc.birth_body
         && a.reserve >= rule.surplus_reserve(sc)
         && rule.package_cost(sc) > 0.0;
     let hold = rule.hold_ticks();
@@ -714,19 +716,18 @@ pub(super) fn nest_seek_faces(fauna: &(impl crate::live::AsSee + ?Sized), i: usi
     let top = (a.site.y + step).min(c.height.saturating_sub(1));
     let low = a.site.y.saturating_sub(step);
     let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = f64::from(c.width) * v;
+    let ring = c.wrap_m();
     // The faces in reach that pass the cheap tests, nearest first; the first whose nest is
     // not crowded is the target.
     let mut near: Vec<(f64, Site)> = Vec::new();
-    for dz in -k..=k {
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
-        if z < 0 || z >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(z) = c.wrap().z(z) else { continue; };
         for dx in -k..=k {
             let x = (hx + dx).rem_euclid(i64::from(c.width));
             let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, tx, tz, ring);
+            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
             let d = (ddx * ddx + ddz * ddz).sqrt();
             if !(d <= reach) {
                 continue;
@@ -1216,10 +1217,10 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
         }
         nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
     };
-    let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let _v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
     claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_searches_by_founder[founder.index()] += 1);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, t.x, t.z, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (t.x, t.z));
     let cfg = fauna.config.light;
     let lift = (cfg.lift_per_m * (t.y_m - a.pose.y_m)).clamp(-1.0, 1.0);
     let dh = (dx * dx + dz * dz).sqrt();
@@ -1349,7 +1350,7 @@ pub(super) fn larva_stand_goal(
     let a = *a;
     let fv = flora.view();
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let reach = flight.nest_search_m.max(0.0);
     let h = phys.body_at(a.body).height_m;
     // (distance, stand, crown low, crown high, crown radius): the nearest host, the first of
@@ -1360,14 +1361,15 @@ pub(super) fn larva_stand_goal(
         fv: &cubarium_voxel_flora::FloraView<'_>,
         (px, pz): (f64, f64),
         v: f64,
-        ring: f64,
+        ring: impl Into<cubarium_voxel::WrapM> + Copy,
         reach: f64,
         band_max_m: f64,
     ) -> Option<(f64, &'s cubarium_voxel_flora::Stand, f64, f64, f64)> {
+        let ring = ring.into();
         let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
         for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
             let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-            let (dx, dz) = crate::pose::wrapped_delta(px, pz, sx, sz, ring);
+            let (dx, dz) = ring.delta((px, pz), (sx, sz));
             let d = dx.hypot(dz);
             if d > reach || best.is_some_and(|b| d >= b.0) || !crate::larva::stand_hosts(fv, s) {
                 continue;
@@ -1405,7 +1407,7 @@ pub(super) fn larva_stand_goal(
     let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
     let ground = crate::surface_m(s.site.y, v);
     let ty = low.min(ground + flight.band_max_m - h).max(ground);
-    let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, sx, sz, ring);
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
     Some(LarvaGoal::Fly(crate::Pose { x: sx, z: sz, y_m: ty, heading_rad: dx.atan2(dz) }))
 }
 
@@ -1474,7 +1476,7 @@ pub(crate) fn vine_nest_fits(
         return None;
     }
     let v = view.config.voxel_m;
-    let (cx, cz) = pose.column(v, view.config.depth)?;
+    let (cx, cz) = pose.column_in(v, view.config.wrap())?;
     let cy = ((pose.y_m + 0.5 * shape.h) / v).floor();
     if cy < 0.0 {
         return None;
@@ -1504,9 +1506,7 @@ pub fn shore_egg_site(view: &VoxelView<'_>, am: &crate::Amphibious, site: Site) 
     let k = (r + 1e-9).floor() as i64;
     for dz in -k..=k {
         let zz = i64::from(z) + dz;
-        if zz < 0 || zz >= i64::from(c.depth) {
-            continue;
-        }
+        let Some(zz) = c.wrap().z(zz) else { continue; };
         for dx in -k..=k {
             if ((dx * dx + dz * dz) as f64) > r * r + 1e-9 {
                 continue;
@@ -1583,12 +1583,10 @@ pub(crate) fn fungus_near(view: &VoxelView<'_>, flora: &Flora, site: Site, radiu
     let v = view.config.voxel_m;
     let r = if radius_m.is_finite() && radius_m > 0.0 { radius_m } else { 0.0 };
     let reach = (r / v).floor() as i64;
-    let (width, depth, height) = (i64::from(view.config.width), i64::from(view.config.depth), i64::from(view.config.height));
+    let (width, _depth, height) = (i64::from(view.config.width), i64::from(view.config.depth), i64::from(view.config.height));
     for dz in -reach..=reach {
         let z = i64::from(site.z) + dz;
-        if z < 0 || z >= depth {
-            continue;
-        }
+        let Some(z) = view.config.wrap().z(z) else { continue };
         for dx in -reach..=reach {
             let (fx, fz) = (dx as f64 * v, dz as f64 * v);
             if fx * fx + fz * fz > r * r + 1e-12 {
@@ -1851,7 +1849,7 @@ pub(super) fn dormant_eggs(
     }
     let tick = fauna.tick;
     let v = view.config.voxel_m;
-    let ring = f64::from(view.config.width) * v;
+    let ring = view.config.wrap_m();
     let day_ticks = cubarium_voxel::ticks_at_least_one(view.config.day.length_min * 60.0);
     let pc = fauna.config.predation;
     let mut k = 0;
@@ -1885,7 +1883,7 @@ pub(super) fn dormant_eggs(
             if crate::anchored(a) {
                 continue;
             }
-            let (dx, dz) = crate::pose::wrapped_delta(ex, ez, a.pose.x, a.pose.z, ring);
+            let (dx, dz) = ring.delta((ex, ez), (a.pose.x, a.pose.z));
             let dist = (dx * dx + dz * dz).sqrt();
             if f == c.lineage && a.body >= phys.core.birth_body {
                 nearest_adult = Some(nearest_adult.map_or(dist, |n: f64| n.min(dist)));
@@ -1937,8 +1935,9 @@ pub(super) fn host_for(
     newborns: &[Animal],
     c: &crate::Clutch,
     at: (f64, f64),
-    ring: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
 ) -> Option<Animal> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let body = fauna.config.founder(c.lineage).core.body_min;
     bearing_host(fauna, newborns, c.lineage, body, at, fauna.config.parasite_attach_radius_m, ring)
@@ -1958,8 +1957,9 @@ pub(crate) fn bearing_host(
     rider_body: f64,
     (x, z): (f64, f64),
     radius: f64,
-    ring: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
 ) -> Option<Animal> {
+    let ring = ring.into();
     let fauna = &fauna.see();
     let most = fauna.config.parasite_max_per_host;
     let riders = |id: u64| {
@@ -1976,7 +1976,7 @@ pub(crate) fn bearing_host(
         if a.founder == Some(lineage) || a.attached.is_some() || crate::anchored(a) {
             continue;
         }
-        let (dx, dz) = crate::pose::wrapped_delta(x, z, a.pose.x, a.pose.z, ring);
+        let (dx, dz) = ring.delta((x, z), (a.pose.x, a.pose.z));
         let d = (dx * dx + dz * dz).sqrt();
         if d > radius || best.is_some_and(|(b, _)| d >= b) {
             continue;

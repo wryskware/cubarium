@@ -643,7 +643,7 @@ fn faces_added_ahead_of_clean_edges_are_renumbered() {
 /// `Fauna` keeps its stale graph).
 #[test]
 fn an_edge_only_change_is_reported() {
-    let tiny = Lineage { r0: V / 2.0, r: V / 2.0, r_line: None, room: 1, step: StepLimits { up: 2, down: 2 }, climb: 2, walls: false, wade: f64::INFINITY };
+    let tiny = Lineage { r0: V / 2.0, r: V / 2.0, r_line: None, room: 1, step: StepLimits { up: 2, down: 2 }, climb: 2, walls: false, wade: f64::INFINITY, doors: false };
     let (w, d, h, g) = (64, 24, 12, 3);
     let mut world = flat(w, d, h, g);
     for z in 0..d {
@@ -836,7 +836,7 @@ fn a_lineage_added_after_patches_matches_a_fresh_build() {
         if let Some(f) = add {
             let view = world.view();
             let l = lineages(&c, &[f])[0];
-            let slot = p.l0.annotate_one(&view, l);
+            let slot = p.l0.annotate_one(&view, l, 4);
             assert_eq!(slot, p.lins.len(), "the next slot");
             p.lins.push(l);
             p.prev.push(RouteTerrain::from_l0(&view, &p.l0.l0, slot, f64::INFINITY).whole());

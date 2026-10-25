@@ -73,7 +73,7 @@ impl Case {
     fn sample(&mut self, seek: Seek) -> Option<Actions> {
         let i = self.fauna.animals().iter().position(|a| a.id == self.id).expect("alive");
         let (period_s, ring) = (self.period_s(), self.ring());
-        let out = search(&mut self.fauna, i, WANDER, seek, period_s, ring);
+        let out = search(&mut self.fauna, i, WANDER, seek, period_s, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
         self.fauna.tick += GRAZER.manifest().cadence_ticks().max(1);
         out
     }

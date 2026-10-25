@@ -70,6 +70,7 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, voxel_
         climb: 1,
         width,
         depth,
+        wrap_z: false,
         voxel_m,
     };
     (RouteGraph::from_raw(raw), node)
@@ -130,7 +131,7 @@ fn wetted(rng: &mut Rng, g: &RouteGraph, share: u64) -> RouteGraph {
 fn dist_to(g: &RouteGraph, (x, z): (f64, f64), i: usize) -> f64 {
     let ring = f64::from(g.width()) * g.voxel_m();
     let (cx, cz) = g.centre(i);
-    let (dx, dz) = crate::pose::wrapped_delta(x, z, cx, cz, ring);
+    let (dx, dz) = crate::pose::wrapped_delta(x, z, cx, cz, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
     dx.hypot(dz)
 }
 

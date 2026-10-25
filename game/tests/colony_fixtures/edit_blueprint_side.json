@@ -1,0 +1,16 @@
+{
+  "colony": {
+    "op": "blueprint",
+    "kind": "workbench",
+    "at": [
+      511,
+      45,
+      12
+    ],
+    "face": [
+      -1,
+      0,
+      0
+    ]
+  }
+}

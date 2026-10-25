@@ -71,6 +71,8 @@ pub type VineId = u64;
 
 /// Stream key for the spur start jitter (`step.rs` keeps the others).
 const DOMAIN_SPUR: u64 = 10;
+/// Stream key for a bloom's start (POLLINATION, [`VineConfig::faces_per_bloom`]).
+const DOMAIN_BLOOM: u64 = 19;
 /// Stream key for the founders' draw.
 const DOMAIN_VINE_FOUNDERS: u64 = 11;
 /// Slack on timers and spells counted in `DT` steps: twenty additions of 0.05 are not 1.0.
@@ -196,12 +198,11 @@ fn step_voxel(
     d: (i64, i64, i64),
 ) -> Option<(u32, u32, u32)> {
     let ny = y as i64 + d.1;
-    let nz = z as i64 + d.2;
-    if ny < 0 || ny >= c.height as i64 || nz < 0 || nz >= c.depth as i64 {
+    if ny < 0 || ny >= c.height as i64 {
         return None;
     }
-    let nx = (x as i64 + d.0).rem_euclid(c.width as i64);
-    Some((nx as u32, ny as u32, nz as u32))
+    let (nx, nz) = c.wrap().step(x, z, d.0, d.2)?;
+    Some((nx, ny as u32, nz))
 }
 
 fn front_in(c: &WorldConfig, f: Face) -> Option<(u32, u32, u32)> {
@@ -214,13 +215,15 @@ fn front_in(c: &WorldConfig, f: Face) -> Option<(u32, u32, u32)> {
 /// Whether `face` can carry cover: its voxel is solid terrain and the voxel in front of it
 /// is inside the world, air, and not flooded (free water under the world's
 /// [`cubarium_voxel::Config::standing_support_fill`]).
-/// Any solid material qualifies.
+/// Any solid natural material qualifies; a built wall or door never does (colony P1,
+/// MAT-BUILT: nothing establishes on a built cell).
 pub fn face_eligible(view: &VoxelView<'_>, face: Face) -> bool {
     let c = view.config;
     if face.x >= c.width || face.y >= c.height || face.z >= c.depth {
         return false;
     }
-    if !view.material_at(face.x as i64, face.y, face.z).is_solid() {
+    let m = view.material_at(face.x as i64, face.y, face.z);
+    if !m.is_solid() || m.is_built() {
         return false;
     }
     let Some((fx, fy, fz)) = front_in(c, face) else {
@@ -522,6 +525,8 @@ struct Runtime {
     wall_cells: std::sync::OnceLock<FxHashMap<(u32, u32), Vec<u32>>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
+    /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
+    blooms: crate::bloom::BloomTree,
     extra: Vec<FaceExtra>,
     aux: Vec<VineAux>,
     /// Root site → the vine rooted there.
@@ -601,6 +606,48 @@ impl Cover {
     /// [`Cover::flowers`], each with its storage slot ([`Cover::in_slot`]).
     pub fn flowers_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
         self.faces.iter().enumerate().filter(|(_, c)| c.in_flower())
+    }
+
+    /// **The bloom `face` flowers in** (POLLINATION-2, Wrysk 2026-10-22: "one bloom spans
+    /// about 30 faces"): the name every covered face of one bloom shares, a face of the same
+    /// direction ([`crate::bloom`], POLLINATION-3: a touching patch of covered faces, cut
+    /// into pieces of about [`VineConfig::faces_per_bloom`] when it holds twice that or more).
+    /// A face not covered is a bloom of its own, named by itself. `face` itself with blooms
+    /// off, and on a layer not yet indexed (after a load, until the plants' next step).
+    pub fn bloom_of(&self, face: Face) -> Face {
+        if !self.rt.built {
+            return face;
+        }
+        match self.rt.index.get(&face) {
+            Some(&s) => self.rt.blooms.name(s as usize).unwrap_or(face),
+            None => self.rt.blooms.resolve(face),
+        }
+    }
+
+    /// **The covered faces of `face`'s bloom** ([`Cover::bloom_of`]): their storage slots
+    /// ([`Cover::in_slot`]), `face`'s own among them when it is covered, in no fixed order.
+    /// With blooms off, or on a layer not yet indexed, `face`'s own slot alone.
+    pub fn bloom_slots(&self, face: Face) -> Vec<usize> {
+        if !self.rt.built || !self.rt.blooms.shape().on() {
+            return self.slot_any(face).into_iter().collect();
+        }
+        let b = self.bloom_of(face);
+        self.rt
+            .blooms
+            .root_members(face)
+            .iter()
+            .filter(|&&s| self.rt.blooms.name(s as usize) == Some(b))
+            .map(|&s| s as usize)
+            .collect()
+    }
+
+    /// The slot of `face`, indexed or not.
+    fn slot_any(&self, face: Face) -> Option<usize> {
+        if self.rt.built {
+            self.rt.index.get(&face).map(|&s| s as usize)
+        } else {
+            self.faces.iter().position(|c| c.face == face)
+        }
     }
 
     /// The covered face in storage slot `slot` ([`Cover::iter`]'s order), `None` past
@@ -747,10 +794,18 @@ impl Cover {
 
     // ------------------------------------------------------------ indexes
 
-    fn ensure_built(&mut self) {
+    /// Build the working indexes if missing, and the blooms if missing or cut otherwise
+    /// than `blooms` (POLLINATION-2).
+    fn ensure_built(&mut self, blooms: crate::bloom::BloomShape) {
         if self.rt.built {
+            if self.rt.blooms.shape() != blooms {
+                let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
+                self.rt.blooms.rebuild(blooms, &faces);
+            }
             return;
         }
+        let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
+        self.rt.blooms.rebuild(blooms, &faces);
         let rt = &mut self.rt;
         rt.index.clear();
         rt.index.reserve(self.faces.len());
@@ -782,6 +837,8 @@ impl Cover {
         let slot = self.faces.len() as u32;
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
+        let faces = &self.faces;
+        self.rt.blooms.push(cf.face, |s| faces[s as usize].face);
         self.rt.extra.push(FaceExtra::new(dist, parent));
         if let Some(vi) = vine_at(&self.vines, cf.owner) {
             self.rt.aux[vi].faces += 1;
@@ -792,6 +849,8 @@ impl Cover {
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
         self.rt.wall_columns.take();
         self.rt.wall_cells.take();
+        let faces = &self.faces;
+        self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
         self.rt.index.remove(&cf.face);
@@ -977,6 +1036,31 @@ pub struct VineConfig {
     /// times the mean cycle, so the long-run supply of a colony of `N` faces is
     /// `N · nectar_per_face_s` whatever [`VineConfig::spur_share`] is.
     pub nectar_per_face_s: f64,
+    /// **Faces per bloom** (POLLINATION, Wrysk 2026-10-22: vine flowers open in clusters,
+    /// "one bloom spans about 30 faces and one sip pollinates the cluster"; POLLINATION-2:
+    /// about this many whatever the vines' coverage): the covered faces of one direction are
+    /// cut into blooms of about this many ([`crate::bloom`], POLLINATION-3: a touching patch
+    /// of them under twice this is one bloom, a bigger one is cut in halves while its halves
+    /// are nearer this on a log scale; no wider than [`VineConfig::bloom_span_m`]).
+    /// The faces of one bloom:
+    ///
+    /// - start their cycles together: a start drawn for the bloom, memoryless, at the rate a
+    ///   lone face's rest would give ([`VineConfig::spur_rest_s`]), so the share in flower and
+    ///   each face's long-run nectar and fruit are what they were;
+    /// - pool their nectar (each face still opens with [`VineConfig::nectar_per_flower`], so
+    ///   the pool is that times the faces in it, set by [`VineConfig::nectar_per_face_s`]): a
+    ///   sip at any of them draws on all of them;
+    /// - read as one flower to a flyer's light and smell;
+    /// - are visited together: one pollinator's visit to any of them visits them all
+    ///   ([`Flora::visit_face`]).
+    ///
+    /// 0 turns it off: every face flowers on its own, as before POLLINATION.
+    pub faces_per_bloom: f64,
+    /// **A bloom's widest span** (POLLINATION-2), metres: the side of the root cubes blooms
+    /// are cut from (the largest power of two voxels within it), so thinly covered rock makes
+    /// blooms no wider than this, holding fewer faces. At or below one voxel every face
+    /// flowers on its own.
+    pub bloom_span_m: f64,
     /// **Bead fruit a covered face sets per second over the long run**, organic units per
     /// reference face, the same way: a bunch sets holding this rate times the mean cycle —
     /// when its flower was pollinated; an unvisited flower sets `pollination_floor` of it.
@@ -1103,6 +1187,12 @@ impl Default for VineConfig {
             // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
             // 0.01 fruit; a 0.125 m face a quarter of that.
             nectar_per_face_s: 0.002 / 3600.0,
+            // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
+            faces_per_bloom: 30.0,
+            // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
+            // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
+            // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
+            bloom_span_m: 2.0,
             fruit_per_face_s: 0.005 / 3600.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
@@ -1145,6 +1235,20 @@ impl VineConfig {
     pub fn nectar_per_flower(&self) -> f64 {
         let t = self.spur_cycle_s();
         if t.is_finite() { (self.nectar_per_face_s * t).max(0.0) } else { 0.0 }
+    }
+
+    /// **How blooms are cut** on a grid of `voxel_m` cells ([`VineConfig::faces_per_bloom`],
+    /// [`VineConfig::bloom_span_m`]): the target and the root cube's side, the largest power
+    /// of two voxels within the span (off at one voxel or a target of 0).
+    pub fn bloom_shape(&self, voxel_m: f64) -> crate::BloomShape {
+        let span = if self.bloom_span_m > 0.0 && voxel_m > 0.0 && self.bloom_span_m.is_finite() {
+            (self.bloom_span_m / voxel_m).round().clamp(1.0, f64::from(1u32 << 15))
+        } else {
+            1.0
+        };
+        let root = 1u32 << (31 - (span as u32).leading_zeros());
+        let target = if self.faces_per_bloom.is_finite() { self.faces_per_bloom.max(0.0) } else { 0.0 };
+        if target > 0.0 && root > 1 { crate::BloomShape { target, root } } else { crate::BloomShape::OFF }
     }
 
     /// The fruit a bead bunch sets with: [`VineConfig::fruit_per_face_s`] times the mean
@@ -1250,7 +1354,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         sky,
         ..
     } = flora;
-    cover.ensure_built();
+    cover.ensure_built(config.vine_bloom_shape());
     if cover.faces.is_empty() && cover.vines.is_empty() {
         return;
     }
@@ -1268,12 +1372,14 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         cover.rt.light_version = Some(view.terrain_version);
     }
 
-    // A vine whose root support is gone dies whole: its tissue is booked out with the
-    // terrain that took it, as a stand's is.
+    // A vine whose root support is gone (or built over) dies whole: its tissue is booked
+    // out with the terrain that took it, as a stand's is.
     let mut vi = 0;
     while vi < cover.vines.len() {
         let v = cover.vines[vi];
-        if view.is_support(v.root.x as i64, v.root.y, v.root.z) {
+        if view.is_support(v.root.x as i64, v.root.y, v.root.z)
+            && !view.material_at(v.root.x as i64, v.root.y, v.root.z).is_built()
+        {
             vi += 1;
             continue;
         }
@@ -1308,6 +1414,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         let ok = x.voxel < UNRESOLVED - 1
             && x.front < UNRESOLVED - 1
             && view.material[x.voxel as usize].is_solid()
+            && !view.material[x.voxel as usize].is_built()
             && view.material[x.front as usize] == Material::Air
             && view.free[x.front as usize] < view.config.standing_support_fill;
         if !ok {
@@ -1613,7 +1720,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         ledger,
         ..
     } = flora;
-    cover.ensure_built();
+    cover.ensure_built(config.vine_bloom_shape());
     if cover.vines.is_empty() {
         cover.contest_queue.clear();
         return;
@@ -1712,6 +1819,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // that make the long-run production per face the knob's.
     let rest_mean = vc.spur_rest_s();
     let flowering = vc.spur_cycle_s().is_finite();
+    // POLLINATION: the faces of one bloom start together. The bloom's start is memoryless
+    // at the rest's rate: this tick's chance, the same for every face of the bloom.
+    let blooms_on = config.vine_bloom_shape().on();
+    let start_p = if rest_mean > 0.0 { 1.0 - (-dt / rest_mean).exp() } else { 1.0 };
     let (nectar_amount, fruit_amount) = (vc.nectar_per_flower(), vc.fruit_per_bunch());
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
     let fall = dt / vc.leaf_fall_s;
@@ -1733,6 +1844,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             // The regreening gate, read before this face is borrowed: the face one step
             // nearer the root was leafy when the tick began (or there is no such face).
             let x = rt.extra[s];
+            let bloom = rt.blooms.name(s).unwrap_or(faces[s].face);
             let open = faces[s].rooted
                 || x.dist == 0
                 || match x.parent {
@@ -1785,6 +1897,24 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                     // face.
                     if v.dormant || !flowering {
                         f.spur_timer_s = 0.0;
+                    } else if blooms_on {
+                        // POLLINATION: a bloom's faces wait for the bloom's start, a draw
+                        // keyed by the bloom and the tick, so every bare face of it buds on
+                        // the same tick and they keep step through the fixed phases. A face
+                        // that fell out of step (dormancy, a new face) joins the next start.
+                        f.spur_timer_s = 0.0;
+                        // The tick is a key part of its own: folded into the bloom's address
+                        // (`kb ^ tick`), neighbouring blooms would meet the same keys a few
+                        // ticks apart and start nearly together.
+                        let (ka, kb, kc) = bloom.key();
+                        let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), tick);
+                        if rng.unit() < start_p {
+                            let per_face = v.reserve / f64::from(a.faces.max(1));
+                            if per_face >= vc.spur_reserve_min {
+                                f.spur = SpurPhase::Bud;
+                                f.spur_timer_s = vc.bud_s;
+                            }
+                        }
                     } else {
                         if f.spur_timer_s <= 0.0 {
                             // Exponential, keyed by the face and the tick: memoryless, so
@@ -2250,7 +2380,7 @@ impl Flora {
         {
             return false;
         }
-        self.cover.ensure_built();
+        self.cover.ensure_built(self.config.vine_bloom_shape());
         if self.cover.rt.roots.contains_key(&site) {
             return false;
         }
@@ -2327,7 +2457,7 @@ impl Flora {
         let view = world.view();
         let c = view.config;
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let root = seed.root;
         if root.x >= c.width
@@ -2393,7 +2523,7 @@ impl Flora {
         let view = world.view();
         let c = view.config;
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let Some(vi) = vine_at(&cover.vines, vine) else {
             return false;
@@ -2447,7 +2577,7 @@ impl Flora {
         }
         let vc = &self.config.latticevine;
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         let f = &mut cover.faces[s];
         let leaf = f.leafiness * vc.leaf_mass;
@@ -2526,7 +2656,7 @@ impl Flora {
         let e = self.config.latticevine.energy_density;
         let length = if phase == SpurPhase::Flower { self.config.latticevine.flower_s } else { self.config.latticevine.fruit_s };
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
         };
@@ -2548,7 +2678,7 @@ impl Flora {
         if !(want > 0.0) || !want.is_finite() {
             return None;
         }
-        self.cover.ensure_built();
+        self.cover.ensure_built(self.config.vine_bloom_shape());
         let mut seen: Vec<Face> = Vec::with_capacity(faces.len());
         let mut held: Vec<(Face, f64)> = Vec::with_capacity(faces.len());
         for &f in faces {
@@ -2583,17 +2713,26 @@ impl Flora {
     /// it is in flower, toward the bunch it sets ([`VineConfig::pollination_visits`]), and
     /// in `FloraLedger::flower_visits`. `false`, booking nothing, unless the face is in
     /// flower.
+    ///
+    /// POLLINATION ([`VineConfig::faces_per_bloom`]): the visit is to the face's whole bloom. Every
+    /// face of it in flower counts the one visit, and the ledger books one visit. A caller
+    /// visiting several faces of one bloom at once visits the bloom once
+    /// ([`Cover::bloom_of`]).
     pub fn visit_face(&mut self, face: Face) -> bool {
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
         };
-        let f = &mut cover.faces[s];
-        if f.spur != SpurPhase::Flower {
+        if cover.faces[s].spur != SpurPhase::Flower {
             return false;
         }
-        f.visits = f.visits.saturating_add(1);
+        for m in cover.bloom_slots(face) {
+            let f = &mut cover.faces[m];
+            if f.spur == SpurPhase::Flower {
+                f.visits = f.visits.saturating_add(1);
+            }
+        }
         self.ledger.flower_visits[1] += 1;
         true
     }
@@ -2604,7 +2743,7 @@ impl Flora {
         }
         let e = self.config.latticevine.energy_density;
         let cover = &mut self.cover;
-        cover.ensure_built();
+        cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         let f = &mut cover.faces[s];
         if f.spur != phase {
@@ -2749,21 +2888,19 @@ impl Flora {
             candidates.swap(i, j);
         }
         candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
-        let width = c.width as i64;
+        let wrap = c.wrap();
         let spacing = i64::from(self.config.latticevine.founder_spacing);
         let apart = |a: Site, b: Site| {
-            let dx = (a.x as i64 - b.x as i64).rem_euclid(width);
-            let dx = dx.min(width - dx);
+            let dx = wrap.dx(a.x as i64, b.x as i64);
             let dy = a.y as i64 - b.y as i64;
-            let dz = a.z as i64 - b.z as i64;
+            let dz = wrap.dz(a.z as i64, b.z as i64);
             dx * dx + dy * dy + dz * dz >= spacing * spacing
         };
         // Floor distance in voxels: `x` wrapped and `z`, height ignored.
         let spread = self.config.latticevine.founder_spread_m / c.voxel_m;
         let spread_apart = |a: Site, b: Site| {
-            let dx = (a.x as i64 - b.x as i64).rem_euclid(width);
-            let dx = dx.min(width - dx) as f64;
-            let dz = (a.z as i64 - b.z as i64) as f64;
+            let dx = wrap.dx(a.x as i64, b.x as i64) as f64;
+            let dz = wrap.dz(a.z as i64, b.z as i64) as f64;
             dx * dx + dz * dz >= spread * spread
         };
         let reserve = self.config.latticevine.founder_reserve;
@@ -2821,7 +2958,7 @@ impl Flora {
         if view.material_at(i64::from(site.x), site.y, site.z) != Material::Soil {
             return Err("a latticevine roots in soil".into());
         }
-        self.cover.ensure_built();
+        self.cover.ensure_built(self.config.vine_bloom_shape());
         if self.cover.rt.roots.contains_key(&site) {
             return Err("a latticevine is already rooted there".into());
         }
@@ -2858,7 +2995,7 @@ impl Flora {
     /// **Every latticevine rooted on `site` taken out** (WORLD-EDIT): its faces, reserve and
     /// mineral booked `removed_*_out`. The vines removed.
     pub fn clear_vines_at(&mut self, site: Site) -> usize {
-        self.cover.ensure_built();
+        self.cover.ensure_built(self.config.vine_bloom_shape());
         let vc = self.config.latticevine.clone();
         let e = vc.energy_density;
         let mut n = 0;
@@ -2881,3 +3018,31 @@ impl Flora {
         n
     }
 }
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Cover {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "vines"), &self.vines);
+        r.vec(&child(p, "faces"), &self.faces);
+        r.vec(&child(p, "contest_queue"), &self.contest_queue);
+        self.rt.heap_bytes(r, &child(p, "rt"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl cubarium_voxel::memory::HeapBytes for Runtime {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        use cubarium_voxel::memory::child;
+        r.vec(&child(p, "extra"), &self.extra);
+        r.vec(&child(p, "aux"), &self.aux);
+        r.vec(&child(p, "dirty"), &self.dirty);
+        r.vec(&child(p, "nbuf"), &self.nbuf);
+        self.wall_columns.heap_bytes(r, &child(p, "wall_columns"));
+        self.wall_cells.heap_bytes(r, &child(p, "wall_cells"));
+        self.index.heap_bytes(r, &child(p, "index"));
+        self.roots.heap_bytes(r, &child(p, "roots"));
+    }
+}
+
+cubarium_voxel::heap_struct!(Face {});

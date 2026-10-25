@@ -19,10 +19,6 @@ name = "voxel_export"
 test = true
 
 [[example]]
-name = "rtx_trial"
-required-features = ["rtx", "gpu-counters"]
-
-[[example]]
 name = "rtx_mesh"
 required-features = ["rtx", "gpu-counters"]
 
@@ -32,6 +28,26 @@ required-features = ["rtx"]
 
 [[example]]
 name = "far512_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "wrap_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "haze_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "free_water_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "fine_voxel_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "warm_exit_probe"
 required-features = ["rtx"]
 
 [features]
@@ -90,6 +106,10 @@ libc = "0.2"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# R3-PACKER-TESTS: the sparse grid's model test (random operation sequences, shrunk).
+proptest = { workspace = true }
 
 # Safe OS wrappers for locks, readiness, scheduling and signal-driven saves.
 [target.'cfg(unix)'.dependencies]

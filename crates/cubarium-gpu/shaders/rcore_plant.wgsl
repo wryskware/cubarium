@@ -119,6 +119,9 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     var h: f32;
     plantBox(c, &ctr, &h);
     ctr.x += f32(pc.k.z) * life.k.x;
+    // WRAP-RENDER: on a torus this draw's lap in z rides in `k.w` (the world's depth on a ring,
+    // which the core's passes do not read).
+    if (WRAP_Z) { ctr.z += f32(pc.k.w) * f32(D); }
     let ni = lifeFaceN(k);
     let n = vec3<f32>(ni);
     let fc = ctr + n * h;

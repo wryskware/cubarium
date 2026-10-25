@@ -117,6 +117,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
         primary: med(&|t| t.primary),
         raster: med(&|t| t.raster),
         shade: med(&|t| t.shade),
+        extra: med(&|t| t.extra),
         water: med(&|t| t.water),
         flag: med(&|t| t.flag),
         refine: med(&|t| t.refine),
@@ -134,11 +135,12 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 
 fn times(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}, extra+motion {:.2}], water {:.2} [build+raster {:.2}], plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
+        "frame {:.2} ms (primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2}, extra+motion {:.2}], water {:.2} [build+raster {:.2}], plants {:.2}, animals {:.2}, sky {:.2}, bloom {:.2})",
         t.frame(),
         t.primary,
         t.raster,
         t.shade,
+        t.extra,
         t.primary - t.raster - t.shade,
         t.water,
         t.water_raster,
@@ -156,17 +158,42 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
     let v = camera.view(size);
     let terrain = CoreLook { primary: MESH_4X, stamped: false, life: false, water: false, ..CoreLook::default() };
     let all = CoreLook { primary: MESH_4X, stamped: false, ..CoreLook::default() };
+    let base = ShadeCap::default();
     run.note(format!("{name} (zoom {:.0}):", camera.zoom));
     for (what, look, sky) in [("terrain", terrain, false), ("life+water+sky", all, true)] {
         core.set_sky(if sky { SkyLook::for_camera(camera) } else { SkyLook { on: false, ..SkyLook::default() } });
         core.set_shade_cap(ShadeCap::OFF);
         let (un, ut) = steady(core, sink, &v, look, size)?;
+        let base_run = if cap != base {
+            core.set_shade_cap(base);
+            Some(steady(core, sink, &v, look, size)?)
+        } else {
+            None
+        };
         core.set_shade_cap(cap);
         let (ca, ct) = steady(core, sink, &v, look, size)?;
         let (mean, p99, max) = compare(&ca, &un);
         run.note(format!("  {what} uncapped {}", times(&ut)));
-        run.note(format!("  {what} capped   {}", times(&ct)));
-        run.note(format!("  {what} capped vs uncapped: mean {mean:.3}/255, p99 {p99}, max {max}"));
+        if let Some((ref ba, ref bt)) = base_run {
+            let (b_mean, b_p99, b_max) = compare(ba, &un);
+            let (d_mean, d_p99, d_max) = compare(&ca, ba);
+            run.note(format!("  {what} base 1px {}", times(bt)));
+            run.note(format!("  {what} base vs uncapped: mean {b_mean:.3}/255, p99 {b_p99}, max {b_max}"));
+            run.note(format!("  {what} capped   {}", times(&ct)));
+            run.note(format!("  {what} capped vs uncapped: mean {mean:.3}/255, p99 {p99}, max {max}"));
+            run.note(format!(
+                "  {what} capped vs base: extra {:.2} -> {:.2} ms ({:+.2} ms), frame {:.2} -> {:.2} ms ({:+.2} ms), mean {d_mean:.3}/255, p99 {d_p99}, max {d_max}",
+                bt.extra,
+                ct.extra,
+                ct.extra - bt.extra,
+                bt.frame(),
+                ct.frame(),
+                ct.frame() - bt.frame()
+            ));
+        } else {
+            run.note(format!("  {what} capped   {}", times(&ct)));
+            run.note(format!("  {what} capped vs uncapped: mean {mean:.3}/255, p99 {p99}, max {max}"));
+        }
         if std::env::var_os("RC_LOD_ARMS").is_some() {
             let arms = if sky {
                 vec![
@@ -202,6 +229,7 @@ fn view(run: &mut Run, sink: &VoxelGpuSink, core: &mut RenderCore, name: &str, c
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("rc_lod_capture OUT CONFIG SAVE wide|w512 [W H]");
@@ -222,8 +250,15 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let s = cubarium_voxel_sim::saved::load(Path::new(&a[2]), &[]).map_err(anyhow::Error::msg)?;
     run.note(format!("loaded {} (sim minute {})", a[2], s.minute));
+    if cfg.px_per_voxel == cubarium::voxel::PX_AUTO {
+        cfg.px_per_voxel = cubarium::voxel::cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, &cfg.sim.world, size);
+    }
     let sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    #[cfg(feature = "rtx")]
+    if std::env::var_os("RC_LOD_RTX").is_some() || mode == "terrarium" {
+        cubarium_gpu::wgpu_backend::allow_ray_queries(true);
+    }
     let mut sink = VoxelGpuSink::new(
         &cfg,
         proj,
@@ -237,10 +272,11 @@ fn main() -> Result<()> {
     stage(&mut sink, &sim)?;
     let p = sink.params();
     run.note(format!(
-        "world {}x{}x{}, picture {}x{}, device {}; {} animals, {} plant stands",
+        "world {}x{}x{} (s={}), picture {}x{}, device {}; {} animals, {} plant stands",
         p.width,
         p.height,
         p.depth,
+        p.s,
         size.0,
         size.1,
         sink.renderer_parts().0.name,
@@ -248,13 +284,31 @@ fn main() -> Result<()> {
         sim.flora().view().stands.len()
     ));
     let mut core = {
+        let cells = sink.cells();
         let (gpu, renderer) = sink.renderer_parts();
-        RenderCore::new(gpu, renderer)?
+        #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
+        let mut core = RenderCore::new(gpu, renderer)?;
+        #[cfg(feature = "rtx")]
+        if gpu.ray_queries() && (std::env::var_os("RC_LOD_RTX").is_some() || mode == "terrarium") {
+            core.sync_meshes(gpu, renderer, cells)?;
+            let pipes = cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines::build(gpu, core.mesh_pipelines())?;
+            core.set_hardware_sun(gpu, pipes)?;
+        }
+        let _ = cells;
+        core
     };
-    let cap = ShadeCap::default();
+    let cap = core.effective_shade_cap(size.1);
     let (wf, df) = (p.width as f32, p.depth as f32);
     let cam = |f: [f32; 3], yaw: f32, pitch: f32, across: f32| CoreCamera::framing(f, yaw, pitch, FOV, across, size);
     match mode {
+        "terrarium" => {
+            let wv = sim.world().view();
+            let top = (0..p.height).rev().find(|&y| wv.material_at(i64::from(p.width / 2), y, p.depth / 2).is_solid()).map_or(0.0, |y| y as f32 + 1.0);
+            let mid = [wf * 0.5, top, df * 0.5];
+            let pitch = cfg.tilt_degrees as f32;
+            view(&mut run, &sink, &mut core, "whole", &cam(mid, 0.0, pitch, wf), cap)?;
+            view(&mut run, &sink, &mut core, "zoomed", &cam(mid, 0.0, pitch, wf * 0.5), cap)?;
+        }
         "wide" => {
             let wv = sim.world().view();
             // The lake (RC-WATER's capture's): the most water within 8 columns.

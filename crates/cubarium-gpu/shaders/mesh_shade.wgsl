@@ -48,6 +48,12 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
     h.kind = select(KIND_TERRAIN, KIND_STAMPED, (v.w & 16u) != 0u);
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
+    if (WRAP_Z) {
+        // A torus (TORUS-VIS): 12-bit slot in v.w[8..15] | cell[28..31] << 8, cell in 10+8+10 bits.
+        let slot = i32((v.w >> 8u) | ((cell >> 28u) << 8u));
+        let laps = rcLapsOf(slot);
+        h.c = vec3(i32(cell & 0x3FFu) + laps.x * W, i32((cell >> 10u) & 0xFFu), i32((cell >> 18u) & 0x3FFu) + laps.y * D);
+    }
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;
     let va = (a + 2) % 3;
@@ -74,7 +80,7 @@ fn msDecode(v: vec4<u32>) -> MsHit {
 }
 
 fn msCell(c: vec3<i32>) -> u32 {
-    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(c.z) << 21u);
+    return u32(wrapX(c.x)) | (u32(c.y) << 12u) | (u32(wrapZ(c.z)) << 21u);
 }
 
 // A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).
@@ -101,7 +107,7 @@ const MS_MAX = 8;
 // pixel's index << 3 | its texel's first sample (`x`), then its colour's bits and class.
 struct MsJobHead {
     groups: atomic<u32>,
-    y: u32,
+    y: atomic<u32>,
     z: u32,
     count: atomic<u32>,
 }
@@ -141,7 +147,7 @@ const MS_FLOORS_ON = 3u;      // `cam.opts2.w`: either water pass takes them
 // indirect arguments are the head, as `rcore_post.wgsl`'s list).
 struct MsHead {
     groups: atomic<u32>,
-    y: u32,
+    y: atomic<u32>,
     z: u32,
     count: atomic<u32>,
 }
@@ -150,6 +156,21 @@ struct MsList {
     px: array<u32>,
 }
 @group(2) @binding(10) var<storage, read_write> msList: MsList;
+
+// MESH-EXTRA-2D: indirect lists use rows of 4096 workgroups. wgpu drops a
+// dispatch with more than 65,535 groups in either dimension. Below one row,
+// the dispatch and each thread's index are the same as the one-dimensional grid.
+const MS_X_ROW = 4096u;
+fn msListIndex(gid: vec3<u32>) -> u32 {
+    return gid.y * (MS_X_ROW * 64u) + gid.x;
+}
+
+// Additions telescope even when reservations complete out of order. `before`
+// and `after` count workgroups, including the last partially occupied one.
+fn msDispatchGrow(before: u32, after: u32) -> vec2<u32> {
+    return vec2(min(after, MS_X_ROW) - min(before, MS_X_ROW),
+        (after + MS_X_ROW - 1u) / MS_X_ROW - (before + MS_X_ROW - 1u) / MS_X_ROW);
+}
 // FAR-512: the shade and extra passes' work counters (`mesh_core::MeshCore::work_counts`), a
 // debug switch: added to only while `on` is set.
 struct MsCount {
@@ -309,7 +330,11 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (g.known > 1) {
         let i = atomicAdd(&msList.head.count, 1u);
-        if (i % 64u == 0u) { atomicAdd(&msList.head.groups, 1u); }
+        if (i % 64u == 0u) {
+            let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
+            atomicAdd(&msList.head.groups, grow.x);
+            atomicAdd(&msList.head.y, grow.y);
+        }
         msList.px[i] = u32(p.x) | (u32(p.y) << 16u);
     }
 }
@@ -415,8 +440,9 @@ fn msSun(h: MsHit, f: RcFace) -> f32 {
 @compute @workgroup_size(64)
 fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
-    if (gid.x >= refineList.args.w) { return; }
-    let packed = refineList.px[gid.x];
+    let li = msListIndex(gid);
+    if (li >= refineList.args.w) { return; }
+    let packed = refineList.px[li];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
     let size = vec2<i32>(rcSize());
     let d = msPixelRay(p);
@@ -448,7 +474,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     // FAR-512: the colours `extraJob` shaded for this pixel's texels within the cap.
-    let jobs = msJobBase[gid.x];
+    let jobs = msJobBase[li];
     var nextJob = 0u;
     let cap = i32(msCap.x);
     var capped = false;
@@ -536,7 +562,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let n = f32(max(g.n, 1));
     textureStore(refineOut, p, vec4(sum / n, f32(g.n - g.sky) / n));
-    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(gid.x, p, size, g, col, lent); }
+    if (cam.opts2.x != 0u && (cam.opts2.w & MS_FLOORS_ON) != 0u) { msLendFloors(li, p, size, g, col, lent); }
     if (msCount.on != 0u) {
         var stampedOther = 0u;
         for (var i = 0; i < g.known; i++) {
@@ -591,8 +617,9 @@ fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<
 @compute @workgroup_size(64)
 fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
-    if (gid.x >= refineList.args.w) { return; }
-    let packed = refineList.px[gid.x];
+    let li = msListIndex(gid);
+    if (li >= refineList.args.w) { return; }
+    let packed = refineList.px[li];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
     let size = vec2<i32>(rcSize());
     let g = msGroups(p);
@@ -622,24 +649,26 @@ fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     var base = 0u;
     if (k > 0u) {
         let b = atomicAdd(&msJobs.head.count, k);
-        let grow = (b + k + 63u) / 64u - (b + 63u) / 64u;
-        if (grow > 0u) { atomicAdd(&msJobs.head.groups, grow); }
+        let grow = msDispatchGrow((b + 63u) / 64u, (b + k + 63u) / 64u);
+        if (grow.x > 0u) { atomicAdd(&msJobs.head.groups, grow.x); }
+        if (grow.y > 0u) { atomicAdd(&msJobs.head.y, grow.y); }
         if (b + k <= arrayLength(&msJobs.job)) {
             for (var q = 0u; q < k; q++) {
-                msJobs.job[b + q].x = (gid.x << 3u) | firsts[q];
+                msJobs.job[b + q].x = (li << 3u) | firsts[q];
             }
             base = b + 1u;
         }
     }
-    msJobBase[gid.x] = base;
+    msJobBase[li] = base;
 }
 
 // FAR-512: one listed texel shaded, as `extra`'s loop shades it.
 @compute @workgroup_size(64)
 fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
-    if (gid.x >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
-    let job = msJobs.job[gid.x].x;
+    let li = msListIndex(gid);
+    if (li >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
+    let job = msJobs.job[li].x;
     let packed = refineList.px[job >> 3u];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
     let d = msPixelRay(p);
@@ -649,7 +678,7 @@ fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
     RC_DEPTH = msDepth(h.p);
     RC_SUN = -1.0;
     let sh = msShade(h, v, f, d);
-    msJobs.job[gid.x] = vec4(bitcast<vec3<u32>>(sh.rgb), msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u));
+    msJobs.job[li] = vec4(bitcast<vec3<u32>>(sh.rgb), msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u));
     if (msCount.on != 0u) {
         msTally(MS_N_JOBS, 1u);
         msTally(MS_N_SHADED, 1u);

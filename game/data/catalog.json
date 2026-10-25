@@ -86,6 +86,20 @@
       "description": "640 \u00d7 128 \u00d7 96: 80 m around and 12 m deep, a 1.5\u00d7 lake. Founding takes minutes."
     },
     {
+      "id": "w512",
+      "label": "Square 512\u00b2",
+      "size": [
+        512,
+        128,
+        512
+      ],
+      "config": "config/desktop/terrarium-512.toml",
+      "terrain": "terrarium",
+      "climate": "tropical_jungle",
+      "candidates": 2,
+      "description": "512 \u00d7 128 \u00d7 512: a square world 64 m each way that wraps round in both directions. Free camera only. Founding takes minutes."
+    },
+    {
       "id": "custom",
       "label": "Custom",
       "size": [

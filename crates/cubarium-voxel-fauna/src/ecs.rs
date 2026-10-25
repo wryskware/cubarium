@@ -642,6 +642,9 @@ impl FaunaParam<'_, '_> {
         cubarium_voxel::voxel_phase!(FaunaStep, {
             crate::step::finish(&mut self.core, &mut self.bodies, world, flora, tick.0)
         });
+        // Colony P1 (CONTRACT): the strike intents are this tick's; the act drained what it
+        // resolves (J-WOOD-MEAT), and nothing carries over or is saved.
+        self.core.strike_intents.clear();
     }
 
     /// **An extension's read of the bodies at its boundary** (COLONY-BRIDGE; Astra's Phase C
@@ -650,7 +653,19 @@ impl FaunaParam<'_, '_> {
     /// [`FaunaParam::read_tick`] and [`FaunaParam::finish_tick`]. A job plans from it.
     pub fn ext_view(&mut self) -> ExtView<'_> {
         self.bodies.to_frozen(&mut self.core);
-        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from() }
+        ExtView { rows: self.bodies.roster(), pending_from: self.bodies.pending_from(), side: self.bodies.roster.side() }
+    }
+
+    /// **Colony P1 (CONTRACT, Astra 13): lineage `founder`'s walking route graph, prepared for an
+    /// extension's boundary** — through the layer's own cache ([`crate::Fauna::routes`]: built
+    /// lazily, kept across ticks, patched on terrain changes), against `world`, the world the
+    /// animals read this tick. With its key `(world id, solid version)`
+    /// ([`cubarium_voxel::VoxelView::solid_cache_key`]); a view with no key (terrain alone) has
+    /// none, and its graph is built afresh. Serial: one call per boundary, before the plans.
+    pub fn ext_routes(&mut self, world: &World, founder: crate::Founder) -> ExtRoutes {
+        let view = world.view();
+        let graph = self.core.routes(&view, founder);
+        ExtRoutes { key: view.solid_cache_key(), graph }
     }
 
     /// **An extension's serial apply on the bodies** (COLONY-BRIDGE): `f` in one lane over the
@@ -672,6 +687,16 @@ impl FaunaParam<'_, '_> {
 pub struct ExtView<'a> {
     rows: &'a [Animal],
     pending_from: u64,
+    side: &'a crate::side::SideTable,
+}
+
+/// **An extension's prepared route graph** ([`FaunaParam::ext_routes`]): one lineage's walking
+/// graph and the terrain it was read on.
+#[derive(Clone)]
+pub struct ExtRoutes {
+    /// `(world id, solid version)`, or `None` for a view with no terrain key.
+    pub key: Option<(u64, u64)>,
+    pub graph: std::sync::Arc<crate::RouteGraph>,
 }
 
 impl<'a> ExtView<'a> {
@@ -687,6 +712,34 @@ impl<'a> ExtView<'a> {
     /// id are `None`.
     pub fn body(&self, id: u64) -> Option<&'a Animal> {
         eligible(self.rows, id, self.pending_from)
+    }
+
+    /// Colony P1 (CONTRACT): whether body `id` is fleeing (its ground response's flight,
+    /// [`crate::Vigil::fleeing`], in the frozen side projection). `false` for a body with no
+    /// percept yet, or none.
+    pub fn fleeing(&self, id: u64) -> bool {
+        crate::side::SideSeen::frozen(self.side).percepts().get(&id).is_some_and(|p| p.vigil.fleeing)
+    }
+
+    /// **FLEE-SITE: body `id`'s flight**, while it flees ([`ExtView::fleeing`]): the point it
+    /// flees from (where it last knew the threat, `(x, z)` metres) and the tick the flight began
+    /// ([`crate::Vigil`]'s `from_x`, `from_z`, `flee_tick`). `None` when it is not fleeing.
+    pub fn flight(&self, id: u64) -> Option<(f64, f64, u64)> {
+        let p = crate::side::SideSeen::frozen(self.side).percepts().get(&id).copied()?;
+        p.vigil.fleeing.then_some((p.vigil.from_x, p.vigil.from_z, p.vigil.flee_tick))
+    }
+
+    /// **ORDERS-SIM-A: the threats body `id` senses**, from its own percept in the frozen side
+    /// projection by the flight's own rule (fresh tracks of bodies whose lineage hunts its own:
+    /// [`crate::vigil`]), each `(threat id, x, z)` in metres, nearest first. Empty for a body
+    /// with no percept, or none. `now` is the tick, `ring` the ring's circumference and `vm` the
+    /// voxel edge, metres. A read: nothing is sensed for it.
+    pub fn threats(&self, config: &crate::FaunaConfig, id: u64, now: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy, vm: f64) -> Vec<(u64, f64, f64)> {
+        let ring = ring.into();
+        let Ok(k) = self.rows.binary_search_by_key(&id, |a| a.id) else { return Vec::new() };
+        let seen = crate::side::SideSeen::frozen(self.side);
+        let Some(p) = seen.percepts().get(&id) else { return Vec::new() };
+        crate::vigil::threats(config, &self.rows[k], p, now, ring, vm).into_iter().map(|t| (t.id, t.x, t.z)).collect()
     }
 }
 
@@ -728,6 +781,65 @@ impl ExtLane<'_, '_> {
         self.cx.animals[i].founder_state.held = held;
         true
     }
+
+    /// **WALL-MATERIALS: set body `id`'s sleep cover** ([`crate::FounderState::sleep_cover`]):
+    /// the share of its sleep upkeep the shelter it lies in saves. `false`, writing nothing,
+    /// when the body may not take a job.
+    pub fn cover(&mut self, id: u64, saving: f64) -> bool {
+        if id >= self.pending_from {
+            return false;
+        }
+        let Some(i) = self.cx.animals.index_of(id) else { return false };
+        self.cx.animals[i].founder_state.sleep_cover = saving.clamp(0.0, 1.0);
+        true
+    }
+
+    /// **Colony P1 (CONTRACT, Astra 16): ask the act to strike `prey` with `hunter`** this tick:
+    /// an intent in the tick's queue, which the act drains through the strike machine (its cost,
+    /// windup, lunge, contact, guard, dodge and recovery: J-WOOD-MEAT's resolution in
+    /// `step/act.rs`), never a hit. `false`, queueing nothing, when the hunter may not take a
+    /// job. The queue is the tick's: cleared at its end, never saved.
+    pub fn strike_intent(&mut self, hunter: u64, prey: u64) -> bool {
+        if hunter >= self.pending_from || self.cx.animals.index_of(hunter).is_none() {
+            return false;
+        }
+        self.cx.strike_intents.push((hunter, prey));
+        true
+    }
+}
+
+/// **The colony's handle on the bodies at its Commit** (colony P1 CONTRACT, [`colony_lane`]):
+/// after the barrier, between the tick's phases and its clock. It writes only what its methods
+/// name: food into a stomach.
+pub struct ColonyLane<'c, 'a> {
+    cx: &'c mut Cx<'a>,
+}
+
+impl ColonyLane<'_, '_> {
+    /// Body `id` as it stands now, when it is listed (else `None`).
+    pub fn body(&self, id: u64) -> Option<&Animal> {
+        self.cx.animals.index_of(id).map(|i| &self.cx.animals[i])
+    }
+
+    /// **Feed body `id` from colony stock** (Astra 15): at most what its stomach has room for
+    /// now (the stomach's capacity less what it holds: the bound a bite has, without the mouth's
+    /// rate), `amount` pro rata, into its `food` pool, booked `swallowed` and `swallowed_colony`
+    /// (the colony's boundary inflow). Returns what it took (zero for a body that is not listed
+    /// or has no lineage, or a full stomach); the caller keeps the rest with its owner.
+    pub fn feed(&mut self, id: u64, food: crate::Food, amount: crate::Taken) -> crate::Taken {
+        let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
+        crate::step::swallow_bounded(self.cx, i, food, amount)
+    }
+}
+
+/// **The colony's Commit lane** (colony P1 CONTRACT): `f` in one lane over the bodies of the
+/// owner's world `world` (the Sim's world), then the structural sync, so the frozen roster holds
+/// what it wrote before the tick's observers read it. Run between the barrier and the clock, or
+/// between ticks; never inside the animal tick.
+pub fn colony_lane<R>(world: &mut EcsWorld, f: impl FnOnce(&mut ColonyLane<'_, '_>) -> R) -> R {
+    let out = with_param(world, |p| p.bodies.lane(&mut p.core, |cx| f(&mut ColonyLane { cx })));
+    cubarium_voxel::voxel_phase!(FaunaSync, { sync_inner(world) });
+    out
 }
 
 /// The owner's [`SystemState`] for [`FaunaParam`], kept in its world.
@@ -1018,4 +1130,93 @@ impl Fauna {
 /// keep is the bytes, not a numeric equality).
 fn same(a: &Animal, b: &Animal) -> bool {
     postcard::to_stdvec(a).ok() == postcard::to_stdvec(b).ok()
+}
+
+/// Retained fauna heap in an ECS world, usable both by a standalone layer and Sim.
+/// Table component/entity capacities are exact payload sizes. Bevy archetype,
+/// query/resource bookkeeping and opaque controller buffers remain in RSS's remainder.
+/// This borrows the existing resources and components without building a query or copy.
+pub fn heap_bytes(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &str) {
+    use cubarium_voxel::memory::{HeapBytes as _, child};
+    use std::mem::size_of;
+    fn resource<T: Resource>(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        if world.contains_resource::<T>() {
+            r.record(p, size_of::<T>(), size_of::<T>());
+        }
+    }
+    if let Some(core) = world.get_resource::<FaunaCore>() {
+        resource::<FaunaCore>(world, r, &child(p, "core.resource"));
+        core.heap_bytes(r, &child(p, "core"));
+    }
+    if let Some(roster) = world.get_resource::<Roster>() {
+        resource::<Roster>(world, r, &child(p, "roster.resource"));
+        roster.heap_bytes(r, &child(p, "roster"));
+    }
+    if let Some(pending) = world.get_resource::<Pending>() {
+        resource::<Pending>(world, r, &child(p, "pending.resource"));
+        r.vec(&child(p, "pending"), &pending.0);
+    }
+    if let Some(ids) = world.get_resource::<IdIndex>() {
+        resource::<IdIndex>(world, r, &child(p, "id_index.resource"));
+        r.vec(&child(p, "id_index"), &ids.0);
+        for &(_, e) in &ids.0 {
+            if let Some(sides) = world.get::<Sides>(e) {
+                sides.heap_bytes(r, &child(p, "ecs.sides"));
+            }
+            if let Some(brain) = world.get::<Brain>(e)
+                && let Some(controller) = &brain.0
+            {
+                crate::memory::controller(r, &child(p, "ecs.controllers"), &**controller);
+            }
+        }
+    }
+    resource::<ParamCache>(world, r, &child(p, "ecs.param_cache_lower_bound"));
+    resource::<RosterSync>(world, r, &child(p, "ecs.roster_sync"));
+    let Some(body_id) = world.component_id::<AnimalId>() else {
+        return;
+    };
+    for table in world.storages().tables.iter() {
+        if table.get_column(body_id).is_none() {
+            continue;
+        }
+        let capacity = table.capacity();
+        let len = table.entities().len();
+        r.record(
+            &child(p, "ecs.entities"),
+            capacity * size_of::<Entity>(),
+            len * size_of::<Entity>(),
+        );
+        macro_rules! column {
+            ($ty:ty, $name:literal) => {
+                if let Some(id) = world.component_id::<$ty>()
+                    && table.get_column(id).is_some()
+                {
+                    r.record(
+                        &child(p, concat!("ecs.", $name)),
+                        capacity * size_of::<$ty>(),
+                        len * size_of::<$ty>(),
+                    );
+                    let ticks = 2 * size_of::<bevy_ecs::change_detection::Tick>();
+                    r.record(
+                        &child(p, "ecs.component_ticks"),
+                        capacity * ticks,
+                        len * ticks,
+                    );
+                    if table.get_changed_by_slice_for(id).into_option().is_some() {
+                        let locations = size_of::<&'static std::panic::Location<'static>>();
+                        r.record(
+                            &child(p, "ecs.change_locations"),
+                            capacity * locations,
+                            len * locations,
+                        );
+                    }
+                }
+            };
+        }
+        column!(AnimalId, "animal_id");
+        column!(Body, "bodies");
+        column!(Listed, "listed");
+        column!(Sides, "side_slots");
+        column!(Brain, "brain_slots");
+    }
 }

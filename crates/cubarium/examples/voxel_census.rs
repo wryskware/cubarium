@@ -30,6 +30,25 @@
 //! paint, clear: `cubarium_voxel_sim::edit::Scenario`) after founding or `load=`, before the
 //! first tick, and reports each applied and refused entry on stderr.
 //!
+//! `colonists=FILE.toml` [`colonists_out=FILE`] (COLONIST-BODY, `examples/support/colonists.rs`)
+//! places colonists with the god tool near the lake at the spec's minute and writes one row
+//! per colonist per minute (alive, energy, what it ate, sleep, flights) and a summary.
+//! **The grown-world cache** (QUICK-CKPT, `cubarium_voxel_sim::grown`): a `config=` run with
+//! `colonists=` whose `at_min` is inside the run takes its grown world from
+//! `ROOT/<config content hash>-seed<seed>-m<at_min>/world` (ROOT `grown_cache=DIR`, else
+//! `$CUB_GROWN_CACHE`, else the main checkout's `runs/checkpoints/grown`; `grown_cache=off`
+//! for none). A hit loads it and starts at `at_min`, running the colonists' minute hooks
+//! before its first row as the grown run does at that minute, and ends at the same minute
+//! (`HOURS` counts from founding either way); a miss or a refused entry founds and grows in-process and saves the
+//! world at `at_min`, before the colonists come. Only on the quicks' own arguments: any
+//! argument that shapes the world or the run beyond them turns it off, said on stderr.
+//! **Dawn arrival** (QUICK-CKPT): with `colony_quick=` and `colonists=`, the colonists arrive
+//! at the first dawn at or after `at_min` on the world's day clock
+//! (`cubarium_voxel_sim::grown::first_dawn_min`; an `arrival:` line on stderr), and the run
+//! is lengthened by the wait, so the window after arrival keeps its length.
+//! `colony=FILE.toml` runs the P1 scripted colony manager (spawn, blueprints, grants, greedy
+//! designations); its `settlement_*` columns join the main census CSV. See
+//! `support/colony_manager.rs` for the spec and tally-window semantics.
 //! `harvest=FILE.toml` [`harvest_out=FILE`] runs the scripted harvester
 //! (`examples/support/harvest.rs`, HARVEST-PROBE): each simulated minute, before its row, it
 //! fells stands, strips fruit, hauls dead wood, hunts bodies or pumps the aquifer at the
@@ -145,6 +164,16 @@
 mod census_drift;
 #[path = "support/harvest.rs"]
 mod harvest;
+#[path = "support/colonists.rs"]
+mod colonists;
+#[path = "support/colony_quick.rs"]
+mod colony_quick;
+#[path = "support/gather_quick.rs"]
+mod gather_quick;
+#[path = "support/wood_meat_quick.rs"]
+mod wood_meat_quick;
+#[path = "support/colony_manager.rs"]
+mod colony_manager;
 #[path = "support/sp_shredder_probe.rs"]
 mod sp_shredder_probe;
 
@@ -201,7 +230,44 @@ const FIELD_PATCH_COVER_MIN: f64 = 0.5;
 const FOUNDING_ONLY: &[&str] = &[
     "preset=", "config=", "seed=", "generated", "closed", "nofauna", "set=", "eggbank=", "introduce=", "world=",
     "gap=", "night=", "still", "save=", "save_min=", "params=", "genome=", "gene=", "expand=", "edit=",
+    "grown_cache=",
 ];
+
+/// The arguments the grown-world cache allows besides `HOURS`: the colony quicks' own. Any
+/// other may shape the world or the run before the colonists come, so it turns the cache off.
+const GROWN_CACHE_ARGS: &[&str] = &[
+    "config=", "seed=", "threads=", "colonists=", "colonists_out=", "colony_quick=", "run=", "check_min=",
+    "segment_min=", "keep=", "grown_cache=", "vitals=", "stuck_window_min=", "stuck_body_lengths=",
+    "starving_fullness=", "heuristic",
+];
+
+/// The grown-world cache for this run (QUICK-CKPT, module doc), or why there is none.
+fn grown_cache(args: &[String], seed: u64, hours: f64) -> Result<cubarium_voxel_sim::grown::Cache, String> {
+    let arg = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+    if arg("grown_cache=") == Some("off") {
+        return Err("grown_cache=off".into());
+    }
+    let config = arg("config=").ok_or("no config=")?;
+    let spec = arg("colonists=").ok_or("no colonists=")?;
+    if let Some(other) = args.iter().skip(2).find(|a| !GROWN_CACHE_ARGS.iter().any(|k| a.starts_with(k))) {
+        return Err(format!("{other} shapes the run"));
+    }
+    let at_min = std::fs::read_to_string(spec)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("at_min").and_then(toml::Value::as_integer))
+        .ok_or_else(|| format!("{spec}: no at_min"))? as u64;
+    if at_min == 0 || hours * 60.0 <= at_min as f64 {
+        return Err(format!("the colonists come at minute {at_min}, nothing to grow before a run of {hours} h"));
+    }
+    let text = std::fs::read(config).map_err(|e| format!("{config}: {e}"))?;
+    let root = match arg("grown_cache=") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => cubarium_voxel_sim::grown::default_root(std::path::Path::new(config))
+            .ok_or_else(|| format!("{config} is in no repository; give grown_cache=DIR"))?,
+    };
+    Ok(cubarium_voxel_sim::grown::Cache::new(root, &text, seed, at_min))
+}
 
 fn main() {
     let raw: Vec<String> = std::env::args().collect();
@@ -257,7 +323,10 @@ fn main() {
         cubarium::voxel::chiplet::split_overlap_pools(b)
             .expect("pin=B needs more than B physical cores");
     }
-    let timing = Timing {
+    let mut timing = Timing {
+        grown_store: None,
+        grown_start: false,
+        arrive_at_dawn: args.iter().any(|a| a.starts_with("colony_quick=")) && args.iter().any(|a| a.starts_with("colonists=")),
         drift,
         vitals: args.iter().find_map(|a| a.strip_prefix("vitals=")).map(|dir| {
             let number = |name: &str, default: f64| {
@@ -311,6 +380,7 @@ fn main() {
             ),
         edit: args.iter().find_map(|a| a.strip_prefix("edit=")).map(str::to_string),
         harvest_args: args.iter().filter(|a| a.starts_with("harvest=") || a.starts_with("harvest_out=")).cloned().collect(),
+        colonist_args: args.iter().filter(|a| a.starts_with("colonists=") || a.starts_with("colonists_out=") || a.starts_with("colony_quick=") || a.starts_with("colony=")).cloned().collect(),
         segment_kind: if staged::resumed(&args) {
             SegmentKind::Resume
         } else if args.iter().any(|a| a.starts_with("load=")) {
@@ -408,6 +478,40 @@ fn main() {
         );
         run(&mut sim, hours, minute0, save.as_ref(), &timing, stage, &summary_start);
         return;
+    }
+    // QUICK-CKPT: the grown world from the cache, or grow it here and save it at its minute.
+    match grown_cache(&args, seed_base, hours) {
+        Err(why) if args.iter().any(|a| a.starts_with("colonists=")) => eprintln!("grown world: cache off ({why})"),
+        Err(_) => {}
+        Ok(cache) => {
+            let driven_by_policy = cubarium::voxel::policy_founders(&policies);
+            match cache.lookup(&driven_by_policy) {
+                cubarium_voxel_sim::grown::Lookup::Loaded(saved) => {
+                    eprintln!("grown world: loaded {} (minute {})", cache.path().display(), saved.minute);
+                    let summary_start = SummaryStart {
+                        fauna: *saved.fauna.view().ledger,
+                        flora: saved.flora.view().ledger.clone(),
+                        loaded: true,
+                    };
+                    let (world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
+                    install_founders_with(&mut fauna, &policies).expect("the explicit founder policies validate");
+                    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
+                    timing.segment_kind = SegmentKind::Load;
+                    timing.grown_start = true;
+                    let rest = hours - minute as f64 / 60.0;
+                    run(&mut sim, rest, minute, save.as_ref(), &timing, stage, &summary_start);
+                    return;
+                }
+                cubarium_voxel_sim::grown::Lookup::Missing => {
+                    eprintln!("grown world: none at {}; growing it to minute {}", cache.path().display(), cache.minute());
+                    timing.grown_store = Some((cache, None));
+                }
+                cubarium_voxel_sim::grown::Lookup::Refused(why) => {
+                    eprintln!("grown world: refused ({why}); regrowing to minute {}", cache.minute());
+                    timing.grown_store = Some((cache, Some(why)));
+                }
+            }
+        }
     }
     let nofauna = args.iter().any(|a| a == "nofauna");
     // `eggbank=off`: the predation control arm, the same world with no egg bank.
@@ -559,6 +663,42 @@ fn main() {
             seeded.wanted,
             seeded.shortfall,
         );
+        // `water_report` (FOUNDING-FAST-B): the founded water in one line, both founding
+        // modes alike. Reads every pool, which is slow on the large worlds; off by default.
+        if args.iter().any(|a| a == "water_report") {
+            let pr = seeded.pre_roll;
+            let lake = cubarium_voxel::hydrate::lake(&world);
+            let pools = cubarium_voxel::hydrate::pools(&world);
+            let v = world.view();
+            eprintln!(
+                "founding water: mode={:?} founded_s={:.1} preroll_ticks={} tick={} shower_ticks={} lake_rest_ticks={} \
+                 poured_m3={:.5} flood_faces={} stream_faces={} lake_m3={:.4} lake_level_y={} lake_visible_m2={:.2} \
+                 pools={} legible_pools={} tier_pools={} pooled_m3={:.4} pore_m3={:.4} aquifer_m3={:.4} \
+                 atmosphere_m3={:.4} total_m3={:.4} residual={:.3e} land_m2={:.1}",
+                world.config().founding.water_preroll,
+                founding_started.elapsed().as_secs_f64(),
+                pr.ticks,
+                world.tick(),
+                pr.shower_ticks,
+                pr.lake_rest_ticks,
+                pr.poured_m3,
+                pr.flood_faces,
+                pr.stream_faces,
+                lake.volume_m3,
+                lake.level_y,
+                lake.visible_m2,
+                pools.len(),
+                pools.iter().filter(|p| p.legible).count(),
+                cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y),
+                world.pooled_m3(),
+                world.pore_m3(),
+                v.aquifer_m3,
+                world.atmosphere_m3(),
+                v.total_water_m3(),
+                v.total_residual(),
+                seeded.land_m2,
+            );
+        }
         install_founders_with(&mut fauna, &policies).expect("the explicit founder policies validate");
         introduce_into(&world, &flora, &mut fauna);
         let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
@@ -651,6 +791,19 @@ struct Timing {
     /// `harvest=FILE.toml` [`harvest_out=FILE`]: the scripted harvester (`support/harvest.rs`,
     /// HARVEST-PROBE). Carried into `resume=`.
     harvest_args: Vec<String>,
+    /// `colonists=FILE.toml` [`colonists_out=FILE`]: COLONIST-BODY's probe
+    /// (`support/colonists.rs`): colonists placed near the lake at a minute and followed.
+    colonist_args: Vec<String>,
+    /// QUICK-CKPT: the grown-world cache this growing run saves into at its minute (before
+    /// the colonists come), and whether the entry there was refused (replace it).
+    grown_store: Option<(cubarium_voxel_sim::grown::Cache, Option<String>)>,
+    /// QUICK-CKPT: this run starts on a grown world from the cache: the colonists' minute
+    /// hooks run at the start minute, before its first row, as the grown run's do.
+    grown_start: bool,
+    /// QUICK-CKPT: a colony quick's (`colony_quick=` with `colonists=`) colonists arrive at the
+    /// first dawn at or after the spec's `at_min`, and the run is lengthened by the wait so
+    /// the colony window after arrival keeps its length.
+    arrive_at_dawn: bool,
 }
 
 /// How a process's run began, for the vitals readouts (doc comment, `vitals=`).
@@ -813,6 +966,7 @@ impl SummaryStart {
                 fruit_eaten_by_source,
                 fruit_bites_by_source,
                 contact_visits_by_founder,
+                sips_by_kind,
                 clutches_by_founder,
                 vine_clutches_by_founder,
                 eggs_laid_by_founder,
@@ -906,7 +1060,29 @@ fn run(
     if let Some(n) = timing.nice_water {
         cubarium::voxel::chiplet::nice_water_pools(n);
     }
+    // Include minute-zero colony events in the staged liveness baseline.
+    let mut colony_run = colony_manager::Driver::from_args(&timing.colonist_args, sim, minute0, timing.segment_kind != SegmentKind::Found);
     let mut total_ticks = (hours * 3600.0 * f64::from(TICK_HZ)) as u64;
+    // QUICK-CKPT: a quick's colonists arrive at the first dawn at or after `at_min`; the run
+    // waits for it and keeps its window after arrival (a resumed one keeps its own end).
+    let dawn = if timing.arrive_at_dawn {
+        timing
+            .colonist_args
+            .iter()
+            .find_map(|a| a.strip_prefix("colonists="))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("at_min").and_then(toml::Value::as_integer))
+            .map(|at| {
+                let at = at as u64;
+                let dawn = cubarium_voxel_sim::grown::first_dawn_min(sim.world(), minute0, at);
+                eprintln!("arrival: the first dawn at or after minute {at} is minute {dawn} (+{} min)", dawn - at);
+                total_ticks += (dawn - at) * TICKS_PER_MIN;
+                dawn
+            })
+    } else {
+        None
+    };
     // A staged run (`run=DIR`): checkpoints, `STOP`, the liveness check; a resumed one
     // keeps its own end.
     let mut runner = stage.map(|(cfg, args)| {
@@ -933,15 +1109,45 @@ fn run(
         reach_report(&reach, "reach", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &file);
     }
     print_header();
-    // Every run's first row is its start: a founding's minute 0, or the load minute of a
-    // loaded or resumed one, before any tick.
-    print_row(minute0, sim, 0.0, timing.patch_min);
     let mut harvester = harvest::Harvester::from_args(&timing.harvest_args, minute0, timing.segment_kind == SegmentKind::Resume);
     if let Some(h) = harvester.as_mut()
         && timing.segment_kind != SegmentKind::Resume
     {
         h.start(sim, minute0);
     }
+    let mut colonists = colonists::Colonists::from_args(&timing.colonist_args, minute0, timing.segment_kind == SegmentKind::Resume);
+    if let (Some(c), Some(dawn)) = (colonists.as_mut(), dawn) {
+        c.arrive_at(dawn);
+    }
+    // J-GATHER's quick (`colony_quick=gather`).
+    let mut gather_quick = gather_quick::Quick::from_args(&timing.colonist_args);
+    // J-WOOD-MEAT's quick (`colony_quick=wood_meat`).
+    let mut wood_meat_quick = wood_meat_quick::Quick::from_args(&timing.colonist_args);
+    if timing.grown_start {
+        // QUICK-CKPT: a grown world from the cache. The grown run places the colonists in its
+        // minute hook at `at_min`, before that minute's row; this run's start minute is that
+        // minute, so the same hooks run here, before its first row.
+        if let Some(c) = colonists.as_mut() {
+            c.minute(sim, minute0);
+        }
+        if let Some(q) = gather_quick.as_mut() {
+            q.minute(sim, minute0);
+        }
+        if let Some(q) = wood_meat_quick.as_mut() {
+            q.minute(sim, minute0);
+        }
+    } else if let Some(c) = colonists.as_mut() {
+        c.adopt(sim, minute0);
+    }
+    // The world's shape and topology (WRAP-CORE), founded or loaded: a save made before the
+    // field existed says `Ring`.
+    {
+        let c = sim.layers().0.config();
+        eprintln!("world: {}x{}x{} at {} m, topology {:?}", c.width, c.height, c.depth, c.voxel_m, c.topology);
+    }
+    // Every run's first row is its start: a founding's minute 0, or the load minute of a
+    // loaded or resumed one, before any tick.
+    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -985,6 +1191,16 @@ fn run(
             t.tick(stepped.elapsed().as_secs_f64() * 1e3, sim);
         }
         lj.after(sim, attached_before);
+        if let Some(c) = colonists.as_mut() {
+            c.tick(sim);
+        }
+        colony_run.tick(sim);
+        if let Some(q) = gather_quick.as_mut() {
+            q.tick(sim);
+        }
+        if let Some(q) = wood_meat_quick.as_mut() {
+            q.tick(sim);
+        }
         tick += 1;
         if tick % u64::from(TICK_HZ) == 0 {
             if let Some(p) = shredder_probe.as_mut() { p.sample(sim); }
@@ -1015,11 +1231,35 @@ fn run(
                 v.minute(sim, minute as f64).expect("write vitals minute");
                 vitals_time += start.elapsed();
             }
+            // QUICK-CKPT: the grown world into the cache at its minute, before the colonists.
+            if let Some((cache, refused)) = &timing.grown_store
+                && minute == cache.minute()
+            {
+                let (w, fl, fa) = sim.layers();
+                match cache.store(w, fl, fa, refused.is_some()) {
+                    Ok(path) => match refused {
+                        None => eprintln!("grown world: grew and saved {}", path.display()),
+                        Some(why) => eprintln!("grown world: refused ({why}), regrew; saved {}", path.display()),
+                    },
+                    Err(e) => eprintln!("grown world: could not save it ({e}); the run goes on"),
+                }
+            }
             // HARVEST-PROBE: this minute's takes, before its row reads the world.
             if let Some(h) = harvester.as_mut() {
                 h.minute(sim, minute);
             }
-            print_row(minute, sim, ms, timing.patch_min);
+            // COLONIST-BODY: the placement at its minute, then each colonist's row.
+            if let Some(c) = colonists.as_mut() {
+                c.minute(sim, minute);
+            }
+            colony_run.minute(sim, minute);
+            if let Some(q) = gather_quick.as_mut() {
+                q.minute(sim, minute);
+            }
+            if let Some(q) = wood_meat_quick.as_mut() {
+                q.minute(sim, minute);
+            }
+            print_row(minute, sim, ms, timing.patch_min, &colony_run);
             if minute % 60 == 0 {
                 temperament_lines(sim, &format!("minute={minute}"));
             }
@@ -1077,6 +1317,16 @@ fn run(
         reach_report(&reach, "reach end", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &format!("reach-m{minute}.tsv"));
     }
     weather.summary(sim);
+    if let Some(c) = colonists.as_mut() {
+        c.finish(sim, tick / TICKS_PER_MIN);
+    }
+    colony_run.finish(sim);
+    if let Some(q) = gather_quick.as_mut() {
+        q.finish(sim);
+    }
+    if let Some(q) = wood_meat_quick.as_mut() {
+        q.finish(sim);
+    }
     if let Some(p) = shredder_probe { p.report(sim); }
     spells.end(tick / TICKS_PER_MIN);
     lj.summary(sim);
@@ -1198,9 +1448,8 @@ struct HerdLog {
 
 impl HerdLog {
     fn minute(&mut self, sim: &Sim) {
-        let ring = f64::from(sim.world().config().width) * sim.world().config().voxel_m;
         for f in cubarium_voxel_fauna::Founder::ALL {
-            let d = sim.fauna().mean_nearest_kin_m(f, ring);
+            let d = sim.fauna().mean_nearest_kin_m(f, sim.world().config().wrap_m());
             let k = f.index();
             if self.rows[k] == 0 && self.first[k].is_none() {
                 self.first[k] = d;
@@ -1661,9 +1910,9 @@ impl SaveAt {
             std::fs::write(d.join(name), bytes)
                 .unwrap_or_else(|e| panic!("writing {}: {e}", d.join(name).display()))
         };
-        put("world.bin", world.save());
-        put("flora.bin", cubarium_voxel_flora::snapshot::encode(flora));
-        put("fauna.bin", fauna.save());
+        put("world.bin", cubarium_voxel::savefile::compress(&world.save()));
+        put("flora.bin", cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)));
+        put("fauna.bin", cubarium_voxel::savefile::compress(&fauna.save()));
         put("minute", minute.to_string().into_bytes());
         eprintln!(
             "saved {} at minute {minute}: stands {} animals {}",
@@ -2173,6 +2422,9 @@ fn print_header() {
     // stands and vines (cumulative, organic).
     header.push_str(",lantern_in_flower,flower_visits_stand,flower_visits_vine,crops_set_floor,crops_set_visited");
     header.push_str(",fruit_set_floor,fruit_set_visited,fruit_overhead,fruit_eaten_seedporter,fruit_eaten_seedporter_stand,fruit_eaten_seedporter_vine");
+    // POLLINATION (2026-10-22): the per-bloom sip ledger, nectar sips by the kind of bloom
+    // (cumulative), and the vine blooms in flower now (faces in flower grouped by bloom).
+    header.push_str(",sips_bloomcrown,sips_lanternberry,sips_vine,sips_other_stand,vine_blooms_open");
     // NUTS (2026-10-12): vaulttree nuts hanging now and fallen uneaten (cumulative), the
     // seedporters' vaulttree fruit eaten (cumulative, organic), and the tree checks (session):
     // check walks set out on, crown visits, checks made, checks that found food, and the
@@ -2224,6 +2476,9 @@ fn print_header() {
     // LS-CALM (2026-10-16), cumulative since the load: of the loftstriders' kicks landed, those
     // on a body hunting by its own bookkeeping (`FaunaLedger::kicks_at_hunters_by_founder`).
     header.push_str(",kicks_at_hunters_loftstrider");
+    // SCENT-CARRION (2026-10-22), cumulative since the load: hunters' samples on a carrion
+    // trail, trails that found a carcass, trails given up.
+    header.push_str(",carrion_trail_samples,carrion_trail_finds,carrion_trail_give_ups");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -2341,14 +2596,28 @@ fn print_header() {
     // sky, of it out of the cloud, condensed, cloud burned off, the Core's seep and pump.
     header.push_str(",cloud_m3,reservoir_m3,sky_rh,cloud_cover,season_c,cloud_mode,cloud_rain_m_s");
     header.push_str(",evap_out,transp_out,outlet_out,atm_out,cloud_rain,condensed,cloud_evap,core_seep,core_pumped");
+    // BLOOMCROWN-FRUIT (2026-10-22): the fruit lines per fruiting species (`fruit_set_*` above
+    // lump them): crops set unvisited and visited, the fruit they set at, made, fallen
+    // uneaten and sown from the fall (all cumulative, organic), eaten by animals (cumulative),
+    // hanging now, and stands in flower now.
+    for sp in FRUIT_SPECIES {
+        let n = sp.name();
+        header.push_str(&format!(
+            ",{n}_crops_floor,{n}_crops_visited,{n}_fruit_set,{n}_fruit_made,{n}_fruit_fell,{n}_fruit_sown,{n}_fruit_eaten,{n}_fruit_hanging,{n}_in_flower"
+        ));
+    }
     header.push_str(",seed");
+    header.push_str(&colony_manager::Driver::header());
     println!("{header}");
 }
+
+/// BLOOMCROWN-FRUIT: the stand species whose fruit the census lines out one by one.
+const FRUIT_SPECIES: [Plant; 3] = [Plant::Bloomcrown, Plant::Lanternberry, Plant::Vaulttree];
 
 /// One CSV row: `sim_min`, then per plant species the stand count, then per animal
 /// species the animal count and mean body, then per lineage its count, mean body, eggs
 /// and gestations, then the ledger counters, then the total litter.
-fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
+fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver) {
     let f = sim.flora().view();
     let a = sim.fauna().view();
 
@@ -2597,6 +2866,12 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         // The seedporter is the only fruit eater; its glide-and-perch bites book here.
         row.push(format!("{:.6}", a.ledger.fruit_eaten_by_source.iter().sum::<f64>()));
         row.extend(a.ledger.fruit_eaten_by_source.iter().map(|q| format!("{q:.6}")));
+        row.extend(a.ledger.sips_by_kind.iter().map(|n| n.to_string()));
+        {
+            let open: std::collections::BTreeSet<cubarium_voxel_flora::Face> =
+                faces.iter().filter(|c| c.spur == SpurPhase::Flower).map(|c| f.cover.bloom_of(c.face)).collect();
+            row.push(open.len().to_string());
+        }
         row.push(format!("{:.6}", of(Plant::Vaulttree).map(|s| s.fruit).sum::<f64>()));
         row.push(format!("{:.6}", l.fruit_fell[Plant::Vaulttree.index()]));
         row.push(format!("{:.6}", a.ledger.fruit_eaten_by_plant[Plant::Vaulttree.index()]));
@@ -2703,6 +2978,9 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
         row.push(l.pack_hunts_by_prey[Founder::Loftstrider.index()].to_string());
         row.push(l.pack_standoffs_by_prey[Founder::Loftstrider.index()].to_string());
         row.push(l.kicks_at_hunters_by_founder[Founder::Loftstrider.index()].to_string());
+        row.push(l.carrion_trail_samples.to_string());
+        row.push(l.carrion_trail_finds.to_string());
+        row.push(l.carrion_trail_give_ups.to_string());
     }
     {
         let av = sim.fauna().view();
@@ -2966,8 +3244,21 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize) {
             row.push(format!("{x:.4}"));
         }
     }
+    for sp in FRUIT_SPECIES {
+        let k = sp.index();
+        let l = &f.ledger;
+        row.push(l.crops_set_by[k][0].to_string());
+        row.push(l.crops_set_by[k][1].to_string());
+        for x in [l.fruit_set_by[k][0] + l.fruit_set_by[k][1], l.fruit_made[k], l.fruit_fell[k], l.fruit_sown[k], a.ledger.fruit_eaten_by_plant[k]] {
+            row.push(format!("{x:.6}"));
+        }
+        let of = || f.stands.iter().filter(move |s| s.species == sp);
+        row.push(format!("{:.6}", of().map(|s| s.fruit).sum::<f64>()));
+        row.push(of().filter(|s| s.crop.phase == cubarium_voxel_flora::CropPhase::Flower).count().to_string());
+    }
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
+    row.extend(colony_run.row(sim));
     println!("{}", row.join(","));
 }
 
@@ -3640,6 +3931,22 @@ struct VineLog {
     bw_s: u64,
     /// GC-PERCH: bellwing-seconds perched on a ground-cover field cell's cover.
     bw_field: u64,
+    /// POLLINATION: the vine blooms open now (by [`cubarium_voxel_flora::Face::bloom`]):
+    /// whether any face was visited and the most faces seen open at once.
+    blooms_open: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)>,
+    /// Vine blooms opened, closed, closed visited, their faces summed at close, and the
+    /// squares of those (POLLINATION-3: the bloom the average face flowers in, `Σn²/Σn`).
+    blooms: [u64; 5],
+    /// POLLINATION: lanternberries in flower now, by stand id: the visits seen.
+    lantern_open: std::collections::HashMap<u64, u32>,
+    /// Lanternberry flowerings closed, closed visited, the visits they closed with, and the
+    /// fruit their crops set at (organic).
+    lantern: [u64; 3],
+    lantern_set: f64,
+    /// BLOOMCROWN-FRUIT: the same for bloomcrowns.
+    crown_open: std::collections::HashMap<u64, u32>,
+    crown: [u64; 3],
+    crown_set: f64,
 }
 
 fn face_key(f: &cubarium_voxel_flora::Face) -> (u32, u32, u32, u8) {
@@ -3668,6 +3975,14 @@ impl VineLog {
             bw_perch: [0; 4],
             bw_s: 0,
             bw_field: 0,
+            blooms_open: Default::default(),
+            blooms: [0; 5],
+            lantern_open: Default::default(),
+            lantern: [0; 3],
+            lantern_set: 0.0,
+            crown_open: Default::default(),
+            crown: [0; 3],
+            crown_set: 0.0,
         }
     }
 
@@ -3734,6 +4049,70 @@ impl VineLog {
         }
         self.open = now_open;
         self.fruiting = now_fruit;
+        // POLLINATION: the blooms (a cluster of faces opening together), and the
+        // lanternberry flowerings, each closed with the visits it had.
+        let mut now_blooms: std::collections::HashMap<cubarium_voxel_flora::Face, (bool, u32)> = Default::default();
+        for c in faces.iter().filter(|c| c.spur == SpurPhase::Flower) {
+            let e = now_blooms.entry(fv.cover.bloom_of(c.face)).or_insert((false, 0));
+            e.0 |= c.visits > 0;
+            e.1 += 1;
+        }
+        for (b, e) in now_blooms.iter_mut() {
+            match self.blooms_open.get(b) {
+                Some(was) => {
+                    e.0 |= was.0;
+                    e.1 = e.1.max(was.1);
+                }
+                None => self.blooms[0] += 1,
+            }
+        }
+        for (b, was) in &self.blooms_open {
+            if !now_blooms.contains_key(b) {
+                self.blooms[1] += 1;
+                self.blooms[2] += u64::from(was.0);
+                self.blooms[3] += u64::from(was.1);
+                self.blooms[4] += u64::from(was.1) * u64::from(was.1);
+            }
+        }
+        self.blooms_open = now_blooms;
+        let mut now_lantern: std::collections::HashMap<u64, u32> = Default::default();
+        for st in fv.stands.iter().filter(|s| s.species == cubarium_voxel_flora::Species::Lanternberry) {
+            match st.crop.phase {
+                cubarium_voxel_flora::CropPhase::Flower => {
+                    now_lantern.insert(st.id, st.crop.visits);
+                }
+                cubarium_voxel_flora::CropPhase::Fruit => {
+                    if let Some(&v) = self.lantern_open.get(&st.id) {
+                        let v = v.max(st.crop.visits);
+                        self.lantern[0] += 1;
+                        self.lantern[1] += u64::from(v > 0);
+                        self.lantern[2] += u64::from(v);
+                        self.lantern_set += st.crop.to_make + st.fruit;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.lantern_open = now_lantern;
+        let mut now_crown: std::collections::HashMap<u64, u32> = Default::default();
+        for st in fv.stands.iter().filter(|s| s.species == cubarium_voxel_flora::Species::Bloomcrown) {
+            match st.crop.phase {
+                cubarium_voxel_flora::CropPhase::Flower => {
+                    now_crown.insert(st.id, st.crop.visits);
+                }
+                cubarium_voxel_flora::CropPhase::Fruit => {
+                    if let Some(&v) = self.crown_open.get(&st.id) {
+                        let v = v.max(st.crop.visits);
+                        self.crown[0] += 1;
+                        self.crown[1] += u64::from(v > 0);
+                        self.crown[2] += u64::from(v);
+                        self.crown_set += st.crop.to_make + st.fruit;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.crown_open = now_crown;
         self.standing += faces.iter().map(|c| c.fruit).sum::<f64>();
         self.samples += 1;
 
@@ -3819,6 +4198,46 @@ impl VineLog {
             self.sp[3],
             self.sp[4],
             self.sp[5],
+        );
+        // POLLINATION (2026-10-22): the per-bloom sip ledger (bellwing sips by the kind of
+        // bloom), vine blooms (faces opening together) and how many were visited, and the
+        // lanternberry flowerings, their visits and the fruit their crops set at.
+        let sk = &l.sips_by_kind;
+        let lb = self.lantern[0].max(1) as f64;
+        let bl = self.blooms[1].max(1) as f64;
+        eprintln!(
+            "blooms: sips bloomcrown/lanternberry/vine/other={}/{}/{}/{} vine_blooms opened/closed={}/{}              visited_share={:.4} faces_per_bloom={:.2} faces_per_bloom_by_face={:.2} vine_fruit_set={:.6} lantern_flowerings={}              lantern_visited_share={:.4} lantern_visits_per_flowering={:.3} lantern_fruit_set={:.6}",
+            sk[0], sk[1], sk[2], sk[3],
+            self.blooms[0],
+            self.blooms[1],
+            self.blooms[2] as f64 / bl,
+            self.blooms[3] as f64 / bl,
+            self.blooms[4] as f64 / self.blooms[3].max(1) as f64,
+            self.bunch_fruit[0] + self.bunch_fruit[1],
+            self.lantern[0],
+            self.lantern[1] as f64 / lb,
+            self.lantern[2] as f64 / lb,
+            self.lantern_set,
+        );
+        // BLOOMCROWN-FRUIT: the bloomcrown's flowerings (closed in the session), their visits
+        // and the fruit their crops set at, and its fruit made, fallen, sown and eaten.
+        let k = cubarium_voxel_flora::Species::Bloomcrown.index();
+        let cb = self.crown[0].max(1) as f64;
+        eprintln!(
+            "bloomcrown_fruit: flowerings={} visited_share={:.4} visits_per_flowering={:.3} visits={} set={:.4} \
+             crops_floor/visited={}/{} made={:.4} fell={:.4} sown={:.4} eaten={:.4} sips={}",
+            self.crown[0],
+            self.crown[1] as f64 / cb,
+            self.crown[2] as f64 / cb,
+            self.crown[2],
+            self.crown_set,
+            fl.crops_set_by[k][0],
+            fl.crops_set_by[k][1],
+            fl.fruit_made[k],
+            fl.fruit_fell[k],
+            fl.fruit_sown[k],
+            l.fruit_eaten_by_plant[k],
+            sk[0],
         );
         // SEEDPORTER-POLLEN: the vine visits by contact (a body that carries pollen brushing
         // open flowers as it moves), by lineage, kept apart from the sips (the rest of the

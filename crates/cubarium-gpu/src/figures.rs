@@ -809,6 +809,11 @@ impl Packed {
         })
     }
 
+    /// The frame's index ([`FigureFrame::figures`]) of [`pack_core`]'s figure `fig`.
+    pub(crate) fn core_frame_index(&self, fig: u32) -> usize {
+        self.figs.get(fig as usize).map_or(usize::MAX, |f| f.tiles[2] as usize)
+    }
+
     /// Whether any figure cross-fades into a tile B.
     pub(crate) fn core_has_b(&self) -> bool {
         self.figs.iter().any(|f| f.tiles[1] >= 0)
@@ -1176,5 +1181,18 @@ mod tests {
         }
         // Offset extremes must not wrap around and invent neighbours.
         assert_eq!(crease_masks(&[[-128, 0, 0], [127, 0, -1]])[0][4], 0);
+    }
+}
+
+impl Packed {
+    /// Visit observable retained CPU allocations; device buffers are excluded.
+    pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
+        crate::memory::vec(visit, &format!("{path}.tiles"), &self.tiles);
+        crate::memory::vec(visit, &format!("{path}.counts"), &self.counts);
+        crate::memory::vec(visit, &format!("{path}.casts"), &self.casts);
+        crate::memory::vec(visit, &format!("{path}.figs"), &self.figs);
+        crate::memory::vec(visit, &format!("{path}.palette"), &self.palette);
+        crate::memory::vec(visit, &format!("{path}.bones"), &self.bones);
+        crate::memory::vec(visit, &format!("{path}.reach"), &self.reach);
     }
 }

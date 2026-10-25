@@ -118,6 +118,18 @@ pub enum Command {
     /// Add to (or, negative, remove from) the aquifer store. A withdrawal is capped by
     /// the stock actually there, and `apply` returns it as a negative volume.
     ChargeAquifer { volume_m3: f64 },
+    /// Take free water out of one voxel (the map editor's drain): `AddWater`'s mirror.
+    ///
+    /// Capped by the free water in that cell. `apply` returns the amount taken as a
+    /// **negative** number — the [`Command::ChargeAquifer`] withdrawal convention — and books
+    /// it as `Ledger::user_in -= taken`. Refused whole, with nothing booked, for a
+    /// non-finite or negative volume or `y`/`z` out of range; `x` wraps.
+    RemoveWater {
+        x: i64,
+        y: u32,
+        z: u32,
+        volume_m3: f64,
+    },
     /// Open or close the named outlet.
     SetOutlet { open: bool },
 }
@@ -191,6 +203,14 @@ pub struct VoxelView<'a> {
     /// Empty while a world is being generated and on a world taller than
     /// [`SOLID_MASK_ROWS`], and every reader then takes the direct test over `material`.
     solid: &'a [u128],
+    /// DOOR-ROUTE: every column's cells that block a reader passing doors
+    /// ([`Material::blocks`]`(true)`: the solid bits with each door cleared), the world's
+    /// [`SolidColumns::open`]; empty while the world has never held a door (the bits are then
+    /// `solid` itself). What [`VoxelView::doors_open`] reads instead of `solid`.
+    open: &'a [u128],
+    /// DOOR-ROUTE: whether this view reads a door as void ([`VoxelView::doors_open`]): its
+    /// solid bits are `open`, and the direct test over `material` is [`Material::blocks`].
+    passes_doors: bool,
     /// The world's wet set — every void cell holding free water — when it is trusted
     /// (not between a load and the first step). Read through [`VoxelView::wet_cells`].
     wet: Option<&'a crate::sparse::CellSet>,
@@ -233,6 +253,44 @@ impl<'a> VoxelView<'a> {
     pub fn year(&self) -> Option<crate::weather::Year> {
         self.config.climate.year(&self.config.day, self.tick)
     }
+
+    /// **DOOR-ROUTE: this view as a lineage that passes doors reads it** (the colonist's):
+    /// every solidity query — [`VoxelView::is_solid`], [`VoxelView::is_support`], the column
+    /// queries, the wet-over-solid masks — answers by [`Material::blocks`]`(true)`, so a door
+    /// is void and every other cell what it is. Water, pore water, the versions and the edit
+    /// log are this view's. On a world that has never held a door it is this view, bit for
+    /// bit.
+    #[inline]
+    pub fn doors_open(&self) -> VoxelView<'a> {
+        let mut v = *self;
+        v.passes_doors = true;
+        if !self.open.is_empty() {
+            v.solid = self.open;
+        }
+        v
+    }
+
+    /// DOOR-ROUTE: whether this view reads a door as void ([`VoxelView::doors_open`]).
+    #[inline]
+    pub fn passes_doors(&self) -> bool {
+        self.passes_doors
+    }
+
+    /// DOOR-ROUTE: whether a door-passing reader may read this world differently from any
+    /// other: the world has held a door since its column bits were last rebuilt (or this
+    /// view keeps no bits, and cannot tell). False on a door-free world, where
+    /// [`VoxelView::doors_open`] reads exactly this view.
+    #[inline]
+    pub fn may_hold_doors(&self) -> bool {
+        !self.open.is_empty() || (self.solid.is_empty() && self.material.contains(&Material::Door))
+    }
+
+    /// Whether material `m` blocks this view's reader ([`Material::blocks`]): the direct
+    /// test the column bits stand for.
+    #[inline]
+    fn blocks(&self, m: Material) -> bool {
+        m.blocks(self.passes_doors)
+    }
 }
 
 impl<'a> VoxelView<'a> {
@@ -258,6 +316,8 @@ impl<'a> VoxelView<'a> {
             spring: None,
             weather: crate::weather::WeatherView::CLEAR_NOON,
             solid: &[],
+            open: &[],
+            passes_doors: false,
             wet: None,
             sky_memo: None,
             solid_log: None,
@@ -430,7 +490,7 @@ impl<'a> VoxelView<'a> {
     pub fn surface_y(&self, x: i64, z: u32) -> Option<u32> {
         (0..self.config.height)
             .rev()
-            .find(|&y| self.material_at(x, y, z).is_solid())
+            .find(|&y| self.blocks(self.material_at(x, y, z)))
     }
     /// Whether `(x, y, z)` is a **support face**: a solid voxel whose top face is
     /// exposed to void inside the world. Plants stand on these, never on a column's
@@ -461,8 +521,8 @@ impl<'a> VoxelView<'a> {
         let c = self.config;
         y + 1 < c.height
             && z < c.depth
-            && self.material_at(x, y, z).is_solid()
-            && !self.material_at(x, y + 1, z).is_solid()
+            && self.blocks(self.material_at(x, y, z))
+            && !self.blocks(self.material_at(x, y + 1, z))
     }
 
     /// Whether `(x, y, z)` is solid: `material_at(x, y, z).is_solid()` read from the
@@ -472,7 +532,7 @@ impl<'a> VoxelView<'a> {
         debug_assert!(y < self.config.height && z < self.config.depth);
         match self.solid_column(x, z) {
             Some(m) => (m >> y) & 1 == 1,
-            None => self.material_at(x, y, z).is_solid(),
+            None => self.blocks(self.material_at(x, y, z)),
         }
     }
 
@@ -490,7 +550,7 @@ impl<'a> VoxelView<'a> {
         }
         match self.solid_column(x, z) {
             Some(m) => m & row_range(lo, hi) != 0,
-            None => (lo..=hi).any(|y| self.material_at(x, y, z).is_solid()),
+            None => (lo..=hi).any(|y| self.blocks(self.material_at(x, y, z))),
         }
     }
 
@@ -625,6 +685,11 @@ impl<'a> VoxelView<'a> {
         } else {
             None
         };
+        // A face on the standing row has distance zero: no lower face can beat it.
+        // Flat walking probes need not search below the ground they already found.
+        if above == Some(standing) {
+            return above;
+        }
         let below = if standing > lo {
             self.highest_support_in(x, z, lo, (standing - 1).min(hi))
         } else {
@@ -757,8 +822,12 @@ impl<'a> VoxelView<'a> {
     ///
     /// The fan is the zenith (weight 1), eight azimuths at 45-degree steps at 60 degrees
     /// of elevation (weight `sin 60`) and the same eight at 30 degrees (weight
-    /// `sin 30`). A ray leaves the world at `y >= height` or at `z` outside
-    /// `0..depth`; `x` wraps, so the strip never has a side to escape through. Marching
+    /// `sin 30`). A ray leaves the world at `y >= height` or, on a ring, at `z` outside
+    /// `0..depth`; `x` wraps, so the strip never has a side to escape through. On a torus
+    /// `z` wraps too and a ray leaves only through the top (WRAP-CORE, plan §2.4): it still
+    /// ends, because every ray climbs. A torus marches by whole-cell offsets from the face
+    /// (`floor(0.5 + d·t)` added to the face's own column), so a world rolled by whole cells
+    /// in `x` and `z` sees exactly the same sky, bit for bit. Marching
     /// is by fixed sub-voxel steps of a quarter voxel, sampling the voxel each step
     /// lands in: cheap, and exactly symmetric under an `x` reflection because the
     /// azimuth set is closed under negating the `x` component.
@@ -776,7 +845,7 @@ impl<'a> VoxelView<'a> {
         // another origin, so it is computed as asked).
         if let Some(memo) = self.sky_memo
             && (0..i64::from(c.width)).contains(&x)
-            && let Some(slot) = memo.slot(self.terrain_version, c.cells(), c.index(x, y, z))
+            && let Some(slot) = memo.slot(self.terrain_version, c, c.index(x, y, z))
         {
             use std::sync::atomic::Ordering;
             let held = slot.load(Ordering::Relaxed);
@@ -809,6 +878,7 @@ impl<'a> VoxelView<'a> {
             return false;
         }
         const STEP: f64 = RAY_STEP;
+        let torus = c.topology.wraps_z();
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let first = rows.partition_point(|&r| r <= y);
         for &(dx, dy, dz, _) in RAY_FAN.iter() {
@@ -823,12 +893,30 @@ impl<'a> VoxelView<'a> {
                     let (t0, t1) = (STEP * lo as f64, STEP * hi as f64);
                     let (xa, xb) = (origin.0 + dx * t0, origin.0 + dx * t1);
                     let (za, zb) = (origin.2 + dz * t0, origin.2 + dz * t1);
-                    if !k.footprint_meets(xa.min(xb).floor() as i64, xa.max(xb).floor() as i64, za.min(zb).floor() as i64, za.max(zb).floor() as i64) {
+                    // A torus samples by whole-cell offsets, which may round to the next cell
+                    // where the sum above does not: one cell wider each way.
+                    let pad = i64::from(torus);
+                    if !k.footprint_meets(
+                        xa.min(xb).floor() as i64 - pad,
+                        xa.max(xb).floor() as i64 + pad,
+                        za.min(zb).floor() as i64 - pad,
+                        za.max(zb).floor() as i64 + pad,
+                    ) {
                         continue;
                     }
                 }
                 for k in lo..hi.max(lo) {
                     let t = STEP * k as f64;
+                    if torus {
+                        let (sx, py, sz) = self.torus_sample((x, y, z), (dx, dy, dz), t);
+                        if py.floor() as u32 != r || cone.is_some_and(|k| !k.footprint_holds(sx, sz)) {
+                            continue;
+                        }
+                        if cells.binary_search(&(c.index(sx, r, sz) as u32)).is_ok() {
+                            return true;
+                        }
+                        continue;
+                    }
                     let (py, pz) = (origin.1 + dy * t, origin.2 + dz * t);
                     if pz < 0.0 || pz >= c.depth as f64 || py.floor() as u32 != r {
                         continue;
@@ -849,16 +937,53 @@ impl<'a> VoxelView<'a> {
 
     /// [`VoxelView::sky_visibility`] computed: the hemisphere of rays.
     fn sky_visibility_direct(&self, x: i64, y: u32, z: u32) -> f64 {
+        let torus = self.config.topology.wraps_z();
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let mut total = 0.0;
         let mut open = 0.0;
         for &(dx, dy, dz, weight) in RAY_FAN.iter() {
             total += weight;
-            if self.ray_escapes(origin, (dx, dy, dz)) {
+            let escapes = if torus {
+                self.ray_escapes_torus((x, y, z), (dx, dy, dz))
+            } else {
+                self.ray_escapes(origin, (dx, dy, dz))
+            };
+            if escapes {
                 open += weight;
             }
         }
         open / total
+    }
+
+    /// The sample a torus ray of face `(x, y, z)` takes at `t` voxels along `dir`: its cell's
+    /// `x` (unwrapped), its height in rows (float), and its `z` (wrapped). The column is the
+    /// face's own plus a whole-cell offset, so rolling the world rolls every sample exactly.
+    #[inline]
+    fn torus_sample(&self, (x, y, z): (i64, u32, u32), dir: (f64, f64, f64), t: f64) -> (i64, f64, u32) {
+        let ox = (0.5 + dir.0 * t).floor() as i64;
+        let oz = (0.5 + dir.2 * t).floor() as i64;
+        let py = f64::from(y + 1) + dir.1 * t;
+        let wz = (i64::from(z) + oz).rem_euclid(i64::from(self.config.depth)) as u32;
+        (x + ox, py, wz)
+    }
+
+    /// [`Self::ray_escapes`] on a torus: the ray wraps in `z` as in `x` and leaves only
+    /// through the top.
+    fn ray_escapes_torus(&self, face: (i64, u32, u32), dir: (f64, f64, f64)) -> bool {
+        let c = self.config;
+        const STEP: f64 = RAY_STEP;
+        let limit = 8 * c.height as u64 + 8 * c.depth as u64 + 16;
+        for k in 1..=limit {
+            let (sx, py, sz) = self.torus_sample(face, dir, STEP * k as f64);
+            if py >= c.height as f64 {
+                return true;
+            }
+            if self.material_at(sx, py.floor() as u32, sz).is_solid() {
+                return false;
+            }
+        }
+        // Unreachable for a climbing ray; a blocked answer is the safe one.
+        false
     }
 
     /// March one ray by quarter-voxel steps: `true` if it leaves the world, `false` if
@@ -1017,7 +1142,8 @@ pub struct World {
     /// positional bytes: a new knob is not a new state layout.
     #[serde(skip)]
     pub(crate) config: Config,
-    pub(crate) material: Vec<Material>,
+    /// Shared with read copies; only terrain writers detach the grid.
+    pub(crate) material: std::sync::Arc<Vec<Material>>,
     pub(crate) free: Vec<f64>,
     /// **The soil's pore water** (WATER-TABLE (b)): buckets per (column, soil run, layer),
     /// and the saturated zone the water table holds full by rule ([`crate::soil`]). State.
@@ -1115,6 +1241,10 @@ pub struct World {
     /// ([`crate::water::SeepSites`]).
     #[serde(skip)]
     pub(crate) seep_sites: crate::water::SeepSites,
+    /// **A cache, not state:** the rows sealed raised lakes stand in, per column, for the
+    /// terrain version and declarations they were read at ([`crate::raised::Seal`]).
+    #[serde(skip)]
+    pub(crate) raised_seal: crate::raised::Seal,
     /// **A cache, not state:** the solid version and the ring of recent solidity flips
     /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
     /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
@@ -1126,6 +1256,7 @@ pub struct World {
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
 /// `0..=1`) has these bits.
 const SKY_EMPTY: u64 = u64::MAX;
+const SKY_SEGMENT_ROWS: usize = 16;
 
 /// **A cache, not state**: each cell's terrain sky visibility, computed the first time a
 /// reader asks for it and read from then on, until the terrain moves (SPEED-MATURE). The
@@ -1134,13 +1265,35 @@ const SKY_EMPTY: u64 = u64::MAX;
 /// (once, under a lock) before any is read. Shared by every reader of the world through
 /// its views — the plants' light and gates, the animals' `Light` receptor, the vines —
 /// lock-free: a slot is one atomic word, and two readers racing to fill it store the same
-/// value. Allocated on first use; a clone or a decoded world starts empty.
+/// value. A directory is allocated on first use; each 16-row column segment is
+/// allocated only when queried. A clone or a decoded world starts empty.
 pub(crate) struct SkyMemo {
     /// Runtime identity for terrain-derived caches held by readers of this world.
     id: u64,
+    data: std::sync::Arc<SkyMemoData>,
+}
+
+struct SkyMemoData {
     version: std::sync::atomic::AtomicU64,
-    slots: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>>,
+    slots: std::sync::OnceLock<SkyPages>,
     reset: std::sync::Mutex<()>,
+}
+
+/// A directory of column segments. Only queried segments own atomic values.
+struct SkyPages {
+    plane: usize,
+    cells: usize,
+    /// The topology the slots were filled under (WRAP-CORE): a ring's sky is never read on a
+    /// torus of the same shape.
+    wrap_z: bool,
+    segments: Box<[std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64; SKY_SEGMENT_ROWS]>>]>,
+}
+
+impl SkyPages {
+    fn address(&self, i: usize) -> (usize, usize) {
+        let (col, y) = (i % self.plane, i / self.plane);
+        ((y / SKY_SEGMENT_ROWS) * self.plane + col, y % SKY_SEGMENT_ROWS)
+    }
 }
 
 impl Default for SkyMemo {
@@ -1149,9 +1302,11 @@ impl Default for SkyMemo {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         SkyMemo {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            version: std::sync::atomic::AtomicU64::new(u64::MAX),
-            slots: std::sync::OnceLock::new(),
-            reset: std::sync::Mutex::new(()),
+            data: std::sync::Arc::new(SkyMemoData {
+                version: std::sync::atomic::AtomicU64::new(u64::MAX),
+                slots: std::sync::OnceLock::new(),
+                reset: std::sync::Mutex::new(()),
+            }),
         }
     }
 }
@@ -1181,14 +1336,67 @@ impl SkyMemo {
         self.id
     }
 
+    /// Share only after the lend has synchronized terrain. Keep the read world's
+    /// runtime identity: its external terrain caches still belong to that world.
+    pub(crate) fn share_from(&mut self, live: &Self) {
+        self.data = live.data.clone();
+    }
+
+    fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
+        self.data.slot(version, config, i)
+    }
+
+    pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
+        // A read copy may still query the previous terrain concurrently. Detach before
+        // any invalidation, including a version mismatch that will clear lazily.
+        std::sync::Arc::make_mut(&mut self.data).follow(config, old, new, edits);
+    }
+}
+
+impl Clone for SkyMemoData {
+    fn clone(&self) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Snapshot the version and slots together: the other reader may still be
+        // performing its first lazy reset after the previous terrain edit.
+        let _held = self.reset.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slots = std::sync::OnceLock::new();
+        if let Some(old) = self.slots.get() {
+            let segments = old.segments.iter().map(|segment| {
+                let copy = std::sync::OnceLock::new();
+                if let Some(values) = segment.get() {
+                    let _ = copy.set(Box::new(std::array::from_fn(|i| AtomicU64::new(values[i].load(Ordering::Relaxed)))));
+                }
+                copy
+            }).collect();
+            let _ = slots.set(SkyPages { plane: old.plane, cells: old.cells, wrap_z: old.wrap_z, segments });
+        }
+        Self {
+            version: AtomicU64::new(self.version.load(Ordering::Acquire)),
+            slots,
+            reset: std::sync::Mutex::new(()),
+        }
+    }
+}
+
+impl SkyMemoData {
     /// Cell `i`'s slot for terrain `version` in a world of `cells`, emptied first if the
     /// slots were filled at another version.
-    fn slot(&self, version: u64, cells: usize, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
+    fn slot(&self, version: u64, config: &Config, i: usize) -> Option<&std::sync::atomic::AtomicU64> {
         use std::sync::atomic::{AtomicU64, Ordering};
-        let slots = self
-            .slots
-            .get_or_init(|| (0..cells).map(|_| AtomicU64::new(SKY_EMPTY)).collect());
-        if slots.len() != cells || i >= cells {
+        let cells = config.cells();
+        if i >= cells {
+            return None;
+        }
+        let plane = config.width as usize * config.depth as usize;
+        let wrap_z = config.topology.wraps_z();
+        let slots = self.slots.get_or_init(|| SkyPages {
+            plane,
+            cells,
+            wrap_z,
+            segments: (0..plane * (config.height as usize).div_ceil(SKY_SEGMENT_ROWS))
+                .map(|_| std::sync::OnceLock::new()).collect(),
+        });
+        if slots.cells != cells || slots.plane != plane || slots.wrap_z != wrap_z {
             return None;
         }
         if self.version.load(Ordering::Acquire) != version {
@@ -1198,13 +1406,19 @@ impl SkyMemo {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.version.load(Ordering::Acquire) != version {
                 crate::voxel_reader!(SkyMemo, whole);
-                for s in slots.iter() {
-                    s.store(SKY_EMPTY, Ordering::Relaxed);
+                for values in slots.segments.iter().filter_map(|segment| segment.get()) {
+                    for s in values.iter() {
+                        s.store(SKY_EMPTY, Ordering::Relaxed);
+                    }
                 }
                 self.version.store(version, Ordering::Release);
             }
         }
-        Some(&slots[i])
+        let (segment, row) = slots.address(i);
+        let values = slots.segments[segment].get_or_init(|| {
+            Box::new(std::array::from_fn(|_| AtomicU64::new(SKY_EMPTY)))
+        });
+        Some(&values[row])
     }
 }
 
@@ -1213,19 +1427,18 @@ impl SkyMemo {
 /// global clear does.
 const SKY_LOCAL_SHARE: usize = 4;
 
-impl SkyMemo {
+impl SkyMemoData {
     /// **Bring the memo from terrain version `old` to `new` locally** (TERRAIN-EDITS): empty
     /// only the slots of the edits' sky cone ([`crate::edit_log::SkyCone`]) and keep every
     /// other. A memo not filled at `old` is left to its global clear on the next read, and so
     /// is a cone over a [`SKY_LOCAL_SHARE`]th of the world: an edit near the top of a tall
     /// open column, whose cone spreads over most of the ground below.
     pub(crate) fn follow(&mut self, config: &Config, old: u64, new: u64, edits: &[crate::edit_log::Edit]) {
-        use std::sync::atomic::AtomicU64;
         let n = config.cells();
         let Some(slots) = self.slots.get_mut() else {
             return;
         };
-        if *self.version.get_mut() != old || slots.len() != n {
+        if *self.version.get_mut() != old || slots.cells != n || slots.wrap_z != config.topology.wraps_z() {
             return;
         }
         #[cfg(feature = "profile")]
@@ -1237,8 +1450,12 @@ impl SkyMemo {
         if cone.volume() * SKY_LOCAL_SHARE > n {
             return;
         }
-        let slots: &mut [AtomicU64] = slots;
-        cone.for_each(|x, y, z| *slots[config.index(i64::from(x), y, z)].get_mut() = SKY_EMPTY);
+        cone.for_each(|x, y, z| {
+            let (segment, row) = slots.address(config.index(i64::from(x), y, z));
+            if let Some(values) = slots.segments[segment].get_mut() {
+                *values[row].get_mut() = SKY_EMPTY;
+            }
+        });
         *self.version.get_mut() = new;
     }
 }
@@ -1263,6 +1480,11 @@ fn one_tick() -> u32 {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SolidColumns {
     pub(crate) bits: Vec<u128>,
+    /// DOOR-ROUTE: the same bits by [`Material::blocks`]`(true)` — each door cleared — for a
+    /// reader that passes doors ([`VoxelView::doors_open`]). **Empty until the world holds a
+    /// door** (then `bits` stands for it), so a door-free world keeps no second copy and pays
+    /// one comparison per material write.
+    pub(crate) open: Vec<u128>,
 }
 
 /// A cache compares equal to anything: `material`, which `World`'s equality compares,
@@ -1277,18 +1499,37 @@ impl SolidColumns {
     /// Rebuild from `material` whole.
     fn rebuild(&mut self, config: &Config, material: &[Material]) {
         self.bits.clear();
+        self.open.clear();
         if config.height > SOLID_MASK_ROWS {
             return;
         }
         let plane = config.width as usize * config.depth as usize;
         self.bits.resize(plane, 0);
+        let mut doors = false;
         for (y, row) in material.chunks_exact(plane).enumerate() {
             for (col, m) in row.iter().enumerate() {
                 if m.is_solid() {
                     self.bits[col] |= 1u128 << y;
                 }
+                doors |= *m == Material::Door;
             }
         }
+        if doors {
+            self.open = self.bits.clone();
+            for (y, row) in material.chunks_exact(plane).enumerate() {
+                for (col, m) in row.iter().enumerate() {
+                    if *m == Material::Door {
+                        self.open[col] &= !(1u128 << y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// This cache made a copy of `other`'s (a lent copy following its live world).
+    pub(crate) fn copy_from(&mut self, other: &SolidColumns) {
+        self.bits.clone_from(&other.bits);
+        self.open.clone_from(&other.open);
     }
 
     /// Record one cell's new material: `i` is its `Config::index`. Nothing to do while
@@ -1304,6 +1545,18 @@ impl SolidColumns {
             self.bits[col] |= bit;
         } else {
             self.bits[col] &= !bit;
+        }
+        // DOOR-ROUTE: the door-open bits, from the first door on (until then they are `bits`).
+        if self.open.is_empty() {
+            if material != Material::Door {
+                return;
+            }
+            self.open = self.bits.clone();
+        }
+        if material.blocks(true) {
+            self.open[col] |= bit;
+        } else {
+            self.open[col] &= !bit;
         }
     }
 }
@@ -1451,17 +1704,36 @@ impl World {
     /// its stream, halls and grove sites), for a seed gate that asks for them. `None`
     /// for the other generators.
     pub fn new_reporting(config: Config) -> (World, Option<crate::terrarium::Report>) {
-        config.validate().expect("World::new needs a valid Config");
-        // A staged landscape states the weather that keeps its inventory moving, and it
-        // states it before anything is built, so the config the world runs on — and the
-        // config its snapshot carries — is the one the recipe asked for.
-        let mut config = config;
-        if let Some(water) = config.landform.water().copied() {
-            water.cycle_into(&mut config);
-        }
+        Self::build_terrain(config, true).expect("World::new needs a valid terrain config")
+    }
+
+    /// Generate terrain with every water store empty. Weather, soil buckets and
+    /// active sets are ready, but neither initial stores nor hydration are applied.
+    pub fn dry(config: Config) -> anyhow::Result<World> {
+        Ok(Self::build_terrain(config, false)?.0)
+    }
+
+    /// Install an authoritative material grid in world order `(y * depth + z) * width + x`.
+    /// Does not run a generator, charge stores, or hydrate the terrain.
+    pub fn from_terrain(config: Config, materials: Vec<Material>) -> anyhow::Result<World> {
+        config.validate()?;
+        anyhow::ensure!(
+            materials.len() == config.cells(),
+            "terrain material count does not match dimensions"
+        );
+        let mut world = Self::allocate_terrain(config, materials);
+        world.soil = crate::soil::Soil::build(&world.config, &world.material);
+        crate::raised::validate_declarations(&mut world)?;
+        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        world.rebuild_active_sets();
+        Ok(world)
+    }
+
+    pub(crate) fn allocate_terrain(config: Config, material: Vec<Material>) -> World {
         let n = config.cells();
-        let mut world = World {
-            material: vec![Material::Air; n],
+        World {
+            // Planned terrain owns its single dense material allocation.
+            material: std::sync::Arc::new(material),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
@@ -1487,38 +1759,126 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
+        }
+    }
+
+    fn build_terrain(
+        config: Config,
+        charge: bool,
+    ) -> anyhow::Result<(World, Option<crate::terrarium::Report>)> {
+        let _profile = crate::profile::founding::span("world_new");
+        let mut stage = crate::profile::founding::span("allocate");
+        config.validate()?;
+        // A staged landscape states the weather that keeps its inventory moving, and it
+        // states it before anything is built, so the config the world runs on — and the
+        // config its snapshot carries — is the one the recipe asked for.
+        let mut config = config;
+        if let Some(water) = config.landform.water().copied() {
+            water.cycle_into(&mut config);
+        }
+        let n = config.cells();
+        let materials = if matches!(config.landform, crate::Landform::Planned(_)) {
+            Vec::new()
+        } else {
+            vec![Material::Air; n]
         };
+        let mut world = Self::allocate_terrain(config, materials);
+        stage.next("landform");
         let report = crate::generate::landform(&mut world);
+        stage.next("soil_build");
         // The soil buckets of the terrain the generator built, every layer empty.
         world.soil = crate::soil::Soil::build(&world.config, &world.material);
-        world.aquifer_m3 = world
+        drop(stage);
+        if charge {
+            world.charge_stores_and_hydrate()?;
+        } else {
+            crate::raised::validate_declarations(&mut world)?;
+        }
+        world.found_stores();
+        Ok((world, report))
+    }
+
+    /// **Stage W's first step on dry terrain** (map editor plan §2): charge the aquifer and
+    /// the atmosphere from the config, then `hydrate` the recipe's inventory into the
+    /// geometry (which fills the declared raised lakes itself), and found the books, the
+    /// weather and the active sets on the result. Exactly what [`World::new_reporting`]
+    /// does after its generator: a generated world **is** [`World::dry`] followed by this.
+    ///
+    /// Refuses a world that holds any water, by name: `hydrate` is not idempotent (it adds
+    /// to the aquifer), so a second call would double the inventory.
+    pub fn charge_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let held = self.view().total_water_m3();
+        anyhow::ensure!(
+            held == 0.0,
+            "charge_and_hydrate needs dry terrain, and this world holds {held:.6} m³ of water"
+        );
+        self.charge_stores_and_hydrate()?;
+        self.found_stores();
+        Ok(())
+    }
+
+    /// Charge and hydrate a world whose stores are all empty, leaving its books unfounded.
+    fn charge_stores_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let _stage = crate::profile::founding::span("hydrate");
+        self.aquifer_m3 = self
             .config
-            .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
-        world.atmosphere_m3 = if world.config.closed_water_budget {
-            world.config.initial_atmosphere_m3
+            .aquifer_volume_for_head(self.config.initial_aquifer_head_m);
+        self.atmosphere_m3 = if self.config.closed_water_budget {
+            self.config.initial_atmosphere_m3
         } else {
             0.0
         };
+        crate::raised::validate_declarations(self)?;
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
         // `hydrate` books what it adds, because it is safe to call on a world that already
-        // holds water. This world does not: it has just been generated, so the inventory
-        // **is** what it began with, and the booking is dropped in favour of recording it
-        // as the initial stores below.
-        if let Some(water) = world.config.landform.water().copied() {
-            crate::hydrate::hydrate(&mut world, &water);
-            world.ledger = Ledger::default();
+        // holds water. This world does not: it was dry, so the inventory **is** what it
+        // began with, and the booking is dropped in favour of recording it as the initial
+        // stores ([`World::found_stores`]).
+        if let Some(water) = self.config.landform.water().copied() {
+            crate::hydrate::hydrate(self, &water);
+            crate::raised::validate_declarations(self)?;
+            self.ledger = Ledger::default();
         }
-        world.ledger.initial_stored = world.view().stored_m3();
-        world.ledger.initial_atmosphere = world.atmosphere_m3;
-        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        Ok(())
+    }
+
+    /// Record the stores as the world's initial ones, and build its weather and active sets.
+    fn found_stores(&mut self) {
+        let mut stage = crate::profile::founding::span("ledger_and_weather");
+        self.ledger.initial_stored = self.view().stored_m3();
+        self.ledger.initial_atmosphere = self.atmosphere_m3;
+        self.weather = crate::weather::Weather::fresh(&self.config, 0, None);
         // The active sets are built here rather than lazily so that a world is never in a
         // state where its cache disagrees with its arrays.
-        world.rebuild_active_sets();
-        (world, report)
+        stage.next("rebuild_active_sets");
+        self.rebuild_active_sets();
+    }
+
+    /// A digest of where this world's water stands: free water per cell, the soil's pore
+    /// water, the aquifer, reservoir, atmosphere and cloud stores, the outlet's state and
+    /// the terrain version. Equal digests mean the same water on the same terrain; what a
+    /// prepared-water revision is keyed by (map editor plan §2). One pass over the arrays.
+    pub fn water_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.config.width, self.config.height, self.config.depth).hash(&mut h);
+        self.terrain_version.hash(&mut h);
+        self.outlet_open.hash(&mut h);
+        for v in [self.aquifer_m3, self.reservoir_m3, self.atmosphere_m3, self.cloud_m3] {
+            v.to_bits().hash(&mut h);
+        }
+        for (i, f) in self.free.iter().enumerate() {
+            if *f != 0.0 {
+                (i, f.to_bits()).hash(&mut h);
+            }
+        }
+        self.soil.hash_water(&mut h);
+        h.finish()
     }
 
     /// An all-air world over one bedrock floor row: the fixture builder for tests and
@@ -1562,8 +1922,9 @@ impl World {
             water_scratch: crate::water::ExchangeScratch::default(),
             water_sleep: crate::water::SleepCache::default(),
             seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
-            material,
+            material: std::sync::Arc::new(material),
             config,
         };
         world.aquifer_m3 = world
@@ -1577,6 +1938,8 @@ impl World {
         world.ledger.initial_stored = world.view().stored_m3();
         world.ledger.initial_atmosphere = world.atmosphere_m3;
         world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        crate::raised::validate_declarations(&mut world)
+            .expect("World::empty needs valid raised lakes on its bedrock floor");
         world.rebuild_active_sets();
         world
     }
@@ -1638,6 +2001,21 @@ impl World {
         self.outlet_open
     }
 
+    /// **Declare a raised lake** (RAISED-LAKES, [`crate::raised`]): a lake standing above the
+    /// water table at its own level, which the founding fills ([`crate::hydrate::hydrate`]) and
+    /// the live world keeps (its bed sealed, if asked; its own feed, if any). A generator calls
+    /// it once its terrain is installed and before the world is hydrated, as it names its
+    /// spring and its lake's datum. The declared level is cut to the bowl's spill and stored
+    /// so; what the lake covers now is returned. Refused for a cell outside the world or in
+    /// rock, a level at or under the bowl's floor, a lake that would outgrow four layers of the
+    /// world (low ground with no spill under its level, not a raised lake), a floor below
+    /// the shared water table, or a negative or nonfinite feed.
+    pub fn declare_raised_lake(&mut self, lake: crate::raised::RaisedLake) -> anyhow::Result<crate::raised::Extent> {
+        let e = crate::raised::checked_extent(self, &lake)?;
+        self.config.raised_lakes.push(crate::raised::RaisedLake { level_y: e.level_y, ..lake });
+        Ok(e)
+    }
+
     /// The cell the aquifer discharges into, if the world has one.
     /// The lake's floor drain: the cells on its floor, empty if the world has none.
     pub fn lake_drain(&self) -> &[(u32, u32, u32)] {
@@ -1692,6 +2070,8 @@ impl World {
             spring: self.spring_cell,
             weather: crate::weather::view(self),
             solid: &self.solid.bits,
+            open: &self.solid.open,
+            passes_doors: false,
             wet: (!self.wet.needs_rebuild(self.free.len())).then_some(&self.wet),
             sky_memo: Some(&self.sky_memo),
             solid_log: Some(&self.solid_log),
@@ -1804,10 +2184,16 @@ impl World {
         self.water_sleep.state.stats
     }
 
-    /// Whether water column `(x, z)` slept at its last check (SLEEPING-WATER): its water
-    /// stands still and the exchange skips it. A diagnostic (WATER-PILE's depth readout).
-    pub fn water_column_asleep(&self, x: u32, z: u32) -> bool {
-        self.water_sleep.state.is_asleep(z as usize * self.config.width as usize + x as usize)
+    /// The virtual pipes' face discharges, m²/s (PIPES): per column, across its face to the
+    /// `+x` neighbour and to the `+z` one, and each column's sky-open floor row (`height`:
+    /// none). Empty before the first exchange. A diagnostic for probes.
+    pub fn pipe_faces(&self) -> (&[f64], &[f64], &[u32]) {
+        (&self.pipe_flow.x, &self.pipe_flow.z, &self.void_runs.sky_floor)
+    }
+
+    /// Whether column `col`'s water is asleep (SLEEPING-WATER). A diagnostic.
+    pub fn water_column_asleep(&self, col: usize) -> bool {
+        self.water_sleep.state.is_asleep(col)
     }
 
     /// A hash of the terrain alone: every cell's material, in index order, with the
@@ -1817,7 +2203,7 @@ impl World {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
         (self.config.width, self.config.height, self.config.depth).hash(&mut h);
-        for m in &self.material {
+        for m in self.material.iter() {
             (*m as u8).hash(&mut h);
         }
         h.finish()
@@ -1919,6 +2305,13 @@ impl World {
     /// the world's own terrain caches brought along locally (the sky memo's cone, the void
     /// runs' columns). A batch that changes nothing moves no version.
     pub fn apply_batch(&mut self, edits: &[CellEdit]) -> Committed {
+        self.apply_batch_logged(edits).0
+    }
+
+    /// [`World::apply_batch`], with the cells it committed: each changed cell once, its
+    /// material before the batch's first write and after its last, in cell order (map editor
+    /// checkpoint 3: a brush step's undo record and the life it touched).
+    pub fn apply_batch_logged(&mut self, edits: &[CellEdit]) -> (Committed, Vec<crate::CellChange>) {
         crate::voxel_reader!(Apply);
         let mut touched: Vec<(u32, Material)> = Vec::with_capacity(edits.len());
         for e in edits {
@@ -1937,7 +2330,8 @@ impl World {
             .filter(|&(i, was)| self.material[i as usize] != was)
             .map(|(cell, was)| crate::edit_log::Edit { cell, was, now: self.material[cell as usize], version: 0 })
             .collect();
-        self.commit_terrain(&mut log)
+        let changes = log.iter().map(|e| crate::CellChange { cell: e.cell, was: e.was, now: e.now }).collect();
+        (self.commit_terrain(&mut log), changes)
     }
 
     /// Commit `edits` (each cell once, already written into `material`) as one batch of the
@@ -2337,3 +2731,74 @@ mod default_threads_tests {
 #[cfg(test)]
 #[path = "world_record_tests.rs"]
 mod record_tests;
+
+#[cfg(test)]
+#[path = "wet_stroke_tests.rs"]
+mod wet_stroke_tests;
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for World {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        self.material.heap_bytes(r, &child(p, "material"));
+        r.vec(&child(p, "free"), &self.free);
+        r.vec(&child(p, "lake_drain"), &self.lake_drain);
+        self.soil.heap_bytes(r, &child(p, "soil"));
+        self.pipe_flow.heap_bytes(r, &child(p, "pipe_flow"));
+        self.wet.heap_bytes(r, &child(p, "wet"));
+        self.void_runs.heap_bytes(r, &child(p, "void_runs"));
+        self.solid.heap_bytes(r, &child(p, "solid"));
+        self.sky_memo.heap_bytes(r, &child(p, "sky_memo"));
+        self.water_scratch.heap_bytes(r, &child(p, "water_scratch"));
+        self.water_sleep.heap_bytes(r, &child(p, "water_sleep"));
+        self.seep_sites.heap_bytes(r, &child(p, "seep_sites"));
+        self.solid_log.heap_bytes(r, &child(p, "solid_log"));
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for VoidRuns {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "offset"), &self.offset);
+        r.vec(&child(p, "runs"), &self.runs);
+        r.vec(&child(p, "mask"), &self.mask);
+        r.vec(&child(p, "soil"), &self.soil);
+        r.vec(&child(p, "sky_floor"), &self.sky_floor);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SolidColumns {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        r.vec(&child(p, "bits"), &self.bits);
+    }
+}
+
+/// Retained allocation capacities; observation only.
+impl crate::memory::HeapBytes for SkyMemo {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        self.data.heap_bytes(r, p);
+    }
+}
+
+impl crate::memory::HeapBytes for SkyMemoData {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        self.slots.heap_bytes(r, &child(p, "slots"));
+    }
+}
+
+impl crate::memory::HeapBytes for SkyPages {
+    fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
+        use crate::memory::child;
+        let directory = child(p, "directory");
+        let bytes = std::mem::size_of_val(&*self.segments);
+        r.record(&directory, bytes, bytes);
+        r.span(&directory, self.segments.as_ptr(), bytes);
+        for segment in self.segments.iter() {
+            segment.heap_bytes(r, &child(p, "values"));
+        }
+    }
+}

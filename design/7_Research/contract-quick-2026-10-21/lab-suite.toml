@@ -1,0 +1,8 @@
+kind = "cargo-test"
+name = "contract-suite"
+repo = "/home/wrysk/wryskware/cubarium/.claude/worktrees/contract"
+commit = "920f9b3484228a38ac3e700f48246f4ff28ac5f4"
+command = ["cargo", "nextest", "run", "-p", "cubarium-voxel-colony", "-p", "cubarium-voxel-sim", "-p", "cubarium-voxel-fauna", "--no-fail-fast"]
+profile = "debug"
+est_h = 0.4
+timeout_h = 1.5
