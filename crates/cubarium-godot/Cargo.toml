@@ -6,7 +6,7 @@ rust-version.workspace = true
 description = "The Godot extension: one class, `CubariumSession`, over cubarium-session. Thin and data-driven: a new species or a new stat needs no change here."
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 cubarium-session = { workspace = true }

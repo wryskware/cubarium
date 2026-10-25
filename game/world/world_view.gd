@@ -201,8 +201,12 @@ var settled := false
 ## How a candidate shown here is lit: "refined" or "fast" (a renderer option a lighting
 ## setting can switch; read when the view starts drawing).
 var still_lighting := "refined"
-## Milliseconds spent turning frames into the texture (create + upload), cumulative.
+## Milliseconds spent taking frames into Godot's `PackedByteArray`, cumulative.
+var take_ms := 0.0
+## Milliseconds spent turning frames into the texture (create/set_data + upload), cumulative.
 var upload_ms := 0.0
+## S1 BRIDGE-REUSE: reuse one `Image` via `set_data` (`false` in A/B base arm uses `create_from_data`).
+var reuse_image := true
 ## The free camera's falling-water look ([constant STREAM_KEY]).
 var free_stream := FREE_STREAM_DEFAULT
 
@@ -536,19 +540,23 @@ func _begin() -> void:
 
 
 func _take_frame() -> void:
+	var asked := Time.get_ticks_usec()
 	var f = renderer.take_frame()
 	if f == null:
 		return
 	var at := Time.get_ticks_usec()
+	take_ms += (at - asked) / 1000.0
 	var w := int(f["width"])
 	var h := int(f["height"])
-	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
-	if _texture == null or Vector2i(w, h) != raster_size:
-		_texture = ImageTexture.create_from_image(img)
+	if _image == null or not reuse_image:
+		_image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
 	else:
-		_texture.update(img)
+		_image.set_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+	if _texture == null or Vector2i(w, h) != raster_size:
+		_texture = ImageTexture.create_from_image(_image)
+	else:
+		_texture.update(_image)
 	upload_ms += (Time.get_ticks_usec() - at) / 1000.0
-	_image = img
 	var fresh := int(f["generation"]) != frame_generation or baseline_size == Vector2i.ZERO
 	raster_size = Vector2i(w, h)
 	baseline_size = Vector2i(int(f.get("ring_width", w)), int(f.get("full_height", h)))
