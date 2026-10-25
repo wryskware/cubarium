@@ -2291,6 +2291,13 @@ impl MeshCore {
         }
         // WATER-FAR: the floors' entries afresh (the extra pass lends them with the water on).
         encoder.clear_buffer(&g.jobs.floors, 0, Some(16));
+        // WATER-EXTRA-2: every pixel's entry too, so the water never reads one an earlier frame
+        // wrote. The extra pass below writes an entry for each pixel it runs for, but a list
+        // past the device's workgroups a dimension (wgpu's indirect validation: 65,535 x 64
+        // pixels, a 4K far view) runs none of it; the entries then left over pointed into the
+        // floors an earlier view laid out in its threads' atomic order, so the water took
+        // another pixel's floor colour, a different one each run.
+        encoder.clear_buffer(&g.jobs.floor_at, 0, None);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh extra"),

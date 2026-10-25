@@ -1659,6 +1659,15 @@ impl RenderCore {
         self.water_far = (self.water_far & !8) | (u32::from(on) << 3);
     }
 
+    /// WATER-EXTRA, timing probes only (all off by default; on, the water's listed pixels are
+    /// drawn wrong): the water's extra pass returns at once (`empty`), skips its mirror rays
+    /// (`no_mirror`) or shades no floor texel in full (`no_floor`), so timings apportion its
+    /// time. From the next frame.
+    #[doc(hidden)]
+    pub fn set_water_extra_probe(&mut self, empty: bool, no_mirror: bool, no_floor: bool) {
+        self.water_far = (self.water_far & !0x70) | (u32::from(empty) << 4) | (u32::from(no_mirror) << 5) | (u32::from(no_floor) << 6);
+    }
+
     /// WATER-FAR: draw the water's chunks only on the laps where they are in view (on, the
     /// default), or every chunk on every lap in view (off, as before). The same picture.
     pub fn set_cull_water_chunks(&mut self, on: bool) {

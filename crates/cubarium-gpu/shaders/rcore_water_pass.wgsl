@@ -247,7 +247,7 @@ struct MwCount {
     pad0: u32,
     pad1: u32,
     pad2: u32,
-    n: array<atomic<u32>, 40>,
+    n: array<atomic<u32>, 48>,
 }
 @group(2) @binding(36) var<storage, read_write> mwCount: MwCount;
 const MW_N_PX = 0u;            // shade: pixels with water samples
@@ -290,7 +290,11 @@ const MW_N_X_TLAS_MARCH = 36u;
 const MW_N_UNITS_MAX = 37u;    // shade: the most units any thread took
 const MW_N_FLOOR_WANT = 38u;   // the samples the mesh's listed pixels under water wanted lent
 const MW_N_FLOOR_ROOM = 39u;   // and the room for them
-const MW_N_SLOTS = 40u;
+const MW_N_SLOTS = 40u;        // the shade's (its workgroup's `wgCount`)
+// WATER-EXTRA (2026-10-25): the extra pass's per-thread cell steps (walks' and marches'):
+// the most any thread took, and how many threads took < 32, < 128, < 512 and more.
+const MW_N_X_STEPS_MAX = 40u;
+const MW_N_X_STEPS_H0 = 41u;
 var<workgroup> wgCount: array<atomic<u32>, 40>;
 
 fn mwTally(i: u32, k: u32) {
@@ -559,6 +563,13 @@ const MW_OWN_TERMS = 4u;
 // the mesh's far-zoom cap borrowed for a texel (as the dry terrain beside shows it) rather
 // than listing the pixel for the extra pass, which shades that texel in full.
 const MW_BORROWED_FLOORS = 8u;
+// WATER-EXTRA (2026-10-25), timing probes only (`RenderCore::set_water_extra_probe`, off by
+// default; on, the picture is wrong where they act): the extra pass returns at once (bit 4),
+// skips its mirror rays (bit 5) or its floor texels' full shades (bit 6), so a timing apportions
+// its time.
+const MW_X_EMPTY = 16u;
+const MW_X_NO_MIRROR = 32u;
+const MW_X_NO_FLOOR = 64u;
 
 // The mesh's floor entry of pixel `p` (+1; 0 none), which the mesh wrote this frame where it
 // listed the pixel (`listed`: its samples met more than one texel).
@@ -1409,6 +1420,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= refineList.args.w) { return; }
     let packed = refineList.px[gid.x];
     let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    if ((cam.opts2.w & MW_X_EMPTY) != 0u) { return; }
     var xWalks = 0u;           // WATER-FAR: the counters' tallies
     var xTraces = 0u;
     var xFloors = 0u;
@@ -1574,7 +1586,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 }
                             }
                         }
-                        if (!found) {
+                        if (!found && (cam.opts2.w & MW_X_NO_FLOOR) == 0u) {
                             xFloors += 1u;
                             let th = msDecode(textureLoad(visTex, p, tFirst[i]));
                             let f = rcFrame(th.c, th.n, th.p);
@@ -1587,7 +1599,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                     a = 1.0;
                 }
             }
-            if (tr.f > 0.0) {
+            if (tr.f > 0.0 && (cam.opts2.w & MW_X_NO_MIRROR) == 0u) {
                 xTraces += 1u;
                 let m = mwMirror(tr, mwSampleDir(p, s, n), keys, c0, c1);
                 tr.refl = m.rgb;
@@ -1622,6 +1634,9 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
         mwTally(MW_N_X_SUNS, RC_WSUNS + RC_SUNS);
         mwTally(MW_N_X_TLAS, RC_TLAS);
         mwTally(MW_N_X_TLAS_MARCH, RC_TLAS_MARCH);
+        let steps = RC_WSTEPS + RC_STEPS;
+        atomicMax(&mwCount.n[MW_N_X_STEPS_MAX], steps);
+        mwTally(MW_N_X_STEPS_H0 + select(select(select(3u, 2u, steps < 512u), 1u, steps < 128u), 0u, steps < 32u), 1u);
     }
     let nf = f32(n);
     let nDry = f32(n - nWet);

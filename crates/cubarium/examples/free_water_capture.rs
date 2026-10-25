@@ -20,6 +20,11 @@
 //!   default) and 2 against no cap, mean, p99 and max |a - b| of 255 and the times:
 //!   `OUT/cap.txt`, `OUT/cap/<view>-{off,u1,u2}.png`.
 //!
+//! - `FWC_EXTRA=1` (WATER-EXTRA, a report, after the times): per view, one counted frame's
+//!   reasons pixels went to the water's extra pass and its work a pixel, then the extra pass
+//!   timed with its probes (at once returned, no mirror rays, no full floor shades, neither):
+//!   `OUT/extra.txt`.
+//!
 //! The renderer's own switch (`CUBARIUM_WATER_TILES`) comes from the
 //! environment. Writes `OUT/DONE` last.
 
@@ -274,6 +279,48 @@ fn main() -> Result<()> {
         let (_, t) = steady(&mut core, &sink, &camera.view(size), look, size)?;
         let (q, room) = core.water_quads(sink.renderer_parts().0)?;
         note(format!("time {name} (zoom {:.0}): {}; {q} water quads of {room}", camera.zoom, times(&t)));
+    }
+
+    // WATER-EXTRA: the extra pass's listing reasons, its work a pixel and its time by probe.
+    if std::env::var_os("FWC_EXTRA").is_some() {
+        let mut ex = String::new();
+        for (name, camera) in &views {
+            core.set_sky(SkyLook::for_camera(camera));
+            let view = camera.view(size);
+            {
+                let (gpu, renderer) = sink.renderer_parts();
+                core.set_counting(gpu, true);
+                core.reset_history();
+                core.render(gpu, renderer, &view, look, size)?;
+                let c = core.work_counts(gpu)?;
+                core.set_counting(gpu, false);
+                for line in c.water.extra_report() {
+                    ex.push_str(&format!("{name}: {line}\n"));
+                }
+            }
+            for (arm, probe) in [
+                ("full", (false, false, false)),
+                ("empty", (true, false, false)),
+                ("no-mirror", (false, true, false)),
+                ("no-floor", (false, false, true)),
+                ("no-mirror+floor", (false, true, true)),
+                ("full-again", (false, false, false)),
+            ] {
+                core.set_water_extra_probe(probe.0, probe.1, probe.2);
+                let (_, t) = steady(&mut core, &sink, &view, look, size)?;
+                ex.push_str(&format!(
+                    "{name}: probe {arm}: extra {:.3} ms ({} px), shade {:.3}, water {:.3}, frame {:.3}\n",
+                    t.water_extra,
+                    t.water_listed,
+                    t.water - t.water_raster - t.water_extra,
+                    t.water,
+                    t.frame()
+                ));
+            }
+            core.set_water_extra_probe(false, false, false);
+        }
+        eprint!("{ex}");
+        std::fs::write(out.join("extra.txt"), &ex)?;
     }
 
     // CAP-4K: RC-LOD's cap at one pixel and at two against none.
