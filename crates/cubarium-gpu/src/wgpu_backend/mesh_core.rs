@@ -361,8 +361,22 @@ pub struct ShadeCap {
 }
 
 impl ShadeCap {
+    /// Reference render height (1080p) at which `under_px` and `plants_under_px` are tuned.
+    pub const REF_HEIGHT: u32 = 1080;
+
     /// No cap: every distinct texel shaded (MESH-PRIMARY's picture).
     pub const OFF: Self = Self { texels: 0, under_px: 0.0, any_face: false, plants_under_px: 0.0, classes: false };
+
+    /// CAP-4K: scale `under_px` and `plants_under_px` from 1080p reference pixels to a render
+    /// target `height` pixels tall (`height / 1080`), so 1080p is unchanged and 4K uses 2×.
+    pub fn for_height(self, height: u32) -> Self {
+        let scale = height as f32 / Self::REF_HEIGHT as f32;
+        Self {
+            under_px: self.under_px * scale,
+            plants_under_px: self.plants_under_px * scale,
+            ..self
+        }
+    }
 
     fn immediates(self) -> [f32; 4] {
         [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(u8::from(self.classes))]
@@ -2828,5 +2842,22 @@ mod haze_distance_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shade_cap_scales_from_1080p_reference_height() {
+        let base = ShadeCap::default();
+        assert_eq!(base.for_height(1080), base, "1080p behaviour is unchanged");
+        assert_eq!(base.for_height(1080).under_px, 1.0);
+        assert_eq!(base.for_height(1080).plants_under_px, 0.0);
+        assert!((base.for_height(1440).under_px - 4.0 / 3.0).abs() < 1e-6);
+        assert_eq!(base.for_height(2160).under_px, 2.0);
+        assert_eq!(base.for_height(2160).plants_under_px, 0.0);
+
+        let with_plants = ShadeCap { plants_under_px: 0.75, ..base };
+        assert_eq!(with_plants.for_height(1080), with_plants);
+        assert!((with_plants.for_height(1440).plants_under_px - 1.0).abs() < 1e-6);
+        assert!((with_plants.for_height(2160).plants_under_px - 1.5).abs() < 1e-6);
+        assert_eq!(ShadeCap::OFF.for_height(2160), ShadeCap::OFF);
     }
 }

@@ -4068,6 +4068,8 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
+        shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
+        shade_cap_plants_under_px: cfg.light.shade_cap_plants_under_px.max(0.0),
         ambient_gain: cfg.light.ambient_gain,
         ambient_floor: cfg.light.ambient_floor.clamp(0.0, 1.0),
         light_levels: cfg.light.levels,

@@ -183,6 +183,9 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let mut sim = load_or_found(&cfg, Path::new(&a[2]))?;
     note(format!("world at tick {} ({:.1} s)", sim.world().tick(), t0.elapsed().as_secs_f64()));
+    if cfg.px_per_voxel == cubarium::voxel::PX_AUTO {
+        cfg.px_per_voxel = cubarium::voxel::cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, &cfg.sim.world, size);
+    }
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     // The app's device: ray queries allowed, as the Godot app allows them.
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
@@ -197,7 +200,7 @@ fn main() -> Result<()> {
     let look = cubarium::sink::gpu::voxel::hosted::free_cam::app_look();
     let mut core = {
         let (gpu, renderer) = sink.renderer_parts();
-        note(format!("world {}x{}x{}, picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, size.0, size.1, gpu.name, gpu.ray_queries()));
+        note(format!("world {}x{}x{} (s={}), picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, p.s, size.0, size.1, gpu.name, gpu.ray_queries()));
         let mut core = RenderCore::new(gpu, renderer)?;
         core.sync_meshes(gpu, renderer, sink.cells())?;
         if gpu.ray_queries() {
@@ -330,7 +333,7 @@ fn main() -> Result<()> {
             core.set_sky(SkyLook::for_camera(camera));
             let view = camera.view(size);
             let mut pics = Vec::new();
-            for (arm, cap) in [("off", ShadeCap::OFF), ("u1", ShadeCap::default()), ("u2", ShadeCap { under_px: 2.0, ..ShadeCap::default() })] {
+            for (arm, cap) in [("off", ShadeCap::OFF), ("u1", ShadeCap::default()), ("u2", ShadeCap::default().for_height(size.1))] {
                 core.set_shade_cap(cap);
                 let (rgba, t) = steady(&mut core, &sink, &view, look, size)?;
                 note(format!("cap {name} {arm}: extra {:.3} ms (primary {:.3}), {}", t.extra, t.primary, times(&t)));
@@ -344,7 +347,7 @@ fn main() -> Result<()> {
             let (mean, p99, max) = compare(&pics[2].1, &pics[1].1);
             note(format!("cap {name} u2 vs u1: mean {mean:.3}/255, p99 {p99}, max {max}"));
         }
-        core.set_shade_cap(ShadeCap::default());
+        core.set_shade_cap(ShadeCap::default().for_height(size.1));
     }
     std::fs::write(out.join("times.txt"), &log)?;
     std::fs::write(out.join("DONE"), "free water capture written\n")?;
