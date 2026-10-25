@@ -16,7 +16,8 @@
 //!    a dug soil cell's stock is the cell and its face's parcel; the stock lands in the hands.
 //! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil to the nearest reachable free Dump cell (`Dump`, one cell an op, the rest coming back
 //!    to the hands, after `dump_s` of work at a standing face clear of the cell); with nowhere
-//!    to put it, set down at the last dig cell (`SetDown`, a loose item).
+//!    to put it, carry it back and set down inside the last dig cell (`SetDown`, a loose item).
+//!    If the return is unreachable or stops making route progress, set down at the body instead.
 //!    Loose cells block the designation and pause digging at load_cells × crews; haul clears them.
 //!
 //! A refused op (`Occupied`, `MaterialChanged`, `OutOfReach`, …) counts against the cell; after
@@ -52,6 +53,7 @@ pub const READY: bool = true;
 const DIGGING: u32 = 0;
 const DELIVERING: u32 = 1;
 const SETTING_DOWN: u32 = 2;
+const RETURNING: u32 = 3;
 
 fn mode(job: &Job) -> u32 {
     job.count & 0xff
@@ -295,6 +297,10 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
             Some(Target::Site(c)) => stand_for(f, &me.body, c, Stand::Dig, &|_| false).map(|s| stand_goal(s, v, reach)),
             _ => None,
         },
+        Phase::Deliver if mode(&me.job) == RETURNING => match me.job.target {
+            Some(Target::Site(c)) => stand_for(f, &me.body, c, Stand::Dig, &|_| false).map(|s| stand_goal(s, v, reach)),
+            _ => None,
+        },
         Phase::Deliver => match me.job.dest? {
             Dest::Dump(c) => stand_for(f, &me.body, c, Stand::Fill, &|_| false).map(|s| stand_goal(s, v, reach)),
             d => crate::jobs::haul::dest_goal(f, d),
@@ -309,6 +315,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
     match job.phase {
         Phase::Travel if matches!(job.target, Some(Target::Site(_))) => travel(f, me, body, out),
         Phase::Work => work(f, me, body, out),
+        Phase::Deliver if mode(&job) == RETURNING => set_down(f, body, job, out),
         Phase::Deliver => deliver(f, me, body, out),
         Phase::Await => wait(f, me, body, out),
         _ => decide(f, me, body, job, out),
@@ -396,7 +403,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
     }
 }
 
-/// Choose where the hands' stock goes (module note) and set out, or set it down here.
+/// Choose where the hands' stock goes (module note), or return it to the last dig cell.
 fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>) {
     let Some(held) = me.carry.load.as_ref() else {
         decide(f, me, body, with_mode(job, DIGGING), out);
@@ -411,20 +418,43 @@ fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut 
         None => store_for(f, body, held, me.id).map(Dest::Store),
     };
     let Some(dest) = dest else {
-        set_down(f, job, out);
+        set_down(f, body, job, out);
         return;
     };
     let mut next = job.at(Phase::Deliver, f.tick);
     next.dest = Some(dest);
-    next.target = None;
+    // Keep the last dug cell through delivery so overflow can be carried back.
     next.progress = 0.0;
     let next = with_mode(next, DELIVERING);
     out.push(Out::Job(next));
     deliver(f, &Seat { job: next, ..me.clone() }, body, out);
 }
 
-/// Set the hands' stock down where it stands, and wait on that.
-fn set_down(f: &Frozen<'_>, job: Job, out: &mut Vec<Out>) {
+/// Carry the hands' stock back to the last dig cell, or set it down here if unreachable.
+fn set_down(f: &Frozen<'_>, body: &Animal, mut job: Job, out: &mut Vec<Out>) {
+    if mode(&job) != RETURNING {
+        job = with_mode(Job { dest: None, progress: 0.0, watch: None, ..job.at(Phase::Deliver, f.tick) }, RETURNING);
+    }
+    // Intercept the travel watchdog's deadline: dropping this job would leave loaded hands.
+    let stalled = job.watch.is_some_and(|w| f.tick.saturating_sub(w.since)
+        >= SettlementConfig::ticks(f.knobs.travel_progress_s, TICK_HZ).max(1));
+    let arrival = if !stalled && let Some(Target::Site(c)) = job.target {
+        stand_for(f, body, c, Stand::Dig, &|_| false).map(|s| {
+            let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
+            crate::jobs::arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Dig(c))
+        })
+    } else { None };
+    match arrival {
+        Some(Travel::Go(a)) => {
+            out.push(Out::Job(job));
+            out.push(Out::Hold(a));
+            return;
+        }
+        Some(Travel::Arrived) => {}
+        // The boundary uses a dig's site target as the loose item's location. Clear it
+        // on failure so the fallback really is at the body, never a remote set-down.
+        Some(Travel::Blocked(_)) | None => job.target = None,
+    }
     out.push(Out::Hold(Actions::REST));
     out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SETTING_DOWN)));
     out.push(Out::Request(Request::SetDown));
@@ -515,7 +545,7 @@ fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
                     out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), DELIVERING)));
                     out.push(Out::Request(Request::StoreIn { store }));
                 }
-                _ => set_down(f, job, out),
+                _ => set_down(f, body, job, out),
             }
         }
         Travel::Go(a) => out.push(Out::Hold(a)),
@@ -579,7 +609,7 @@ fn wait(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             let next = with_refusals(Job { blocked: Some(blocked_of(why)), ..next }, n);
             if n >= f.knobs.dig.refusals_max.max(1) {
                 if me.carry.load.is_some() {
-                    set_down(f, next, out);
+                    set_down(f, body, next, out);
                 } else {
                     out.push(Out::Hold(Actions::REST));
                     out.push(Out::Block(blocked_of(why)));
