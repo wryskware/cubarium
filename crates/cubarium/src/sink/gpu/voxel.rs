@@ -645,6 +645,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         self.prepare_fine(size)?;
         let (core, _) = self.core.as_mut().unwrap();
+        let now = self.presenter_now.unwrap_or_else(Instant::now);
+        core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
     }

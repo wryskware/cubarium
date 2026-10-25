@@ -589,6 +589,7 @@ pub struct RenderCore {
     water_none: bool,
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
+    presentation_clock: screen_water::weather::PresentationClock,
 }
 
 /// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
@@ -1211,6 +1212,7 @@ impl RenderCore {
             water_none: false,
             water_weather: Default::default(),
             water_weather_wind: None,
+            presentation_clock: Default::default(),
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -1921,6 +1923,13 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// Time as viewed, independent of simulation speed and render duration. Live hosts
+    /// pass elapsed wall seconds; captures pass frame index / fps. Repeated or backwards
+    /// time holds weather easing. `None` restores the standalone wall-clock fallback.
+    pub fn set_presentation_seconds(&mut self, seconds: Option<f64>) {
+        self.presentation_clock.seconds = seconds;
+    }
+
     /// Capture-only wind target in dry packet peaks. Rain still uses the renderer's
     /// actual eased falling amount. Never called by the app or the cube.
     pub fn set_water_weather_wind(&mut self, wind: Option<f32>) {
@@ -2384,7 +2393,7 @@ impl RenderCore {
                         let ring = f64::from(focus_x) / f64::from(p.width.max(1));
                         let (wind, rain) = self.water_weather.frame(
                             weather.inputs, &f, ring, self.water_weather_wind,
-                            renderer.look().rings, std::time::Instant::now(),
+                            renderer.look().rings, self.presentation_clock.seconds(),
                         );
                         let mut rows = weather.block(&f, wind, rain);
                         if self.water_weather_wind.is_some() {

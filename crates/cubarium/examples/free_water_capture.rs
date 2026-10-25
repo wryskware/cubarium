@@ -220,6 +220,8 @@ fn main() -> Result<()> {
         let (gpu, renderer) = sink.renderer_parts();
         note(format!("world {}x{}x{} (s={}), picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, p.s, size.0, size.1, gpu.name, gpu.ray_queries()));
         let mut core = RenderCore::new(gpu, renderer)?;
+        // Stills and warm-up redraws hold presentation time; clips drive it per frame.
+        core.set_presentation_seconds(Some(0.0));
         core.sync_meshes(gpu, renderer, sink.cells())?;
         if gpu.ray_queries() {
             let pipes = RtxPipelines::build(gpu, core.mesh_pipelines())?;

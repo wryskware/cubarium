@@ -843,6 +843,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
+        let now = self.presenter_now.unwrap_or(record_at);
+        core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
         // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
         core.cap_plant_supersample(flight.fit.plant_cap());
         // FREE-CAM-OOM: the frame is recorded in a fault scope, closed before anything is
