@@ -273,6 +273,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     figure_track: Option<FigureTrack>,
     fine_config: crate::voxel::FineConfig,
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
+    /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
+    /// retried a frame).
+    fine_unavailable: Option<String>,
     /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
     fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
     /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
@@ -468,6 +471,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }),
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
+            fine_unavailable: None,
             fine_poses: None,
             fine_live: None,
             fine_live_arm: None,
@@ -714,10 +718,27 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Ok(());
         }
         if self.fine_models.is_none() {
-            let mut models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
-                .context("fine models")?;
+            if self.fine_unavailable.is_some() {
+                return Ok(());
+            }
+            let loaded = (|| -> Result<_> {
+                let models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
+                    .context("fine models")?;
+                Ok((models, crate::voxel::fine::load_rig(&self.fine_config, self.fine_voxel_m)?))
+            })();
+            // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
+            // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
+            // they were, said once, rather than failing the frame.
+            let (mut models, rigged) = match loaded {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
+                    self.fine_unavailable = Some(format!("{e:#}"));
+                    return Ok(());
+                }
+            };
             // A rigged frondgrazer (FINE-SKIN-APP) in place of its static model.
-            if let Some((rig, model)) = crate::voxel::fine::load_rig(&self.fine_config, self.fine_voxel_m)? {
+            if let Some((rig, model)) = rigged {
                 let p = self.renderer.params();
                 let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
                 self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
