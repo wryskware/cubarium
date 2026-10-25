@@ -614,6 +614,11 @@ impl VoxelRenderer {
         self.plants.as_ref().map(|p| p.drawn())
     }
 
+    /// The figures the next frame draws ([`Self::set_figures`]).
+    pub fn figure_frame(&self) -> &crate::figures::FigureFrame {
+        &self.figure_frame
+    }
+
     /// The figures the next frame draws (H2's model pass). A change redraws.
     pub fn set_figures(&mut self, frame: crate::figures::FigureFrame) {
         if frame != self.figure_frame {

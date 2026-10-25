@@ -37,6 +37,7 @@ struct FinePush {
     k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones,
                    // the level's first skin record (-1: not skinned), 1: indexed quads
                    // (four vertices a face) or 0: six
+    origin: vec4<i32>, // LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for
 }
 var<immediate> pc: FinePush;
 
@@ -241,7 +242,7 @@ struct FineOut {
 @fragment
 fn rcFineFrag(f: FineV) -> FineOut {
     rcSetup();
-    let px = vec2<i32>(f.position.xy);
+    let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     if (lifeDepth(f.vWorld) > textureLoad(fineOccluder, px, 0).r + life.k.y) { discard; }
     let pe = finePal[f.vInfo.x];
     if (f.vLevel > 0) {

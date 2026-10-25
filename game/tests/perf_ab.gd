@@ -39,6 +39,7 @@ var phase_s := 15.0
 var particles := ""
 var fixed_only := false
 var reuse_image := true
+var layer_b_frequency := false
 var rows: Array = []
 var info := {}
 
@@ -57,6 +58,7 @@ func _initialize() -> void:
 			"--particles": particles = args[i + 1]
 			"--fixed-only": fixed_only = true
 			"--reuse-image": reuse_image = args[i + 1] != "0"
+			"--layer-b-frequency": layer_b_frequency = true
 	if saves_dir == "" or out_path == "":
 		push_error("perf_ab: --saves DIR and --out FILE are required")
 		quit(2)
@@ -124,6 +126,15 @@ func run() -> void:
 	if view.get("handoff_state") != null:
 		info["handoff_state"] = str(view.handoff_state)
 		info["handoff_probe"] = view.renderer.handoff_probe() if view.renderer.has_method("handoff_probe") else {}
+	if layer_b_frequency:
+		view.set_free_camera(true)
+		if not await until(func(): return bool(view.get("frame_free")), 30.0):
+			finish(7)
+			return
+		# Life's opt-in CPU counter discards its first 3 s and samples 60 s.
+		await phase("layer_b_settled_free", 66.0, func(_i): pass)
+		finish(0)
+		return
 
 	# The fixed view: the whole world fitted, then 4x zoomed, still and panning round the ring.
 	await phase("fixed_fit_still", phase_s, func(_i): pass)
