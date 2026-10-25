@@ -713,6 +713,87 @@ mod tests {
         }
     }
 
+    /// A small, deliberately foodless fixture: no stand founders, no count scaling,
+    /// one hand-placed body. No acceptance result depends on a tuned population.
+    fn foodless_fill(founder: Founder) -> (World, WaterPrepared, LayerConfig, Population) {
+        use super::super::intent::{AnimalAt, AnimalEntry, AnimalStage, Mode, PopulationIntent};
+        let cfg = ring(6, WaterPreroll::Direct);
+        let mut layers = layers(&cfg);
+        for species in cubarium_voxel_flora::Species::ALL {
+            layers.flora.species_mut(species).founder_cap = 0;
+        }
+        layers.fauna.founding.reference_land_m2 = 0.0;
+        let mut world = World::dry(cfg).unwrap();
+        let prepared = prepare_water(&mut world, &WaterInputs::default(), &()).unwrap();
+        let y = world.view().surface_y(20, 2).unwrap();
+        let mut intent = PopulationIntent { mode: Mode::Authored, ..PopulationIntent::default() };
+        let id = intent.issue();
+        intent.animals.push(AnimalEntry {
+            id, lineage: founder.name().into(), stage: AnimalStage::Adult,
+            at: AnimalAt::Face([20, y, 2]), heading_rad: 0.0, fullness: None, pack: None,
+        });
+        (world, prepared, layers, Population::Around(Box::new(intent)))
+    }
+
+    #[derive(Default)]
+    struct Attempts(std::cell::Cell<usize>);
+    impl FoundingWatch for Attempts {
+        fn attempt(&self, _: usize, _: usize, _: u64) { self.0.set(self.0.get() + 1); }
+    }
+
+    #[test]
+    fn fill_foodless_fixed_founder_is_an_expectation_without_retry() {
+        let (world, prepared, layers, population) = foodless_fill(Founder::Lanternjaw);
+        let watch = Attempts::default();
+        let TerrainFounding::Founded(f) = place_life_judged(
+            &world, &prepared, &population, &layers, [0; Founder::COUNT], 3, &watch,
+            |s| s.fill_acceptance().accepted,
+        ) else { panic!("a fixed foodless animal must not refuse the fill"); };
+        assert_eq!(watch.0.get(), 1, "retrying cannot move the authored animal");
+        assert!(f.placed.refused.is_empty());
+        assert!(!f.seeded.acceptance.accepted, "the original founding verdict is retained");
+        let rows = &f.seeded.fill_verdict.as_ref().unwrap().expectations;
+        assert_eq!(rows.len(), 1);
+        let Population::Around(intent) = &population else { unreachable!() };
+        assert_eq!(rows[0].subject.as_ref().unwrap().editor_id, Some(intent.animals[0].id));
+        assert_eq!(rows[0].group, crate::found::checks::Group::Expectations);
+    }
+
+    #[test]
+    fn fill_foodless_automatic_founders_still_retry_and_refuse() {
+        // Both a different lineage and the fixed animal's own lineage: a blanket
+        // exemption for an authored lineage would incorrectly accept the second arm.
+        for fixed in [Founder::Lanternjaw, Founder::Browser] {
+            let (world, prepared, layers, population) = foodless_fill(fixed);
+            let watch = Attempts::default();
+            let mut counts = [0; Founder::COUNT];
+            counts[Founder::Browser.index()] = if fixed == Founder::Browser { 2 } else { 1 };
+            let result = place_life_judged(&world, &prepared, &population, &layers, counts, 3, &watch, |s| {
+                assert!(!s.fill_acceptance().accepted, "an unfilled automatic request still fails");
+                s.fill_acceptance().accepted
+            });
+            assert!(matches!(result, TerrainFounding::Refused(_) | TerrainFounding::Rejected(_)));
+            assert_eq!(watch.0.get(), 3, "the automatic placement gets its retries");
+        }
+    }
+
+    #[test]
+    fn automatic_and_world_founding_keep_the_whole_verdict() {
+        let (world, prepared, layers, population) = foodless_fill(Founder::Lanternjaw);
+        let result = place_life(&world, &prepared, &population, &layers, [0; Founder::COUNT], 1, &());
+        assert!(matches!(result, TerrainFounding::Refused(_)), "world founding still judges the fixed body");
+        for wanted in [0, 1] {
+            let mut counts = [0; Founder::COUNT];
+            counts[Founder::Browser.index()] = wanted;
+            let result = place_life_judged(&world, &prepared, &Population::Automatic, &layers, counts, 1, &(), |s| {
+                assert!(s.fill_verdict.is_none());
+                assert_eq!(s.fill_acceptance(), &s.acceptance);
+                s.acceptance.accepted
+            });
+            assert_eq!(matches!(result, TerrainFounding::Founded(_)), wanted == 0);
+        }
+    }
+
     /// A map whose mode is `none` founds its water and places nothing.
     #[test]
     fn a_map_with_mode_none_places_nothing() {
