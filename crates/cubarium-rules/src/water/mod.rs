@@ -411,21 +411,11 @@ pub fn column_heads_words<L: Layout>(
 ) {
     if layout.words() == 1 || wet[1..].iter().all(|&m| m == 0) {
         let f = column_heads(grid, col, wet[0], free, head);
-        if full[0] != f {
-            full[0] = f;
-        }
-        for m in &mut full[1..] {
-            if *m != 0 {
-                *m = 0;
-            }
-        }
+        full[0] = f;
+        full[1..].fill(0);
         return;
     }
-    let mut stack = [0u128; 4];
-    let use_stack = full.len() <= stack.len();
-    if !use_stack {
-        full.fill(0);
-    }
+    full.fill(0);
     let plane = grid.plane();
     let mut rows = mask_rows(wet).peekable();
     while let Some(bottom) = rows.next() {
@@ -437,19 +427,11 @@ pub fn column_heads_words<L: Layout>(
         for y in (bottom..=top).rev() {
             let i = y * plane + col;
             if is_full(free[i]) {
-                let dst = if use_stack { &mut stack[..] } else { &mut *full };
-                dst[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
+                full[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
             } else {
                 surface = y as f64 + free[i];
             }
             head(i, surface);
-        }
-    }
-    if use_stack {
-        for (dst, &src) in full.iter_mut().zip(&stack) {
-            if *dst != src {
-                *dst = src;
-            }
         }
     }
 }
@@ -487,21 +469,11 @@ pub fn confined_words<L: Layout>(grid: Grid, layout: L, void: &[u128], full: &[u
                 m &= !run_bits(y, run);
             }
         }
-        if out[0] != c {
-            out[0] = c;
-        }
-        for m in &mut out[1..] {
-            if *m != 0 {
-                *m = 0;
-            }
-        }
+        out[0] = c;
+        out[1..].fill(0);
         return;
     }
-    let mut stack = [0u128; 4];
-    let use_stack = out.len() <= stack.len();
-    if !use_stack {
-        out.fill(0);
-    }
+    out.fill(0);
     let mut rows = mask_rows(full).peekable();
     while let Some(bottom) = rows.next() {
         let mut top = bottom;
@@ -510,16 +482,8 @@ pub fn confined_words<L: Layout>(grid: Grid, layout: L, void: &[u128], full: &[u
         }
         let r = top + 1;
         if r >= grid.height || !has_row(void, r) {
-            let dst = if use_stack { &mut stack[..] } else { &mut *out };
             for y in bottom..=top {
-                dst[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
-            }
-        }
-    }
-    if use_stack {
-        for (dst, &src) in out.iter_mut().zip(&stack) {
-            if *dst != src {
-                *dst = src;
+                out[y / MASK_ROWS] |= 1u128 << (y % MASK_ROWS);
             }
         }
     }

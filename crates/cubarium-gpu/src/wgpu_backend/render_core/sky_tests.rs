@@ -39,7 +39,7 @@ fn half(bits: u16) -> f32 {
 
 /// The last frame's final colour's alpha (the core's `outputs().colour`), a pixel.
 fn alphas(gpu: &Gpu, core: &RenderCore) -> Vec<f32> {
-    let bytes = read_raw(gpu, &core.targets.as_ref().unwrap().final_.texture, 8);
+    let bytes = read_raw(gpu, &core.targets.as_ref().unwrap().final_colour(core.drew_water).texture, 8);
     bytes.chunks_exact(8).map(|t| half(u16::from_le_bytes([t[6], t[7]]))).collect()
 }
 
