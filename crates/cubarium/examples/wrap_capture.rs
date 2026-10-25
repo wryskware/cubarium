@@ -153,6 +153,17 @@ fn side(name: &'static str, cfg: &VoxelConfig, sim: &Sim, size: (u32, u32), log:
         eprintln!("{line}");
         log.push_str(&line);
         log.push('\n');
+        if let Some(r) = gpu.memory_report() {
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            let (mv, wv) = (r.bytes_of("mesh visibility"), r.bytes_of("water visibility"));
+            let vline = format!(
+                "{name} vram: allocated {:.1} MiB ({} B), mesh visibility {:.1} MiB ({} B), water visibility {:.1} MiB ({} B)",
+                mib(r.allocated), r.allocated, mib(mv), mv, mib(wv), wv
+            );
+            eprintln!("{vline}");
+            log.push_str(&vline);
+            log.push('\n');
+        }
     }
     Ok(Side { name, sink, core, look })
 }

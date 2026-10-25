@@ -196,7 +196,7 @@ fn px_reach_keeps_boxes_a_voxel_of_which_is_still_a_pixel() {
 #[test]
 fn full_zoom_covers_512_and_256_torus_frusta() {
     use super::super::render_core::camera::{PITCH_MIN, ZOOM_MAX};
-    for side in [256.0, 512.0] {
+    for side in [256.0, 512.0, 1024.0] {
         let dims = [side, 128.0, side];
         for x in [0.5, side - 0.5] {
             for z in [0.5, side - 0.5] {
@@ -204,6 +204,41 @@ fn full_zoom_covers_512_and_256_torus_frusta() {
                     for pitch in [PITCH_MIN, 15.0, 35.0, 70.0, 90.0] {
                         let view = CoreCamera::perspective([x, 40.0, z], yaw, pitch, 60.0, ZOOM_MAX).view(SIZE);
                         assert_eq!(laps_2d(&view, dims, true, 0.0), laps_by_edges(&view, dims, "full zoom"), "side {side}, focus {x},{z}, yaw {yaw}, pitch {pitch}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// TORUS-VIS: 64-bit (`[u16; 4]`) sample packing round-trips losslessly across all allowed
+/// torus worlds (`W, D <= 1024`, `H <= 256`, `kx, kz in -TORUS_LAPS..TORUS_LAPS`, `k in 0..6`,
+/// `plane in 0..16`, `at in 0..=0xFFFF`).
+#[test]
+fn torus_visibility_64_bit_packing_round_trips_every_allowed_field() {
+    let span = (2 * TORUS_LAPS) as i32;
+    for &(cx, cy, cz) in &[(0u32, 0u32, 0u32), (1, 1, 1), (511, 127, 511), (512, 128, 512), (1023, 255, 1023)] {
+        for kx in [-TORUS_LAPS, -16, -1, 0, 1, 15, TORUS_LAPS - 1] {
+            for kz in [-TORUS_LAPS, -16, -1, 0, 1, 15, TORUS_LAPS - 1] {
+                let slot = Laps::slot(kx, kz);
+                assert!(slot < 4096);
+                let cell = (cx & 0x3FF) | ((cy & 0xFF) << 10) | ((cz & 0x3FF) << 18) | ((slot >> 8) << 28);
+                let lap_bits = (slot & 0xFF) << 8;
+                for k in 0..6u32 {
+                    for plane in [0u32, 1, 8, 15] {
+                        for at in [0u32, 0x0102, 0x7F80, 0xFFFF] {
+                            let v = [cell & 0xFFFF, cell >> 16, at, 1 | (k << 1) | (plane << 4) | lap_bits];
+                            assert!(v.iter().all(|&x| x <= 0xFFFF), "overflows u16: {v:?}");
+                            let dec_cell = v[0] | (v[1] << 16);
+                            let dec_slot = ((v[3] >> 8) | ((dec_cell >> 28) << 8)) as i32;
+                            assert_eq!((dec_slot % span - TORUS_LAPS, dec_slot / span - TORUS_LAPS), (kx, kz));
+                            assert_eq!(dec_cell & 0x3FF, cx);
+                            assert_eq!((dec_cell >> 10) & 0xFF, cy);
+                            assert_eq!((dec_cell >> 18) & 0x3FF, cz);
+                            assert_eq!((v[3] >> 1) & 7, k);
+                            assert_eq!((v[3] >> 4) & 15, plane);
+                            assert_eq!(v[2], at);
+                        }
                     }
                 }
             }

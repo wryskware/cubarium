@@ -698,6 +698,12 @@ pub struct HostedStats {
     /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
     pub free_faults: u64,
     pub free_fit_step: u32,
+    /// PERF-MEASURE: cumulative `CoreTimes.water_listed` and `water_tiles` over `pass_free_n`
+    /// timed free frames, and the latest fixed-walk step diagnostic sample when
+    /// `CUBARIUM_WALK_DIAG=1`.
+    pub free_water_listed: u64,
+    pub free_water_tiles: u64,
+    pub walk_diag: Option<cubarium_gpu::wgpu_backend::WalkDiagSample>,
     /// FRAME-HANDOFF: frames handed over in a shared slot (the rest were read back).
     pub handoff_frames: u64,
 }
@@ -1523,6 +1529,8 @@ impl Shared {
                     for (acc, ms) in s.passes[25..].iter_mut().zip(water) {
                         *acc += ms;
                     }
+                    s.free_water_listed += u64::from(t.water_listed);
+                    s.free_water_tiles += u64::from(t.water_tiles);
                     s.pass_free_n += 1;
                 }
             }
@@ -2249,6 +2257,11 @@ impl Hosted {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
     }
 
+    /// The camera of the newest free frame handed over (`None` before one).
+    pub fn free_shown_camera(&self) -> Option<CoreCamera> {
+        self.shared.free_shown.lock().ok()?.map(|(c, _)| c)
+    }
+
     /// Where animal `id` is in the free camera's newest frame, picture pixels.
     pub fn free_animal_screen(&self, id: u64) -> Option<(f32, f32)> {
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
@@ -2425,6 +2438,7 @@ impl Hosted {
         {
             s.packs_refused = st.sink.packs_skipped;
             (s.upload_bytes, s.uploads) = st.sink.renderer.upload_totals();
+            s.walk_diag = st.sink.renderer.walk_diag_sample();
         }
         s
     }
