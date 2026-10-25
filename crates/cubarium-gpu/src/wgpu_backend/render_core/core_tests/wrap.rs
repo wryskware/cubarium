@@ -165,6 +165,45 @@ fn a_torus_and_its_rolled_copy_draw_the_same_picture() {
     rig.no_errors();
 }
 
+/// Isolate layer A from rolled terrain and water: on each copy, compare a shifted,
+/// genuinely smaller animal layer against a full layer with the very same camera.
+#[test]
+fn layer_a_rect_matches_full_on_both_copies_of_a_torus_seam() {
+    let Some(mut rig) = torus_rig() else { return };
+    let base = seam_scene();
+    for (scene, shift) in [(base.clone(), [0.0; 3]), (rolled(&base, 13, 7), [13.0, 0.0, 7.0])] {
+        animals(&mut rig, shift[0], shift[2]);
+        let mut frame = rig.r.figure_frame().clone();
+        frame.figures.retain(|f| f.id == 2);
+        rig.r.set_figures(frame);
+        rig.load(&scene);
+        let mut rect = rig.core();
+        let mut full = rig.core();
+        full.set_full_layer_a(true);
+        full.set_full_layer_b(true);
+        for primary in [Primary::Ray, MESH_4X] {
+            let options = CoreLook { water: false, ..look(primary) };
+            for persp in [false, true] {
+                let focus = add([21.5, 3.0, 0.0], shift);
+                let cam = if persp {
+                    CoreCamera::perspective(focus, 25.0, 60.0, 40.0, 20.0)
+                } else {
+                    CoreCamera::orthographic(focus, 25.0, 60.0, 16.0)
+                };
+                let view = cam.view(PIC);
+                let a = draw(&rig, &mut rect, &scene, &view, options);
+                let b = draw(&rig, &mut full, &scene, &view, options);
+                assert_eq!(a.rgba, b.rgba, "shift {shift:?}, primary {primary:?}, perspective {persp}");
+                assert!(a.surface.iter().any(|s| kind(*s) == 3), "seam animal not drawn");
+                let (origin, size, _) = rect.layer_a().unwrap();
+                assert_ne!(origin, (0, 0));
+                assert!(size.0 * size.1 < PIC.0 * PIC.1, "layer did not shrink: {size:?}");
+            }
+        }
+    }
+    rig.no_errors();
+}
+
 /// The back rows (`z ≥ D - 4`) a view at `z = 2` looking toward -z meets.
 fn back_rows_met(rig: &mut Rig) -> usize {
     let scene = sparse();

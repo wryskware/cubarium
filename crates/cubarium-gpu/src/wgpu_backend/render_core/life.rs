@@ -1087,6 +1087,9 @@ impl Life {
         t.a_origin = origin;
         let (b, origin) = t.b_plan.step(t.size, needs[1]);
         t.b_origin = origin;
+        if std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() && (a.is_some() || b.is_some()) {
+            eprintln!("layer A: screen={:?} need={:?} allocation={:?} origin={:?}", t.size, needs[0], t.a_plan.alloc, t.a_origin);
+        }
         if let Some(size) = a {
             t.a = layer(gpu, "A", size);
         }

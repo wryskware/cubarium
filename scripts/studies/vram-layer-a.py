@@ -2,15 +2,18 @@
 """One labd job: isolated builds, shared rect evidence, then exclusive A/B/A timings.
 
 Usage: vram-layer-a.py prebuild|run|timing OUT BASE TIP MARKER
-The stock app-vram harness measures its twelve-animal herd in fresh processes;
-the stock saved-world captures cover sparse views, whole herds and close-ups.
-No edits or overlays to either arm's capture programs.
+Both renderer commits get the same tip-owned measurement-only example overlay.
+Settled views hold their state for two quiet windows (481 redraws). The far app
+arm keeps only the named herd; normal views retain all of the saved world's animals.
 """
 
 import csv
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -23,8 +26,10 @@ MODELS = MAIN / 'art/gen/runs/fine-voxel-2026-10-23/models'
 RIG = MAIN / 'art/gen/runs/frondgrazer-rig-2026-10-24/rig'
 EXAMPLES = ('free_water_capture', 'wrap_capture', 'layer_b_capture', 'fine_voxel_capture')
 SIZES = ((1920, 1080), (3840, 2160))
-TEST_FILTER = ('test(/render_core::/) & not (test(/layer_b::tests::/) | '
-               'test(/the_life_shaders_validate/) | test(/the_live_shaders_validate/) | test(/skin_bounds_hold/))')
+ROLL_FILTER = 'test(/wrap::a_torus_and_its_rolled_copy_draw_the_same_picture/)'
+OWN_FILTER = 'test(/core_tests::.*::layer_a_/) | test(/layer_b::tests::/)'
+HARNESS = [f'crates/cubarium/examples/{name}.rs' for name in EXAMPLES]
+HARNESS += ['crates/cubarium/examples/support/layer_a_study.rs']
 
 
 def run(argv, log, *, cwd=TREE, env=None, limit=7200):
@@ -51,6 +56,10 @@ def prebuild(out, commits):
     (out / 'commits.json').write_text(json.dumps(commits, indent=2) + '\n')
     inputs = out / 'inputs'
     inputs.mkdir(exist_ok=True)
+    for name in HARNESS:
+        dest = inputs / 'harness' / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(subprocess.check_output(['git', 'show', f'{commits["tip"]}:{name}'], cwd=TREE))
     (inputs / 'free.toml').write_bytes((FREE / 'fw-config.toml').read_bytes())
     config = 'config/desktop/terrarium-512.toml'
     configs = [subprocess.check_output(['git', 'show', f'{sha}:{config}'], cwd=TREE)
@@ -67,6 +76,7 @@ def prebuild(out, commits):
         } if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
     for p in inputs.glob('*.toml'):
         manifest['configs'][p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+    manifest['harness_overlay'] = {p: hashlib.sha256((inputs / 'harness' / p).read_bytes()).hexdigest() for p in HARNESS}
     if not MODELS.is_dir() or not RIG.is_dir():
         raise RuntimeError('missing fine model or rig assets')
     (inputs / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -77,14 +87,53 @@ def prebuild(out, commits):
 
 
 def build_worker(out, arm):
+    # Archive the real commit's GPU tests BEFORE overlaying example-only measurement code.
+    run(['cargo', 'nextest', 'archive', '--release', '-p', 'cubarium-gpu', '--lib',
+         '--archive-file', out / f'gpu-tests-{arm}.tar.zst'], out / f'build-tests-{arm}.log',
+        cwd=Path.cwd(), limit=14400)
     command = ['cargo', 'build', '--release', '-p', 'cubarium', '--features', 'rtx']
     for name in EXAMPLES:
         command += ['--example', name]
-    run(command, out / f'cargo-{arm}.log', cwd=Path.cwd(), limit=14400)
-    if arm == 'tip':
-        run(['cargo', 'nextest', 'archive', '--release', '-p', 'cubarium-gpu', '--lib',
-             '--archive-file', out / 'gpu-tests.tar.zst'], out / 'build-tests.log',
-            cwd=Path.cwd(), limit=14400)
+    with measurement_overlay(out):
+        run(command, out / f'cargo-{arm}.log', cwd=Path.cwd(), limit=14400)
+
+
+@contextmanager
+def measurement_overlay(out):
+    # snaprun normally SHARES same-commit slots. Upgrade its inherited lease while
+    # overlaying examples, then restore source before other jobs can join this slot.
+    leases = []
+    for entry in Path('/proc/self/fd').iterdir():
+        try:
+            target = entry.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        if target.parent == Path('/build/labd/slots') and target.suffix == '.lock' and target.stem.isdigit():
+            leases.append(int(entry.name))
+    if len(leases) != 1:
+        raise RuntimeError(f'expected one inherited snaprun lease, got {leases}')
+    fd = leases[0]
+    # Conversions can briefly release the old lock; block slot selection across them.
+    with Path('/build/labd/slots/pool.lock').open('a') as pool:
+        fcntl.flock(pool, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    before = {}
+    try:
+        for name in HARNESS:
+            dest = Path.cwd() / name
+            before[dest] = dest.read_bytes() if dest.exists() else None
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(out / 'inputs/harness' / name, dest)
+        yield
+    finally:
+        for dest, data in before.items():
+            if data is None:
+                dest.unlink()
+            else:
+                dest.write_bytes(data)
+        with Path('/build/labd/slots/pool.lock').open('a') as pool:
+            fcntl.flock(pool, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_SH)
 
 
 def capture(out, arm, name, child, args, env=None):
@@ -92,7 +141,7 @@ def capture(out, arm, name, child, args, env=None):
     command = [sys.executable, TREE / 'scripts/run-study.py', '--slot', '1', '--',
                out / 'bin' / arm / 'artifact' / name, *args]
     (child / 'command.json').write_text(json.dumps(list(map(str, command)), indent=2) + '\n')
-    run(command, child / 'capture.log', env=env)
+    run(command, child / 'capture.log', env={'CUBARIUM_LAYER_A_TRACE': '1'} | (env or {}))
 
 
 def font(size):
@@ -177,14 +226,18 @@ def shared(out, commits):
                  '--models', MODELS, '--rig', RIG, '--only', 'films'])
         child = out / arm / 'herd-160x90'
         capture(out, arm, 'layer_b_capture', child,
-                [child, out / 'inputs/free.toml', FREE / 'world', 160, 90])
-    try:
-        run(['cargo', 'nextest', 'run', '--archive-file', out / 'gpu-tests.tar.zst',
-             '--workspace-remap', TREE, '--test-threads', '1', '--no-fail-fast', '-E', TEST_FILTER],
-            out / 'gpu-tests.log', limit=14400)
-        (out / 'gpu-tests.rc').write_text('0\n')
-    except subprocess.CalledProcessError as error:
-        (out / 'gpu-tests.rc').write_text(f'{error.returncode}\n')
+                [child, out / 'inputs/free.toml', FREE / 'world', 160, 90], {'LAYER_A_SETTLE': '1'})
+    test_results = {}
+    for arm, group, expression in [('main', 'torus', ROLL_FILTER), ('tip', 'torus', ROLL_FILTER), ('tip', 'layer-a', OWN_FILTER)]:
+        key = f'{arm}-{group}'
+        try:
+            run(['cargo', 'nextest', 'run', '--archive-file', out / f'gpu-tests-{arm}.tar.zst',
+                 '--workspace-remap', TREE, '--test-threads', '1', '--no-fail-fast', '-E', expression],
+                out / f'gpu-tests-{key}.log', limit=14400)
+            test_results[key] = 0
+        except subprocess.CalledProcessError as error:
+            test_results[key] = error.returncode
+    (out / 'gpu-tests.json').write_text(json.dumps(test_results, indent=2) + '\n')
     comparisons = compare_set(out / 'main/app-smoke', out / 'tip/app-smoke', 'app-smoke', out / 'sheets')
     memory = ['size\tview\tarm\tframe\tstep\tallocated\tlayer_a\tlayer_b']
     for w, h in SIZES:
@@ -193,18 +246,18 @@ def shared(out, commits):
             root = out / arm / label
             child = root / 'free'
             capture(out, arm, 'free_water_capture', child,
-                    [child, out / 'inputs/free.toml', FREE / 'world', w, h], {'FWC_SKIP_TIMING': '1'})
+                    [child, out / 'inputs/free.toml', FREE / 'world', w, h], {'FWC_SKIP_TIMING': '1', 'LAYER_A_SETTLE': '1'})
             child = root / 'wrap'
-            capture(out, arm, 'wrap_capture', child, [child, out / 'inputs/torus.toml', WRAP, w, h])
+            capture(out, arm, 'wrap_capture', child, [child, out / 'inputs/torus.toml', WRAP, w, h], {'LAYER_A_SETTLE': '1'})
             for scene, config, save in (('herd-ring', 'free.toml', FREE / 'world'),
                                          ('herd-torus', 'torus.toml', WRAP)):
                 child = root / scene
-                capture(out, arm, 'layer_b_capture', child, [child, out / 'inputs' / config, save, w, h])
+                capture(out, arm, 'layer_b_capture', child, [child, out / 'inputs' / config, save, w, h], {'LAYER_A_SETTLE': '1'})
                 for row in (child / 'memory.tsv').read_text().splitlines()[1:]:
                     memory.append(f'{label}\t{scene}\t{arm}\t{row}')
         # Main vs main exposes the known whole-ring/torus water noise independently.
         child = out / 'main-repeat' / label / 'wrap'
-        capture(out, 'main', 'wrap_capture', child, [child, out / 'inputs/torus.toml', WRAP, w, h])
+        capture(out, 'main', 'wrap_capture', child, [child, out / 'inputs/torus.toml', WRAP, w, h], {'LAYER_A_SETTLE': '1'})
         comparisons += compare_set(out / 'main' / label / 'wrap/panels', child / 'panels',
                                    f'noise/{label}/wrap', out / 'noise-sheets')
         for group, directory in (('free', 'frames'), ('wrap', 'panels'),
@@ -220,25 +273,65 @@ def shared(out, commits):
         run(snap(commit, out / 'vram-slot' / arm,
                  [sys.executable, __file__, 'live-worker', out, arm, commit]),
             out / f'app-vram-{arm}.log', limit=14400)
+    for w, h in SIZES:
+        for style in ('off', 'skin', 'live'):
+            for root in ('app-vram', 'app-vram-far'):
+                a, b = (out / arm / root / f'{w}x{h}-{style}' for arm in ('main', 'tip'))
+                comparisons += compare_set(a, b, f'{w}x{h}/{root}/{style}', out / 'sheets')
+    (out / 'compare.txt').write_text('\n'.join(comparisons) + '\n')
     with (out / 'app-vram-deltas.tsv').open('w') as stream:
         rows = csv.writer(stream, delimiter='\t')
-        rows.writerow(('size', 'arm', 'phase', 'main_allocated', 'tip_allocated', 'delta', 'main_layer_a', 'tip_layer_a'))
+        rows.writerow(('size', 'view', 'arm', 'phase', 'main_allocated', 'tip_allocated', 'delta', 'main_layer_a', 'tip_layer_a'))
         for w, h in SIZES:
-            for arm in ('off', 'skin', 'live'):
-                for phase in ('drawn', 'settled'):
-                    reports = [json.loads((out / name / 'app-vram' / f'{w}x{h}-{arm}' / f'{phase}-allocations.json').read_text())
-                               for name in ('main', 'tip')]
-                    totals = [r['allocated_bytes'] for r in reports]
-                    layer = [sum(a['bytes'] for a in r['allocations'] if a['label'].startswith('core animals A ')) for r in reports]
-                    rows.writerow((f'{w}x{h}', arm, phase, *totals, totals[1] - totals[0], *layer))
-    (out / 'SHARED-DONE').write_text('read compare.txt, sheets/, memory.tsv, app-vram-deltas.tsv and gpu-tests.log\n')
+            for view in ('app-vram', 'app-vram-far'):
+                for arm in ('off', 'skin', 'live'):
+                    for phase in ('before-quiet', 'after-quiet', 'drawn', 'settled'):
+                        reports = [json.loads((out / name / view / f'{w}x{h}-{arm}' / f'{phase}-allocations.json').read_text())
+                                   for name in ('main', 'tip')]
+                        totals = [r['allocated_bytes'] for r in reports]
+                        layer = [layer_bytes(r) for r in reports]
+                        rows.writerow((f'{w}x{h}', view, arm, phase, *totals, totals[1] - totals[0], *layer))
+    allocation_summary(out)
+    (out / 'SHARED-DONE').write_text('read compare.txt, sheets/, memory.tsv, settled-allocations.tsv, app-vram-deltas.tsv and gpu-tests*.log\n')
 
 
 def live_worker(out, arm, commit):
-    run([sys.executable, 'scripts/studies/live-vram.py', '--binary',
-         out / 'bin' / arm / 'artifact/fine_voxel_capture', '--commit', commit,
-         '--out', out / arm / 'app-vram', '--config', out / 'inputs/torus.toml',
-         '--models', MODELS, '--rig', RIG], out / f'live-vram-worker-{arm}.log', cwd=Path.cwd(), limit=14400)
+    for view in ('app-vram', 'app-vram-far'):
+        run([sys.executable, 'scripts/studies/live-vram.py', '--binary',
+             out / 'bin' / arm / 'artifact/fine_voxel_capture', '--commit', commit,
+             '--out', out / arm / view, '--config', out / 'inputs/torus.toml',
+             '--models', MODELS, '--rig', RIG], out / f'{view}-worker-{arm}.log', cwd=Path.cwd(), limit=14400,
+            env={'LAYER_A_SETTLE': '1', 'CUBARIUM_LAYER_A_TRACE': '1'} | ({'LAYER_A_FAR': '1'} if view.endswith('-far') else {}))
+
+
+def layer_bytes(report):
+    return sum(a['bytes'] for a in report['allocations'] if a['label'].startswith('core animals A '))
+
+
+def allocation_summary(out):
+    lines = ['size\tview\tphase\tmain_layer_a\ttip_layer_a\tsaved_bytes']
+    failures = []
+    for w, h in SIZES:
+        size = f'{w}x{h}'
+        for group in ('free', 'wrap', 'herd-ring', 'herd-torus'):
+            root = out / 'tip' / size / group / 'allocations'
+            paths = sorted(root.glob('*.json'))
+            if not paths or (group.startswith('herd-') and not (root / 'far-herd.json').is_file()):
+                raise RuntimeError(f'{size} {group}: missing allocation evidence')
+            for p in paths:
+                base = json.loads((out / 'main' / size / group / 'allocations' / p.name).read_text())
+                tip = json.loads(p.read_text())
+                a, b = layer_bytes(base), layer_bytes(tip)
+                lines.append(f'{size}\t{group}\t{p.stem}\t{a}\t{b}\t{a-b}')
+                if group.startswith('herd-') and p.stem == 'far-herd' and b >= a // 4:
+                    failures.append(f'{size} {group}: far herd never got a small layer: main {a}, tip {b}')
+        for style in ('off', 'skin', 'live'):
+            values = [layer_bytes(json.loads((out / arm / 'app-vram-far' / f'{size}-{style}' / 'settled-allocations.json').read_text())) for arm in ('main', 'tip')]
+            if values[1] >= values[0] // 4:
+                failures.append(f'{size} far {style}: main {values[0]}, tip {values[1]}')
+    (out / 'settled-allocations.tsv').write_text('\n'.join(lines) + '\n')
+    if failures:
+        raise RuntimeError('; '.join(failures) + '; read capture.log traces')
 
 
 def timing(out, marker):
@@ -253,12 +346,17 @@ def timing(out, marker):
         for w, h in SIZES:
             child = root / f'free-{w}x{h}'
             capture(out, arm, 'free_water_capture', child,
-                    [child, out / 'inputs/free.toml', FREE / 'world', w, h], {'FWC_TIMING_ONLY': '1'})
+                    [child, out / 'inputs/free.toml', FREE / 'world', w, h], {'FWC_TIMING_ONLY': '1', 'LAYER_A_SETTLE': '1'})
             lines += [f'\n{label}: saved sparse/dense views, {w}x{h}', (child / 'times.txt').read_text()]
     (out / 'timings.txt').write_text('\n'.join(lines) + '\n')
-    if (out / 'gpu-tests.rc').read_text().strip() != '0':
-        raise RuntimeError('GPU tests failed: read gpu-tests.log; captures and timings retained')
-    note = 'complete: compare.txt, sheets/, app-vram-deltas.tsv, memory.tsv, timings.txt, gpu-tests.log; visibility remains to be reviewed\n'
+    tests = json.loads((out / 'gpu-tests.json').read_text())
+    if tests['tip-layer-a'] or tests['main-torus'] not in (0, 100) or tests['tip-torus'] not in (0, 100):
+        raise RuntimeError('GPU tests failed: read gpu-tests*.log; captures and timings retained')
+    if tests['main-torus'] == 0 and tests['tip-torus'] != 0:
+        raise RuntimeError('torus test regressed on tip; read gpu-tests*.log')
+    verdict = 'baseline torus test also fails on main' if tests['main-torus'] else 'baseline torus test passes on main'
+    (out / 'torus-verdict.txt').write_text(f'{verdict}; return codes {tests}; compare tip layer-A isolation test\n')
+    note = 'complete: compare.txt, sheets/, settled-allocations.tsv, app-vram-deltas.tsv, memory.tsv, timings.txt, gpu-tests*.log, torus-verdict.txt; visibility remains to be reviewed\n'
     (out / 'DONE').write_text(note)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(note)

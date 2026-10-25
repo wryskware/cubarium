@@ -57,6 +57,8 @@ use cubarium_voxel_sim::{Sim, SimConfig};
 mod tlas_capture;
 #[path = "support/water_motion.rs"]
 mod water_motion;
+#[path = "support/layer_a_study.rs"]
+mod layer_a_study;
 
 const FOV: f32 = 35.0;
 
@@ -146,7 +148,7 @@ fn times(t: &CoreTimes) -> String {
 fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: CoreLook, size: (u32, u32)) -> Result<(Vec<u8>, CoreTimes)> {
     let (gpu, renderer) = sink.renderer_parts();
     let (mut all, mut last) = (Vec::new(), Vec::new());
-    for i in 0..7 {
+    for i in 0..layer_a_study::frames(7) {
         let (rgba, t) = core.render(gpu, renderer, view, look, size)?;
         if let (true, Some(t)) = (i >= 2, t) {
             all.push(t);
@@ -284,7 +286,7 @@ fn main() -> Result<()> {
                     let view = camera.view(size);
                     let (gpu, renderer) = sink.renderer_parts();
                     let mut last = Vec::new();
-                    for frame in 0..3 {
+                    for frame in 0..layer_a_study::frames(3) {
                         last = core.render(gpu, renderer, &view, look, size)?.0;
                         if frame == 0 && *name == "whole" && std::env::var_os("TLAS_CAPTURE").is_some() {
                             note(tlas_capture::report(&core, phase == "p1")?);
@@ -294,6 +296,7 @@ fn main() -> Result<()> {
                         }
                     }
                     let file = if named { format!("{name}-{phase}-{arm}.png") } else { format!("{name}-{phase}.png") };
+                    layer_a_study::report(gpu, &out, file.trim_end_matches(".png"))?;
                     cubarium_gpu::target::write_png(&out.join("frames").join(file), size.0, size.1, &last)?;
                     note(format!("frame {name}-{phase} {arm} (clock {sim_at} + {fraction}), hardware sun {}", core.hardware_sun_drawn()));
                 }
