@@ -330,8 +330,8 @@ def allocation_summary(out):
             if values[1] >= values[0] // 4:
                 failures.append(f'{size} far {style}: main {values[0]}, tip {values[1]}')
     (out / 'settled-allocations.tsv').write_text('\n'.join(lines) + '\n')
-    if failures:
-        raise RuntimeError('; '.join(failures) + '; read capture.log traces')
+    # Recorded, not raised here: the exclusive timing phase still runs, then fails the job.
+    (out / 'tripwire.txt').write_text(''.join(f'{f}; read capture.log traces\n' for f in failures))
 
 
 def timing(out, marker):
@@ -350,6 +350,9 @@ def timing(out, marker):
             lines += [f'\n{label}: saved sparse/dense views, {w}x{h}', (child / 'times.txt').read_text()]
     (out / 'timings.txt').write_text('\n'.join(lines) + '\n')
     tests = json.loads((out / 'gpu-tests.json').read_text())
+    tripwire = (out / 'tripwire.txt').read_text().strip()
+    if tripwire:
+        raise RuntimeError(f'allocation tripwire (timings retained): {tripwire}')
     if tests['tip-layer-a'] or tests['main-torus'] not in (0, 100) or tests['tip-torus'] not in (0, 100):
         raise RuntimeError('GPU tests failed: read gpu-tests*.log; captures and timings retained')
     if tests['main-torus'] == 0 and tests['tip-torus'] != 0:

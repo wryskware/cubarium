@@ -63,7 +63,13 @@ impl Cover {
 
     /// Cover the sphere at world `c` (voxels) of radius `r`: its cube's corners' screen box
     /// (the cube is convex and, with every corner in front of the eye, its picture lies in
-    /// the corners' hull); the whole screen when a corner is not in front of the eye.
+    /// the corners' hull); nothing when the cube lies wholly outside one of the view's side
+    /// planes (widened by [`PAD_PX`]) or wholly behind the eye; else the whole screen when
+    /// a corner is not in front of the eye.
+    ///
+    /// VRAM-LAYER-A: the plane test comes first because a box that holds no pixel must not
+    /// stretch the union toward it: a wrap copy just past an edge, or one beside the eye,
+    /// would otherwise widen the rect across the screen (or to all of it) to reach it.
     pub(super) fn sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32) {
         if self.full {
             return;
@@ -73,9 +79,24 @@ impl Cover {
             return;
         }
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        for i in 0..8 {
+        // Clip-space half-spaces, valid behind the eye too: x and y within the screen plus
+        // the pad (in NDC), and in front of the eye (no clip z in 0..=w has w <= 0).
+        let (kx, ky) = (1.0 + 2.0 * PAD_PX / w, 1.0 + 2.0 * PAD_PX / h);
+        let corners: [[f32; 4]; 8] = std::array::from_fn(|i| {
             let p = [0, 1, 2].map(|k| c[k] + if i & (1 << k) == 0 { -r } else { r });
-            let q = transform(&view.view_proj, p, 1.0);
+            transform(&view.view_proj, p, 1.0)
+        });
+        let outside = |q: &[f32; 4]| {
+            u32::from(q[0] < -kx * q[3])
+                | u32::from(q[0] > kx * q[3]) << 1
+                | u32::from(q[1] < -ky * q[3]) << 2
+                | u32::from(q[1] > ky * q[3]) << 3
+                | u32::from(q[3] <= 0.0) << 4
+        };
+        if corners.iter().fold(0b1_1111, |all, q| all & outside(q)) != 0 {
+            return;
+        }
+        for q in corners {
             if !(q[3] > 0.0) {
                 self.full = true;
                 return;
@@ -320,6 +341,42 @@ mod tests {
         let mut cover = Cover::new(SCREEN);
         cover.sphere(&view, aside, 1.0);
         assert_eq!(cover.need(), Need::None, "in front of the eye, far off to the side");
+    }
+
+    /// A wrap copy just past an edge adds no pixel, so it leaves the on-screen rect as it
+    /// was; one that reaches onto the screen still widens it.
+    #[test]
+    fn a_box_wholly_off_screen_does_not_stretch_the_rect() {
+        // Straight down, 20 voxels tall: screen up is +z, right is +x, 18 px a voxel.
+        let focus = [50.0, 0.0, 50.0];
+        let view = CoreCamera::orthographic(focus, 0.0, 90.0, 20.0).view(SCREEN);
+        let alone = |extra: &[[f32; 3]]| {
+            let mut cover = Cover::new(SCREEN);
+            cover.sphere(&view, focus, 1.0);
+            for &c in extra {
+                cover.sphere(&view, c, 1.0);
+            }
+            cover.need()
+        };
+        let base = alone(&[]);
+        assert!(matches!(base, Need::Rect(_)), "{base:?}");
+        let above_left = [focus[0] - 15.0, 0.0, focus[2] + 12.0];
+        let off_right = [focus[0] + 20.0, 0.0, focus[2] - 6.0];
+        assert_eq!(alone(&[above_left, off_right]), base, "copies past the edges");
+        let Need::Rect([x0, ..]) = alone(&[[focus[0] - 15.0, 0.0, focus[2] + 8.0]]) else { panic!() };
+        let Need::Rect([bx0, ..]) = base else { panic!() };
+        assert!(x0 < bx0, "an on-screen sphere still widens the rect");
+        // A copy level with the eye but far to its side straddles the eye's plane yet
+        // shows nowhere; one on the eye still takes the screen.
+        let view = CoreCamera::perspective([20.0, 4.0, 10.0], 30.0, 30.0, 35.0, 30.0).view(SCREEN);
+        let f = view.forward;
+        let n = (f[0] * f[0] + f[2] * f[2]).sqrt();
+        let beside = [view.eye[0] + 30.0 * f[2] / n, view.eye[1], view.eye[2] - 30.0 * f[0] / n];
+        let mut cover = Cover::new(SCREEN);
+        cover.sphere(&view, beside, 1.0);
+        assert_eq!(cover.need(), Need::None, "beside the eye");
+        cover.sphere(&view, view.eye, 1.0);
+        assert_eq!(cover.need(), Need::Full, "on the eye");
     }
 
     /// A rotation does not stretch; a scale by 2 stretches by at most 2 (and at least).

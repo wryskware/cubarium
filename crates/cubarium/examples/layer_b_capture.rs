@@ -86,7 +86,7 @@ fn main() -> Result<()> {
         f.b = None;
         f.weight_b = 0.0;
     }
-    let depth = p.depth as f32;
+    let (depth, width) = (p.depth as f32, p.width as f32);
     let Some(focus) = still
         .figures
         .iter()
@@ -138,7 +138,11 @@ fn main() -> Result<()> {
     steps.push(("close-after".into(), &close, still.clone()));
     // A compact twelve-animal herd, using the save's models and poses, far enough away
     // that its projected union is small. Keep the prior full allocation to exercise shrink.
-    let far = CoreCamera::orthographic([home.pos[0], home.pos[1] + 2.0, home.pos[2]], 25.0, 60.0, 320.0).view(size);
+    // At most 320 voxels tall, and short enough that the herd's copies a lap round the ring
+    // (`width` along x, `width cos 25°` across the picture) lie well off screen: on the
+    // 288-wide ring a 320-tall view shows three copies, whose union spans the screen.
+    let far_h = 320f32.min((width * 25f32.to_radians().cos() - 48.0) * size.1 as f32 / size.0 as f32);
+    let far = CoreCamera::orthographic([home.pos[0], home.pos[1] + 2.0, home.pos[2]], 25.0, 60.0, far_h).view(size);
     if std::env::var_os("LAYER_A_SETTLE").is_some() {
         let mut herd = still.clone();
         herd.figures = (0..12).map(|i| {
