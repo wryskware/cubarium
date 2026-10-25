@@ -848,6 +848,11 @@ fn read_r32f(gpu: &Gpu, tex: &wgpu::Texture) -> Result<Vec<f32>> {
     Ok(out)
 }
 
+// TLAS-DIRTY: kept slots against a full rewrite over edit sequences (independent pass).
+#[cfg(test)]
+#[path = "tlas_slots_indep_tests.rs"]
+mod tlas_slots_indep_tests;
+
 #[cfg(test)]
 mod tests {
     fn validate(source: &str) {
