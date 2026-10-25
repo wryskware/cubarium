@@ -218,6 +218,9 @@ struct MwCam {
                          // ray primary's picture); y: the sky passes draw (their sky in the
                          // mirror); z: the life layer was drawn
     rows: vec4<u32>,     // texels a row of the 8-byte copies, and of the surface's
+    // WATER-V2: the screen water's numbers (`rcore_water_screen.wgsl`, `render_core/screen_water.rs`'s
+    // `ROWS`); unread by today's shade.
+    ws: array<vec4<f32>, 23>,
 }
 @group(2) @binding(28) var<uniform> mwc: MwCam;
 

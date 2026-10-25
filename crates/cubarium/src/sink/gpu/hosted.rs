@@ -877,14 +877,14 @@ struct FreeState {
 
 impl FreeState {
     /// The free camera as it is first asked for, at picture `size`: framed by the presenter
-    /// from today's view.
-    fn fresh(size: (u32, u32)) -> FreeState {
+    /// from today's view, with the free-camera look resolved from `[water]`.
+    fn fresh(size: (u32, u32), look: CoreLook) -> FreeState {
         FreeState {
             rig: None,
             size,
             // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
             // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
-            look: free_cam::app_look(),
+            look,
             perspective: true,
             pointer: None,
             follow: None,
@@ -1201,9 +1201,16 @@ impl Shared {
         packed
     }
 
-    /// The viewer's particle level, if one was picked, into `sink` (a change only once:
-    /// [`VoxelGpuSink::set_particles`] ignores the same knobs). Both the pack (before the feed
-    /// observes a tick) and the presenter (a paused world still fades) apply it.
+    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
+    /// to traced water. The fixed view and cube never use this look.
+    fn free_water(&self) -> CoreLook {
+        let mut look = free_cam::app_look();
+        if let Err(e) = self.cfg.water.apply(&mut look) {
+            eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
+        }
+        look
+    }
+
     fn apply_particles(&self, sink: &mut VoxelGpuSink<Offscreen>) {
         if let Some(enabled) = self.controls.lock().ok().and_then(|c| c.fine) {
             sink.set_fine_enabled(enabled);
@@ -1273,7 +1280,7 @@ impl Shared {
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
-            c.free = Some(FreeState::fresh(self.options.screen));
+            c.free = Some(FreeState::fresh(self.options.screen, self.free_water()));
         }
         let free_asked = self.controls.lock().is_ok_and(|c| c.free.is_some());
         // The render core's pipelines (RCG-WARM): compiled off the frame path, from when a
@@ -2116,7 +2123,7 @@ impl Hosted {
     pub fn set_free(&self, on: bool) {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
-                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen)),
+                (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
                 // A torus world has no fixed view (WRAP-APP): the free camera stays.
                 (false, Some(_)) if self.shared.torus.load(Ordering::SeqCst) => {}
                 (false, Some(_)) => c.free = None,

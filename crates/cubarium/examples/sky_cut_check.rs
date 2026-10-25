@@ -44,6 +44,8 @@ const TERRAIN: CoreLook = CoreLook {
     water: false,
     water_smooth: false,
     stream: StreamLook::Flat,
+    water_screen: None,
+    water_weather: None,
     sun: SunPath::March,
 };
 

@@ -289,6 +289,12 @@ impl VoxelRenderer {
         self.look
     }
 
+    /// The frame's clock as [`VoxelRenderer::set_clock`] last set it (WATER-V2's ripples drift
+    /// on its seconds).
+    pub fn frame_clock(&self) -> crate::voxel::FrameClock {
+        self.clock
+    }
+
     /// The ground fog's floor, voxels up ([`VoxelRenderer::set_fog_floor`]).
     pub fn fog_floor(&self) -> f32 {
         self.fog_floor

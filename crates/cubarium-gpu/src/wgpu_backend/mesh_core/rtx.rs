@@ -63,8 +63,8 @@ pub(super) struct ShadeOverride {
     pub(super) pipes: [[wgpu::ComputePipeline; 4]; 2],
     pub(super) group: wgpu::BindGroup,
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
-    /// in hardware, one sample and multisampled.
-    pub(super) water: Option<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
+    /// in hardware, one sample and multisampled; WATER-V2's screen water with its sun there.
+    pub(super) water: Option<[super::water::WaterRtx; 2]>,
 }
 
 /// What a build or rebuild cost.
@@ -169,8 +169,8 @@ pub struct RtxPipelines {
     modules: [wgpu::ShaderModule; 2],
     shades: HashMap<MeshSun, [[wgpu::ComputePipeline; 4]; 2]>,
     /// WATER-SPEED: the water shade's passes over the same structures
-    /// (`super::water::WaterPipelines::compile_rtx`).
-    water: Option<[(wgpu::ComputePipeline, wgpu::ComputePipeline); 2]>,
+    /// (`super::water::WaterPipelines::compile_rtx`), and WATER-V2's screen water.
+    water: Option<[super::water::WaterRtx; 2]>,
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,

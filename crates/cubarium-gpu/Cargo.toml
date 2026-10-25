@@ -14,6 +14,8 @@ publish = false
 anyhow = { workspace = true }
 bytemuck = { version = "1", features = ["derive"] }
 png = { workspace = true }
+# WATER-V2: the screen water's numbers are the app config's `[water]` knobs.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wgpu = { version = "=30.0.1", features = ["spirv", "naga-ir"] }
 # FRAME-HANDOFF: the Vulkan bindings wgpu-hal 30 uses (the same version, so its raw handles

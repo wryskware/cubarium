@@ -243,6 +243,9 @@ pub struct VoxelConfig {
     pub drape: DrapeConfig,
     /// GPU walk cost and the opt-in fine-model free-camera trial (`[render]`).
     pub render: RenderConfig,
+    /// Free-camera water (`[water]`): weather-driven screen water by default; traced
+    /// water and fixed presets remain selectable. Presentation only.
+    pub water: WaterConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltConfig,
@@ -287,6 +290,7 @@ impl Default for VoxelConfig {
             pack: PackConfig::default(),
             drape: DrapeConfig::default(),
             render: RenderConfig::default(),
+            water: WaterConfig::default(),
             built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
@@ -432,6 +436,77 @@ impl BuiltConfig {
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
         }
+    }
+}
+
+/// Free-camera water: weather-driven screen water by default. The fixed view and cube
+/// keep their traced water. `[water.tune]` overrides fields on all weather anchors, or
+/// on the selected fixed preset. `look = "today"` selects traced water for testing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterConfig {
+    pub look: WaterLook,
+    pub tune: toml::Table,
+    pub weather: cubarium_voxel::registry::WaterWeatherConfig,
+}
+
+/// `[water] look`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaterLook {
+    /// Ease along the presets with plant wind and falling rain.
+    #[default]
+    Weather,
+    /// Today's traced water.
+    Today,
+    /// The screen water's presets (`ScreenWater::calm`, `lake`, `lively`).
+    Calm,
+    Lake,
+    Lively,
+}
+
+impl WaterConfig {
+    /// Resolve and validate once at free-camera startup; per-frame mapping is CPU-only.
+    pub fn apply(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::{WeatherInputs, WeatherWater};
+        let weather = if self.look == WaterLook::Weather {
+            cubarium_voxel::registry::water_weather().check(&std::collections::BTreeMap::from([("weather", self.weather)])).map_err(anyhow::Error::msg)?;
+            let k = self.weather;
+            anyhow::ensure!(k.wind_calm < k.wind_lake && k.wind_lake < k.wind_lively,
+                "[water.weather] needs wind_calm < wind_lake < wind_lively");
+            let inputs: WeatherInputs = toml::Value::try_from(k)?.try_into()?;
+            let anchor = |water| -> Result<_> {
+                Self { look: water, ..self.clone() }.screen()?.context("screen anchor")
+            };
+            Some(WeatherWater { inputs, presets: [anchor(WaterLook::Calm)?, anchor(WaterLook::Lake)?, anchor(WaterLook::Lively)?] })
+        } else { None };
+        look.water_screen = self.screen()?;
+        look.water_weather = weather;
+        Ok(())
+    }
+
+    /// The free camera's [`CoreLook::water_screen`](cubarium_gpu::wgpu_backend::render_core::CoreLook):
+    /// `None` for today's water, else the preset with `tune`'s numbers over it. A key the
+    /// screen water does not have, or a value of the wrong kind, is an error.
+    pub fn screen(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater>> {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater;
+        let preset = match self.look {
+            WaterLook::Today => return Ok(None),
+            WaterLook::Weather | WaterLook::Calm => ScreenWater::calm(),
+            WaterLook::Lake => ScreenWater::lake(),
+            WaterLook::Lively => ScreenWater::lively(),
+        };
+        if self.tune.is_empty() {
+            return Ok(Some(preset));
+        }
+        let mut table = toml::Table::try_from(preset).context("the screen water's numbers")?;
+        for (k, v) in &self.tune {
+            if !table.contains_key(k) {
+                bail!("[water.tune] has no `{k}` (the screen water's numbers: {})", table.keys().cloned().collect::<Vec<_>>().join(", "));
+            }
+            table.insert(k.clone(), v.clone());
+        }
+        toml::Value::Table(table).try_into().map(Some).context("[water.tune]")
     }
 }
 
@@ -2668,6 +2743,10 @@ impl Observatory {
 
 #[cfg(test)]
 mod roster_tests;
+
+/// WATER-V2: `[water]` picks today's water or a screen water preset and tunes it.
+#[cfg(test)]
+mod water_config_tests;
 
 #[cfg(test)]
 mod tests {

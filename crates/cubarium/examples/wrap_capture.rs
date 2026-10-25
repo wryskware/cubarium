@@ -16,6 +16,10 @@
 //! Per view and topology: GPU times (median of 5 after 2) of every pass, the laps drawn (one
 //! counted frame), and the picture. Writes `OUT/panels/<view>-<torus|ring>.png`,
 //! `OUT/labels.tsv`, `OUT/wrap.txt`, `OUT/DONE`.
+//!
+//! `WRAP_WATERS=today,calm,lake,lively` (WATER-V2): each view and topology for each water
+//! (`today` today's traced water, the others the screen water's presets), the panels
+//! `<view>-<torus|ring>-<water>.png`; unset, today's water alone under the old names.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -33,6 +37,9 @@ use cubarium_voxel_sim::{Sim, SimConfig};
 
 #[path = "support/tlas_capture.rs"]
 mod tlas_capture;
+#[allow(dead_code)]
+#[path = "support/water_motion.rs"]
+mod water_motion;
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     loop {
@@ -91,7 +98,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, camera: &CoreCamera, look:
 
 fn times(t: &CoreTimes) -> String {
     format!(
-        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2}] + water {:.2} [raster {:.2}, extra {:.2}] + plants {:.2} [vis {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
+        "frame {:.2} ms = primary {:.2} [raster {:.2}, shade {:.2}, extra {:.2}] + water {:.2} [raster {:.2}, shade {:.2}, extra {:.2}] + plants {:.2} [vis {:.2}] + animals {:.2} + sky {:.2} + bloom {:.2}",
         t.frame(),
         t.primary,
         t.raster,
@@ -99,6 +106,7 @@ fn times(t: &CoreTimes) -> String {
         t.extra,
         t.water,
         t.water_raster,
+        t.water - t.water_raster - t.water_extra,
         t.water_extra,
         t.plants,
         t.plant_vis,
@@ -208,42 +216,51 @@ fn main() -> Result<()> {
             cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX)),
     ];
     let mut labels = String::new();
+    let arms = water_motion::arms("WRAP_WATERS")?;
+    let named = std::env::var_os("WRAP_WATERS").is_some();
     for (vname, camera) in &views {
-        for s in &mut sides {
-            s.core.set_sky(SkyLook::for_camera(camera));
-            let (rgba, t) = steady(&mut s.core, &s.sink, camera, s.look, size)?;
-            let (gpu, renderer) = s.sink.renderer_parts();
-            s.core.set_counting(gpu, true);
-            s.core.reset_history();
-            s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
-            let c = s.core.work_counts(gpu)?;
-            s.core.set_counting(gpu, false);
-            for l in c.water.extra_report() {
-                log.push_str(&format!("{vname} {} water: {l}\n", s.name));
+        if std::env::var_os("WRAP_NORMAL_WHOLE").is_some() && !matches!(*vname, "normal" | "whole") { continue; }
+        for (arm, water) in &arms {
+            for s in &mut sides {
+                let base = s.look;
+                s.look = water_motion::look(s.look, *water, arm)?;
+                water_motion::weather_arm(&mut s.sink, &mut s.core, arm, sim.world().tick())?;
+                s.core.set_sky(SkyLook::for_camera(camera));
+                let (rgba, t) = steady(&mut s.core, &s.sink, camera, s.look, size)?;
+                let (gpu, renderer) = s.sink.renderer_parts();
+                s.core.set_counting(gpu, true);
+                s.core.reset_history();
+                s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
+                let c = s.core.work_counts(gpu)?;
+                s.core.set_counting(gpu, false);
+                for l in c.water.extra_report() {
+                    log.push_str(&format!("{vname} {} {arm} water: {l}\n", s.name));
+                }
+                let laps = s.core.laps(&camera.view(size), 0.0);
+                let line = format!(
+                    "{vname} {} {arm} (zoom {:.0}): {}; laps {}x{} {:?}; drawn: mesh {} (stamped {}), plants {} ({} instances), animals {} ({} draws)",
+                    s.name,
+                    camera.zoom,
+                    times(&t),
+                    laps.x.len(),
+                    laps.z.len(),
+                    laps,
+                    c.mesh_laps,
+                    c.glyph_laps,
+                    c.life.plant_laps,
+                    c.life.plant_instances,
+                    c.life.figure_laps,
+                    c.life.figure_draws
+                );
+                eprintln!("{line}");
+                log.push_str(&line);
+                log.push('\n');
+                let name = if named { format!("{vname}-{}-{arm}", s.name) } else { format!("{vname}-{}", s.name) };
+                labels.push_str(&format!("{name}\t{vname}, {} {arm}: {:.2} ms GPU at {}x{}\n", s.name, t.frame(), size.0, size.1));
+                cubarium_gpu::target::write_png(&out.join("panels").join(format!("{name}.png")), size.0, size.1, &rgba)?;
+                std::fs::write(out.join("wrap.txt"), &log)?;
+                s.look = base;
             }
-            let laps = s.core.laps(&camera.view(size), 0.0);
-            let line = format!(
-                "{vname} {} (zoom {:.0}): {}; laps {}x{} {:?}; drawn: mesh {} (stamped {}), plants {} ({} instances), animals {} ({} draws)",
-                s.name,
-                camera.zoom,
-                times(&t),
-                laps.x.len(),
-                laps.z.len(),
-                laps,
-                c.mesh_laps,
-                c.glyph_laps,
-                c.life.plant_laps,
-                c.life.plant_instances,
-                c.life.figure_laps,
-                c.life.figure_draws
-            );
-            eprintln!("{line}");
-            log.push_str(&line);
-            log.push('\n');
-            let name = format!("{vname}-{}", s.name);
-            labels.push_str(&format!("{name}\t{vname}, {}: {:.2} ms GPU at {}x{}\n", s.name, t.frame(), size.0, size.1));
-            cubarium_gpu::target::write_png(&out.join("panels").join(format!("{name}.png")), size.0, size.1, &rgba)?;
-            std::fs::write(out.join("wrap.txt"), &log)?;
         }
     }
     if std::env::var_os("TLAS_CAPTURE").is_some() {
