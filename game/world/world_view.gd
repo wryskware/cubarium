@@ -360,6 +360,17 @@ func _handoff_start() -> void:
 		print("WorldView: frames come the CPU way (%s)" % handoff_state)
 		return
 	_fault_at = fault_frame(OS.get_environment("CUBARIUM_FRAME_HANDOFF_FAULT"))
+	var objects_refused := _handoff_objects()
+	if objects_refused != "":
+		_handoff_fail(objects_refused)
+	print("WorldView: frame handoff asked (%s%s): %s" % [frame_path, ", early release" if _early else "",
+		JSON.stringify(renderer.handoff_probe())])
+
+
+## The handoff's own Godot objects on `_rd`: the 4-byte buffer whose download says a frame
+## finished on Godot's GPU, and the 1x1 texture each new slot is armed into. "" once both
+## exist, else why not (world_view_handoff_gpu_test makes them on a real device).
+func _handoff_objects() -> String:
 	_tick = _rd.storage_buffer_create(4)
 	var fmt := RDTextureFormat.new()
 	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
@@ -368,9 +379,8 @@ func _handoff_start() -> void:
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
 	_scratch = _rd.texture_create(fmt, RDTextureView.new(), [])
 	if not _tick.is_valid() or not _scratch.is_valid():
-		_handoff_fail("Godot could not make the handoff's buffer or arming texture")
-	print("WorldView: frame handoff asked (%s%s): %s" % [frame_path, ", early release" if _early else "",
-		JSON.stringify(renderer.handoff_probe())])
+		return "Godot could not make the handoff's buffer or arming texture"
+	return ""
 
 
 ## The fault injection's frame: "download:N" -> N (from 1), anything else -> -1.
