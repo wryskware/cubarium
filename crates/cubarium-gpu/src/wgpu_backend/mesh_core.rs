@@ -51,12 +51,9 @@ const LAP_STRIDE: u64 = 256;
 const LAPS: i32 = 16;
 /// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
 use super::render_core::CAM_BYTES;
+/// Visibility buffer format (64 bits/sample on both ring and torus; TORUS-VIS packs the 12-bit
+/// torus lap slot into `v.w[8..15]` and `cell[28..31]` along with 10+8+10-bit cell coords).
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
-// Torus slots need more than eight bits at full zoom. Keep the ring's attachment exactly
-// as before; only torus visibility uses wide components (the shader still receives u32).
-fn visibility_format(wrap_z: bool) -> wgpu::TextureFormat {
-    if wrap_z { wgpu::TextureFormat::Rgba32Uint } else { VIS }
-}
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -774,7 +771,7 @@ pub(crate) fn lap_table(wrap_z: bool) -> Vec<u8> {
 /// this reaches 16384 voxels; at 256 it reaches 8192. Both cover the full camera frustum
 /// at ZOOM_MAX (including its corners) at the app's 4K 16:9 framing. Smaller worlds or
 /// unusually wide custom FOVs can still reach the table's limit.
-/// The matching decoder is `rcLapsOf`; wide torus visibility preserves all twelve slot bits.
+/// The matching decoder is `rcLapsOf`; the 12-bit slot splits across `v.w[8..15]` and `cell[28..31]`.
 pub const TORUS_LAPS: i32 = 32;
 
 /// **The copies of the world a view meets** (WRAP-RENDER, §3.1): lap `(kx, kz)` is the world
@@ -1218,7 +1215,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: visibility_format(self.wrap_z),
+                    format: VIS,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1976,7 +1973,7 @@ impl MeshCore {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
-        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
@@ -2385,10 +2382,6 @@ impl MeshCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
-        if self.pipes.wrap_z && samples > 1 {
-            ensure!(gpu.adapter.get_texture_format_features(visibility_format(true)).flags.sample_count_supported(samples),
-                "torus visibility does not support {samples}x multisampling");
-        }
         self.ensure_targets(gpu, size, samples);
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
@@ -2555,7 +2548,7 @@ impl MeshCore {
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let (list, keys) = self.lists(gpu, size);
         let ms = usize::from(samples > 1);

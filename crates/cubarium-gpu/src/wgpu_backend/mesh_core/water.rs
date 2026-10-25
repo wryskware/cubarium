@@ -42,7 +42,7 @@ use anyhow::Result;
 
 use super::super::Gpu;
 use super::super::render_core::CoreView;
-use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, visibility_format, entry, group, image, in_view, layout, storage, texture, uniform};
+use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
 
 /// The water layer's kernels, composed after the mesh shade's source.
 pub(crate) const WATER: &str = include_str!("../../../shaders/rcore_water_pass.wgsl");
@@ -351,7 +351,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: visibility_format(self.wrap_z),
+                    format: VIS,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -726,11 +726,11 @@ impl WaterLayer {
         )]);
         let ok = |n: u32| {
             let f = |t: wgpu::TextureFormat| gpu.adapter.get_texture_format_features(t).flags.sample_count_supported(n);
-            f(visibility_format(pipes.wrap_z)) && f(DEPTH)
+            f(VIS) && f(DEPTH)
         };
         let msaa = ok(4);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let dummy_vis = [1, if msaa { 4 } else { 1 }].map(|n| image(gpu, "water no terrain", (1, 1), n, visibility_format(pipes.wrap_z), usage));
+        let dummy_vis = [1, if msaa { 4 } else { 1 }].map(|n| image(gpu, "water no terrain", (1, 1), n, VIS, usage));
         let dummy_keys = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water no keys"),
             size: 32,
@@ -1007,7 +1007,7 @@ impl WaterLayer {
             return;
         }
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "water visibility", f.size, f.samples, visibility_format(self.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "water visibility", f.size, f.samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = mesh.is_none().then(|| image(gpu, "water depth buffer", f.size, f.samples, DEPTH, U::RENDER_ATTACHMENT));
         let rows = (row_texels(f.size.0, 8), row_texels(f.size.0, 16));
         let copy = |label: &str, bytes: u64| {
