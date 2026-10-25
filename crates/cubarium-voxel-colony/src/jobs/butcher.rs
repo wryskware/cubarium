@@ -19,9 +19,9 @@
 //! The job ends after each load; the designation, open again, is taken by whoever is nearest
 //! (often the same colonist) until the pool is spent, when the Commit marks it done.
 //!
-//! **Scavenging** (FOOD-STAPLE, [`scavenge`]): meat is the colony's staple, so a carcass pool
-//! — any death's, not only a colonist's kill — near a store gets a butcher designation without
-//! the player. The colony sees it: a pool within `wood_meat.scavenge_radius_m` of a store on the
+//! **Scavenging** (FOOD-STAPLE, [`scavenge`]; off by default since 2026-10-24, when Wrysk ruled
+//! that colonists eat what they hunt, not carrion): a carcass pool — any death's, not only a
+//! colonist's kill — near a store gets a butcher designation without the player. The colony sees it: a pool within `wood_meat.scavenge_radius_m` of a store on the
 //! pool's walking component (what the store's people would see), when one cut of it pays the
 //! trip from that store and back (`crate::trip`, the grown colonist's body) and no butcher
 //! designation is open or claimed there. The pack still eats first, in the act.
