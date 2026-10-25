@@ -914,9 +914,13 @@ impl Sim {
 
     /// **SUMMON-READY: summon the colonists** — the landing party, with its provisions
     /// ([`Sim::land`]), at the site the readiness check judged best. Refused with the check's
-    /// words while the world is not ready. The readiness it landed on and what [`Sim::land`]
-    /// said. Between ticks only.
+    /// words while the world is not ready, and refused once the world has colonists (one party a
+    /// world, as the app's menu offers it; SUMMON-TESTS). The readiness it landed on and what
+    /// [`Sim::land`] said. Between ticks only.
     pub fn summon(&mut self) -> Result<(cubarium_voxel_colony::readiness::Readiness, Option<u64>, u32), String> {
+        if !cubarium_voxel_colony::colonists(&self.fauna).is_empty() {
+            return Err("colonists are already here".to_string());
+        }
         let r = self.readiness();
         let Some(at) = r.site.filter(|_| r.ready) else {
             return Err(r.why());
