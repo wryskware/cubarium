@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """One labd prebuild/GPU job for the perf-measure merge; never run interactively.
 
-The baseline source and temporary executable stay inside the named worktree and
-use its normal Cargo target. Only logs and comparison results survive success.
+main's specimens build in an isolated snaprun slot; the tip builds in the worktree's own
+target. Only logs and comparison results survive success.
 """
 
 import argparse
@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tarfile
 
 
 BASELINE = "35e66dc65d229f6e8ef829b4c6d2a8ba19a8ea32"
@@ -33,26 +32,24 @@ def prepare(root, scratch, tip):
     missing = subprocess.check_output(["git", "ls-files", "--deleted", "-z", "--", "game/tests/*.gd.uid"],
                                       cwd=root).decode().split("\0")
     (scratch / "missing-uids.json").write_text(json.dumps([p for p in missing if p]))
-    tree = scratch / "baseline-source"
-    tree.mkdir()
-    archive = scratch / "baseline.tar"
-    subprocess.run(["git", "archive", "-o", str(archive), BASELINE,
-                    "Cargo.toml", "Cargo.lock", "crates", "vendor", "config", "game"], cwd=root,
-                   check=True, timeout=270)
-    with tarfile.open(archive) as source:
-        source.extractall(tree, filter="data")
-    archive.unlink()
-    env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), CARGO_BUILD_JOBS="4",
-               CUBARIUM_BUILD_REV=BASELINE)
-    try:
-        # Queued prebuilds may take longer than an interactive tool call.
-        rc = command(["cargo", "build", "--release", "-p", "cubarium", "--example", "voxel_specimens"],
-                     tree, scratch / "build-main.log", env, seconds=3600)
-        if rc:
-            raise RuntimeError(f"main specimen build rc={rc}")
-        shutil.copy2(root / "target/release/examples/voxel_specimens", scratch / "main-specimens")
-    finally:
-        shutil.rmtree(tree)
+    # main's specimens build in an isolated snaprun slot at BASELINE (its own target, seeded and
+    # mtime-aligned), so neither build can reuse the other's crates as fresh.
+    rc = command(["python3", root / "scripts/lab/labkit/snaprun.py", "--repo", root, "--commit", BASELINE,
+                  "--slots", "/build/labd/perf-measure-land-main", "--slot-count", "1",
+                  "--seed", root / "target", "--out", scratch / "main",
+                  "--artifact", "voxel_specimens=release/examples/voxel_specimens",
+                  "--", "cargo", "build", "--release", "-p", "cubarium", "--example", "voxel_specimens"],
+                 root, scratch / "build-main.log", dict(os.environ, CARGO_BUILD_JOBS="4"), seconds=3600)
+    if rc:
+        raise RuntimeError(f"main specimen build rc={rc}")
+    shutil.copy2(scratch / "main/artifact/voxel_specimens", scratch / "main-specimens")
+    # An earlier version built main into this target: make every file that differs from main
+    # newer than any artifact, so the tip's crates rebuild.
+    changed = subprocess.check_output(["git", "diff", "--name-only", BASELINE, "HEAD"], cwd=root).decode().split()
+    for rel in changed:
+        if (root / rel).exists():
+            os.utime(root / rel)
+    env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), CARGO_BUILD_JOBS="4")
     env["CUBARIUM_BUILD_REV"] = tip
     for name, argv in [
         ("tip", ["cargo", "build", "--release", "-p", "cubarium", "--example", "voxel_specimens"]),
