@@ -67,6 +67,10 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   **2026-10-24:** asked how the player reaches a grown world (a growing screen, starter worlds, or summon unlocking
   on any grown world), Wrysk: "C was the plan. when we get more settled, we might create some starter worlds." So
   summoning unlocks once a world passes a readiness check, on any grown or saved world; starter worlds come later.
+  **2026-10-25:** told that a just-founded world passes the food check at minute 0 (its founders are full adult
+  herds), and offered a minimum age, a share of the herds born in the world, or both, Wrysk: "i guess we do B. im
+  not really sure tbh. we'll want to adjust." So summoning also waits until `landing.ready.born_share` (interim 0.5)
+  of the world's huntable animals were born there rather than placed; the share is a knob to adjust.
 - **Meat from hunting, not carrion (2026-10-24, direction).** "i dont love the idea of colonists just collecting
   carrion... like they shouldnt be eating rotting food... most meat that they eat should really be from hunting (or
   livestock later on)". This narrows the 10-22 food call above: colonists butcher their own kills, and scavenging

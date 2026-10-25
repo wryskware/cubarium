@@ -24,9 +24,14 @@
 //!   the crop in flower now at its visits so far); a latticevine face's long-run rate
 //!   (`fruit_per_face_s` at its unvisited floor) over the horizon while its vine is not
 //!   dormant. Counted at the colonist's fruit yield against its meat yield (meat-equivalent);
-//! - **ready** while prey ≥ `prey_share` × need, fruit ≥ `fruit_share` × need and prey + fruit ≥
-//!   need. Each part that falls short is named with what it holds and what it lacks, in world
-//!   days of the party's food.
+//! - **born here**: across every huntable body in the world, including those outside the
+//!   site's reach, at least `born_share` must have been born here rather than placed.
+//!   [`Animal::reproduction`]'s `native` flag covers live births and hatchlings; `mother`
+//!   does not cover hatchlings and can be set on placed calves. An empty herd has share 0;
+//!   a threshold of 0 disables this gate (SUMMON-GROWN, Wrysk, 2026-10-25; interim 0.5);
+//! - **ready** while prey ≥ `prey_share` × need, fruit ≥ `fruit_share` × need, prey + fruit ≥
+//!   need, and the born share meets its threshold. Food shortfalls are in world days of the
+//!   party's food; the born shortfall is a fraction of the world's huntable bodies.
 //!
 //! **The site** ([`report`]): the best of a square grid of candidate columns `site_step_m`
 //! apart over the world's dry land (a support face with no free water on it, the top solid of
@@ -39,7 +44,7 @@ use cubarium_voxel_fauna::{Animal, Fauna, FaunaConfig, Food, Founder, ReadyKnobs
 use cubarium_voxel_flora::{CoveredFace, CropPhase, Flora, SpeciesConfig, Stand, VineConfig};
 use serde::{Deserialize, Serialize};
 
-/// A part of the food the check weighs.
+/// A part of the readiness check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
@@ -49,6 +54,8 @@ pub enum Part {
     Fruit,
     /// Prey and fruit together against the whole need.
     Food,
+    /// Too few of the world's huntable bodies were born here.
+    Born,
     /// No dry land to land on.
     Site,
     /// Dry land, but all of it near a pack's den or its members (SUMMON-2).
@@ -56,11 +63,11 @@ pub enum Part {
 }
 
 /// One part that falls short, in meat-equivalent organic units and in world days of the
-/// party's food.
+/// party's food. For `Born`, `have` and `want` are fractions, and the day fields are zero.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shortfall {
     pub part: Part,
-    /// What the reach holds of it.
+    /// What the reach holds of it (the world-wide born fraction for `Born`).
     pub have: f64,
     /// What the rule asks of it.
     pub want: f64,
@@ -90,6 +97,15 @@ pub struct Readiness {
     pub prey_standing: f64,
     /// Huntable bodies in reach.
     pub prey_animals: u32,
+    /// Huntable bodies born here, across the whole world, including outside reach.
+    #[serde(default)]
+    pub born_animals: u32,
+    /// All huntable bodies in the world, including outside reach.
+    #[serde(default)]
+    pub huntable_animals: u32,
+    /// Least born fraction asked of the world's huntable bodies, 0..1.
+    #[serde(default)]
+    pub born_share: f64,
     /// Fruit counted over the days, meat-equivalent organic units.
     pub fruit: f64,
     /// The fruit hanging in reach now, organic units.
@@ -124,6 +140,7 @@ impl Readiness {
                 Part::Prey => format!("too little prey to hunt within {r:.0} m ({:.1} of the {:.1} days of food it should give)", s.have_days, s.want_days),
                 Part::Fruit => format!("too little fruit within {r:.0} m ({:.2} of the {:.2} days of food it should give)", s.have_days, s.want_days),
                 Part::Food => format!("too little food within {r:.0} m ({:.1} of {:.1} days for {} colonists)", s.have_days, s.want_days, self.party),
+                Part::Born => format!("the herds are still the founders ({} of {} huntable animals born here; {:.0}% needed)", self.born_animals, self.huntable_animals, 100.0 * self.born_share),
             });
         }
         let mut text = String::from("Not ready for colonists yet: ");
@@ -245,16 +262,22 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
     let per_day = crate::provisions_per_colonist(config, day_s) * f64::from(party);
     let need = per_day * days;
     let take = k.prey_take.clamp(0.0, 1.0);
+    let mut born_animals = 0;
     let prey: Vec<Source> = fauna
         .view()
         .animals
         .iter()
         .filter(|a| huntable(config, a))
         .map(|a| {
+            born_animals += u32::from(a.reproduction.native);
             let m = a.organic().max(0.0);
             Source { x: a.pose.x, z: a.pose.z, amount: take * m, standing: m }
         })
         .collect();
+    let huntable_animals = prey.len() as u32;
+    let born_share = k.born_share.clamp(0.0, 1.0);
+    let born_fraction = if huntable_animals > 0 { f64::from(born_animals) / f64::from(huntable_animals) } else { 0.0 };
+    let born_short = (born_fraction < born_share).then_some(Shortfall { part: Part::Born, have: born_fraction, want: born_share, have_days: 0.0, want_days: 0.0 });
     // Fruit at the colonist's fruit yield over its meat yield.
     let phys = config.founder(Founder::Colonist);
     let (y_meat, y_fruit) = (phys.yield_by_food[Food::Carrion.index()], phys.yield_by_food[Food::Fruit.index()]);
@@ -322,6 +345,7 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
             .zip(haves)
             .filter(|&(&(_, want), have)| have < want)
             .map(|(&(part, want), have)| Shortfall { part, have, want, have_days: in_days(have), want_days: in_days(want) })
+            .chain(born_short)
             .collect();
         let r = Readiness {
             ready: short.is_empty(),
@@ -332,6 +356,9 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
             prey: p,
             prey_standing: p_standing,
             prey_animals: p_n,
+            born_animals,
+            huntable_animals,
+            born_share,
             fruit: f,
             fruit_standing: f_standing,
             days_held: in_days(p + f),
@@ -353,6 +380,9 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
         prey: 0.0,
         prey_standing: 0.0,
         prey_animals: 0,
+        born_animals,
+        huntable_animals,
+        born_share,
         fruit: 0.0,
         fruit_standing: 0.0,
         days_held: 0.0,
@@ -360,6 +390,6 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
         days,
         pack_excluded: excluded,
         pack_clear_m: clear,
-        short: vec![Shortfall { part, have: 0.0, want: 0.0, have_days: 0.0, want_days: 0.0 }],
+        short: std::iter::once(Shortfall { part, have: 0.0, want: 0.0, have_days: 0.0, want_days: 0.0 }).chain(born_short).collect(),
     })
 }

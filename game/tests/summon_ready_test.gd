@@ -110,9 +110,9 @@ func run() -> void:
 	main.close_menu()
 	await frames(1)
 
-	# Unlocked: the same bare world asking for no days of food.
-	ok = await found(["fauna.settlement.landing.ready.days=0"])
-	check(ok, "the bare world with ready.days=0 runs (%d s)" % elapsed())
+	# Unlocked: the same bare world asking for no days of food or births.
+	ok = await found(["fauna.settlement.landing.ready.days=0", "fauna.settlement.landing.ready.born_share=0"])
+	check(ok, "the bare world with ready.days=0 and ready.born_share=0 runs (%d s)" % elapsed())
 	if not ok:
 		await finish()
 		return

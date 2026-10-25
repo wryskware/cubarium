@@ -155,7 +155,8 @@ impl Default for LandingKnobs {
 /// the party for `days` world days once its provisions are gone (they are not counted): the
 /// huntable prey in reach (a share `prey_take` of its standing meat) plus the fruit the reach
 /// sets over those days, at least `prey_share` of it from prey and `fruit_share` from fruit.
-/// Carcasses never count. Interim engineering values, for Wrysk to tune.
+/// Carcasses never count. Across the whole world, at least `born_share` of huntable bodies
+/// must have been born here. Interim engineering values, for Wrysk to tune.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadyKnobs {
@@ -177,6 +178,9 @@ pub struct ReadyKnobs {
     /// (the 10-21 food budget: all of a grown wide world's fruit feeds about 0.6 colonist), but
     /// a world with no fruit setting near the site is not yet the live world they find.
     pub fruit_share: f64,
+    /// Least share of all huntable bodies in the world that must have been born here,
+    /// 0..1. An empty herd has share 0; 0 disables this gate. Interim 0.5 (Wrysk, 2026-10-25).
+    pub born_share: f64,
     /// Spacing of the candidate landing sites the check weighs, metres (a square grid over
     /// the world's dry land; the best one is where a summon lands). 4: a cost and resolution
     /// value, not an ecological one.
@@ -197,7 +201,7 @@ pub struct ReadyKnobs {
 
 impl Default for ReadyKnobs {
     fn default() -> ReadyKnobs {
-        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
+        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
     }
 }
 

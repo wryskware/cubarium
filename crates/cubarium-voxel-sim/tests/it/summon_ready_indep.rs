@@ -51,6 +51,7 @@ fn knobs(k: &mut ReadyKnobs) {
     k.prey_take = 0.5;
     k.prey_share = 0.5;
     k.fruit_share = 0.1;
+    k.born_share = 0.0; // these fixtures test food and sites with placed animals
     k.site_step_m = 0.25;
     k.pack_clear_m = 2.0;
     k.prey_min_body_share = 0.0;
