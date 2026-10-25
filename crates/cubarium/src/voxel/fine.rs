@@ -288,16 +288,12 @@ pub fn load(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> R
 
 /// FINE-SKIN-APP: the frondgrazer's rig (`render.fine.rig_dir`, a FRIG1 folder) and its
 /// skinned chain (`cubarium_gpu::fine_skin`: the mesh's own colours, `rig_per_world` voxels a
-/// world voxel at the finest), or `None` when no rig is set. `animal_draw = "live"` is not in
-/// the app yet: it draws as `skin` (said once on stderr).
+/// world voxel at the finest), or `None` when no rig is set. Both styles draw from these
+/// (FINE-RIG Arm LIVE: the chain's levels and level pick, the rig's mesh posed by the same
+/// rows), whichever [`style`] picks.
 pub fn load_rig(config: &super::FineConfig, world_voxel_m: f64) -> Result<Option<(cubarium_gpu::frig::Rig, Model)>> {
     if !config.enabled || config.rig_dir.as_os_str().is_empty() {
         return Ok(None);
-    }
-    if config.animal_draw == super::FineAnimalDraw::Live {
-        // FINE-RIG Arm LIVE plugs in here: the same rig and pose rows, drawn by voxelising the
-        // skinned mesh each frame instead of this chain.
-        eprintln!("render.fine.animal_draw = \"live\" is not in the app yet: drawing rigged animals as skin");
     }
     let per = config.rig_per_world;
     ensure!(per.is_power_of_two() && per <= 128, "render.fine.rig_per_world {per} must be a power of two up to 128");
@@ -305,6 +301,15 @@ pub fn load_rig(config: &super::FineConfig, world_voxel_m: f64) -> Result<Option
     let levels = (per.ilog2() + 1) as usize;
     let model = cubarium_gpu::fine_skin::model("frondgrazer (skinned)", &rig, world_voxel_m as f32, per, levels)?;
     Ok(Some((rig, model)))
+}
+
+/// How the rigged fine animals draw (`render.fine.animal_draw`): SKIN's bending voxels or
+/// LIVE's posed mesh voxelised each frame (`cubarium_gpu::fine_live`).
+pub fn style(config: &super::FineConfig) -> cubarium_gpu::fine::FineStyle {
+    match config.animal_draw {
+        super::FineAnimalDraw::Skin => cubarium_gpu::fine::FineStyle::Skin,
+        super::FineAnimalDraw::Live => cubarium_gpu::fine::FineStyle::Live,
+    }
 }
 
 /// The fine pass's instances: each fine animal following its figure (model 0, posed by its
@@ -338,6 +343,23 @@ mod tests {
         let config = super::super::FineConfig { enabled: false, normal_px: f32::NAN, ..Default::default() };
         assert!(super::load(&config, true, 0.125).unwrap().is_none());
         assert!(super::load_rig(&config, 0.125).unwrap().is_none());
+    }
+
+    #[test]
+    fn animal_draw_live_selects_the_live_style_and_loads_the_rig_it_draws() {
+        use cubarium_gpu::fine::FineStyle;
+        let dir = std::env::temp_dir().join(format!("fine-live-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        cubarium_gpu::frig::write(&dir, &rig).unwrap();
+        let mut config = super::super::FineConfig { enabled: true, rig_dir: dir.clone(), rig_per_world: 4, ..Default::default() };
+        assert_eq!(super::style(&config), FineStyle::Skin);
+        config.animal_draw = super::super::FineAnimalDraw::Live;
+        assert_eq!(super::style(&config), FineStyle::Live);
+        let (loaded, model) = super::load_rig(&config, 0.125).unwrap().expect("a rig to draw LIVE from");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(loaded, rig);
+        assert!(!model.levels.is_empty());
     }
 
     #[test]

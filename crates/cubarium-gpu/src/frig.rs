@@ -109,6 +109,60 @@ impl Rig {
     pub fn clip(&self, name: &str) -> Option<&Clip> {
         self.clips.iter().find(|c| c.name == name)
     }
+
+    /// **Which mesh a voxel of `voxel_m` metres voxelises** (FINE-RIG Arm LIVE): the coarsest
+    /// whose mean edge is no longer than [`EDGE_PER_VOXEL`] voxels (a triangle about a voxel
+    /// across: the least work for nearly the same voxels; the voxeliser's test is
+    /// conservative, so a larger triangle opens no gap), else the finest.
+    pub fn mesh_for(&self, voxel_m: f32) -> usize {
+        let mut pick = 0;
+        for (i, m) in self.meshes.iter().enumerate() {
+            if m.mean_edge() <= EDGE_PER_VOXEL * voxel_m && m.triangles.len() < self.meshes[pick].triangles.len() {
+                pick = i;
+            }
+        }
+        pick
+    }
+
+    /// Each bone's rest box (metres, model space) over every mesh's vertices it weighs on;
+    /// a bone no vertex weighs on has an empty box (low above high).
+    pub fn bone_boxes(&self) -> Vec<([f32; 3], [f32; 3])> {
+        let mut boxes = vec![([f32::MAX; 3], [f32::MIN; 3]); self.bones.len()];
+        for m in &self.meshes {
+            for (v, p) in m.positions.iter().enumerate() {
+                for k in 0..4 {
+                    if m.weights[v][k] > 0 {
+                        let b = &mut boxes[usize::from(m.joints[v][k])];
+                        for a in 0..3 {
+                            b.0[a] = b.0[a].min(p[a]);
+                            b.1[a] = b.1[a].max(p[a]);
+                        }
+                    }
+                }
+            }
+        }
+        boxes
+    }
+}
+
+/// How long a mesh's mean edge may be, in the voxels it is voxelised at ([`Rig::mesh_for`]).
+pub const EDGE_PER_VOXEL: f32 = 1.5;
+
+impl Mesh {
+    /// The mean edge length of its triangles, metres (0 with none).
+    pub fn mean_edge(&self) -> f32 {
+        if self.triangles.is_empty() {
+            return 0.0;
+        }
+        let mut sum = 0.0f64;
+        for t in &self.triangles {
+            for k in 0..3 {
+                let (a, b) = (self.positions[t[k] as usize], self.positions[t[(k + 1) % 3] as usize]);
+                sum += f64::from(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt());
+            }
+        }
+        (sum / (3 * self.triangles.len()) as f64) as f32
+    }
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {

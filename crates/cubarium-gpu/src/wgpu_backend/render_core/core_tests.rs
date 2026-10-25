@@ -1541,4 +1541,50 @@ fn a_skinned_fine_model_at_rest_draws_its_rest_model_and_a_bent_bone_moves_it() 
     assert!(differ(&rest, &bent) * 200 > n, "turning the second bone moved {} of {n} pixels", differ(&rest, &bent));
     rig.no_errors();
 }
+
+/// FINE-RIG Arm LIVE: with a rig, the style LIVE draws the rig's posed instance by its mesh
+/// voxelised on the device (no SKIN entry), SKIN by its chain (LIVE not built until asked), and
+/// a switch with a fade draws both styles while it runs.
+#[test]
+fn the_live_style_draws_the_rig_by_its_mesh_and_skin_by_its_chain() {
+    use crate::fine::{FineStyle, LodLook};
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use super::{FineInstance, FineLive, FinePlace, FineScene};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let at = [10.0, 5.0, 6.0];
+    let view = CoreCamera::framing([12.0, 5.5, 6.0], 20.0, 25.0, 35.0, 12.0, PIC).view(PIC);
+    let arm = std::sync::Arc::new(bending_cylinder(0.06, 0.25, 0.06, std::f32::consts::FRAC_PI_2, 24, 0.02));
+    let model = crate::fine_skin::model("cylinder", &arm, 0.125, 8, 1).unwrap();
+    let live = FineLive { model: 0, rig: arm.clone(), unit_m: 0.125 };
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], live: Some(live), ..Default::default() })).unwrap();
+    let posed = vec![FineInstance { key: 1, model: 0, place: FinePlace::Posed { pos: at, heading: std::f32::consts::FRAC_PI_2, first: 0, count: 2 } }];
+    let at_once = LodLook { fade_s: 0.0, ..LodLook::default() };
+    core.set_fine_instances(posed.clone(), at_once, Some(0));
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    let skin = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    let st = core.fine_stats().unwrap();
+    assert!(st.entries > 0 && st.live == 0, "{st:?}");
+    assert!(core.fine_live_stats().is_none(), "LIVE is not built while nothing asks for it");
+    core.set_fine_style(FineStyle::Live);
+    let live = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    let st = core.fine_stats().unwrap();
+    assert_eq!((st.instances, st.live, st.entries), (1, 1, 0), "{st:?}");
+    assert_eq!(core.fine_live_stats().unwrap().jobs, 1);
+    assert!(core.fine_live_counts(&rig.gpu).unwrap().unwrap().faces > 0);
+    assert_ne!(skin, live, "the mesh draws");
+    // Back to SKIN over a long fade: both styles draw, into the two layers.
+    core.set_fine_instances(posed, LodLook { fade_s: 10.0, ..LodLook::default() }, Some(0));
+    core.set_fine_style(FineStyle::Skin);
+    core.set_fine_clock(1.0);
+    let _ = rig.shot(&mut core, &view, CoreLook::default());
+    let st = core.fine_stats().unwrap();
+    assert_eq!((st.style_fading, st.fading, st.live), (1, 1, 1), "{st:?}");
+    assert!(st.entries > 0);
+    rig.no_errors();
+}
 mod torus_haze;
+
+// LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
+mod fine_style;

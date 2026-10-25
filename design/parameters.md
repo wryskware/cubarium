@@ -8116,7 +8116,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.walk_min_bl_s` | 0.05 | body lengths/s | [0, inf) | drawn ground speed above which a rigged animal walks |
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
-| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin) |
+| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 

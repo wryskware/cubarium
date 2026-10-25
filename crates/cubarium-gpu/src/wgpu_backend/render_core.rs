@@ -31,6 +31,7 @@
 
 pub mod camera;
 pub mod fine;
+pub mod fine_live;
 pub mod life;
 mod layer_b;
 pub mod particles;
@@ -45,7 +46,8 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineInstance, FinePlace, FineScene, FineStats};
+pub use fine::{FineInstance, FineLive, FinePlace, FineScene, FineStats};
+pub use fine_live::{LiveCounts, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
@@ -1793,6 +1795,25 @@ impl RenderCore {
         if let Some(f) = &mut self.fine {
             f.set_poses(rows);
         }
+    }
+
+    /// FINE-RIG: how the fine pass's rig instances draw ([`FineScene::live`]): SKIN's bending
+    /// voxels (the default) or LIVE's posed mesh voxelised each frame; each instance in view
+    /// cross-fades to it over the levels' fade. Nothing changes without a rig.
+    pub fn set_fine_style(&mut self, style: crate::fine::FineStyle) {
+        if let Some(f) = &mut self.fine {
+            f.set_style(style);
+        }
+    }
+
+    /// FINE-RIG Arm LIVE: its last frame's jobs, room and GPU times (`None` until it is built).
+    pub fn fine_live_stats(&self) -> Option<LiveStats> {
+        self.fine.as_ref().and_then(|f| f.live_stats())
+    }
+
+    /// FINE-RIG Arm LIVE: the device's counts of its last frame (waits; a capture's or test's).
+    pub fn fine_live_counts(&self, gpu: &Gpu) -> Result<Option<LiveCounts>> {
+        self.fine.as_ref().map_or(Ok(None), |f| f.live_counts(gpu))
     }
 
     /// FINE-RIG: the device bytes of the fine pass's own buffers (models, entries, bone rows).

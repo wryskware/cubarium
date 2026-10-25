@@ -275,6 +275,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
     /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
     fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
+    /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
+    fine_live: Option<cubarium_gpu::wgpu_backend::render_core::FineLive>,
     /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
     fine_seen: Vec<(u64, [f32; 2])>,
     fine_turn: bool,
@@ -464,6 +466,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_poses: None,
+            fine_live: None,
             fine_seen: Vec::new(),
             fine_turn: cfg.plants.turn,
             fine_exponent: cfg.plants.bend_exponent as f32,
@@ -649,6 +652,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.detail = detail;
     }
 
+    /// How the rigged fine animals draw (FINE-RIG): SKIN's bending voxels or LIVE's posed mesh
+    /// voxelised each frame, from the next frame on (each animal in view cross-fades).
+    pub fn set_fine_animal_draw(&mut self, draw: crate::voxel::FineAnimalDraw) {
+        self.fine_config.animal_draw = draw;
+    }
+
+    /// What the free camera's last frame made of FINE-RIG Arm LIVE (`None` until it is built).
+    pub fn fine_live_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::LiveStats> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_live_stats())
+    }
+
+    /// FINE-RIG Arm LIVE: the device's counts of the free camera's last frame (waits).
+    pub fn fine_live_counts(&self) -> Result<Option<cubarium_gpu::wgpu_backend::render_core::LiveCounts>> {
+        self.core.as_ref().map_or(Ok(None), |(core, _)| core.fine_live_counts(&self.gpu))
+    }
+
     /// A capture's A/B: fine faces as indexed quads (the default) or six vertices each, on
     /// the free camera's core (nothing before it exists).
     pub fn set_fine_indexed(&mut self, on: bool) {
@@ -698,6 +717,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 let p = self.renderer.params();
                 let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
                 self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
+                self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model: 0, rig: Arc::new(rig), unit_m: self.fine_voxel_m as f32 });
                 models[0] = model;
             }
             self.fine_models = Some(models);
@@ -705,7 +725,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         if core.fine_stats().is_none() {
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
-                models: self.fine_models.as_ref().unwrap().clone(), ..FineScene::default()
+                models: self.fine_models.as_ref().unwrap().clone(), live: self.fine_live.clone(), ..FineScene::default()
             }))?;
             if let Some(p) = &mut self.fine_poses {
                 // A fresh pass: the next frame starts every body afresh, at rest.
@@ -742,6 +762,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
         }, None);
         core.set_fine_poses(rows);
+        core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
         Ok(())
     }
