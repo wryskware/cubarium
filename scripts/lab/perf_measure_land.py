@@ -37,7 +37,7 @@ def prepare(root, scratch, tip):
     tree.mkdir()
     archive = scratch / "baseline.tar"
     subprocess.run(["git", "archive", "-o", str(archive), BASELINE,
-                    "Cargo.toml", "Cargo.lock", "crates", "vendor"], cwd=root,
+                    "Cargo.toml", "Cargo.lock", "crates", "vendor", "config", "game"], cwd=root,
                    check=True, timeout=270)
     with tarfile.open(archive) as source:
         source.extractall(tree, filter="data")
