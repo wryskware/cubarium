@@ -404,12 +404,22 @@ def repair_weights(obj, order, height, far=0.1):
     W2[~empty] /= s[~empty, None]
     J2 = J.copy()
     # Vertices left with no weight take a weighted neighbour's influences, spreading inward.
+    # A separate piece left with none (a held prop hung only on the hand) keeps Rodin's own
+    # binding: the cut is for skin that strays onto a far bone, not for a whole part.
+    restored = 0
     while empty.any():
         a, b = E[:, 0], E[:, 1]
         fill = np.flatnonzero(empty[a] & ~empty[b])
         fill2 = np.flatnonzero(empty[b] & ~empty[a])
         if not len(fill) and not len(fill2):
-            raise ValueError(f'{int(empty.sum())} vertices cut off from every weighted vertex')
+            rest = np.flatnonzero(empty)
+            s0 = W[rest].sum(1)
+            if (s0 <= 0).any():
+                raise ValueError(f'{int((s0 <= 0).sum())} vertices had no weight in the source')
+            J2[rest], W2[rest] = J[rest], W[rest] / s0[:, None]
+            drop[rest] = False
+            restored = int(len(rest))
+            break
         J2[a[fill]], W2[a[fill]] = J2[b[fill]], W2[b[fill]]
         J2[b[fill2]], W2[b[fill2]] = J2[a[fill2]], W2[a[fill2]]
         empty[a[fill]] = False
@@ -422,8 +432,8 @@ def repair_weights(obj, order, height, far=0.1):
         for k in range(4):
             if W2[v, k] > 0:
                 groups[names[J2[v, k]]].add([int(v)], float(W2[v, k]), 'REPLACE')
-    log(f"weights: {len(rows)} vertices cut loose from a far bone ({dropped})")
-    return dict(vertices=int(len(rows)), bones=dropped,
+    log(f"weights: {len(rows)} vertices cut loose from a far bone ({dropped}); {restored} in separate pieces kept their binding")
+    return dict(vertices=int(len(rows)), bones=dropped, restored=restored,
                 bounds=[P[rows].min(0).round(3).tolist(), P[rows].max(0).round(3).tolist()] if len(rows) else None)
 
 
