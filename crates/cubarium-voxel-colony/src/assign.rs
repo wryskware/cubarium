@@ -298,7 +298,6 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 Ok(dest) => {
                     job.dest = Some(dest);
                     job.target = Some(Target::Item(load.id));
-                    state.claims.take(Target::Item(load.id), seat.id);
                     if let Dest::Store(store) = dest {
                         state.reservations.0.insert(seat.id, Reservation {
                             qty: load.stock.qty(), store: Some(store), room: items, measure,
