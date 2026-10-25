@@ -50,6 +50,14 @@ pub enum Phase {
     ExchangeHeads,
     ExchangeOffers,
     ExchangeApply,
+    /// The live exchange's parts (`water::exchange_run`), inside `Exchange`: the spring's
+    /// share of the substep, the virtual pipes, the local rule, the sleep update and the
+    /// sleeping pools' share.
+    ExchangeSpring,
+    ExchangePipes,
+    ExchangeRule,
+    ExchangeSleep,
+    ExchangeShare,
     Drain,
     WaterTable,
     Spring,
@@ -121,7 +129,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub const ALL: [Phase; 60] = [
+    pub const ALL: [Phase; 65] = [
         Phase::WorldStep,
         Phase::Begin,
         Phase::Rain,
@@ -139,6 +147,11 @@ impl Phase {
         Phase::ExchangeHeads,
         Phase::ExchangeOffers,
         Phase::ExchangeApply,
+        Phase::ExchangeSpring,
+        Phase::ExchangePipes,
+        Phase::ExchangeRule,
+        Phase::ExchangeSleep,
+        Phase::ExchangeShare,
         Phase::Drain,
         Phase::WaterTable,
         Phase::Spring,
@@ -221,6 +234,11 @@ impl Phase {
             Phase::ExchangeHeads => "      head passes (part of exchange)",
             Phase::ExchangeOffers => "      proposals (part of exchange)",
             Phase::ExchangeApply => "      accept and apply (part of exchange)",
+            Phase::ExchangeSpring => "      spring share (part of exchange)",
+            Phase::ExchangePipes => "      virtual pipes (part of exchange)",
+            Phase::ExchangeRule => "      local rule (part of exchange)",
+            Phase::ExchangeSleep => "      sleep update (part of exchange)",
+            Phase::ExchangeShare => "      pool share (part of exchange)",
             Phase::Drain => "  drain",
             Phase::WaterTable => "  water_table",
             Phase::Spring => "  spring",

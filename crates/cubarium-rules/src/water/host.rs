@@ -258,8 +258,8 @@ fn serial_exchange<L: Layout>(
         let fm = &mut full[col * words..(col + 1) * words];
         let cm = &mut confined[col * words..(col + 1) * words];
         if w.iter().all(|&m| m == 0) {
-            fm.fill(0);
-            cm.fill(0);
+            clear_words(fm);
+            clear_words(cm);
             continue;
         }
         if !(fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0)) {
@@ -362,8 +362,11 @@ fn serial_exchange<L: Layout>(
         }
         for k in 0..words {
             let at = col * words + k;
-            let mut rows = if ran { wet[at] | touched[at] } else { touched[at] };
-            touched[at] = 0;
+            let t = touched[at];
+            let mut rows = if ran { wet[at] | t } else { t };
+            if t != 0 {
+                touched[at] = 0;
+            }
             let word = &mut wet[at];
             while rows != 0 {
                 let bit = rows.trailing_zeros() as usize;
@@ -371,8 +374,8 @@ fn serial_exchange<L: Layout>(
                 rows &= rows - 1;
                 let i = y * plane + col;
                 let d = delta[i];
-                delta[i] = 0.0;
-                proposed[i] = 0.0;
+                zero(&mut delta[i]);
+                zero(&mut proposed[i]);
                 if d != 0.0 {
                     let old = free[i];
                     let new = commit(old, d);
@@ -383,6 +386,29 @@ fn serial_exchange<L: Layout>(
         }
     }
     count
+}
+
+/// Zero a column's scratch mask words, writing only the words that are not zero already.
+/// Every dry column passes through here each substep and almost all of its words are zero:
+/// a store would dirty their cache lines (on a tall world, twice the bytes per column) for
+/// nothing, and the memory traffic was most of what a taller world's air cost the exchange
+/// (WATER-AIR-SKIP). The words end exactly as a fill would leave them.
+#[inline(always)]
+fn clear_words(words: &mut [u128]) {
+    for m in words {
+        if *m != 0 {
+            *m = 0;
+        }
+    }
+}
+
+/// Zero one per-cell scratch value, storing only when its bits are not already `+0.0`: the
+/// value ends exactly as `*v = 0.0` leaves it, without dirtying a clean line.
+#[inline(always)]
+fn zero(v: &mut f64) {
+    if v.to_bits() != 0 {
+        *v = 0.0;
+    }
 }
 
 /// Whether sleeper `col` is **looked at** this substep: beside an awake wet column (the heads
@@ -486,6 +512,13 @@ impl<'a> F64s<'a> {
     #[inline(always)]
     pub(super) fn store(&self, i: usize, v: f64) {
         self.0[i].store(v.to_bits(), Relaxed)
+    }
+    /// Entry `i` set to `+0.0`, stored only when it is not already (see [`zero`]).
+    #[inline(always)]
+    pub(super) fn clear(&self, i: usize) {
+        if self.0[i].load(Relaxed) != 0 {
+            self.0[i].store(0, Relaxed)
+        }
     }
 }
 
@@ -1253,7 +1286,7 @@ mod par {
     use super::{
         ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
         SleepPass, Stride, awake, column_credits_words, column_drive_pass, column_edges,
-        column_heads_words, commit, flip_wet, looked, moved, on,
+        clear_words, column_heads_words, commit, flip_wet, looked, moved, on,
     };
 
     /// The process's water pool of `threads` workers: built on the first call for that
@@ -1398,8 +1431,8 @@ mod par {
                     .for_each(|(col, (fm, cm))| {
                         let w = layout.column(wet, col);
                         if w.iter().all(|&m| m == 0) {
-                            fm.fill(0);
-                            cm.fill(0);
+                            clear_words(fm);
+                            clear_words(cm);
                         } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
                             // Otherwise a wet column keeps what it had (as Serial).
                             column_heads_words(grid, layout, col, w, fm, free, |i, v| {
@@ -1538,16 +1571,21 @@ mod par {
                         // A sleeper that did not run has no debits: only the rows proposed
                         // into change (as Serial).
                         let ran = awake(asleep, col) || woke.is_some_and(|w| w[col] != 0);
-                        let mut rows = if ran { *word | *t } else { *t };
-                        *t = 0;
+                        let tv = *t;
+                        if tv != 0 {
+                            *t = 0;
+                        }
+                        let mut rows = if ran { *word | tv } else { tv };
                         while rows != 0 {
                             let bit = rows.trailing_zeros() as usize;
                             let y = (k % words) * MASK_ROWS + bit;
                             rows &= rows - 1;
                             let i = y * plane + col;
                             let dv = d.load(i);
-                            d.store(i, 0.0);
-                            pr.store(i, 0.0);
+                            if dv.to_bits() != 0 {
+                                d.store(i, 0.0);
+                            }
+                            pr.clear(i);
                             if dv != 0.0 {
                                 let old = fr.load(i);
                                 let new = commit(old, dv);
