@@ -492,3 +492,142 @@ fn pup_feast_keeps_to_home_wading_routes() {
         }
     }
 }
+
+// ---- PUP-FEAST, independent tests (written apart from the implementer's). ----
+//
+// A pup bound for a feast within the den radius keeps to water its litter wades, as on its
+// way home; a feast it cannot reach so leaves it in its den behaviour. Same flat ring floor
+// (x wraps at WIDTH, z does not); every depth is set between the pup's wade and the adult's,
+// so only the pup machinery (not the grown body's routing) can keep it dry. No tuned number
+// is asserted: den radius, pace and scan range are explicit test settings.
+
+/// One pack with its den on `den`, one newborn pup stood on `pup_at`, a carcass on `feast`
+/// (the pack's feast too, so both pup tactics see it), and the depth between the pup's wade
+/// and the adult's. `tactics` picks the tactic layer.
+fn feast_scene(tactics: bool, den: Site, pup_at: Site, feast: Site) -> (World, Flora, Fauna, u64, f64, f64) {
+    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
+    let world = plain();
+    let mut cfg = config();
+    cfg.hunt.carcass_scan_m = 12.0;
+    let phys = &mut cfg.founders[C.index()];
+    phys.cruise_body_lengths_per_s = 4.0 / phys.adult_length_m;
+    phys.core.growth_max_per_s = 0.0;
+    let pk = phys.pack.as_mut().unwrap();
+    pk.den_radius_m = 6.0;
+    pk.provision_rate_per_s = 0.0;
+    pk.tactics.enabled = tactics;
+    let mut fauna = Fauna::new(cfg);
+    fauna.set_births_enabled(false);
+    let pack = found_in(&mut fauna, &world, den);
+    let pup = whelp(&mut fauna, &world, pack, 1).expect("a pup")[0];
+    put(&mut fauna, pup, pup_at);
+    let (wade, adult_wade, _) = depths(&fauna, pup);
+    assert!(wade < adult_wade, "fixture: a newborn wades shallower than a grown body");
+    let mut flora = Flora::new(FloraConfig::default());
+    assert!(flora.deposit(feast, Deposit { kind: DepositKind::Carrion, organic: 10.0, mineral: 0.5, energy: 10.0 }));
+    assert!(flora.lay_carcass(feast, Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 10.0 }));
+    fauna.pack_mut(pack).unwrap().feast = Some(feast);
+    (world, flora, fauna, pup, wade, 0.5 * (wade + adult_wade))
+}
+
+/// What a hungry pup did over up to `ticks` real steps: whether it fed at `feast`, the
+/// faces it stood on, and the largest `forward` it was given. Every step asserts the pup
+/// never stands in water deeper than `wade` and that the feast is still there to go to.
+struct Walk {
+    fed: bool,
+    stood: Vec<Site>,
+    max_forward: f64,
+}
+
+fn walk_to_feast(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pup: u64, feast: Site, wade: f64, ticks: usize, what: &str) -> Walk {
+    use crate::controller::Actions;
+    fauna.pack_routes.clear();
+    let mut walk = Walk { fed: false, stood: Vec::new(), max_forward: 0.0 };
+    for tick in 0..ticks {
+        let left = flora.view().ground_at(feast).is_some_and(|g| g.carrion > 0.0 && g.carcass.is_some());
+        assert!(left, "{what}, tick {tick}: fixture: the feast is still there");
+        fauna.body_mut(pup).eating = true;
+        let i = fauna.animals().iter().position(|a| a.id == pup).expect("the pup lives");
+        let act = fauna.lane(|cx| crate::pack::steer(cx, i, &world.view(), &flora.view(), false, 1.0, Actions::REST, None)).expect("pup tactic");
+        walk.max_forward = walk.max_forward.max(act.forward);
+        let a = body(fauna, pup);
+        let geometry = fauna.config.founder(C).body_at(a.body);
+        let cols = crate::body::mouth_columns(&world.view(), &a.pose, &geometry);
+        let at = crate::body::mouth_pool_site(&flora.view(), &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == feast);
+        if at && act.feed > 0.0 && act.forward == 0.0 {
+            walk.fed = true;
+            break;
+        }
+        fauna.step(world, flora);
+        let now = body(fauna, pup);
+        walk.stood.push(now.site);
+        let d = depth_at(world, now.site.x, now.site.z);
+        assert!(d <= wade, "{what}, tick {tick}: the pup stands in water {d} m deep at {:?}; its wade is {wade}", now.site);
+    }
+    walk
+}
+
+/// Defect: an unreachable feast that freezes the pup where it is (or sends it into the
+/// water anyway) instead of leaving it to its den behaviour. The pup stands 3.5 m from its
+/// den (past half the den radius, so its den behaviour is to walk home); the feast, 5 m from
+/// the den, is cut off both ways round the ring by water the pup cannot wade; the way home
+/// is dry. It walks home and never feeds.
+#[test]
+fn a_pup_cut_off_from_its_feast_walks_home_instead() {
+    for tactics in [false, true] {
+        let what = format!("tactics={tactics}");
+        let (den, pup_at, feast) = (site(8, 6), site(15, 6), site(18, 6));
+        let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, pup_at, feast);
+        // Between the pup and the feast, and on the far side of the ring (between the den
+        // and the feast the long way round): the feast lies on a strip the pup cannot reach.
+        set_water(&mut world, &[16, 17, 30, 31], 0..DEPTH, deep);
+        let half = 0.5 * fauna.config.founder(C).pack.unwrap().den_radius_m;
+        let away = |s: Site| {
+            let (dx, dz) = crate::pose::wrapped_delta(f64::from(den.x) * V, f64::from(den.z) * V, f64::from(s.x) * V, f64::from(s.z) * V, cubarium_voxel::WrapM::ring(f64::from(WIDTH) * V, f64::INFINITY));
+            dx.hypot(dz)
+        };
+        assert!(away(pup_at) > half, "fixture: the pup starts beyond half the den radius");
+        let walk = walk_to_feast(&mut world, &mut flora, &mut fauna, pup, feast, wade, 240, &what);
+        assert!(!walk.fed, "{what}: the pup fed at a feast it cannot reach");
+        let home = walk.stood.iter().position(|&s| away(s) <= half);
+        assert!(home.is_some(), "{what}: the pup never came within half the den radius; it stood on {:?}", walk.stood.last());
+    }
+}
+
+/// Defect: the feast's own face left unchecked (the wading field admits its goal whatever
+/// its water). A feast lying alone in water deeper than the pup wades, with dry ground right
+/// up to it (so the field's dry faces would lead in): the pup never stands in that water,
+/// and at its den it does not set off for the feast (its den behaviour there is to stand).
+#[test]
+fn a_pup_does_not_set_off_for_a_feast_lying_in_deep_water() {
+    for tactics in [false, true] {
+        let what = format!("tactics={tactics}");
+        let (den, feast) = (site(8, 6), site(16, 6));
+        let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, den, feast);
+        set_water(&mut world, &[feast.x], feast.z..feast.z + 1, deep);
+        assert!(depth_at(&world, feast.x, feast.z) > wade, "fixture: the feast's face is too deep for the pup");
+        let walk = walk_to_feast(&mut world, &mut flora, &mut fauna, pup, feast, wade, 120, &what);
+        assert!(!walk.fed, "{what}: the pup fed at a feast in water it cannot wade");
+        assert_eq!(walk.max_forward, 0.0, "{what}: the pup at its den was sent toward a feast it cannot reach");
+    }
+}
+
+/// Defect: a route that breaks across the ring's seam (an unwrapped delta, a straight leg
+/// judged without the wrap). Den at x = 2, feast at x = 37 (2.5 m apart across the seam);
+/// water the pup cannot wade fills the seam columns except the rows 0..3 way round, and a
+/// full-width wall of it at x = 20 shuts the long way round the ring. The pup reaches the
+/// feast, dry, by the seam detour.
+#[test]
+fn a_pup_reaches_a_feast_across_the_ring_seam_by_a_dry_detour() {
+    for tactics in [false, true] {
+        let what = format!("tactics={tactics}");
+        let (den, feast) = (site(2, 6), site(37, 6));
+        let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, den, feast);
+        set_water(&mut world, &[39, 0], 3..DEPTH, deep);
+        set_water(&mut world, &[20], 0..DEPTH, deep);
+        let walk = walk_to_feast(&mut world, &mut flora, &mut fauna, pup, feast, wade, 360, &what);
+        assert!(walk.fed, "{what}: the pup never reached the feast; it stood on {:?}", walk.stood.last());
+        assert!(walk.stood.iter().any(|s| s.z < 3), "{what}: fixture: it went by the dry rows round the seam water");
+        assert!(walk.stood.iter().all(|s| s.x <= 4 || s.x >= 35), "{what}: the pup wandered the long way round the ring: {:?}", walk.stood);
+    }
+}
