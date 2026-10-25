@@ -518,7 +518,7 @@ fn one_cell_animals(rig: &mut Rig, at: &[[f32; 3]], base: [f32; 3]) {
 
 /// The linear final colour (rgba16f) of the core's last frame, after the water.
 fn final_linear(rig: &Rig, core: &RenderCore) -> Vec<[f32; 4]> {
-    rgba16(&rig.gpu, &core.targets.as_ref().unwrap().final_.texture)
+    rgba16(&rig.gpu, &core.targets.as_ref().unwrap().final_colour(core.drew_water).texture)
 }
 
 /// **An animal under the water shows through it, attenuated by Beer-Lambert over the water

@@ -389,7 +389,7 @@ fn map_read<T>(gpu: &Gpu, encoder: wgpu::CommandEncoder, buffer: &wgpu::Buffer, 
 
 /// The pixels the flag pass listed for the last frame.
 fn refined_pixels(gpu: &Gpu, core: &RenderCore) -> Vec<(u32, u32)> {
-    let list = &core.targets.as_ref().unwrap().list;
+    let list = &core.targets.as_ref().unwrap().ray.as_ref().expect("ray primary").list;
     let buffer = gpu.buffer(&wgpu::BufferDescriptor {
         label: Some("rc-tests list"),
         size: list.size(),

@@ -327,7 +327,7 @@ fn final_colour(gpu: &Gpu, core: &RenderCore) -> Vec<[f32; 4]> {
         };
         if s == 1 { -v } else { v }
     };
-    read_raw(gpu, &core.targets.as_ref().unwrap().final_.texture, 8)
+    read_raw(gpu, &core.targets.as_ref().unwrap().final_colour(core.drew_water).texture, 8)
         .chunks_exact(8)
         .map(|c| std::array::from_fn(|i| f16(u16::from_le_bytes([c[2 * i], c[2 * i + 1]]))))
         .collect()

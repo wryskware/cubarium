@@ -214,7 +214,7 @@ pub(super) struct SkyTargets {
     pub(super) bloom_src: Image,
     pub(super) shown: Image,
     _levels: Vec<(Image, Image)>,
-    atmos_group: wgpu::BindGroup,
+    atmos_group: [wgpu::BindGroup; 2],
     down: Vec<wgpu::BindGroup>,
     blur_h: Vec<wgpu::BindGroup>,
     blur_v: Vec<wgpu::BindGroup>,
@@ -325,13 +325,15 @@ impl CoreSky {
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
-        let atmos_group = group(gpu, "core sky", &self.atmos_layout, &[
-            (9, wgpu::BindingResource::TextureView(&core.final_.view)),
-            (11, wgpu::BindingResource::TextureView(&core.surface.view)),
-            (13, wgpu::BindingResource::TextureView(&lit.view)),
-            (14, wgpu::BindingResource::TextureView(&bloom_src.view)),
-            (15, self.sky_buffer.as_entire_binding()),
-        ]);
+        let atmos_group = [false, true].map(|water| {
+            group(gpu, "core sky", &self.atmos_layout, &[
+                (9, tv(core.final_colour(water))),
+                (11, tv(core.final_surface(water))),
+                (13, tv(&lit)),
+                (14, tv(&bloom_src)),
+                (15, self.sky_buffer.as_entire_binding()),
+            ])
+        });
         let pass = |src: &Image, dst: &Image| {
             group(gpu, "core bloom pass", &self.bloom_layout, &[
                 (0, tv(src)),
@@ -382,6 +384,7 @@ impl CoreSky {
         view: &CoreView,
         look: &SkyLook,
         params: &VoxelParams,
+        water: bool,
     ) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
@@ -416,7 +419,7 @@ impl CoreSky {
             pass.set_pipeline(&self.atmos);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
-            pass.set_bind_group(2, &t.atmos_group, &[]);
+            pass.set_bind_group(2, &t.atmos_group[usize::from(water)], &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
     }

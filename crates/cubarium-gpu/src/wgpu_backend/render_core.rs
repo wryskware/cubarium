@@ -244,7 +244,7 @@ pub struct CoreTimes {
     /// is the extra texels and the motion); 0 on `Ray`.
     pub raster: f64,
     pub shade: f64,
-    /// WATER-RASTER: the whole water layer (build, raster, shades and the copies), its build
+    /// WATER-RASTER: the whole water layer (build, raster and shades), its build
     /// and raster alone, and its pass over the pixels the every-pixel shade lists (and how
     /// many). FREE-WATER: of `water_raster`, the build alone (0 on a frame that built nothing).
     pub water: f64,
@@ -423,7 +423,7 @@ struct Targets {
     generation: u64,
     colour: Image,
     /// The water layer's: the centre colour with its water, the water's view depth, the
-    /// surface and final colour it writes (copied back into the core's), and the life layer
+    /// surface and final colour it writes (selected by downstream passes), and the life layer
     /// it composes (the life passes draw there with the water on).
     wet: Image,
     water: Image,
@@ -435,11 +435,26 @@ struct Targets {
     surface: Image,
     motion: Image,
     srgb: Image,
-    list: wgpu::Buffer,
+    ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
+    resolve_group: [wgpu::BindGroup; 2],
+}
+
+impl Targets {
+    fn final_colour(&self, water: bool) -> &Image {
+        if water { &self.final_wet } else { &self.final_ }
+    }
+
+    fn final_surface(&self, water: bool) -> &Image {
+        if water { &self.wet_surface } else { &self.surface }
+    }
+}
+
+/// The adaptive ray primary's work list and its bindings; absent for the mesh primary.
+struct RayTargets {
+    list: wgpu::Buffer,
     refine_group: wgpu::BindGroup,
     flag_group: wgpu::BindGroup,
-    resolve_group: wgpu::BindGroup,
 }
 
 struct Bricks {
@@ -1823,23 +1838,17 @@ impl RenderCore {
         let d2 = wgpu::TextureDimension::D2;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
-        // The life passes draw over the final colour; the water layer's is copied back into it.
-        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT | U::COPY_DST);
+        // The life passes draw over the dry final colour; water writes its own final colour.
+        let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
         let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
         let water = image(gpu, "core water depth", s, d2, F::R32Float, rw | U::RENDER_ATTACHMENT);
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
         let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
-        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw | U::COPY_DST);
+        let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
-        let list = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core refine list"),
-            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -1849,20 +1858,9 @@ impl RenderCore {
             (2, wgpu::BindingResource::TextureView(&surface.view)),
             (3, wgpu::BindingResource::TextureView(&motion.view)),
         ]);
-        let refine_group = group(gpu, "core refine", &self.refine_layout, &[
-            (4, list.as_entire_binding()),
-            (5, tv(&final_)),
-            (6, tv(&colour)),
-            (7, tv(&surface)),
-        ]);
-        let flag_group = group(gpu, "core flag", &self.flag_layout, &[
-            (0, tv(&colour)),
-            (1, tv(&final_)),
-            (2, list.as_entire_binding()),
-            (3, self.post_buffer.as_entire_binding()),
-            (4, tv(&water)),
-        ]);
-        let resolve_group = group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(&final_))]);
+        let resolve_group = [&final_, &final_wet].map(|src| {
+            group(gpu, "core resolve", &self.resolve_layout, &[(0, tv(src))])
+        });
         self.target_generation += 1;
         self.targets = Some(Targets {
             size,
@@ -1878,13 +1876,47 @@ impl RenderCore {
             surface,
             motion,
             srgb,
-            list,
+            ray: None,
             primary_group,
-            refine_group,
-            flag_group,
             resolve_group,
         });
         true
+    }
+
+    /// Keep the refine allocation only while a ray primary needs it.
+    fn ensure_ray_targets(&mut self, gpu: &Gpu, ray: bool) {
+        let t = self.targets.as_mut().unwrap();
+        if !ray {
+            t.ray = None;
+            return;
+        }
+        if t.ray.is_some() {
+            return;
+        }
+        let size = t.size;
+        let list = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core refine list"),
+            size: 16 + 4 * u64::from(size.0) * u64::from(size.1),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        fn tv(i: &Image) -> wgpu::BindingResource<'_> {
+            wgpu::BindingResource::TextureView(&i.view)
+        }
+        let refine_group = group(gpu, "core refine", &self.refine_layout, &[
+            (4, list.as_entire_binding()),
+            (5, tv(&t.final_)),
+            (6, tv(&t.colour)),
+            (7, tv(&t.surface)),
+        ]);
+        let flag_group = group(gpu, "core flag", &self.flag_layout, &[
+            (0, tv(&t.colour)),
+            (1, tv(&t.final_)),
+            (2, list.as_entire_binding()),
+            (3, self.post_buffer.as_entire_binding()),
+            (4, tv(&t.water)),
+        ]);
+        t.ray = Some(RayTargets { list, refine_group, flag_group });
     }
 
     /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
@@ -1898,12 +1930,12 @@ impl RenderCore {
     pub fn outputs(&self) -> Option<CoreOutputs<'_>> {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
-            colour: &t.final_.view,
+            colour: &t.final_colour(self.drew_water).view,
             centre: if self.drew_water { &t.wet.view } else { &t.colour.view },
             dry: &t.colour.view,
             water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
-            surface: &t.surface.view,
+            surface: &t.final_surface(self.drew_water).view,
             motion: &t.motion.view,
             shown: self
                 .sky_look
@@ -1946,6 +1978,7 @@ impl RenderCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         let rebuilt = self.ensure_targets(gpu, size);
+        self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
             Primary::Mesh { samples } => {
@@ -2035,8 +2068,9 @@ impl RenderCore {
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
         }
         let t = self.targets.as_ref().unwrap();
-        let head: Vec<u8> = [0u32, 1, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
-        gpu.queue.write_buffer(&t.list, 0, &head);
+        if let Some(ray) = &t.ray {
+            gpu.queue.write_buffer(&ray.list, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+        }
         self.prev_view_proj = Some(view.view_proj);
 
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
@@ -2092,7 +2126,7 @@ impl RenderCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.flag);
-            pass.set_bind_group(0, &t.flag_group, &[]);
+            pass.set_bind_group(0, &t.ray.as_ref().unwrap().flag_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 2);
@@ -2104,8 +2138,8 @@ impl RenderCore {
             pass.set_pipeline(&self.refine);
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &self.cam_group, &[]);
-            pass.set_bind_group(2, &t.refine_group, &[]);
-            pass.dispatch_workgroups_indirect(&t.list, 0);
+            pass.set_bind_group(2, &t.ray.as_ref().unwrap().refine_group, &[]);
+            pass.dispatch_workgroups_indirect(&t.ray.as_ref().unwrap().list, 0);
         }
         stamp(encoder, 3);
         // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
@@ -2184,9 +2218,7 @@ impl RenderCore {
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");
             self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
-            // Back into the core's own outputs, which the sky passes and the readback read.
-            encoder.copy_texture_to_texture(t.final_wet.texture.as_image_copy(), t.final_.texture.as_image_copy(), t.final_.texture.size());
-            encoder.copy_texture_to_texture(t.wet_surface.texture.as_image_copy(), t.surface.texture.as_image_copy(), t.surface.texture.size());
+            // Downstream passes read these outputs directly, preserving the dry inputs.
         } else {
             stamp(encoder, 19);
             stamp(encoder, 6);
@@ -2214,7 +2246,7 @@ impl RenderCore {
         let t = self.targets.as_ref().unwrap();
         let resolve_group = if sky.on {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -2222,9 +2254,10 @@ impl RenderCore {
             let out = particles::ParticleTargets {
                 lit: &st.lit.view,
                 bloom_src: &st.bloom_src.view,
-                surface: &t.surface.view,
+                surface: &t.final_surface(look.water).view,
                 water: &t.water.view,
-                generation: t.generation,
+                // Changing the selected surface also invalidates particle bindings.
+                generation: 2 * t.generation + u64::from(look.water),
             };
             self.particles.record(gpu, encoder, world, renderer.particle_book(), view, size, dims, out);
             stamp(encoder, 18);
@@ -2236,7 +2269,7 @@ impl RenderCore {
             stamp(encoder, 8);
             stamp(encoder, 18);
             stamp(encoder, 9);
-            &t.resolve_group
+            &t.resolve_group[usize::from(look.water)]
         };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2260,7 +2293,9 @@ impl RenderCore {
             pass.draw(0..3, 0..1);
         }
         stamp(encoder, 10);
-        encoder.copy_buffer_to_buffer(&t.list, 0, &self.head_read, 0, 16);
+        if let Some(ray) = &t.ray {
+            encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
+        }
         Ok(())
     }
 
@@ -2284,7 +2319,9 @@ impl RenderCore {
         gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
         self.timing.retire();
         gpu.check_alive()?;
-        let refined = {
+        let refined = if mesh {
+            0
+        } else {
             let slice = self.head_read.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
             gpu.wait(None, std::time::Duration::from_secs(10))?;
@@ -2321,7 +2358,7 @@ impl RenderCore {
         });
         let mut encoder = gpu.encoder("core surface readback");
         encoder.copy_texture_to_buffer(
-            t.surface.texture.as_image_copy(),
+            t.final_surface(self.drew_water).texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -2373,7 +2410,7 @@ impl RenderCore {
         let mut encoder = gpu.encoder("core surface texel");
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &t.surface.texture,
+                texture: &t.final_surface(self.drew_water).texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
@@ -2416,7 +2453,7 @@ impl RenderCore {
     /// The surface output's texture (rgba32u, the last drawn size), for a pick read back
     /// asynchronously in a frame's own submission (ASTRA D4: [`super::TexelProbe`]).
     pub fn surface_texture(&self) -> Option<&wgpu::Texture> {
-        self.targets.as_ref().map(|t| &t.surface.texture)
+        self.targets.as_ref().map(|t| &t.final_surface(self.drew_water).texture)
     }
 
     /// Record the rebuild of the bricks under `tiles` (`None`: the whole world) into
