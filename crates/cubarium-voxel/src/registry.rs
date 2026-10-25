@@ -913,6 +913,39 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// Free-camera far-zoom shade cap knobs, stored under `[light]` in the desktop config.
+///
+/// Both thresholds are measured in 1080p reference pixels and scaled by `render_height / 1080.0`
+/// so a 4K pixel (half the angle of a 1080p pixel) uses 2× the raw pixel threshold.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShadeCapConfig {
+    /// Face-texel span in 1080p pixels under which the extra pass caps shaded texels per pixel (`0` off).
+    pub shade_cap_under_px: f32,
+    /// Plant face-texel span in 1080p pixels under which a plant cell shades as one box (`0` off).
+    pub shade_cap_plants_under_px: f32,
+}
+
+impl Default for ShadeCapConfig {
+    fn default() -> Self {
+        Self {
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.0,
+        }
+    }
+}
+
+/// `[light]` free-camera far-zoom shade cap controls (in 1080p reference pixels).
+pub fn shade_cap() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.shade_cap_under_px", "1080p px", Range::nonneg(),
+            "free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off)"),
+        Row::new("light.shade_cap_plants_under_px", "1080p px", Range::nonneg(),
+            "free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off)"),
+    ], Vec::new(), Vec::new()))
+}
+
 #[cfg(test)]
 mod torus_haze_tests {
     use super::*;
@@ -959,6 +992,33 @@ mod torus_zoom_tests {
         assert_eq!(table.dump(&copy).unwrap().len(), 3);
         for fraction in [0.0, -0.1, 1.1, f32::NAN] {
             assert!(table.check(&TorusZoomConfig { torus_zoom_haze_fraction: fraction, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod shade_cap_tests {
+    use super::*;
+
+    #[test]
+    fn shade_cap_knobs_round_trip_and_validate_ranges() {
+        let cfg = ShadeCapConfig {
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.5,
+        };
+        let value = to_value(&cfg).unwrap();
+        let copy: ShadeCapConfig = from_value(value).unwrap();
+        assert_eq!(copy.shade_cap_under_px, cfg.shade_cap_under_px);
+        assert_eq!(copy.shade_cap_plants_under_px, cfg.shade_cap_plants_under_px);
+        let table = shade_cap();
+        table.check(&copy).unwrap();
+        let dump = table.dump(&copy).unwrap();
+        assert_eq!(dump.len(), 2);
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_under_px" && d.value == "1.0"));
+        assert!(dump.iter().any(|d| d.path == "light.shade_cap_plants_under_px" && d.value == "0.5"));
+        for bad in [-0.1, f32::NAN, f32::INFINITY] {
+            assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
+            assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
         }
     }
 }

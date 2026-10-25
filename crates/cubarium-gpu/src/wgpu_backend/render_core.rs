@@ -492,8 +492,10 @@ pub struct RenderCore {
     /// The mesh primary's sample counts taken as offered ([`Self::set_sample_offer`]).
     sample_offer: Option<u32>,
     mesh_stale: MeshStale,
-    /// RC-LOD: the mesh primary's far-zoom shading cap.
+    /// RC-LOD: the mesh primary's far-zoom shading cap (base values in 1080p pixels unless
+    /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
+    shade_cap_pinned: bool,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -1098,7 +1100,12 @@ impl RenderCore {
             torus_haze_curve: p.torus_haze_curve,
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
-            shade_cap: super::mesh_core::ShadeCap::default(),
+            shade_cap: super::mesh_core::ShadeCap {
+                under_px: p.shade_cap_under_px,
+                plants_under_px: p.shade_cap_plants_under_px,
+                ..super::mesh_core::ShadeCap::default()
+            },
+            shade_cap_pinned: false,
             floor_room_cap: 0,
             split_extra: true,
             split_plants: true,
@@ -1584,6 +1591,18 @@ impl RenderCore {
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
         self.shade_cap = cap;
+        self.shade_cap_pinned = true;
+    }
+
+    /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
+    /// 1080p base `under_px` and `plants_under_px` by `height / 1080`, unless a caller pinned
+    /// raw target-pixel thresholds via [`Self::set_shade_cap`].
+    pub fn effective_shade_cap(&self, height: u32) -> super::mesh_core::ShadeCap {
+        if self.shade_cap_pinned {
+            self.shade_cap
+        } else {
+            self.shade_cap.for_height(height)
+        }
     }
 
     /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
@@ -1981,6 +2000,7 @@ impl RenderCore {
             }
         };
         stamp(encoder, 0);
+        let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
             let out = super::mesh_core::CoreTargets {
@@ -1999,7 +2019,7 @@ impl RenderCore {
                 7 => stamp(e, 17),
                 _ => {}
             };
-            mesh.set_shade_cap(self.shade_cap);
+            mesh.set_shade_cap(eff_cap);
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             let glyphs = look.stamped.then_some(passed);
@@ -2069,7 +2089,7 @@ impl RenderCore {
                 surface: &t.surface.view,
                 generation: t.generation,
             };
-            self.life.set_plant_lod(self.shade_cap.plants_under_px);
+            self.life.set_plant_lod(eff_cap.plants_under_px);
             self.life.set_split_shade(self.split_plants);
             // FAR-512: the plants' sun in hardware where the terrain's was this frame.
             #[cfg(feature = "rtx")]

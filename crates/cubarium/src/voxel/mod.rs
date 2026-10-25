@@ -632,6 +632,12 @@ pub struct LightConfig {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
+    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
+    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_under_px: f32,
+    /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
+    /// as one box (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_plants_under_px: f32,
     /// `0` (or `1`): the light is smooth, sky x AO x canopy, the glow and the sun applied as
     /// continuous values (the default; Wrysk, 2026-09-24). `2` or more: the ambient is
     /// snapped to a ladder of this many rungs, the floor and full included, and the sun
@@ -870,6 +876,8 @@ impl Default for LightConfig {
             torus_zoom_steep_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_steep_pitch_deg,
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
+            shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
+            shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             levels: 0,
             ambient_gain: 1.4,
             ambient_floor: 0.2,
