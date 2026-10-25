@@ -99,7 +99,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use cubarium::sink::GpuTargetKind;
 use cubarium::sink::gpu::voxel::hosted::free_cam;
-use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
+use cubarium::sink::gpu::voxel::{Offscreen, OffscreenOptions, SinkTarget, VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::figure::PlantDraw;
 use cubarium::voxel::model;
 use cubarium::voxel::fine::{read_fvx, frondgrazer, bloomcrown, fennec};
@@ -715,7 +715,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, view: &CoreView, look: Cor
 
 /// The device's allocations (wgpu's allocator report), and the process's memory on the GPU as
 /// `nvidia-smi` sees it (MiB), when it lists it.
-fn vram(sink: &VoxelGpuSink) -> (u64, u64, Option<u64>) {
+fn vram<T: SinkTarget>(sink: &VoxelGpuSink<T>) -> (u64, u64, Option<u64>) {
     let (gpu, _) = sink.renderer_parts();
     let (a, r) = gpu.device.generate_allocator_report().map_or((0, 0), |r| (r.total_allocated_bytes, r.total_reserved_bytes));
     let pid = std::process::id().to_string();
@@ -1943,7 +1943,7 @@ fn app_script(h: &mut AppHerd, k: u64) {
 }
 
 /// The herd's drawn figures in a frame: (id, anchor) from the sink's figure track.
-fn herd_figures(sink: &VoxelGpuSink, h: &AppHerd) -> Vec<(u64, [f32; 3])> {
+fn herd_figures<T: SinkTarget>(sink: &VoxelGpuSink<T>, h: &AppHerd) -> Vec<(u64, [f32; 3])> {
     let pick = sink.figure_pick();
     h.ids.iter().filter_map(|id| pick.figures.iter().find(|f| f.id == *id).map(|f| (*id, f.pos))).collect()
 }
@@ -2098,7 +2098,7 @@ struct AppChecks {
 
 impl AppChecks {
     #[allow(clippy::too_many_arguments)]
-    fn frame(&mut self, sink: &VoxelGpuSink, h: &AppHerd, view: &CoreView, size: (u32, u32), rgba: &[u8], prev: Option<&[u8]>, t: f64, smoke: bool, bones: usize) {
+    fn frame<T: SinkTarget>(&mut self, sink: &VoxelGpuSink<T>, h: &AppHerd, view: &CoreView, size: (u32, u32), rgba: &[u8], prev: Option<&[u8]>, t: f64, smoke: bool, bones: usize) {
         if t < APP_SETTLE_S && !smoke {
             return;
         }
@@ -2197,14 +2197,30 @@ impl AppChecks {
     }
 }
 
+// Hosted staging waits for the sky plane; free_frame uploads the staged volume itself.
+fn app_stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, scene: &Scene, tick: u64) -> Result<()> {
+    let mut wv = scene.world.view();
+    wv.tick = tick;
+    let fv = FloraView { stands: &scene.stands, crowns: CrownCache::none(), ..scene.flora.view() };
+    let av = FaunaView { animals: &scene.animals, ..scene.fauna.view() };
+    let started = Instant::now();
+    loop {
+        if sink.stage_view(&wv, fv, av) && !sink.light_pending() {
+            return Ok(());
+        }
+        ensure!(started.elapsed() < Duration::from_secs(60), "the sky plane never arrived");
+        sink.wait_sky(Duration::from_millis(20));
+    }
+}
+
 /// One app frame at film time `t`: the herd staged at its tick, the free camera's frame drawn
 /// by the sink's own render core (the app's fine pass: its detail, its rigged poses).
-fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u64>, film0: Instant, t: f64, view: &CoreView, size: (u32, u32)) -> Result<free_cam::FreeFrame> {
+fn app_frame<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, h: &mut AppHerd, last_tick: &mut Option<u64>, film0: Instant, t: f64, view: &CoreView, size: (u32, u32)) -> Result<free_cam::FreeFrame> {
     let k = (t * HZ).floor() as u64;
     let mut upload = false;
     if *last_tick != Some(k) {
         app_script(h, k);
-        stage(sink, &h.scene, 1000 + k)?;
+        app_stage(sink, &h.scene, 1000 + k)?;
         *last_tick = Some(k);
         upload = true;
     }
@@ -2215,7 +2231,7 @@ fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u6
 
 // LIVE-VRAM: exact bytes for every allocation, including block membership, rather than a
 // truncated list of the largest labels. Each invocation owns exactly one arm and size.
-fn app_allocations(sink: &VoxelGpuSink, out: &Path, phase: &str, arm: &str, size: (u32, u32)) -> Result<()> {
+fn app_allocations<T: SinkTarget>(sink: &VoxelGpuSink<T>, out: &Path, phase: &str, arm: &str, size: (u32, u32)) -> Result<()> {
     let (gpu, _) = sink.renderer_parts();
     let report = gpu.device.generate_allocator_report().context("no allocator report")?;
     let allocations: Vec<_> = report.allocations.iter().enumerate().map(|(index, a)| {
@@ -2246,7 +2262,7 @@ fn app_allocations(sink: &VoxelGpuSink, out: &Path, phase: &str, arm: &str, size
     Ok(())
 }
 
-fn app_vram(run: &mut Run, sink: &mut VoxelGpuSink, herd: &mut AppHerd, arm: &str) -> Result<()> {
+fn app_vram<T: SinkTarget>(run: &mut Run, sink: &mut VoxelGpuSink<T>, herd: &mut AppHerd, arm: &str) -> Result<()> {
     let size = run.size;
     app_allocations(sink, &run.out, "bounded-warm", arm, (160, 90))?;
     let view = app_camera(herd.scene.hero, size).view(size);
@@ -2361,8 +2377,11 @@ fn app_main(argv: &[String]) -> Result<()> {
         std::fs::write(run.out.join("log.txt"), &run.log)?;
         return Ok(());
     }
-    let mut sink = new_sink(&cfg, &herd.scene.world)?;
-    stage(&mut sink, &herd.scene, 1000)?;
+    // Use the hosted app's construction path: torus worlds defer the unused strip targets.
+    cfg.sim.world = herd.scene.world.config().clone();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, cubarium::voxel::load_models(&cfg), OffscreenOptions::default())?;
+    app_stage(&mut sink, &herd.scene, 1000)?;
     let p = sink.params();
     run.note(format!("world {}x{}x{}, wrap_z {}; herd of {} at {:?} (one ring walking, one cropping; swap at {APP_SWAP_S} s)", p.width, p.height, p.depth, p.wrap_z, herd.ids.len(), herd.scene.hero));
     // Warm at the bounded size: the core built and the hardware sun compiled (bounded).
@@ -2406,7 +2425,7 @@ fn app_main(argv: &[String]) -> Result<()> {
     let mut wholes = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     // A fresh fine pass (levels, styles and poses from nothing) in `draw` at `detail`.
-    let fresh = |sink: &mut VoxelGpuSink, herd: &mut AppHerd, detail: FineDetail, draw: FineAnimalDraw| -> Result<()> {
+    let fresh = |sink: &mut VoxelGpuSink<Offscreen>, herd: &mut AppHerd, detail: FineDetail, draw: FineAnimalDraw| -> Result<()> {
         herd.scene.animals = start.clone();
         let mut last = None;
         sink.set_fine_enabled(false);

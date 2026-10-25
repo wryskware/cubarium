@@ -516,8 +516,8 @@ pub(crate) struct WaterFrame<'a> {
 
 struct Targets {
     /// The picture's size, samples, the mesh's attach epoch (none: the core is the primary),
-    /// the core targets' generation, and the pool's generation (its raster group binds the pool).
-    key: ((u32, u32), u32, Option<u64>, u64, u32),
+    /// the core targets' generation, the pool's generation, and whether traced water needs a list.
+    key: ((u32, u32), u32, Option<u64>, u64, u32, bool),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
@@ -751,6 +751,11 @@ pub struct WaterLayer {
 }
 
 impl WaterLayer {
+    #[cfg(test)]
+    pub(crate) fn extra_list_bytes(&self) -> Option<u64> {
+        self.targets.as_ref().map(|t| t.list.size())
+    }
+
     /// FREE-CAM-OOM: drop the images, lists and groups sized by the picture (made again on
     /// the next frame).
     pub(crate) fn release_targets(&mut self) {
@@ -1075,7 +1080,7 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation);
+        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation, f.screen.is_none());
         if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
@@ -1103,7 +1108,7 @@ impl WaterLayer {
         let views = [io.final_, io.life, io.surface, io.colour].map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water extra list"),
-            size: 16 + 4 * u64::from(f.size.0) * u64::from(f.size.1),
+            size: 16 + 4 * if f.screen.is_none() { u64::from(f.size.0) * u64::from(f.size.1) } else { 1 },
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
