@@ -51,14 +51,23 @@ const LAP_STRIDE: u64 = 256;
 const LAPS: i32 = 16;
 /// The core's camera block (`rcore.wgsl`'s CoreCam), one size for both primaries.
 use super::render_core::CAM_BYTES;
+/// Visibility buffer format (64 bits/sample on both ring and torus; TORUS-VIS packs the 12-bit
+/// torus lap slot into `v.w[8..15]` and `cell[28..31]` along with 10+8+10-bit cell coords).
 const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
-// Torus slots need more than eight bits at full zoom. Keep the ring's attachment exactly
-// as before; only torus visibility uses wide components (the shader still receives u32).
-fn visibility_format(wrap_z: bool) -> wgpu::TextureFormat {
-    if wrap_z { wgpu::TextureFormat::Rgba32Uint } else { VIS }
-}
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// TORUS-VIS: a torus's visibility cell packs x, y and z in 10, 8 and 10 bits (the ring's keeps
+/// 12/9/11), so a torus world is at most 1024 x 256 x 1024 cells; a bigger one is refused here
+/// rather than drawn with wrapped cells.
+fn ensure_torus_fits(p: &crate::voxel::VoxelParams) -> Result<()> {
+    ensure!(
+        !p.wrap_z || (p.width <= 1024 && p.height <= 256 && p.depth <= 1024),
+        "a torus world's visibility packs its cells in 10/8/10 bits: at most 1024 x 256 x 1024 cells, not {} x {} x {}",
+        p.width, p.height, p.depth
+    );
+    Ok(())
+}
 
 /// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
 /// (`supported(format, samples)`; [`samples_supported`] asks the adapter): 1, 4 or 8, and
@@ -294,10 +303,6 @@ pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "ext
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
-    /// Per lap drawn: its entry in the laps' table ([`lap_entry`]), its first draw, its draws.
-    laps: Vec<(u32, u32, u32)>,
-    /// The stamped cells' draws (their first index after the terrain's), when drawn.
-    glyph_laps: Vec<(u32, u32, u32)>,
     glyphs: bool,
     draws: u32,
     quads: u64,
@@ -356,8 +361,22 @@ pub struct ShadeCap {
 }
 
 impl ShadeCap {
+    /// Reference render height (1080p) at which `under_px` and `plants_under_px` are tuned.
+    pub const REF_HEIGHT: u32 = 1080;
+
     /// No cap: every distinct texel shaded (MESH-PRIMARY's picture).
     pub const OFF: Self = Self { texels: 0, under_px: 0.0, any_face: false, plants_under_px: 0.0, classes: false };
+
+    /// CAP-4K: scale `under_px` and `plants_under_px` from 1080p reference pixels to a render
+    /// target `height` pixels tall (`height / 1080`), so 1080p is unchanged and 4K uses 2×.
+    pub fn for_height(self, height: u32) -> Self {
+        let scale = height as f32 / Self::REF_HEIGHT as f32;
+        Self {
+            under_px: self.under_px * scale,
+            plants_under_px: self.plants_under_px * scale,
+            ..self
+        }
+    }
 
     fn immediates(self) -> [f32; 4] {
         [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(u8::from(self.classes))]
@@ -389,6 +408,7 @@ struct Cap {
 }
 
 /// One frame's draws for a view ([`MeshCore::draws`]).
+#[derive(Default, Debug, PartialEq)]
 struct Draws {
     laps: Vec<(u32, u32, u32)>,
     glyph_laps: Vec<(u32, u32, u32)>,
@@ -410,7 +430,11 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
     args.push([quads * 6, 1, 0, base, 0]);
 }
 
+mod cull;
+
 pub struct MeshCore {
+    /// CPU bounds and draw buffers, reused until the next frame.
+    cull: cull::Cull,
     world: [u32; 3],
     solid: Solid,
     slots: Vec<Slot>,
@@ -774,7 +798,7 @@ pub(crate) fn lap_table(wrap_z: bool) -> Vec<u8> {
 /// this reaches 16384 voxels; at 256 it reaches 8192. Both cover the full camera frustum
 /// at ZOOM_MAX (including its corners) at the app's 4K 16:9 framing. Smaller worlds or
 /// unusually wide custom FOVs can still reach the table's limit.
-/// The matching decoder is `rcLapsOf`; wide torus visibility preserves all twelve slot bits.
+/// The matching decoder is `rcLapsOf`; the 12-bit slot splits across `v.w[8..15]` and `cell[28..31]`.
 pub const TORUS_LAPS: i32 = 32;
 
 /// **The copies of the world a view meets** (WRAP-RENDER, §3.1): lap `(kx, kz)` is the world
@@ -1218,7 +1242,7 @@ impl MeshPipelines {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: visibility_format(self.wrap_z),
+                    format: VIS,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1363,6 +1387,7 @@ impl MeshCore {
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
         // Its own camera layout, as the core's (`rcore.wgsl`'s group 1), when drawn alone.
         let cam_layout = core_cam_layout(gpu);
+        ensure_torus_fits(&p)?;
         let pipes = MeshPipelines::build(gpu, renderer.world_layout(), &cam_layout, super::render_core::CorePipelines::spec_of(&p), p.wrap_z, false)?;
         Self::with_pipelines(gpu, renderer, bricks, sky_cut, pipes)
     }
@@ -1399,6 +1424,7 @@ impl MeshCore {
             .context("the renderer has not finished a frame yet")?;
         let world = [p.width, p.height, p.depth];
         ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
+        ensure_torus_fits(&p)?;
         let solid = match cells {
             Some(cells) => {
                 ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
@@ -1480,6 +1506,7 @@ impl MeshCore {
         let chunks = solid.chunk_dims();
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
         let mut core = Self {
+            cull: cull::Cull::default(),
             world,
             solid,
             slots: vec![Slot::default(); n],
@@ -1976,7 +2003,7 @@ impl MeshCore {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let rw = U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC;
-        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let colour = image(gpu, "mesh centre colour", size, 1, F::Rgba16Float, rw);
         let final_ = image(gpu, "mesh final colour", size, 1, F::Rgba16Float, rw);
@@ -2069,62 +2096,8 @@ impl MeshCore {
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
     /// their slots run on; the terrain's, then (`glyphs`) the stamped cells', whose laps'
     /// first draws count on from the terrain's.
-    fn draws(&self, view: &CoreView, top: u32, glyphs: bool) -> Draws {
-        let [w, _, d] = self.world;
-        let c = self.solid.chunk_dims();
-        let wf = w as f32;
-        let levels = top.div_ceil(CHUNK).min(c[1]);
-        let mut out = Draws {
-            laps: Vec::new(),
-            glyph_laps: Vec::new(),
-            args: Vec::new(),
-            quads: 0,
-        };
-        let mut gargs: Vec<[u32; 5]> = Vec::new();
-        let wrap_z = self.pipes.wrap_z;
-        let dims = [wf, top as f32, d as f32];
-        // WRAP-RENDER: each lap pair whose copy is in view at all (a ring's: one row of them).
-        let laps = laps_2d(view, dims, wrap_z, 0.0);
-        for (lap, lz) in laps.in_view(view, dims, 0.0) {
-            let dx = lap as f32 * wf;
-            let dz = lz as f32 * d as f32;
-            let entry = lap_entry(wrap_z, lap, lz);
-            let (first, gfirst) = (out.args.len(), gargs.len());
-            for cz in 0..c[2] {
-                let z0 = dz + (cz * CHUNK) as f32;
-                let z1 = dz + ((cz + 1) * CHUNK).min(d) as f32;
-                for cx in 0..c[0] {
-                    let x0 = dx + (cx * CHUNK) as f32;
-                    let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
-                    if !in_view(&view.view_proj, [x0, 0.0, z0], [x1, top as f32, z1]) {
-                        continue;
-                    }
-                    for cy in 0..levels {
-                        let s = self.slots[self.chunk_index([cx, cy, cz])];
-                        if s.quads > 0 {
-                            out.quads += u64::from(s.quads);
-                            push_draw(&mut out.args, first, s.base, s.quads);
-                        }
-                        if glyphs && s.glyphs > 0 {
-                            out.quads += u64::from(s.glyphs);
-                            push_draw(&mut gargs, gfirst, s.base + 4 * s.quads, s.glyphs);
-                        }
-                    }
-                }
-            }
-            if out.args.len() > first {
-                out.laps.push((entry, first as u32, (out.args.len() - first) as u32));
-            }
-            if gargs.len() > gfirst {
-                out.glyph_laps.push((entry, gfirst as u32, (gargs.len() - gfirst) as u32));
-            }
-        }
-        let n = out.args.len() as u32;
-        for l in &mut out.glyph_laps {
-            l.1 += n;
-        }
-        out.args.extend(gargs);
-        out
+    fn draws(&mut self, view: &CoreView, top: u32, glyphs: bool) {
+        self.cull.draws(self.world, self.solid.chunk_dims(), &self.slots, self.pipes.wrap_z, view, top, glyphs);
     }
 
     /// The raster's camera block and the draws for `view`, uploaded, and the pipelines a
@@ -2153,8 +2126,9 @@ impl MeshCore {
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
         let t = Instant::now();
-        let Draws { laps, glyph_laps, args, quads } = self.draws(view, top, glyphs.is_some());
+        self.draws(view, top, glyphs.is_some());
         let cull_ms = ms(t);
+        let Draws { args, quads, .. } = &self.cull.out;
         if args.len() as u64 > self.indirect_cap {
             self.indirect_cap = (args.len() as u64).next_power_of_two();
             self.indirect = gpu.buffer(&wgpu::BufferDescriptor {
@@ -2165,7 +2139,7 @@ impl MeshCore {
             });
         }
         if !args.is_empty() {
-            gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
+            gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(args));
         }
         let ccw = ccw(view);
         self.pipes.raster(gpu, samples, ccw, sliced, glyphs.is_some());
@@ -2173,11 +2147,9 @@ impl MeshCore {
             self.pipes.shade(gpu, samples > 1, shadows, kind);
         }
         Ok(Prepared {
-            laps,
-            glyph_laps,
             glyphs: glyphs.is_some(),
             draws: args.len() as u32,
-            quads,
+            quads: *quads,
             cull_ms,
             ccw,
             sliced,
@@ -2243,7 +2215,7 @@ impl MeshCore {
             pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
             pass.set_vertex_buffer(0, self.positions.slice(..));
             pass.set_vertex_buffer(1, self.faces.slice(..));
-            for &(entry, first, n) in &prep.laps {
+            for &(entry, first, n) in &self.cull.out.laps {
                 pass.set_bind_group(1, &self.laps_group, &[(u64::from(entry) * LAP_STRIDE) as u32]);
                 pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
             }
@@ -2253,7 +2225,7 @@ impl MeshCore {
                 if let Some(Cap { positions: Some(p), faces: Some(f), .. }) = cap {
                     pass.set_vertex_buffer(0, p.slice(..));
                     pass.set_vertex_buffer(1, f.slice(..));
-                    for &(lap, _, _) in &prep.laps {
+                    for &(lap, _, _) in &self.cull.out.laps {
                         bind(pass, lap);
                         let mut q = from;
                         while q < to {
@@ -2276,7 +2248,7 @@ impl MeshCore {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_vertex_buffer(0, self.positions.slice(..));
                 pass.set_vertex_buffer(1, self.faces.slice(..));
-                for &(entry, first, n) in &prep.glyph_laps {
+                for &(entry, first, n) in &self.cull.out.glyph_laps {
                     pass.set_bind_group(3, &self.glyph_group, &[lap_offset(entry)]);
                     pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
                 }
@@ -2385,10 +2357,6 @@ impl MeshCore {
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
         samples_supported(gpu, samples)?;
-        if self.pipes.wrap_z && samples > 1 {
-            ensure!(gpu.adapter.get_texture_format_features(visibility_format(true)).flags.sample_count_supported(samples),
-                "torus visibility does not support {samples}x multisampling");
-        }
         self.ensure_targets(gpu, size, samples);
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
@@ -2529,7 +2497,7 @@ impl MeshCore {
             list: &a.list,
             jobs: &a.jobs,
         };
-        self.last_laps = (prep.laps.len() as u32, prep.glyph_laps.len() as u32);
+        self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
         Ok(prep.draws)
     }
@@ -2555,7 +2523,7 @@ impl MeshCore {
     /// The mesh's own images over the core's targets `out`.
     fn attach(&self, gpu: &Gpu, size: (u32, u32), samples: u32, out: &CoreTargets<'_>) -> Attached {
         use wgpu::TextureUsages as U;
-        let vis = image(gpu, "mesh visibility", size, samples, visibility_format(self.pipes.wrap_z), U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let vis = image(gpu, "mesh visibility", size, samples, VIS, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let depth = image(gpu, "mesh depth buffer", size, samples, DEPTH, U::RENDER_ATTACHMENT);
         let (list, keys) = self.lists(gpu, size);
         let ms = usize::from(samples > 1);
@@ -2826,6 +2794,7 @@ impl MeshCore {
         crate::memory::vec(visit, &format!("{path}.slots"), &self.slots);
         crate::memory::vec(visit, &format!("{path}.cells"), &self.cells);
         crate::memory::vec(visit, &format!("{path}.free"), &self.free);
+        self.cull.cpu_heap_bytes(path, visit);
         self.solid.cpu_heap_bytes(&format!("{path}.solid"), visit);
         for (a, b) in &self.cells {
             crate::memory::vec(visit, &format!("{path}.cells.stamped"), a);
@@ -2866,5 +2835,22 @@ mod haze_distance_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shade_cap_scales_from_1080p_reference_height() {
+        let base = ShadeCap::default();
+        assert_eq!(base.for_height(1080), base, "1080p behaviour is unchanged");
+        assert_eq!(base.for_height(1080).under_px, 1.0);
+        assert_eq!(base.for_height(1080).plants_under_px, 0.0);
+        assert!((base.for_height(1440).under_px - 4.0 / 3.0).abs() < 1e-6);
+        assert_eq!(base.for_height(2160).under_px, 2.0);
+        assert_eq!(base.for_height(2160).plants_under_px, 0.0);
+
+        let with_plants = ShadeCap { plants_under_px: 0.75, ..base };
+        assert_eq!(with_plants.for_height(1080), with_plants);
+        assert!((with_plants.for_height(1440).plants_under_px - 1.0).abs() < 1e-6);
+        assert!((with_plants.for_height(2160).plants_under_px - 1.5).abs() < 1e-6);
+        assert_eq!(ShadeCap::OFF.for_height(2160), ShadeCap::OFF);
     }
 }

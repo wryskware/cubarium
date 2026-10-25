@@ -34,6 +34,7 @@ pub mod fine;
 pub mod life;
 mod layer_b;
 pub mod particles;
+pub mod plant_cull;
 pub mod sky;
 pub mod skycut;
 
@@ -512,8 +513,10 @@ pub struct RenderCore {
     /// The mesh primary's sample counts taken as offered ([`Self::set_sample_offer`]).
     sample_offer: Option<u32>,
     mesh_stale: MeshStale,
-    /// RC-LOD: the mesh primary's far-zoom shading cap.
+    /// RC-LOD: the mesh primary's far-zoom shading cap (base values in 1080p pixels unless
+    /// pinned by [`Self::set_shade_cap`]).
     shade_cap: super::mesh_core::ShadeCap,
+    shade_cap_pinned: bool,
     /// WATER-FAR-3 diagnostics: [`RenderCore::set_water_floor_room_cap`].
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
@@ -555,6 +558,29 @@ struct HardwareSun {
     /// the plants' sun is traced in hardware too where the terrain's is (default on).
     epoch: u64,
     plants_off: bool,
+}
+
+#[cfg(feature = "rtx")]
+impl HardwareSun {
+    fn remember_build(&mut self, built: super::mesh_core::rtx::RtxBuild) {
+        if built.tlas_recreated {
+            self.epoch += 1;
+        }
+        self.last = Some(built);
+    }
+}
+
+#[cfg(all(test, feature = "rtx"))]
+#[test]
+fn tlas_slot_replacement_invalidates_plant_bindings() {
+    use super::mesh_core::rtx::RtxBuild;
+    let mut hw = HardwareSun::default();
+    // First TLAS, an ordinary dirty-slot rebuild, an idle sync, then a layout replacement.
+    for (built, tlas_recreated, epoch) in [(true, true, 1), (true, false, 1), (false, false, 1), (true, true, 2)] {
+        hw.remember_build(RtxBuild { built, tlas_recreated, ..Default::default() });
+        assert_eq!(hw.epoch, epoch, "only a different TLAS invalidates the cached plant group");
+        assert_eq!(hw.last.unwrap().built, built, "the latest sync's stats survive even when idle");
+    }
 }
 
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
@@ -1119,7 +1145,12 @@ impl RenderCore {
             torus_haze_curve: p.torus_haze_curve,
             torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
-            shade_cap: super::mesh_core::ShadeCap::default(),
+            shade_cap: super::mesh_core::ShadeCap {
+                under_px: p.shade_cap_under_px,
+                plants_under_px: p.shade_cap_plants_under_px,
+                ..super::mesh_core::ShadeCap::default()
+            },
+            shade_cap_pinned: false,
             floor_room_cap: 0,
             split_extra: true,
             split_plants: true,
@@ -1500,8 +1531,8 @@ impl RenderCore {
         false
     }
 
-    /// The acceleration structures' last build (on the frame path its GPU time is the build
-    /// before's), once a frame drew with the hardware sun.
+    /// The most recent hardware frame's acceleration-structure sync (built is false when
+    /// unchanged). Its GPU time is the previous timed build's on the frame path.
     #[cfg(feature = "rtx")]
     pub fn hardware_sun_build(&self) -> Option<super::mesh_core::rtx::RtxBuild> {
         self.hw.last
@@ -1547,20 +1578,15 @@ impl RenderCore {
             self.hw.drawn = false;
             return Ok(());
         };
-        match self.hw.rtx.as_mut() {
+        let built = match self.hw.rtx.as_mut() {
             None => {
                 let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
-                self.hw.last = Some(built);
                 self.hw.rtx = Some(rtx);
-                self.hw.epoch += 1;
+                built
             }
-            Some(rtx) => {
-                let b = rtx.sync_frame(gpu, mesh)?;
-                if b.built {
-                    self.hw.last = Some(b);
-                }
-            }
-        }
+            Some(rtx) => rtx.sync_frame(gpu, mesh)?,
+        };
+        self.hw.remember_build(built);
         if let Some(rtx) = &self.hw.rtx {
             rtx.shade(mesh, MeshSun::Hardware);
         }
@@ -1605,6 +1631,18 @@ impl RenderCore {
     /// ([`super::mesh_core::ShadeCap`]; `ShadeCap::OFF` shades every texel).
     pub fn set_shade_cap(&mut self, cap: super::mesh_core::ShadeCap) {
         self.shade_cap = cap;
+        self.shade_cap_pinned = true;
+    }
+
+    /// CAP-4K: the effective far-zoom shading cap for a frame `height` pixels tall: scales the
+    /// 1080p base `under_px` and `plants_under_px` by `height / 1080`, unless a caller pinned
+    /// raw target-pixel thresholds via [`Self::set_shade_cap`].
+    pub fn effective_shade_cap(&self, height: u32) -> super::mesh_core::ShadeCap {
+        if self.shade_cap_pinned {
+            self.shade_cap
+        } else {
+            self.shade_cap.for_height(height)
+        }
     }
 
     /// WATER-FAR: on the mesh primary, the water's floors from the mesh's extra pass (the
@@ -1639,6 +1677,15 @@ impl RenderCore {
     /// terrain shows it), rather than listing the pixel for the extra pass to shade it in full.
     pub fn set_water_borrowed_floors(&mut self, on: bool) {
         self.water_far = (self.water_far & !8) | (u32::from(on) << 3);
+    }
+
+    /// WATER-EXTRA, timing probes only (all off by default; on, the water's listed pixels are
+    /// drawn wrong): the water's extra pass returns at once (`empty`), skips its mirror rays
+    /// (`no_mirror`) or shades no floor texel in full (`no_floor`), so timings apportion its
+    /// time. From the next frame.
+    #[doc(hidden)]
+    pub fn set_water_extra_probe(&mut self, empty: bool, no_mirror: bool, no_floor: bool) {
+        self.water_far = (self.water_far & !0x70) | (u32::from(empty) << 4) | (u32::from(no_mirror) << 5) | (u32::from(no_floor) << 6);
     }
 
     /// WATER-FAR: draw the water's chunks only on the laps where they are in view (on, the
@@ -2092,6 +2139,7 @@ impl RenderCore {
             }
         };
         stamp(encoder, 0);
+        let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
             let out = super::mesh_core::CoreTargets {
@@ -2110,7 +2158,7 @@ impl RenderCore {
                 7 => stamp(e, 17),
                 _ => {}
             };
-            mesh.set_shade_cap(self.shade_cap);
+            mesh.set_shade_cap(eff_cap);
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
             let glyphs = look.stamped.then_some(passed);
@@ -2180,7 +2228,7 @@ impl RenderCore {
                 surface: &t.surface.view,
                 generation: t.generation,
             };
-            self.life.set_plant_lod(self.shade_cap.plants_under_px);
+            self.life.set_plant_lod(eff_cap.plants_under_px);
             self.life.set_split_shade(self.split_plants);
             // FAR-512: the plants' sun in hardware where the terrain's was this frame.
             #[cfg(feature = "rtx")]
@@ -2515,6 +2563,11 @@ impl RenderCore {
         match self.record(gpu, encoder, renderer, view, look, size, frame.as_ref()) {
             Ok(()) => {
                 if let Some(f) = frame {
+                    if self.drew_water {
+                        self.water_layer.copy_counts(encoder, f.read_buffer(), f.aux_offset());
+                    } else {
+                        encoder.clear_buffer(f.read_buffer(), f.aux_offset(), Some(8));
+                    }
                     self.timing.finish(encoder, f);
                 }
                 Ok(())
@@ -2528,12 +2581,16 @@ impl RenderCore {
 
     /// The oldest [`Self::record_timed`] frame (drawn with the mesh primary when `mesh`) has
     /// finished: its passes' GPU times, when the device stamps them (`refined` is not read
-    /// back on this path: 0, nor `water_listed`).
+    /// back on this path: 0; `water_listed` and `water_tiles` ride in the timing readback).
     pub fn timed_retired(&mut self, gpu: &Gpu, mesh: bool) -> Option<CoreTimes> {
         self.timing.retire();
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
         let parts = self.particles.stats;
-        self.timing.stamps().map(|t| CoreTimes::from_stamps(&t, period, mesh, 0, 0, parts))
+        self.timing.stamps_and_aux().map(|(t, [water_listed, water_tiles])| {
+            let mut times = CoreTimes::from_stamps(&t, period, mesh, 0, water_listed, parts);
+            times.water_tiles = water_tiles;
+            times
+        })
     }
 }
 

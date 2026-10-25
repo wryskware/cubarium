@@ -130,7 +130,7 @@ fn rcInZ(z: i32) -> bool { return !offZ(z); }
 
 // WRAP-RENDER: on a torus the rastered layers (`mesh_raster.wgsl`, `mesh_water.wgsl`) name a
 // sample's laps in x and z by their slot (`mesh_core::Laps::slot`): laps -32..32 in
-// each, x fastest. Torus visibility uses wide components, preserving all twelve slot bits.
+// each, x fastest. The 12-bit slot splits across `v.w[8..15]` and `cell[28..31]` in `rgba16uint`.
 fn rcLapsOf(slot: i32) -> vec2<i32> {
     return vec2(slot % 64 - 32, slot / 64 - 32);
 }

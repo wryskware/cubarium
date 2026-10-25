@@ -110,10 +110,10 @@ done
 stage=checks
 cargo_bounded check.log check --workspace --all-targets
 cargo_bounded check-rtx.log check --workspace --all-targets --features cubarium/rtx
-cargo_bounded test-build-gpu.log test -p cubarium-gpu --lib --test shader_inline --no-run
+cargo_bounded test-build-gpu.log test -p cubarium-gpu --lib --test it --no-run
 cargo_bounded test-build-host.log test -p cubarium --lib --no-run
-timeout 270 cargo nextest run -p cubarium-gpu --lib --test shader_inline \
-    -E '(binary(shader_inline) & !test(/^subject::/)) | (kind(lib) & (test(/walk_diag/) | test(/inline_tests/) | test(/inline_spirv_tests/)))' \
+timeout 270 cargo nextest run -p cubarium-gpu --lib --test it \
+    -E '(kind(test) & test(/^shader_inline::/) & !test(/^shader_inline::subject::/)) | (kind(lib) & (test(/walk_diag/) | test(/inline_tests/) | test(/inline_spirv_tests/)))' \
     > "$R/tests-gpu.log" 2>&1
 timeout 270 cargo nextest run -p cubarium --lib detail_crop_covers_the_fitted_screen_when_aspects_differ \
     > "$R/tests-host.log" 2>&1

@@ -445,6 +445,8 @@ pub struct FreeFlight<M> {
     pick_floor: u64,
     /// FREE-CAM-OOM: how its frames fit the device's memory.
     pub fit: FreeFit,
+    /// FRAME-HANDOFF: where its frames go instead of being read back.
+    handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>,
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -462,6 +464,7 @@ impl<M> Default for FreeFlight<M> {
             probe_serial: 0,
             pick_floor: 0,
             fit: FreeFit::default(),
+            handoff: None,
         }
     }
 }
@@ -486,6 +489,11 @@ impl<M> FreeFlight<M> {
     /// Where the frames submitted from now on read their pick (`None`: no pick).
     pub fn set_probe(&mut self, probe: Option<ProbeAt>) {
         self.probe = probe;
+    }
+
+    /// FRAME-HANDOFF: hand the frames submitted from now on over through `handoff`.
+    pub fn set_handoff(&mut self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        self.handoff = handoff;
     }
 
     /// Forget every pick taken so far, in flight or read back: none of them is handed back
@@ -632,6 +640,9 @@ pub struct FreeSubmit {
     pub tiles: Option<usize>,
     /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
     pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// This frame's hardware acceleration-structure work (CPU counters).
+    #[cfg(feature = "rtx")]
+    pub rtx: Option<cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxBuild>,
     /// DIG-PATH: what the patch told the core the terrain did (0: nothing, 1: boxes, 2:
     /// unknown, recast whole), and the boxes.
     pub terrain: (u8, usize),
@@ -728,6 +739,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             flight.ring = Some((ring?, size));
         }
+        flight.ring.as_mut().unwrap().0.set_handoff(flight.handoff.clone());
         if !flight.ring.as_ref().unwrap().0.can_submit() {
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
@@ -873,6 +885,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
+        #[cfg(feature = "rtx")]
+        { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
         flight.next += 1;

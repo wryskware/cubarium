@@ -438,3 +438,8 @@ What prompted it (2026-10-08):
   - `cubarium-godot`'s one `unsafe impl ExtensionLibrary`, which gdext requires.
   - Everything else goes: CPU pinning, perf counters and topology move to safe wrapper crates,
     and `save.rs`, `placement.rs`, `state.rs`, the web sink and `render_bench` become safe code.
+  - **GPU frame handoff (Wrysk, 2026-10-24, "hey what happened to the unsafe handoff thing that
+    bypasses cpu? we should definitely be doing that"):** the `ash` Vulkan interop that exports
+    the renderer's frame images and imports them into Godot's VkDevice, only in
+    `crates/cubarium-gpu/src/handoff_vk.rs` (a narrow `#![allow(unsafe_code)]`, a `// SAFETY:`
+    invariant on every block; the rest of the crate stays `forbid`). Nothing else.

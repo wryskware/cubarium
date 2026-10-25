@@ -10,13 +10,14 @@
 // image depth-tested against the terrain: the mesh primary's own depth buffer, or (the ray
 // primary) a fresh one with each fragment behind the core's view depth dropped.
 //
-// The visibility texel (rgba16uint on rings, rgba32uint on a torus, a sample), as the terrain's:
-//   x, y: the cell, x | y << 12 | z << 21 (x on the ring's first lap), low and high halves
+// The visibility texel (rgba16uint on both rings and tori, a sample), as the terrain's:
+//   x, y: the cell, x | y << 12 | z << 21 on a ring (x on the ring's first lap), or on a torus
+//         (WRAP_Z, TORUS-VIS) x (10b) | y (8b) << 10 | z (10b) << 18 | (slot >> 8) << 28, low and high halves
 //   z:    where on the face, 1/256 voxel: along axis (a+1)%3 | along (a+2)%3 << 8 (a: the
 //         normal's axis)
 //   w:    1 (met water; 0 none) | k << 1 (the core's face numbering) | (rows - 1) << 4 (a top
-//         face's height in its cell, rows of S) | (lap + 128) << 8; on a torus the high
-//         bits hold the laps' slot in x and z (`rcLapsOf`), as the terrain's
+//         face's height in its cell, rows of S) | (lap + 128) << 8; on a torus bits 8..15 hold
+//         the low 8 bits of the laps' 12-bit slot (`rcLapsOf`) and `cell` bits 28..31 the high 4
 // Depth is reversed (1 near, 0 far).
 
 struct RasterCam {
@@ -126,7 +127,12 @@ fn fs(i: WOut) -> @location(0) vec4<u32> {
     let at = u32(fu * 256.0) | (u32(fv * 256.0) << 8u);
     let rows = (i.q.y >> 8u) & 31u;
     let plane = select(0u, (max(rows, 1u) - 1u) & 15u, k == 1u);
+    var cell = i.q.x;
     var lapBits = u32(lap + 128) << 8u;
-    if (WRAP_Z) { lapBits = u32(lapU.lap.z) << 8u; }
-    return vec4(i.q.x & 0xFFFFu, i.q.x >> 16u, at, 1u | (k << 1u) | (plane << 4u) | lapBits);
+    if (WRAP_Z) {
+        let slot = u32(lapU.lap.z);
+        cell = (i.q.x & 0x3FFu) | (((i.q.x >> 12u) & 0xFFu) << 10u) | (((i.q.x >> 21u) & 0x3FFu) << 18u) | ((slot >> 8u) << 28u);
+        lapBits = (slot & 0xFFu) << 8u;
+    }
+    return vec4(cell & 0xFFFFu, cell >> 16u, at, 1u | (k << 1u) | (plane << 4u) | lapBits);
 }

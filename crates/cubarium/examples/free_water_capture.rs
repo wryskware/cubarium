@@ -20,6 +20,11 @@
 //!   default) and 2 against no cap, mean, p99 and max |a - b| of 255 and the times:
 //!   `OUT/cap.txt`, `OUT/cap/<view>-{off,u1,u2}.png`.
 //!
+//! - `FWC_EXTRA=1` (WATER-EXTRA, a report, after the times): per view, one counted frame's
+//!   reasons pixels went to the water's extra pass and its work a pixel, then the extra pass
+//!   timed with its probes (at once returned, no mirror rays, no full floor shades, neither):
+//!   `OUT/extra.txt`.
+//!
 //! The renderer's own switch (`CUBARIUM_WATER_TILES`) comes from the
 //! environment. Writes `OUT/DONE` last.
 
@@ -35,6 +40,9 @@ use cubarium_gpu::wgpu_backend::mesh_core::ShadeCap;
 use cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, RenderCore, SkyLook};
 use cubarium_voxel_sim::{Sim, SimConfig};
+
+#[path = "support/tlas_capture.rs"]
+mod tlas_capture;
 
 const FOV: f32 = 35.0;
 
@@ -173,8 +181,11 @@ fn main() -> Result<()> {
         log.push('\n');
     };
     let t0 = Instant::now();
-    let sim = load_or_found(&cfg, Path::new(&a[2]))?;
+    let mut sim = load_or_found(&cfg, Path::new(&a[2]))?;
     note(format!("world at tick {} ({:.1} s)", sim.world().tick(), t0.elapsed().as_secs_f64()));
+    if cfg.px_per_voxel == cubarium::voxel::PX_AUTO {
+        cfg.px_per_voxel = cubarium::voxel::cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, &cfg.sim.world, size);
+    }
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     // The app's device: ray queries allowed, as the Godot app allows them.
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
@@ -189,7 +200,7 @@ fn main() -> Result<()> {
     let look = cubarium::sink::gpu::voxel::hosted::free_cam::app_look();
     let mut core = {
         let (gpu, renderer) = sink.renderer_parts();
-        note(format!("world {}x{}x{}, picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, size.0, size.1, gpu.name, gpu.ray_queries()));
+        note(format!("world {}x{}x{} (s={}), picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, p.s, size.0, size.1, gpu.name, gpu.ray_queries()));
         let mut core = RenderCore::new(gpu, renderer)?;
         core.sync_meshes(gpu, renderer, sink.cells())?;
         if gpu.ray_queries() {
@@ -234,6 +245,13 @@ fn main() -> Result<()> {
 
     // The pictures: each view at two clock phases, three frames each, the last kept.
     for (phase, fraction, ticks) in [("p0", 0.0, 0u64), ("p1", 0.5, 7u64)] {
+        if phase == "p1" && std::env::var_os("TLAS_CAPTURE").is_some() {
+            let tile = tlas_capture::dig(&mut sim)?;
+            stage(&mut sink, &sim, fraction)?;
+            let (gpu, renderer) = sink.renderer_parts();
+            core.update_tiles(gpu, std::slice::from_ref(&tile))?;
+            core.sync_meshes(gpu, renderer, sink.cells())?;
+        }
         let sim_at = sim.world().tick() + ticks;
         sink.set_clock(sim_at, fraction);
         sink.render()?;
@@ -242,8 +260,14 @@ fn main() -> Result<()> {
             let view = camera.view(size);
             let (gpu, renderer) = sink.renderer_parts();
             let mut last = Vec::new();
-            for _ in 0..3 {
+            for frame in 0..3 {
                 last = core.render(gpu, renderer, &view, look, size)?.0;
+                if frame == 0 && *name == "whole" && std::env::var_os("TLAS_CAPTURE").is_some() {
+                    note(tlas_capture::report(&core, phase == "p1")?);
+                    if phase == "p1" {
+                        cubarium_gpu::target::write_png(&out.join("frames/whole-partial.png"), size.0, size.1, &last)?;
+                    }
+                }
             }
             cubarium_gpu::target::write_png(&out.join("frames").join(format!("{name}-{phase}.png")), size.0, size.1, &last)?;
             note(format!("frame {name}-{phase} (clock {sim_at} + {fraction}), hardware sun {}", core.hardware_sun_drawn()));
@@ -260,6 +284,48 @@ fn main() -> Result<()> {
         note(format!("time {name} (zoom {:.0}): {}; {q} water quads of {room}", camera.zoom, times(&t)));
     }
 
+    // WATER-EXTRA: the extra pass's listing reasons, its work a pixel and its time by probe.
+    if std::env::var_os("FWC_EXTRA").is_some() {
+        let mut ex = String::new();
+        for (name, camera) in &views {
+            core.set_sky(SkyLook::for_camera(camera));
+            let view = camera.view(size);
+            {
+                let (gpu, renderer) = sink.renderer_parts();
+                core.set_counting(gpu, true);
+                core.reset_history();
+                core.render(gpu, renderer, &view, look, size)?;
+                let c = core.work_counts(gpu)?;
+                core.set_counting(gpu, false);
+                for line in c.water.extra_report() {
+                    ex.push_str(&format!("{name}: {line}\n"));
+                }
+            }
+            for (arm, probe) in [
+                ("full", (false, false, false)),
+                ("empty", (true, false, false)),
+                ("no-mirror", (false, true, false)),
+                ("no-floor", (false, false, true)),
+                ("no-mirror+floor", (false, true, true)),
+                ("full-again", (false, false, false)),
+            ] {
+                core.set_water_extra_probe(probe.0, probe.1, probe.2);
+                let (_, t) = steady(&mut core, &sink, &view, look, size)?;
+                ex.push_str(&format!(
+                    "{name}: probe {arm}: extra {:.3} ms ({} px), shade {:.3}, water {:.3}, frame {:.3}\n",
+                    t.water_extra,
+                    t.water_listed,
+                    t.water - t.water_raster - t.water_extra,
+                    t.water,
+                    t.frame()
+                ));
+            }
+            core.set_water_extra_probe(false, false, false);
+        }
+        eprint!("{ex}");
+        std::fs::write(out.join("extra.txt"), &ex)?;
+    }
+
     // CAP-4K: RC-LOD's cap at one pixel and at two against none.
     if std::env::var_os("FWC_CAP").is_some() {
         std::fs::create_dir_all(out.join("cap"))?;
@@ -267,7 +333,7 @@ fn main() -> Result<()> {
             core.set_sky(SkyLook::for_camera(camera));
             let view = camera.view(size);
             let mut pics = Vec::new();
-            for (arm, cap) in [("off", ShadeCap::OFF), ("u1", ShadeCap::default()), ("u2", ShadeCap { under_px: 2.0, ..ShadeCap::default() })] {
+            for (arm, cap) in [("off", ShadeCap::OFF), ("u1", ShadeCap::default()), ("u2", ShadeCap::default().for_height(size.1))] {
                 core.set_shade_cap(cap);
                 let (rgba, t) = steady(&mut core, &sink, &view, look, size)?;
                 note(format!("cap {name} {arm}: extra {:.3} ms (primary {:.3}), {}", t.extra, t.primary, times(&t)));
@@ -281,7 +347,7 @@ fn main() -> Result<()> {
             let (mean, p99, max) = compare(&pics[2].1, &pics[1].1);
             note(format!("cap {name} u2 vs u1: mean {mean:.3}/255, p99 {p99}, max {max}"));
         }
-        core.set_shade_cap(ShadeCap::default());
+        core.set_shade_cap(ShadeCap::default().for_height(size.1));
     }
     std::fs::write(out.join("times.txt"), &log)?;
     std::fs::write(out.join("DONE"), "free water capture written\n")?;

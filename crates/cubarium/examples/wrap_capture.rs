@@ -31,6 +31,9 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, R
 use cubarium_voxel::config::Topology;
 use cubarium_voxel_sim::{Sim, SimConfig};
 
+#[path = "support/tlas_capture.rs"]
+mod tlas_capture;
+
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     loop {
         if !sink.stage_world(sim.world(), sim.flora(), sim.fauna()) {
@@ -153,6 +156,17 @@ fn side(name: &'static str, cfg: &VoxelConfig, sim: &Sim, size: (u32, u32), log:
         eprintln!("{line}");
         log.push_str(&line);
         log.push('\n');
+        if let Some(r) = gpu.memory_report() {
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            let (mv, wv) = (r.bytes_of("mesh visibility"), r.bytes_of("water visibility"));
+            let vline = format!(
+                "{name} vram: allocated {:.1} MiB ({} B), mesh visibility {:.1} MiB ({} B), water visibility {:.1} MiB ({} B)",
+                mib(r.allocated), r.allocated, mib(mv), mv, mib(wv), wv
+            );
+            eprintln!("{vline}");
+            log.push_str(&vline);
+            log.push('\n');
+        }
     }
     Ok(Side { name, sink, core, look })
 }
@@ -176,7 +190,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(out.join("panels"))?;
     let t0 = Instant::now();
     let s = cubarium_voxel_sim::saved::load(Path::new(&a[2]), &[]).map_err(anyhow::Error::msg)?;
-    let sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
+    let mut sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
     let mut log = format!("loaded {} (sim minute {})\n", a[2], s.minute);
     // The app's device: ray queries allowed, as the Godot app allows them.
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
@@ -203,6 +217,9 @@ fn main() -> Result<()> {
             s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
             let c = s.core.work_counts(gpu)?;
             s.core.set_counting(gpu, false);
+            for l in c.water.extra_report() {
+                log.push_str(&format!("{vname} {} water: {l}\n", s.name));
+            }
             let laps = s.core.laps(&camera.view(size), 0.0);
             let line = format!(
                 "{vname} {} (zoom {:.0}): {}; laps {}x{} {:?}; drawn: mesh {} (stamped {}), plants {} ({} instances), animals {} ({} draws)",
@@ -226,6 +243,24 @@ fn main() -> Result<()> {
             labels.push_str(&format!("{name}\t{vname}, {}: {:.2} ms GPU at {}x{}\n", s.name, t.frame(), size.0, size.1));
             cubarium_gpu::target::write_png(&out.join("panels").join(format!("{name}.png")), size.0, size.1, &rgba)?;
             std::fs::write(out.join("wrap.txt"), &log)?;
+        }
+    }
+    if std::env::var_os("TLAS_CAPTURE").is_some() {
+        let tile = tlas_capture::dig(&mut sim)?;
+        let camera = &views[0].1;
+        for s in &mut sides {
+            stage(&mut s.sink, &sim)?;
+            let (gpu, renderer) = s.sink.renderer_parts();
+            s.core.update_tiles(gpu, std::slice::from_ref(&tile))?;
+            s.core.sync_meshes(gpu, renderer, s.sink.cells())?;
+            s.core.set_sky(SkyLook::for_camera(camera));
+            s.core.reset_history();
+            let (rgba, _) = s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
+            let line = format!("{} {}", s.name, tlas_capture::report(&s.core, true)?);
+            eprintln!("{line}");
+            log.push_str(&line);
+            log.push('\n');
+            cubarium_gpu::target::write_png(&out.join("panels").join(format!("partial-{}.png", s.name)), size.0, size.1, &rgba)?;
         }
     }
     log.push_str(&format!("done in {:.1} s\n", t0.elapsed().as_secs_f64()));

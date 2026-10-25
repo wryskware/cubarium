@@ -514,3 +514,26 @@ fn the_plants_one_box_changes_nothing_above_its_threshold() {
     assert!(moved > 0, "plant texels span {span} px, one box under {} px: no plant pixel's surface changed", span * 1.1);
     rig.no_errors();
 }
+
+/// CAP-4K: the render core's unpinned shade cap scales `under_px` and `plants_under_px` by
+/// `height / 1080` (`1.0` at 1080p, `4/3` at 1440p, `2.0` at 2160p), leaving 1080p unchanged.
+#[test]
+fn effective_cap_scales_across_1080_1440_2160_and_leaves_1080p_unchanged() {
+    let base = ShadeCap::default();
+    assert_eq!(base.for_height(1080), base);
+    assert!((base.for_height(1440).under_px - 4.0 / 3.0).abs() < 1e-6);
+    assert_eq!(base.for_height(2160).under_px, 2.0);
+    let Some(mut rig) = rig() else { return };
+    rig.load(&sparse());
+    let mut core = rig.core();
+    assert_eq!(core.effective_shade_cap(1080), base);
+    assert!((core.effective_shade_cap(1440).under_px - 4.0 / 3.0).abs() < 1e-6);
+    assert_eq!(core.effective_shade_cap(2160).under_px, 2.0);
+    // At 1080p scaling, the effective cap equals `ShadeCap::default()` and draws byte-identically.
+    let view = far_views().remove(0).1;
+    let at_1080 = frame(&rig, &mut core, &view, base.for_height(1080));
+    let at_default = frame(&rig, &mut core, &view, base);
+    assert_eq!(at_1080.rgba, at_default.rgba, "1080p picture changed");
+    assert_eq!(at_1080.surface, at_default.surface, "1080p surface changed");
+    rig.no_errors();
+}

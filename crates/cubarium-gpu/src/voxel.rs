@@ -987,6 +987,12 @@ pub struct VoxelParams {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
+    /// Free-camera face-texel span in 1080p pixels under which the extra pass caps shaded
+    /// texels per pixel (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_under_px: f32,
+    /// Free-camera plant face-texel span in 1080p pixels under which a plant cell shades
+    /// as one box (`0` off; scaled by `render_height / 1080.0`).
+    pub shade_cap_plants_under_px: f32,
     /// The lit tier's ambient: what full light is worth (`ambient_gain`), the darkest
     /// rung as a fraction of it (`ambient_floor`), how many rungs the ladder has
     /// (`light_levels`: 0 or 1 for smooth, continuous light; 2 or more for a ladder), and
@@ -2543,6 +2549,8 @@ pub(crate) mod tests {
             torus_zoom_steep_pitch_deg: 75.0,
             torus_zoom_haze_fraction: 0.9,
             torus_haze_enabled: true,
+            shade_cap_under_px: 1.0,
+            shade_cap_plants_under_px: 0.0,
             ambient_colour: [1.0; 3],
             sun: [0.0; 3],
             sun_tint: 0.0,

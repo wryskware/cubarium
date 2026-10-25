@@ -8125,3 +8125,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_zoom_haze_fraction` | 0.8999999761581421 | fraction | (0, 1] | torus: fraction of haze-start radius available to steep-view ground corners |
 | `light.torus_zoom_low_pitch_deg` | 35.0 | degrees | [5, 90) | torus: keep original maximum zoom through this pitch |
 | `light.torus_zoom_steep_pitch_deg` | 75.0 | degrees | [5, 90] | torus: fully apply the ground-corner zoom cap at this pitch; greater than low pitch |
+
+**`light.*`** (free-camera far-zoom shade cap; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
+| `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
