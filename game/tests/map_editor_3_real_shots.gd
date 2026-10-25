@@ -1,7 +1,8 @@
 extends SceneTree
 ## MAP-3-SHOTS: Map Editor checkpoint 3 on the real session and renderer, driven through the
 ## editor's own code (no input events from the desktop): Generate, Add water, run the water;
-## a Raise stroke on a slope at a lake's edge with live brush water, recorded; Undo; the same
+## a Raise stroke along the lake's edge (found from the heightmap and the lake level, checked
+## by the picks) with live brush water, recorded; Undo; the same
 ## stroke with the brush water faded, recorded from the same camera; a paint stroke; a den,
 ## hand-placed animals (one refused); Undo and Redo of the last placement; Fill around; the
 ## top-down view (relief, heatmap) and the Checks tab.
@@ -21,12 +22,20 @@ const LEFT := 1
 const OPEN := Rect2(120, 120, 1040, 780)
 const RUN_SPEED_INDEX := 2       # 1× water speed
 const RUN_BEFORE_S := 20.0       # the lake runs this long before the first stroke
-const AIM_ZOOM := 72.0           # voxels: the eye's distance over the shore
+const AIM_ZOOM := 110.0          # voxels: the eye's distance over the shore
 const AIM_PITCH := 30.0          # degrees over the horizon
-const SHORE_UP := 3              # a shore top is at most this many voxels over the lake level
-const UPHILL := 3                # and has a top at least this much higher within RIM_STEPS
-const RIM_STEPS := 3
+## The lake by the datum rule (poured.rs, hydrate): water stands in the rows under
+## `lake_level_y - 1`, so a column is submerged when its top solid is at most lake_level_y - 3
+## and dry when it is at least lake_level_y - 2.
+const SUBMERGED_UNDER := 3
+const DRY_FROM := 2
+const SHORE_UP := 4              # a dry shore top is at most this many voxels over the lake level
+## The brush footprint at a stroke point holds at least this share of lake columns and of dry
+## columns both.
+const FOOT_SHARE := 0.25
 const PATH_POINTS := 5
+const PATHS_TRIED := 8
+const SPOT_TRIES := 40
 ## The two recordings' timeline (wall seconds): before the press, the stroke, after the release.
 const PRE_S := 2.0
 const STROKE_S := 10.0
@@ -39,6 +48,19 @@ const CHECKS_WAIT_S := 900.0
 class MissingMethods extends RefCounted:
 	func query(_name: String, _args) -> Dictionary:
 		return preload("res://tests/map_session_fake.gd").new().query("presets", null)
+
+## Stands between the brush and the session, keeping every step's reply (the stroke's
+## `changed` cells and `faded_m3` are read from them).
+class ReplyTap extends RefCounted:
+	var real
+	var replies := []
+	func map_edit(cmd) -> int:
+		return int(real.map_edit(cmd))
+	func take_reply(ticket):
+		var r = real.take_reply(ticket)
+		if r is Dictionary and r.get("state") == "ready" and r.get("reply") is Dictionary:
+			replies.append(r["reply"])
+		return r
 
 ## The fake smoke's cursor: the brush and the hand tools read free_pick().
 class PickView extends RefCounted:
@@ -66,6 +88,11 @@ var _video_ms0 := 0
 var _frames_written := 0
 var _frames_total := 0
 var _recording := false
+var tap: ReplyTap
+## The session's heightmap (map_heightmap): width, depth, top solid per column (-1 none).
+var _hw := 0
+var _hd := 0
+var _htop := PackedByteArray()
 
 
 func _initialize() -> void:
@@ -204,31 +231,188 @@ func scan(region: Rect2, step: float) -> Dictionary:
 	return found
 
 
-## Shore tops: at most SHORE_UP over the lake level, a submerged top (at or under the lake
-## level) within two grid steps, and a top UPHILL higher within RIM_STEPS: a slope at a
-## lake's edge. Nearest `centre` first.
-func shore(found: Dictionary, centre: Vector2, lake_y: int) -> Array:
-	var hits := []
-	for k in found:
-		var e: Dictionary = found[k]
-		var y: int = e["cell"].y
-		if y <= lake_y or y > lake_y + SHORE_UP:
+# --- the lake from the heightmap -----------------------------------------------------------
+
+## Read the session's heightmap now; false when it has none.
+func load_heights() -> bool:
+	var hm = editor.session.map_heightmap() if editor.session.has_method("map_heightmap") else {}
+	if not hm is Dictionary or hm.is_empty():
+		return false
+	_hw = int(hm.get("width", 0))
+	_hd = int(hm.get("depth", 0))
+	_htop = hm.get("top", PackedByteArray())
+	return _hw > 0 and _hd > 0 and _htop.size() == _hw * _hd * 2
+
+
+## The top solid of column (x, z), wrapped both ways; -1 for an empty column.
+func top_at(x: int, z: int) -> int:
+	var v := _htop.decode_u16(2 * (posmod(z, _hd) * _hw + posmod(x, _hw)))
+	return -1 if v == 0xFFFF else v
+
+
+func col_index(c: Vector2i) -> int:
+	return posmod(c.y, _hd) * _hw + posmod(c.x, _hw)
+
+
+## The lake: the largest 4-connected set of submerged columns (wrapping both ways), as a
+## mask over columns (1 lake), with its size in `info`.
+func lake_mask(lake_y: int, info: Dictionary) -> PackedByteArray:
+	var n := _hw * _hd
+	var sub := PackedByteArray()
+	sub.resize(n)
+	var count := 0
+	for i in n:
+		var v := _htop.decode_u16(2 * i)
+		if v != 0xFFFF and int(v) <= lake_y - SUBMERGED_UNDER:
+			sub[i] = 1
+			count += 1
+	var comp := PackedInt32Array()
+	comp.resize(n)
+	comp.fill(-1)
+	var best := -1
+	var best_size := 0
+	var next := 0
+	var stack := PackedInt32Array()
+	for i in n:
+		if sub[i] == 0 or comp[i] >= 0:
 			continue
-		var wet := false
-		var high := false
-		for dj in range(-RIM_STEPS, RIM_STEPS + 1):
-			for di in range(-RIM_STEPS, RIM_STEPS + 1):
-				var n = found.get(k + Vector2i(di, dj))
-				if n == null:
+		var size_k := 0
+		comp[i] = next
+		stack.append(i)
+		while not stack.is_empty():
+			var j: int = stack[stack.size() - 1]
+			stack.resize(stack.size() - 1)
+			size_k += 1
+			var x := j % _hw
+			var z := j / _hw
+			for q in [posmod(z, _hd) * _hw + posmod(x + 1, _hw), z * _hw + posmod(x - 1, _hw),
+					posmod(z + 1, _hd) * _hw + x, posmod(z - 1, _hd) * _hw + x]:
+				if sub[q] == 1 and comp[q] < 0:
+					comp[q] = next
+					stack.append(q)
+		if size_k > best_size:
+			best_size = size_k
+			best = next
+		next += 1
+	var mask := PackedByteArray()
+	mask.resize(n)
+	for i in n:
+		if best >= 0 and comp[i] == best:
+			mask[i] = 1
+	info["submerged_columns"] = count
+	info["pools"] = next
+	info["lake_columns"] = best_size
+	return mask
+
+
+## Stroke points: dry columns at the lake's edge (4-adjacent to it, top at most SHORE_UP over
+## the lake level) whose brush footprint (radius r) holds lake and dry columns both, each at
+## least FOOT_SHARE of it. Key = column (wrapped), value = {sub, dry, n}.
+func shore_points(lake: PackedByteArray, lake_y: int, r: int, info: Dictionary) -> Dictionary:
+	var ok := {}
+	var edge := 0
+	for z in _hd:
+		for x in _hw:
+			var i := z * _hw + x
+			if lake[i] == 1:
+				continue
+			var t := top_at(x, z)
+			if t < lake_y - DRY_FROM or t > lake_y + SHORE_UP:
+				continue
+			if not (lake[col_index(Vector2i(x + 1, z))] == 1 or lake[col_index(Vector2i(x - 1, z))] == 1
+					or lake[col_index(Vector2i(x, z + 1))] == 1 or lake[col_index(Vector2i(x, z - 1))] == 1):
+				continue
+			edge += 1
+			var sub := 0
+			var dry := 0
+			var all := 0
+			for dz in range(-r, r + 1):
+				for dx in range(-r, r + 1):
+					if dx * dx + dz * dz > r * r:
+						continue
+					all += 1
+					var c := Vector2i(x + dx, z + dz)
+					if lake[col_index(c)] == 1:
+						sub += 1
+					elif top_at(c.x, c.y) >= lake_y - DRY_FROM:
+						dry += 1
+			if sub >= FOOT_SHARE * all and dry >= FOOT_SHARE * all:
+				ok[Vector2i(x, z)] = {"sub": sub, "dry": dry, "n": all}
+	info["edge_columns"] = edge
+	info["stroke_columns"] = ok.size()
+	return ok
+
+
+## A path of up to PATH_POINTS stroke columns from `seed`, each r to r + 2 columns from the
+## last and moving away from the seed (unwrapped coordinates near the seed).
+func shore_chain(seed_col: Vector2i, ok: Dictionary, r: int) -> Array:
+	var chain := [seed_col]
+	var cur := seed_col
+	while chain.size() < PATH_POINTS:
+		var best = null
+		var best_d := -1.0
+		for dz in range(-r - 2, r + 3):
+			for dx in range(-r - 2, r + 3):
+				var len := sqrt(float(dx * dx + dz * dz))
+				if len < r or len > r + 2:
 					continue
-				if absi(di) <= 2 and absi(dj) <= 2 and n["cell"].y <= lake_y:
-					wet = true
-				if n["cell"].y >= y + UPHILL:
-					high = true
-		if wet and high:
-			hits.append(e)
-	hits.sort_custom(func(a, b): return a["p"].distance_to(centre) < b["p"].distance_to(centre))
-	return hits
+				var q := cur + Vector2i(dx, dz)
+				if not ok.has(Vector2i(posmod(q.x, _hw), posmod(q.y, _hd))):
+					continue
+				var from_seed := Vector2(q - seed_col).length()
+				if from_seed <= Vector2(cur - seed_col).length() + 0.5 * r:
+					continue
+				if from_seed > best_d:
+					best_d = from_seed
+					best = q
+		if best == null:
+			break
+		chain.append(best)
+		cur = best
+	return chain
+
+
+## The top face's point of column `c` (voxels): its centre, on the top.
+func top_point(c: Vector2i) -> Vector3:
+	return Vector3(c.x + 0.5, top_at(c.x, c.y) + 1.0, c.y + 0.5)
+
+
+## Whether pick `d` is the top face of column `c` (within one column and one row).
+func picks_top(d: Dictionary, c: Vector2i) -> bool:
+	if d.is_empty() or d.get("sky", true) or not d.has("cell") or int(d.get("face", -1)) != 1 or int(d.get("kind", 0)) != 1:
+		return false
+	var cell: Vector3i = d["cell"]
+	var dx := posmod(cell.x - c.x, _hw)
+	var dz := posmod(cell.z - c.y, _hd)
+	return (dx <= 1 or dx >= _hw - 1) and (dz <= 1 or dz >= _hd - 1) and absi(cell.y - top_at(c.x, c.y)) <= 1
+
+
+## Whether the free pick `d` is a top face with air over it (its column's top solid).
+func open_top(d: Dictionary) -> bool:
+	if fake:
+		return true
+	if d.is_empty() or d.get("sky", true) or not d.has("cell") or int(d.get("face", -1)) != 1 or int(d.get("kind", 0)) != 1:
+		return false
+	var cell: Vector3i = d["cell"]
+	return top_at(cell.x, cell.z) == cell.y
+
+
+## The first of `cands` ({p, cell}) whose pick now is an open top at least 3 columns from every
+## column in `used`; null when none is (after SPOT_TRIES picks).
+func top_spot(cands: Array, used: Array):
+	var tries := 0
+	for e in cands:
+		if tries >= SPOT_TRIES:
+			break
+		tries += 1
+		var d := await point(e["p"], 30.0)
+		if not open_top(d):
+			continue
+		var cell: Vector3i = d["cell"]
+		if used.any(func(u): return maxi(absi(u.x - cell.x), absi(u.z - cell.z)) < 3):
+			continue
+		return e["p"]
+	return null
 
 
 func aim_at(cell: Vector3i) -> Vector2:
@@ -342,6 +526,7 @@ func stroke(tool: String, path: Array, fake_cells: Array, length_s: float, video
 		_start_video(video, PRE_S + length_s + POST_S)
 		await wait_s(PRE_S)
 	await point(path[0], 120.0, fake_cells[0])
+	tap.replies = []
 	var t0 := tick()
 	var ms0 := Time.get_ticks_msec()
 	press(true)
@@ -361,6 +546,22 @@ func stroke(tool: String, path: Array, fake_cells: Array, length_s: float, video
 		return not editor.brush.in_flight() and not editor.brush._ending
 	check(await until(done, 120.0), "the %s stroke's last step is answered" % tool)
 	var info := {"steps": steps, "ticks": tick() - t0, "wall_s": (Time.get_ticks_msec() - ms0) / 1000.0}
+	# What the session says the steps did: cells changed, columns, water faded or wetted.
+	var changed := 0
+	var columns := 0
+	var faded_m3 := 0.0
+	var wet_cells := 0
+	for reply in tap.replies:
+		var ch = reply.get("changed")
+		if ch is Dictionary:
+			changed += int(ch.get("cells", 0))
+			columns = maxi(columns, int(ch.get("columns", 0)))
+		var w = reply.get("water")
+		if w is Dictionary:
+			faded_m3 += float(w.get("faded_m3", 0.0))
+			wet_cells += int(w.get("wet_cells", 0))
+	info.merge({"replies": tap.replies.size(), "changed_cells": changed, "max_step_columns": columns,
+		"faded_m3": faded_m3, "wet_cells": wet_cells})
 	if video != "":
 		var rest := PRE_S + length_s + POST_S - (Time.get_ticks_msec() - _video_ms0) / 1000.0
 		await wait_s(maxf(rest, 0.0))
@@ -482,6 +683,9 @@ func run() -> void:
 		cursor = PickView.new()
 		editor.view = cursor
 		editor.brush.picker = cursor
+	tap = ReplyTap.new()
+	tap.real = editor.brush.session
+	editor.brush.session = tap
 	var inputs = water().get("inputs")
 	var lake_y := int(inputs.get("lake_level_y", 0)) if inputs is Dictionary and inputs.get("lake_level_y") != null else 0
 	editor.speed_choice.index = RUN_SPEED_INDEX
@@ -494,51 +698,94 @@ func run() -> void:
 	check(str(editor._sculpt_state().get("brush_water", "")) == "live", "brush water starts live (%s)" %
 		editor._sculpt_state().get("brush_water"))
 
-	# 2. Find a slope at a lake's edge from the picks; aim at it.
+	# 2. Find the lake's edge from the heightmap and the lake level; aim so the stroke's
+	# points and the water beside them are in view and picked where the map says they are.
 	var path := []
 	var fake_path := [Vector3i(100, 20, 100), Vector3i(104, 20, 101), Vector3i(108, 20, 103)]
-	var dry := []      # dry tops for paint and Life
+	var dry := []      # dry open tops for paint and Life
 	var wet := []      # submerged tops for the refused placement
+	var lake := PackedByteArray()
 	if not fake:
-		var centre: Vector2 = view.world_screen(view.free_focus()) if view.free_focus() != null else OPEN.get_center()
-		if not OPEN.has_point(centre):
-			centre = OPEN.get_center()
-		var target := {}
-		for attempt in 3:
-			var coarse := await scan(Rect2(centre - Vector2(420, 300), Vector2(840, 600)).intersection(OPEN), 40.0)
-			var hits := shore(coarse, centre, lake_y)
-			say("shore tops (coarse, attempt %d): %d" % [attempt + 1, hits.size()])
-			if not hits.is_empty():
-				target = hits[0]
-				break
-			view.renderer.free_zoom(2.0)
-			await settle()
-		check(not target.is_empty(), "a slope at a lake's edge is found from the picks (%s)" % [target])
-		if target.is_empty():
+		var info := {"lake_level_y": lake_y}
+		var found_path := false
+		var r: int = editor.brush_radius()
+		info["brush_radius"] = r
+		if inputs is Dictionary and inputs.get("lake_level_y") != null and load_heights():
+			var t0 := Time.get_ticks_msec()
+			lake = lake_mask(lake_y, info)
+			var ok := shore_points(lake, lake_y, r, info)
+			info["scan_ms"] = Time.get_ticks_msec() - t0
+			say("lake from the heightmap %dx%d: %s" % [_hw, _hd, info])
+			# Seeds: the most even footprints first.
+			var seeds := ok.keys()
+			seeds.sort_custom(func(a, b): return mini(ok[a]["sub"], ok[a]["dry"]) > mini(ok[b]["sub"], ok[b]["dry"]))
+			var tried := []
+			for seed_col in seeds:
+				if tried.size() >= PATHS_TRIED:
+					break
+				if tried.any(func(t): return Vector2(t - seed_col).length() < 24.0):
+					continue
+				var chain := shore_chain(seed_col, ok, r)
+				if chain.size() < 3:
+					continue
+				tried.append(seed_col)
+				var mid: Vector2i = chain[chain.size() / 2]
+				# The lake column nearest the middle point: the water that must be in view.
+				var water_col = null
+				for dz in range(-r, r + 1):
+					for dx in range(-r, r + 1):
+						var c := mid + Vector2i(dx, dz)
+						if lake[col_index(c)] == 1 and (water_col == null or Vector2(c - mid).length() < Vector2(water_col - mid).length()):
+							water_col = c
+				await aim_at(Vector3i(posmod(mid.x, _hw), top_at(mid.x, mid.y), posmod(mid.y, _hd)))
+				for turn in 4:
+					var screen := []
+					var why := ""
+					for c in chain:
+						var sp: Vector2 = view.world_screen(top_point(c))
+						if not OPEN.has_point(sp):
+							why = "point %s off the open view (%s)" % [c, sp]
+							break
+						var d := await point(sp, 30.0)
+						if not picks_top(d, c):
+							why = "point %s picked %s at %s" % [c, d.get("cell"), sp]
+							break
+						screen.append(sp)
+					if why == "":
+						var wp: Vector2 = view.world_screen(top_point(water_col))
+						var wd := await point(wp, 30.0) if OPEN.has_point(wp) else {}
+						if not picks_top(wd, water_col):
+							why = "water %s picked %s at %s" % [water_col, wd.get("cell"), wp]
+					say("path %s (turn %d): %s" % [chain, turn, "in view" if why == "" else why])
+					if why == "":
+						path = screen
+						found_path = true
+						break
+					view.renderer.free_orbit(90.0, 0.0)
+					await settle()
+				if found_path:
+					break
+			info["paths_tried"] = tried
+		else:
+			info["why"] = "no lake level or no heightmap (inputs %s)" % [inputs]
+		check(found_path, "a stroke path along the lake's edge is in view (%s)" % [info])
+		if not found_path:
 			await finish()
 			return
-		var s := await aim_at(target["cell"])
+		var s := (path[0] as Vector2).lerp(path[-1], 0.5)
 		var fine := await scan(Rect2(s - Vector2(300, 220), Vector2(600, 440)).intersection(OPEN), 20.0)
-		var near := shore(fine, s, lake_y)
-		say("shore tops (fine): %d" % near.size())
-		if near.is_empty():
-			near = [{"p": s, "cell": target["cell"]}]
-		# The stroke: the nearest shore tops, in screen-x order, no two closer than 30 px.
-		for e in near:
-			if path.size() >= PATH_POINTS:
-				break
-			if path.all(func(q): return (q as Vector2).distance_to(e["p"]) >= 30.0):
-				path.append(e["p"])
-		path.sort_custom(func(a, b): return a.x < b.x)
 		for k in fine:
 			var e: Dictionary = fine[k]
-			if e["cell"].y > lake_y + 1 and path.all(func(q): return (q as Vector2).distance_to(e["p"]) >= 80.0):
-				dry.append(e)
-			elif e["cell"].y <= lake_y - 1:
+			var cell: Vector3i = e["cell"]
+			if top_at(cell.x, cell.z) != cell.y:
+				continue
+			if lake[col_index(Vector2i(cell.x, cell.z))] == 1:
 				wet.append(e)
+			elif cell.y >= lake_y - DRY_FROM and path.all(func(q): return (q as Vector2).distance_to(e["p"]) >= 80.0):
+				dry.append(e)
 		dry.sort_custom(func(a, b): return a["p"].distance_to(s) < b["p"].distance_to(s))
 		wet.sort_custom(func(a, b): return a["cell"].y < b["cell"].y)
-		say("stroke path %s; %d dry tops, %d submerged tops" % [path, dry.size(), wet.size()])
+		say("stroke path %s; %d dry open tops, %d lake tops in the fine scan" % [path, dry.size(), wet.size()])
 	else:
 		path = [OPEN.get_center()]
 	var camera0: Dictionary = view.renderer.free_camera() if not fake else {}
@@ -547,9 +794,13 @@ func run() -> void:
 	await shot("a1-live-before", "Live water · before · tick %d · lake level %d" % [tick(), lake_y])
 	var live := await stroke("Raise", path, fake_path, STROKE_S, "stroke-live.mp4")
 	await settle()
-	await shot("a2-live-after", "Live water · Raise %d steps · %s" % [live["steps"], editor.undo_note.text])
+	await shot("a2-live-after", "Live water · Raise %d steps · %d cells · %s" % [live["steps"], live["changed_cells"],
+		editor.undo_note.text])
+	check(int(live["changed_cells"]) > 0, "the live Raise changed cells (%s)" % [live])
+	var u_live: Dictionary = editor._undo_state()
+	check(bool(u_live.get("can_undo", false)) and int(u_live.get("depth", 0)) >= 1
+		and "raise" in str(u_live.get("undo_label", "")).to_lower(), "the live stroke is on the undo stack as a raise (%s)" % [u_live])
 	# Undo: sent, then done.
-	check(bool(editor._undo_state().get("can_undo", false)), "the live stroke can be undone (%s)" % editor._undo_state())
 	editor.undo()
 	await shot("a3-undo-sent", "Undo sent · %s" % editor.undo_note.text)
 	check(await answered("undo"), "the undo is answered")
@@ -564,6 +815,13 @@ func run() -> void:
 		var camera1: Dictionary = view.renderer.free_camera()
 		check(JSON.stringify(camera1) == JSON.stringify(camera0), "the camera is the same for both strokes (%s vs %s)" % [camera0, camera1])
 	var faded := await stroke("Raise", path, fake_path, STROKE_S, "stroke-fade.mp4")
+	check(int(faded["changed_cells"]) > 0, "the faded Raise changed cells (%s)" % [faded])
+	var u_fade: Dictionary = editor._undo_state()
+	check(bool(u_fade.get("can_undo", false)) and "raise" in str(u_fade.get("undo_label", "")).to_lower(),
+		"the faded stroke is on the undo stack as a raise (%s)" % [u_fade])
+	check(float(faded["faded_m3"]) > 0.0 and float(editor._sculpt_state().get("faded_m3", 0.0)) > 0.0,
+		"the faded stroke faded water (%s m³ in its replies, %s in the sculpt state)" % [faded["faded_m3"],
+		editor._sculpt_state().get("faded_m3")])
 	await settle()
 	await shot("a5-fade-after", "Faded water · Raise %d steps · faded %s m³" % [faded["steps"],
 		editor._num(editor._sculpt_state().get("faded_m3", 0.0))])
@@ -588,15 +846,31 @@ func run() -> void:
 	editor.show_tab("Life")
 	editor.refresh()
 	var spots := dry.filter(func(e): return (e["p"] as Vector2).distance_to(paint_at) >= 120.0)
-	var spot := func(i: int) -> Vector2:
-		return spots[(i * 3) % spots.size()]["p"] if not spots.is_empty() else OPEN.get_center() + Vector2(60 * i, 0)
-	var den := await click("Den", "life_den", spot.call(0), Vector3i(160, 18, 170))
-	await life_rows_shot("c1-den", "Den · %s" % den["text"])
+	if fake:
+		spots = [0, 1, 2, 3].map(func(i): return {"p": OPEN.get_center() + Vector2(60 * i, 0), "cell": null})
+	# Every spot is picked again just before its click: a top face with air over it (its
+	# column's top solid in the heightmap now), clear of the spots already used.
+	if not fake:
+		load_heights()
+	var used := []
+	var den_at = await top_spot(spots, used)
+	check(den_at != null, "an open top for the den is found (%d dry tops scanned)" % spots.size())
+	if den_at != null:
+		var den := await click("Den", "life_den", den_at, Vector3i(160, 18, 170))
+		if den["cell"] != null:
+			used.append(den["cell"])
+		await life_rows_shot("c1-den", "Den · %s" % den["text"])
 	var animals: Array = editor.picker_rows.filter(func(r): return r["kind"] == "animal" and not r["pack"])
 	say("animal rows %s" % [animals.map(func(r): return r["display"])])
 	for i in mini(ANIMALS, animals.size()):
 		editor.picker_choice.index = editor.picker_rows.find(animals[i])
-		var r := await click("Place", "life_place", spot.call(i + 1), Vector3i(120 + 6 * i, 18, 140))
+		var at = await top_spot(spots, used)
+		check(at != null, "an open top for %s is found" % animals[i]["display"])
+		if at == null:
+			continue
+		var r := await click("Place", "life_place", at, Vector3i(120 + 6 * i, 18, 140))
+		if r["cell"] != null:
+			used.append(r["cell"])
 		check(not r["refused"], "%s is placed (%s)" % [animals[i]["display"], r["text"]])
 		await life_rows_shot("c%d-place-%d" % [i + 2, i + 1], "Placed %s · %s" % [animals[i]["display"], r["text"]])
 	say("hand entries %s" % [all_entry_ids()])
