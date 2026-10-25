@@ -8,6 +8,7 @@
 //! fine_voxel_capture skin-models|skin-smoke|skin|skin-perf-smoke|skin-perf OUT --config TOML --save DIR --rig DIR [--n N]
 //! fine_voxel_capture rig-framing CONFIG (CPU placement diagnostic)
 //! fine_voxel_capture synthetic-rig OUT
+//! fine_voxel_capture app|app-smoke OUT --config TOML [--rig DIR] [--models DIR]
 //! ```
 //!
 //! The scene: the save's world and plants (the founded wide world), and `N` (300) of each of
@@ -61,6 +62,12 @@
 //!   vs raster vs vertices); `rows.csv` (each measurement's wall-clock window) and `pid.txt` for
 //!   the job's `nvidia-smi` logs; and `herd-4px-vs-8px.mp4` (6 s, 4 px beside 8 px at 4K: true
 //!   pixels over the whole frame at half size). `skin-perf-smoke` runs it at a 24th the size.
+//! - `app OUT` (FINE-SKIN-APP): the app's own fine pass (`[render.fine]` on, the frondgrazer
+//!   by its rig, posed from the sim) on the config's founded world (seed 53) with a herd of 12
+//!   adult frondgrazers by the dry column nearest its middle, half walking and half cropping,
+//!   swapping at 5 s; `fine-skin-app-normal-vs-fine.mp4` (10 s at 4K, the `normal` detail beside
+//!   `fine`: true pixels over the whole frame at half size) and `cost.txt` (one-pass GPU ms at
+//!   4K and 1080: fine off, normal, fine, and both unindexed). `app-smoke` runs it at 160 x 90.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -406,7 +413,7 @@ fn instances(scene: &Scene, sink: &VoxelGpuSink, arm: Arm) -> (Vec<FineInstance>
         return (out, Some(u8::MAX), false);
     }
     for a in scene.animals.iter().filter(|a| a.founder == Some(Founder::Browser)) {
-        out.push(FineInstance { key: 2 << 40 | a.id, model: FROND, place: FinePlace::Figure { id: a.id } });
+        out.push(FineInstance { key: 2 << 40 | a.id, model: FROND, place: FinePlace::Figure { id: a.id, pose: None } });
     }
     for s in sink.plant_slots().into_iter().filter(|s| scene.seeded.contains(&s.stand)) {
         let quarter = if scene.turn { model::plant_quarter(s.stand) } else { 0 };
@@ -1016,6 +1023,9 @@ fn main() -> Result<()> {
         eprintln!("{note}");
         eprintln!("rig hero foot {foot:?} world voxels; metres {:?}; levelled radius 2 m; solid clearance radius 2.5 m / height 3 m; band edge >= 3.5 m", foot.map(|v| v * cfg.sim.world.voxel_m as f32));
         return Ok(());
+    }
+    if argv.first().is_some_and(|m| m == "app" || m == "app-smoke") {
+        return app_main(&argv);
     }
     let a = args()?;
     let (smoke, models_only) = match a.mode.as_str() {
@@ -1651,6 +1661,302 @@ fn skin_perf(run: &mut Run, p: &mut SkinParts<'_>, herd: &dyn Fn(f64, usize) -> 
     run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
     std::fs::write(run.out.join("log.txt"), &run.log)?;
     std::fs::write(run.out.join("DONE"), "skin perf matrix, probes and film written\n")?;
+    Ok(())
+}
+
+
+// --- FINE-SKIN-APP: the app's own fine pass on a founded world ---------------------------
+
+/// The app mode's herd: frondgrazers in a grid round the focus, `APP_COLS x APP_ROWS`, this far
+/// apart (world voxels).
+const APP_COLS: usize = 4;
+const APP_ROWS: usize = 3;
+const APP_STEP: [f32; 2] = [9.0, 8.0];
+/// The film's length and when the two halves of the herd swap walking and grazing (seconds).
+const APP_FILM_S: f64 = 10.0;
+const APP_SWAP_S: f64 = 5.0;
+/// The film's framing: world voxels across.
+const APP_ACROSS: f32 = 56.0;
+
+/// The app mode's staged world: the founded world, its own animals frozen, and the scripted herd.
+struct AppHerd {
+    scene: Scene,
+    /// The herd's ids, the first half walking first.
+    ids: Vec<u64>,
+    /// Metres a tick a walker covers.
+    step_m: f64,
+}
+
+/// The founded `cfg` world (seed 53) with a herd of adult frondgrazers round the dry column
+/// nearest its middle.
+fn app_herd(cfg: &VoxelConfig, walk_mps: f64) -> Result<AppHerd> {
+    let prepared = cubarium_session::prepare_new(&cfg.sim, &cubarium_session::WorldSpec { seed: Some(53), ..Default::default() })?;
+    let (world, flora, mut fauna) = (prepared.world, prepared.flora, prepared.fauna);
+    let (w, d) = (world.config().width, world.config().depth);
+    let (hx, hz) = {
+        let mut best = None;
+        'find: for r in 0..(w.max(d) as i64) {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let (x, z) = (i64::from(w / 2) + dx, i64::from(d / 2) + dz);
+                    if z < 16 || z >= i64::from(d) - 16 {
+                        continue;
+                    }
+                    if dry(&world, x, z as u32).is_some() {
+                        best = Some((x, z as u32));
+                        break 'find;
+                    }
+                }
+            }
+        }
+        best.context("no dry column")?
+    };
+    let before: HashSet<u64> = fauna.view().animals.iter().map(|a| a.id).collect();
+    let mut rng = Rng(0x00F1_5E5C_1A99);
+    for r in 0..APP_ROWS {
+        for c in 0..APP_COLS {
+            let dx = ((c as f32 - (APP_COLS as f32 - 1.0) * 0.5) * APP_STEP[0]).round() as i64;
+            let dz = ((r as f32 - (APP_ROWS as f32 - 1.0) * 0.5) * APP_STEP[1]).round() as u32;
+            // Each nearest dry column to its grid place.
+            let at = (0..4i64).flat_map(|k| [(dx + k, 0i64), (dx - k, 0), (dx, k), (dx, -k)]).find_map(|(ox, oz)| {
+                let z = (i64::from(hz) + i64::from(dz) - (APP_STEP[1] as i64) + oz).clamp(8, i64::from(d) - 8) as u32;
+                let x = hx + ox;
+                dry(&world, x, z).map(|_| (x, z))
+            });
+            let Some((x, z)) = at else { continue };
+            // Heading along +x (the camera's left to right), a little apart.
+            let heading_rad = std::f64::consts::FRAC_PI_2 + (rng.unit() - 0.5) * 0.5;
+            fauna.apply(&world, FaunaCommand::IntroduceFounder { x, z, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad });
+        }
+    }
+    let adult = fauna.view().config.founder(Founder::Browser).core.body_max;
+    let mut animals = fauna.view().animals.to_vec();
+    let mut ids = Vec::new();
+    for a in animals.iter_mut().filter(|a| !before.contains(&a.id)) {
+        a.body = adult;
+        a.state = State::Resting;
+        ids.push(a.id);
+    }
+    ensure!(ids.len() >= 4, "only {} frondgrazers placed", ids.len());
+    // Alternate: the first walking half is every other one.
+    let (a, b): (Vec<_>, Vec<_>) = ids.iter().enumerate().partition(|(i, _)| i % 2 == 0);
+    let ids: Vec<u64> = a.into_iter().chain(b).map(|(_, &id)| id).collect();
+    let hy = dry(&world, hx, hz).unwrap_or(0);
+    let stands = flora.view().stands.to_vec();
+    let scene = Scene {
+        world,
+        flora,
+        fauna,
+        stands,
+        seeded: HashSet::new(),
+        animals,
+        fennecs: Vec::new(),
+        hero: [hx as f32 + 0.5, hy as f32 + 1.5, hz as f32 + 0.5],
+        exponent: cfg.plants.bend_exponent as f32,
+        turn: cfg.plants.turn,
+        walk: None,
+    };
+    Ok(AppHerd { scene, ids, step_m: walk_mps / HZ })
+}
+
+/// The herd at film tick `k` (from 0): the walking half steps along its heading and stands on
+/// the ground there; the other half crops; they swap at [`APP_SWAP_S`].
+fn app_script(h: &mut AppHerd, k: u64) {
+    let s = k as f64 / HZ;
+    let half = h.ids.len().div_ceil(2);
+    let v = h.scene.world.config().voxel_m;
+    let (w, d) = (h.scene.world.config().width, h.scene.world.config().depth);
+    for (i, id) in h.ids.iter().enumerate() {
+        let walking = (i < half) == (s < APP_SWAP_S);
+        let Some(a) = h.scene.animals.iter_mut().find(|a| a.id == *id) else { continue };
+        a.state = if walking { State::Walking } else { State::Cropping };
+        a.speed_m_s = if walking { h.step_m * HZ } else { 0.0 };
+        if walking && k > 0 {
+            let (sh, ch) = a.pose.heading_rad.sin_cos();
+            a.pose.x = (a.pose.x + h.step_m * sh).rem_euclid(f64::from(w) * v);
+            a.pose.z = (a.pose.z + h.step_m * ch).rem_euclid(f64::from(d) * v);
+            let (x, z) = ((a.pose.x / v).floor() as i64, ((a.pose.z / v).floor() as i64).clamp(0, i64::from(d) - 1) as u32);
+            if let Some(y) = h.scene.world.view().surface_y(x.rem_euclid(i64::from(w)), z) {
+                a.site = cubarium_voxel_flora::Site { x: x.rem_euclid(i64::from(w)) as u32, y, z };
+                a.pose.y_m = (f64::from(y) + 1.0) * v;
+            }
+        }
+    }
+}
+
+/// One app frame at film time `t`: the herd staged at its tick, the free camera's frame drawn
+/// by the sink's own render core (the app's fine pass: its detail, its rigged poses).
+fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u64>, film0: Instant, t: f64, view: &CoreView, size: (u32, u32)) -> Result<free_cam::FreeFrame> {
+    let k = (t * HZ).floor() as u64;
+    let mut upload = false;
+    if *last_tick != Some(k) {
+        app_script(h, k);
+        stage(sink, &h.scene, 1000 + k)?;
+        *last_tick = Some(k);
+        upload = true;
+    }
+    sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
+    sink.set_clock(1000 + k, (t * HZ).fract());
+    sink.free_frame(view, free_cam::app_look(), size, upload)
+}
+
+fn app_main(argv: &[String]) -> Result<()> {
+    let usage = "fine_voxel_capture app|app-smoke OUT --config TOML [--rig DIR] [--models DIR]";
+    let smoke = argv.first().map(String::as_str) == Some("app-smoke");
+    let out = PathBuf::from(argv.get(1).context(usage)?);
+    let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
+    let config = PathBuf::from(flag("--config").context(usage)?);
+    std::fs::create_dir_all(out.join("parts"))?;
+    let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
+    let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
+    cfg.figures.plants = PlantDraw::Models;
+    cfg.lighting = Lighting::Lit;
+    cfg.render.fine.enabled = true;
+    if let Some(r) = flag("--rig") { cfg.render.fine.rig_dir = r.into(); }
+    if let Some(m) = flag("--models") { cfg.render.fine.models_dir = m.into(); }
+    cubarium_gpu::wgpu_backend::allow_ray_queries(true);
+    let mut run = Run { out: out.clone(), size: if smoke { (160, 90) } else { (3840, 2160) }, look: free_cam::app_look(), log: String::new(), t0: Instant::now() };
+    let rig = frig::read(&cfg.render.fine.rig_dir)?;
+    let walk_mps = f64::from(rig.clip("walk").and_then(|c| c.speed_mps).unwrap_or(rig.length_m));
+    run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), cfg.render.fine.rig_dir.display(), rig.bones.len(), cfg.render.fine));
+    let mut herd = app_herd(&cfg, walk_mps)?;
+    let mut sink = new_sink(&cfg, &herd.scene.world)?;
+    stage(&mut sink, &herd.scene, 1000)?;
+    let p = sink.params();
+    run.note(format!("world {}x{}x{}, wrap_z {}; herd of {} at {:?} (half walking, half cropping; swap at {APP_SWAP_S} s)", p.width, p.height, p.depth, p.wrap_z, herd.ids.len(), herd.scene.hero));
+    let hero = herd.scene.hero;
+    let cam = |size: (u32, u32)| CoreCamera::framing(hero, YAW, PITCH, free_cam::FOV_Y_DEG, APP_ACROSS, size);
+    // Warm at the bounded size: the core built and the hardware sun compiled (bounded).
+    let tiny = (160u32, 90u32);
+    let film0 = Instant::now();
+    let mut last = None;
+    let hw = cubarium_gpu::wgpu_backend::ray_queries_allowed() && sink.renderer_parts().0.ray_queries();
+    let warm_at = Instant::now();
+    for i in 0..600 {
+        app_frame(&mut sink, &mut herd, &mut last, film0, 0.0, &cam(tiny).view(tiny), tiny)?;
+        if (!hw || sink.free_core_state().is_some_and(|s| s.0)) && i >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run.note(format!("warm in {:.1} s; sun traced {:?}; fine {:?}", warm_at.elapsed().as_secs_f64(), sink.free_core_state().map(|s| s.0), sink.fine_stats()));
+
+    // The film: normal and fine, the same 10 s each from a fresh start of the same script.
+    let size = run.size;
+    let frames = if smoke { 6 } else { (APP_FILM_S * f64::from(FPS)).round() as u32 };
+    let view = cam(size).view(size);
+    let (cw, ch) = (size.0 / 2, size.1 / 2);
+    let start = herd.scene.animals.clone();
+    let mut cells = Vec::new();
+    let mut wholes = Vec::new();
+    for detail in [cubarium::voxel::FineDetail::Normal, cubarium::voxel::FineDetail::Fine] {
+        herd.scene.animals = start.clone();
+        let mut last = None;
+        // A fresh fine pass (levels and poses from nothing), at this detail.
+        sink.set_fine_enabled(false);
+        app_frame(&mut sink, &mut herd, &mut last, film0, 0.0, &cam(tiny).view(tiny), tiny)?;
+        sink.set_fine_enabled(true);
+        sink.set_fine_detail(detail);
+        let name = detail.name();
+        let crop_path = run.out.join("parts").join(format!("{name}.mkv"));
+        let whole_path = run.out.join("parts").join(format!("{name}-whole.mkv"));
+        let (mut a, mut b) = (Pipe::new(&crop_path, cw, ch)?, Pipe::new(&whole_path, cw, ch)?);
+        let film = Instant::now();
+        let mut acts = std::collections::BTreeMap::<String, u32>::new();
+        for f in 0..frames {
+            let t = f64::from(f) / f64::from(FPS);
+            let fr = app_frame(&mut sink, &mut herd, &mut last, film, t, &view, size)?;
+            if f == 0 {
+                let (alloc, _, smi) = vram(&sink);
+                run.note(format!("{name}: device allocated {:.0} MiB, nvidia-smi {smi:?} MiB", alloc as f64 / 1048576.0));
+                ensure!(alloc <= SKIN_VRAM_BUDGET, "{name} exceeded its {} GiB device budget", SKIN_VRAM_BUDGET >> 30);
+            }
+            if f % 60 == 30 {
+                let st = sink.fine_stats().unwrap_or_default();
+                *acts.entry(format!("t {t:.1}: {} instances, levels {:?}, {} fading", st.instances, st.per_level, st.fading)).or_default() += 1;
+            }
+            if smoke && f + 1 == frames {
+                cubarium_gpu::target::write_png(&run.out.join(format!("{name}.png")), size.0, size.1, &fr.rgba)?;
+            }
+            a.put(&crop(&fr.rgba, size, cw, ch))?;
+            b.put(&half(&fr.rgba, size))?;
+        }
+        a.finish()?;
+        b.finish()?;
+        run.note(format!("film {name}: {frames} frames in {:.1} s; {}", film.elapsed().as_secs_f64(), acts.keys().cloned().collect::<Vec<_>>().join("; ")));
+        let px = cfg.render.fine.clone();
+        let px = cubarium::voxel::FineConfig { detail, ..px };
+        cells.push((crop_path, format!("{} detail: {:.0} px a fine voxel at 4K ({:.0} at 1080), true pixels", name.to_uppercase(), px.target_px(2160), px.target_px(1080))));
+        wholes.push((whole_path, format!("{}: the whole 4K frame at half size", name.to_uppercase())));
+    }
+    cells.extend(wholes);
+    compose(&run.out.join("fine-skin-app-normal-vs-fine.mp4"), &cells, &run.out.join("parts"))?;
+
+    // One-pass timing: the same view at 4K and 1080, fine off, normal and fine (indexed
+    // quads, and normal and fine again unindexed: the cut's A/B), median of 9 after 3, the
+    // herd mid-script (walkers walking, grazers grazing).
+    let sizes: [(u32, u32); 2] = if smoke { [(160, 90), (96, 54)] } else { [(3840, 2160), (1920, 1080)] };
+    std::fs::write(run.out.join("pid.txt"), format!("{}\n", std::process::id()))?;
+    let mut csv = String::from("label,start_unix,end_unix\n");
+    let mut table = format!(
+        "FINE-SKIN-APP one-pass timing: the app's free-camera frame (sink.free_frame, the app look) of the herd ({} frondgrazers, half walking, half grazing), \
+         {APP_ACROSS} world voxels across, yaw {YAW}, pitch {PITCH}. GPU ms by pass, median of 9 after 3. animals+fine is the figure pass with the fine models in it.\n\
+         size      | arm                  | frame ms | vs 8 ms | primary | water | plants | animals+fine | fine over off | sky | bloom | fine instances | faces drawn | by level (0 finest) | bone rows | alloc MiB\n",
+        herd.ids.len()
+    );
+    for sz in sizes {
+        let view = cam(sz).view(sz);
+        let mut off_fig = f64::NAN;
+        let arms: [(&str, bool, cubarium::voxel::FineDetail, bool); 5] = [
+            ("off", false, cubarium::voxel::FineDetail::Normal, true),
+            ("normal", true, cubarium::voxel::FineDetail::Normal, true),
+            ("fine", true, cubarium::voxel::FineDetail::Fine, true),
+            ("normal, six vertices", true, cubarium::voxel::FineDetail::Normal, false),
+            ("fine, six vertices", true, cubarium::voxel::FineDetail::Fine, false),
+        ];
+        for (label, on, detail, indexed) in arms {
+            herd.scene.animals = start.clone();
+            let mut last = None;
+            sink.set_fine_enabled(on);
+            sink.set_fine_detail(detail);
+            let clock = Instant::now();
+            let mut all = Vec::new();
+            let mut began = None;
+            // Through the first 2.5 s of the script (past the level fades), then the timed frames.
+            let warm = if smoke { 3 } else { 150 };
+            for f in 0..warm + 9 {
+                let t = f64::from(f as u32) / f64::from(FPS);
+                sink.set_fine_indexed(indexed);
+                if f == warm {
+                    began = Some(unix_s());
+                }
+                let fr = app_frame(&mut sink, &mut herd, &mut last, clock, t, &view, sz)?;
+                if let (true, Some(t)) = (f >= warm, fr.times) {
+                    all.push(t);
+                }
+            }
+            ensure!(!all.is_empty(), "no GPU timestamps");
+            csv.push_str(&format!("{}x{} {label},{:.3},{:.3}\n", sz.0, sz.1, began.unwrap_or(0.0), unix_s()));
+            let t = median_times(&all);
+            if !on {
+                off_fig = t.figures;
+            }
+            let st = if on { sink.fine_stats().unwrap_or_default() } else { FineStats::default() };
+            let (alloc, _, _) = vram(&sink);
+            table.push_str(&format!(
+                "{:9} | {label:20} | {:8.2} | {:+7.2} | {:7.2} | {:5.2} | {:6.2} | {:12.2} | {:13.2} | {:3.2} | {:5.2} | {:14} | {:11} | {:?} | {:9} | {:9.0}\n",
+                format!("{}x{}", sz.0, sz.1), t.frame(), t.frame() - 8.0, t.primary, t.water, t.plants, t.figures, t.figures - off_fig,
+                t.atmos, t.bloom, st.instances, st.faces, st.per_level, st.bones, alloc as f64 / 1048576.0
+            ));
+        }
+    }
+    sink.set_fine_indexed(true);
+    run.note(table.clone());
+    std::fs::write(run.out.join("cost.txt"), &table)?;
+    std::fs::write(run.out.join("rows.csv"), &csv)?;
+    run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
+    std::fs::write(run.out.join("log.txt"), &run.log)?;
+    std::fs::write(run.out.join("DONE"), "app film and timing written\n")?;
     Ok(())
 }
 

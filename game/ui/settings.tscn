@@ -265,6 +265,7 @@ unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../ParticlesField/Row/Particles")
+focus_neighbor_bottom = NodePath("../../../FineDetailField/Row/FineDetail")
 toggle_mode = true
 button_pressed = false
 script = ExtResource("6_check")
@@ -283,4 +284,48 @@ layout_mode = 2
 size_flags_horizontal = 0
 theme_type_variation = &"SmallTextLabel"
 text = "Try finer frondgrazer and bloomcrown models in the free camera."
+autowrap_mode = 3
+
+[node name="FineDetailField" type="VBoxContainer" parent="Margin/Stack/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/FineDetailField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/Form/FineDetailField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Fine detail"
+vertical_alignment = 1
+uppercase = true
+
+[node name="FineDetail" type="Control" parent="Margin/Stack/Form/FineDetailField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../FineField/Row/FineModels")
+script = ExtResource("5_slider")
+stops = PackedStringArray("Normal", "Fine")
+index = 0
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/FineDetailField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="FineDetailNote" type="Label" parent="Margin/Stack/Form/FineDetailField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "How big a fine model's voxels are, the same at any resolution. Normal: 4 pixels at 1080p. Fine: 2, and more work for the GPU."
 autowrap_mode = 3

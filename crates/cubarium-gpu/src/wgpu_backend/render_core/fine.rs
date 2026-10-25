@@ -20,6 +20,11 @@
 //! each voxel moved by its bones' blend, its cube turned by the blend's rotation and its faces
 //! widened where the bones pull apart, for an instance that brings its own skinning rows
 //! ([`FinePlace::Posed`], rows from [`FinePass::set_poses`]); without rows it draws at rest.
+//!
+//! **Indexed quads** (FINE-SKIN-APP): each face is drawn from four vertices through a shared
+//! index buffer (two triangles, the same corners as six unindexed vertices), so the GPU's vertex
+//! reuse skins a face's voxel about four times instead of six; [`FinePass::set_indexed`] off
+//! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, ensure};
@@ -45,8 +50,10 @@ pub fn fine_source() -> Result<String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FinePlace {
     /// Today's figure with this id (`FigureInstance::id`): its anchor, axes, bones and fade.
-    /// The figure is not drawn while a fine instance follows it.
-    Figure { id: u64 },
+    /// The figure is not drawn while a fine instance follows it. `pose`: its own skinning
+    /// rows (`count` from row `first` of [`FinePass::set_poses`], as [`FinePlace::Posed`]'s) in
+    /// place of the figure's bones (FINE-SKIN-APP: a rigged model posed from the sim).
+    Figure { id: u64, pose: Option<(u32, u32)> },
     /// A plant whose root cell's low corner is `root` (world voxels), turned by `quarter`
     /// quarter turns as today's stamp turns its model (`cubarium::voxel::model::turn`, about the
     /// root cell's middle): it sways along +x with plant `plant` of the plant pass's list (its
@@ -102,6 +109,9 @@ pub struct FineStats {
 }
 
 const ENTRY_BYTES: u64 = 7 * 16;
+/// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
+/// chunks, each from its first vertex.
+const QUAD_CHUNK: u32 = 1 << 16;
 const MAX_ENTRIES: usize = 16384;
 const MAX_FINE_BONES: usize = 32768;
 /// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
@@ -148,6 +158,8 @@ pub(super) struct FineFrame {
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
     draws: Vec<Draw>,
+    /// The quads' index buffer, when drawn indexed.
+    quads: Option<wgpu::Buffer>,
     /// The composite's figure records for the fine instances (`figures::FigGpu`'s layout:
     /// anchor (-, -, layer B's weight, fade), tiles (-1, -1, the followed figure's frame index
     /// or -1, -), k (highlight, -, -, -)), after the frame's own.
@@ -194,10 +206,22 @@ impl FineFrame {
         pass.set_bind_group(1, &self.group, &[]);
         pass.set_bind_group(2, cam, &[]);
         pass.set_bind_group(3, images, &[]);
+        if let Some(q) = &self.quads {
+            pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
+        }
         for d in self.draws.iter().filter(|d| d.b == b) {
-            let push = FinePush { k: [d.first_face as i32, before as i32, d.skin, 0] };
+            let push = FinePush { k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
-            pass.draw(0..d.faces * 6, d.first..d.first + d.count);
+            if self.quads.is_some() {
+                let mut at = 0;
+                while at < d.faces {
+                    let n = (d.faces - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            } else {
+                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
+            }
         }
     }
 }
@@ -211,6 +235,8 @@ pub(super) struct FinePass {
     bones: wgpu::Buffer,
     still_tips: wgpu::Buffer,
     skin: wgpu::Buffer,
+    quads: wgpu::Buffer,
+    indexed: bool,
     models: Vec<ModelGpu>,
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
@@ -326,6 +352,14 @@ impl FinePass {
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
+        let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
+        let quads = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core fine quads"),
+            size: (quad_indices.len() * 4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
         gpu.check_alive()?;
         Ok(FinePass {
             pipeline,
@@ -336,6 +370,8 @@ impl FinePass {
             bones,
             still_tips,
             skin: skin_buf,
+            quads,
+            indexed: true,
             models,
             scene,
             poses: Vec::new(),
@@ -344,6 +380,11 @@ impl FinePass {
             debug_levels: false,
             stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
         })
+    }
+
+    /// Draw faces as indexed quads (the default) or six unindexed vertices each.
+    pub(super) fn set_indexed(&mut self, on: bool) {
+        self.indexed = on;
     }
 
     pub(super) fn set_debug_levels(&mut self, on: bool) {
@@ -370,7 +411,7 @@ impl FinePass {
     /// The device bytes of the pass's own buffers: the models' (faces, skin, palette), the
     /// entries and the bone rows.
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48
+        self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
     }
 
     /// Forget every instance's level (the next frame picks afresh, with no fades).
@@ -400,7 +441,8 @@ impl FinePass {
             let levels = model.levels.len().min(255) as u8;
             let mut posed: Option<(u32, u32)> = None;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
-                FinePlace::Figure { id } => {
+                FinePlace::Figure { id, pose } => {
+                    posed = pose;
                     let Some(&fi) = by_id.get(&id) else {
                         stats.dropped += 1;
                         continue;
@@ -489,7 +531,7 @@ impl FinePass {
                 0,
             ]);
             let bone_base = match bone_span {
-                Some((first, n)) if model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
+                Some((first, n)) if posed.is_none() && model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
                     let (first, n) = (first as usize, n as usize);
                     match frame.bones.get(first..first + n) {
                         Some(rows) => {
@@ -579,7 +621,8 @@ impl FinePass {
             if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
             (buffer, cells.len() as u32)
         });
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, figs, hidden, has_b, plant_cells })
+        let quads = self.indexed.then(|| self.quads.clone());
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, plant_cells })
     }
 }
 

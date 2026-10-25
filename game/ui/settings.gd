@@ -10,7 +10,8 @@ extends Control
 ## view): Movement is a two-stop NeonDotSlider, Subpixel a NeonCheckbox, greyed under
 ## Stepped; Particle effects a four-stop NeonDotSlider (Off / Low / Medium / High), the
 ## same control as Movement, stored by the shell under [view] (`particles_changed`); the
-## renderer eases a change in and out. This script only wires them. It is the tabbed page's Settings tab
+## renderer eases a change in and out. Fine models a NeonCheckbox and Fine detail a two-stop
+## NeonDotSlider (Normal / Fine: a fine voxel's pixels at 1080 rows), both stored under [view]. This script only wires them. It is the tabbed page's Settings tab
 ## (ui/tabbed_page/), which holds the frame, tabs and hints around it. Without a shell
 ## (the editor, or a picture of the scene) it keeps the scene's sample values; under the
 ## shell it starts hidden and the tabbed page shows it.
@@ -19,11 +20,14 @@ signal changed(movement: String, subpixel: bool)
 signal scope_changed(enabled: bool)
 signal particles_changed(level: String)
 signal fine_changed(enabled: bool)
+signal fine_detail_changed(detail: String)
 
 ## The slider's stops, left to right.
 const MOVEMENTS := ["smooth", "stepped"]
 ## The particle slider's stops, left to right (`WorldRenderer.set_particle_level`'s names).
 const PARTICLE_LEVELS := ["off", "low", "medium", "high"]
+## The fine detail slider's stops (`WorldRenderer.set_fine_detail`'s names).
+const FINE_DETAILS := ["normal", "fine"]
 
 ## The shell (main.gd); null in the editor or a picture, which keeps the sample values.
 var shell: Node
@@ -31,12 +35,14 @@ var movement := "smooth"
 var subpixel := true
 var scope_enabled := true
 var particle_level := "off"
+var fine_detail := "normal"
 
 @onready var _scope: NeonCheckbox = %ZoomScope
 @onready var _movement: NeonDotSlider = %Movement
 @onready var _subpixel: NeonCheckbox = %Subpixel
 @onready var _fine: NeonCheckbox = %FineModels
 @onready var _particles: NeonDotSlider = %Particles
+@onready var _fine_detail: NeonDotSlider = %FineDetail
 
 
 func _ready() -> void:
@@ -47,18 +53,35 @@ func _ready() -> void:
 		scope_changed.emit(on))
 	_particles.changed.connect(_on_particles)
 	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
+	_fine_detail.changed.connect(_on_fine_detail)
 	if shell == null:
 		# By itself: the sample page stays as laid out.
 		movement = MOVEMENTS[_movement.index]
 		subpixel = _subpixel.button_pressed
 		particle_level = PARTICLE_LEVELS[_particles.index]
+		fine_detail = FINE_DETAILS[_fine_detail.index]
 		_sync()
 		return
 	visible = false
 	scope_enabled = shell.settings.get_value("view", "zoom_scope", true)
 	particle_level = _particle_level_of(shell)
 	_fine.set_pressed_no_signal(shell.current_fine_enabled())
+	fine_detail = _fine_detail_of(shell)
 	_sync()
+
+
+func _on_fine_detail(i: int) -> void:
+	var value: String = FINE_DETAILS[i]
+	if fine_detail == value:
+		return
+	fine_detail = value
+	fine_detail_changed.emit(value)
+
+
+## The fine detail in force, as the shell says (the stored one, else the renderer's config).
+static func _fine_detail_of(p_shell: Node) -> String:
+	var detail: String = p_shell.current_fine_detail() if p_shell.has_method("current_fine_detail") else "normal"
+	return detail if FINE_DETAILS.has(detail) else "normal"
 
 
 func _on_particles(i: int) -> void:
@@ -95,6 +118,7 @@ func open(p_movement: String, p_subpixel: bool) -> void:
 	if shell != null:
 		particle_level = _particle_level_of(shell)
 		_fine.set_pressed_no_signal(shell.current_fine_enabled())
+		fine_detail = _fine_detail_of(shell)
 	set_values(p_movement, p_subpixel)
 	visible = true
 	focus_first()
@@ -122,6 +146,13 @@ func choose_subpixel(on: bool) -> void:
 		_subpixel.button_pressed = on
 
 
+## Fine detail: "normal" or "fine", as a viewer would move the slider.
+func choose_fine_detail(detail: String) -> void:
+	var i := FINE_DETAILS.find(detail)
+	if i >= 0:
+		_fine_detail.choose(i)
+
+
 ## Particle effects: "off", "low", "medium" or "high", as a viewer would move the slider.
 func choose_particles(level: String) -> void:
 	var i := PARTICLE_LEVELS.find(level)
@@ -138,6 +169,7 @@ func _sync() -> void:
 	_scope.queue_redraw()
 	_movement.index = MOVEMENTS.find(movement)
 	_particles.index = maxi(PARTICLE_LEVELS.find(particle_level), 0)
+	_fine_detail.index = maxi(FINE_DETAILS.find(fine_detail), 0)
 	_subpixel.set_pressed_no_signal(subpixel)
 	_subpixel.disabled = movement == "stepped"
 	_subpixel.queue_redraw()

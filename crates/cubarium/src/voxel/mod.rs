@@ -53,7 +53,7 @@ pub mod idle;
 pub mod colours;
 pub mod figure;
 pub mod fine;
-pub use cubarium_voxel::registry::FineConfig;
+pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail};
 pub mod fruit;
 pub mod effects;
 pub mod model;
@@ -442,8 +442,11 @@ impl BuiltConfig {
 /// walk_skip = true   # start each pixel's walk past the empty air (false: at the front slab)
 /// [render.fine]
 /// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
-/// target_px = 4.0
+/// detail = "normal" # normal_px (4) or fine_px (2): pixels a fine voxel at 1080 rows, scaled
+///                   # with the frame's height (8 or 4 at 4K)
 /// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
+/// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
+/// animal_draw = "skin"  # skin (bending voxels); live is not in the app yet
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

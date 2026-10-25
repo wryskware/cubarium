@@ -1732,6 +1732,13 @@ impl RenderCore {
         }
     }
 
+    /// FINE-SKIN-APP: draw each fine face as an indexed quad (four vertex invocations, so
+    /// four skins, where the GPU reuses them) instead of six vertices (on by default; the
+    /// same picture). A capture's A/B switch.
+    pub fn set_fine_indexed(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine { f.set_indexed(on); }
+    }
+
     /// Capture diagnostic: each level gets a different colour. Off in the app.
     pub fn set_fine_debug_levels(&mut self, on: bool) {
         if let Some(f) = &mut self.fine { f.set_debug_levels(on); }

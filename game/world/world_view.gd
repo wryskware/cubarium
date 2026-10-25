@@ -192,6 +192,8 @@ var scope_enabled := true
 ## The particle level asked for (`set_particle_level`); "" for the config's.
 var particles := ""
 var fine_override: Variant = null
+## The fine detail asked for (`set_fine_detail`); "" for the config's.
+var fine_detail_override := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -349,6 +351,18 @@ func set_fine_enabled(enabled: bool) -> void:
 	fine_override = enabled
 	if renderer != null:
 		renderer.set_fine_enabled(enabled)
+
+
+func set_fine_detail(detail: String) -> void:
+	fine_detail_override = detail
+	if renderer != null:
+		renderer.set_fine_detail(detail)
+
+
+func fine_detail() -> String:
+	if fine_detail_override != "":
+		return fine_detail_override
+	return renderer.fine_detail() if renderer != null else "normal"
 
 
 func fine_enabled() -> bool:
@@ -535,6 +549,8 @@ func _begin() -> void:
 		_apply_particles()
 		if fine_override != null:
 			renderer.set_fine_enabled(bool(fine_override))
+		if fine_detail_override != "":
+			renderer.set_fine_detail(fine_detail_override)
 		if free_camera:
 			_apply_free()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)

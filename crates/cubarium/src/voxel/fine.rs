@@ -263,7 +263,9 @@ pub fn fennec(path: &Path, per_world: u16) -> Result<Model> {
 /// Load only when enabled: switching the trial off never reads or allocates fine models.
 pub fn load(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> Result<Option<Vec<Model>>> {
     if !config.enabled { return Ok(None); }
-    ensure!(config.target_px.is_finite() && config.target_px > 0.0, "render.fine.target_px must be finite and positive");
+    for (name, px) in [("normal_px", config.normal_px), ("fine_px", config.fine_px)] {
+        ensure!(px.is_finite() && px > 0.0, "render.fine.{name} must be finite and positive");
+    }
     let dir = &config.models_dir;
     let animal = read_fvx(&dir.join("frondgrazer.fvx"))?;
     ensure!(animal.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "too many fine bones");
@@ -284,11 +286,72 @@ pub fn load(config: &super::FineConfig, emission: bool, world_voxel_m: f64) -> R
     Ok(Some(models))
 }
 
+/// FINE-SKIN-APP: the frondgrazer's rig (`render.fine.rig_dir`, a FRIG1 folder) and its
+/// skinned chain (`cubarium_gpu::fine_skin`: the mesh's own colours, `rig_per_world` voxels a
+/// world voxel at the finest), or `None` when no rig is set. `animal_draw = "live"` is not in
+/// the app yet: it draws as `skin` (said once on stderr).
+pub fn load_rig(config: &super::FineConfig, world_voxel_m: f64) -> Result<Option<(cubarium_gpu::frig::Rig, Model)>> {
+    if !config.enabled || config.rig_dir.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    if config.animal_draw == super::FineAnimalDraw::Live {
+        // FINE-RIG Arm LIVE plugs in here: the same rig and pose rows, drawn by voxelising the
+        // skinned mesh each frame instead of this chain.
+        eprintln!("render.fine.animal_draw = \"live\" is not in the app yet: drawing rigged animals as skin");
+    }
+    let per = config.rig_per_world;
+    ensure!(per.is_power_of_two() && per <= 128, "render.fine.rig_per_world {per} must be a power of two up to 128");
+    let rig = cubarium_gpu::frig::read(&config.rig_dir).with_context(|| format!("render.fine.rig_dir {}", config.rig_dir.display()))?;
+    let levels = (per.ilog2() + 1) as usize;
+    let model = cubarium_gpu::fine_skin::model("frondgrazer (skinned)", &rig, world_voxel_m as f32, per, levels)?;
+    Ok(Some((rig, model)))
+}
+
+/// The fine pass's instances: each fine animal following its figure (model 0, posed by its
+/// own rows when it has some), each fine plant at its slot (model 1, with its quarter turn);
+/// nothing while the trial is off.
+pub fn instances(
+    config: &super::FineConfig,
+    animals: &[(u64, Option<(u32, u32)>)],
+    plants: &[(crate::sink::gpu::voxel::PlantSlot, u8)],
+    exponent: f32,
+) -> Vec<cubarium_gpu::wgpu_backend::render_core::FineInstance> {
+    use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace};
+    if !config.enabled {
+        return Vec::new();
+    }
+    let animals = animals.iter().map(|&(id, pose)| FineInstance { key: id, model: 0, place: FinePlace::Figure { id, pose } });
+    let plants = plants.iter().map(|&(s, quarter)| FineInstance {
+        key: (1 << 63) | s.stand,
+        model: 1,
+        place: FinePlace::Plant { root: s.root.map(|v| v as f32), quarter, plant: Some(s.plant), exponent, top: s.top as f32 },
+    });
+    animals.chain(plants).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use cubarium_gpu::wgpu_backend::render_core::FinePlace;
+
     #[test]
     fn disabled_fine_needs_no_models() {
-        let config = super::super::FineConfig { enabled: false, target_px: f32::NAN, ..Default::default() };
+        let config = super::super::FineConfig { enabled: false, normal_px: f32::NAN, ..Default::default() };
         assert!(super::load(&config, true, 0.125).unwrap().is_none());
+        assert!(super::load_rig(&config, 0.125).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_fine_pass_off_draws_nothing_and_on_follows_each_figure_with_its_pose() {
+        let slot = crate::sink::gpu::voxel::PlantSlot { stand: 9, species: cubarium_voxel_flora::Species::Bloomcrown, plant: 3, root: [4, 5, 6], top: 7 };
+        let animals = [(11, Some((0, 31))), (12, None)];
+        let mut config = super::super::FineConfig { enabled: false, ..Default::default() };
+        assert!(super::instances(&config, &animals, &[(slot, 1)], 1.5).is_empty());
+        config.enabled = true;
+        let list = super::instances(&config, &animals, &[(slot, 1)], 1.5);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].place, FinePlace::Figure { id: 11, pose: Some((0, 31)) });
+        assert_eq!(list[1].place, FinePlace::Figure { id: 12, pose: None });
+        assert!(matches!(list[2].place, FinePlace::Plant { quarter: 1, plant: Some(3), .. }));
+        assert!(list.iter().map(|i| i.key).collect::<std::collections::HashSet<_>>().len() == 3, "keys are unique");
     }
 }

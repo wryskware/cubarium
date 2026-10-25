@@ -8094,8 +8094,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `render.fine.enabled` | false | bool | false or true | draw the fine model trial in the free camera |
-| `render.fine.target_px` | 4.0 | px | (0, inf) | fine voxel screen size at each instance anchor |
+| `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
+| `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.rig_per_world` | 32 | voxels a world voxel | [1, inf) | the rigged model's finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.speed_smooth_s` | 0.25 | s | (0, inf) | the drawn ground speed's smoothing time before walking is decided |
+| `render.fine.walk_min_bl_s` | 0.05 | body lengths/s | [0, inf) | drawn ground speed above which a rigged animal walks |
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
+| `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
+| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 

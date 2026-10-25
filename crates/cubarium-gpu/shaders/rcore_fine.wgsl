@@ -10,7 +10,8 @@
 //
 // **Faces.** Every open face of a level is two words (`fine::Grid::faces`): its voxel in the
 // level's box, the face (-x, +x, -y, +y, -z, +z), its palette entry, bone and AO crease mask.
-// One draw per (model, level, layer): six vertices a face, one instance per drawn entry.
+// One draw per (model, level, layer): a face's four corners through the pass's shared quad
+// index buffer (`pc.k.w` 1), or six unindexed vertices (0); one instance per drawn entry.
 //
 // **Place.** An entry is a model's level at one place on one lap: its anchor and axes (today's
 // figure tile's for an animal, upright for a plant), the level's voxel and box origin in the
@@ -34,7 +35,8 @@
 
 struct FinePush {
     k: vec4<i32>,  // first face of the draw's level, the figures' count before the fine ones,
-                   // the level's first skin record (-1: not skinned), -
+                   // the level's first skin record (-1: not skinned), 1: indexed quads
+                   // (four vertices a face) or 0: six
 }
 var<immediate> pc: FinePush;
 
@@ -74,6 +76,8 @@ const FV_U = array(vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0
 const FV_V = array(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0));
 const FV_N = array(vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0));
 const FV_CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
+// An indexed quad's four corners (its indices 0 1 2, 0 2 3 make `FV_CORNER`'s two triangles).
+const FV_QUAD = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 // Crease texels a face edge.
 const FV_CREASE = 4;
 
@@ -164,7 +168,9 @@ fn finePlace(e: FineEntry, row: i32, local: vec3<f32>) -> vec3<f32> {
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
     let e = fineEntries[instanceIndex];
-    let w = fineFaces[u32(pc.k.x) + vertexIndex / 6u];
+    let per = select(6u, 4u, pc.k.w == 1);
+    let faceIndex = vertexIndex / per;
+    let w = fineFaces[u32(pc.k.x) + faceIndex];
     let face = i32((w.x >> 24u) & 7u);
     let c = vec3(f32(w.x & 255u), f32((w.x >> 8u) & 255u), f32((w.x >> 16u) & 255u));
     let size = e.pos.w;
@@ -181,11 +187,12 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     let row = select(-1, 3 * (e.k.x + bone), e.k.x >= 0 && !skinned);
     var n = FV_N[face];
     let base = e.origin.xyz;
-    let ab = FV_CORNER[vertexIndex % 6u];
+    var ab = FV_CORNER[vertexIndex % 6u];
+    if (pc.k.w == 1) { ab = FV_QUAD[vertexIndex % 4u]; }
     var midLocal = base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size;
     var cornerLocal = base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size;
     if (skinned) {
-        let sk = fineSkinned(e.k.x, fineSkin[u32(pc.k.z) + vertexIndex / 6u], base + (c + 0.5) * size, size);
+        let sk = fineSkinned(e.k.x, fineSkin[u32(pc.k.z) + faceIndex], base + (c + 0.5) * size, size);
         let off = (FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face] - 0.5) * size;
         let along = dot(off, n);
         midLocal = sk.centre + sk.rot * (n * 0.5 * size);

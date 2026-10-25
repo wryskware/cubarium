@@ -480,6 +480,19 @@ impl WorldRenderer {
         self.hosted.as_ref().is_some_and(|h| h.fine_enabled())
     }
 
+    /// The fine models' detail, "normal" or "fine" (a fine voxel's size on screen in
+    /// 1080-row pixels); the Settings choice. Anything else is ignored.
+    #[func]
+    fn set_fine_detail(&self, detail: GString) {
+        let Some(d) = cubarium::voxel::FineDetail::from_name(&detail.to_string()) else { return };
+        if let Some(h) = &self.hosted { h.set_fine_detail(d); }
+    }
+
+    #[func]
+    fn fine_detail(&self) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_detail().name()))
+    }
+
     /// The animals' live settings: `models` (false: stamped animals, which they do not
     /// apply to), `movement` and `subpixel` asked for, `drawn_movement` and `drawn_subpixel`
     /// those the newest frame was drawn with (absent before one), and `env_movement`,
