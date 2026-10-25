@@ -57,6 +57,18 @@ const VIS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// TORUS-VIS: a torus's visibility cell packs x, y and z in 10, 8 and 10 bits (the ring's keeps
+/// 12/9/11), so a torus world is at most 1024 x 256 x 1024 cells; a bigger one is refused here
+/// rather than drawn with wrapped cells.
+fn ensure_torus_fits(p: &crate::voxel::VoxelParams) -> Result<()> {
+    ensure!(
+        !p.wrap_z || (p.width <= 1024 && p.height <= 256 && p.depth <= 1024),
+        "a torus world's visibility packs its cells in 10/8/10 bits: at most 1024 x 256 x 1024 cells, not {} x {} x {}",
+        p.width, p.height, p.depth
+    );
+    Ok(())
+}
+
 /// Whether a mesh frame can draw `samples` samples a pixel, given what the adapter offers
 /// (`supported(format, samples)`; [`samples_supported`] asks the adapter): 1, 4 or 8, and
 /// past 1 the visibility and depth formats must both multisample at that count. Only the
@@ -1360,6 +1372,7 @@ impl MeshCore {
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
         // Its own camera layout, as the core's (`rcore.wgsl`'s group 1), when drawn alone.
         let cam_layout = core_cam_layout(gpu);
+        ensure_torus_fits(&p)?;
         let pipes = MeshPipelines::build(gpu, renderer.world_layout(), &cam_layout, super::render_core::CorePipelines::spec_of(&p), p.wrap_z, false)?;
         Self::with_pipelines(gpu, renderer, bricks, sky_cut, pipes)
     }
@@ -1396,6 +1409,7 @@ impl MeshCore {
             .context("the renderer has not finished a frame yet")?;
         let world = [p.width, p.height, p.depth];
         ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
+        ensure_torus_fits(&p)?;
         let solid = match cells {
             Some(cells) => {
                 ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
