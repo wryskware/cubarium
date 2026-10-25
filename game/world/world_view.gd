@@ -359,6 +359,7 @@ func _handoff_start() -> void:
 	fmt.width = 1
 	fmt.height = 1
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	_scratch = _rd.texture_create(fmt, RDTextureView.new(), [])
 	if not _tick.is_valid() or not _scratch.is_valid():
 		_handoff_fail("Godot could not make the handoff's buffer or arming texture")
 	print("WorldView: frame handoff asked (%s%s): %s" % [frame_path, ", early release" if _early else "",
