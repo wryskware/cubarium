@@ -880,7 +880,9 @@ fn water_film_in_the_free_camera() {
         p.raster_h = SIZE.1;
         p.film = ramps;
         let Some(mut rig) = wrig(p) else { return };
-        let bare = ground(PALE);
+        // The pale floor clips to white under this rig's top gain, hiding the traced
+        // water's shallow absorption/scatter in the final sRGB picture. Keep headroom.
+        let bare = ground(DARK);
         rig.stage_wet(&bare, &[grey()]);
         let mut core = rig.core();
         let view = CoreCamera::orthographic([20.0, 2.0, 12.0], 25.0, 60.0, 15.0).view(SIZE);
@@ -903,9 +905,11 @@ fn water_film_in_the_free_camera() {
         let half = draw(WaterFilm { darken: 0.6, ..ramps });
         let full = draw(WaterFilm { darken: 0.6, wet_full: 0.0, ..ramps });
         let off = draw(WaterFilm::OFF);
+        let restored = draw(ramps);
         let sum = |w: &Wet| w.rgba.chunks_exact(4).map(|c| c[..3].iter().map(|&v| u64::from(v)).sum::<u64>()).sum::<u64>();
         assert!(sum(&full) < sum(&half) && sum(&half) < sum(&hidden), "wet darkening is graded, screen={screen:?}");
         assert_ne!(off.rgba, hidden.rgba, "the fixture must see the full water, screen={screen:?}");
+        assert_eq!(restored.rgba, hidden.rgba, "restoring the film must hide the surface again, screen={screen:?}");
         rig.no_errors();
     }
 }
