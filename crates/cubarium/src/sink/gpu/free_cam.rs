@@ -398,6 +398,25 @@ pub struct FreeFrame {
     pub uploaded: bool,
     /// Wall time on the calling thread: upload, core, read-back, ms.
     pub wall_ms: f64,
+    /// LIVE-WARM-2: where that wall went: the submit's parts, and the wait for the frame and
+    /// its read-back (ms), and the device waits counted in it ([`cubarium_gpu::Gpu::waits`]).
+    pub cpu: FreeCpu,
+    pub poll_ms: f64,
+    pub waits: u64,
+}
+
+/// **LIVE-WARM-2: a free frame's submit on the CPU**, ms (`Instant` timers on the calling
+/// thread): the upload-only walk frame, the fine pass's instances and poses
+/// (`prepare_fine`), the core's recording (the fine pass's prepare inside it, [`Self::fine`]),
+/// the submission, and the whole submit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FreeCpu {
+    pub uploads_ms: f64,
+    pub prepare_fine_ms: f64,
+    pub record_ms: f64,
+    pub submit_ms: f64,
+    pub total_ms: f64,
+    pub fine: Option<cubarium_gpu::wgpu_backend::render_core::FineCpu>,
 }
 
 /// Free-camera frames read back at once (APP-FRAME): frame N maps while N+1 draws, one
@@ -657,6 +676,8 @@ pub struct FreeSubmit {
     pub out_of_memory: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
+    /// LIVE-WARM-2: its parts on the CPU.
+    pub cpu: FreeCpu,
 }
 
 /// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
@@ -690,8 +711,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// ([`super::Hosted::free_set_sync`]).
     pub fn free_frame(&mut self, view: &CoreView, look: CoreLook, size: (u32, u32), upload: bool) -> Result<FreeFrame> {
         let at = Instant::now();
+        let waits = self.gpu.waits();
         let mut flight = FreeFlight::<()>::default();
         let sub = self.free_submit(&mut flight, view, look, size, upload, ())?;
+        let polled = Instant::now();
         let mut out = None;
         self.free_poll(&mut flight, true, |_, rows, times, _| {
             let mut rgba = Vec::new();
@@ -699,7 +722,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             out = Some((rgba, times));
         })?;
         let (rgba, times) = out.context("the free frame was not read back")?;
-        Ok(FreeFrame { rgba, size, times, uploaded: sub.uploaded, wall_ms: at.elapsed().as_secs_f64() * 1e3 })
+        Ok(FreeFrame {
+            rgba,
+            size,
+            times,
+            uploaded: sub.uploaded,
+            wall_ms: at.elapsed().as_secs_f64() * 1e3,
+            cpu: sub.cpu,
+            poll_ms: polled.elapsed().as_secs_f64() * 1e3,
+            waits: self.gpu.waits() - waits,
+        })
     }
 
     /// Submit one free-camera frame of `view` at `size` into `flight`, waiting on nothing:
@@ -744,6 +776,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
         }
+        let uploads_at = Instant::now();
         let first = self.renderer.world_inputs().is_none();
         let want = upload || first;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
@@ -776,6 +809,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.retire_frame();
             out.uploaded = true;
         }
+        out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         let version = Some(self.renderer.content_version());
         let mut patch = None;
         // The terrain changes packed since the core last took them (DIG-PATH): taken with the
@@ -804,7 +838,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        let prepare_at = Instant::now();
         self.prepare_fine(size)?;
+        out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
+        let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
         // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
         core.cap_plant_supersample(flight.fit.plant_cap());
@@ -843,6 +880,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
         });
+        out.cpu.record_ms = record_at.elapsed().as_secs_f64() * 1e3;
+        out.cpu.fine = core.fine_cpu();
+        let submit_at = Instant::now();
         // Its timing slot is taken once recorded whole (given back if it is not submitted).
         let timed = recorded.is_ok();
         let tag = flight.next;
@@ -885,6 +925,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
+        out.cpu.submit_ms = submit_at.elapsed().as_secs_f64() * 1e3;
         #[cfg(feature = "rtx")]
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
@@ -896,6 +937,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // APP-CACHE: the core this frame may have compiled reaches the disk even on a kill.
         warm::save_soon(&self.gpu, "a free-camera frame");
         out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
+        out.cpu.total_ms = out.wall_ms;
         Ok(out)
     }
 

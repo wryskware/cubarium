@@ -46,8 +46,8 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineInstance, FineLive, FinePlace, FineScene, FineStats};
-pub use fine_live::{LiveCounts, LivePipelines, LiveStats, LiveTimes};
+pub use fine::{FineCpu, FineInstance, FineLive, FinePlace, FineScene, FineStats};
+pub use fine_live::{LiveArm, LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
@@ -1832,19 +1832,29 @@ impl RenderCore {
         }
     }
 
-    /// LIVE-WARM: hand the fine pass LIVE's pipelines compiled off the frame path, or `None`
-    /// while they compile; from the first call on, a switch to LIVE keeps drawing SKIN until
-    /// they are here, then cross-fades (never a frame waiting on a compile). Nothing without a
-    /// fine pass.
-    pub fn set_fine_live_pipelines(&mut self, pipes: Option<LivePipelines>) {
+    /// LIVE-WARM-2: hand the fine pass LIVE's arm made off the frame path ([`LiveArm`]), or
+    /// `None` while it is made (or not yet asked for); from the first call on, a switch to LIVE
+    /// keeps drawing SKIN until it is here, then cross-fades (never a frame waiting on a
+    /// compile or a build). Nothing without a fine pass.
+    pub fn set_fine_live_arm(&mut self, arm: Option<LiveArm>) {
         if let Some(f) = &mut self.fine {
-            f.set_live_pipelines(pipes);
+            f.set_live_arm(arm);
         }
     }
 
-    /// LIVE-WARM: whether the fine pass has a rig and neither LIVE nor its pipelines yet.
-    pub fn fine_wants_live_pipelines(&self) -> bool {
-        self.fine.as_ref().is_some_and(|f| f.wants_live_pipelines())
+    /// LIVE-WARM-2: whether the fine pass has a rig and no LIVE arm yet.
+    pub fn fine_wants_live_arm(&self) -> bool {
+        self.fine.as_ref().is_some_and(|f| f.wants_live_arm())
+    }
+
+    /// The style the fine pass's rig instances are asked to draw in ([`Self::set_fine_style`]).
+    pub fn fine_style(&self) -> Option<crate::fine::FineStyle> {
+        self.fine.as_ref().map(|f| f.style())
+    }
+
+    /// LIVE-WARM-2: the fine pass's CPU wall of its last frame (`None` without a fine pass).
+    pub fn fine_cpu(&self) -> Option<FineCpu> {
+        self.fine.as_ref().map(|f| f.cpu)
     }
 
     /// FINE-RIG Arm LIVE: its last frame's jobs, room and GPU times (`None` until it is built).

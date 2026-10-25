@@ -759,6 +759,74 @@ fn build_live(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, k
     save_now(gpu, "LIVE's build");
 }
 
+// --- LIVE's arm (LIVE-WARM-2) ---------------------------------------------------------------
+
+use cubarium_gpu::wgpu_backend::render_core::LiveArm;
+
+/// One LIVE arm being made off the frame path ([`live_arm`]): `None` while it is made, then
+/// the arm (taken once, [`take_live_arm`]) or the failure.
+pub(crate) type LiveArmSlot = Arc<Mutex<Option<std::result::Result<LiveArm, ()>>>>;
+
+/// **FINE-RIG Arm LIVE's arm made on a fallback warm-up thread** (LIVE-WARM-2): `pipes` with
+/// `rig` uploaded (world voxels of `unit_m` metres) and the arm's buffers made, which cost
+/// 20 ms on the first frame drawing LIVE. Asked for when a switch to LIVE is first asked, not
+/// before, so a session that stays SKIN holds none of its ~122 MiB. Never blocks; joined by
+/// [`stop`] and [`quiesce`] as every fallback is ([`spawn_fallback`]). A failure (or no thread)
+/// is printed once and kept in the slot: the animals stay SKIN.
+pub(crate) fn live_arm(gpu: &Arc<Gpu>, pipes: LivePipelines, rig: Arc<cubarium_gpu::frig::Rig>, unit_m: f32) -> LiveArmSlot {
+    let slot: LiveArmSlot = Default::default();
+    let (theirs, out) = (gpu.clone(), slot.clone());
+    let started = spawn_fallback(
+        "cubarium-live-arm",
+        move || {
+            /// A build that unwinds is published as failed, so no fine pass waits on it.
+            struct Unwound(Option<LiveArmSlot>);
+            impl Drop for Unwound {
+                fn drop(&mut self) {
+                    if let Some(slot) = self.0.take() {
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(()));
+                    }
+                }
+            }
+            let mut unwound = Unwound(Some(out.clone()));
+            // At normal priority (unlike the compiles): a switch the viewer asked for waits on
+            // it, and it is ~20 ms of buffer making and upload, not seconds of compiling.
+            let at = Instant::now();
+            let made = LiveArm::build(&theirs, &pipes, rig, unit_m);
+            let ms = at.elapsed().as_secs_f64() * 1e3;
+            unwound.0 = None;
+            let made = match made {
+                Ok(arm) => {
+                    eprintln!("cubarium fine pass: LIVE's arm made in the background in {ms:.1} ms ({} MiB)", arm.bytes() >> 20);
+                    Ok(arm)
+                }
+                Err(e) => {
+                    eprintln!("cubarium fine pass: making LIVE's arm failed ({ms:.0} ms), the animals stay SKIN: {e:#}");
+                    Err(())
+                }
+            };
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+        },
+        |e| eprintln!("cubarium fine pass: no LIVE arm thread ({e}); the animals stay SKIN"),
+    );
+    if !started {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(()));
+    }
+    slot
+}
+
+/// The arm [`live_arm`] made, once (`None` while it is made, after a failure, and once taken).
+pub(crate) fn take_live_arm(slot: &LiveArmSlot) -> Option<LiveArm> {
+    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match s.take() {
+        Some(Ok(arm)) => Some(arm),
+        other => {
+            *s = other;
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 pub(crate) mod warm_tests;

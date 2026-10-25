@@ -96,6 +96,9 @@ pub struct LiveStats {
     /// How long the arm took to build on the frame it was first drawn, ms: the rig's upload and
     /// the buffers, and the pipelines too unless they were compiled ahead ([`LivePipelines`]).
     pub build_ms: f64,
+    /// LIVE-WARM-2: the arm was made off the frame path ([`LiveArm`]), so `build_ms` was spent
+    /// on a warm-up thread, not on a frame.
+    pub off_frame: bool,
     pub times: Option<LiveTimes>,
 }
 
@@ -202,8 +205,11 @@ pub struct LiveCompute {
     skinned_room: u64,
     words_room: u64,
     limit: [u64; 2],
-    /// Per mesh: first vertex, vertices, first triangle, triangles.
+    /// Per mesh: first vertex, vertices, first triangle, triangles; and its mean edge
+    /// (metres, [`Rig::mean_edges`]: what a job's mesh is picked by, kept so no frame walks the
+    /// triangles again).
     meshes: Vec<[u32; 4]>,
+    edges: Vec<f32>,
     timing: super::super::timing::Timing,
     period: f64,
 }
@@ -331,6 +337,7 @@ impl LiveCompute {
             words_room,
             limit,
             meshes,
+            edges: rig.mean_edges(),
             timing: Default::default(),
             period: f64::from(gpu.queue.get_timestamp_period()) / 1e6,
         })
@@ -507,7 +514,7 @@ impl LiveBatch {
             self.stats.dropped += 1;
             return false;
         };
-        let m = compute.meshes[rig.mesh_for(size * unit_m)];
+        let m = compute.meshes[rig.mesh_pick(&compute.edges, size * unit_m)];
         let wpr = lat.dims[0].div_ceil(32);
         let words = u64::from(wpr) * u64::from(lat.dims[1]) * u64::from(lat.dims[2]);
         let lim = compute.limits();
@@ -577,14 +584,57 @@ pub(super) struct LivePass {
     pub(super) unit_m: f32,
     stats: LiveStats,
     build_ms: f64,
+    off_frame: bool,
+}
+
+/// **LIVE-WARM-2: LIVE's arm, made off the frame path**: [`LivePipelines`] with the rig
+/// uploaded and the arm's buffers made (~122 MiB for the frondgrazer rig), which cost 20 ms on
+/// the first frame drawing LIVE (LIVE-WARM's proof, 2026-10-25). Made on a warm-up thread when
+/// a switch to LIVE is first asked for (`cubarium::sink::gpu::warm::live_arm`), not before, so
+/// a session that never draws LIVE holds none of it; handed to the fine pass
+/// ([`super::RenderCore::set_fine_live_arm`]), which keeps drawing SKIN until it is here.
+pub struct LiveArm {
+    pass: LivePass,
+    key: (u64, wgpu::BindGroupLayout, [bool; 12], bool),
+}
+
+impl LiveArm {
+    /// Upload `rig` (world voxels of `unit_m` metres) and make the buffers, for `pipes`' world.
+    /// Blocks for as long as that takes: off the frame path.
+    pub fn build(gpu: &Gpu, pipes: &LivePipelines, rig: Arc<Rig>, unit_m: f32) -> Result<LiveArm> {
+        let mut pass = LivePass::with_pipelines(gpu, pipes, rig, unit_m, std::time::Instant::now())?;
+        pass.off_frame = true;
+        pass.stats.off_frame = true;
+        Ok(LiveArm { pass, key: pipes.key() })
+    }
+
+    /// Whether it draws `renderer`'s world on `gpu` ([`LivePipelines::fits`]).
+    pub fn fits(&self, gpu: &Gpu, renderer: &VoxelRenderer) -> bool {
+        self.key == LivePipelines::key_of(gpu, renderer)
+    }
+
+    /// How long its build took, ms (on the thread that made it).
+    pub fn build_ms(&self) -> f64 {
+        self.pass.build_ms
+    }
+
+    /// The device bytes of its buffers.
+    pub fn bytes(&self) -> u64 {
+        self.pass.bytes()
+    }
+
+    pub(super) fn into_pass(self) -> LivePass {
+        self.pass
+    }
 }
 
 /// **LIVE-WARM: the arm's pipelines, compiled ahead** of the first frame that draws LIVE:
 /// its compute passes and its draw for one world layout and effect set, apart from any rig or
-/// buffer (those stay lazy: the arm's ~122 MiB are made the first frame LIVE draws). Built off
-/// the frame path (`cubarium::sink::gpu::warm::live_for`) and handed to the fine pass
-/// ([`super::RenderCore::set_fine_live_pipelines`]); until then a switch to LIVE keeps
-/// drawing SKIN ([`crate::fine::style_to_show`]).
+/// buffer. Built off the frame path (`cubarium::sink::gpu::warm::live_for`); the rig and the
+/// buffers are added on a warm-up thread too once LIVE is asked for ([`LiveArm`],
+/// LIVE-WARM-2), and the arm is handed to the fine pass
+/// ([`super::RenderCore::set_fine_live_arm`]); until then a switch to LIVE keeps drawing SKIN
+/// ([`crate::fine::style_to_show`]).
 #[derive(Clone, Debug)]
 pub struct LivePipelines {
     compute: LiveComputePipes,
@@ -668,7 +718,7 @@ impl LivePass {
         let boxes = rig.bone_boxes();
         let build_ms = began.elapsed().as_secs_f64() * 1e3;
         let stats = LiveStats { buffer_bytes: compute.bytes(), build_ms, ..LiveStats::default() };
-        Ok(LivePass { compute, pipeline, group, rig, boxes, unit_m, stats, build_ms })
+        Ok(LivePass { compute, pipeline, group, rig, boxes, unit_m, stats, build_ms, off_frame: false })
     }
 
     /// An empty frame of jobs.
@@ -689,7 +739,7 @@ impl LivePass {
         if any {
             self.compute.run(gpu, &batch.jobs, &batch.rows, batch.skinned, batch.words, batch.extent)?;
         }
-        self.stats = LiveStats { buffer_bytes: self.compute.bytes(), build_ms: self.build_ms, ..batch.stats };
+        self.stats = LiveStats { buffer_bytes: self.compute.bytes(), build_ms: self.build_ms, off_frame: self.off_frame, ..batch.stats };
         Ok(LiveFrame { pipeline: self.pipeline.clone(), group: self.group.clone(), args: self.compute.args.clone(), laps, has_b: batch.has_b, any })
     }
 
