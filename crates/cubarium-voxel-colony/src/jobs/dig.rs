@@ -16,7 +16,8 @@
 //!    a dug soil cell's stock is the cell and its face's parcel; the stock lands in the hands.
 //! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil to the nearest reachable free Dump cell (`Dump`, one cell an op, the rest coming back
 //!    to the hands, after `dump_s` of work at a standing face clear of the cell); with nowhere
-//!    to put it, set down at the last dig cell (`SetDown`, a loose item).
+//!    to put it, set down at the last dig cell (`SetDown`, a loose item). Spoil already in
+//!    transit stays in hands until another dump cell is available.
 //!    Loose cells block the designation and pause digging at load_cells × crews; haul clears them.
 //!
 //! A refused op (`Occupied`, `MaterialChanged`, `OutOfReach`, …) counts against the cell; after
@@ -396,7 +397,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
     }
 }
 
-/// Choose where the hands' stock goes (module note) and set out, or set it down here.
+/// Choose where the hands' stock goes (module note), or wait when in-transit spoil has no dump.
 fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>) {
     let Some(held) = me.carry.load.as_ref() else {
         decide(f, me, body, with_mode(job, DIGGING), out);
@@ -411,7 +412,7 @@ fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut 
         None => store_for(f, body, held, me.id).map(Dest::Store),
     };
     let Some(dest) = dest else {
-        set_down(f, job, out);
+        set_down(f, me, job, out);
         return;
     };
     let mut next = job.at(Phase::Deliver, f.tick);
@@ -423,8 +424,18 @@ fn start_delivery(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut 
     deliver(f, &Seat { job: next, ..me.clone() }, body, out);
 }
 
-/// Set the hands' stock down where it stands, and wait on that.
-fn set_down(f: &Frozen<'_>, job: Job, out: &mut Vec<Out>) {
+/// Set stock down at the last dig cell; spoil already in transit waits for dump room.
+fn set_down(f: &Frozen<'_>, me: &Seat, job: Job, out: &mut Vec<Out>) {
+    // After leaving the dig site, overflow has no safe loose-stock location.
+    // Keep it in hands, including after refused dump ops, and retry dump selection.
+    if me.carry.load.as_ref().is_some_and(|h| h.stock.item() == crate::stock::Item::Spoil)
+        && !matches!(job.target, Some(Target::Site(_)))
+    {
+        out.push(Out::Hold(Actions::REST));
+        out.push(Out::Job(with_mode(Job { dest: None, ..job.at(Phase::Deliver, f.tick) }, DELIVERING)));
+        out.push(Out::Block(Blocked::NoStoreRoom));
+        return;
+    }
     out.push(Out::Hold(Actions::REST));
     out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), SETTING_DOWN)));
     out.push(Out::Request(Request::SetDown));
@@ -515,7 +526,7 @@ fn deliver(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
                     out.push(Out::Job(with_mode(job.at(Phase::Await, f.tick), DELIVERING)));
                     out.push(Out::Request(Request::StoreIn { store }));
                 }
-                _ => set_down(f, job, out),
+                _ => set_down(f, me, job, out),
             }
         }
         Travel::Go(a) => out.push(Out::Hold(a)),
@@ -579,7 +590,7 @@ fn wait(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
             let next = with_refusals(Job { blocked: Some(blocked_of(why)), ..next }, n);
             if n >= f.knobs.dig.refusals_max.max(1) {
                 if me.carry.load.is_some() {
-                    set_down(f, next, out);
+                    set_down(f, me, next, out);
                 } else {
                     out.push(Out::Hold(Actions::REST));
                     out.push(Out::Block(blocked_of(why)));

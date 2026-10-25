@@ -218,6 +218,39 @@ fn a_dug_bank_dumped_in_two_cell_loads_conserves_every_cell() {
     closes(&sim);
 }
 
+#[test]
+fn colony_dump_overflow_waits_in_hands_for_another_dump_cell() {
+    let mut config = config();
+    config.settlement.dig.load_cells = 2;
+    config.settlement.sleep.go_below = 0.0;
+    let mut sim = Sim::new(world(), Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+    let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).unwrap();
+    let total = soil_in_world(&sim);
+    let bank = vec![[14, FLOOR, 10], [15, FLOOR, 10]];
+    let first = [10, FLOOR + 1, 16];
+    dig::designate_dig(sim.fauna_mut(), bank.clone()).unwrap();
+    dig::designate_dump(sim.fauna_mut(), vec![first]).unwrap();
+    let dumped = (0..400).any(|_| {
+        sim.step();
+        material(&sim, first) == Material::Soil
+    });
+    assert!(dumped, "fixture: the first dump cell filled");
+    for _ in 0..40 {
+        sim.step();
+        assert_eq!(soil_in_world(&sim) + soil_held(&sim), total, "all soil is conserved");
+        assert!(cubarium_voxel_colony::state(sim.fauna()).items.0.is_empty(), "overflow stays in hands, never at the colonist's feet");
+        assert_eq!(cubarium_voxel_colony::colonist(sim.fauna(), id).unwrap().2.load.as_ref().and_then(|h| h.stock.cell_count()), Some((Material::Soil, 1)));
+        closes(&sim);
+    }
+    let second = [11, FLOOR + 1, 16];
+    dig::designate_dump(sim.fauna_mut(), vec![second]).unwrap();
+    assert!((0..200).any(|_| { sim.step(); material(&sim, second) == Material::Soil }), "delivery resumes at the new dump cell");
+    assert!(bank.iter().all(|&c| material(&sim, c) == Material::Air));
+    assert_eq!(soil_held(&sim), 0);
+    assert_eq!(soil_in_world(&sim), total);
+    closes(&sim);
+}
+
 /// **A dump rises bottom up** (DIG-CLOSE; the dump designation's rule, "filled bottom up"): a
 /// dump of two columns two cells high, one beside the dig and one four cells beyond it, gets
 /// both first-course cells before either second-course cell, though the near column's second
