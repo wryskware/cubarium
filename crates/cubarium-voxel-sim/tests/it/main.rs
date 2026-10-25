@@ -35,6 +35,7 @@ mod colony_reach_gates_independent;
 mod colony_save_paths;
 mod colony_slot;
 mod colony_stations;
+mod colony_stations_indep;
 mod colony_travel_arrive;
 mod colony_travel_arrive_indep;
 mod colony_wall_materials;
