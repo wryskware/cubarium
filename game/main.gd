@@ -90,6 +90,9 @@ var colony
 var colony_forced = null
 var colony_seen := false
 var _colony_check := COLONY_CHECK_S
+## SUMMON-READY: the readiness read and the summon edit in flight (tickets; -1 none).
+var _ready_ticket := -1
+var _summon_ticket := -1
 var _free_before := false
 
 ## The player paused the world (Select or P) outside any menu.
@@ -463,6 +466,7 @@ func set_player_paused(on: bool) -> void:
 func open_menu() -> void:
 	session.pause()
 	menu.open(has_world(), _last_slot() if not has_world() else "")
+	_ask_readiness()
 	world_view.set("input_enabled", false)
 	_hover_off()
 
@@ -478,6 +482,8 @@ func close_menu() -> void:
 
 func _on_menu(item: String) -> void:
 	match item:
+		"summon":
+			summon_colonists()
 		"resume":
 			if has_world():
 				close_menu()
@@ -577,6 +583,7 @@ func _process(delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	_take_summon_replies()
 	_colony_check += delta
 	if _colony_check >= COLONY_CHECK_S:
 		_colony_check = 0.0
@@ -618,6 +625,56 @@ func _sync_colony_mode() -> void:
 		if world_view.has_method("set_free_camera") and not _free_before:
 			world_view.set_free_camera(false)
 	colony.set_active(on)
+
+
+# --- Summon colonists (SUMMON-READY) ------------------------------------------------
+
+## Ask the sim whether the running world is ready for colonists, for the menu's Summon
+## colonists (shown only while the world has none). The answer comes on a later frame.
+func _ask_readiness() -> void:
+	if not has_world() or _has_colonists():
+		menu.set_summon(false, false, "")
+		return
+	if _ready_ticket < 0:
+		_ready_ticket = session.query_send("readiness", null)
+
+
+## Summon the landing party where the readiness check judged; colony mode follows once they
+## stand in the world. Refused (the sim's words, as a notice) while the world is not ready.
+func summon_colonists() -> void:
+	if not has_world() or _summon_ticket >= 0:
+		return
+	_summon_ticket = session.edit_send({"colony": {"op": "summon"}})
+
+
+func _take_summon_replies() -> void:
+	if _ready_ticket >= 0:
+		var t = session.take_reply(_ready_ticket)
+		if t is Dictionary and str(t.get("state", "")) != "pending":
+			_ready_ticket = -1
+			var r = t.get("reply")
+			if t.get("state") == "ready" and r is Dictionary and not r.has("error") and has_world() and not _has_colonists():
+				menu.set_summon(true, bool(r.get("ready", false)), str(r.get("why", "")))
+			else:
+				menu.set_summon(false, false, "")
+	if _summon_ticket >= 0:
+		var t = session.take_reply(_summon_ticket)
+		if t is Dictionary and str(t.get("state", "")) != "pending":
+			_summon_ticket = -1
+			var r = t.get("reply")
+			if t.get("state") == "ready" and r is Dictionary and bool(r.get("ok", false)):
+				menu.set_summon(false, false, "")
+				colony_forced = null
+				colony_seen = true
+				# The next populations check comes a full interval on, after the snapshot shows them.
+				_colony_check = 0.0
+				_sync_colony_mode()
+				if menu.visible:
+					close_menu()
+			else:
+				var why: String = str(r.get("error", "")) if r is Dictionary else ""
+				notices.add(why if why != "" else "Couldn't summon colonists.", true)
+				_ask_readiness()
 
 
 # --- Dev metrics --------------------------------------------------------------------

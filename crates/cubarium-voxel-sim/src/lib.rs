@@ -860,6 +860,71 @@ impl Sim {
         cubarium_voxel_colony::provision(&mut self.fauna, store, party, day_s)
     }
 
+    /// **A landing** (LANDING-PROVISIONS): `n` colonists (none: the landing party knob) round
+    /// `at` (metres), with their store and its provisions. The store is placed at the first
+    /// colonist when the colony has none (ORDERS-UI-LIVE: without one no drone can fly an order
+    /// out); otherwise the meals go into the colony's first store, the drones' origin. The
+    /// first colonist's id and how many landed (a valid request can exhaust suitable places:
+    /// the actual count). Between ticks only.
+    pub fn land(&mut self, at: [f64; 3], n: Option<u32>) -> Result<(Option<u64>, u32), String> {
+        let n = n.unwrap_or_else(|| self.landing_party());
+        let c = self.world().config();
+        if !at.iter().all(|v| v.is_finite())
+            || at[0] < 0.0
+            || at[0] >= f64::from(c.width) * c.voxel_m
+            || at[1] < 0.0
+            || at[1] >= f64::from(c.height) * c.voxel_m
+            || at[2] < 0.0
+            || at[2] >= f64::from(c.depth) * c.voxel_m
+            || n == 0
+            || u64::from(n) > u64::from(c.width) * u64::from(c.depth)
+        {
+            return Err("spawn needs an in-world point and a positive count no larger than the world's column count".into());
+        }
+        let mut first = None;
+        let mut count = 0;
+        for _ in 0..n {
+            match self.spawn_colonist(crate::edit::At::Point { x_m: at[0], y_m: at[1], z_m: at[2], aloft: false }, 0.0) {
+                Ok(id) => {
+                    first.get_or_insert(id);
+                    count += 1;
+                }
+                Err(e) if count == 0 => return Err(e),
+                Err(_) => break,
+            }
+        }
+        let mut store = cubarium_voxel_colony::state(&self.fauna).stores.0.iter().map(|s| s.id).min();
+        if let Some(id) = first.filter(|_| store.is_none()) {
+            if let Some(a) = self.fauna.view().animals.iter().find(|a| a.id == id).copied() {
+                let (v, cap) = (self.world().config().voxel_m, self.fauna.config().settlement.store_organic);
+                store = Some(cubarium_voxel_colony::place_store(&mut self.fauna, [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
+            }
+        }
+        if let Some(store) = store.filter(|_| count > 0) {
+            self.provision_landing(store, count)?;
+        }
+        Ok((first, count))
+    }
+
+    /// **SUMMON-READY: whether this world is ready for the landing party**
+    /// ([`cubarium_voxel_colony::readiness::report`], the party knob), at its best site.
+    pub fn readiness(&self) -> cubarium_voxel_colony::readiness::Readiness {
+        cubarium_voxel_colony::readiness::report(self.world(), self.flora(), &self.fauna, self.landing_party())
+    }
+
+    /// **SUMMON-READY: summon the colonists** — the landing party, with its provisions
+    /// ([`Sim::land`]), at the site the readiness check judged best. Refused with the check's
+    /// words while the world is not ready. The readiness it landed on and what [`Sim::land`]
+    /// said. Between ticks only.
+    pub fn summon(&mut self) -> Result<(cubarium_voxel_colony::readiness::Readiness, Option<u64>, u32), String> {
+        let r = self.readiness();
+        let Some(at) = r.site.filter(|_| r.ready) else {
+            return Err(r.why());
+        };
+        let (first, count) = self.land(at, Some(r.party))?;
+        Ok((r, first, count))
+    }
+
     /// **Dev op (COLONY-QUICKS): [`Sim::spawn_colonist`] with its arrival set** — its reserve
     /// as a fraction of what its body carries and its stomach as a fraction of its capacity,
     /// each `0..=1` (`1.0, 1.0` is `spawn_colonist`). A quick's fixture (a hungry arrival

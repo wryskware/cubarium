@@ -41,6 +41,7 @@ mod colony_wall_materials_indep;
 mod colony_wood_meat_contract;
 mod colony_wood_meat_smoke;
 mod colony_wrap_app;
+mod summon_ready;
 mod decay_glowcap_founding;
 mod ecs_barrier;
 mod ecs_s8b_busy_world;
