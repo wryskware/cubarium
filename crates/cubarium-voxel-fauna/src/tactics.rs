@@ -1755,12 +1755,14 @@ pub(crate) fn tactic(
                 distance(&a, px, pz, ring).total_cmp(&distance(&a, qx, qz, ring)).then(p.cmp(q))
             }));
             if let Some(fs) = near {
-                label(fauna, id, "feed", Subject::None);
                 if at_feast(fs) {
+                    label(fauna, id, "feed", Subject::None);
                     return Some(eat);
                 }
-                let (fx, fz) = centre(fs, v);
-                return Some(go_to(&a, fx, fz, ring, 0.0, 1.0));
+                if let Some(to) = pup_way_to(fauna, view, founder, &a, fs) {
+                    label(fauna, id, "feed", Subject::None);
+                    return Some(route_go(fauna, view, &a, founder, to, ring, 1.0));
+                }
             }
         }
         if d_den > 0.5 * pk.den_radius_m {

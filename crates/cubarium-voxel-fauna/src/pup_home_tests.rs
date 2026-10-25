@@ -429,3 +429,66 @@ fn a_pup_in_water_it_drowns_in_wades_out_within_its_drown_clock() {
     assert!(fauna.animals().iter().any(|a| a.id == pup), "and alive");
 }
 
+
+/// A feast inside the den radius does not license water deeper than the litter wades.
+/// Exercise both tactics with a blocked crossing, a dry way round, and dry open ground.
+#[test]
+fn pup_feast_keeps_to_home_wading_routes() {
+    use crate::controller::Actions;
+    use cubarium_voxel_flora::{Carcass, Deposit, DepositKind};
+
+    for tactics in [false, true] {
+        for water in ["blocked", "detour", "dry"] {
+            let mut world = plain();
+            let den = site(8, 6);
+            let feast = site(16, 6);
+            let mut cfg = config();
+            cfg.hunt.carcass_scan_m = 12.0;
+            let phys = &mut cfg.founders[C.index()];
+            phys.cruise_body_lengths_per_s = 4.0 / phys.adult_length_m;
+            phys.core.growth_max_per_s = 0.0;
+            let pk = phys.pack.as_mut().unwrap();
+            pk.den_radius_m = 5.0;
+            pk.provision_rate_per_s = 0.0;
+            pk.tactics.enabled = tactics;
+            let mut fauna = Fauna::new(cfg);
+            fauna.set_births_enabled(false);
+            let pack = found_in(&mut fauna, &world, den);
+            let pup = whelp(&mut fauna, &world, pack, 1).expect("a pup")[0];
+            put(&mut fauna, pup, den);
+            let (wade, adult_wade, _) = depths(&fauna, pup);
+            assert!(wade < adult_wade);
+            if water != "dry" {
+                let rows = if water == "blocked" { 0..DEPTH } else { 3..DEPTH };
+                set_water(&mut world, &[12, 13, 37, 38], rows, 0.5 * (wade + adult_wade));
+            }
+            let mut flora = Flora::new(FloraConfig::default());
+            assert!(flora.deposit(feast, Deposit { kind: DepositKind::Carrion, organic: 10.0, mineral: 0.5, energy: 10.0 }));
+            assert!(flora.lay_carcass(feast, Carcass { lineage: Founder::Browser.index() as u8, heading_rad: 0.0, organic: 10.0 }));
+            fauna.pack_mut(pack).unwrap().feast = Some(feast);
+            let mut reached = false;
+            for tick in 0..240 {
+                // Keep this a hungry pup's routing test, independent of satiety tuning.
+                fauna.body_mut(pup).eating = true;
+                let i = fauna.animals().iter().position(|a| a.id == pup).expect("the pup lives");
+                let act = fauna.lane(|cx| crate::pack::steer(cx, i, &world.view(), &flora.view(), false, 1.0, Actions::REST, None)).expect("pup tactic");
+                let a = body(&fauna, pup);
+                let geometry = fauna.config.founder(C).body_at(a.body);
+                let cols = crate::body::mouth_columns(&world.view(), &a.pose, &geometry);
+                let at_feast = crate::body::mouth_pool_site(&flora.view(), &cols, a.site.y, crate::Food::Carrion).is_some_and(|(s, _)| s == feast);
+                if at_feast && act.feed > 0.0 && act.forward == 0.0 {
+                    reached = true;
+                    break;
+                }
+                if water == "blocked" {
+                    assert_eq!(act.forward, 0.0, "tactics={tactics}, tick={tick}: an unreachable feast leaves the pup at its den");
+                }
+                fauna.step(&world, &mut flora);
+                let now = body(&fauna, pup);
+                assert!(depth_at(&world, now.site.x, now.site.z) <= wade,
+                    "tactics={tactics}, {water}, tick={tick}: the pup entered water beyond its home wade");
+            }
+            assert_eq!(reached, water != "blocked", "tactics={tactics}, {water}: feast arrival at {:?}", body(&fauna, pup).site);
+        }
+    }
+}
