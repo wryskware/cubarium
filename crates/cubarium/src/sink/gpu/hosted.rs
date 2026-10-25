@@ -85,6 +85,10 @@ mod hosted_frame_tests;
 #[path = "free_fit_tests.rs"]
 mod free_fit_tests;
 
+#[cfg(test)]
+#[path = "strip_lazy_study.rs"]
+mod strip_lazy_study;
+
 /// Read-back slots: one being copied out while the GPU draws the next.
 const RING: usize = 2;
 /// FIGURE-PICK: how far behind the surface under the cursor (voxels, view depth) a figure's
@@ -872,7 +876,7 @@ struct FreeMeta {
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
 /// is dropped first: it waits for its frames, then the sink frees the device.
 struct SinkState {
-    ring: ReadbackRing,
+    ring: Option<ReadbackRing>,
     sink: VoxelGpuSink<Offscreen>,
     generation: u64,
     /// The lit tier's sky plane has arrived (or the flat tier, which has none): frames may
@@ -913,7 +917,9 @@ struct SinkState {
 
 impl Drop for SinkState {
     fn drop(&mut self) {
-        if let Err(error) = self.ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {}) {
+        if let Some(ring) = &mut self.ring
+            && let Err(error) = ring.drain_source(&self.sink.gpu, &mut self.sink.renderer, |_, _| {})
+        {
             eprintln!("cubarium: hosted readback completion failed: {error:#}");
         }
         if let Err(error) = self.sink.free_drop(&mut self.free_flight) {
@@ -1026,7 +1032,11 @@ impl Shared {
 
     /// Install a renderer for a world just staged into it. Returns its generation.
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool) -> Result<u64> {
-        let ring = ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?;
+        let ring = if sink.renderer.params().wrap_z {
+            None
+        } else {
+            Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
+        };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1184,10 +1194,10 @@ impl Shared {
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
         let gpu = st.sink.gpu.clone();
-        {
+        if let Some(ring) = &mut st.ring {
             let flight = &mut st.flight;
             let (trace, traced) = (st.trace, &mut st.traced);
-            st.ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
+            ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
                 let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
                 buf.clear();
@@ -1244,8 +1254,10 @@ impl Shared {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
             drop(out);
-            if st.ring.in_flight() > 0 {
-                st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring
+                && ring.in_flight() > 0
+            {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
                 st.flight.clear();
             }
             st.drawn_version = None;
@@ -1268,6 +1280,10 @@ impl Shared {
                 }
             }
             return Ok(busy);
+        }
+        // There is no fixed picture to show while the torus core is warming.
+        if torus {
+            return Ok(false);
         }
         if st.free_held {
             // Off the free camera: its frames still in flight are not shown, and what the core
@@ -1298,14 +1314,16 @@ impl Shared {
         let p = st.sink.renderer.params();
         if due && st.ready && (factor != st.factor || u32::from(target.raster_w) != p.raster_w || u32::from(target.raster_h) != p.raster_h) {
             // Retire readbacks before replacing their renderer resources.
-            st.ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            if let Some(ring) = &mut st.ring {
+                ring.drain_source(&gpu, &mut st.sink.renderer, |_, _| {})?;
+            }
             st.flight.clear();
             let mut next = st.sink.projected_renderer(&self.cfg, target)?;
             let ring = match ReadbackRing::new(&gpu, next.raster_size(), RING) {
                 Ok(ring) => ring,
                 Err(e) => { next.destroy(&gpu); return Err(e.into()); }
             };
-            drop(std::mem::replace(&mut st.ring, ring));
+            drop(st.ring.replace(ring));
             st.sink.replace_renderer(next);
             st.proj = proj; st.factor = factor;
             st.drawn_version = None; st.highlight_drawn = None;
@@ -1316,7 +1334,11 @@ impl Shared {
                 *map = Some(Arc::new(new));
             }
         }
-        if due && st.ready && st.ring.can_submit_source(&st.sink.renderer) {
+        // Normally eager on a ring. Keep this lazy fallback for any later fixed-view request.
+        if due && st.ready && st.ring.is_none() {
+            st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
+        }
+        if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
             let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
             let (view_x, highlight, motion) =
                 self.controls.lock().map(|c| (c.view_x, c.highlight, c.motion)).unwrap_or((0, None, None));
@@ -1364,7 +1386,7 @@ impl Shared {
                     sv.frame(st.sink.clock_s, st.sink.renderer.params().sun, &mut st.sink.renderer);
                 }
                 let tag = st.sink.frames;
-                if st.ring.submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
+                if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
                     // APP-CACHE: what this frame compiled reaches the disk even on a kill.
                     warm::save_soon(&gpu, "a hosted frame");
                     st.sink.frames += 1;
@@ -1384,7 +1406,7 @@ impl Shared {
                 }
             }
         }
-        let busy = st.ring.in_flight() > 0;
+        let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
             s.copy_ms += copy_ms;
