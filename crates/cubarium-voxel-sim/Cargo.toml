@@ -51,5 +51,9 @@ required-features = ["profile"]
 name = "terrain_edit_cost"
 required-features = ["profile"]
 
+[[example]]
+name = "water_height_cost"
+required-features = ["profile"]
+
 [lints]
 workspace = true
