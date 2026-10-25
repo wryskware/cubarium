@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (767 rows)
+**`world.*`** (781 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -688,9 +688,23 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.accents` | (absent) | count | [0, 12] |  | - | placeholder | high accents per cell among the uplands |
 | `world.landform.planned.stack.accent_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of a high accent, range |
 | `world.landform.planned.stack.shoulder_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of the other uplands, range |
+| `world.landform.planned.stack.low_shoulders` | (absent) | count | [0, 12] |  | - | placeholder | low shoulders per cell (not accents, not the arch's gate) |
+| `world.landform.planned.stack.low_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | crest of a low shoulder, range (under the crest floor it lowers the crest) |
+| `world.landform.planned.stack.landmarks.*` | (absent) | count | [0, 12] |  | - | placeholder | landmark uplands per cell, seeded range (most room first; never a low shoulder, the arch's gate or the tarn's upland) |
+| `world.landform.planned.stack.landmark_crest_m.*` | (absent) | m | (0, inf) |  | - | placeholder | summit of a landmark upland, range (its core's land is capped there) |
+| `world.landform.planned.stack.landmark_core_m.*` | (absent) | m | [0, inf) |  | - | placeholder | depth inside a landmark's outline where its rise begins / is full |
+| `world.landform.planned.stack.landmark_aim_floor` | (absent) | fraction | [0.05, 1] |  | - | placeholder | least room a landmark's rise is aimed with (bounds its steepness) |
+| `world.landform.planned.stack.landmark_max_m` | (absent) | m | (0, inf) |  | - | placeholder | highest a landmark's summit may be drawn (bounds landmark_crest_m; the world must stand taller) |
 | `world.landform.planned.stack.crest_floor_m` | (absent) | m | (0, inf) |  | - | placeholder | crest between and beyond the uplands |
 | `world.landform.planned.stack.crest_relief_m` | (absent) | m | [0, inf) |  | - | placeholder | crest relief |
 | `world.landform.planned.stack.crest_relief_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | crest relief wavelength |
+| `world.landform.planned.stack.sheer_spread.*` | (absent) | fraction | [0, 1] |  | - | placeholder | span of the uplands' sheerness: each cell's softest mass to its sheerest (low shoulders draw within it) |
+| `world.landform.planned.stack.sheer_open_weight` | (absent) | ratio | (0, inf) |  | - | placeholder | weight of open land in the sheerness blend (leans it soft) |
+| `world.landform.planned.stack.sheer_storey_scale` | (absent) | ratio | (0, inf) |  | - | placeholder | storey height multiple on fully sheer land |
+| `world.landform.planned.stack.sheer_riser_scale` | (absent) | ratio | (0, inf) |  | - | placeholder | riser share multiple on fully sheer land |
+| `world.landform.planned.stack.sheer_reach_scale` | (absent) | ratio | (0, inf) |  | - | placeholder | profile reach multiple on fully sheer land |
+| `world.landform.planned.stack.sheer_cap_m` | (absent) | m | [0, inf) |  | - | placeholder | caprock depth on fully sheer land |
+| `world.landform.planned.stack.sheer_rock_hardness` | (absent) | fraction | [0, 1] |  | - | placeholder | plain rock hardness on fully sheer land |
 | `world.landform.planned.stack.reach_m.*` | (absent) | m | (0, inf) |  | - | placeholder | span of the profile's reach from the lowland to the crest |
 | `world.landform.planned.stack.reach_wavelength_m` | (absent) | m | (0, inf) |  | - | placeholder | reach drift wavelength |
 | `world.landform.planned.stack.lead_m.*` | (absent) | m | (-inf, inf) |  | - | placeholder | span of the profile's lead out from the lowland's edge (negative: a face out of the water) |

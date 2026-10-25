@@ -113,6 +113,9 @@ pub struct Field {
     pub slabs: Vec<[[f64; 2]; K]>,
     /// The upland whose massif stands at each column (`u16::MAX` on the lowland).
     pub mass_of: Vec<u16>,
+    /// How sheer the land stands at each column, 0..1 (the uplands' sheerness blended by
+    /// their footprints; 0 is the soft country): the weathering's caprock reads it.
+    pub sheer: Vec<f64>,
     pub spire: Vec<bool>,
     /// No undercut, hall or arch here: the tarn, its spillway and the fall's channel, the arch.
     pub protect: Vec<bool>,
@@ -192,6 +195,10 @@ pub(super) struct Cell {
     pub(super) tread: f64,
     pub(super) riser: f64,
     pub(super) roll: f64,
+    pub(super) sheer: f64,
+    /// The cap on the land here: `max_top_m`, rising toward a landmark's summit by its core
+    /// weight (the highest of them).
+    pub(super) cap: f64,
     pub(super) mass: u16,
     pub(super) lake: u8,
 }
@@ -300,21 +307,43 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                     * smoothstep(0.0, r.beach_reach_m, s_lake);
             }
             // The crest the uplands set: the highest of them here, the crest floor between.
+            // A low shoulder (crest under the floor) pulls the crest down over its footprint
+            // as far as no taller upland stands there. Sheerness is the uplands' own,
+            // blended by footprint weight; open land between them leans to the soft.
             let mut crest = r.crest_floor_m;
             let mut best = (0.0f64, u16::MAX);
+            let (mut w_tall, mut pull) = (0.0f64, 0.0f64);
+            let (mut sheer_w, mut weight) = (0.0f64, 0.0f64);
+            let mut cap = r.max_top_m;
             for (i, up) in comp.uplands.iter().enumerate() {
                 let dd = g.delta(up.blob.centre, q);
                 if dd[0].hypot(dd[1]) > up.blob.reach() + r.upland_soft_m {
                     continue;
                 }
-                let w = 1.0 - smoothstep(-r.upland_soft_m, r.upland_soft_m, up.blob.sdf(plane, g.extent, q));
-                crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m) * w);
+                let sdf = up.blob.sdf(plane, g.extent, q);
+                let w = 1.0 - smoothstep(-r.upland_soft_m, r.upland_soft_m, sdf);
+                // A landmark's core rises over the crest round 4 drew; its rim stays.
+                let core = up.core_weight(r, sdf);
+                if up.crest_m >= r.crest_floor_m || up.landmark {
+                    crest = crest.max(r.crest_floor_m + (up.crest_m - r.crest_floor_m).max(0.0) * w + up.rise_m * core);
+                    w_tall = w_tall.max(w);
+                } else {
+                    pull = pull.max((r.crest_floor_m - up.crest_m) * w);
+                }
+                if up.landmark {
+                    cap = cap.max(r.max_top_m + (up.summit_m - r.max_top_m) * core);
+                }
+                sheer_w += w * up.sheer;
+                weight += w;
                 if w > best.0 {
                     best = (w, i as u16);
                 }
             }
+            crest -= pull * (1.0 - w_tall);
             crest += r.crest_relief_m * plane.noise(q[0], q[1], r.crest_relief_wavelength_m, s ^ 0x4352);
-            let reach = drift_field(plane, q, r.reach_m, r.reach_wavelength_m, 1.0, s ^ 0x5245);
+            let sheer = (sheer_w / (weight + r.sheer_open_weight).max(1e-9)).clamp(0.0, 1.0);
+            let lerp = |at_sheer: f64| 1.0 + (at_sheer - 1.0) * sheer;
+            let reach = drift_field(plane, q, r.reach_m, r.reach_wavelength_m, 1.0, s ^ 0x5245) * lerp(r.sheer_reach_scale);
             let lead = drift_field(plane, q, r.lead_m, r.lead_wavelength_m, 1.0, s ^ 0x4c45);
             // The terrarium's terrace law's four fields, drifting over the plane.
             *out = Cell {
@@ -322,10 +351,13 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
                 floor,
                 h: profile(floor, crest, s_low, lead, reach, r.profile),
                 phase: drift_field(plane, q, [-drift, drift], r.drift_wavelength_m, 1.0, s ^ 0x50),
-                storey: drift_field(plane, q, r.storey_m, r.storey_wavelength_m, 1.0, s ^ 0x53).max(4.0 * g.v),
+                storey: (drift_field(plane, q, r.storey_m, r.storey_wavelength_m, 1.0, s ^ 0x53) * lerp(r.sheer_storey_scale))
+                    .max(4.0 * g.v),
                 tread: drift_field(plane, q, r.tread, r.texture_wavelength_m, 1.0, s ^ 0x54),
-                riser: drift_field(plane, q, r.riser, r.texture_wavelength_m, r.riser_contrast, s ^ 0x52),
+                riser: drift_field(plane, q, r.riser, r.texture_wavelength_m, r.riser_contrast, s ^ 0x52) * lerp(r.sheer_riser_scale),
                 roll: r.roll_m * plane.noise(q[0], q[1], r.roll_wavelength_m, s ^ 0x524f),
+                sheer,
+                cap,
                 mass: best.1,
                 lake: if s_lake < 0.0 { lake as u8 } else { u8::MAX },
             };
@@ -344,7 +376,7 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
         if top > cell.floor + 0.25 {
             mass_of[i] = cell.mass;
         }
-        let mut h = top.max(cell.floor).min(r.max_top_m);
+        let mut h = top.max(cell.floor).min(cell.cap);
         for sp in &comp.spires {
             let dd = g.delta(sp.centre, cell.q);
             let dist = dd[0].hypot(dd[1]);
@@ -370,6 +402,7 @@ pub fn build(c: &Config, r: &StackRecipe, comp: &Composition, origin: [f64; 2]) 
         loose: vec![0.0; n],
         slabs: vec![[[0.0; 2]; K]; n],
         mass_of,
+        sheer: cells.iter().map(|c| c.sheer).collect(),
         spire,
         protect: vec![false; n],
         course: Vec::new(),
@@ -475,8 +508,9 @@ impl Tarn {
 /// within `spill_max_m` past the ring, and from it the ground must fall to the water within
 /// `fall_reach_m`, never back up to the sill. The score: the drop from sill to table, plus
 /// `fall_sheer_weight` times the sheerest drop, less `spill_cost` per metre of spillway and
-/// `fall_run_cost` per metre from lip to water.
-pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64) -> Option<Tarn> {
+/// `fall_run_cost` per metre from lip to water. No site is on an upland `barred` names
+/// (indexed by upland; the landmarks, so the tarn stays where round 4 put it).
+pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64, barred: &[bool]) -> Option<Tarn> {
     use std::f64::consts::TAU;
     let g = f.geo;
     let v = g.v;
@@ -498,7 +532,11 @@ pub fn find_tarn(f: &Field, r: &StackRecipe, table_m: f64) -> Option<Tarn> {
     for z in (0..g.d).step_by(step) {
         for x in (0..g.w).step_by(step) {
             let col = z * g.w + x;
-            if f.spire[col] || f.mass_of[col] == u16::MAX || f.ground[col] < table_m + r.tarn_min_height_m {
+            if f.spire[col]
+                || f.mass_of[col] == u16::MAX
+                || barred.get(usize::from(f.mass_of[col])).copied().unwrap_or(false)
+                || f.ground[col] < table_m + r.tarn_min_height_m
+            {
                 continue;
             }
             let c = g.local(col);
