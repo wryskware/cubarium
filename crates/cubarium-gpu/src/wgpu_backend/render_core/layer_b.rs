@@ -1,0 +1,334 @@
+//! LAYER-B-RECT (2026-10-25): the animals' layer B (a cross-fade's second tile, `life.rs`)
+//! covers only the screen rect of the figures cross-fading this frame, not the whole picture.
+//!
+//! - **The rect.** Each B tile's cells lie in spheres worked from its own frame record (its
+//!   model sphere, widened by the pose's settle and breath, carried by each of its bones and
+//!   its axes), on every lap it is drawn; each sphere's cube projects to a screen box, and the
+//!   union, rounded out to whole pixels with [`PAD_PX`] of slack for the CPU's projection
+//!   against the GPU's, is the rect. It is worked afresh every frame, so a figure that moves
+//!   during its fade is covered wherever it is. A box behind the eye gives the whole screen.
+//! - **The layer.** B is drawn with the rect's origin as a viewport offset and read by the
+//!   composite at that offset; outside it no pixel had a B fragment, so the composite reads no
+//!   B there (as a cleared layer reads). It is kept and reused while the rect fits; a larger
+//!   rect grows it by [`GROW`] (rounded to [`ALIGN`], each axis only up), after
+//!   [`QUIET_FRAMES`] frames it shrinks to fit the largest need since (a 1 x 1 placeholder
+//!   with none). A rect over [`CAP`] of the screen takes the full-screen layer at origin 0:
+//!   today's B, so the worst case is today's.
+#![forbid(unsafe_code)]
+
+use super::CoreView;
+use super::camera::transform;
+use crate::figures::FigureTile;
+
+/// Pixels of slack round each projected box (the CPU's projection against the GPU's).
+pub(super) const PAD_PX: f32 = 2.0;
+/// The layer's allocation rounds up to this many pixels an axis.
+pub(super) const ALIGN: u32 = 32;
+/// A rect the layer cannot hold grows it to this much more each way (hysteresis).
+pub(super) const GROW: f32 = 1.25;
+/// A rect over this share of the screen takes the full-screen layer.
+pub(super) const CAP: f32 = 0.25;
+/// Frames after which the layer shrinks to fit the largest need since (none: 1 x 1).
+pub(super) const QUIET_FRAMES: u32 = 240;
+
+/// What layer B must cover this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Need {
+    /// No B fragment can reach the screen.
+    None,
+    /// Pixels `x0..x1`, `y0..y1`.
+    Rect([u32; 4]),
+    /// The whole screen.
+    Full,
+}
+
+/// The union of screen boxes, in pixels, of a frame's B spheres.
+pub(super) struct Cover {
+    size: (u32, u32),
+    lo: [f32; 2],
+    hi: [f32; 2],
+    full: bool,
+}
+
+impl Cover {
+    pub(super) fn new(size: (u32, u32)) -> Self {
+        Self { size, lo: [f32::INFINITY; 2], hi: [f32::NEG_INFINITY; 2], full: false }
+    }
+
+    /// Cover the whole screen.
+    pub(super) fn full(&mut self) {
+        self.full = true;
+    }
+
+    /// Cover the sphere at world `c` (voxels) of radius `r`: its cube's corners' screen box
+    /// (the cube is convex and, with every corner in front of the eye, its picture lies in
+    /// the corners' hull); the whole screen when a corner is not in front of the eye.
+    pub(super) fn sphere(&mut self, view: &CoreView, c: [f32; 3], r: f32) {
+        if self.full {
+            return;
+        }
+        if !(r.is_finite() && c.iter().all(|v| v.is_finite())) {
+            self.full = true;
+            return;
+        }
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        for i in 0..8 {
+            let p = [0, 1, 2].map(|k| c[k] + if i & (1 << k) == 0 { -r } else { r });
+            let q = transform(&view.view_proj, p, 1.0);
+            if !(q[3] > 0.0) {
+                self.full = true;
+                return;
+            }
+            let (x, y) = ((q[0] / q[3] * 0.5 + 0.5) * w, (0.5 - q[1] / q[3] * 0.5) * h);
+            if !(x.is_finite() && y.is_finite()) {
+                self.full = true;
+                return;
+            }
+            self.lo = [self.lo[0].min(x), self.lo[1].min(y)];
+            self.hi = [self.hi[0].max(x), self.hi[1].max(y)];
+        }
+    }
+
+    /// The pixels the boxes cover, rounded out and clamped to the screen.
+    pub(super) fn need(&self) -> Need {
+        if self.full {
+            return Need::Full;
+        }
+        if self.lo[0] > self.hi[0] {
+            return Need::None;
+        }
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let x0 = (self.lo[0] - PAD_PX).floor().clamp(0.0, w) as u32;
+        let y0 = (self.lo[1] - PAD_PX).floor().clamp(0.0, h) as u32;
+        let x1 = (self.hi[0] + PAD_PX).ceil().clamp(0.0, w) as u32;
+        let y1 = (self.hi[1] + PAD_PX).ceil().clamp(0.0, h) as u32;
+        if x0 >= x1 || y0 >= y1 { Need::None } else { Need::Rect([x0, y0, x1, y1]) }
+    }
+}
+
+/// An upper bound on how far the linear map `m` (rows or columns alike) stretches a vector:
+/// the square root of a Gershgorin bound on `mᵀm`'s largest eigenvalue (1 for a rotation).
+pub(super) fn stretch(m: [[f32; 3]; 3]) -> f32 {
+    let g = |i: usize, j: usize| (0..3).map(|k| m[k][i] * m[k][j]).sum::<f32>();
+    (0..3).map(|i| (0..3).map(|j| g(i, j).abs()).sum::<f32>()).fold(0.0, f32::max).sqrt()
+}
+
+/// Spheres (world centre, radius, voxels) holding every cell of tile `t` drawn with its
+/// anchor at `base` (on its lap), from `bones` (the frame's): its model sphere widened by the
+/// pose's settle and breath (which move a cell along y before its bone), unposed and carried
+/// by each of its bones (whichever the pass draws it with), then by its axes.
+pub(super) fn tile_spheres(t: &FigureTile, bones: &[[[f32; 4]; 3]], base: [f32; 3], mut each: impl FnMut([f32; 3], f32)) {
+    let p = t.pose;
+    let r = t.radius + (p[0].abs() + p[1].abs()).max(p[2].abs() + p[3].abs());
+    let along = stretch(t.axes);
+    let world = |v: [f32; 3]| [0, 1, 2].map(|k| base[k] + t.axes[0][k] * v[0] + t.axes[1][k] * v[1] + t.axes[2][k] * v[2]);
+    each(world(t.centre), r * along);
+    if let Some((first, n)) = t.bones {
+        let (first, end) = (first as usize, (first as usize).saturating_add(n as usize).min(bones.len()));
+        for row in bones.get(first..end).unwrap_or(&[]) {
+            let c = t.centre;
+            let moved = [0, 1, 2].map(|i| row[i][0] * c[0] + row[i][1] * c[1] + row[i][2] * c[2] + row[i][3]);
+            let m = [0, 1, 2].map(|i| [row[i][0], row[i][1], row[i][2]]);
+            each(world(moved), r * stretch(m) * along);
+        }
+    }
+}
+
+/// Layer B's allocation over the frames: what it holds and how it grows and shrinks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Plan {
+    /// The layer's size, pixels.
+    pub(super) alloc: (u32, u32),
+    quiet: u32,
+    peak: Option<(u32, u32)>,
+}
+
+impl Plan {
+    /// A 1 x 1 placeholder.
+    pub(super) fn new() -> Self {
+        Self { alloc: (1, 1), quiet: 0, peak: None }
+    }
+
+    /// This frame's `need` on a `screen`: the size to allocate the layer at, when it changes,
+    /// and the screen pixel the layer's texel (0, 0) stands for. An axis the layer spans
+    /// whole is drawn at offset 0, as the full-screen layer is.
+    pub(super) fn step(&mut self, screen: (u32, u32), need: Need) -> (Option<(u32, u32)>, (u32, u32)) {
+        let area = |(w, h): (u32, u32)| f64::from(w) * f64::from(h);
+        let want = match need {
+            Need::None => None,
+            Need::Full => Some(screen),
+            Need::Rect([x0, y0, x1, y1]) => {
+                let wh = (x1 - x0, y1 - y0);
+                Some(if area(wh) > f64::from(CAP) * area(screen) { screen } else { wh })
+            }
+        };
+        let grown = |wh: (u32, u32)| -> (u32, u32) {
+            if wh == screen {
+                return screen;
+            }
+            let up = |v: u32, max: u32| ((v as f32 * GROW).ceil() as u32).next_multiple_of(ALIGN).clamp(1, max);
+            (up(wh.0, screen.0), up(wh.1, screen.1))
+        };
+        if let Some(wh) = want {
+            self.peak = Some(self.peak.map_or(wh, |p| (p.0.max(wh.0), p.1.max(wh.1))));
+        }
+        let mut made = None;
+        if want.is_some_and(|wh| wh.0 > self.alloc.0 || wh.1 > self.alloc.1) {
+            let g = grown(want.unwrap());
+            self.alloc = (self.alloc.0.max(g.0).min(screen.0), self.alloc.1.max(g.1).min(screen.1));
+            self.quiet = 0;
+            self.peak = want;
+            made = Some(self.alloc);
+        } else {
+            self.quiet += 1;
+            if self.quiet >= QUIET_FRAMES {
+                let fit = self.peak.map_or((1, 1), grown);
+                if area(fit) < area(self.alloc) {
+                    self.alloc = fit;
+                    made = Some(fit);
+                }
+                self.quiet = 0;
+                self.peak = None;
+            }
+        }
+        let origin = match (need, want) {
+            (Need::Rect([x0, y0, ..]), Some(_)) => (
+                if self.alloc.0 >= screen.0 { 0 } else { x0 },
+                if self.alloc.1 >= screen.1 { 0 } else { y0 },
+            ),
+            _ => (0, 0),
+        };
+        (made, origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wgpu_backend::render_core::CoreCamera;
+
+    const SCREEN: (u32, u32) = (640, 360);
+
+    fn covers(plan: &Plan, origin: (u32, u32), [x0, y0, x1, y1]: [u32; 4]) -> bool {
+        origin.0 <= x0 && origin.1 <= y0 && origin.0 + plan.alloc.0 >= x1 && origin.1 + plan.alloc.1 >= y1
+    }
+
+    /// No fade allocates nothing past the placeholder; a small rect allocates no more than
+    /// the screen and holds the rect at its origin; one that fits reuses the layer.
+    #[test]
+    fn a_small_rect_is_held_at_its_origin_and_reused_while_it_fits() {
+        let mut plan = Plan::new();
+        assert_eq!(plan.step(SCREEN, Need::None), (None, (0, 0)));
+        assert_eq!(plan.alloc, (1, 1));
+        let r = [100, 50, 140, 90];
+        let (made, origin) = plan.step(SCREEN, Need::Rect(r));
+        assert!(made.is_some(), "a rect larger than the placeholder allocates");
+        assert!(plan.alloc.0 < SCREEN.0 && plan.alloc.1 < SCREEN.1, "{:?}", plan.alloc);
+        assert!(covers(&plan, origin, r), "{:?} at {origin:?} holds {r:?}", plan.alloc);
+        let moved = [300, 200, 330, 230];
+        let (made, origin) = plan.step(SCREEN, Need::Rect(moved));
+        assert_eq!(made, None, "a smaller rect elsewhere reuses the layer");
+        assert!(covers(&plan, origin, moved));
+    }
+
+    /// A rect that outgrows the layer grows it, never narrowing an axis it already had.
+    #[test]
+    fn a_larger_rect_grows_the_layer_each_axis_only_up() {
+        let mut plan = Plan::new();
+        plan.step(SCREEN, Need::Rect([0, 0, 120, 20]));
+        let before = plan.alloc;
+        let r = [10, 10, 30, 150];
+        let (made, origin) = plan.step(SCREEN, Need::Rect(r));
+        assert!(made.is_some());
+        assert!(plan.alloc.0 >= before.0 && plan.alloc.1 > before.1, "{before:?} -> {:?}", plan.alloc);
+        assert!(covers(&plan, origin, r));
+    }
+
+    /// A rect over the cap takes the full-screen layer at origin 0, and so does a full need.
+    #[test]
+    fn a_rect_over_the_cap_takes_the_full_screen_layer() {
+        let side = |share: f32| ((share * (SCREEN.0 * SCREEN.1) as f32).sqrt()) as u32;
+        let s = side(CAP) + 8;
+        let mut plan = Plan::new();
+        let (_, origin) = plan.step(SCREEN, Need::Rect([20, 10, 20 + s, 10 + s]));
+        assert_eq!((plan.alloc, origin), (SCREEN, (0, 0)));
+        let mut plan = Plan::new();
+        assert_eq!(plan.step(SCREEN, Need::Full), (Some(SCREEN), (0, 0)));
+    }
+
+    /// After a quiet period without the large need (the window it fell in, then one more) the
+    /// layer shrinks to fit what was needed since, and to the placeholder when nothing was.
+    #[test]
+    fn after_the_quiet_frames_the_layer_shrinks_to_what_was_needed() {
+        let mut plan = Plan::new();
+        plan.step(SCREEN, Need::Full);
+        let small = [5, 5, 25, 25];
+        let mut shrank = None;
+        for i in 0..=2 * QUIET_FRAMES {
+            if let (Some(made), origin) = plan.step(SCREEN, Need::Rect(small)) {
+                shrank = Some(made);
+                assert!(covers(&plan, origin, small), "frame {i}");
+            }
+        }
+        let s = shrank.expect("the layer shrank");
+        assert!(s.0 < SCREEN.0 && s.1 < SCREEN.1 && s.0 >= 20 && s.1 >= 20, "{s:?}");
+        for _ in 0..=2 * QUIET_FRAMES {
+            plan.step(SCREEN, Need::None);
+        }
+        assert_eq!(plan.alloc, (1, 1));
+    }
+
+    /// A sphere in view covers the pixel its centre projects to; behind the eye it covers
+    /// the screen; boxes wholly off screen cover nothing.
+    #[test]
+    fn a_sphere_covers_its_centres_pixel_and_one_behind_the_eye_the_screen() {
+        let view = CoreCamera::perspective([20.0, 4.0, 10.0], 30.0, 30.0, 35.0, 30.0).view(SCREEN);
+        let c = [21.0, 5.0, 11.0];
+        let q = view.project(c, SCREEN).expect("in front");
+        let mut cover = Cover::new(SCREEN);
+        cover.sphere(&view, c, 1.0);
+        let Need::Rect([x0, y0, x1, y1]) = cover.need() else { panic!("{:?}", cover.need()) };
+        assert!((x0 as f32) <= q[0] && q[0] <= x1 as f32 && (y0 as f32) <= q[1] && q[1] <= y1 as f32);
+        let mut cover = Cover::new(SCREEN);
+        cover.sphere(&view, view.eye, 1.0);
+        assert_eq!(cover.need(), Need::Full);
+        let f = view.forward;
+        let side = [f[2], 0.0, -f[0]];
+        let n = (side[0] * side[0] + side[2] * side[2]).sqrt();
+        let aside = [0, 1, 2].map(|k| view.eye[k] + 20.0 * f[k] + 200.0 * side[k] / n);
+        let mut cover = Cover::new(SCREEN);
+        cover.sphere(&view, aside, 1.0);
+        assert_eq!(cover.need(), Need::None, "in front of the eye, far off to the side");
+    }
+
+    /// A rotation does not stretch; a scale by 2 stretches by at most 2 (and at least).
+    #[test]
+    fn the_stretch_bound_holds_rotations_and_scales() {
+        let (s, c) = (0.6f32, 0.8f32);
+        assert!((stretch([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) - 1.0).abs() < 1e-5);
+        let k = stretch([[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.5]]);
+        assert!((k - 2.0).abs() < 1e-5, "{k}");
+    }
+
+    /// A rigged tile's spheres hold its centre carried by each bone, widened by its pose.
+    #[test]
+    fn a_rigged_tiles_spheres_hold_each_bones_carried_centre() {
+        let t = FigureTile {
+            first: 0,
+            count: 1,
+            pos: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            centre: [0.0, 1.0, 0.0],
+            radius: 2.0,
+            pose: [0.5, 0.25, 0.0, 0.0],
+            palette: 0,
+            bones: Some((1, 1)),
+        };
+        let shift = [[[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; 2];
+        let mut got = Vec::new();
+        tile_spheres(&t, &shift, [10.0, 0.0, 0.0], |c, r| got.push((c, r)));
+        assert_eq!(got.len(), 2, "unposed and the one bone");
+        assert!(got.iter().any(|&(c, r)| c == [15.0, 1.0, 0.0] && (r - 2.75).abs() < 1e-5), "{got:?}");
+        assert!(got.iter().any(|&(c, _)| c == [10.0, 1.0, 0.0]), "{got:?}");
+    }
+}

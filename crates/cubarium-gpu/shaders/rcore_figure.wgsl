@@ -156,7 +156,8 @@ struct FigOut {
 @fragment
 fn rcFigFrag(f: FigV) -> FigOut {
     rcSetup();
-    let px = vec2<i32>(f.position.xy);
+    // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
+    let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
     if (lifeDepth(f.vWorld) > textureLoad(figOccluder, px, 0).r + life.k.y) { discard; }
     let face = f.vInfo.w & 7;
     let top = face == 3 || face == 2;
@@ -240,11 +241,13 @@ const FIG_SAMPLES = 4;
 @group(3) @binding(27) var layerAEmit: texture_multisampled_2d<f32>;
 @group(3) @binding(28) var layerBEmit: texture_multisampled_2d<f32>;
 
-// `pc.k.x`: whether any figure drew tile B this frame.
+// `pc.k.x`: whether any figure drew tile B this frame; `pc.k.yz` (LAYER-B-RECT): the screen
+// pixel layer B's texel (0, 0) stands for. Outside the layer no pixel had a B fragment.
 @fragment
 fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(fragCoord.xy);
-    let useB = pc.k.x != 0;
+    let pb = px - pc.k.yz;
+    let useB = pc.k.x != 0 && all(pb >= vec2(0)) && all(pb < vec2<i32>(textureDimensions(layerBFig)));
     var sum = vec4(0.0);
     var emit = vec3(0.0);
     var nearest = 2.0;
@@ -252,12 +255,12 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
     for (var s = 0; s < FIG_SAMPLES; s++) {
         let ia = textureLoad(layerAFig, px, s).r;
         var ib = 0u;
-        if (useB) { ib = textureLoad(layerBFig, px, s).r; }
+        if (useB) { ib = textureLoad(layerBFig, pb, s).r; }
         if (ia == 0u && ib == 0u) { continue; }
         var za = 2.0;
         var zb = 2.0;
         if (ia != 0u) { za = textureLoad(layerADepth, px, s); }
-        if (ib != 0u) { zb = textureLoad(layerBDepth, px, s); }
+        if (ib != 0u) { zb = textureLoad(layerBDepth, pb, s); }
         var col: vec3<f32>;
         var em: vec3<f32>;
         var a: f32;
@@ -265,8 +268,8 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
         var z: f32;
         if (ia != 0u && ia == ib) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
-            col = mix(textureLoad(layerAColour, px, s).rgb, textureLoad(layerBColour, px, s).rgb, wb);
-            em = mix(textureLoad(layerAEmit, px, s).rgb, textureLoad(layerBEmit, px, s).rgb, wb);
+            col = mix(textureLoad(layerAColour, px, s).rgb, textureLoad(layerBColour, pb, s).rgb, wb);
+            em = mix(textureLoad(layerAEmit, px, s).rgb, textureLoad(layerBEmit, pb, s).rgb, wb);
             a = 1.0;
             id = ia;
             z = min(za, zb);
@@ -279,8 +282,8 @@ fn rcFigComposite(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<
             z = za;
         } else {
             let wb = clamp(figs[ib - 1u].anchor.z, 0.0, 1.0);
-            col = textureLoad(layerBColour, px, s).rgb * wb;
-            em = textureLoad(layerBEmit, px, s).rgb * wb;
+            col = textureLoad(layerBColour, pb, s).rgb * wb;
+            em = textureLoad(layerBEmit, pb, s).rgb * wb;
             a = wb;
             id = ib;
             z = zb;

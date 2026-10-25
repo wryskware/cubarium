@@ -549,6 +549,160 @@ fn figures_past_the_buffers_are_left_out_and_draw_nothing() {
     rig.no_errors();
 }
 
+// --- LAYER-B-RECT: layer B over the cross-fading figures' rect only -------------------------------
+
+/// Layer B's bytes a pixel, from its formats: 4 samples of rgba16f colour, r32 figure, rgba16f
+/// emission and depth32.
+const B_BYTES_PER_PX: u64 = crate::wgpu_backend::render_core::life::FIG_SAMPLES as u64 * (8 + 4 + 8 + 4);
+
+/// The straight-down view the cross-fade tests share (12 x 8 voxels over the picture).
+fn b_view() -> CoreView {
+    CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 8.0).view(PIC)
+}
+
+/// Where on the floor (y 2) the pixel `q` of the straight-down view looks.
+fn floor_at(view: &CoreView, q: [f32; 2]) -> [f32; 3] {
+    let (o, _) = view.rays.at(q);
+    [o[0], 2.0, o[2]]
+}
+
+/// A frame of a red-to-blue cross-fade at weight `w` at each of `fading`, and a plain red
+/// figure at `plain`.
+fn fades(fading: &[[f32; 3]], plain: [f32; 3], w: f32) -> FigureFrame {
+    let mut figures: Vec<_> = fading.iter().enumerate()
+        .map(|(i, &p)| figure(i as u64 + 10, tile(p, 0), Some(tile(p, 1)), w))
+        .collect();
+    figures.push(figure(1, tile(plain, 0), None, 0.0));
+    FigureFrame { figures, palette: palette(&[[0.8, 0.1, 0.05], [0.05, 0.2, 0.9]]), ..Default::default() }
+}
+
+/// The picture, the surface and the final colour's bytes of one frame.
+fn b_shot(rig: &Rig, core: &mut RenderCore, view: &CoreView) -> (Shot, Vec<u8>) {
+    let shot = rig.shot(core, view, life());
+    let colour = read_raw(&rig.gpu, &core.targets.as_ref().unwrap().final_colour(core.drew_water).texture, 8);
+    (shot, colour)
+}
+
+/// Two cores over one rig: B on its rect (the default) and the full-screen B (as before).
+fn b_cores(rig: &Rig) -> (RenderCore, RenderCore) {
+    let rect = rig.core();
+    let mut full = rig.core();
+    full.set_full_layer_b(true);
+    (rect, full)
+}
+
+/// The rect core's frame against the full-screen core's: every byte of the picture, the
+/// surface and the final colour alike.
+fn same_as_full(rig: &Rig, rect: &mut RenderCore, full: &mut RenderCore, view: &CoreView, what: &str) {
+    let (a, ca) = b_shot(rig, rect, view);
+    let (b, cb) = b_shot(rig, full, view);
+    let differ = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).filter(|(p, q)| p != q).count();
+    assert!(a.rgba == b.rgba, "{what}: {differ} picture pixels differ from the full-screen layer B's");
+    assert!(a.surface == b.surface, "{what}: the surface differs from the full-screen layer B's");
+    assert!(ca == cb, "{what}: the final colour differs from the full-screen layer B's");
+    assert!(a.surface.iter().any(|s| kind(*s) == 3), "{what}: no animal drawn (an idle check)");
+}
+
+/// A cross-fade at each corner and edge of the picture (its rect cut by the screen's edge)
+/// draws exactly what the full-screen layer B draws, from a layer smaller than the screen
+/// whose origin and size hold the fade's pixels.
+#[test]
+fn a_cross_fade_at_each_edge_and_corner_draws_as_the_full_screen_layer_b() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = b_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let plain = floor_at(&view, [0.5 * w, 0.5 * h]);
+    for (qx, qy) in [(1.0, 1.0), (0.5 * w, 1.0), (w - 1.0, 1.0), (1.0, 0.5 * h), (w - 1.0, 0.5 * h), (1.0, h - 1.0), (0.5 * w, h - 1.0), (w - 1.0, h - 1.0)] {
+        let at = floor_at(&view, [qx, qy]);
+        for weight in [0.0, 0.4, 1.0] {
+            rig.r.set_figures(fades(&[at], plain, weight));
+            same_as_full(&rig, &mut rect, &mut full, &view, &format!("a fade at pixel ({qx}, {qy}), weight {weight}"));
+            let (origin, size, _) = rect.layer_b().expect("layer B");
+            assert!(u64::from(size.0) * u64::from(size.1) < u64::from(PIC.0) * u64::from(PIC.1), "a fade at ({qx}, {qy}): layer B {size:?} is the screen's");
+            assert!(origin.0 as f32 <= qx && qx < (origin.0 + size.0) as f32 && origin.1 as f32 <= qy && qy < (origin.1 + size.1) as f32,
+                "a fade at ({qx}, {qy}): layer B {size:?} at {origin:?} misses it");
+        }
+    }
+    rig.no_errors();
+}
+
+/// A figure moving away during its fade grows the rect past the layer (it is made again
+/// mid-fade) with no pixel changed, through leaving the fade and entering a new one.
+#[test]
+fn a_rect_that_grows_mid_fade_changes_no_pixel() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = b_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let still = floor_at(&view, [0.3 * w, 0.5 * h]);
+    let plain = floor_at(&view, [0.5 * w, 0.15 * h]);
+    let mut sizes = Vec::new();
+    for step in 0..6 {
+        let weight = step as f32 / 5.0;
+        let moving = floor_at(&view, [(0.3 + 0.1 * step as f32) * w, (0.5 + 0.06 * step as f32) * h]);
+        rig.r.set_figures(fades(&[still, moving], plain, weight));
+        same_as_full(&rig, &mut rect, &mut full, &view, &format!("step {step}"));
+        sizes.push(rect.layer_b().expect("layer B").1);
+    }
+    let grew = sizes.windows(2).any(|p| p[1].0 * p[1].1 > p[0].0 * p[0].1);
+    assert!(grew, "the layer never grew mid-fade: {sizes:?}");
+    rig.r.set_figures(fades(&[], plain, 0.0));
+    same_as_full(&rig, &mut rect, &mut full, &view, "after the fade");
+    rig.r.set_figures(fades(&[floor_at(&view, [0.8 * w, 0.8 * h])], plain, 0.5));
+    same_as_full(&rig, &mut rect, &mut full, &view, "a new fade");
+    rig.no_errors();
+}
+
+/// Fades over the whole picture (every corner at once) take the full-screen layer at origin
+/// 0, and draw what it draws.
+#[test]
+fn fades_over_the_whole_picture_take_the_full_screen_layer_b() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let (mut rect, mut full) = b_cores(&rig);
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let corners: Vec<_> = [(2.0, 2.0), (w - 2.0, 2.0), (2.0, h - 2.0), (w - 2.0, h - 2.0)].iter().map(|&(x, y)| floor_at(&view, [x, y])).collect();
+    rig.r.set_figures(fades(&corners, floor_at(&view, [0.5 * w, 0.5 * h]), 0.5));
+    same_as_full(&rig, &mut rect, &mut full, &view, "fades at every corner");
+    let (origin, size, _) = rect.layer_b().expect("layer B");
+    assert_eq!((origin, size), ((0, 0), PIC), "fades at every corner");
+    rig.no_errors();
+}
+
+/// Layer B's bytes: no fade keeps a 1 x 1 placeholder; one small fade a layer smaller than
+/// the screen, at its size's bytes; fades over the picture the full screen's.
+#[test]
+fn layer_b_takes_a_placeholder_without_a_fade_its_rect_for_one_and_the_screen_past_the_cap() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let view = b_view();
+    let (w, h) = (PIC.0 as f32, PIC.1 as f32);
+    let plain = floor_at(&view, [0.5 * w, 0.5 * h]);
+    rig.r.set_figures(fades(&[], plain, 0.0));
+    rig.shot(&mut core, &view, life());
+    assert_eq!(core.layer_b().expect("layer B").2, B_BYTES_PER_PX, "no fade: a 1 x 1 placeholder");
+    rig.r.set_figures(fades(&[floor_at(&view, [0.25 * w, 0.25 * h])], plain, 0.5));
+    rig.shot(&mut core, &view, life());
+    let (_, size, bytes) = core.layer_b().expect("layer B");
+    let screen = B_BYTES_PER_PX * u64::from(PIC.0) * u64::from(PIC.1);
+    assert_eq!(bytes, B_BYTES_PER_PX * u64::from(size.0) * u64::from(size.1));
+    assert!(bytes > B_BYTES_PER_PX && bytes < screen, "one small fade: {bytes} bytes ({size:?}), the screen's {screen}");
+    let corners: Vec<_> = [(2.0, 2.0), (w - 2.0, 2.0), (2.0, h - 2.0), (w - 2.0, h - 2.0)].iter().map(|&(x, y)| floor_at(&view, [x, y])).collect();
+    rig.r.set_figures(fades(&corners, plain, 0.5));
+    rig.shot(&mut core, &view, life());
+    assert_eq!(core.layer_b().expect("layer B").2, screen, "fades over the picture");
+    rig.no_errors();
+}
+
 // --- the plant pass ------------------------------------------------------------------------------
 
 const DRY: (u32, u32, u32) = (20, 2, 12);

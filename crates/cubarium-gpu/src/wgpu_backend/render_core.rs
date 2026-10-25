@@ -32,6 +32,7 @@
 pub mod camera;
 pub mod fine;
 pub mod life;
+mod layer_b;
 pub mod particles;
 pub mod sky;
 pub mod skycut;
@@ -1710,6 +1711,18 @@ impl RenderCore {
     /// default: the same picture), or on every lap the view sees, as before.
     pub fn set_cull_figure_laps(&mut self, on: bool) {
         self.life.cull_figure_laps = on;
+    }
+
+    /// LAYER-B-RECT: draw the animals' cross-fades into the full-screen layer B, as before
+    /// (the same picture; off by default: B covers only the cross-fading figures' rect).
+    pub fn set_full_layer_b(&mut self, on: bool) {
+        self.life.full_layer_b = on;
+    }
+
+    /// LAYER-B-RECT: the animals' layer B after the last frame: the screen pixel its texel
+    /// (0, 0) stood for, its size and its bytes (`None` before the first frame with life).
+    pub fn layer_b(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.life.layer_b()
     }
 
     /// FINE-VOXEL trial (off by default): draw `scene`'s fine models from their level chains
