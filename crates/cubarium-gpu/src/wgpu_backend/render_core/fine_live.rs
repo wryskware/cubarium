@@ -31,6 +31,7 @@ use super::super::Gpu;
 use super::super::shader::{self, Specialization};
 use super::super::voxel::VoxelRenderer;
 use super::life;
+use crate::voxel::VoxelParams;
 use crate::fine_live::{Aabb, Lattice, Place, pose_bound};
 use crate::frig::{Rig, Rows};
 
@@ -92,8 +93,12 @@ pub struct LiveStats {
     pub rows: u32,
     /// The arm's device buffers, bytes (the rig, the lists and the pools as grown).
     pub buffer_bytes: u64,
-    /// How long the arm took to build (pipelines, rig upload), ms, the frame it was first asked.
+    /// How long the arm took to build on the frame it was first drawn, ms: the rig's upload and
+    /// the buffers, and the pipelines too unless they were compiled ahead ([`LivePipelines`]).
     pub build_ms: f64,
+    /// LIVE-WARM-2: the arm was made off the frame path ([`LiveArm`]), so `build_ms` was spent
+    /// on a warm-up thread, not on a frame.
+    pub off_frame: bool,
     pub times: Option<LiveTimes>,
 }
 
@@ -200,8 +205,11 @@ pub struct LiveCompute {
     skinned_room: u64,
     words_room: u64,
     limit: [u64; 2],
-    /// Per mesh: first vertex, vertices, first triangle, triangles.
+    /// Per mesh: first vertex, vertices, first triangle, triangles; and its mean edge
+    /// (metres, [`Rig::mean_edges`]: what a job's mesh is picked by, kept so no frame walks the
+    /// triangles again).
     meshes: Vec<[u32; 4]>,
+    edges: Vec<f32>,
     timing: super::super::timing::Timing,
     period: f64,
 }
@@ -213,10 +221,57 @@ const ARGS: usize = 3;
 const COLOUR: usize = 4;
 const FACES: usize = 5;
 
+/// **LIVE's compute passes, compiled** (LIVE-WARM): their six pipelines and the layouts they
+/// bind, apart from any rig or buffer, so they can compile off the frame path.
+#[derive(Clone, Debug)]
+pub struct LiveComputePipes {
+    pipes: [wgpu::ComputePipeline; 6],
+    layout0: wgpu::BindGroupLayout,
+    layout1: wgpu::BindGroupLayout,
+}
+
+impl LiveComputePipes {
+    /// Compile the six passes (`rcore_fine_live_cs.wgsl`) with the device's disk cache.
+    pub fn build(gpu: &Gpu) -> Result<LiveComputePipes> {
+        let layout0 = life::layout(gpu, "live compute", &(0..11).map(|b| rw_entry(b, b < 4)).collect::<Vec<_>>());
+        let layout1 = life::layout(gpu, "live args", &[rw_entry(0, false)]);
+        let pipes = gpu.validated("live compute", || {
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("live compute"),
+                source: wgpu::ShaderSource::Wgsl(CS.into()),
+            });
+            let make = |entry: &str, with_args: bool| {
+                let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if with_args { vec![Some(&layout0), Some(&layout1)] } else { vec![Some(&layout0)] };
+                let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(entry),
+                    bind_group_layouts: &layouts,
+                    immediate_size: 16,
+                });
+                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: gpu.disk_pipeline_cache(),
+                })
+            };
+            Ok([make("liveSkin", false), make("liveBits", false), make("liveCompact", false), make("liveArgs", true), make("liveColour", false), make("liveFaces", false)])
+        })?;
+        Ok(LiveComputePipes { pipes, layout0, layout1 })
+    }
+}
+
 impl LiveCompute {
     /// Compile the passes and upload `rig`'s meshes, their rest positions in world voxels of
     /// `unit_m` metres.
     pub fn new(gpu: &Gpu, rig: &Rig, unit_m: f32) -> Result<LiveCompute> {
+        Self::with_pipes(gpu, &LiveComputePipes::build(gpu)?, rig, unit_m)
+    }
+
+    /// [`Self::new`] with the passes compiled already ([`LiveComputePipes::build`]): only the
+    /// rig's upload and the buffers.
+    pub fn with_pipes(gpu: &Gpu, compiled: &LiveComputePipes, rig: &Rig, unit_m: f32) -> Result<LiveCompute> {
         ensure!(unit_m > 0.0 && unit_m.is_finite(), "live: world voxel {unit_m}");
         ensure!(rig.bones.len() <= 256, "live: {} bones", rig.bones.len());
         let mut verts: Vec<VertGpu> = Vec::new();
@@ -257,32 +312,8 @@ impl LiveCompute {
         if !tris.is_empty() {
             gpu.queue.write_buffer(&tris_buf, 0, bytemuck::cast_slice(&tris));
         }
-        let layout0 = life::layout(gpu, "live compute", &(0..11).map(|b| rw_entry(b, b < 4)).collect::<Vec<_>>());
-        let layout1 = life::layout(gpu, "live args", &[rw_entry(0, false)]);
+        let LiveComputePipes { pipes, layout0, layout1 } = compiled.clone();
         let group1 = life::group(gpu, "live args", &layout1, &[(0, args.as_entire_binding())]);
-        let pipes = gpu.validated("live compute", || {
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("live compute"),
-                source: wgpu::ShaderSource::Wgsl(CS.into()),
-            });
-            let make = |entry: &str, with_args: bool| {
-                let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if with_args { vec![Some(&layout0), Some(&layout1)] } else { vec![Some(&layout0)] };
-                let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(entry),
-                    bind_group_layouts: &layouts,
-                    immediate_size: 16,
-                });
-                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: gpu.disk_pipeline_cache(),
-                })
-            };
-            Ok([make("liveSkin", false), make("liveBits", false), make("liveCompact", false), make("liveArgs", true), make("liveColour", false), make("liveFaces", false)])
-        })?;
         let group0 = Self::group(gpu, &layout0, [&verts_buf, &tris_buf, &rows, &jobs, &skinned, &bits, &base, &vox, &vox_colour, &faces, &counts]);
         gpu.check_alive()?;
         Ok(LiveCompute {
@@ -306,6 +337,7 @@ impl LiveCompute {
             words_room,
             limit,
             meshes,
+            edges: rig.mean_edges(),
             timing: Default::default(),
             period: f64::from(gpu.queue.get_timestamp_period()) / 1e6,
         })
@@ -482,7 +514,7 @@ impl LiveBatch {
             self.stats.dropped += 1;
             return false;
         };
-        let m = compute.meshes[rig.mesh_for(size * unit_m)];
+        let m = compute.meshes[rig.mesh_pick(&compute.edges, size * unit_m)];
         let wpr = lat.dims[0].div_ceil(32);
         let words = u64::from(wpr) * u64::from(lat.dims[1]) * u64::from(lat.dims[2]);
         let lim = compute.limits();
@@ -552,22 +584,83 @@ pub(super) struct LivePass {
     pub(super) unit_m: f32,
     stats: LiveStats,
     build_ms: f64,
+    off_frame: bool,
 }
 
-impl LivePass {
-    /// Compile the arm for `renderer`'s world and upload `rig` (world voxels of `unit_m` metres).
-    pub(super) fn new(gpu: &Gpu, renderer: &VoxelRenderer, rig: Arc<Rig>, unit_m: f32) -> Result<LivePass> {
+/// **LIVE-WARM-2: LIVE's arm, made off the frame path**: [`LivePipelines`] with the rig
+/// uploaded and the arm's buffers made (~122 MiB for the frondgrazer rig), which cost 20 ms on
+/// the first frame drawing LIVE (LIVE-WARM's proof, 2026-10-25). Made on a warm-up thread when
+/// a switch to LIVE is first asked for (`cubarium::sink::gpu::warm::live_arm`), not before, so
+/// a session that never draws LIVE holds none of it; handed to the fine pass
+/// ([`super::RenderCore::set_fine_live_arm`]), which keeps drawing SKIN until it is here.
+pub struct LiveArm {
+    pass: LivePass,
+    key: (u64, wgpu::BindGroupLayout, [bool; 12], bool),
+}
+
+impl LiveArm {
+    /// Upload `rig` (world voxels of `unit_m` metres) and make the buffers, for `pipes`' world.
+    /// Blocks for as long as that takes: off the frame path.
+    pub fn build(gpu: &Gpu, pipes: &LivePipelines, rig: Arc<Rig>, unit_m: f32) -> Result<LiveArm> {
+        let mut pass = LivePass::with_pipelines(gpu, pipes, rig, unit_m, std::time::Instant::now())?;
+        pass.off_frame = true;
+        pass.stats.off_frame = true;
+        Ok(LiveArm { pass, key: pipes.key() })
+    }
+
+    /// Whether it draws `renderer`'s world on `gpu` ([`LivePipelines::fits`]).
+    pub fn fits(&self, gpu: &Gpu, renderer: &VoxelRenderer) -> bool {
+        self.key == LivePipelines::key_of(gpu, renderer)
+    }
+
+    /// How long its build took, ms (on the thread that made it).
+    pub fn build_ms(&self) -> f64 {
+        self.pass.build_ms
+    }
+
+    /// The device bytes of its buffers.
+    pub fn bytes(&self) -> u64 {
+        self.pass.bytes()
+    }
+
+    pub(super) fn into_pass(self) -> LivePass {
+        self.pass
+    }
+}
+
+/// **LIVE-WARM: the arm's pipelines, compiled ahead** of the first frame that draws LIVE:
+/// its compute passes and its draw for one world layout and effect set, apart from any rig or
+/// buffer. Built off the frame path (`cubarium::sink::gpu::warm::live_for`); the rig and the
+/// buffers are added on a warm-up thread too once LIVE is asked for ([`LiveArm`],
+/// LIVE-WARM-2), and the arm is handed to the fine pass
+/// ([`super::RenderCore::set_fine_live_arm`]); until then a switch to LIVE keeps drawing SKIN
+/// ([`crate::fine::style_to_show`]).
+#[derive(Clone, Debug)]
+pub struct LivePipelines {
+    compute: LiveComputePipes,
+    draw: wgpu::RenderPipeline,
+    draw_layout: wgpu::BindGroupLayout,
+    world_layout: wgpu::BindGroupLayout,
+    spec: [bool; 12],
+    wrap_z: bool,
+    device: u64,
+}
+
+impl LivePipelines {
+    /// Compile the arm for worlds of `world_layout` drawn with `params`' effects. Blocks for as
+    /// long as the driver takes: off the frame path.
+    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Result<LivePipelines> {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
-        let began = std::time::Instant::now();
-        let compute = LiveCompute::new(gpu, &rig, unit_m)?;
-        let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
-        let layout = life::layout(gpu, "live draw data", &[life::storage_entry(0), life::storage_entry(1)]);
+        let compute = LiveComputePipes::build(gpu)?;
+        let spec_bits = super::CorePipelines::spec_of(params);
+        let spec = Specialization(spec_bits);
+        let draw_layout = life::layout(gpu, "live draw data", &[life::storage_entry(0), life::storage_entry(1)]);
         let cam_layout = life::cam_layout(gpu);
         let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
-        let pipeline = gpu.validated("live draw pipeline", || {
+        let draw = gpu.validated("live draw pipeline", || {
             let source = live_draw_source()?;
-            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
+            let constants = life::module_constants(&source, spec, params.wrap_z)?;
             let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("live draw"),
@@ -576,7 +669,7 @@ impl LivePass {
             Ok(life::render_pipeline(
                 gpu,
                 "live draw layer",
-                &[Some(renderer.world_layout()), Some(&layout), Some(&cam_layout), Some(&images_layout)],
+                &[Some(world_layout), Some(&draw_layout), Some(&cam_layout), Some(&images_layout)],
                 32,
                 (&module, "rcLiveVert", &constants),
                 (&module, "rcLiveFrag", &constants),
@@ -585,11 +678,47 @@ impl LivePass {
                 life::FIG_SAMPLES,
             ))
         })?;
-        let group = life::group(gpu, "live draw data", &layout, &[(0, compute.faces.as_entire_binding()), (1, compute.jobs.as_entire_binding())]);
+        gpu.check_alive()?;
+        Ok(LivePipelines { compute, draw, draw_layout, world_layout: world_layout.clone(), spec: spec_bits, wrap_z: params.wrap_z, device: gpu.id() })
+    }
+
+    /// Whether these draw `renderer`'s world on `gpu` (its device, world layout, effect
+    /// switches and wrap).
+    pub fn fits(&self, gpu: &Gpu, renderer: &VoxelRenderer) -> bool {
+        let p = renderer.params();
+        self.device == gpu.id() && self.world_layout == *renderer.world_layout() && self.spec == super::CorePipelines::spec_of(&p) && self.wrap_z == p.wrap_z
+    }
+
+    /// The key a store keeps them by: device, world layout, effect switches, wrap.
+    pub fn key(&self) -> (u64, wgpu::BindGroupLayout, [bool; 12], bool) {
+        (self.device, self.world_layout.clone(), self.spec, self.wrap_z)
+    }
+
+    /// [`Self::key`] of the pipelines `renderer`'s world on `gpu` needs.
+    pub fn key_of(gpu: &Gpu, renderer: &VoxelRenderer) -> (u64, wgpu::BindGroupLayout, [bool; 12], bool) {
+        let p = renderer.params();
+        (gpu.id(), renderer.world_layout().clone(), super::CorePipelines::spec_of(&p), p.wrap_z)
+    }
+}
+
+impl LivePass {
+    /// Compile the arm for `renderer`'s world and upload `rig` (world voxels of `unit_m` metres).
+    pub(super) fn new(gpu: &Gpu, renderer: &VoxelRenderer, rig: Arc<Rig>, unit_m: f32) -> Result<LivePass> {
+        let began = std::time::Instant::now();
+        let pipes = LivePipelines::build(gpu, renderer.world_layout(), &renderer.params())?;
+        Self::with_pipelines(gpu, &pipes, rig, unit_m, began)
+    }
+
+    /// The arm from pipelines compiled ahead ([`LivePipelines`]): `rig`'s upload and the
+    /// buffers alone. `began` is when the build's time ([`LiveStats::build_ms`]) starts.
+    pub(super) fn with_pipelines(gpu: &Gpu, pipes: &LivePipelines, rig: Arc<Rig>, unit_m: f32, began: std::time::Instant) -> Result<LivePass> {
+        let compute = LiveCompute::with_pipes(gpu, &pipes.compute, &rig, unit_m)?;
+        let pipeline = pipes.draw.clone();
+        let group = life::group(gpu, "live draw data", &pipes.draw_layout, &[(0, compute.faces.as_entire_binding()), (1, compute.jobs.as_entire_binding())]);
         let boxes = rig.bone_boxes();
         let build_ms = began.elapsed().as_secs_f64() * 1e3;
         let stats = LiveStats { buffer_bytes: compute.bytes(), build_ms, ..LiveStats::default() };
-        Ok(LivePass { compute, pipeline, group, rig, boxes, unit_m, stats, build_ms })
+        Ok(LivePass { compute, pipeline, group, rig, boxes, unit_m, stats, build_ms, off_frame: false })
     }
 
     /// An empty frame of jobs.
@@ -610,7 +739,7 @@ impl LivePass {
         if any {
             self.compute.run(gpu, &batch.jobs, &batch.rows, batch.skinned, batch.words, batch.extent)?;
         }
-        self.stats = LiveStats { buffer_bytes: self.compute.bytes(), build_ms: self.build_ms, ..batch.stats };
+        self.stats = LiveStats { buffer_bytes: self.compute.bytes(), build_ms: self.build_ms, off_frame: self.off_frame, ..batch.stats };
         Ok(LiveFrame { pipeline: self.pipeline.clone(), group: self.group.clone(), args: self.compute.args.clone(), laps, has_b: batch.has_b, any })
     }
 

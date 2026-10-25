@@ -111,6 +111,18 @@ pub struct FineLive {
     pub unit_m: f32,
 }
 
+/// **LIVE-WARM-2: the fine pass's CPU wall of its last frame**, ms (`Instant` timers on the
+/// calling thread).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FineCpu {
+    /// The whole prepare: picks, culls, uploads, LIVE's jobs and its finish.
+    pub prepare_ms: f64,
+    /// LIVE's arm made on this frame (0 on the others).
+    pub live_build_ms: f64,
+    /// LIVE's finish: its rows and jobs uploaded, its passes encoded and submitted.
+    pub live_finish_ms: f64,
+}
+
 /// What the last frame drew.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FineStats {
@@ -290,11 +302,16 @@ pub(super) struct FinePass {
     now: f64,
     debug_levels: bool,
     pub(super) stats: FineStats,
+    pub(super) cpu: FineCpu,
     /// FINE-RIG Arm LIVE, built the first frame a LIVE instance draws and kept while the pass
     /// lives; the style asked for, and each instance's style over time.
     live: Option<super::fine_live::LivePass>,
     style: FineStyle,
     styles: HashMap<u64, StyleFade>,
+    /// LIVE-WARM-2: whether the pass waits for its LIVE arm to be handed
+    /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
+    /// the first frame asking for LIVE builds it itself, as before).
+    live_handed: bool,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -429,9 +446,11 @@ impl FinePass {
             now: 0.0,
             debug_levels: false,
             stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
+            cpu: FineCpu::default(),
             live: None,
             style: FineStyle::Skin,
             styles: HashMap::new(),
+            live_handed: false,
         })
     }
 
@@ -467,6 +486,31 @@ impl FinePass {
         self.style = style;
     }
 
+    /// **LIVE-WARM-2**: LIVE's arm made off the frame path ([`super::fine_live::LiveArm`]: its
+    /// pipelines, its buffers and the rig's upload), or `None` while it is still being made (or
+    /// not yet asked for). From the first call on the pass waits for it: until it is handed a
+    /// switch to LIVE keeps drawing SKIN (no fade starts, [`crate::fine::style_to_show`]), and
+    /// no frame builds any of it.
+    pub(super) fn set_live_arm(&mut self, arm: Option<super::fine_live::LiveArm>) {
+        self.live_handed = true;
+        if self.live.is_none()
+            && let Some(arm) = arm
+        {
+            self.live = Some(arm.into_pass());
+        }
+    }
+
+    /// LIVE-WARM-2: whether the pass has a rig to draw LIVE and no arm yet (the caller then
+    /// hands one, or `None` while it is made: [`Self::set_live_arm`]).
+    pub(super) fn wants_live_arm(&self) -> bool {
+        self.scene.live.is_some() && self.live.is_none()
+    }
+
+    /// The style asked of the rig's instances ([`Self::set_style`]).
+    pub(super) fn style(&self) -> FineStyle {
+        self.style
+    }
+
     /// FINE-RIG Arm LIVE's last frame (its jobs, room and GPU times), once it is built.
     pub(super) fn live_stats(&self) -> Option<super::fine_live::LiveStats> {
         self.live.as_ref().map(|l| l.stats())
@@ -492,6 +536,8 @@ impl FinePass {
 
     /// Pick, cull and upload this frame's entries for `view`.
     pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32)) -> Result<FineFrame> {
+        let prepare_at = std::time::Instant::now();
+        let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
         let p = renderer.params();
         let (w, h, d) = (p.width, p.height, p.depth);
@@ -506,14 +552,22 @@ impl FinePass {
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
-        // FINE-RIG Arm LIVE: built the first frame it is asked for (the style, or a switch still
-        // fading from it), kept while the pass lives.
+        // FINE-RIG Arm LIVE: kept while the pass lives once it is made. LIVE-WARM-2: with the arm
+        // promised (`set_live_arm`: its pipelines compiled, its buffers made and the rig
+        // uploaded on a warm-up thread), LIVE is asked only once it is here; until then the
+        // rig's instances keep to SKIN. Without a promise (core tests) it is built the first
+        // frame it is asked for (the style, or a switch still fading from it), as before.
         let live_model = self.scene.live.as_ref().map(|l| l.model);
+        let live_ready = self.live.is_some() || !self.live_handed;
+        let asked = crate::fine::style_to_show(self.style, live_ready);
         if self.live.is_none()
+            && !self.live_handed
             && let Some(src) = &self.scene.live
-            && (self.style == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
+            && (asked == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
         {
+            let began = std::time::Instant::now();
             self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
+            cpu.live_build_ms = began.elapsed().as_secs_f64() * 1e3;
         }
         let mut live_batch = self.live.as_ref().map(|l| l.batch());
         let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
@@ -534,7 +588,6 @@ impl FinePass {
                     let Some(&fi) = by_id.get(&id) else {
                         // Not drawn this frame: like an instance out of sight, it takes the style
                         // asked for at once, so it never fades in on its return.
-                        let asked = self.style;
                         if let Some(s) = self.styles.get_mut(&inst.key) {
                             s.snap(asked);
                         }
@@ -581,7 +634,7 @@ impl FinePass {
             }
             // The rig's instances have a style (SKIN or LIVE) and switch it by a fade.
             let rig_instance = live_model == Some(inst.model) && matches!(inst.place, FinePlace::Figure { .. } | FinePlace::Posed { .. });
-            let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(self.style)));
+            let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(asked)));
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
@@ -610,13 +663,13 @@ impl FinePass {
             if in_laps.is_empty() {
                 // Out of sight it takes the style asked for at once.
                 if let Some(mut s) = style {
-                    s.snap(self.style);
+                    s.snap(asked);
                     self.styles.insert(inst.key, s);
                 }
                 continue;
             }
             if let Some(s) = &mut style {
-                s.update(self.style, b.is_some(), now, &look);
+                s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
             }
             // Each layer's level and style: a switch draws the style it leaves into layer A and
@@ -761,10 +814,12 @@ impl FinePass {
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        let finish_at = std::time::Instant::now();
         let live = match (self.live.as_mut(), live_batch) {
             (Some(lp), Some(batch)) => Some(lp.finish(gpu, batch, lap_shifts)?),
             _ => None,
         };
+        cpu.live_finish_ms = finish_at.elapsed().as_secs_f64() * 1e3;
         let has_b = draws.iter().any(|d| d.b) || live.as_ref().is_some_and(|l| l.has_b);
         self.stats = stats;
         let _ = sub;
@@ -781,6 +836,8 @@ impl FinePass {
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
+        cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
+        self.cpu = cpu;
         Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, plant_cells, live })
     }
 }

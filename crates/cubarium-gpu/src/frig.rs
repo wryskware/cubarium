@@ -115,9 +115,21 @@ impl Rig {
     /// across: the least work for nearly the same voxels; the voxeliser's test is
     /// conservative, so a larger triangle opens no gap), else the finest.
     pub fn mesh_for(&self, voxel_m: f32) -> usize {
+        self.mesh_pick(&self.mean_edges(), voxel_m)
+    }
+
+    /// Every mesh's [`Mesh::mean_edge`], in order: what [`Self::mesh_pick`] picks by. A walk
+    /// over every triangle of every mesh (18 ms a frame for the frondgrazer's 12 bodies when
+    /// it ran per job, LIVE-WARM-2), so a caller picking every frame keeps it.
+    pub fn mean_edges(&self) -> Vec<f32> {
+        self.meshes.iter().map(Mesh::mean_edge).collect()
+    }
+
+    /// [`Self::mesh_for`] with the meshes' mean edges known (`edges`, [`Self::mean_edges`]).
+    pub fn mesh_pick(&self, edges: &[f32], voxel_m: f32) -> usize {
         let mut pick = 0;
         for (i, m) in self.meshes.iter().enumerate() {
-            if m.mean_edge() <= EDGE_PER_VOXEL * voxel_m && m.triangles.len() < self.meshes[pick].triangles.len() {
+            if edges[i] <= EDGE_PER_VOXEL * voxel_m && m.triangles.len() < self.meshes[pick].triangles.len() {
                 pick = i;
             }
         }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# LIVE-APP: submit the SKIN-vs-LIVE app film and timing job to labd at this tree's HEAD: the
-# 5090 to itself (no gpu_share: the timings must be uncontended), the build in its prebuild so
-# it happens before GPU admission. Prints the job id.
+# LIVE-APP: submit the SKIN-vs-LIVE app film and timing job to labd at this tree's HEAD, the
+# build in its prebuild so it happens before GPU admission. LIVE-WARM-2 (LAB-TIMING): the
+# films and the switch share the 5090 (`argv`); the one-pass timing rows alone have it to
+# themselves afterwards (`timing`, capped at timing_max_min). Prints the job id.
 #   submit-live-app.sh RIG_DIR MODELS_DIR ROOT [NAME]
 # vram_gb 7 as FINE-SKIN-APP: a whole 4K frame allocates about 5.5 GiB; the example refuses
 # past 7 GiB allocated (SKIN_VRAM_BUDGET).
@@ -24,6 +25,9 @@ json.dump({
     "name": name,
     "prebuild": ["bash", job, "build"],
     "argv": ["bash", job, "run", "{out}", commit, rig, models, root],
+    "timing": ["bash", job, "timing", "{out}", commit, rig, models, root],
+    "timing_max_min": 15,
+    "gpu_share": True,
     "cwd": tree,
     "hosts": ["desktop"],
     "threads": 4,
@@ -36,7 +40,9 @@ json.dump({
     "done_marker": "DONE",
     "fail_marker": "FAILED",
     "priority": 10,
-    "env": {"MESA_VK_DEVICE_SELECT": "10de:2b85!"},
+    # CUBARIUM_RENDER_TIMING: the cache saves, bakes and the capture's slow frames on one
+    # clock in capture.log (LIVE-WARM).
+    "env": {"MESA_VK_DEVICE_SELECT": "10de:2b85!", "CUBARIUM_RENDER_TIMING": "1"},
 }, open(spec, "w"), indent=1)
 PY
 /home/wrysk/wryskware/cubarium/scripts/lab/lab submit "$spec"

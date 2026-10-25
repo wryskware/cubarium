@@ -277,6 +277,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
     /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
     fine_live: Option<cubarium_gpu::wgpu_backend::render_core::FineLive>,
+    /// LIVE-WARM-2: LIVE's arm being made on a warm-up thread for the fine pass that asked
+    /// ([`warm::live_arm`]), until it is handed over.
+    fine_live_arm: Option<warm::LiveArmSlot>,
     /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
     fine_seen: Vec<(u64, [f32; 2])>,
     fine_turn: bool,
@@ -467,6 +470,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_models: None,
             fine_poses: None,
             fine_live: None,
+            fine_live_arm: None,
             fine_seen: Vec::new(),
             fine_turn: cfg.plants.turn,
             fine_exponent: cfg.plants.bend_exponent as f32,
@@ -731,6 +735,33 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 // A fresh pass: the next frame starts every body afresh, at rest.
                 p.reset();
             }
+        }
+        // LIVE-WARM: LIVE's pipelines compile in the background as soon as a rig is loaded and
+        // the fine pass is on, whatever the style (no device memory to speak of). LIVE-WARM-2:
+        // the arm's buffers (~122 MiB) and the rig's upload are made on a warm-up thread too,
+        // once LIVE is first asked for, so a session that stays SKIN holds none of it. Until
+        // the arm is handed, a switch to LIVE keeps drawing SKIN, then cross-fades (the first
+        // switch stalled 0.74 s on the frame, then 20 ms with the pipelines ahead).
+        if core.fine_wants_live_arm() {
+            let pipes = warm::live_for(&self.gpu, &self.renderer);
+            let asked = crate::voxel::fine::style(&self.fine_config) == cubarium_gpu::fine::FineStyle::Live;
+            let mut arm = None;
+            match (&self.fine_live_arm, pipes, &self.fine_live) {
+                (Some(slot), _, _) => {
+                    // Still being made, or failed (kept: the animals stay SKIN, never rebuilt
+                    // a frame); once made it is taken, and one made for another world is
+                    // dropped, so the pass asks again.
+                    if let Some(made) = warm::take_live_arm(slot) {
+                        self.fine_live_arm = None;
+                        arm = Some(made).filter(|a| a.fits(&self.gpu, &self.renderer));
+                    }
+                }
+                (None, Some(pipes), Some(src)) if asked => {
+                    self.fine_live_arm = Some(warm::live_arm(&self.gpu, pipes, src.rig.clone(), src.unit_m));
+                }
+                _ => {}
+            }
+            core.set_fine_live_arm(arm);
         }
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();

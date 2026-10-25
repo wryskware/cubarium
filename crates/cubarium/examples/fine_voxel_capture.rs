@@ -78,6 +78,11 @@
 //!   drawn in its style, LIVE's room never run out), `live-app-switch.mp4` switches SKIN to LIVE
 //!   at 1 s and back at 2.5 s while running (the frames a switch fades counted), and `cost.txt`
 //!   times fine off, SKIN and LIVE at normal, LIVE's own compute submission apart.
+//!   LIVE-WARM: every film's frames are timed (wall, the app frame alone: staging and the free
+//!   frame); the log gives each film's median and slowest frames, a frame over twice the
+//!   median so far is logged as it happens on the render-timing clock
+//!   (`CUBARIUM_RENDER_TIMING`, beside the cache saves and bakes), and the switch fails the run
+//!   when its slowest frame is over twice its median.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -1705,6 +1710,9 @@ const APP_BOX_TALL: f32 = 0.7;
 /// The checks skip the film's first half second (the fresh pass's level fades, the pose
 /// driver's speed smoothing).
 const APP_SETTLE_S: f64 = 0.5;
+/// LIVE-WARM-2: the checked frames a LIVE film may draw before LIVE's arm arrives from its
+/// warm-up thread (a quarter second of film).
+const APP_ARM_WAIT: u32 = 15;
 /// A walker's box counts as moving between two frames when this many pixels in it changed
 /// by more than [`APP_DIFF_LEVEL`] in some channel; each walker must move in this share of
 /// the checked frame pairs.
@@ -1942,6 +1950,128 @@ fn herd_figures(sink: &VoxelGpuSink, h: &AppHerd) -> Vec<(u64, [f32; 3])> {
 /// The film's checks, frame by frame: every herd body drawn and inside the true-pixel crop,
 /// the fine pass posing exactly the herd in view, and each walker's box changing between
 /// consecutive frames.
+/// LIVE-WARM: one film's frame wall times (the app frame alone), for its median and slowest.
+/// LIVE-WARM-2: each frame's kind (a tick frame staged a new 20 Hz tick: the herd scripted and
+/// the world uploaded; the frames between ticks did not) and where its wall went on the CPU.
+struct FrameWalls {
+    name: String,
+    frames: Vec<Walled>,
+}
+
+#[derive(Clone, Copy)]
+struct Walled {
+    t: f64,
+    ms: f64,
+    tick: bool,
+    cpu: free_cam::FreeCpu,
+    poll_ms: f64,
+    waits: u64,
+}
+
+/// The two kinds of frame, by name.
+const KINDS: [(bool, &str); 2] = [(true, "tick"), (false, "between")];
+
+impl FrameWalls {
+    fn new(name: &str) -> FrameWalls {
+        FrameWalls { name: name.to_string(), frames: Vec::new() }
+    }
+
+    fn median_of(ms: &mut [f64]) -> f64 {
+        if ms.is_empty() {
+            return 0.0;
+        }
+        ms.sort_by(f64::total_cmp);
+        ms[ms.len() / 2]
+    }
+
+    /// Note a frame (`tick`: it staged a new tick); one over twice the median of its kind so
+    /// far (after 10 of them) is logged at once, on the render-timing clock.
+    fn push(&mut self, t: f64, ms: f64, tick: bool, fr: &free_cam::FreeFrame) {
+        let mut kind: Vec<f64> = self.frames.iter().filter(|f| f.tick == tick).map(|f| f.ms).collect();
+        if kind.len() >= 10 {
+            let median = Self::median_of(&mut kind);
+            if ms > 2.0 * median {
+                cubarium::sink::gpu::pack_timer::render_timing(format_args!(
+                    "capture {}: {} frame at t {t:.2} s took {ms:.1} ms wall (median so far {median:.1})",
+                    self.name,
+                    if tick { "tick" } else { "between" }
+                ));
+            }
+        }
+        self.frames.push(Walled { t, ms, tick, cpu: fr.cpu, poll_ms: fr.poll_ms, waits: fr.waits });
+    }
+
+    /// The frames after the film's first (a fresh pass's first frame builds its targets and
+    /// levels: not a frame of the film's own kind), of kind `tick`.
+    fn kind(&self, tick: bool) -> impl Iterator<Item = &Walled> {
+        self.frames.iter().skip(1).filter(move |f| f.tick == tick)
+    }
+
+    fn median(&self) -> f64 {
+        Self::median_of(&mut self.frames.iter().map(|f| f.ms).collect::<Vec<_>>())
+    }
+
+    fn kind_median(&self, tick: bool, of: impl Fn(&Walled) -> f64) -> f64 {
+        Self::median_of(&mut self.kind(tick).map(of).collect::<Vec<_>>())
+    }
+
+    /// The `n` slowest frames, slowest first, as (t, ms).
+    fn slowest(&self, n: usize) -> Vec<(f64, f64)> {
+        let mut v: Vec<(f64, f64)> = self.frames.iter().map(|f| (f.t, f.ms)).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v.truncate(n);
+        v
+    }
+
+    /// "median M ms, slowest A ms at t T, B ms at t U, ...", then each kind's medians: the
+    /// wall and its parts (LIVE-WARM-2).
+    fn line(&self) -> String {
+        let slow: Vec<String> = self.slowest(5).iter().map(|(t, ms)| format!("{ms:.1} ms at t {t:.2}")).collect();
+        let parts: Vec<String> = KINDS.iter().map(|&(tick, name)| self.parts(tick, name)).collect();
+        format!("{} frames, median {:.1} ms wall, slowest {}; {}", self.frames.len(), self.median(), slow.join(", "), parts.join("; "))
+    }
+
+    /// One kind's medians (after the first frame): the wall, the submit and its parts, the
+    /// fine pass's prepare and LIVE's finish inside the recording, the wait for the frame and
+    /// its read-back, and the device waits.
+    fn parts(&self, tick: bool, name: &str) -> String {
+        let n = self.kind(tick).count();
+        let m = |of: &dyn Fn(&Walled) -> f64| self.kind_median(tick, of);
+        let fine = |of: fn(&cubarium_gpu::wgpu_backend::render_core::FineCpu) -> f64| move |w: &Walled| w.cpu.fine.as_ref().map_or(0.0, of);
+        format!(
+            "{name} frames {n}: median wall {:.1} ms = submit {:.1} (uploads {:.1}, prepare_fine {:.1}, record {:.1} [fine prepare {:.2}, LIVE finish {:.2}], queue submit {:.1}) + wait and read-back {:.1}; device waits {:.0}",
+            m(&|w| w.ms), m(&|w| w.cpu.total_ms), m(&|w| w.cpu.uploads_ms), m(&|w| w.cpu.prepare_fine_ms), m(&|w| w.cpu.record_ms),
+            m(&fine(|f| f.prepare_ms)), m(&fine(|f| f.live_finish_ms)), m(&|w| w.cpu.submit_ms), m(&|w| w.poll_ms), m(&|w| w.waits as f64),
+        )
+    }
+
+    /// **LIVE-WARM-2's switch verdict**: within `window` s after each switch in `switches`, no
+    /// frame over twice the median of its own kind (tick frames against the tick frames'
+    /// median, the frames between ticks against theirs; both over the film after its first
+    /// frame). The line (both medians, each switch's worst frame of each kind) and whether it
+    /// held.
+    fn switch_verdict(&self, switches: &[f64], window: f64) -> (String, bool) {
+        let medians = KINDS.map(|(tick, _)| self.kind_median(tick, |w| w.ms));
+        let mut ok = true;
+        let mut parts = vec![format!("medians: tick {:.1} ms, between {:.1} ms", medians[0], medians[1])];
+        for &at in switches {
+            for (k, &(tick, name)) in KINDS.iter().enumerate() {
+                let worst = self.kind(tick).filter(|f| f.t >= at && f.t < at + window).max_by(|a, b| a.ms.total_cmp(&b.ms));
+                match worst {
+                    Some(w) => {
+                        let ratio = w.ms / medians[k].max(1e-9);
+                        let held = ratio <= 2.0;
+                        ok &= held;
+                        parts.push(format!("switch at {at:.2} s, worst {name} frame {:.1} ms at t {:.2} ({ratio:.2}x{})", w.ms, w.t, if held { "" } else { ", over 2x" }));
+                    }
+                    None => parts.push(format!("switch at {at:.2} s: no {name} frame")),
+                }
+            }
+        }
+        (format!("{}; {}", parts.join("; "), if ok { "PASS" } else { "FAIL" }), ok)
+    }
+}
+
 #[derive(Default)]
 struct AppChecks {
     frames: u32,
@@ -1960,6 +2090,9 @@ struct AppChecks {
     style: Option<cubarium::voxel::FineAnimalDraw>,
     style_off: u32,
     style_fading: u32,
+    /// LIVE-WARM-2: frames of a LIVE film drawn before LIVE's arm arrived from its warm-up
+    /// thread (SKIN, by design); at most [`APP_ARM_WAIT`] of them.
+    arm_wait: u32,
 }
 
 impl AppChecks {
@@ -2028,7 +2161,9 @@ impl AppChecks {
             Some(cubarium::voxel::FineAnimalDraw::Skin) => st.live == 0,
             None => sink.fine_live_stats().is_none_or(|l| live_ok(&l)),
         };
-        self.style_off += u32::from(!ok);
+        let waiting = self.style == Some(cubarium::voxel::FineAnimalDraw::Live) && sink.fine_live_stats().is_none();
+        self.arm_wait += u32::from(waiting);
+        self.style_off += u32::from(!ok && !waiting);
     }
 
     /// One line, and whether every check held.
@@ -2036,10 +2171,10 @@ impl AppChecks {
         let moving: Vec<String> = self.moved.iter().map(|(k, (n, m))| format!("{k}: {m}/{n}")).collect();
         let slow = self.moved.values().filter(|(n, m)| f64::from(*m) < APP_MOVING_SHARE * f64::from(*n)).count();
         let walkers_seen = self.moved.len();
-        let ok = self.frames > 0 && self.missing == 0 && self.outside == 0 && self.posed_off == 0 && slow == 0 && self.style_off == 0;
+        let ok = self.frames > 0 && self.missing == 0 && self.outside == 0 && self.posed_off == 0 && slow == 0 && self.style_off == 0 && self.arm_wait <= APP_ARM_WAIT;
         (
             format!(
-                "{} frames checked; herd {} bodies; frames missing a figure {}; frames with a box outside the crop {}{}; frames whose posed fine figures differ from the herd in view {} (posed counts seen {:?}); walkers' boxes changed (pairs moved / walked) {} [{} below {:.0}%]; style {:?}: frames not drawn in it {}, frames a switch faded {}; {}",
+                "{} frames checked; herd {} bodies; frames missing a figure {}; frames with a box outside the crop {}{}; frames whose posed fine figures differ from the herd in view {} (posed counts seen {:?}); walkers' boxes changed (pairs moved / walked) {} [{} below {:.0}%]; style {:?}: frames not drawn in it {}, frames a switch faded {}, frames before LIVE's arm arrived {} (at most {APP_ARM_WAIT}); {}",
                 self.frames,
                 h.ids.len(),
                 self.missing,
@@ -2053,6 +2188,7 @@ impl AppChecks {
                 self.style.map(|s| s.name()),
                 self.style_off,
                 self.style_fading,
+                self.arm_wait,
                 if ok { "PASS" } else { "FAIL" }
             ),
             ok,
@@ -2077,12 +2213,19 @@ fn app_frame(sink: &mut VoxelGpuSink, h: &mut AppHerd, last_tick: &mut Option<u6
 }
 
 fn app_main(argv: &[String]) -> Result<()> {
-    let usage = "fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR]";
+    let usage = "fine_voxel_capture app|app-smoke|app-probe OUT --config TOML [--rig DIR] [--models DIR] [--only films|timing]";
     let smoke = argv.first().map(String::as_str) == Some("app-smoke");
     let probe = argv.first().map(String::as_str) == Some("app-probe");
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     let config = PathBuf::from(flag("--config").context(usage)?);
+    // LIVE-WARM-2: `--only films` (the films and the switch: a GPU shared with others) or
+    // `--only timing` (the one-pass timing rows alone: the GPU to itself), into one folder:
+    // the films' log.txt and FILMS-DONE, the timing's timing-log.txt, cost.txt, rows.csv and
+    // DONE. Without it, both, as before.
+    let only = flag("--only");
+    ensure!(matches!(only.as_deref(), None | Some("films") | Some("timing")), "{usage}");
+    let (do_films, do_timing) = (only.as_deref() != Some("timing"), only.as_deref() != Some("films"));
     std::fs::create_dir_all(out.join("parts"))?;
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
@@ -2175,7 +2318,7 @@ fn app_main(argv: &[String]) -> Result<()> {
         sink.set_fine_animal_draw(draw);
         Ok(())
     };
-    for (detail, draw) in arms {
+    for (detail, draw) in arms.into_iter().filter(|_| do_films) {
         fresh(&mut sink, &mut herd, detail, draw)?;
         let mut last = None;
         let name = arm_name(detail, draw);
@@ -2186,9 +2329,17 @@ fn app_main(argv: &[String]) -> Result<()> {
         let mut acts = std::collections::BTreeMap::<String, u32>::new();
         let mut checks = AppChecks { style: Some(draw), ..AppChecks::default() };
         let mut prev: Option<Vec<u8>> = None;
+        let mut walls = FrameWalls::new(&name);
+        let mut live_at: Option<f64> = None;
         for f in 0..frames {
             let t = f64::from(f) / f64::from(FPS);
+            let wall = Instant::now();
+            let before = last;
             let fr = app_frame(&mut sink, &mut herd, &mut last, film, t, &view, size)?;
+            walls.push(t, wall.elapsed().as_secs_f64() * 1e3, last != before, &fr);
+            if live_at.is_none() && sink.fine_live_stats().is_some() {
+                live_at = Some(t);
+            }
             checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
             prev = Some(fr.rgba.clone());
             if f == 0 {
@@ -2220,6 +2371,14 @@ fn app_main(argv: &[String]) -> Result<()> {
             }
         }
         run.note(format!("film {name}: {frames} frames in {:.1} s; {}", film.elapsed().as_secs_f64(), acts.keys().cloned().collect::<Vec<_>>().join("; ")));
+        run.note(format!("film {name} frame walls: {}", walls.line()));
+        if let Some(l) = sink.fine_live_stats() {
+            run.note(format!(
+                "film {name}: LIVE's arm drawn from t {live_at:?} s, made in {:.1} ms {}",
+                l.build_ms,
+                if l.off_frame { "off the frame (a warm-up thread)" } else { "on the frame" }
+            ));
+        }
         let (line, ok) = checks.verdict(&herd);
         run.note(format!("film {name} checks: {line}"));
         if !ok {
@@ -2240,11 +2399,13 @@ fn app_main(argv: &[String]) -> Result<()> {
     }
     cells.extend(wholes);
     let film_name = if by_style { "live-app-skin-vs-live.mp4" } else { "fine-skin-app-normal-vs-fine.mp4" };
-    compose(&run.out.join(film_name), &cells, &run.out.join("parts"))?;
+    if do_films {
+        compose(&run.out.join(film_name), &cells, &run.out.join("parts"))?;
+    }
 
     // LIVE-APP: a switch while running, SKIN to LIVE at 1 s and back at 2.5 s (each animal in
     // view cross-fades over the levels' fade), 4 s, the crop and the whole frame.
-    if by_style {
+    if by_style && do_films {
         fresh(&mut sink, &mut herd, FineDetail::Normal, FineAnimalDraw::Skin)?;
         let mut last = None;
         let crop_path = run.out.join("parts").join("switch.mkv");
@@ -2253,17 +2414,19 @@ fn app_main(argv: &[String]) -> Result<()> {
         let mut checks = AppChecks::default();
         let mut prev: Option<Vec<u8>> = None;
         let n = if smoke { 6 } else { 4 * FPS };
-        // The slowest frame's wall time (the first switch to LIVE builds it) and when.
-        let mut slowest = (0.0f64, 0.0f64);
+        // Each frame's wall time (LIVE-WARM: the first switch to LIVE must not stall one).
+        let mut walls = FrameWalls::new("switch");
+        let mut built_at: Option<f64> = None;
         for f in 0..n {
             let t = f64::from(f) / f64::from(FPS);
             let s = if smoke { t * 10.0 } else { t };
             sink.set_fine_animal_draw(if (1.0..2.5).contains(&s) { FineAnimalDraw::Live } else { FineAnimalDraw::Skin });
             let wall = Instant::now();
+            let before = last;
             let fr = app_frame(&mut sink, &mut herd, &mut last, film0, t, &view, size)?;
-            let ms = wall.elapsed().as_secs_f64() * 1e3;
-            if ms > slowest.0 {
-                slowest = (ms, t);
+            walls.push(t, wall.elapsed().as_secs_f64() * 1e3, last != before, &fr);
+            if built_at.is_none() && sink.fine_live_stats().is_some() {
+                built_at = Some(t);
             }
             checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
             prev = Some(fr.rgba.clone());
@@ -2273,12 +2436,22 @@ fn app_main(argv: &[String]) -> Result<()> {
         a.finish()?;
         b.finish()?;
         let (line, ok) = checks.verdict(&herd);
+        // LIVE-WARM-2: like with like after each switch (tick frames against theirs, the frames
+        // between against theirs), the film's first frame left out.
+        let switches = if smoke { [0.1, 0.25] } else { [1.0, 2.5] };
+        let (stall, stall_ok) = walls.switch_verdict(&switches, 0.5);
+        let live = sink.fine_live_stats();
         run.note(format!(
-            "switch: slowest frame {:.1} ms wall at t {:.2} s; LIVE built in {:?} ms; checks: {line}",
-            slowest.0, slowest.1, sink.fine_live_stats().map(|l| (l.build_ms * 10.0).round() / 10.0)
+            "switch: within 0.5 s of each switch no frame over 2x its kind's median: {stall}; LIVE built at t {built_at:?} in {:?} ms {}; frame walls: {}; checks: {line}",
+            live.map(|l| (l.build_ms * 10.0).round() / 10.0),
+            if live.is_some_and(|l| l.off_frame) { "off the frame (a warm-up thread)" } else { "on the frame" },
+            walls.line()
         ));
         if !ok || (!smoke && checks.style_fading == 0) {
             failed.push(format!("switch: {line}"));
+        }
+        if !smoke && !stall_ok {
+            failed.push(format!("switch: {stall}"));
         }
         compose(&run.out.join("live-app-switch.mp4"), &[
             (crop_path, "SKIN, LIVE at 1 s, SKIN again at 2.5 s (each fades over 0.4 s), true pixels".to_string()),
@@ -2297,7 +2470,8 @@ fn app_main(argv: &[String]) -> Result<()> {
         "LIVE-APP one-pass timing: the app's free-camera frame (sink.free_frame, the app look) of the herd ({} frondgrazers, half walking, half grazing), \
          {APP_ACROSS} world voxels across, yaw {YAW}, pitch {PITCH}. GPU ms by pass, median of 9 after 150. animals+fine is the figure pass with the fine models in it; \
          live ms is LIVE's own compute submission (skin, bits, list, colour, faces), not in frame ms.\n\
-         size      | arm                  | frame ms | live ms | frame + live | vs 8 ms | primary | water | plants | animals+fine | fine over off | sky | bloom | fine instances | LIVE | SKIN faces | by level (0 finest) | bone rows | LIVE vertices | alloc MiB\n",
+         wall ms is the median wall of the timed frames on the calling thread (submit, wait, read-back); fine cpu ms the fine pass's prepare inside it (LIVE-WARM-2).\n\
+         size      | arm                  | wall ms | fine cpu ms | frame ms | live ms | frame + live | vs 8 ms | primary | water | plants | animals+fine | fine over off | sky | bloom | fine instances | LIVE | SKIN faces | by level (0 finest) | bone rows | LIVE vertices | alloc MiB\n",
         herd.ids.len()
     );
     type TimingArm = (&'static str, bool, FineDetail, FineAnimalDraw, bool);
@@ -2316,7 +2490,7 @@ fn app_main(argv: &[String]) -> Result<()> {
             ("fine, six vertices", true, FineDetail::Fine, FineAnimalDraw::Skin, false),
         ]
     };
-    for sz in sizes {
+    for sz in sizes.into_iter().filter(|_| do_timing) {
         let view = cam(sz).view(sz);
         let mut off_fig = f64::NAN;
         for &(label, on, detail, draw, indexed) in &timing_arms {
@@ -2328,6 +2502,7 @@ fn app_main(argv: &[String]) -> Result<()> {
             let clock = Instant::now();
             let mut all = Vec::new();
             let mut live_ms = Vec::new();
+            let (mut walls_ms, mut fine_ms) = (Vec::new(), Vec::new());
             let mut began = None;
             // Through the first 2.5 s of the script (past the level fades), then the timed frames.
             let warm = if smoke { 3 } else { 150 };
@@ -2338,6 +2513,10 @@ fn app_main(argv: &[String]) -> Result<()> {
                     began = Some(unix_s());
                 }
                 let fr = app_frame(&mut sink, &mut herd, &mut last, clock, t, &view, sz)?;
+                if f >= warm {
+                    walls_ms.push(fr.wall_ms);
+                    fine_ms.push(fr.cpu.fine.map_or(0.0, |c| c.prepare_ms));
+                }
                 if let (true, Some(t)) = (f >= warm, fr.times) {
                     all.push(t);
                     if let Some(lt) = sink.fine_live_stats().filter(|_| on && draw == FineAnimalDraw::Live).and_then(|l| l.times) {
@@ -2357,20 +2536,25 @@ fn app_main(argv: &[String]) -> Result<()> {
             let lv = sink.fine_live_stats().filter(|_| on && draw == FineAnimalDraw::Live).map_or(0, |l| l.vertices);
             let (alloc, _, _) = vram(&sink);
             table.push_str(&format!(
-                "{:9} | {label:20} | {:8.2} | {:7.2} | {:12.2} | {:+7.2} | {:7.2} | {:5.2} | {:6.2} | {:12.2} | {:13.2} | {:3.2} | {:5.2} | {:14} | {:4} | {:10} | {:?} | {:9} | {:13} | {:9.0}\n",
-                format!("{}x{}", sz.0, sz.1), t.frame(), live, t.frame() + live, t.frame() + live - 8.0, t.primary, t.water, t.plants, t.figures, t.figures - off_fig,
+                "{:9} | {label:20} | {:7.2} | {:11.2} | {:8.2} | {:7.2} | {:12.2} | {:+7.2} | {:7.2} | {:5.2} | {:6.2} | {:12.2} | {:13.2} | {:3.2} | {:5.2} | {:14} | {:4} | {:10} | {:?} | {:9} | {:13} | {:9.0}\n",
+                format!("{}x{}", sz.0, sz.1), median(walls_ms), median(fine_ms), t.frame(), live, t.frame() + live, t.frame() + live - 8.0, t.primary, t.water, t.plants, t.figures, t.figures - off_fig,
                 t.atmos, t.bloom, st.instances, st.live, st.faces, st.per_level, st.bones, lv, alloc as f64 / 1048576.0
             ));
         }
     }
     sink.set_fine_indexed(true);
-    run.note(table.clone());
-    std::fs::write(run.out.join("cost.txt"), &table)?;
-    std::fs::write(run.out.join("rows.csv"), &csv)?;
+    if do_timing {
+        run.note(table.clone());
+        std::fs::write(run.out.join("cost.txt"), &table)?;
+        std::fs::write(run.out.join("rows.csv"), &csv)?;
+    }
     run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
-    std::fs::write(run.out.join("log.txt"), &run.log)?;
+    std::fs::write(run.out.join(if do_films { "log.txt" } else { "timing-log.txt" }), &run.log)?;
     ensure!(failed.is_empty(), "the film's checks failed: {}", failed.join("; "));
-    std::fs::write(run.out.join("DONE"), "app film and timing written\n")?;
+    match only.as_deref() {
+        Some("films") => std::fs::write(run.out.join("FILMS-DONE"), "app films and switch written\n")?,
+        _ => std::fs::write(run.out.join("DONE"), "app film and timing written\n")?,
+    }
     Ok(())
 }
 

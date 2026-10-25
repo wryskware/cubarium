@@ -537,6 +537,14 @@ pub enum FineStyle {
     Live,
 }
 
+/// **The style a rig instance heads for** (LIVE-WARM): the one asked for, except that LIVE is
+/// only asked once it can draw (`live_ready`: its pipelines compile off the frame path). Until
+/// then a switch to LIVE keeps drawing SKIN and no fade starts; once it is ready the switch
+/// cross-fades as any other ([`StyleFade::update`]). A switch never waits on a frame.
+pub fn style_to_show(asked: FineStyle, live_ready: bool) -> FineStyle {
+    if live_ready { asked } else { FineStyle::Skin }
+}
+
 /// **One instance's style over time**, so a switch never pops: the style it shows and, while
 /// a switch cross-fades (over the levels' `fade_s`, on the frame clock, through the figure
 /// layers as a change of level does), the one it leaves. A switch waits for a level fade in
