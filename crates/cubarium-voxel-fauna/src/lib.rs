@@ -257,7 +257,7 @@ pub use predation::{
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
-    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
+    DROP_HOPS, DROP_LANDINGS, DropWay, WaterDrop, HEADING_SAMPLES, ComponentId, FoundingL0, RouteGraph, RouteMap, RouteTerrain, RouteWater, RouteRule, SightMap,
     route_wet::{Components as RouteComponents, Rewet as RouteRewet}, band_crown_layers, band_layers, crown_columns, crown_layer,
     crown_slab_m, eye_above_surface_m, eye_origin_m, foliage_stands_in_layers, layer_columns,
     mouth_columns_at, mouth_columns_from_face, mouth_crown_layers_at, ray_direction_deg,

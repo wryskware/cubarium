@@ -922,7 +922,7 @@ fn knob_rows() -> Vec<Row> {
         s("wood_meat.fell_s", "s", nonneg, "COLONY P1: work at the stump before a stand is felled"),
         s("wood_meat.wood_load", "org-units", pos, "COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this"),
         s("wood_meat.meat_s_per_org", "s per org-unit", nonneg, "FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes"),
-        s("wood_meat.scavenge_radius_m", "m", nonneg, "COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never)"),
+        s("wood_meat.scavenge_radius_m", "m", nonneg, "COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never, the default since 2026-10-24: meat comes from hunts)"),
         s("wood_meat.scavenge_period_s", "s", pos, "COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores"),
         s("wood_meat.strike_ask_m", "m", pos, "COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike"),
         s("wood_meat.chase_forward", "x cruise", pos, "COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows)"),

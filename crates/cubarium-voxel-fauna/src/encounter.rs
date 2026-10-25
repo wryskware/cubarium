@@ -63,25 +63,22 @@ pub fn surface_m(standing_y: u32, voxel_m: f64) -> f64 {
 pub fn standable_faces(view: &VoxelView<'_>, body: &Body, wade_depth_m: f64) -> Vec<Site> {
     let c = view.config;
     let room = body.headroom_voxels(c.voxel_m);
-    let mut out = Vec::new();
-    for y in 0..c.height {
-        for x in 0..c.width {
-            for z in 0..c.depth {
-                let xi = i64::from(x);
-                if !view.is_support(xi, y, z) {
-                    continue;
-                }
+    let mut by_y: Vec<Vec<Site>> = (0..c.height).map(|_| Vec::new()).collect();
+    for x in 0..c.width {
+        let xi = i64::from(x);
+        for z in 0..c.depth {
+            for y in view.supports_in_column(xi, z) {
                 if view.water_depth_m(xi, y, z) > wade_depth_m {
                     continue;
                 }
                 if !has_headroom(view, xi, y, z, room) {
                     continue;
                 }
-                out.push(Site { x, y, z });
+                by_y[y as usize].push(Site { x, y, z });
             }
         }
     }
-    out
+    by_y.into_iter().flatten().collect()
 }
 
 /// The mouth columns of one pose: [`crate::body::mouth_columns`], exposed.
@@ -1434,7 +1431,7 @@ impl RouteGraph {
     fn raw(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
         let mut l0 = crate::route_l0::SharedL0::new(view);
         let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, line_margin_m, wade);
-        let slot = l0.annotate(view, &[lin], 1)[0];
+        let slot = l0.annotate(view, &[lin], cubarium_voxel::default_threads())[0];
         RawGraph::from_l0(view, &l0, slot)
     }
 
@@ -2880,6 +2877,37 @@ impl RouteGraph {
     }
 }
 
+/// Shared terrain columns for founding graphs on one immutably borrowed world.
+/// Changing terrain or water requires dropping this cache and borrowing a new view.
+pub struct FoundingL0<'a> {
+    view: VoxelView<'a>,
+    l0: crate::route_l0::SharedL0,
+}
+
+impl<'a> FoundingL0<'a> {
+    pub fn new(view: &VoxelView<'a>) -> Self {
+        Self {
+            view: *view,
+            l0: crate::route_l0::SharedL0::new(view),
+        }
+    }
+
+    pub fn for_founder(
+        &mut self,
+        phys: &crate::FounderPhysiology,
+        margin_m: f64,
+    ) -> RouteGraph {
+        let view = &self.view;
+        if self.l0.lineages().len() >= crate::route_l0::MAX_LINEAGES {
+            return RouteGraph::for_founder(view, phys, margin_m);
+        }
+        let wade = phys.wade_depth_m(&phys.adult_body());
+        let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, margin_m, wade);
+        let slot = self.l0.annotate(view, &[lin], cubarium_voxel::default_threads())[0];
+        RouteGraph::from_raw(RawGraph::from_l0(view, &self.l0, slot))
+    }
+}
+
 /// The faces a lineage's founders may be placed on (fix 2,
 /// `design/handoffs/browser-stuck-in-crags-2026-10-01.md`): standable for its adult body,
 /// in the **largest** component of the graph below. A founder with its disc in a wall can
@@ -3053,6 +3081,113 @@ fn mouth_offsets(face: Site, cols: &[(i64, u32)]) -> Box<[(i32, i32)]> {
         .collect()
 }
 
+/// Classify the world's `x` columns and `z` rows by their probe offset sequences so
+/// [`mouth_columns_from_face`] is evaluated once per distinct `(x_class, z_class)` pair in
+/// first-seen face order. Every probe's `px` depends only on `(face.x, probe)` and its `pz`
+/// only on `(face.z, probe)`, so two faces in the same `(x_class, z_class)` have identical
+/// [`mouth_offsets`].
+fn mouth_patterns_for_faces(
+    view: &VoxelView<'_>,
+    faces: &[Site],
+    body: &Body,
+) -> (MouthPatterns, Vec<u32>) {
+    let c = view.config;
+    let v = c.voxel_m;
+    let width = i64::from(c.width);
+    let wrap = c.wrap();
+    let r = body.footprint_radius();
+    let reach = body.mouth_reach_m;
+    let axis = 2.0 * r + reach;
+    let axis_steps = ((axis / (0.5 * v)).ceil() as usize).max(1);
+    let side_steps = ((2.0 * r / (0.5 * v)).ceil() as usize).max(1);
+
+    // Preserve Pose::forward and mouth_columns_each arithmetic and probe order exactly.
+    let n_probes = HEADING_SAMPLES * ((axis_steps + 1) + (side_steps + 1));
+    let mut probes_x: Vec<(f64, f64)> = Vec::with_capacity(n_probes);
+    let mut probes_z: Vec<(f64, f64)> = Vec::with_capacity(n_probes);
+    for k in 0..HEADING_SAMPLES {
+        let heading = std::f64::consts::TAU * (k as f64) / (HEADING_SAMPLES as f64);
+        let (fx, fz) = (heading.sin(), heading.cos());
+        let (rx, rz) = (fz, -fx);
+        for si in 0..=axis_steps {
+            let d = axis * (si as f64) / (axis_steps as f64);
+            probes_x.push((d * fx, 0.0));
+            probes_z.push((d * fz, 0.0));
+        }
+        for ti in 0..=side_steps {
+            let d = -r + 2.0 * r * (ti as f64) / (side_steps as f64);
+            probes_x.push(((r + reach) * fx, d * rx));
+            probes_z.push(((r + reach) * fz, d * rz));
+        }
+    }
+
+    let floor_i64 = |q: f64| -> i64 {
+        let t = q as i64;
+        if (t as f64) > q { t - 1 } else { t }
+    };
+    let mut x_classes: FxHashMap<Box<[i32]>, usize> = FxHashMap::default();
+    let mut x_class: Vec<usize> = Vec::with_capacity(c.width as usize);
+    for x in 0..c.width {
+        let cx = i64::from(x);
+        let pose_x = (f64::from(x) + 0.5) * v;
+        let seq: Box<[i32]> = probes_x
+            .iter()
+            .map(|&(dfx, drx)| {
+                let px = floor_i64(((pose_x + dfx) + drx) / v);
+                let ex = crate::body::wrap_x(px, width);
+                i32::try_from(ex - cx).expect("a mouth column offset fits i32")
+            })
+            .collect();
+        let next_id = x_classes.len();
+        let id = *x_classes.entry(seq).or_insert(next_id);
+        x_class.push(id);
+    }
+
+    let mut z_classes: FxHashMap<Box<[i32]>, usize> = FxHashMap::default();
+    let mut z_class: Vec<usize> = Vec::with_capacity(c.depth as usize);
+    for z in 0..c.depth {
+        let cz = i64::from(z);
+        let pose_z = (f64::from(z) + 0.5) * v;
+        let seq: Box<[i32]> = probes_z
+            .iter()
+            .map(|&(dfz, drz)| {
+                let pz = floor_i64(((pose_z + dfz) + drz) / v);
+                match wrap.z(pz) {
+                    Some(ez) => i32::try_from(i64::from(ez) - cz).expect("a mouth column offset fits i32"),
+                    None => i32::MIN,
+                }
+            })
+            .collect();
+        let next_id = z_classes.len();
+        let id = *z_classes.entry(seq).or_insert(next_id);
+        z_class.push(id);
+    }
+
+    let num_z = z_classes.len();
+    let mut class_to_pattern: Vec<u32> = vec![u32::MAX; x_classes.len() * num_z];
+    let mut patterns = MouthPatterns { starts: vec![0], offsets: Vec::new() };
+    let mut global: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
+    let mut pattern_of: Vec<u32> = Vec::with_capacity(faces.len());
+    for f in faces {
+        let cid = x_class[f.x as usize] * num_z + z_class[f.z as usize];
+        let pid = match class_to_pattern[cid] {
+            u32::MAX => {
+                let pattern = mouth_offsets(*f, &mouth_columns_from_face(view, *f, body));
+                let pid = *global.entry(pattern).or_insert_with_key(|p| {
+                    patterns.offsets.extend_from_slice(p);
+                    patterns.starts.push(u32::try_from(patterns.offsets.len()).expect("mouth patterns fit u32"));
+                    (patterns.starts.len() - 2) as u32
+                });
+                class_to_pattern[cid] = pid;
+                pid
+            }
+            pid => pid,
+        };
+        pattern_of.push(pid);
+    }
+    (patterns, pattern_of)
+}
+
 impl RouteMap {
     /// The route map of a founder lineage's **adult** body: its wade depth (a fraction of
     /// its height), its step up and down, and — for a climber — the walls it goes up and
@@ -3073,6 +3208,19 @@ impl RouteMap {
         )
     }
 
+    /// [`RouteMap::for_founder`] with caller-supplied face components (such as a
+    /// [`RouteGraph`]'s components in `habitat::route_map_on_graph`), skipping
+    /// [`route_components`] when the caller replaces `components` immediately.
+    pub fn for_founder_with_components(
+        view: &VoxelView<'_>,
+        phys: &crate::FounderPhysiology,
+        components_of: impl FnOnce(&[Site]) -> Vec<usize>,
+    ) -> RouteMap {
+        let body = phys.adult_body();
+        let wade_depth_m = phys.wade_depth_m(&body);
+        Self::build_with_components(view, body, wade_depth_m, false, components_of)
+    }
+
     /// DOOR-ROUTE: [`RouteMap::for_founder`] for lineage `founder` with physiology `phys`,
     /// passing doors when it does ([`crate::Founder::passes_doors`]).
     pub fn for_lineage(view: &VoxelView<'_>, founder: crate::Founder, phys: &crate::FounderPhysiology) -> RouteMap {
@@ -3091,62 +3239,28 @@ impl RouteMap {
 
     /// The route map of any body, wade depth and route rule.
     pub fn new(view: &VoxelView<'_>, body: Body, wade_depth_m: f64, rule: RouteRule) -> RouteMap {
+        let room = body.headroom_voxels(view.config.voxel_m);
+        Self::build_with_components(view, body, wade_depth_m, rule.passes_doors, |faces| {
+            route_components(view, faces, rule, room)
+        })
+    }
+
+    fn build_with_components(
+        view: &VoxelView<'_>,
+        body: Body,
+        wade_depth_m: f64,
+        passes_doors: bool,
+        components_of: impl FnOnce(&[Site]) -> Vec<usize>,
+    ) -> RouteMap {
         // DOOR-ROUTE: the rule's lineage reads solidity off its own passage view.
-        let open = crate::passage_view(view, rule.passes_doors);
+        let open = crate::passage_view(view, passes_doors);
         let view = &open;
         let c = view.config;
         let faces = standable_faces(view, &body, wade_depth_m);
-        let components = route_components(view, &faces, rule, body.headroom_voxels(c.voxel_m));
+        let components = components_of(&faces);
         let index: FxHashMap<Site, usize> =
             faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
-        // Every face's mouth columns are its own (the slow part on a wide world: 72
-        // headings per face), so they are found in face ranges side by side on the compute
-        // pool and come back in face order; the column index is then built serially in
-        // that order, exactly as one pass would.
-        //
-        // FOUND-PEAK: each job keeps only its distinct patterns (a face's columns as offsets
-        // from its own column) and each face's pattern number, so no per-face column list is
-        // ever held; the patterns are then merged in job order.
-        type Part = (Vec<Box<[(i32, i32)]>>, Vec<u32>);
-        let threads = cubarium_voxel::default_threads();
-        let jobs: Vec<crate::par::Job<'_, Part>> = crate::par::ranges(faces.len(), threads, 512)
-            .into_iter()
-            .map(|r| -> crate::par::Job<'_, Part> {
-                let (faces, body) = (&faces, &body);
-                Box::new(move || {
-                    let mut seen: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
-                    let mut distinct: Vec<Box<[(i32, i32)]>> = Vec::new();
-                    let ids = faces[r]
-                        .iter()
-                        .map(|f| {
-                            let pattern = mouth_offsets(*f, &mouth_columns_from_face(view, *f, body));
-                            *seen.entry(pattern).or_insert_with_key(|p| {
-                                distinct.push(p.clone());
-                                (distinct.len() - 1) as u32
-                            })
-                        })
-                        .collect();
-                    (distinct, ids)
-                })
-            })
-            .collect();
-        let mut patterns = MouthPatterns { starts: vec![0], offsets: Vec::new() };
-        let mut global: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
-        let mut pattern_of: Vec<u32> = Vec::with_capacity(faces.len());
-        for (distinct, ids) in crate::par::run(threads, jobs) {
-            let to_global: Vec<u32> = distinct
-                .into_iter()
-                .map(|p| {
-                    *global.entry(p).or_insert_with_key(|p| {
-                        patterns.offsets.extend_from_slice(p);
-                        patterns.starts.push(u32::try_from(patterns.offsets.len()).expect("mouth patterns fit u32"));
-                        (patterns.starts.len() - 2) as u32
-                    })
-                })
-                .collect();
-            pattern_of.extend(ids.into_iter().map(|k| to_global[k as usize]));
-        }
-        drop(global);
+        let (patterns, pattern_of) = mouth_patterns_for_faces(view, &faces, &body);
         // The column index: counted, then filled in face order, so every column's faces
         // come out ascending, as the per-column lists were pushed.
         let (width, depth) = (c.width, c.depth);
@@ -3558,6 +3672,128 @@ mod tests {
             2,
             "a two-voxel riser is not a step for a one-voxel climb"
         );
+    }
+
+    #[test]
+    fn mouth_pattern_classes_follow_body_scale_and_topology_inputs() {
+        // Rebuild the call-local classes for each changed key, checking the actual
+        // per-face mouth columns rather than a stored hash or a tuned world output.
+        for topology in [cubarium_voxel::Topology::Ring, cubarium_voxel::Topology::Torus] {
+            for voxel_m in [0.125, 0.3, 0.375] {
+                let world = World::empty(VoxelConfig {
+                    width: 7, height: 10, depth: 5, voxel_m, topology,
+                    ..VoxelConfig::default()
+                });
+                let view = world.view();
+                let mut body = crate::FounderPhysiology::frozen(Founder::Browser).adult_body();
+                let faces: Vec<_> = (0..7).flat_map(|x| (0..5).map(move |z| Site { x, y: 0, z })).collect();
+                for reach in [0.0, 0.17, 0.63] {
+                    body.mouth_reach_m = reach;
+                    let (patterns, ids) = mouth_patterns_for_faces(&view, &faces, &body);
+                    for (face, id) in faces.iter().zip(ids) {
+                        let got = patterns.get(id).to_vec();
+                        let expected = mouth_offsets(*face, &mouth_columns_from_face(&view, *face, &body));
+                        assert_eq!(got.as_slice(), expected.as_ref(), "{topology:?} {voxel_m} {reach} {face:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn route_map_class_dedup_matches_per_face_scan_and_shared_graph() {
+        for topology in [cubarium_voxel::Topology::Ring, cubarium_voxel::Topology::Torus] {
+            let mut world = World::empty(VoxelConfig {
+                width: 12,
+                height: 10,
+                depth: 9,
+                voxel_m: 0.25,
+                topology,
+                ..VoxelConfig::default()
+            });
+            for z in 0..9 {
+                for x in 0..12 {
+                    let h = 2 + ((x + z) % 2);
+                    for y in 1..=h {
+                        world.apply(WorldCommand::SetMaterial {
+                            x: i64::from(x),
+                            y,
+                            z,
+                            material: Material::Soil,
+                        });
+                    }
+                    if x == 4 && z == 4 {
+                        for y in 5..=6 {
+                            world.apply(WorldCommand::SetMaterial {
+                                x: i64::from(x),
+                                y,
+                                z,
+                                material: Material::Rock,
+                            });
+                        }
+                    }
+                }
+            }
+            let view = world.view();
+            let mut l0 = FoundingL0::new(&view);
+            for founder in [Founder::Browser, Founder::Loftstrider, Founder::Blind, Founder::Capgnawer] {
+                let phys = crate::FounderPhysiology::frozen(founder);
+                let body = phys.adult_body();
+                let wade = phys.wade_depth_m(&body);
+                let room = body.headroom_voxels(view.config.voxel_m);
+                let direct_faces: Vec<Site> = (0..view.config.height)
+                    .flat_map(|y| {
+                        let v = &view;
+                        (0..v.config.width).flat_map(move |x| {
+                            (0..v.config.depth).filter_map(move |z| {
+                                let xi = i64::from(x);
+                                (v.is_support(xi, y, z)
+                                    && v.water_depth_m(xi, y, z) <= wade
+                                    && has_headroom(v, xi, y, z, room))
+                                .then_some(Site { x, y, z })
+                            })
+                        })
+                    })
+                    .collect();
+                assert_eq!(standable_faces(&view, &body, wade), direct_faces);
+                let map = RouteMap::for_founder(&view, &phys);
+                let mut ref_patterns: std::collections::HashMap<Box<[(i32, i32)]>, u32> =
+                    std::collections::HashMap::new();
+                let mut ref_starts = vec![0u32];
+                let mut ref_offsets = Vec::new();
+                let mut ref_pattern_of = Vec::with_capacity(map.faces.len());
+                for f in &map.faces {
+                    let pat = mouth_offsets(*f, &mouth_columns_from_face(&view, *f, &body));
+                    let id = *ref_patterns.entry(pat).or_insert_with_key(|pat| {
+                        ref_offsets.extend_from_slice(pat);
+                        ref_starts.push(u32::try_from(ref_offsets.len()).expect("offset count fits in u32"));
+                        (ref_starts.len() - 2) as u32
+                    });
+                    ref_pattern_of.push(id);
+                }
+                assert_eq!(map.pattern_of, ref_pattern_of, "{founder:?} on {topology:?}");
+                assert_eq!(map.patterns.starts, ref_starts, "{founder:?} on {topology:?}");
+                assert_eq!(map.patterns.offsets, ref_offsets, "{founder:?} on {topology:?}");
+
+                let graph_shared = l0.for_founder(&phys, 0.05);
+                let graph_direct = RouteGraph::for_founder(&view, &phys, 0.05);
+                assert_eq!(graph_shared.faces, graph_direct.faces);
+                for (i, site) in graph_shared.faces.iter().enumerate() {
+                    assert_eq!(graph_shared.component_of(*site), graph_direct.component_of(*site));
+                    assert_eq!(
+                        graph_shared.neighbours(i).collect::<Vec<_>>(),
+                        graph_direct.neighbours(i).collect::<Vec<_>>()
+                    );
+                }
+                let custom: Vec<usize> = (0..map.faces.len()).map(|i| i ^ 3).collect();
+                let with_comp = RouteMap::for_founder_with_components(&view, &phys, |_| custom.clone());
+                assert_eq!(with_comp.faces, map.faces);
+                assert_eq!(with_comp.pattern_of, map.pattern_of);
+                assert_eq!(with_comp.starts, map.starts);
+                assert_eq!(with_comp.covering, map.covering);
+                assert_eq!(with_comp.components, custom);
+            }
+        }
     }
 }
 

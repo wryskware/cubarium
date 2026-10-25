@@ -218,6 +218,14 @@ end to end with no core edit.
   remote run gets the staged copy's path; a `.toml`'s relative include/path references come
   along; local hosts use the files in place. `gpu = true` (also on cargo-test) takes the GPU slot
   (GPU, under Placement).
+  Optional `prebuild = [argv...]` with an explicit `gpu` lane plans a CPU-only
+  `<task>-prebuild` followed by the ordinary GPU task. Both use the declared
+  threads/memory and the same cwd on the same host; separate units, logs and
+  result files reuse cancellation, pause, retries, timeouts and restart recovery.
+  The gap between phases holds no resources. GPU budget/guards apply only to
+  the second phase. `timeout_h` is per phase; `{out}` is phase-specific, so shared
+  build products belong in cwd or `{job}`. Usage and examples:
+  `scripts/lab/README.md` (Build before reserving the GPU).
 - **build**: `cargo build` of one target at one commit, cached as `binary:<commit>:<arch>:<target>`.
   It runs `labkit/snaprun.py` as a task. Other arches build natively on their host from a
   `source:<commit>` archive (EC2; untested against AWS).
@@ -414,7 +422,8 @@ tests: `tests/test_pause_gpu.py`.
 
 - **Slot.** `gpu = true` on a task needs a free GPU slot (`gpus` in a host's inventory; default
   1 on a local host, 0 elsewhere). A running, frozen or paused GPU task holds its slot, so GPU
-  tasks never share a GPU. A task kept off every host only by a taken GPU waits as `waiting for
+  tasks remain exclusive unless sharing is enabled (see `scripts/lab/README.md`).
+  A task kept off every host only by a taken GPU waits as `waiting for
   the GPU on HOST` and reserves no CPU threads.
 - **Lane.** A GPU task of at most `[lab] gpu_lane_max_threads` (8) threads that fits a host now
   is not held back by that host's reservations when every reservation it would otherwise have

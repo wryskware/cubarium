@@ -275,3 +275,188 @@ fn water_in_the_upper_word_still_exchanges_and_conserves() {
         "water was not conserved"
     );
 }
+
+#[test]
+fn a_reused_pipe_scratch_moves_the_water_a_fresh_one_does() {
+    use cubarium_rules::water::Grid;
+    use cubarium_rules::water::host::{Exec, pool};
+    use cubarium_rules::water::pipes::{PipeParams, PipeScratch, Surface, step};
+
+    // PIPES-SCAN: only active columns write their surface, available depth and floor material in
+    // `pipes::scan`, and `faces`/`limit` store only when a value changes. Verify both directly on
+    // `pipes::step` (reused `PipeScratch` vs `PipeScratch::default()` each substep) and through
+    // `World` (`water::exchange` keeping `ExchangeScratch` vs cloning a fresh scratch each
+    // substep) across rock and soil floors while columns wet and dry at heights 128 and 256.
+    let p = PipeParams {
+        voxel_m: 0.125,
+        manning: [0.03, 0.05],
+        retain: [0.008, 0.024],
+        cfl: 0.5,
+        max_steps: 8,
+        theta: 0.9,
+        froude_max: 1.0,
+        damping: 0.25,
+        damping_depth: 0.25,
+        deadband: 1e-9,
+        hold: 0.004,
+        q_stop: 1e-7,
+        still_head: 2e-4,
+        still_speed: 5e-4,
+        still_wake: 2.0,
+    };
+    let shared = pool(4);
+    for height in [128usize, 256] {
+        let grid = Grid {
+            width: 16,
+            depth: 4,
+            height,
+            wrap_z: false,
+        };
+        let (plane, words) = (grid.plane(), grid.mask_words());
+        let base = height - 40;
+        let mut sky = vec![0u32; plane];
+        let mut soil = vec![0u128; plane * words];
+        for c in 0..plane {
+            let x = c % grid.width;
+            // A deep pool at x = 0..2 (floor `base`), a dry sill at x = 2..4 (floor `base + 1`)
+            // that the pool overtops and then drains off into a lower basin (x = 4..15, floor
+            // `base - 2`), and a ceiling-blocked column at x = 15 (`sky == height`).
+            let b = if x == grid.width - 1 {
+                height as u32
+            } else if x < 2 {
+                base as u32
+            } else if x < 4 {
+                (base + 1) as u32
+            } else {
+                (base - 2) as u32
+            };
+            sky[c] = b;
+            if b > 0 && (b as usize) <= height && (x + c / grid.width) % 2 == 1 {
+                let y = b as usize - 1;
+                soil[c * words + y / 128] |= 1u128 << (y % 128);
+            }
+        }
+        let init = || {
+            let mut free = vec![0.0f64; grid.cells()];
+            let mut wet = vec![0u128; plane * words];
+            for z in 0..grid.depth {
+                for (x, depth_cells) in [(0usize, 3.6f64), (1, 3.2)] {
+                    let c = z * grid.width + x;
+                    let mut left = depth_cells;
+                    let mut y = sky[c] as usize;
+                    while left > 0.0 && y < height {
+                        let f = left.min(1.0);
+                        free[y * plane + c] = f;
+                        wet[c * words + y / 128] |= 1u128 << (y % 128);
+                        left -= f;
+                        y += 1;
+                    }
+                }
+            }
+            (free, wet, vec![0.0f64; plane], vec![0.0f64; plane])
+        };
+        for exec in [Exec::serial(), Exec::on(&shared)] {
+            let (mut free_a, mut wet_a, mut qx_a, mut qz_a) = init();
+            let (mut free_b, mut wet_b, mut qx_b, mut qz_b) = init();
+            let mut kept = PipeScratch::default();
+            let (mut speed_a, mut speed_b) = (0.0, 0.0);
+            let (mut sill_wet, mut sill_row_dried) = (false, false);
+            let sill_col = 2;
+            let sill_floor = sky[sill_col] as usize;
+            let sill_upper = sill_floor + 1;
+            let ( mut upper_wet, mut top_dried) = (false, false);
+            let top_col = 0;
+            let top_y = sky[top_col] as usize + 3;
+            for s in 0..240 {
+                let rep_a = step(
+                    &exec,
+                    Surface {
+                        grid,
+                        free: &mut free_a,
+                        wet: &mut wet_a,
+                        soil: &soil,
+                        sky: &sky,
+                        qx: &mut qx_a,
+                        qz: &mut qz_a,
+                    },
+                    &mut kept,
+                    &p,
+                    0.025,
+                    speed_a,
+                    None,
+                );
+                speed_a = rep_a.speed;
+                let rep_b = step(
+                    &exec,
+                    Surface {
+                        grid,
+                        free: &mut free_b,
+                        wet: &mut wet_b,
+                        soil: &soil,
+                        sky: &sky,
+                        qx: &mut qx_b,
+                        qz: &mut qz_b,
+                    },
+                    &mut PipeScratch::default(),
+                    &p,
+                    0.025,
+                    speed_b,
+                    None,
+                );
+                speed_b = rep_b.speed;
+                assert_eq!(rep_a.wet, rep_b.wet, "substep {s}: wet delta");
+                assert_eq!(rep_a.steps, rep_b.steps, "substep {s}: steps");
+                assert_eq!(rep_a.speed.to_bits(), rep_b.speed.to_bits(), "substep {s}: speed");
+                assert_eq!(rep_a.moved.to_bits(), rep_b.moved.to_bits(), "substep {s}: moved");
+                assert_eq!(wet_a, wet_b, "substep {s}: wet masks");
+                for (i, (&fa, &fb)) in free_a.iter().zip(&free_b).enumerate() {
+                    assert_eq!(fa.to_bits(), fb.to_bits(), "substep {s}: cell {i} free");
+                }
+                for (c, ((&xa, &xb), (&za, &zb))) in
+                    qx_a.iter().zip(&qx_b).zip(qz_a.iter().zip(&qz_b)).enumerate()
+                {
+                    assert_eq!(xa.to_bits(), xb.to_bits(), "substep {s}: col {c} qx");
+                    assert_eq!(za.to_bits(), zb.to_bits(), "substep {s}: col {c} qz");
+                }
+                sill_wet |= free_a[sill_floor * plane + sill_col] > 0.1;
+                let up = free_a[sill_upper * plane + sill_col] > 0.0;
+                upper_wet |= up;
+                sill_row_dried |= upper_wet && !up;
+                top_dried |= free_a[top_y * plane + top_col] == 0.0;
+            }
+            assert!(
+                sill_wet && sill_row_dried && top_dried,
+                "sill wave did not wet and dry ({sill_wet}, {sill_row_dried}, {top_dried})"
+            );
+        }
+    }
+
+    // Also through `World` (where `clone()` drops `ExchangeScratch`, including `PipeScratch`):
+    for height in [128, 256] {
+        for threads in [1, 4] {
+            let mut a = spill_world(height);
+            for z in 0..4 {
+                for x in [2, 4, 6, 8] {
+                    a.apply(Command::SetMaterial {
+                        x,
+                        y: 0,
+                        z,
+                        material: Material::Soil,
+                    });
+                }
+            }
+            let mut b = a.clone();
+            for s in 0..200 {
+                water::fall(&mut a, threads);
+                water::exchange(&mut a, threads);
+                b = b.clone();
+                water::fall(&mut b, threads);
+                water::exchange(&mut b, threads);
+                assert!(
+                    fills(&a) == fills(&b),
+                    "height {height} threads {threads} substep {s}: reused PipeScratch differed"
+                );
+            }
+        }
+    }
+}

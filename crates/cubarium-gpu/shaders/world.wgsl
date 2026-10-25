@@ -167,8 +167,9 @@ struct VoxelScene {
 // cell under it (the fan from the open cell's foot), 255 for open sky. Keyed on the
 // terrain and computed off the loop thread.
 @group(0) @binding(7) var skyTex: texture_3d<u32>;
-// Lit tier only. The model's canopy per column: texels (x, 2z) and (x, 2z+1) hold four
-// (cell, cumulative transmission) steps, highest cell first; a cell of 0 ends the list.
+// Lit tier only. The model's canopy per column: RGBA16Uint texels (x, 2z) and (x, 2z+1)
+// hold four 16-bit (cell, cumulative transmission) steps, highest cell first; a cell of
+// 0 ends the list.
 @group(0) @binding(8) var canopyTex: texture_2d<u32>;
 // Lit tier only. The local light of the frame's emitters, one texel per 4x4x4 voxels
 // (`GLOW_CELL`), in units of full ambient light: built on the CPU from the emitter list,

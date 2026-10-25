@@ -151,7 +151,29 @@ impl Columns {
     /// faces a door-passing lineage stands on too ([`faces_in_column`]).
     pub(crate) fn of_terrain(view: &VoxelView<'_>) -> Columns {
         let open = view.may_hold_doors().then(|| view.doors_open());
-        Columns::build(view.config.wrap(), |x, z| faces_in_column(view, open.as_ref(), x, z))
+        let wrap = view.config.wrap();
+        let (width, depth) = (wrap.width, wrap.depth);
+        let (nx, nz) = (width.div_ceil(CHUNK), depth.div_ceil(CHUNK));
+        assert!(CHUNK * CHUNK <= u32::from(u16::MAX), "a chunk's columns fit a u16");
+        let n = (nx * nz) as usize;
+        let threads = cubarium_voxel::default_threads();
+        let chunks = {
+            let open = open.as_ref();
+            let jobs: Vec<crate::par::Job<'_, Arc<ChunkCols>>> = (0..n)
+                .map(|k| -> crate::par::Job<'_, Arc<ChunkCols>> {
+                    let (cx, cz) = (k as u32 % nx, k as u32 / nx);
+                    Box::new(move || {
+                        Arc::new(ChunkCols::build(width, depth, cx, cz, &mut |x, z| {
+                            faces_in_column(view, open, x, z)
+                        }))
+                    })
+                })
+                .collect();
+            crate::par::run(threads, jobs)
+        };
+        let mut cols = Columns { width, depth, wrap_z: wrap.wrap_z, nx, chunks, base: Vec::new() };
+        cols.rebase();
+        cols
     }
 
     /// The table of `faces` (any order, no repeats) on a ring `width` round and `depth` deep

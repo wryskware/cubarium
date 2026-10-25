@@ -801,6 +801,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        self.prepare_fine(size)?;
         let (core, _) = self.core.as_mut().unwrap();
         // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
         core.cap_plant_supersample(flight.fit.plant_cap());

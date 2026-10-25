@@ -2,20 +2,21 @@
 # Nightly sweep of the build drive's cargo targets: the backstop behind
 # scripts/remove-worktree.sh, which deletes a removed tree's target at once.
 #
-#   scripts/host/sweep-build-cache.sh [--dry-run] [--install]
+#   scripts/host/sweep-build-cache.sh [--dry-run] [--if-full] [--install]
 #
 # For every /build/targets/<project>/<name> (WRYSK_BUILD_ROOT replaces /build for tests):
 #   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole target, by
 #     `btrfs subvolume delete` when it is a subvolume (rm -rf at low IO priority when it is
 #     not, or when the mount lacks user_subvol_rm_allowed), one at a time;
-#   - its tree is alive: delete incremental sessions older than 7 days, and artifact units
-#     (deps/, examples/, build/, .fingerprint/ entries sharing one -<hash>) none of whose files
-#     changed in 14 days. The mount is noatime, so mtime is the signal: a dependency compiled
-#     long ago and still in use goes too, and rebuilds once;
+#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (4) workspace-owned hashes per
+#     profile/name, independently for artifacts and incremental dirs. Also remove owned
+#     incremental units older than SWEEP_INCR_DAYS (7) and owned artifact units unchanged in
+#     SWEEP_UNIT_DAYS (14). External libraries are never pruned. Ownership and whole-unit
+#     removal are shared with snaprun in scripts/lab/labkit/build_cache.py;
 #   - a cargo/rustc process in the tree or a binary running out of the target: skip it;
 #   - no marker, or the tree's target points elsewhere: leave it and say so.
 # labd's build slots (<root>/labd/slots/<k>/target; LABD_SLOTS names another slots dir) are live
-# targets too and get the same 7/14-day rules, under the slot's lease: the sweep takes
+# targets too and get the same retention/age rules, under the slot's lease: the sweep takes
 # <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
 # never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
 #
@@ -48,27 +49,38 @@
 #   SWEEP_BUSY_POLL=60       seconds between checks while waiting
 #   SWEEP_CLEANER_TIMEOUT=900  seconds `btrfs subvolume sync` may wait for the cleaner (root only)
 #   SWEEP_DELETE_GAP=180     seconds between subvolume deletes when that sync is not permitted
+# A drive at least SWEEP_FULL_PCT (85) percent used puts the run in pressed mode: in labd's build
+# slots (where the space piles up: their targets are not snapshots, so a delete frees it) both ages
+# drop to SWEEP_PRESSED_DAYS (2); worktree targets keep the normal ages (they are snapshots of
+# main's, so deleting shared units would free little and force rebuilds). Running builds no longer
+# defer a pressed run (SWEEP_DEFER_ON_BUILDS=0 unless set; IO pressure still does, and a tree with
+# cargo in it or a leased slot is still skipped).
+# --if-full exits at once unless the drive is that full: the hourly build-cache-sweep-full.timer
+# runs it, so a busy day cannot fill the drive between nightly runs (Wrysk 2026-10-24, at 94%).
 # Every deferral is logged. Runs at idle CPU and lowest best-effort IO priority inside
 # background-build.slice, and logs to stdout and
 # ${XDG_STATE_HOME:-~/.local/state}/build-sweep.log.
 #
-# --install writes build-cache-sweep.service and .timer (nightly, 04:00) into the systemd user
-# directory and reloads it. It does not enable the timer:
-#   systemctl --user enable --now build-cache-sweep.timer
+# --install writes build-cache-sweep.{service,timer} (nightly, 04:00) and build-cache-sweep-full.{service,timer}
+# (hourly, --if-full) into the systemd user
+# directory and reloads it. It does not enable the timers:
+#   systemctl --user enable --now build-cache-sweep.timer build-cache-sweep-full.timer
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=build-lib.sh
 source "$here/build-lib.sh"
 
-usage() { sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,66p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 dry=0
 install=0
+if_full=0
 for arg in "$@"; do
     case $arg in
         --dry-run) dry=1 ;;
         --install) install=1 ;;
+        --if-full) if_full=1 ;;
         -h|--help) usage 0 ;;
         *) printf 'unknown argument %s\n' "$arg" >&2; usage ;;
     esac
@@ -79,8 +91,10 @@ if ((install)); then
     mkdir -p "$units"
     sed "s|@SWEEP@|$here/sweep-build-cache.sh|" "$here/build-cache-sweep.service" > "$units/build-cache-sweep.service"
     cp -- "$here/build-cache-sweep.timer" "$units/build-cache-sweep.timer"
+    sed "s|@SWEEP@|$here/sweep-build-cache.sh|" "$here/build-cache-sweep-full.service" > "$units/build-cache-sweep-full.service"
+    cp -- "$here/build-cache-sweep-full.timer" "$units/build-cache-sweep-full.timer"
     systemctl --user daemon-reload 2>/dev/null || true
-    printf 'installed %s/build-cache-sweep.{service,timer}; enable with: systemctl --user enable --now build-cache-sweep.timer\n' "$units"
+    printf 'installed %s/build-cache-sweep{,-full}.{service,timer}; enable with: systemctl --user enable --now build-cache-sweep.timer build-cache-sweep-full.timer\n' "$units"
     exit 0
 fi
 
@@ -95,6 +109,11 @@ if [[ -z ${WRYSK_SWEEP_IDLE:-} ]]; then
 fi
 
 root=$(build_root) || { printf 'sweep: /build is not a mounted btrfs; nothing to do\n'; exit 0; }
+full_pct=${SWEEP_FULL_PCT:-85}
+used_pct=$(df --output=pcent "$root" | tail -1 | tr -dc '0-9')
+if ((if_full && used_pct < full_pct)); then
+    exit 0
+fi
 state=${XDG_STATE_HOME:-$HOME/.local/state}
 mkdir -p "$state"
 log=$state/build-sweep.log
@@ -122,6 +141,18 @@ remove() {
 max_deletes=${SWEEP_MAX_DELETES:-20}
 io_full_max=${SWEEP_IO_FULL_MAX:-20}
 defer_on_builds=${SWEEP_DEFER_ON_BUILDS:-1}
+incr_days=${SWEEP_INCR_DAYS:-7}
+unit_days=${SWEEP_UNIT_DAYS:-14}
+pressed_days=${SWEEP_PRESSED_DAYS:-2}
+pressed=0
+slot_incr_days=$incr_days
+slot_unit_days=$unit_days
+if ((used_pct >= full_pct)); then
+    pressed=1
+    ((pressed_days < slot_incr_days)) && slot_incr_days=$pressed_days
+    ((pressed_days < slot_unit_days)) && slot_unit_days=$pressed_days
+    [[ -n ${SWEEP_DEFER_ON_BUILDS:-} ]] || defer_on_builds=0
+fi
 busy_budget=${SWEEP_BUSY_WAIT:-1800}
 busy_poll=${SWEEP_BUSY_POLL:-60}
 cleaner_timeout=${SWEEP_CLEANER_TIMEOUT:-900}
@@ -161,37 +192,15 @@ calm_enough() {
     return 0
 }
 
-# stale_units <profile dir> <cutoff epoch>: print artifact entries whose whole unit is older
-# than the cutoff. An entry is a direct child of deps/, examples/, build/ or .fingerprint/; a
-# unit is every entry carrying the same 16-hex -<hash>; an entry without one stands alone.
-stale_units() {
-    local profile=$1 cutoff=$2 subs=() sub
-    for sub in deps examples build .fingerprint; do
-        [[ -d $profile/$sub ]] && subs+=("$profile/$sub")
-    done
-    ((${#subs[@]})) || return 0
-    find "${subs[@]}" -mindepth 1 \( -type f -o -type l \) -printf '%T@\t%p\n' 2>/dev/null \
-        | awk -F'\t' -v base="$profile/" -v cutoff="$cutoff" '
-            {
-                rel = substr($2, length(base) + 1)
-                n = split(rel, part, "/")
-                entry = part[1] "/" part[2]
-                name = part[2]
-                key = entry
-                if (match(name, /-[0-9a-f]{16}([.]|$)/)) key = substr(name, RSTART + 1, 16)
-                unit[entry] = key
-                if ($1 > newest[key]) newest[key] = $1
-            }
-            END { for (e in unit) if (newest[unit[e]] < cutoff) print base e }' \
-        | sort
-    # Entries that are empty directories (no files to date them) are left alone.
-}
-
 now=$(date +%s)
-cutoff_artifacts=$((now - 14 * 86400))
+cutoff_artifacts=$((now - unit_days * 86400))
+cutoff_slot_artifacts=$((now - slot_unit_days * 86400))
 snapshot_procs
 total=0
 say "$mode of $root/targets"
+if ((pressed)); then
+    say "pressed: the drive is ${used_pct}% used (>= ${full_pct}%): in build slots, incremental older than ${slot_incr_days} d and units unchanged in ${slot_unit_days} d; builds do not defer (SWEEP_DEFER_ON_BUILDS=${defer_on_builds})"
+fi
 
 deletes_done=0
 deferred=()
@@ -425,22 +434,24 @@ for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
             continue
         fi
     fi
-    freed=0
-    while IFS= read -r -d '' fingerprint; do
-        profile=$(dirname "$fingerprint")
-        doomed=()
-        if [[ -d $profile/incremental ]]; then
-            mapfile -t doomed < <(find "$profile/incremental" -mindepth 2 -maxdepth 2 -mtime +7 2>/dev/null)
+    if [[ -n $slot ]]; then
+        dir_incr_days=$slot_incr_days dir_cutoff=$cutoff_slot_artifacts
+    else
+        dir_incr_days=$incr_days dir_cutoff=$cutoff_artifacts
+    fi
+    prune_args=("$dir" --repo "$owner" --artifact-cutoff "$dir_cutoff"
+                --incremental-cutoff "$((now - dir_incr_days * 86400))")
+    ((dry)) && prune_args+=(--dry-run)
+    if result=$(python3 "$here/../lab/labkit/build_cache.py" "${prune_args[@]}"); then
+        read -r count freed < <(python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["units"], r["bytes"])' <<< "$result")
+        say "  owned units: $deleted $count units, $freed bytes ($(human "$freed"))"
+        if ((dry)); then
+            python3 -c 'import json,sys; print("".join("  would delete " + p + "\n" for p in json.load(sys.stdin)["paths"]), end="")' <<< "$result"
         fi
-        mapfile -t -O "${#doomed[@]}" doomed < <(stale_units "$profile" "$cutoff_artifacts")
-        ((${#doomed[@]})) || continue
-        bytes=$(sum_bytes "${doomed[@]}")
-        remove "${doomed[@]}"
-        freed=$((freed + bytes))
-        say "  ${profile#"$dir"/}: ${#doomed[@]} entries, $(human "$bytes")"
-    done < <(find "$dir" -mindepth 2 -maxdepth 3 -type d -name .fingerprint -print0)
-    # Emptied incremental crate directories.
-    ((dry)) || find "$dir" -mindepth 3 -maxdepth 4 -path '*/incremental/*' -type d -empty -delete 2>/dev/null || true
+    else
+        freed=0
+        say "left live units alone (ownership/prune failed): $dir"
+    fi
     if [[ -n $lease ]]; then
         exec {lease}>&-
     fi

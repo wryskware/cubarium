@@ -51,7 +51,17 @@ def quick_limit_reason(task, elapsed_s):
     return (f"{QUICK_LIMIT}: ran {elapsed_s / 60:.1f} min against a {task.timeout_h * 60:g} min cap "
             f"([lab] quick_timeout_min or the task's timeout_h); this was not a quick task, "
             f"resubmit it without quick")
-TOOLS = ("taskwrap.py", "snaprun.py", "census_resume.py", "transfer.py")
+
+
+def running_phase_reason(task):
+    if task.meta.get("prebuild_for"):
+        return "prebuild phase: CPU only; no GPU reservation"
+    if task.meta.get("prebuild"):
+        return "GPU phase: running"
+    return None
+
+
+TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py")
 
 
 def parse_probe(text):
@@ -556,8 +566,9 @@ class Daemon:
             if task.name in names:
                 raise ValueError(f"duplicate task name {task.name}")
             # Every GPU task is flagged, whatever kind planned it (labkit/gpuguard.py); a job's
-            # explicit gpu = false opts all its tasks out.
-            if not task.gpu and job.spec.get("gpu") is not False:
+            # explicit gpu = false opts all its tasks out. Command prebuilds also declare
+            # CPU-only work, so a GPU job's defaults must not flag its build phase.
+            if not task.gpu and not task.meta.get("prebuild_for") and job.spec.get("gpu") is not False:
                 signals = task_signals(task, self.ctx)
                 if signals:
                     task.gpu = job.spec.get("gpu") or True
@@ -1300,12 +1311,25 @@ class Daemon:
                 states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
                     "SELECT name, state FROM tasks WHERE job=?", row["job"])}
             if any(states[row["job"]].get(d) != "done" for d in task.deps):
+                if task.meta.get("prebuild"):
+                    self.store.update("tasks", key, reason=f"prebuild phase: waiting for {task.meta['prebuild']}")
                 continue
             # Most free threads first; quick tasks and tasks with local inputs try local hosts first.
             local_first = prefers_local(task)
             candidates = sorted(self.hosts(), key=lambda h: (
                 local_first and h.kind != "local",
                 -(h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))))
+            if task.meta.get("prebuild_for"):
+                target = self.store.one("SELECT spec FROM tasks WHERE job=? AND name=?",
+                                        row["job"], task.meta["prebuild_for"])
+                gpu_task = Task.from_dict(json.loads(target["spec"]))
+                candidates = [h for h in candidates if could_ever_fit(gpu_task, h)]
+            elif task.meta.get("prebuild"):
+                built = self.store.one("SELECT host FROM tasks WHERE job=? AND name=?",
+                                       row["job"], task.meta["prebuild"])
+                # Compiled files are host-local. A retry must not silently run elsewhere.
+                candidates = [h for h in candidates if h.name == built["host"]]
+                self.store.update("tasks", key, reason=f"GPU phase: waiting for admission on {built['host']}")
             closed = []
             guard_reasons = {}
             if task.gpu:
@@ -1408,6 +1432,18 @@ class Daemon:
                     self.store.update("tasks", key,
                                       reason=f"waiting for {task.threads} threads on {host.name} (reserved)"
                                       + (f"; {note}" if note else ""))
+        # Keep the normal admission reason (VRAM, CPU, upload, hold) visible with its phase.
+        # Never prefix an uncertain start: its prefix is part of crash reconciliation.
+        for row, task in rows:
+            if not (task.meta.get("prebuild_for") or task.meta.get("prebuild")):
+                continue
+            current = self.store.one("SELECT state, reason FROM tasks WHERE job=? AND name=?",
+                                     row["job"], row["name"])
+            reason = current["reason"] or "waiting for admission"
+            if current["state"] != "pending" or reason.startswith((UNCERTAIN_START, "prebuild phase:", "GPU phase:")):
+                continue
+            phase = "prebuild phase" if task.meta.get("prebuild_for") else "GPU phase"
+            self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
         self.preempt.thaw_pass(self.usage)
 
     def slot_use(self):
@@ -1607,7 +1643,8 @@ class Daemon:
         unit = unit_name(job_id, task.name)
         key = dict(job=job_id, name=task.name)
         self.store.update("tasks", key, state="running", host=host.name, grp=group, unit=unit,
-                          launcher=launcher.name, started=self.clock(), attempts=attempts + 1, reason=None,
+                          launcher=launcher.name, started=self.clock(), attempts=attempts + 1,
+                          reason=running_phase_reason(task),
                           live=json.dumps(dict(since=self.clock())), spec=json.dumps(task.to_dict()))
         if task.gpu and host.kind == "local":
             job_out = self.store.one("SELECT out FROM jobs WHERE id=?", job_id)["out"]
@@ -1637,7 +1674,9 @@ class Daemon:
         """Adopt an observed process/result; only an explicit absence permits a fresh stage."""
         key = dict(job=row["job"], name=row["name"])
         if rc is not None or alive:
-            self.store.update("tasks", key, state="running", attempts=row["attempts"] + 1, reason=None)
+            task = Task.from_dict(json.loads(row["spec"]))
+            self.store.update("tasks", key, state="running", attempts=row["attempts"] + 1,
+                              reason=running_phase_reason(task))
             self.events.emit("started", job=row["job"], task=row["name"], host=row["host"],
                              unit=row["unit"], launcher=row["launcher"], reconciled=True)
             return True

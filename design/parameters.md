@@ -7807,7 +7807,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.fell_s` | 30.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at the stump before a stand is felled |
 | `fauna.settlement.wood_meat.wood_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
 | `fauna.settlement.wood_meat.meat_s_per_org` | 2.5 | s per org-unit | [0, inf) |  | N | placeholder | FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes |
-| `fauna.settlement.wood_meat.scavenge_radius_m` | 16.0 | m | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never) |
+| `fauna.settlement.wood_meat.scavenge_radius_m` | 0.0 | m | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never, the default since 2026-10-24: meat comes from hunts) |
 | `fauna.settlement.wood_meat.scavenge_period_s` | 5.0 | s | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores |
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
 | `fauna.settlement.wood_meat.chase_forward` | 1.0 | x cruise | (0, inf) |  | N | placeholder | COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows) |
@@ -8102,6 +8102,21 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_haze_ramp_worlds` | 1.0 | larger world-widths | (0, inf) | torus: fade reaches full at start plus ramp; lap cull shares this limit |
 | `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
+
+**`render.fine.*`** (opt-in fine-model presentation trial)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.fine.enabled` | false | bool | false or true | draw the fine model trial in the free camera |
+| `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
+| `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.rig_per_world` | 32 | voxels a world voxel | [1, inf) | the rigged model's finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.speed_smooth_s` | 0.25 | s | (0, inf) | the drawn ground speed's smoothing time before walking is decided |
+| `render.fine.walk_min_bl_s` | 0.05 | body lengths/s | [0, inf) | drawn ground speed above which a rigged animal walks |
+| `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
+| `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
+| `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
