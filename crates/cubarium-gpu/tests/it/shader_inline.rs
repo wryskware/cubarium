@@ -1,15 +1,15 @@
 //! Independent CPU contract tests. Compile the production crate root here so the tests
 //! can call the real pub(crate) disk_key without changing production visibility or the
-//! implementer's test files. Run only this target with the shader_inline_ filter.
+//! implementer's test files. Run the it target with the shader_inline:: filter.
 #![deny(unsafe_code)]
 // The crate root compiled as a module here cannot reach `crate::rtx_token` (the one approved
 // `unsafe`, compiled only with `rtx`): these CPU tests build without that feature.
 #![cfg(not(feature = "rtx"))]
-#[path = "../src/lib.rs"]
+#[path = "../../src/lib.rs"]
 mod subject;
 pub use subject::*;
 
-#[path = "shader_inline/oracle.rs"]
+#[path = "../shader_inline/oracle.rs"]
 mod oracle;
 
 use naga::{Block, Function, Handle, Module, Statement};
@@ -23,7 +23,7 @@ mod inline {
     pub const VERSION: u32 = crate::wgpu_backend::inline::VERSION + 1;
 }
 #[allow(dead_code)]
-#[path = "../src/wgpu_backend/shader.rs"]
+#[path = "../../src/wgpu_backend/shader.rs"]
 mod next_version_shader;
 
 fn parse(source: &str) -> Module {
@@ -559,7 +559,7 @@ fn cache_key(setting: &str) -> String {
     let output = std::process::Command::new("timeout")
         .args(["270"])
         .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "shader_inline_cache_probe_child", "--nocapture"])
+        .args(["--exact", "shader_inline::shader_inline_cache_probe_child", "--nocapture"])
         .env("SHADER_INLINE_PROBE", "1")
         .env("CUBARIUM_SHADER_INLINE", setting)
         .output()

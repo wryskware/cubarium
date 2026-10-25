@@ -1,5 +1,5 @@
 //! Headless shader mechanisms on hand-built cells; no tuned defaults or world hashes.
-#[path = "../examples/figure_capture/fixture.rs"]
+#[path = "../../examples/figure_capture/fixture.rs"]
 mod fixture;
 use fixture::{Cell, config, draw};
 

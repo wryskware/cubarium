@@ -6,7 +6,7 @@
 //! exercise everything below the signal itself, which a test process cannot raise
 //! without killing the harness.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

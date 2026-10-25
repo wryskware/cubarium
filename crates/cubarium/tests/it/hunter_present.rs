@@ -15,7 +15,7 @@ use cubarium::art::ArtPack;
 use cubarium::art_present::{ArtPresenter, present_seconds};
 use cubarium::clock::DT;
 use cubarium_surface::Topology;
-mod support;
+use crate::support;
 
 use cubarium::hunter_present::{
     COCKED, HUNTER_FULL_SPEED_PX_S, HunterFrame, HunterMemory, entry_reach, episode_of,

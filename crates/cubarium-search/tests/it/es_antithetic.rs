@@ -15,7 +15,7 @@
 //!
 //! ```bash
 //! CUBARIUM_SEARCH_BUILD=<commit> \
-//!   cargo test -p cubarium-search --release --test es_antithetic -- --ignored --nocapture
+//!   cargo test -p cubarium-search --release --test it es_antithetic:: -- --ignored --nocapture
 //! ```
 //!
 //! They are `#[ignore]`d tests rather than `es-*` subcommands for the reason workstreams H and

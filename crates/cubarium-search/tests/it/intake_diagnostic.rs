@@ -12,7 +12,7 @@
 //! to `runs/`, which is a measurement, not a check. Run it by name:
 //!
 //! ```bash
-//! cargo test -p cubarium-search --release --test intake_diagnostic -- --ignored --nocapture
+//! cargo test -p cubarium-search --release --test it intake_diagnostic:: -- --ignored --nocapture
 //! ```
 
 use std::sync::atomic::AtomicBool;

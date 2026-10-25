@@ -5,7 +5,7 @@
 //! independent of the world's own `mass_residual` / telemetry bookkeeping except where a
 //! test names those outputs explicitly.
 
-mod common;
+use crate::common;
 
 use common::{harsh_config, no_light_config, stored_energy, total_material};
 use cubarium_core::{World, WorldConfig};

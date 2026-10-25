@@ -5,7 +5,7 @@
 //! bytes (not "both look right"), the viewer can name the world's tick, and mirroring
 //! leaves the simulation's state exactly where a headless run of the same seed leaves it.
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};

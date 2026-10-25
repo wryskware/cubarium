@@ -1,7 +1,7 @@
 //! The contract's presentation verification: the PNG sink shows substrate and bodies on
 //! more than one face, and the ambient image contains nothing but what the spec lists.
 
-mod support;
+use crate::support;
 
 use cubarium::net::{PNG_HEIGHT, PNG_WIDTH, net_origin};
 use cubarium_render::srgb_encode;

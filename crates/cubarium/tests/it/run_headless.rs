@@ -2,7 +2,7 @@
 //! completes with a living population and a tiny mass residual, its telemetry is
 //! parseable JSON lines, and two runs with the same seed agree exactly.
 
-mod support;
+use crate::support;
 
 use support::{Scratch, run, telemetry_lines};
 
