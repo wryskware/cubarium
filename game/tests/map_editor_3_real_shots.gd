@@ -44,6 +44,10 @@ const VIDEO_FPS := 30
 const PAINT_S := 3.0
 const ANIMALS := 3
 const CHECKS_WAIT_S := 900.0
+const DEN_REACH := 2             # columns each side of the den that must be dry with headroom
+const DEN_OVER_LAKE := 3         # the den's top is at least this many voxels over the lake level
+const DEN_RANGE := 60            # columns round the camera's focus searched for a den spot
+const DEN_CLICKS := 3            # den spots clicked at most before the drive gives up
 
 class MissingMethods extends RefCounted:
 	func query(_name: String, _args) -> Dictionary:
@@ -93,6 +97,8 @@ var tap: ReplyTap
 var _hw := 0
 var _hd := 0
 var _htop := PackedByteArray()
+var _lake := PackedByteArray()
+var _lake_y := 0
 
 
 func _initialize() -> void:
@@ -413,6 +419,56 @@ func top_spot(cands: Array, used: Array):
 			continue
 		return e["p"]
 	return null
+
+
+## Whether column `c` is a den spot by the heightmap: its top at least DEN_OVER_LAKE over the
+## lake level, and every column within DEN_REACH out of the lake, over the lake level and no
+## higher than it nor more than one lower (dry footprint; the top solid is the highest, so the
+## air over it is open).
+func den_ok(c: Vector2i) -> bool:
+	var t := top_at(c.x, c.y)
+	if t < _lake_y + DEN_OVER_LAKE:
+		return false
+	for dz in range(-DEN_REACH, DEN_REACH + 1):
+		for dx in range(-DEN_REACH, DEN_REACH + 1):
+			var q := c + Vector2i(dx, dz)
+			var u := top_at(q.x, q.y)
+			if u > t or u < t - 1 or u <= _lake_y + 1 or (_lake.size() > 0 and _lake[col_index(q)] == 1):
+				return false
+	return true
+
+
+## Den spots in view by the heightmap: columns round the camera's focus that pass den_ok, as
+## {p, col}, nearest the open view's centre first, clear of `avoid` screen points by `gap` px.
+func den_spots(avoid: Array, gap: float) -> Array:
+	var f: Vector3 = view.renderer.free_camera().get("focus", Vector3.ZERO)
+	var fc := Vector2i(int(floor(f.x)), int(floor(f.z)))
+	var found := []
+	for dz in range(-DEN_RANGE, DEN_RANGE + 1, 2):
+		for dx in range(-DEN_RANGE, DEN_RANGE + 1, 2):
+			var c := Vector2i(posmod(fc.x + dx, _hw), posmod(fc.y + dz, _hd))
+			if not den_ok(c):
+				continue
+			var sp: Vector2 = view.world_screen(top_point(c))
+			if not OPEN.grow(-40.0).has_point(sp) or avoid.any(func(a): return (a as Vector2).distance_to(sp) < gap):
+				continue
+			found.append({"p": sp, "col": c})
+	var mid := OPEN.get_center()
+	found.sort_custom(func(a, b): return a["p"].distance_to(mid) < b["p"].distance_to(mid))
+	return found
+
+
+## The Checks tab's Fill around expectation rows that name the lanternjaw.
+func lanternjaw_rows() -> Array:
+	var found := []
+	var rs = editor.checks.get("rows", [])
+	if not rs is Array:
+		return found
+	for r in rs:
+		if r is Dictionary and str(r.get("group", "")) == "expectations" and str(r.get("check", "")) == "fill_acceptance" \
+				and str(r.get("message", "")).contains("lanternjaw"):
+			found.append(r)
+	return found
 
 
 func aim_at(cell: Vector3i) -> Vector2:
@@ -786,6 +842,8 @@ func run() -> void:
 		dry.sort_custom(func(a, b): return a["p"].distance_to(s) < b["p"].distance_to(s))
 		wet.sort_custom(func(a, b): return a["cell"].y < b["cell"].y)
 		say("stroke path %s; %d dry open tops, %d lake tops in the fine scan" % [path, dry.size(), wet.size()])
+		_lake = lake
+		_lake_y = lake_y
 	else:
 		path = [OPEN.get_center()]
 	var camera0: Dictionary = view.renderer.free_camera() if not fake else {}
@@ -853,10 +911,36 @@ func run() -> void:
 	if not fake:
 		load_heights()
 	var used := []
-	var den_at = await top_spot(spots, used)
-	check(den_at != null, "an open top for the den is found (%d dry tops scanned)" % spots.size())
-	if den_at != null:
-		var den := await click("Den", "life_den", den_at, Vector3i(160, 18, 170))
+	# The den: a dry top with headroom by the fresh heightmap, away from the water, picked
+	# where the map says it is; the session must accept it.
+	var den_cands := []
+	if fake:
+		den_cands = [spots[0]["p"]]
+	else:
+		var avoid := path.duplicate()
+		avoid.append(paint_at)
+		var ds := den_spots(avoid, 120.0)
+		var picks := 0
+		for e in ds:
+			if picks >= SPOT_TRIES or den_cands.size() >= DEN_CLICKS:
+				break
+			picks += 1
+			var d := await point(e["p"], 30.0)
+			if open_top(d) and den_ok(Vector2i((d["cell"] as Vector3i).x, (d["cell"] as Vector3i).z)):
+				den_cands.append(e["p"])
+		say("den spots by the heightmap: %d in view, %d picked as dry tops with headroom" % [ds.size(), den_cands.size()])
+	check(not den_cands.is_empty(), "a dry top with headroom for the den is found away from the water")
+	var den := {}
+	var den_ids := []
+	for at in den_cands:
+		den = await click("Den", "life_den", at, Vector3i(160, 18, 170))
+		editor.refresh()
+		den_ids = (editor._life_state().get("dens", []) as Array).map(func(x): return int(x.get("id", -1)))
+		if not den["refused"] and (fake or not den_ids.is_empty()):
+			break
+	check(not den.is_empty() and not den["refused"] and (fake or not den_ids.is_empty()),
+		"the den is accepted (%s; dens %s)" % [den.get("text", "no spot"), den_ids])
+	if not den.is_empty():
 		if den["cell"] != null:
 			used.append(den["cell"])
 		await life_rows_shot("c1-den", "Den · %s" % den["text"])
@@ -936,6 +1020,21 @@ func run() -> void:
 	var kept := hand.filter(func(i): return filled.has(i))
 	check(kept.size() == hand.size() and filled.size() > hand.size(), "Fill around keeps the %d hand entries (%d kept) and adds more (%d now)" %
 		[hand.size(), kept.size(), filled.size()])
+	editor.refresh()
+	var dens_after := (editor._life_state().get("dens", []) as Array).map(func(x): return int(x.get("id", -1)))
+	check(fake or (not den_ids.is_empty() and den_ids.all(func(i): return dens_after.has(i))),
+		"Fill around keeps the den (%s -> %s)" % [den_ids, dens_after])
+	if not fake:
+		await until(func(): editor.refresh(); return not lanternjaw_rows().is_empty(), 60.0)
+	var fill_rows: Array = editor.checks.get("rows", []) if editor.checks.get("rows") is Array else []
+	var lj := lanternjaw_rows()
+	say("rows after the fill %s" % JSON.stringify(fill_rows))
+	check(fake or not lj.is_empty(), "the Checks tab carries an expectation row naming the lanternjaw (%s)" % JSON.stringify(lj))
+	var old_name := "chori" + "ster"
+	var texts := fill_rows.map(func(r): return JSON.stringify(r))
+	texts.append(editor.status_label.text)
+	var named := texts.filter(func(t): return str(t).to_lower().contains(old_name))
+	check(named.is_empty(), "no row or status text uses the pack predator's old code name (%d do)" % named.size())
 	await life_rows_shot("d2-fill-done", "Filled · %d entries · hand %d of %d kept · %s" % [filled.size(), kept.size(),
 		hand.size(), editor.status_label.text.replace("\n", " ")])
 
@@ -964,6 +1063,9 @@ func run() -> void:
 	await settle()
 	rows = editor.checks.get("rows", []) if editor.checks.get("rows") is Array else []
 	say("checks %s" % JSON.stringify(editor.checks))
+	var late := rows.filter(func(r): return JSON.stringify(r).to_lower().contains("chori" + "ster"))
+	check(late.is_empty() and not editor.checks_label.text.to_lower().contains("chori" + "ster"),
+		"no Checks row after the background run uses the pack predator's old code name (%d do)" % late.size())
 	await shot("f3-checks-rows", "%d rows · %d errors · %s" % [rows.size(), editor.check_errors(), editor.checks_label.text])
 	await finish()
 
