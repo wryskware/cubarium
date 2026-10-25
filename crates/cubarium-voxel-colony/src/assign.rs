@@ -662,7 +662,7 @@ fn output_gate(
             Some(f.knobs.carry_load(seat.body.body))
         }
         // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
-        // whole lot), never more than the stand's wood.
+        // whole lot), never more than the wood felling will yield.
         DesignationKind::Fell { stand, site } => {
             let wood = f
                 .flora
@@ -670,7 +670,7 @@ fn output_gate(
                 .stands_on(site)
                 .iter()
                 .find(|s| s.id == stand)
-                .map_or(f64::INFINITY, |s| s.wood);
+                .map_or(f64::INFINITY, |s| s.wood * f.flora.config().fell_wood_fraction);
             Some(
                 f.knobs
                     .carry_load(seat.body.body)

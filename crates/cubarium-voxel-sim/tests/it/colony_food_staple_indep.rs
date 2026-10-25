@@ -557,3 +557,31 @@ fn a_fell_needs_room_for_one_load_capped_at_the_stands_wood() {
     assert!(booked > 0.0 && booked <= wood * (1.0 + 1e-9), "never more than the stand: {booked} of {wood}");
     assert!(rel_eq(stored(&s, store, BioFood::Wood), booked, 1e-9), "the stand's wood is stored: {} of {booked}", stored(&s, store, BioFood::Wood));
 }
+
+#[test]
+fn colony_fell_gate_uses_the_wood_the_fell_produces() {
+    let mut flora = FloraConfig::default();
+    flora.fell_wood_fraction = 0.25;
+    flora.fell_dead_wood_fraction = 0.25;
+    let mut s = sim(world(&[]), Flora::new(flora), base());
+    let site = Site { x: 12, y: TOP, z: 6 };
+    let stand = bloomcrown(&mut s, site);
+    let wood = s.flora().view().stand_at(site).unwrap().wood;
+    let produced = wood * s.flora().config().fell_wood_fraction;
+    let me = s.spawn_colonist(At::Face { x: 8, y: TOP, z: 6 }, 0.0).unwrap();
+    let body = body_of(&s, me);
+    {
+        let k = &mut s.fauna_mut().config_mut().settlement;
+        k.gather.carry_body_fraction = 2.0 * wood / body;
+        k.wood_meat.wood_load = wood;
+    }
+    place_store(s.fauna_mut(), ground(3, 6), V, produced).unwrap();
+    let available = s.with_layers_mut(|w, f, a| jobs::fell::available(w, f, a, &[(stand, site)]));
+    assert_eq!(available, vec![stand], "room for the actual fell output opens the gate");
+    let op = jobs::dig::request_op(s.fauna_mut(), colony::Request::Fell { stand }, None, ground(site.x, site.z)).unwrap();
+    s.with_layers_mut(|w, f, a| colony::commit::commit(a.ecs_mut(), w, f));
+    let state = state(s.fauna());
+    let receipt = &state.receipts.0[&op];
+    let colony::Outcome::Committed(amount) = receipt.outcome else { panic!("fell: {receipt:?}") };
+    assert!(rel_eq(amount.taken.organic, produced, 1e-9), "the gate and the fell agree");
+}
