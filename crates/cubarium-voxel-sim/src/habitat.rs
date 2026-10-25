@@ -2189,13 +2189,14 @@ struct FoundingRouteKey {
 
 struct FoundingRoutes<'a> {
     world: &'a World,
+    l0: Option<cubarium_voxel_fauna::FoundingL0<'a>>,
     maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
     graphs: Vec<(FoundingRouteKey, Arc<RouteGraph>)>,
 }
 
 impl<'a> FoundingRoutes<'a> {
     fn new(world: &'a World) -> Self {
-        Self { world, maps: Vec::new(), graphs: Vec::new() }
+        Self { world, l0: None, maps: Vec::new(), graphs: Vec::new() }
     }
 
     fn key(&self, phys: &FounderPhysiology, margin: f64) -> FoundingRouteKey {
@@ -2217,7 +2218,8 @@ impl<'a> FoundingRoutes<'a> {
         if let Some((_, graph)) = self.graphs.iter().find(|(k, _)| *k == key) {
             return Arc::clone(graph);
         }
-        let graph = Arc::new(RouteGraph::for_founder(&self.world.view(), phys, margin));
+        let l0 = self.l0.get_or_insert_with(|| cubarium_voxel_fauna::FoundingL0::new(&self.world.view()));
+        let graph = Arc::new(l0.for_founder(phys, margin));
         self.graphs.push((key, Arc::clone(&graph)));
         graph
     }
@@ -2235,12 +2237,13 @@ impl<'a> FoundingRoutes<'a> {
 
 fn route_map_on_graph(view: &VoxelView<'_>, phys: &FounderPhysiology, graph: &RouteGraph) -> RouteMap {
     let _profile = cubarium_voxel::profile::founding::span("route_map_on_graph");
-    let mut map = RouteMap::for_founder(view, phys);
     // Mouth reach and body-clear walking must refer to the same components.
-    for (site, component) in map.faces.iter().zip(&mut map.components) {
-        *component = graph.component_of(*site).map(ComponentId::label).unwrap_or(usize::MAX);
-    }
-    map
+    RouteMap::for_founder_with_components(view, phys, |faces| {
+        faces
+            .iter()
+            .map(|site| graph.component_of(*site).map(ComponentId::label).unwrap_or(usize::MAX))
+            .collect()
+    })
 }
 
 fn placement_rank(seed: u64, s: Site) -> u64 {
@@ -2762,9 +2765,6 @@ fn accept_cached(
             out.lineages[founder.index()] = v;
             continue;
         }
-        let graph = routes.graph(&phys, fauna.config().founding.clearance_margin_m);
-        let map = routes.map(&phys, fauna.config().founding.clearance_margin_m, &graph);
-        let food = food_on(&map, &view, &fv, &phys);
         let u = founding_upkeep_per_hour(&phys);
         // A carnivore arrives from its egg bank, not as a placed body: the seeder places
         // none of it and the verdict asks for none (its count is the bank's clutches).
@@ -2780,6 +2780,23 @@ fn accept_cached(
             }
             cubarium_voxel_fauna::Founding::Bodies => wanted[founder.index()],
         };
+        let accept_hours = fauna.config().founding.accept_founder_hours;
+        let mut v = LineageVerdict {
+            wanted: wanted_bodies,
+            upkeep_per_h: u,
+            accept_hours,
+            needs_producer: phys.founding_site == cubarium_voxel_fauna::FoundingSite::LitterBed,
+            ..LineageVerdict::default()
+        };
+        if !av.animals.iter().any(|a| a.founder == Some(founder)) {
+            v.accepted = v.wanted == 0;
+            v.ratio = if v.wanted == 0 { f64::INFINITY } else { 0.0 };
+            out.lineages[founder.index()] = v;
+            continue;
+        }
+        let graph = routes.graph(&phys, fauna.config().founding.clearance_margin_m);
+        let map = routes.map(&phys, fauna.config().founding.clearance_margin_m, &graph);
+        let food = food_on(&map, &view, &fv, &phys);
         let prey_here: std::collections::BTreeSet<usize> = match (pack, phys.hunter) {
             (true, Some(h)) => av
                 .animals
@@ -2788,14 +2805,6 @@ fn accept_cached(
                 .filter_map(|a| map.component_of(a.site))
                 .collect(),
             _ => Default::default(),
-        };
-        let accept_hours = fauna.config().founding.accept_founder_hours;
-        let mut v = LineageVerdict {
-            wanted: wanted_bodies,
-            upkeep_per_h: u,
-            accept_hours,
-            needs_producer: phys.founding_site == cubarium_voxel_fauna::FoundingSite::LitterBed,
-            ..LineageVerdict::default()
         };
         let mut count: BTreeMap<usize, usize> = BTreeMap::new();
         for a in av.animals.iter().filter(|a| a.founder == Some(founder)) {
@@ -3080,9 +3089,16 @@ fn found_packs(
     let all: Vec<(Site, usize)> = map.faces.iter().zip(&map.components)
         .filter(|(f, _)| dry(f) && found.contains(*f))
         .map(|(f, c)| (*f, *c)).collect();
-    let qualities: std::collections::HashMap<Site, cubarium_voxel_fauna::DenQuality> = all.iter()
-        .map(|(s, _)| (*s, cubarium_voxel_fauna::den_quality(&view, glowcap, *s, &t))).collect();
-    let quality = |s| qualities[&s];
+    let qualities: std::cell::RefCell<FxHashMap<Site, cubarium_voxel_fauna::DenQuality>> =
+        std::cell::RefCell::new(FxHashMap::default());
+    let quality = |s: Site| -> cubarium_voxel_fauna::DenQuality {
+        if let Some(&q) = qualities.borrow().get(&s) {
+            return q;
+        }
+        let q = cubarium_voxel_fauna::den_quality(&view, glowcap, s, &t);
+        qualities.borrow_mut().insert(s, q);
+        q
+    };
     let choose = |point: (Site, usize)| -> (Site, Site, DenChoice) {
         let den = all.iter()
             .filter(|(f, c)| *c == point.1 && dist(*f, point.0) <= t.den_search_m)
@@ -3394,19 +3410,22 @@ fn faces_at_food(
 pub fn support_sites(world: &World) -> Vec<Site> {
     let view = world.view();
     let c = world.config();
-    let mut out: Vec<Site> = Vec::new();
-    for z in 0..c.depth {
-        for x in 0..c.width as i64 {
-            for y in view.supports_in_column(x, z) {
-                out.push(Site {
-                    x: x.rem_euclid(i64::from(c.width)) as u32,
-                    y,
-                    z,
-                });
+    // Iterating x in 0..width then z in 0..depth visits columns in ascending (x, z)
+    // order; bucketing by y produces exact (y, x, z) sorted order in O(N) without sorting.
+    let mut by_y: Vec<Vec<Site>> = vec![Vec::new(); c.height as usize];
+    for x in 0..c.width {
+        let xi = i64::from(x);
+        for z in 0..c.depth {
+            for y in view.supports_in_column(xi, z) {
+                by_y[y as usize].push(Site { x, y, z });
             }
         }
     }
-    out.sort_by_key(|s| (s.y, s.x, s.z));
+    let total: usize = by_y.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for mut bucket in by_y {
+        out.append(&mut bucket);
+    }
     out
 }
 
@@ -3984,6 +4003,33 @@ mod tests {
         let changed = routes.graph(&phys, margin);
         assert!(!Arc::ptr_eq(&graph, &changed));
         assert!(!Arc::ptr_eq(&first, &routes.map(&phys, margin, &changed)));
+    }
+
+    #[test]
+    fn founding_route_cache_is_rebuilt_after_terrain_edit() {
+        let mut world = plain(12, 4);
+        let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let phys = *fauna.config().founder(Founder::Browser);
+        let before = {
+            let mut routes = FoundingRoutes::new(&world);
+            routes.graph(&phys, 0.0)
+        };
+        // The immutable borrow prevents editing while the cache is live. A new
+        // borrow and cache after the edit must see the obstruction.
+        let site = before.faces[0];
+        world.apply(cubarium_voxel::Command::SetMaterial {
+            x: i64::from(site.x), y: site.y + 1, z: site.z, material: Material::Rock,
+        });
+        let mut routes = FoundingRoutes::new(&world);
+        let after = routes.graph(&phys, 0.0);
+        assert!(before.face(site).is_some());
+        assert!(after.face(site).is_none());
+        let direct = RouteGraph::for_founder(&world.view(), &phys, 0.0);
+        assert_eq!(after.faces, direct.faces);
+        for (i, site) in after.faces.iter().enumerate() {
+            assert_eq!(after.component_of(*site), direct.component_of(*site));
+            assert_eq!(after.neighbours(i).collect::<Vec<_>>(), direct.neighbours(i).collect::<Vec<_>>());
+        }
     }
 
     /// A lineage founded per world keeps its count on a bigger world; every other
