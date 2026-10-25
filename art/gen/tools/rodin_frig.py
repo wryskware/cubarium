@@ -584,6 +584,7 @@ def main():
     ap.add_argument('out', type=Path)
     ap.add_argument('--height-m', type=float, default=1.0, help='standing height, soles to the top of the head (m)')
     ap.add_argument('--ground', type=float, default=None, help='the sole level, source units (Blender z, rest pose)')
+    ap.add_argument('--length-m', type=float, default=None, help="rig.json's length_m (default: the rest body's length along its heading)")
     ap.add_argument('--band', type=float, default=0.17, help="the tile-colour flood's reach above the cut, a share of the height")
     ap.add_argument('--dark-band', type=float, default=0.0, help='also flood dark, unsaturated vertices this share of the height above the cut (a dark tile top at the soles)')
     ap.add_argument('--glb', type=Path, default=None)
@@ -688,6 +689,13 @@ def main():
                            tail=(A @ np.r_[np.asarray(b.tail_local), 1])[:3].tolist()) for b in order],
                meshes=[], clips=[])
     rig['meshes'].append(frig_mesh(obj, order, A, out / 'full.bin'))
+    # length_m: the body's length along its heading (rest mesh's x extent), as an animal's is
+    # (the frondgrazer's 0.75 m): the pose driver's body lengths a second and its one-length
+    # placement jump, and the app capture's screen box. A standing height here (8 world
+    # voxels) leaves the app capture no herd site in its true-pixel crop.
+    xs = (positions(obj.data) @ A[:3, :3].T + A[:3, 3])[:, 0]
+    rig['length_m'] = a.length_m if a.length_m else round(float(xs.max() - xs.min()), 4)
+    log(f"length_m {rig['length_m']} (x extent {xs.min():.3f} .. {xs.max():.3f} m)")
     for target in [int(x) for x in a.lods.split(',') if x]:
         lod = decimated(obj, target)
         rig['meshes'].append(frig_mesh(lod, order, A, out / f'{lod.name}.bin'))
