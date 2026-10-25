@@ -541,23 +541,49 @@ fn litter_energy_overflow_is_heat_and_the_whole_closed_world_still_conserves() {
 }
 
 #[test]
-fn the_session_dispersal_counter_does_not_change_saved_state_bytes() {
+fn dispersal_census_counters_survive_save_and_load() {
     let world = clock_off(511);
     let mut f = Fauna::new(configuration(L, 1, DispersalAt::Adult));
+    let mut plants = flora();
     member(&mut f, &world, L, 2.0, 1.5, false);
-    let before = f.save();
-    f.ledger_mut().dispersed_by_founder[L.index()] = 7;
-    assert_eq!(
-        f.save(),
-        before,
-        "the transient counter adds no saved state"
-    );
-    let resumed = Fauna::load(&f.save()).expect("unchanged state format loads");
-    assert_eq!(
-        resumed.ledger.dispersed_by_founder[L.index()],
-        0,
-        "the counter starts a new session at load"
-    );
+    member(&mut f, &world, L, 2.1, 1.5, true);
+    grow_and_disperse(&mut f, &world, &mut plants);
+    assert_eq!(f.ledger.dispersed_by_founder[L.index()], 1);
+    // Exercise every census lineage, including those absent from this tiny world.
+    for founder in Founder::ALL.into_iter().filter(|&founder| founder != L) {
+        f.ledger_mut().dispersed_by_founder[founder.index()] = founder.index() as u64 + 2;
+    }
+    let resumed = Fauna::load(&f.save()).expect("saved census loads");
+    assert_eq!(resumed.ledger.dispersed_by_founder, f.ledger.dispersed_by_founder);
+    assert_eq!(resumed.ledger.departed_founder(L, crate::Departure::Dispersed), 1);
+    assert_eq!(resumed.ledger.departed(crate::Departure::Dispersed), f.ledger.dispersed_by_founder.iter().sum::<u64>());
+    assert_eq!(resumed.ledger.deaths_accounted(), f.ledger.deaths);
+    assert!(!crate::Departure::Dispersed.is_death());
+    assert_eq!(resumed.save(), f.save());
+}
+
+#[test]
+fn an_older_named_save_defaults_missing_dispersal_counters() {
+    let f = Fauna::new(configuration(L, 1, DispersalAt::Adult));
+    let mut saved: ciborium::Value = cubarium_voxel::statecodec::decode(&f.save()).unwrap();
+    fn field<'a>(v: &'a mut ciborium::Value, name: &str) -> &'a mut ciborium::Value {
+        let ciborium::Value::Map(fields) = v else { panic!("expected named state") };
+        &mut fields.iter_mut().find(|(k, _)| k.as_text() == Some(name)).unwrap().1
+    }
+    let ledger = field(field(&mut saved, "fauna"), "ledger");
+    let ciborium::Value::Map(fields) = ledger else { panic!("expected named ledger") };
+    fields.retain(|(k, _)| k.as_text() != Some("dispersed_by_founder"));
+    // Older saves also lack the new departure key in each cause map.
+    fn remove_cause(v: &mut ciborium::Value) {
+        if let ciborium::Value::Map(fields) = v {
+            fields.retain(|(k, _)| k.as_text() != Some("dispersed"));
+            for (_, value) in fields { remove_cause(value); }
+        }
+    }
+    remove_cause(ledger);
+    let resumed = Fauna::load(&cubarium_voxel::statecodec::encode(&saved)).expect("older named save loads");
+    assert_eq!(resumed.ledger.dispersed_by_founder, [0; Founder::COUNT]);
+    assert_eq!(resumed.ledger.births, f.ledger.births);
 }
 
 #[test]
