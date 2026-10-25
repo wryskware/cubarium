@@ -18,8 +18,7 @@ fn strip_lazy_capture_study() -> Result<()> {
         "config/desktop/terrarium{}.toml",
         if kind == "torus" { "-512" } else { "" }
     ));
-    let saved = root
-        .join("runs/wrap-core-2026-10-23")
+    let saved = PathBuf::from(std::env::var("STRIP_LAZY_SAVES")?)
         .join(if kind == "torus" {
             "torus512/save"
         } else {
@@ -27,6 +26,10 @@ fn strip_lazy_capture_study() -> Result<()> {
         });
     let saved = cubarium_voxel_sim::saved::load(&saved, &[]).map_err(anyhow::Error::msg)?;
     assert_eq!(saved.world.config().wrap().wrap_z, kind == "torus");
+    eprintln!("loaded {kind} save at minute {}", saved.minute);
+    if std::env::var_os("STRIP_LAZY_LOAD_ONLY").is_some() {
+        return Ok(());
+    }
     std::fs::create_dir_all(&out)?;
     let host = Hosted::new(HostedOptions {
         config,

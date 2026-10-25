@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 ROOT, OUT, LANE = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+SAVES = Path(os.environ['STRIP_LAZY_SAVES'])
+assert SAVES.is_absolute(), 'STRIP_LAZY_SAVES must be an absolute save-library path'
+assert 'STRIP_LAZY_LOAD_ONLY' not in os.environ, 'capture job must render'
 BUILD = OUT / 'build' / LANE
 SIZE = (1920, 1080) if LANE == '5080' else (3840, 2160)
 TEST = 'sink::gpu::voxel::hosted::strip_lazy_study::strip_lazy_capture_study'
@@ -60,7 +63,8 @@ for world, view in [('torus', 'free'), ('ring', 'strip'), ('ring', 'free')]:
     for arm in ['base', 'tip']:
         dest = case / arm
         dest.mkdir(parents=True, exist_ok=True)
-        env = os.environ | dict(STRIP_LAZY_ROOT=str(ROOT), STRIP_LAZY_OUT=str(dest),
+        env = os.environ | dict(STRIP_LAZY_ROOT=str(ROOT), STRIP_LAZY_SAVES=str(SAVES),
+                                STRIP_LAZY_OUT=str(dest),
                                 STRIP_LAZY_WORLD=world, STRIP_LAZY_VIEW=view,
                                 STRIP_LAZY_WIDTH=str(SIZE[0]), STRIP_LAZY_HEIGHT=str(SIZE[1]))
         with (dest / 'capture.log').open('w') as log:
