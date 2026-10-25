@@ -21,6 +21,8 @@ toml = "0.8"
 # The staged runs' counter lookup reads the ledgers by field name (`staged`).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The map population digest `P#` (`found::intent::digest`).
+sha2 = "0.10"
 rustc-hash.workspace = true
 
 [features]
@@ -47,6 +49,10 @@ required-features = ["profile"]
 
 [[example]]
 name = "terrain_edit_cost"
+required-features = ["profile"]
+
+[[example]]
+name = "water_height_cost"
 required-features = ["profile"]
 
 [lints]

@@ -91,6 +91,9 @@ const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
 const FREE_EDGE_PX := 6.0
+## A plain map-editor overview, steered through the normal free-camera controls.
+const MAP_YAW := 45.0
+const MAP_PITCH := 45.0
 
 ## Area-average in linear light for fractional fits; nearest at whole pixel scales.
 ## All samples use the same baseline camera transform as picking, follow and captures.
@@ -227,6 +230,10 @@ var _static := false
 var _process_ms := 0.0
 ## Why the renderer did not start, or "".
 var _refused := ""
+var _map_info := {}
+var _map_generation := -1
+var _map_pending := false
+var _map_applied_frame := -1
 
 
 func _ready() -> void:
@@ -264,6 +271,8 @@ func detach() -> void:
 		renderer.detach()
 	session = null
 	_pending = []
+	_map_info = {}
+	_map_pending = false
 
 
 func show_view(view: Dictionary) -> void:
@@ -276,6 +285,7 @@ func show_view(view: Dictionary) -> void:
 
 
 func reset_framing() -> void:
+	_map_pending = not _map_info.is_empty()
 	if free_camera and renderer != null:
 		renderer.free_reset()
 	stop_follow()
@@ -285,6 +295,40 @@ func reset_framing() -> void:
 	_center = Vector2(baseline_size) * 0.5
 	_center_to = _center
 	_apply_pan()
+
+
+## Installation can finish before the new renderer and its free rig exist. Keep the
+## request until a free frame of this installed generation arrives.
+func frame_map(info: Dictionary) -> void:
+	_map_info = info.duplicate()
+	_map_generation = int(session.status().get("generation", -1))
+	reset_framing()
+
+
+func map_framing_ready() -> bool:
+	return frame_free and not _map_pending and frames_shown > _map_applied_frame
+
+
+func _apply_map_overview() -> void:
+	if not _map_pending or not frame_free or frame_generation != _map_generation:
+		return
+	var camera: Dictionary = renderer.free_camera()
+	if camera.is_empty():
+		return
+	var w := float(_map_info["width"])
+	var h := float(_map_info["height"])
+	var d := float(_map_info["depth"])
+	var distance := maxf(h * 1.5, minf(w, d) * 0.5)
+	if _map_info.get("topology") == "torus":
+		distance = minf(distance, minf(w, d) * 0.5)
+	var focus_y := maxf(h * 0.5, h + 1.0 - distance * sin(deg_to_rad(MAP_PITCH)))
+	renderer.free_follow(-1)
+	renderer.free_set_focus(Vector3(w * 0.5, focus_y, d * 0.5))
+	renderer.free_orbit(MAP_YAW - float(camera["yaw"]), MAP_PITCH - float(camera["pitch"]))
+	# Torus overviews stay within half the shortest lap; normal zoom limits still apply.
+	renderer.free_zoom(distance / maxf(float(camera["zoom"]), 0.001))
+	_map_pending = false
+	_map_applied_frame = frames_shown
 
 
 func set_scope_enabled(enabled: bool) -> void:
@@ -366,6 +410,8 @@ func set_free_camera(on: bool) -> void:
 	_orbiting = false
 	if renderer != null:
 		_apply_free()
+	material = null if free_camera or frame_free else _material
+	queue_redraw()
 
 
 ## Whether the world shown has no fixed view (a torus world): the renderer says so once the
@@ -517,8 +563,9 @@ func _take_frame() -> void:
 	if frame_free and not free_camera and free_only():
 		# A torus world opened in the free camera: the view follows it (its size, follow, keys).
 		set_free_camera(true)
-	material = null if frame_free else _material
+	material = null if free_camera or frame_free else _material
 	frames_shown += 1
+	_apply_map_overview()
 	lighting_ready = bool(f.get("lighting_ready", true))
 	settled = bool(f.get("settled", lighting_ready))
 	if fresh and not frame_free:
@@ -532,9 +579,21 @@ func _take_frame() -> void:
 
 func _draw() -> void:
 	if _texture != null:
-		draw_texture_rect(_texture, Rect2(Vector2.ZERO, size), false)
+		if free_camera and not frame_free:
+			# While the free core warms, cover the view with the temporary strip image.
+			# Its fixed-projection shader deliberately adds bars and must not size this view.
+			draw_texture_rect_region(_texture, Rect2(Vector2.ZERO, size), _cover_source_rect())
+		else:
+			draw_texture_rect(_texture, Rect2(Vector2.ZERO, size), false)
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+
+
+func _cover_source_rect() -> Rect2:
+	var raster := Vector2(raster_size)
+	var scale := maxf(size.x / maxf(raster.x, 1.0), size.y / maxf(raster.y, 1.0))
+	var source := size / maxf(scale, 0.001)
+	return Rect2((raster - source) * 0.5, source)
 
 
 # --- framing -------------------------------------------------------------------------------

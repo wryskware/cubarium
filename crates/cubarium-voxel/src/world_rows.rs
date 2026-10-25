@@ -28,6 +28,7 @@ pub(crate) fn rows() -> Vec<Row> {
             .optional()
             .prov("decision"),
         p("voxel_m", "m", positive, "edge length of one voxel").grade("N").prov("decision"),
+        p("flat_ground_m", "m", positive, "flat map surface height above the foundation, rounded down to a voxel boundary").prov("placeholder"),
         p("seed", "-", nonneg, "seed for every deterministic stream").prov("structural"),
         p("noise_seed", "-", nonneg, "seed for the landform's final wobble alone (0: from `seed`)")
             .prov("structural"),
@@ -347,6 +348,16 @@ pub(crate) fn rows() -> Vec<Row> {
             .prov("placeholder"),
         p("rock_founding.spring_reach_m", "m", nonneg, "e-folding distance of the founding's wet halo round the spring (0: none)")
             .search(0.0, 4.0)
+            .prov("placeholder"),
+    ]);
+    // Map editor checkpoint 2: the editor's water tools (`config::MapEditor`).
+    rows.extend([
+        p("map_editor.hose_m3_s", "m3/s", positive, "the map editor's hose: water poured per second of pouring at its default rate (the editor offers a few multiples of it)")
+            .prov("placeholder"),
+        p("map_editor.books_refresh_ms", "ms", positive, "the map editor's books (every store and the ledger's residual) are refreshed at most this often while its water runs; always after an authoring action")
+            .grade("N")
+            .prov("numerics"),
+        p("map_editor.hose_reach_m", "m", nonneg, "the map editor's hose spreads what the cell under it cannot hold into the void cells with room within this distance across the ground, lowest first, nearest first within a row; the rest is refused")
             .prov("placeholder"),
     ]);
     // FOUNDING-FAST-B (Wrysk 2026-10-23: "waay too much time spent on water physics"): how a

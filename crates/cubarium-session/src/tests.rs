@@ -906,7 +906,18 @@ fn vitals_rows_cover_every_column_and_live_lineage() {
     let tick = wait(&session, "the steps to a boundary", |st| st.tick == at + to_boundary).tick;
     assert_eq!(tick % VITALS_EVERY, 0);
 
-    let v = session.query("vitals", &json!({})).unwrap();
+    // The loop stores the tick after it sends the boundary's row, but the reader thread files
+    // the row, so a busy machine can show the tick a moment before the row (bounded wait).
+    let boundary = tick as f64 / crate::vitals::VitalsRun::MINUTE as f64;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let v = loop {
+        let v = session.query("vitals", &json!({})).unwrap();
+        let newest = v["animals"].as_array().and_then(|a| a.last()).and_then(|r| r[0].as_f64());
+        if newest == Some(boundary) || Instant::now() >= deadline {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let names = |key: &str| -> Vec<String> {
         v[key].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
     };

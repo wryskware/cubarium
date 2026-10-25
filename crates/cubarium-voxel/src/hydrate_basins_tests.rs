@@ -5,7 +5,18 @@
 //! floors times the world.
 use super::*;
 use crate::{Config, Material, Topology};
+use std::cell::Cell;
 use std::sync::Arc;
+
+thread_local! {
+    // Count cell scans for up-neighbours and copies into basin output. Sheet-id work
+    // and the initial sheet discovery are excluded. Separate tests cannot interfere.
+    static GROWTH_CELLS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn record_growth_cells(count: usize) {
+    GROWTH_CELLS.with(|work| work.set(work.get() + count));
+}
 
 /// A world of `width × height × depth`, every cell `solid(x, y, z)` decides rock, the rest air.
 fn world_of(width: u32, height: u32, depth: u32, topology: Topology, solid: impl Fn(u32, u32, u32) -> bool) -> World {
@@ -83,17 +94,35 @@ fn every_void_cell_is_in_at_most_one_basin_with_many_tied_floors() {
 
 #[test]
 fn tied_floors_under_open_air_cost_the_world_not_floors_times_the_world() {
-    // 576 single-cell pits at the lowest row under 48² × 38 of open air. The cell-by-cell
-    // growth walked and copied the ~88 k air cells once per pit (50 M cells, 400 MB; 163 ms
-    // in the dev profile on the desktop); the sheet-wise growth reads each cell a few times
-    // (2 ms). The bound sits 20× over the one and 4× under the other.
+    // 576 single-cell pits at the lowest row under 48² × 38 of open air. Growth may
+    // scan each open cell for up-neighbours and copy it into output once, regardless
+    // of how many floors tie. Count those operations, independent of machine speed.
     let (w, h, d) = (48, 40, 48);
     let world = world_of(w, h, d, Topology::Torus, |x, y, z| y == 0 || (y == 1 && !(x % 2 == 0 && z % 2 == 0)));
-    let started = std::time::Instant::now();
+    GROWTH_CELLS.with(|work| work.set(0));
     let list = basins(&world);
-    let took = started.elapsed();
-    assert_eq!(list.iter().filter(|b| b.floor_y == 1).count(), 24 * 24);
-    assert!(took < std::time::Duration::from_millis(40), "basins took {took:?}");
+    let growth_cells = GROWTH_CELLS.with(Cell::get);
+    let pits = (w / 2 * (d / 2)) as usize;
+    assert_eq!(list.iter().filter(|b| b.floor_y == 1).count(), pits);
+    let plane = (w * d) as usize;
+    let air = plane * (h - 2) as usize;
+    let open = world.material.iter().filter(|m| !m.is_solid()).count();
+    assert_eq!(open, pits + air);
+    assert_eq!(list.iter().map(|b| b.cells.len()).sum::<usize>(), open);
+    let bound = 2 * open;
+    // Old growth, per pit: clone the floor twice, scan every level except the top,
+    // then copy each level above the floor into both `level` and `cells`. Derive its
+    // exact work without allocating hundreds of MB to run the pathological oracle.
+    let old_growth_cells = pits * (2 + (1 + air - plane) + 2 * air);
+    let message = format!(
+        "growth visited/copied {growth_cells} cells; old cellwise growth {old_growth_cells}; \
+         bound {bound} (2 × {open} open cells, {pits} tied pits)"
+    );
+    // Also ensure the fixture and instrumentation exercise substantial work.
+    assert!(growth_cells >= open, "{message}");
+    assert!(old_growth_cells > 100 * bound, "{message}");
+    assert!(growth_cells <= bound, "{message}");
+    eprintln!("{message}");
 }
 
 /// The cell-by-cell growth [`basins`] used before 2026-10-24, kept as the oracle.

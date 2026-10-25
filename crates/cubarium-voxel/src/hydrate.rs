@@ -821,6 +821,8 @@ pub fn basins(world: &World) -> Vec<Basin> {
             continue;
         }
         let list = &mut over[sid];
+        #[cfg(test)]
+        basins_tests::record_growth_cells(cells.len());
         for &i in cells {
             let up = i + plane;
             if void(up) {
@@ -877,7 +879,12 @@ pub fn basins(world: &World) -> Vec<Basin> {
         let cells: Vec<usize> = sheets
             .iter()
             .filter(|&&s| !std::mem::replace(&mut claimed[s as usize], true))
-            .flat_map(|&s| sheet_cells[s as usize].iter().copied())
+            .flat_map(|&s| {
+                let cells = &sheet_cells[s as usize];
+                #[cfg(test)]
+                basins_tests::record_growth_cells(cells.len());
+                cells.iter().copied()
+            })
             .collect();
         if cells.is_empty() {
             continue;

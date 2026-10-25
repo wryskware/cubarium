@@ -478,7 +478,10 @@ pub struct RenderCore {
     prev_view_proj: Option<Mat4>,
     sky: sky::CoreSky,
     sky_look: SkyLook,
-    torus_haze_full_worlds: f32,
+    torus_haze_start_worlds: f32,
+    torus_haze_ramp_worlds: f32,
+    torus_haze_curve: f32,
+    torus_haze_enabled: bool,
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
@@ -1090,7 +1093,10 @@ impl RenderCore {
             mesh: None,
             sample_offer: None,
             mesh_stale: MeshStale::Fresh,
-            torus_haze_full_worlds: p.torus_haze_full_worlds,
+            torus_haze_start_worlds: p.torus_haze_start_worlds,
+            torus_haze_ramp_worlds: p.torus_haze_ramp_worlds,
+            torus_haze_curve: p.torus_haze_curve,
+            torus_haze_enabled: p.torus_haze_enabled,
             cull_haze_laps: true,
             shade_cap: super::mesh_core::ShadeCap::default(),
             floor_room_cap: 0,
@@ -1379,14 +1385,15 @@ impl RenderCore {
         self.mesh.as_ref()
     }
 
-    /// Full distance haze on torus worlds, in larger world-widths past the focus.
-    /// Zero disables the extension for a visual comparison; rings ignore this setting.
-    pub fn set_torus_haze(&mut self, full_worlds: f32) {
-        self.torus_haze_full_worlds = if full_worlds.is_finite() {
-            full_worlds.max(0.0)
-        } else {
-            0.0
-        };
+    /// Torus fade: clear through start * side horizontally from the eye, then the selected curve.
+    /// Off disables all torus haze; rings ignore these settings.
+    pub fn set_torus_haze(&mut self, enabled: bool, start_worlds: f32, ramp_worlds: f32, curve: f32) {
+        self.torus_haze_enabled = enabled && start_worlds.is_finite() && start_worlds >= 0.0
+            && ramp_worlds.is_finite() && ramp_worlds > 0.0
+            && curve.is_finite() && curve > 0.0;
+        self.torus_haze_start_worlds = start_worlds;
+        self.torus_haze_ramp_worlds = ramp_worlds;
+        self.torus_haze_curve = curve;
     }
 
     /// Study switch: retain the same haze while measuring the cost of unculled laps.
@@ -1394,13 +1401,20 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
-    fn haze_full(&self, focus_depth: f32) -> f32 {
-        sky::full_haze_depth(self.wrap_z, self.world_size, self.torus_haze_full_worlds, focus_depth)
+    fn cull_haze_for(&self, look: CoreLook) -> bool {
+        // MSAA resolves colours before atmosphere applies the dominant sample's
+        // haze. Even a fully distant sample can therefore colour a clear foreground
+        // pixel. Retain all copies until that resolve applies haze per sample.
+        self.cull_haze_laps && !matches!(look.primary, Primary::Mesh { samples } if samples > 1)
+    }
+
+    fn haze_full(&self) -> f32 {
+        sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
-    pub fn haze_lap_counts(&self, view: &CoreView, size: (u32, u32)) -> (usize, usize) {
-        let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+    pub fn haze_lap_counts(&self, view: &CoreView, look: CoreLook, _size: (u32, u32)) -> (usize, usize) {
         let (w, h, d) = self.world_size;
         let dims = [w as f32, h as f32, d as f32];
         let bare = CoreView {
@@ -1408,7 +1422,9 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: self.haze_full(sky.focus_depth),
+            haze_full: if self.cull_haze_for(look) && look.haze && self.sky_look.on {
+                self.haze_full()
+            } else { 0.0 },
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -1848,14 +1864,17 @@ impl RenderCore {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
-        let full_haze = if look.haze && self.sky_look.on && self.sky_look.haze == HazeRule::Distance
-        {
-            self.haze_full(sky.focus_depth)
+        let (torus_start, torus_full) = sky::torus_haze_depths(
+            self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds,
+        );
+        let full_haze = if look.haze && self.sky_look.on {
+            torus_full
         } else {
             0.0
         };
         let haze_view = CoreView {
-            haze_full: if self.cull_haze_laps { full_haze } else { 0.0 },
+            haze_full: if self.cull_haze_for(look) { full_haze } else { 0.0 },
             ..*view
         };
         let view = &haze_view;
@@ -1922,10 +1941,16 @@ impl RenderCore {
         for x in [edges, look.stamped as u32 | (passed as u32) << 1, look.haze as u32, (!look.skip) as u32] {
             block.extend_from_slice(&x.to_le_bytes());
         }
-        // RC-SKY: the haze by distance starts half the strip's depth before the focus.
-        let haze_start = sky.focus_depth - 0.5 * self.world_size.2 as f32;
-        let by_distance = if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
-        for x in [haze_start, by_distance, full_haze, if self.cull_haze_laps { full_haze } else { 0.0 }] {
+        // Rings retain their original base-haze start; tori are clear until the new cutoff.
+        let haze_start = if self.wrap_z {
+            torus_start
+        } else {
+            sky.focus_depth - 0.5 * self.world_size.2 as f32
+        };
+        let by_distance = if self.wrap_z {
+            self.torus_haze_curve
+        } else if sky.haze == HazeRule::Distance { 1.0f32 } else { 0.0 };
+        for x in [haze_start, by_distance, full_haze, view.haze_full] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {

@@ -118,6 +118,18 @@ pub enum Command {
     /// Add to (or, negative, remove from) the aquifer store. A withdrawal is capped by
     /// the stock actually there, and `apply` returns it as a negative volume.
     ChargeAquifer { volume_m3: f64 },
+    /// Take free water out of one voxel (the map editor's drain): `AddWater`'s mirror.
+    ///
+    /// Capped by the free water in that cell. `apply` returns the amount taken as a
+    /// **negative** number — the [`Command::ChargeAquifer`] withdrawal convention — and books
+    /// it as `Ledger::user_in -= taken`. Refused whole, with nothing booked, for a
+    /// non-finite or negative volume or `y`/`z` out of range; `x` wraps.
+    RemoveWater {
+        x: i64,
+        y: u32,
+        z: u32,
+        volume_m3: f64,
+    },
     /// Open or close the named outlet.
     SetOutlet { open: bool },
 }
@@ -1692,22 +1704,36 @@ impl World {
     /// its stream, halls and grove sites), for a seed gate that asks for them. `None`
     /// for the other generators.
     pub fn new_reporting(config: Config) -> (World, Option<crate::terrarium::Report>) {
-        let _profile = crate::profile::founding::span("world_new");
-        let mut stage = crate::profile::founding::span("allocate");
-        config.validate().expect("World::new needs a valid Config");
-        // A staged landscape states the weather that keeps its inventory moving, and it
-        // states it before anything is built, so the config the world runs on — and the
-        // config its snapshot carries — is the one the recipe asked for.
-        let mut config = config;
-        if let Some(water) = config.landform.water().copied() {
-            water.cycle_into(&mut config);
-        }
+        Self::build_terrain(config, true).expect("World::new needs a valid terrain config")
+    }
+
+    /// Generate terrain with every water store empty. Weather, soil buckets and
+    /// active sets are ready, but neither initial stores nor hydration are applied.
+    pub fn dry(config: Config) -> anyhow::Result<World> {
+        Ok(Self::build_terrain(config, false)?.0)
+    }
+
+    /// Install an authoritative material grid in world order `(y * depth + z) * width + x`.
+    /// Does not run a generator, charge stores, or hydrate the terrain.
+    pub fn from_terrain(config: Config, materials: Vec<Material>) -> anyhow::Result<World> {
+        config.validate()?;
+        anyhow::ensure!(
+            materials.len() == config.cells(),
+            "terrain material count does not match dimensions"
+        );
+        let mut world = Self::allocate_terrain(config, materials);
+        world.soil = crate::soil::Soil::build(&world.config, &world.material);
+        crate::raised::validate_declarations(&mut world)?;
+        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        world.rebuild_active_sets();
+        Ok(world)
+    }
+
+    pub(crate) fn allocate_terrain(config: Config, material: Vec<Material>) -> World {
         let n = config.cells();
-        let mut world = World {
+        World {
             // Planned terrain owns its single dense material allocation.
-            material: std::sync::Arc::new(if matches!(config.landform, crate::Landform::Planned(_)) {
-                Vec::new()
-            } else { vec![Material::Air; n] }),
+            material: std::sync::Arc::new(material),
             free: vec![0.0; n],
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
@@ -1736,45 +1762,123 @@ impl World {
             raised_seal: crate::raised::Seal::default(),
             solid_log: crate::edit_log::SolidLog::default(),
             config,
+        }
+    }
+
+    fn build_terrain(
+        config: Config,
+        charge: bool,
+    ) -> anyhow::Result<(World, Option<crate::terrarium::Report>)> {
+        let _profile = crate::profile::founding::span("world_new");
+        let mut stage = crate::profile::founding::span("allocate");
+        config.validate()?;
+        // A staged landscape states the weather that keeps its inventory moving, and it
+        // states it before anything is built, so the config the world runs on — and the
+        // config its snapshot carries — is the one the recipe asked for.
+        let mut config = config;
+        if let Some(water) = config.landform.water().copied() {
+            water.cycle_into(&mut config);
+        }
+        let n = config.cells();
+        let materials = if matches!(config.landform, crate::Landform::Planned(_)) {
+            Vec::new()
+        } else {
+            vec![Material::Air; n]
         };
+        let mut world = Self::allocate_terrain(config, materials);
         stage.next("landform");
         let report = crate::generate::landform(&mut world);
         stage.next("soil_build");
         // The soil buckets of the terrain the generator built, every layer empty.
         world.soil = crate::soil::Soil::build(&world.config, &world.material);
-        world.aquifer_m3 = world
+        drop(stage);
+        if charge {
+            world.charge_stores_and_hydrate()?;
+        } else {
+            crate::raised::validate_declarations(&mut world)?;
+        }
+        world.found_stores();
+        Ok((world, report))
+    }
+
+    /// **Stage W's first step on dry terrain** (map editor plan §2): charge the aquifer and
+    /// the atmosphere from the config, then `hydrate` the recipe's inventory into the
+    /// geometry (which fills the declared raised lakes itself), and found the books, the
+    /// weather and the active sets on the result. Exactly what [`World::new_reporting`]
+    /// does after its generator: a generated world **is** [`World::dry`] followed by this.
+    ///
+    /// Refuses a world that holds any water, by name: `hydrate` is not idempotent (it adds
+    /// to the aquifer), so a second call would double the inventory.
+    pub fn charge_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let held = self.view().total_water_m3();
+        anyhow::ensure!(
+            held == 0.0,
+            "charge_and_hydrate needs dry terrain, and this world holds {held:.6} m³ of water"
+        );
+        self.charge_stores_and_hydrate()?;
+        self.found_stores();
+        Ok(())
+    }
+
+    /// Charge and hydrate a world whose stores are all empty, leaving its books unfounded.
+    fn charge_stores_and_hydrate(&mut self) -> anyhow::Result<()> {
+        let _stage = crate::profile::founding::span("hydrate");
+        self.aquifer_m3 = self
             .config
-            .aquifer_volume_for_head(world.config.initial_aquifer_head_m);
-        world.atmosphere_m3 = if world.config.closed_water_budget {
-            world.config.initial_atmosphere_m3
+            .aquifer_volume_for_head(self.config.initial_aquifer_head_m);
+        self.atmosphere_m3 = if self.config.closed_water_budget {
+            self.config.initial_atmosphere_m3
         } else {
             0.0
         };
-        crate::raised::validate_declarations(&mut world)
-            .expect("World::new needs valid raised lakes on the generated terrain");
+        crate::raised::validate_declarations(self)?;
         // A staged recipe's water inventory, poured into the geometry it just built. A
         // `Ridge` world and any recipe with no inventory are left exactly as they were.
         //
         // `hydrate` books what it adds, because it is safe to call on a world that already
-        // holds water. This world does not: it has just been generated, so the inventory
-        // **is** what it began with, and the booking is dropped in favour of recording it
-        // as the initial stores below.
-        stage.next("hydrate");
-        if let Some(water) = world.config.landform.water().copied() {
-            crate::hydrate::hydrate(&mut world, &water);
-            crate::raised::validate_declarations(&mut world)
-                .expect("World::new needs raised lakes above the founded water table");
-            world.ledger = Ledger::default();
+        // holds water. This world does not: it was dry, so the inventory **is** what it
+        // began with, and the booking is dropped in favour of recording it as the initial
+        // stores ([`World::found_stores`]).
+        if let Some(water) = self.config.landform.water().copied() {
+            crate::hydrate::hydrate(self, &water);
+            crate::raised::validate_declarations(self)?;
+            self.ledger = Ledger::default();
         }
-        stage.next("ledger_and_weather");
-        world.ledger.initial_stored = world.view().stored_m3();
-        world.ledger.initial_atmosphere = world.atmosphere_m3;
-        world.weather = crate::weather::Weather::fresh(&world.config, 0, None);
+        Ok(())
+    }
+
+    /// Record the stores as the world's initial ones, and build its weather and active sets.
+    fn found_stores(&mut self) {
+        let mut stage = crate::profile::founding::span("ledger_and_weather");
+        self.ledger.initial_stored = self.view().stored_m3();
+        self.ledger.initial_atmosphere = self.atmosphere_m3;
+        self.weather = crate::weather::Weather::fresh(&self.config, 0, None);
         // The active sets are built here rather than lazily so that a world is never in a
         // state where its cache disagrees with its arrays.
         stage.next("rebuild_active_sets");
-        world.rebuild_active_sets();
-        (world, report)
+        self.rebuild_active_sets();
+    }
+
+    /// A digest of where this world's water stands: free water per cell, the soil's pore
+    /// water, the aquifer, reservoir, atmosphere and cloud stores, the outlet's state and
+    /// the terrain version. Equal digests mean the same water on the same terrain; what a
+    /// prepared-water revision is keyed by (map editor plan §2). One pass over the arrays.
+    pub fn water_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.config.width, self.config.height, self.config.depth).hash(&mut h);
+        self.terrain_version.hash(&mut h);
+        self.outlet_open.hash(&mut h);
+        for v in [self.aquifer_m3, self.reservoir_m3, self.atmosphere_m3, self.cloud_m3] {
+            v.to_bits().hash(&mut h);
+        }
+        for (i, f) in self.free.iter().enumerate() {
+            if *f != 0.0 {
+                (i, f.to_bits()).hash(&mut h);
+            }
+        }
+        self.soil.hash_water(&mut h);
+        h.finish()
     }
 
     /// An all-air world over one bedrock floor row: the fixture builder for tests and
@@ -2201,6 +2305,13 @@ impl World {
     /// the world's own terrain caches brought along locally (the sky memo's cone, the void
     /// runs' columns). A batch that changes nothing moves no version.
     pub fn apply_batch(&mut self, edits: &[CellEdit]) -> Committed {
+        self.apply_batch_logged(edits).0
+    }
+
+    /// [`World::apply_batch`], with the cells it committed: each changed cell once, its
+    /// material before the batch's first write and after its last, in cell order (map editor
+    /// checkpoint 3: a brush step's undo record and the life it touched).
+    pub fn apply_batch_logged(&mut self, edits: &[CellEdit]) -> (Committed, Vec<crate::CellChange>) {
         crate::voxel_reader!(Apply);
         let mut touched: Vec<(u32, Material)> = Vec::with_capacity(edits.len());
         for e in edits {
@@ -2219,7 +2330,8 @@ impl World {
             .filter(|&(i, was)| self.material[i as usize] != was)
             .map(|(cell, was)| crate::edit_log::Edit { cell, was, now: self.material[cell as usize], version: 0 })
             .collect();
-        self.commit_terrain(&mut log)
+        let changes = log.iter().map(|e| crate::CellChange { cell: e.cell, was: e.was, now: e.now }).collect();
+        (self.commit_terrain(&mut log), changes)
     }
 
     /// Commit `edits` (each cell once, already written into `material`) as one batch of the
@@ -2619,6 +2731,10 @@ mod default_threads_tests {
 #[cfg(test)]
 #[path = "world_record_tests.rs"]
 mod record_tests;
+
+#[cfg(test)]
+#[path = "wet_stroke_tests.rs"]
+mod wet_stroke_tests;
 
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for World {

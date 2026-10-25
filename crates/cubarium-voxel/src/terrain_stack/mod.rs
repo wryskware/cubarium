@@ -40,6 +40,8 @@ pub mod compose;
 pub mod erode;
 pub mod stack;
 #[cfg(test)]
+mod indep_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::Config;

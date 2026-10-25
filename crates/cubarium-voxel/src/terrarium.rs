@@ -1026,7 +1026,6 @@ struct Spire {
     r: f64,
 }
 
-/// How far a face recedes at distance `d` from an edge rounded to radius `e`.
 /// **The terrace law**: a smooth profile height `h` cut into terraces of height `storey`
 /// over `foot`, the levels offset by `phase`. Across each storey a tread climbs `tread` of
 /// it and the riser takes the last `riser` share (small is a cliff, large a ramp). Units
@@ -1039,6 +1038,7 @@ pub(crate) fn terrace(h: f64, foot: f64, phase: f64, storey: f64, tread: f64, ri
     foot + phase + storey * (n + step)
 }
 
+/// How far a face recedes at distance `d` from an edge rounded to radius `e`.
 pub(crate) fn round_in(e: f64, d: f64) -> f64 {
     if e <= 0.0 || d >= e {
         return 0.0;

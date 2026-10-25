@@ -15,6 +15,15 @@ use crate::habitat;
 use crate::habitat::FoundingWatch;
 use crate::params::Params;
 
+pub mod checks;
+pub mod intent;
+pub mod terrain_life;
+mod stages;
+pub use stages::{
+    MapFounding, MapRefusal, Population, WaterInputs, WaterPrepared, WaterRefusal, found_map,
+    place_life, place_life_judged, prepare_water,
+};
+
 /// Ticks a candidate world is settled for before its water is judged.
 ///
 /// Two simulated seconds, and that is enough: measured on `small`, the sheet `hydrate`
@@ -289,6 +298,8 @@ impl TerrainRejection {
 
 /// Structural checks deliberately assume the opening shower can improve moisture and
 /// that plants can supply later shade. They refuse only missing terrain or food potential.
+/// The chain of [`walk_gate`], [`dark_food_gate`] and [`terrain_food_gate`], each callable
+/// on its own (map editor checkpoint 2's background checks, [`checks::background`]).
 fn structural_refusal(
     world: &World,
     layers: &LayerConfig,
@@ -298,16 +309,50 @@ fn structural_refusal(
     let mut stage = cubarium_voxel::profile::founding::span("support_sites");
     let sites = habitat::support_sites(world);
     stage.next("walk_gate");
+    if let Some(why) = walk_gate(world, &sites) {
+        return Some(why);
+    }
+    stage.next("dark_food_gate");
+    if let Some(why) = dark_food_gate(world, &sites, layers, counts) {
+        return Some(why);
+    }
+    stage.next("terrain_food_gate");
+    terrain_food_gate(world, &sites, layers, counts)
+}
+
+/// **The walk gate**: a closed walking route round the world over `sites`
+/// ([`habitat::support_sites`]), steps of [`WALK_STEP_M`].
+pub(crate) fn walk_gate(world: &World, sites: &[cubarium_voxel_flora::Site]) -> Option<TerrainRejection> {
     if sites.is_empty() || !cubarium_voxel::walk::around_the_ring(world, WALK_STEP_M) {
         return Some(TerrainRejection::NoClosedWalkRoute);
     }
-    stage.next("dark_food_gate");
+    None
+}
+
+/// **The dark food gate**: when capgnawers are wanted, some support face dark enough for
+/// their glowcap food.
+pub(crate) fn dark_food_gate(
+    world: &World,
+    sites: &[cubarium_voxel_flora::Site],
+    layers: &LayerConfig,
+    counts: [usize; Founder::COUNT],
+) -> Option<TerrainRejection> {
     if counts[Founder::Capgnawer.index()] > 0
-        && !habitat::dark_food_habitat(world, &sites, layers.flora.glowcap.sun_shade_max) {
+        && !habitat::dark_food_habitat(world, sites, layers.flora.glowcap.sun_shade_max) {
         return Some(TerrainRejection::NoDarkFoodHabitat { plant: Species::Glowcap, lineage: Founder::Capgnawer });
     }
-    stage.next("terrain_food_gate");
-    habitat::terrain_food_refusal(world, layers, counts, &sites)
+    None
+}
+
+/// **The terrain food gate** ([`habitat::terrain_food_refusal`]): the first wanted lineage
+/// with no reachable food potential on the terrain.
+pub(crate) fn terrain_food_gate(
+    world: &World,
+    sites: &[cubarium_voxel_flora::Site],
+    layers: &LayerConfig,
+    counts: [usize; Founder::COUNT],
+) -> Option<TerrainRejection> {
+    habitat::terrain_food_refusal(world, layers, counts, sites)
 }
 
 /// The recipe's lake bar, read on `world` as it stands when `settled`, else on a settled
@@ -324,7 +369,17 @@ fn water_refusal(world: &World, settled: bool) -> Option<TerrainRejection> {
         &probe
     };
     stage.next("lake_and_pools");
-    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(read);
+    lake_gate(read)
+}
+
+/// **The lake gate** on `world` exactly as it stands, nothing settled: the recipe's lake
+/// bar ([`cubarium_voxel::Water::min_lake_m2`], `min_tier_pools`) against the visible lake
+/// and the pools above it. `None` with no bar, or when it is met.
+pub(crate) fn lake_gate(world: &World) -> Option<TerrainRejection> {
+    let water = world.config().landform.water()?;
+    let (want, want_tiers) = (water.min_lake_m2, water.min_tier_pools as usize);
+    if want <= 0.0 && want_tiers == 0 { return None; }
+    let (lake, pools) = cubarium_voxel::hydrate::lake_and_pools(world);
     let tiers = cubarium_voxel::hydrate::tier_pools(&pools, lake.level_y);
     if lake.visible_m2 < want || tiers < want_tiers {
         Some(TerrainRejection::NoLake { visible_m2: lake.visible_m2, required_m2: want,
@@ -344,10 +399,83 @@ struct LoopResult {
     mid_shower: Option<World>,
 }
 
+/// The founding loop's checks between the water stage's steps ([`stages::WaterGates`]): the
+/// structural habitat check and the scenario's features on the hydrated terrain, the lake
+/// bar after the settle. A soft refusal redraws when the policy may, else is kept with a
+/// warning; the founding clock starts when the first placement try is announced.
+struct LoopGates<'a> {
+    layers: &'a LayerConfig,
+    counts: [usize; Founder::COUNT],
+    features: Option<String>,
+    soft_redraw: bool,
+    direct: bool,
+    tries: usize,
+    seed: u64,
+    clock: &'a habitat::FoundingClock<'a>,
+    warnings: &'a mut Vec<String>,
+    /// The features already fell short and were kept: the lake bar is not read.
+    skip_lake: bool,
+}
+
+impl LoopGates<'_> {
+    /// A soft refusal: refused when the policy redraws, else kept with a warning.
+    fn soft(&mut self, soft: TerrainRejection) -> Option<TerrainRejection> {
+        if self.soft_redraw {
+            return Some(soft);
+        }
+        let warning = format!("cubarium voxel: terrain seed {} kept, though short: {soft}", self.seed);
+        eprintln!("{warning}");
+        self.warnings.push(warning);
+        None
+    }
+
+    fn start_clock(&self) {
+        self.clock.restart();
+        self.clock.attempt(0, self.tries.max(1), self.seed);
+    }
+}
+
+impl stages::WaterGates for LoopGates<'_> {
+    fn hydrated(&mut self, world: &World) -> Option<TerrainRejection> {
+        if let Some(why) = structural_refusal(world, self.layers, self.counts) {
+            return Some(why);
+        }
+        if let Some(reason) = self.features.take() {
+            if let Some(why) = self.soft(TerrainRejection::MissingScenarioFeatures { reason }) {
+                return Some(why);
+            }
+            self.skip_lake = true;
+        }
+        // **The direct founding** (FOUNDING-FAST-B) settles the world itself, before the lake
+        // gate, which then reads it as it stands: the same settle the simulated founding's
+        // gate steps on a clone, so both modes gate a seed alike, and the founded world is
+        // the one the gate read. Its clock starts before that settle.
+        if self.direct {
+            self.start_clock();
+        }
+        None
+    }
+
+    fn settled(&mut self, world: &World, settled: bool) -> Option<TerrainRejection> {
+        if !self.skip_lake
+            && let Some(soft) = water_refusal(world, settled)
+            && let Some(why) = self.soft(soft)
+        {
+            return Some(why);
+        }
+        if !self.direct {
+            self.start_clock();
+        }
+        None
+    }
+}
+
 /// The only founding loop: all callers choose stop or redraw after a terrain refusal.
+/// Each draw arrives **hydrated** (a generated world, a picked candidate:
+/// [`World::new_reporting`] is [`World::dry`] then [`World::charge_and_hydrate`]).
 #[allow(clippy::too_many_arguments)]
 fn founding_loop(
-    mut draw: impl FnMut() -> (World, u64, Option<String>),
+    draw: impl FnMut() -> (World, u64, Option<String>),
     layers: &LayerConfig,
     counts: [usize; Founder::COUNT],
     tries: usize,
@@ -357,84 +485,69 @@ fn founding_loop(
     keep_mid_shower: bool,
     water_every: u32,
 ) -> Option<LoopResult> {
+    let made = founding_loop_from(
+        stages::Start::Hydrated, draw, layers, counts, tries, watcher, accept, policy,
+        keep_mid_shower, water_every,
+    );
+    debug_assert!(
+        matches!(made, Ok(_) | Err(stages::WaterRefusal::Cancelled)),
+        "a hydrated terrain is never charged"
+    );
+    made.ok()
+}
+
+/// **New world founding as the composition of its stages** (map editor plan §2): each
+/// draw's water prepared once ([`stages::prepare_water`]'s steps, with the loop's gates
+/// between them), then life placed on that prepared world ([`place_settled`], what
+/// [`stages::place_life`] runs). A structural refusal stops before any settle; a soft one
+/// redraws or warns by `policy`. `start` says whether a draw arrives dry (a saved map) or
+/// already hydrated by its generator.
+#[allow(clippy::too_many_arguments)]
+fn founding_loop_from(
+    start: stages::Start,
+    mut draw: impl FnMut() -> (World, u64, Option<String>),
+    layers: &LayerConfig,
+    counts: [usize; Founder::COUNT],
+    tries: usize,
+    watcher: &dyn FoundingWatch,
+    accept: &impl Fn(&habitat::Seeded) -> bool,
+    policy: TerrainPolicy,
+    keep_mid_shower: bool,
+    water_every: u32,
+) -> Result<LoopResult, stages::WaterRefusal> {
     let _profile = cubarium_voxel::profile::founding::span("founding_loop");
     let (mut lake_rejected, mut terrain_rejected, mut terrain_attempts) = (0, 0, 0);
     let mut warnings = Vec::new();
+    let inputs = stages::WaterInputs { water_every, keep_mid_shower };
     loop {
-        if !watcher.go_on() { return None; }
+        if !watcher.go_on() { return Err(stages::WaterRefusal::Cancelled); }
         let (mut world, seed, features) = draw();
         terrain_attempts += 1;
         let soft_redraw = matches!(policy, TerrainPolicy::Redraw)
             && lake_rejected + 1 < LAKE_SEED_TRIES
             && terrain_rejected < HABITAT_TRIES;
-        // **The direct founding** (FOUNDING-FAST-B) settles the world itself, before the lake
-        // gate, which then reads it as it stands: the same settle the simulated founding's
-        // gate steps on a clone, so both modes gate a seed alike, and the founded world is
-        // the one the gate read. Nothing is settled for a structural refusal.
         // A founding asked to keep its mid-shower state (a training landscape's second water,
         // decision D6) needs a shower that falls, so it steps its pre-roll whatever the switch.
-        let direct = world.config().founding.water_preroll == cubarium_voxel::WaterPreroll::Direct
-            && !keep_mid_shower;
-        let mut direct_clock = None;
-        let early = match structural_refusal(&world, layers, counts) {
-            Some(why) => Some(why),
-            None => {
-                let mut soft = features.map(|reason| TerrainRejection::MissingScenarioFeatures { reason });
-                if soft.is_none() {
-                    soft = if direct {
-                        let clock = habitat::FoundingClock::new(watcher);
-                        clock.attempt(0, tries.max(1), seed);
-                        let settle = habitat::settle_direct(&mut world, &clock)?;
-                        direct_clock = Some((clock, settle));
-                        water_refusal(&world, true)
-                    } else {
-                        water_refusal(&world, false)
-                    };
-                }
-                match soft {
-                    Some(soft) if soft_redraw => Some(soft),
-                    Some(soft) => {
-                        let warning = format!("cubarium voxel: terrain seed {seed} kept, though short: {soft}");
-                        eprintln!("{warning}");
-                        warnings.push(warning);
-                        None
-                    }
-                    None => None,
-                }
-            }
+        let direct = stages::direct(&world, &inputs);
+        let clock = habitat::FoundingClock::new(watcher);
+        let mut gates = LoopGates {
+            layers, counts, features, soft_redraw, direct, tries, seed, clock: &clock,
+            warnings: &mut warnings, skip_lake: false,
         };
-        let (batch, accepted, rejection, mid_shower, attempts) = if let Some(why) = early {
-            let (flora, fauna) = layers.layers();
-            (FoundedTerrain { world, flora, fauna, seeded: habitat::Seeded::default(), seed,
-                placement_seed: seed, refused: Vec::new() }, false, Some(why), None, 0)
-        } else {
-            world.set_water_every(water_every.max(1));
-            let mut mid_shower = None;
-            let (clock, pre) = match direct_clock.take() {
-                // A direct founding whose features fell short settled nothing yet.
-                None if direct => {
-                    let clock = habitat::FoundingClock::new(watcher);
-                    clock.attempt(0, tries.max(1), seed);
-                    let settle = habitat::settle_direct(&mut world, &clock)?;
-                    let pre = habitat::pre_roll_poured(&mut world, true, settle, &clock)?;
-                    (clock, pre)
-                }
-                Some((clock, settle)) => {
-                    let pre = habitat::pre_roll_poured(&mut world, true, settle, &clock)?;
-                    (clock, pre)
-                }
-                None => {
-                    let clock = habitat::FoundingClock::new(watcher);
-                    clock.attempt(0, tries.max(1), seed);
-                    let pre = habitat::pre_roll_simulated(&mut world, true,
-                        keep_mid_shower.then_some(&mut mid_shower), &clock)?;
-                    (clock, pre)
-                }
-            };
-            let (batch, accepted, rejection, attempts) =
-                place_settled(world, seed, layers, counts, tries, &pre, &clock, accept)?;
-            clock.report(seed, attempts);
-            (batch, accepted, rejection, mid_shower, attempts)
+        let prepared = stages::prepare_gated(&mut world, start, &inputs, &mut gates, &clock)?;
+        let (batch, accepted, rejection, mid_shower, attempts) = match prepared {
+            stages::Prepared::Gated(why) => {
+                let (flora, fauna) = layers.layers();
+                (FoundedTerrain { world, flora, fauna, seeded: habitat::Seeded::default(), seed,
+                    placement_seed: seed, refused: Vec::new(), placed: intent::Placed::default() }, false, Some(why), None, 0)
+            }
+            stages::Prepared::Ready(prepared) => {
+                let (batch, accepted, rejection, attempts) =
+                    place_settled(&world, seed, layers, counts, tries, &prepared.pre, &clock, accept)
+                        .ok_or(stages::WaterRefusal::Cancelled)?;
+                clock.report(seed, attempts);
+                (batch, accepted, rejection, prepared.mid_shower, attempts)
+            }
         };
         eprintln!("cubarium voxel: founding attempts terrain={terrain_attempts} placements={attempts} lake_rejected={lake_rejected}");
         if let Some(why) = &rejection {
@@ -452,7 +565,7 @@ fn founding_loop(
                 continue;
             }
         }
-        return Some(LoopResult { batch, accepted, rejection, warnings, lake_rejected, mid_shower });
+        return Ok(LoopResult { batch, accepted, rejection, warnings, lake_rejected, mid_shower });
     }
 }
 
@@ -663,6 +776,21 @@ pub enum NoTerrain {
     Refused(String),
 }
 
+/// The editor branch of candidate drawing: one authoritative seed, no lake gate,
+/// settle, hydration or feasibility gate. Cancellation is checked around generation,
+/// just as the picker checks between draws.
+pub fn draw_dry_terrain(
+    cfg: &cubarium_voxel::Config,
+    seed: u64,
+    go_on: &dyn Fn() -> bool,
+) -> Result<World, NoTerrain> {
+    if !go_on() { return Err(NoTerrain::Cancelled); }
+    let world = World::dry(cubarium_voxel::Config { seed, ..cfg.clone() })
+        .map_err(|e| NoTerrain::Refused(format!("{e:#}")))?;
+    if !go_on() { return Err(NoTerrain::Cancelled); }
+    Ok(world)
+}
+
 /// **A terrain for a picker**: the lake gate of [`generate_with_a_lake`] and, when
 /// `check` is given, the feasibility check ([`feasibility`]) — nothing founded.
 ///
@@ -830,6 +958,8 @@ pub struct FoundedTerrain {
     pub placement_seed: u64,
     /// Tries refused before it, and why.
     pub refused: Vec<String>,
+    /// Authored entry placement on the accepted try (not serialised).
+    pub placed: intent::Placed,
 }
 
 /// **Found a picked terrain, keeping it**: one pre-roll, then up to `tries` placements
@@ -882,7 +1012,7 @@ pub fn found_terrain_judged(
 /// Retry only placement: every try starts from the same settled water and wettest faces.
 #[allow(clippy::too_many_arguments)]
 fn place_settled(
-    settled: World,
+    settled: &World,
     seed: u64,
     layers: &LayerConfig,
     counts: [usize; Founder::COUNT],
@@ -890,6 +1020,14 @@ fn place_settled(
     pre: &habitat::PreRoll,
     watcher: &dyn habitat::FoundingWatch,
     accept: &impl Fn(&habitat::Seeded) -> bool,
+) -> Option<(FoundedTerrain, bool, Option<TerrainRejection>, usize)> {
+    place_settled_around(settled, seed, layers, counts, tries, pre, watcher, accept, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts: [usize; Founder::COUNT],
+    tries: usize, pre: &habitat::PreRoll, watcher: &dyn habitat::FoundingWatch,
+    accept: &impl Fn(&habitat::Seeded) -> bool, fixed: Option<&intent::PopulationIntent>,
 ) -> Option<(FoundedTerrain, bool, Option<TerrainRejection>, usize)> {
     let _profile = cubarium_voxel::profile::founding::span("place_settled");
     let mut best: Option<FoundedTerrain> = None;
@@ -904,7 +1042,7 @@ fn place_settled(
         if k > 0 {
             // Settled water can remove potential habitat. Use an optimistic source
             // bound again, never one unlucky plant layout as proof of impossibility.
-            rejection = structural_refusal(&settled, layers, counts);
+            rejection = if fixed.is_none() { structural_refusal(settled, layers, counts) } else { None };
             if rejection.is_some() { break; }
             watcher.attempt(k, tries.max(1), placement);
         }
@@ -914,9 +1052,15 @@ fn place_settled(
         world.reseed(placement);
         let (mut flora, mut fauna) = layers.layers();
         stage.next("seed");
-        let seeded = habitat::seed_pre_rolled_watched(
-            &mut world, &mut flora, &mut fauna, pre, counts, watcher,
-        );
+        let mut placed = intent::Placed::default();
+        let seeded = if let Some(fixed) = fixed {
+            habitat::install_heuristics(&mut fauna);
+            placed = intent::place_entries_watched(&mut crate::edit::Edit::new(&world, &mut flora, &mut fauna), &fixed.all(), &mut std::collections::BTreeMap::new(), watcher).ok()?;
+            let reserved = habitat::Reserved::of(&flora, &fauna);
+            habitat::seed_pre_rolled_reserved(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher)
+        } else {
+            habitat::seed_pre_rolled_watched(&mut world, &mut flora, &mut fauna, pre, counts, watcher)
+        };
         if !watcher.go_on() {
             return None;
         }
@@ -934,6 +1078,7 @@ fn place_settled(
             seed,
             placement_seed: placement,
             refused: Vec::new(),
+            placed,
         };
         if accepted {
             return Some((FoundedTerrain { refused, ..made }, true, None, k + 1));

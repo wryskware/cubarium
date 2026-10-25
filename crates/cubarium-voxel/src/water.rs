@@ -1614,7 +1614,9 @@ fn exchange_run(
 ) {
     ensure_sets(w);
     let pipes_on = w.config.pipes.enabled;
-    let spring_cols = if pipes_on { spring_substep(w) } else { Vec::new() };
+    let spring_cols = crate::voxel_phase!(ExchangeSpring, {
+        if pipes_on { spring_substep(w) } else { Vec::new() }
+    });
     if w.wet.len() == 0 {
         if pipes_on {
             w.pipe_flow.clear();
@@ -1649,7 +1651,7 @@ fn exchange_run(
     // pipes look again (a stack read through such a gap would see the column's water above it
     // as falling, and a shaft over a cave would never level).
     if pipes_on {
-        pipes_phase(w, pipes, threads, sleeping);
+        crate::voxel_phase!(ExchangePipes, { pipes_phase(w, pipes, threads, sleeping) });
         if sleeping {
             for &c in &spring_cols {
                 w.water_sleep.state.took(c);
@@ -1660,6 +1662,8 @@ fn exchange_run(
     let sp = sleep_params(&w.config);
     // The pipes own every face between two sky-open cells; the exchange makes no offer there.
     let sky: &[u32] = if pipes_on { &w.void_runs.sky_floor } else { &[] };
+    #[cfg(feature = "profile")]
+    let rule_timer = crate::profile::start(crate::profile::Phase::ExchangeRule);
     let delta = if sleeping {
         // The pipes cleared this substep's marks; the exchange adds its own to theirs.
         let mut pass = if pipes_on { w.water_sleep.state.pass_more() } else { w.water_sleep.state.pass() };
@@ -1677,7 +1681,11 @@ fn exchange_run(
         backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None)
     };
     w.wet.adjust(delta);
+    #[cfg(feature = "profile")]
+    drop(rule_timer);
     if sleeping {
+        #[cfg(feature = "profile")]
+        let sleep_timer = crate::profile::start(crate::profile::Phase::ExchangeSleep);
         let masks = w.wet.columns().expect("water sets use column masks");
         let threads = w.water_sleep.threads;
         let (free, void, state) = (&w.free, &w.void_runs.mask, &mut w.water_sleep.state);
@@ -1689,6 +1697,8 @@ fn exchange_run(
                 state.update(&exec, grid, layout, free, masks, void, &sp);
             }
         });
+        #[cfg(feature = "profile")]
+        drop(sleep_timer);
         // LAKE-SLEEP: the sleeping pools share what reached them since the last substep.
         if pipes_on {
             let retain = [w.config.film_retention_rock_m / w.config.voxel_m, w.config.film_retention_soil_m / w.config.voxel_m];
@@ -1711,7 +1721,9 @@ fn exchange_run(
             let threads = water_sleep.threads;
             let state = &mut water_sleep.state;
             let wet = wet.columns_mut().expect("water sets use column masks");
-            let d = with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp));
+            let d = crate::voxel_phase!(ExchangeShare, {
+                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp))
+            });
             w.wet.adjust(d);
         }
     }
@@ -3321,6 +3333,18 @@ pub fn apply(world: &mut World, command: Command) -> f64 {
             world.ledger.user_in += got;
             got
         }
+        Command::RemoveWater { x, y, z, volume_m3 } => {
+            if !volume_m3.is_finite() || volume_m3 < 0.0 {
+                return 0.0;
+            }
+            if y >= world.config.height || z >= world.config.depth {
+                return 0.0;
+            }
+            let i = world.config.index(x, y, z);
+            let got = take_free(world, i, volume_m3);
+            world.ledger.user_in -= got;
+            -got
+        }
         Command::WithdrawPore { x, y, z, volume_m3 } => {
             if !volume_m3.is_finite() || volume_m3 < 0.0 {
                 return 0.0;
@@ -3532,14 +3556,17 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
 /// share; a cell with no room takes nothing and its share goes back to the others at
 /// that same distance; only once a whole shell is full does the next shell get anything.
 /// Equal shares are the tie rule — nothing here depends on index order.
+///
+/// The cells it has reached are kept in a set of their own (WET-STROKE): the search usually
+/// ends within a shell or two, and a mark per world cell cost a whole-world allocation —
+/// 33.5 MB at 512 × 128 × 512 — for every cell an edit spilled from.
 fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
     let c = w.config.clone();
-    let mut seen = vec![false; c.cells()];
-    seen[from] = true;
+    let mut seen: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+    seen.insert(from);
     let mut shell: Vec<usize> = Vec::new();
     for nb in neighbours(&c, from).into_iter().flatten() {
-        if !seen[nb] && !w.material[nb].is_solid() {
-            seen[nb] = true;
+        if !w.material[nb].is_solid() && seen.insert(nb) {
             shell.push(nb);
         }
     }
@@ -3564,8 +3591,7 @@ fn spill_to_nearest_void(w: &mut World, from: usize, volume_m3: f64) -> f64 {
         let mut next: Vec<usize> = Vec::new();
         for &i in &shell {
             for nb in neighbours(&c, i).into_iter().flatten() {
-                if !seen[nb] && !w.material[nb].is_solid() {
-                    seen[nb] = true;
+                if !w.material[nb].is_solid() && seen.insert(nb) {
                     next.push(nb);
                 }
             }

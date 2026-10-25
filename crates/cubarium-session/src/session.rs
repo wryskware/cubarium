@@ -43,6 +43,12 @@ use crate::replies::{Lost, Reply, Source, Tickets};
 use crate::store::{self, SaveMeta};
 use crate::vitals::{VitalsMinute, VitalsRing, VitalsRun};
 
+#[path = "map_session.rs"]
+mod map_session;
+use map_session::{Editor, EditorInstall, EditorSnapshot};
+#[path = "map_water.rs"]
+pub(crate) mod map_water;
+
 /// How a session runs.
 #[derive(Clone, Debug)]
 pub struct SessionOptions {
@@ -125,7 +131,7 @@ impl Notice {
 /// The run as it stands, read without waiting on anything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// A world is installed (running or paused).
+    /// A living world is installed (running or paused); editor maps are excluded.
     pub running: bool,
     pub paused: bool,
     pub speed: f64,
@@ -205,6 +211,7 @@ struct Candidates {
 
 enum ToSim {
     Install(Box<Prepared>, Option<PathBuf>),
+    InstallEditor(Box<EditorInstall>),
     Load(PathBuf, Option<PathBuf>, Option<Sender<Result<(), String>>>),
     Line(String),
     Save(PathBuf, Option<Sender<Result<SaveMeta, String>>>),
@@ -217,6 +224,13 @@ enum ToSim {
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// Map editor 2: the editor world as it stands at this command point
+    /// ([`map_session::EditorSnapshot`]).
+    EditorSnapshot(Sender<Result<EditorSnapshot, String>>),
+    /// Map editor 2: Add water's or Rebuild's result to commit ([`map_water::WaterInstall`]).
+    MapWater(Box<map_water::WaterInstall>),
+    /// Map editor 2: one `map_edit` op for the dispatcher (`Loop::map_edit`).
+    MapEdit(Value, Sender<Result<Value, String>>),
 }
 
 /// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
@@ -296,6 +310,7 @@ impl Hub {
 }
 
 struct Shared {
+    editor: Arc<Mutex<Editor>>,
     hub: Mutex<Hub>,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
@@ -377,6 +392,7 @@ pub struct Session {
     placement_tries: usize,
     /// Replies sent for and not yet taken ([`Session::edit_send`], [`crate::replies`]).
     tickets: Mutex<Tickets>,
+    editor: Arc<Mutex<Editor>>,
     #[cfg(test)]
     accept: Option<fn(&cubarium_voxel_sim::habitat::Seeded) -> bool>,
 }
@@ -396,6 +412,7 @@ struct Threads {
     /// Their stop flags: the batch's and the founding's.
     candidates: Arc<Mutex<Candidates>>,
     job: Arc<Mutex<Option<Arc<Job>>>>,
+    editor: Arc<Mutex<Editor>>,
 }
 
 impl Threads {
@@ -413,6 +430,7 @@ impl Threads {
 
     /// Stop and join; returns whether anything was still to stop. Idempotent.
     fn stop(&self) -> bool {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
         }
@@ -507,7 +525,9 @@ impl Session {
         let (terrain_tries, placement_tries) = (options.terrain_tries, options.placement_tries);
         #[cfg(test)]
         let accept = options.accept;
+        let editor = Arc::new(Mutex::new(Editor::default()));
         let shared = Arc::new(Shared {
+            editor: editor.clone(),
             hub: Mutex::new(Hub::new()),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
@@ -553,6 +573,7 @@ impl Session {
                 workers: Mutex::new(Vec::new()),
                 candidates: candidates.clone(),
                 job: job.clone(),
+                editor: editor.clone(),
             }),
             to_sim,
             shared,
@@ -562,6 +583,7 @@ impl Session {
             terrain_tries,
             placement_tries,
             tickets: Mutex::new(Tickets::default()),
+            editor,
             #[cfg(test)]
             accept,
         }
@@ -806,6 +828,79 @@ impl Session {
         Ok(())
     }
 
+    /// Found a saved map asynchronously, with today's ecology from `spec` and a separate
+    /// world home. Geometry, climate and water come exclusively from the map, never spec.
+    /// Follow through `founding()` and stop through `cancel()`, as for a candidate.
+    pub fn found_map_into(&self, dir: &Path, spec: &WorldSpec, home: Option<PathBuf>) -> Result<(), String> {
+        if !dir.is_absolute() {
+            return Err("map_path: expected an absolute map directory".into());
+        }
+        if home.as_ref().is_some_and(|h| h.starts_with(dir)) {
+            return Err("map_home: the world's home must be outside the source map".into());
+        }
+        let mut slot = self.job.lock().map_err(|_| "the founding is poisoned")?;
+        if slot.as_ref().is_some_and(|j| j.info.lock().is_ok_and(|i| i.state == "founding")) {
+            return Err("a world is already being founded".into());
+        }
+        let tries = self.placement_tries.max(1);
+        let job = Arc::new(Job {
+            info: Mutex::new(FoundingInfo { state: "founding".into(), attempts: tries,
+                ..FoundingInfo::default() }),
+            cancel: AtomicBool::new(false), started: Instant::now(),
+            shower_typical: shower_typical(&SimParams::default()), accept: None,
+        });
+        *slot = Some(job.clone());
+        drop(slot);
+        let dir = dir.to_path_buf();
+        let spec = spec.clone();
+        let list = self.candidates.clone();
+        let batch = list.lock().map_err(|_| "the candidate list is poisoned")?.batch;
+        let to_sim = self.to_sim.clone();
+        let busy = Busy::start(&self.workers);
+        let h = std::thread::Builder::new().name("cubarium-map-founding".into()).spawn(move || {
+            let _busy = busy;
+            let name = cubarium_voxel::map::read_info(&dir).map(|i| i.name)
+                .unwrap_or_else(|_| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            let outcome = crate::founding::found_saved(&dir, &spec, tries, &job);
+            let Ok(mut info) = job.info.lock() else { return };
+            info.elapsed_s = job.started.elapsed().as_secs_f64();
+            if info.state != "founding" || job.cancel.load(Ordering::SeqCst) {
+                info.state = "cancelled".into();
+                return;
+            }
+            match outcome {
+                Outcome::Founded(p) => {
+                    let Ok(mut c) = list.lock() else { return };
+                    if c.batch != batch {
+                        info.state = "cancelled".into();
+                        return;
+                    }
+                    c.cancel.store(true, Ordering::SeqCst);
+                    c.list.clear();
+                    c.batch += 1;
+                    drop(c);
+                    info.state = "done".into();
+                    info.progress = 1.0;
+                    info.terrain = Some(format!("{:016x}", p.world.terrain_hash()));
+                    info.label = Some(p.label.clone());
+                    let _ = to_sim.send(ToSim::Install(p, home));
+                }
+                Outcome::Refused(why) | Outcome::Failed(why) => {
+                    info.state = "failed".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                }
+                Outcome::Rejected(why) => {
+                    info.state = "rejected".into();
+                    info.error = Some(format!("Map “{name}”: {why}"));
+                    info.terrain_rejection = Some(why);
+                }
+                Outcome::Cancelled => info.state = "cancelled".into(),
+            }
+        }).map_err(|e| format!("spawning the map founding: {e}"))?;
+        self.threads.track(h);
+        Ok(())
+    }
+
     /// The picked candidate's founding: `state` `idle` before any, else `founding`,
     /// `done`, `failed` (with `error`) or `cancelled`, and while founding its stage,
     /// progress and placement try ([`FoundingInfo`]).
@@ -827,6 +922,7 @@ impl Session {
     /// `cancelled`; ready ones stay) and the founding in flight (`cancelled`, nothing
     /// installed). Their threads stop at the next draw or the next tick.
     pub fn cancel(&self) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).cancel();
         if let Ok(mut c) = self.candidates.lock() {
             c.cancel.store(true, Ordering::SeqCst);
             for cand in c.list.iter_mut().filter(|x| x.info.state == "generating") {
@@ -1000,6 +1096,7 @@ impl Session {
     }
 
     fn drop_tickets(&self, why: Lost) {
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.tickets().drop_waiting(why);
     }
 
@@ -1392,6 +1489,7 @@ struct Run {
     /// What world edits hold off this world (WORLD-EDIT); a save writes copies back at
     /// their lift spots. Dropped with the world.
     held: cubarium_voxel_sim::edit::HeldTable,
+    editor: bool,
 }
 
 struct Loop {
@@ -1418,6 +1516,9 @@ struct Loop {
 }
 
 const PERIOD: Duration = Duration::from_millis(1000 / cubarium_voxel::TICK_HZ as u64);
+/// The longest one command point drains messages before the clock gets its turn
+/// ([`Loop::commands`]): one clock period, so commands and ticks share a loaded loop.
+const COMMAND_BUDGET: Duration = PERIOD;
 
 /// **A stage of the loop** ([`Session::loop_stages`], WRAP-APP-4): every message the command
 /// point handles (edits, colony reads, saves...), the world's step, the observer after it, the
@@ -1493,6 +1594,7 @@ impl ToSim {
     fn name(&self) -> &'static str {
         match self {
             ToSim::Install(..) => "an install",
+            ToSim::InstallEditor(..) => "an editor install",
             ToSim::Load(..) => "a load",
             ToSim::Line(..) => "a console line",
             ToSim::Save(..) => "a save",
@@ -1503,6 +1605,9 @@ impl ToSim {
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::EditorSnapshot(..) => "an editor snapshot",
+            ToSim::MapWater(..) => "a map water install",
+            ToSim::MapEdit(..) => "a map edit",
         }
     }
 }
@@ -1557,20 +1662,30 @@ impl Loop {
         if !self.commands(rx, first) {
             return false;
         }
+        // Map editor 2 (MAP-LIFE): life commits, the automatic re-apply and the check worker,
+        // at this command point.
+        self.map_life_poll();
+        self.map_sculpt_poll();
         if self.run.is_some() && Instant::now() >= self.next {
             return self.period(rx);
         }
         true
     }
 
-    /// Drain even when no blocking receive was needed (including while catching up).
+    /// Drain even when no blocking receive was needed (including while catching up), for at
+    /// most [`COMMAND_BUDGET`] after the first message: what is left waits for the next
+    /// command point. MAP-2-FIX: a client sending faster than the loop answers (the map
+    /// editor's hose, a send each frame at ~30 ms a send on a 512² map) kept the queue from
+    /// ever emptying, so the drain never returned and the world took 28 ticks in 300 s.
     fn commands(&mut self, rx: &Receiver<ToSim>, first: Option<ToSim>) -> bool {
+        let start = Instant::now();
         if let Some(m) = first {
             if !self.timed_handle(m) {
                 return false;
             }
         }
-        while let Ok(m) = rx.try_recv() {
+        while start.elapsed() < COMMAND_BUDGET {
+            let Ok(m) = rx.try_recv() else { break };
             if !self.timed_handle(m) {
                 return false;
             }
@@ -1604,6 +1719,19 @@ impl Loop {
         let Some(r) = self.run.as_mut() else {
             return true;
         };
+        if r.editor {
+            // Map editor 2: the editor's water runs on its own switch (`water_run`,
+            // `water_step`), never the console's, and only at a stage that steps.
+            let mut e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+            let steps = e.water.steps_now();
+            r.console.paused = !(steps && e.water.running);
+            r.console.speed = e.water.speed;
+            if steps {
+                r.console.pending_steps = r.console.pending_steps.saturating_add(std::mem::take(&mut e.water.pending_steps));
+            } else {
+                r.console.pending_steps = 0;
+            }
+        }
         r.pacer.begin(&mut r.console);
         let mut stepped = 0u64;
         loop {
@@ -1615,7 +1743,11 @@ impl Loop {
                 break;
             }
             let at = Instant::now();
-            r.sim.step();
+            if r.editor {
+                r.sim.step_water();
+            } else {
+                r.sim.step();
+            }
             slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
             self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
@@ -1643,6 +1775,17 @@ impl Loop {
             if let Some(hook) = &mut self.after_tick {
                 hook(r.sim.world().tick());
             }
+        }
+        // Running water refreshes the books at most every `books_refresh_ms`; a step taken
+        // while paused (`water_step`) always refreshes them, so a Step shows its tick.
+        if stepped > 0
+            && self.run.as_ref().is_some_and(|r| r.editor)
+            && {
+                let e = self.shared.editor.lock().unwrap_or_else(|e| e.into_inner());
+                !e.water.running || e.water.books_due(Instant::now())
+            }
+        {
+            self.refresh_water(None, false);
         }
         let tick = self.run.as_ref().map(|r| r.sim.world().tick());
         let at = Instant::now();
@@ -1732,7 +1875,7 @@ impl Loop {
         let s = &self.shared;
         match &self.run {
             Some(r) => {
-                s.running.store(true, Ordering::SeqCst);
+                s.running.store(!r.editor, Ordering::SeqCst);
                 s.paused.store(r.console.paused, Ordering::SeqCst);
                 s.speed_bits.store(r.console.speed.to_bits(), Ordering::SeqCst);
                 s.tick.store(r.sim.world().tick(), Ordering::SeqCst);
@@ -1757,6 +1900,7 @@ impl Loop {
         match m {
             ToSim::Shutdown => return false,
             ToSim::Install(p, home) => self.install_at(*p, 0, home),
+            ToSim::InstallEditor(install) => self.install_editor(*install),
             ToSim::Load(dir, home, reply) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
                 let home = home.filter(|h| !store::loads_as_grown(h));
@@ -1785,6 +1929,7 @@ impl Loop {
                 self.hook_installed();
             }
             ToSim::Close => {
+                self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.run = None;
                 if let Some(h) = self.hook.as_mut() {
                     h.closed();
@@ -1794,6 +1939,11 @@ impl Loop {
                 self.store_status();
             }
             ToSim::Edit(cmd, reply) => self.edit(&cmd, reply),
+            ToSim::EditorSnapshot(reply) => {
+                let _ = reply.send(self.editor_snapshot());
+            }
+            ToSim::MapWater(install) => self.install_water(*install),
+            ToSim::MapEdit(cmd, reply) => self.map_edit_reply(&cmd, reply),
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run
@@ -1819,6 +1969,10 @@ impl Loop {
                     self.notice(Notice::say("console", "no world is running"));
                     return true;
                 };
+                if r.editor {
+                    self.notice(Notice::say("console", "editor_map: gameplay commands require a living world"));
+                    return true;
+                }
                 let Run { sim, console, pacer, observer, .. } = r;
                 sim.with_layers_mut(|world, flora, fauna| console.handle(world, flora, fauna, &line));
                 let _ = self.out.send(ToReader::Guide(Box::new(crate::guide::guide_table(sim.flora().config(), sim.fauna().config()))));
@@ -1848,6 +2002,12 @@ impl Loop {
 
     /// A world edit at this command point: the reply to `reply`, or an `edit` notice.
     fn edit(&mut self, cmd: &Value, reply: Option<Sender<Value>>) {
+        if self.run.as_ref().is_some_and(|r| r.editor) {
+            let value = json!({"error": "editor_map: gameplay edits require a living world"});
+            if let Some(tx) = reply { let _ = tx.send(value); }
+            else { self.notice(Notice::say("edit", value.to_string())); }
+            return;
+        }
         let out = match self.run.as_mut() {
             None if cmd.get("colony").is_some() => colony_reply(Err("no world is running".into())),
             None => json!({ "ok": false, "refused": "no world is running" }),
@@ -1879,17 +2039,23 @@ impl Loop {
     }
 
     fn install_at(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>) {
+        self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.install_mode(p, segment, home, false);
+    }
+
+    fn install_mode(&mut self, p: Prepared, segment: u32, home: Option<PathBuf>, editor: bool) {
         if let Some(r) = &self.run {
             self.speed = r.console.speed;
             self.paused = r.console.paused;
         }
+        if editor { self.paused = true; }
         self.run = None;
         let c = p.world.config();
         let dims = (c.width, c.height, c.depth);
         let voxel_m = c.voxel_m;
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
-        create::open_closed_outlet(&mut sim);
+        if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
@@ -1944,6 +2110,7 @@ impl Loop {
             feed_updates: 0,
             vitals,
             held: Default::default(),
+            editor,
         });
         self.shared.set_home(self.generation, home);
         self.shared.generation.store(self.generation, Ordering::SeqCst);
@@ -1973,6 +2140,10 @@ impl Loop {
             refuse("no world is running".into(), self);
             return;
         };
+        if r.editor {
+            refuse("editor_map: use map_save for an editor map".into(), self);
+            return;
+        }
         if self.save_in_flight() {
             refuse("the last save is still writing; ask again".into(), self);
             return;
