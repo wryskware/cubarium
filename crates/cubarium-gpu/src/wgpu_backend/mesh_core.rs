@@ -303,10 +303,6 @@ pub(crate) const SHADE_ENTRIES: [&str; 4] = ["shade", "extra", "extraPlan", "ext
 
 /// A frame's draws, made ready ([`MeshCore::prepare`]).
 struct Prepared {
-    /// Per lap drawn: its entry in the laps' table ([`lap_entry`]), its first draw, its draws.
-    laps: Vec<(u32, u32, u32)>,
-    /// The stamped cells' draws (their first index after the terrain's), when drawn.
-    glyph_laps: Vec<(u32, u32, u32)>,
     glyphs: bool,
     draws: u32,
     quads: u64,
@@ -398,6 +394,7 @@ struct Cap {
 }
 
 /// One frame's draws for a view ([`MeshCore::draws`]).
+#[derive(Default, Debug, PartialEq)]
 struct Draws {
     laps: Vec<(u32, u32, u32)>,
     glyph_laps: Vec<(u32, u32, u32)>,
@@ -419,7 +416,11 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
     args.push([quads * 6, 1, 0, base, 0]);
 }
 
+mod cull;
+
 pub struct MeshCore {
+    /// CPU bounds and draw buffers, reused until the next frame.
+    cull: cull::Cull,
     world: [u32; 3],
     solid: Solid,
     slots: Vec<Slot>,
@@ -1491,6 +1492,7 @@ impl MeshCore {
         let chunks = solid.chunk_dims();
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
         let mut core = Self {
+            cull: cull::Cull::default(),
             world,
             solid,
             slots: vec![Slot::default(); n],
@@ -2080,62 +2082,8 @@ impl MeshCore {
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
     /// their slots run on; the terrain's, then (`glyphs`) the stamped cells', whose laps'
     /// first draws count on from the terrain's.
-    fn draws(&self, view: &CoreView, top: u32, glyphs: bool) -> Draws {
-        let [w, _, d] = self.world;
-        let c = self.solid.chunk_dims();
-        let wf = w as f32;
-        let levels = top.div_ceil(CHUNK).min(c[1]);
-        let mut out = Draws {
-            laps: Vec::new(),
-            glyph_laps: Vec::new(),
-            args: Vec::new(),
-            quads: 0,
-        };
-        let mut gargs: Vec<[u32; 5]> = Vec::new();
-        let wrap_z = self.pipes.wrap_z;
-        let dims = [wf, top as f32, d as f32];
-        // WRAP-RENDER: each lap pair whose copy is in view at all (a ring's: one row of them).
-        let laps = laps_2d(view, dims, wrap_z, 0.0);
-        for (lap, lz) in laps.in_view(view, dims, 0.0) {
-            let dx = lap as f32 * wf;
-            let dz = lz as f32 * d as f32;
-            let entry = lap_entry(wrap_z, lap, lz);
-            let (first, gfirst) = (out.args.len(), gargs.len());
-            for cz in 0..c[2] {
-                let z0 = dz + (cz * CHUNK) as f32;
-                let z1 = dz + ((cz + 1) * CHUNK).min(d) as f32;
-                for cx in 0..c[0] {
-                    let x0 = dx + (cx * CHUNK) as f32;
-                    let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
-                    if !in_view(&view.view_proj, [x0, 0.0, z0], [x1, top as f32, z1]) {
-                        continue;
-                    }
-                    for cy in 0..levels {
-                        let s = self.slots[self.chunk_index([cx, cy, cz])];
-                        if s.quads > 0 {
-                            out.quads += u64::from(s.quads);
-                            push_draw(&mut out.args, first, s.base, s.quads);
-                        }
-                        if glyphs && s.glyphs > 0 {
-                            out.quads += u64::from(s.glyphs);
-                            push_draw(&mut gargs, gfirst, s.base + 4 * s.quads, s.glyphs);
-                        }
-                    }
-                }
-            }
-            if out.args.len() > first {
-                out.laps.push((entry, first as u32, (out.args.len() - first) as u32));
-            }
-            if gargs.len() > gfirst {
-                out.glyph_laps.push((entry, gfirst as u32, (gargs.len() - gfirst) as u32));
-            }
-        }
-        let n = out.args.len() as u32;
-        for l in &mut out.glyph_laps {
-            l.1 += n;
-        }
-        out.args.extend(gargs);
-        out
+    fn draws(&mut self, view: &CoreView, top: u32, glyphs: bool) {
+        self.cull.draws(self.world, self.solid.chunk_dims(), &self.slots, self.pipes.wrap_z, view, top, glyphs);
     }
 
     /// The raster's camera block and the draws for `view`, uploaded, and the pipelines a
@@ -2164,8 +2112,9 @@ impl MeshCore {
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
         let t = Instant::now();
-        let Draws { laps, glyph_laps, args, quads } = self.draws(view, top, glyphs.is_some());
+        self.draws(view, top, glyphs.is_some());
         let cull_ms = ms(t);
+        let Draws { args, quads, .. } = &self.cull.out;
         if args.len() as u64 > self.indirect_cap {
             self.indirect_cap = (args.len() as u64).next_power_of_two();
             self.indirect = gpu.buffer(&wgpu::BufferDescriptor {
@@ -2176,7 +2125,7 @@ impl MeshCore {
             });
         }
         if !args.is_empty() {
-            gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
+            gpu.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(args));
         }
         let ccw = ccw(view);
         self.pipes.raster(gpu, samples, ccw, sliced, glyphs.is_some());
@@ -2184,11 +2133,9 @@ impl MeshCore {
             self.pipes.shade(gpu, samples > 1, shadows, kind);
         }
         Ok(Prepared {
-            laps,
-            glyph_laps,
             glyphs: glyphs.is_some(),
             draws: args.len() as u32,
-            quads,
+            quads: *quads,
             cull_ms,
             ccw,
             sliced,
@@ -2254,7 +2201,7 @@ impl MeshCore {
             pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
             pass.set_vertex_buffer(0, self.positions.slice(..));
             pass.set_vertex_buffer(1, self.faces.slice(..));
-            for &(entry, first, n) in &prep.laps {
+            for &(entry, first, n) in &self.cull.out.laps {
                 pass.set_bind_group(1, &self.laps_group, &[(u64::from(entry) * LAP_STRIDE) as u32]);
                 pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
             }
@@ -2264,7 +2211,7 @@ impl MeshCore {
                 if let Some(Cap { positions: Some(p), faces: Some(f), .. }) = cap {
                     pass.set_vertex_buffer(0, p.slice(..));
                     pass.set_vertex_buffer(1, f.slice(..));
-                    for &(lap, _, _) in &prep.laps {
+                    for &(lap, _, _) in &self.cull.out.laps {
                         bind(pass, lap);
                         let mut q = from;
                         while q < to {
@@ -2287,7 +2234,7 @@ impl MeshCore {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_vertex_buffer(0, self.positions.slice(..));
                 pass.set_vertex_buffer(1, self.faces.slice(..));
-                for &(entry, first, n) in &prep.glyph_laps {
+                for &(entry, first, n) in &self.cull.out.glyph_laps {
                     pass.set_bind_group(3, &self.glyph_group, &[lap_offset(entry)]);
                     pass.multi_draw_indexed_indirect(&self.indirect, u64::from(first) * 20, n);
                 }
@@ -2536,7 +2483,7 @@ impl MeshCore {
             list: &a.list,
             jobs: &a.jobs,
         };
-        self.last_laps = (prep.laps.len() as u32, prep.glyph_laps.len() as u32);
+        self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
         Ok(prep.draws)
     }
@@ -2833,6 +2780,7 @@ impl MeshCore {
         crate::memory::vec(visit, &format!("{path}.slots"), &self.slots);
         crate::memory::vec(visit, &format!("{path}.cells"), &self.cells);
         crate::memory::vec(visit, &format!("{path}.free"), &self.free);
+        self.cull.cpu_heap_bytes(path, visit);
         self.solid.cpu_heap_bytes(&format!("{path}.solid"), visit);
         for (a, b) in &self.cells {
             crate::memory::vec(visit, &format!("{path}.cells.stamped"), a);
