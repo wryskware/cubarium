@@ -410,6 +410,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             VoxelRenderer::with_pipelines(&gpu, params, &textures, options.pipelines)?
         };
         renderer.set_walk_skip(cfg.render.walk_skip);
+        // The particles' knobs from `[particles]`: every kind off unless its switch is on.
+        renderer.set_particle_look(cfg.particles.look());
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -1031,7 +1033,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_emit_cells(&cells);
             self.emit_cells = cells;
         }
-        let frame = self.packer.effects.frame(self.clock_s);
+        // The world's clock; the presenter times its emitters on the fauna layer's.
+        let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
         self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
     }
@@ -1106,6 +1109,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// ([`crate::voxel::effects::Effects::set_config`]).
     pub fn set_particles(&mut self, config: crate::voxel::effects::ParticleConfig) {
         let now = self.clock_s;
+        // The renderer draws a kind from the moment it is turned on (the feed eases it in); one
+        // turned off stays drawn while the feed fades its emitters out, so it never pops.
+        let was = self.renderer.particle_book().look();
+        let mut look = config.look();
+        look.on |= was.on;
+        for (k, w) in look.kinds.iter_mut().zip(was.kinds) {
+            *k |= w;
+        }
+        self.renderer.set_particle_look(look);
         self.packer.effects.set_config(config, now);
     }
 

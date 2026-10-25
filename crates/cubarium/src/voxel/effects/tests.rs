@@ -41,7 +41,8 @@ pub(super) fn enabled() -> Effects {
         ParticleConfig {
             on: true,
             puff: true,
-            probe_lifetime_s: 10.0,
+            colony: super::colony::ColonyFx { puff_life_s: 10.0, ..Default::default() },
+            event_fade_s: 2.0,
             ..ParticleConfig::default()
         },
         2.0,
@@ -77,7 +78,7 @@ fn fx_feed_one_per_event_same_tick_group_and_no_reemission() {
     assert!(
         first
             .iter()
-            .all(|e| e.kind == Kind::Probe && e.class == Class::Event)
+            .all(|e| e.kind == Kind::Puff && e.class == Class::Event)
     );
     assert!(first.windows(2).all(|p| p[0].id < p[1].id));
     observe(&mut fx, &w, &f, &a, 3, &events);
@@ -116,7 +117,7 @@ fn fx_feed_bounded_memory_under_a_truncated_event_stream() {
     let (w, f, a, id) = fixture();
     let mut fx = enabled();
     fx.config.max = 3;
-    fx.config.probe_lifetime_s = 1.0;
+    fx.config.colony.puff_life_s = 1.0;
     let mut ring = std::collections::VecDeque::new();
     for tick in 0..768 {
         ring.push_back(event(tick, id));
@@ -358,7 +359,7 @@ fn fx_feed_trail_ids_paths_relative_bounds_and_cold_start() {
 }
 
 #[test]
-fn fx_feed_bud_target_uses_relative_short_lap_and_only_probes() {
+fn fx_feed_bud_target_uses_relative_short_lap_and_is_a_swarm() {
     let (w, f, a) = ground_fixture();
     let home = a.view().animals[0].anchor.unwrap().host;
     let events = [ColonyEvent::Bud {
@@ -378,11 +379,27 @@ fn fx_feed_bud_target_uses_relative_short_lap_and_only_probes() {
     );
     observe(&mut fx, &w, &f, &a, 0, &events);
     let e = emitters(&mut fx, 0.1)[0].clone();
-    assert_eq!(e.kind, Kind::Probe);
-    assert_eq!(e.tone, 1);
-    assert_eq!(e.to, [0.0; 3]);
+    assert_eq!(e.kind, Kind::Swarm);
+    assert_eq!(e.tone, fx.config.colony.swarm_tone);
+    assert!(e.to.iter().all(|d| d.abs() < 1e-3), "mother and daughter nest on one host: {:?}", e.to);
     assert_eq!(
         super::colony::relative([7.5, 1.0, 2.0], [0.5, 3.0, 2.0], 8.0),
         [1.0, 2.0, 0.0]
     );
+}
+
+#[test]
+fn frame_world_reads_the_world_clock_ahead_of_the_fauna_clock() {
+    // The fixture's world stays at tick 0 while the fauna layer is at tick 40: the world's
+    // clock is 40 ticks behind here (a founding's settling puts it ahead in a real run).
+    let (w, f, a, id) = fixture();
+    let mut fx = enabled();
+    observe(&mut fx, &w, &f, &a, 40, &[event(40, id)]);
+    let hz = f64::from(TICK_HZ);
+    let fauna_s = 40.0 / hz + 0.5;
+    let by_fauna = emitters(&mut fx, fauna_s);
+    assert_eq!(by_fauna.len(), 1, "the puff lives on the fauna clock");
+    let by_world = fx.frame_world(fauna_s - 40.0 / hz).packet().emitters.to_vec();
+    assert_eq!(by_world, by_fauna, "the same instant read on the world's clock");
+    assert!(fx.frame_world(fauna_s).packet().emitters.iter().all(|e| e.weight >= by_fauna[0].weight));
 }

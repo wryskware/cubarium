@@ -402,6 +402,11 @@ visibility work after these.
    was, or follow the biter's mouth?
 3. **Bud swarm:** colour, cloud size, density, drift speed, and the height of its arc from the
    mother tree to the new one.
+   **Wrysk's picks (2026-10-25)** from the COLONY-FX clips
+   (art/gen/runs/colony-fx-2026-10-21/mp4/colony-fx-{trails,puff,swarm}.mp4): trails **C** (amber
+   sparks), puff **A** (cyan shimmer), swarm **C** (amber knot), "cuz it should match the color of
+   the worker trails, but most werent very visible anyway". On by default (the Settings slider's
+   Medium); the values are `ColonyFx::default`.
 4. **Falls mist:** does he want spray or mist at the foot of falls at all? If yes, its look.
 5. **Glow motes:** does he want atmospheric motes near glowing plants at night? The art direction
    allows them; nothing asks for them yet.
