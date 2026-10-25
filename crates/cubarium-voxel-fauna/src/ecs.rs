@@ -741,6 +741,17 @@ impl<'a> ExtView<'a> {
         let Some(p) = seen.percepts().get(&id) else { return Vec::new() };
         crate::vigil::threats(config, &self.rows[k], p, now, ring, vm).into_iter().map(|t| (t.id, t.x, t.z)).collect()
     }
+
+    /// **HUNT-ODDS: what body `id` senses**, its own percept's fresh tracks of bodies in the
+    /// frozen side projection (each known and sensed within the flight's freshness, two
+    /// perception staggers, as [`ExtView::threats`] reads them). Empty for a body with no
+    /// percept. A read: nothing is sensed for it.
+    pub fn sensed(&self, config: &crate::FaunaConfig, id: u64, now: u64) -> Vec<crate::perception::Track> {
+        let seen = crate::side::SideSeen::frozen(self.side);
+        let Some(p) = seen.percepts().get(&id) else { return Vec::new() };
+        let fresh = 2 * config.perception.stagger_ticks();
+        p.tracks().iter().filter(|t| t.known && now.saturating_sub(t.tick) <= fresh).copied().collect()
+    }
 }
 
 /// Row `id` of `rows` (id order) when below the pending spawns.

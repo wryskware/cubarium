@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6010 rows)
+**`fauna.*`** (6011 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7824,6 +7824,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
 | `fauna.settlement.wood_meat.chase_forward` | 1.0 | x cruise | (0, inf) |  | N | placeholder | COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows) |
 | `fauna.settlement.wood_meat.hunt_give_up_s` | 300.0 | s | (0, inf) |  | N | placeholder | COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again) |
+| `fauna.settlement.wood_meat.hunt_kin_radius_m` | 10.0 | m | [0, inf) |  | N | placeholder | HUNT-ODDS: a colonist weighing a hunt counts the quarry's kin it senses within this of the quarry in the fight (those that hunt colonists strike at the hunters; 0: the quarry alone) |
 | `fauna.settlement.wood_meat.carcass_search_cells` | 4 | cells | [0, inf) |  | N | placeholder | COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill |
 | `fauna.settlement.wood_meat.strike.power` | 0.5 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |

@@ -46,6 +46,7 @@ pub mod ledger;
 pub mod marks;
 pub mod needs;
 pub mod offer;
+pub mod quarry;
 pub mod ops;
 pub mod query;
 pub mod readiness;

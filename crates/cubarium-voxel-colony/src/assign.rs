@@ -407,9 +407,9 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 chosen = Some(ci);
                 break;
             };
-            let Some((dots, quarry)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, &seats[k].body, &d.kind))) else { continue };
             let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
-            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.wrap, quarry);
+            let Some((dots, hunt)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, state, &seats[k], &d.kind, w, c.goal.at))) else { continue };
+            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.wrap, hunt.as_ref());
             // LANDING-PROVISIONS: hunger refuses other work, never food work (it is how the
             // hungry eat); danger and tiredness weigh as ever.
             if c.feeds {
