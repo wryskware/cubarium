@@ -78,6 +78,11 @@
 //!   drawn in its style, LIVE's room never run out), `live-app-switch.mp4` switches SKIN to LIVE
 //!   at 1 s and back at 2.5 s while running (the frames a switch fades counted), and `cost.txt`
 //!   times fine off, SKIN and LIVE at normal, LIVE's own compute submission apart.
+//!   LIVE-WARM: every film's frames are timed (wall, the app frame alone: staging and the free
+//!   frame); the log gives each film's median and slowest frames, a frame over twice the
+//!   median so far is logged as it happens on the render-timing clock
+//!   (`CUBARIUM_RENDER_TIMING`, beside the cache saves and bakes), and the switch fails the run
+//!   when its slowest frame is over twice its median.
 //! - `synthetic-rig OUT`: the trial's synthetic rig (`cubarium_gpu::frig::bending_cylinder`) as
 //!   a FRIG1 folder, for a smoke before the demo rig exists.
 
@@ -1943,6 +1948,60 @@ fn herd_figures(sink: &VoxelGpuSink, h: &AppHerd) -> Vec<(u64, [f32; 3])> {
 /// The film's checks, frame by frame: every herd body drawn and inside the true-pixel crop,
 /// the fine pass posing exactly the herd in view, and each walker's box changing between
 /// consecutive frames.
+/// LIVE-WARM: one film's frame wall times (the app frame alone), for its median and slowest.
+struct FrameWalls {
+    name: String,
+    /// (film time s, wall ms) per frame.
+    frames: Vec<(f64, f64)>,
+}
+
+impl FrameWalls {
+    fn new(name: &str) -> FrameWalls {
+        FrameWalls { name: name.to_string(), frames: Vec::new() }
+    }
+
+    fn median_of(ms: &mut [f64]) -> f64 {
+        if ms.is_empty() {
+            return 0.0;
+        }
+        ms.sort_by(f64::total_cmp);
+        ms[ms.len() / 2]
+    }
+
+    /// Note a frame; one over twice the median so far (after 10) is logged at once, on the
+    /// render-timing clock.
+    fn push(&mut self, t: f64, ms: f64) {
+        if self.frames.len() >= 10 {
+            let median = Self::median_of(&mut self.frames.iter().map(|f| f.1).collect::<Vec<_>>());
+            if ms > 2.0 * median {
+                cubarium::sink::gpu::pack_timer::render_timing(format_args!(
+                    "capture {}: frame at t {t:.2} s took {ms:.1} ms wall (median so far {median:.1})",
+                    self.name
+                ));
+            }
+        }
+        self.frames.push((t, ms));
+    }
+
+    fn median(&self) -> f64 {
+        Self::median_of(&mut self.frames.iter().map(|f| f.1).collect::<Vec<_>>())
+    }
+
+    /// The `n` slowest frames, slowest first.
+    fn slowest(&self, n: usize) -> Vec<(f64, f64)> {
+        let mut v = self.frames.clone();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v.truncate(n);
+        v
+    }
+
+    /// "median M ms, slowest A ms at t T, B ms at t U, ...".
+    fn line(&self) -> String {
+        let slow: Vec<String> = self.slowest(5).iter().map(|(t, ms)| format!("{ms:.1} ms at t {t:.2}")).collect();
+        format!("{} frames, median {:.1} ms wall, slowest {}", self.frames.len(), self.median(), slow.join(", "))
+    }
+}
+
 #[derive(Default)]
 struct AppChecks {
     frames: u32,
@@ -2187,9 +2246,12 @@ fn app_main(argv: &[String]) -> Result<()> {
         let mut acts = std::collections::BTreeMap::<String, u32>::new();
         let mut checks = AppChecks { style: Some(draw), ..AppChecks::default() };
         let mut prev: Option<Vec<u8>> = None;
+        let mut walls = FrameWalls::new(&name);
         for f in 0..frames {
             let t = f64::from(f) / f64::from(FPS);
+            let wall = Instant::now();
             let fr = app_frame(&mut sink, &mut herd, &mut last, film, t, &view, size)?;
+            walls.push(t, wall.elapsed().as_secs_f64() * 1e3);
             checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
             prev = Some(fr.rgba.clone());
             if f == 0 {
@@ -2221,6 +2283,7 @@ fn app_main(argv: &[String]) -> Result<()> {
             }
         }
         run.note(format!("film {name}: {frames} frames in {:.1} s; {}", film.elapsed().as_secs_f64(), acts.keys().cloned().collect::<Vec<_>>().join("; ")));
+        run.note(format!("film {name} frame walls: {}", walls.line()));
         let (line, ok) = checks.verdict(&herd);
         run.note(format!("film {name} checks: {line}"));
         if !ok {
@@ -2254,17 +2317,18 @@ fn app_main(argv: &[String]) -> Result<()> {
         let mut checks = AppChecks::default();
         let mut prev: Option<Vec<u8>> = None;
         let n = if smoke { 6 } else { 4 * FPS };
-        // The slowest frame's wall time (the first switch to LIVE builds it) and when.
-        let mut slowest = (0.0f64, 0.0f64);
+        // Each frame's wall time (LIVE-WARM: the first switch to LIVE must not stall one).
+        let mut walls = FrameWalls::new("switch");
+        let mut built_at: Option<f64> = None;
         for f in 0..n {
             let t = f64::from(f) / f64::from(FPS);
             let s = if smoke { t * 10.0 } else { t };
             sink.set_fine_animal_draw(if (1.0..2.5).contains(&s) { FineAnimalDraw::Live } else { FineAnimalDraw::Skin });
             let wall = Instant::now();
             let fr = app_frame(&mut sink, &mut herd, &mut last, film0, t, &view, size)?;
-            let ms = wall.elapsed().as_secs_f64() * 1e3;
-            if ms > slowest.0 {
-                slowest = (ms, t);
+            walls.push(t, wall.elapsed().as_secs_f64() * 1e3);
+            if built_at.is_none() && sink.fine_live_stats().is_some() {
+                built_at = Some(t);
             }
             checks.frame(&sink, &herd, &view, size, &fr.rgba, prev.as_deref(), t, smoke, rig.bones.len());
             prev = Some(fr.rgba.clone());
@@ -2274,12 +2338,18 @@ fn app_main(argv: &[String]) -> Result<()> {
         a.finish()?;
         b.finish()?;
         let (line, ok) = checks.verdict(&herd);
+        let (median, slowest) = (walls.median(), walls.slowest(1).first().copied().unwrap_or((0.0, 0.0)));
+        let stall_ok = slowest.1 <= 2.0 * median;
         run.note(format!(
-            "switch: slowest frame {:.1} ms wall at t {:.2} s; LIVE built in {:?} ms; checks: {line}",
-            slowest.0, slowest.1, sink.fine_live_stats().map(|l| (l.build_ms * 10.0).round() / 10.0)
+            "switch: slowest frame {:.1} ms wall at t {:.2} s, median {median:.1} ms ({:.2}x, at most 2x: {}); LIVE built at t {built_at:?} in {:?} ms on the frame; frame walls: {}; checks: {line}",
+            slowest.1, slowest.0, slowest.1 / median.max(1e-9), if stall_ok { "PASS" } else { "FAIL" },
+            sink.fine_live_stats().map(|l| (l.build_ms * 10.0).round() / 10.0), walls.line()
         ));
         if !ok || (!smoke && checks.style_fading == 0) {
             failed.push(format!("switch: {line}"));
+        }
+        if !smoke && !stall_ok {
+            failed.push(format!("switch: slowest frame {:.1} ms at t {:.2} over twice the median {median:.1} ms", slowest.1, slowest.0));
         }
         compose(&run.out.join("live-app-switch.mp4"), &[
             (crop_path, "SKIN, LIVE at 1 s, SKIN again at 2.5 s (each fades over 0.4 s), true pixels".to_string()),

@@ -120,7 +120,6 @@ static FAIL_FALLBACK_SPAWN: AtomicBool = AtomicBool::new(false);
 /// Start `build` on a fallback warm-up thread named `name` that [`stop`] joins. False, and
 /// nothing runs, once stop has begun; false after calling `spawn_failed` when the thread
 /// could not be started (the caller gives up what it claimed for the build there).
-#[cfg_attr(not(any(feature = "rtx", test)), allow(dead_code))]
 fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_failed: impl FnOnce(&std::io::Error)) -> bool {
     let mut threads = FALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
     if STOPPING.load(Ordering::SeqCst) {
@@ -211,6 +210,9 @@ fn clear_stores() {
         rtx.ready.clear();
         rtx.failed.clear();
     }
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    live.ready.clear();
+    live.failed.clear();
 }
 
 /// The key a config's warm-up goes by.
@@ -666,6 +668,95 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines) {
     }
     drop(store);
     save_now(gpu, "the hardware sun's build");
+}
+
+// --- FINE-RIG Arm LIVE's pipelines (LIVE-WARM) --------------------------------------------
+
+use cubarium_gpu::wgpu_backend::render_core::LivePipelines;
+
+/// What one LIVE build is for: device, world layout, effect switches, wrap
+/// ([`LivePipelines::key`]).
+type LiveKey = (u64, wgpu::BindGroupLayout, [bool; 12], bool);
+
+struct LiveStore {
+    ready: Vec<LivePipelines>,
+    building: Vec<LiveKey>,
+    failed: Vec<LiveKey>,
+}
+
+/// LIVE's pipelines compiled in this process, those being compiled and those that failed.
+static LIVE: Mutex<LiveStore> = Mutex::new(LiveStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+
+/// **FINE-RIG Arm LIVE's pipelines for `renderer`'s world on `gpu`, when compiled** (LIVE-WARM).
+/// Never blocks on a build: the first call for a world starts one on a fallback warm-up thread
+/// ([`spawn_fallback`], joined by [`stop`] and [`quiesce`]) and this returns `None` until it is
+/// done; the fine pass meanwhile keeps the rig's animals in SKIN, so the first switch to LIVE
+/// never stalls a frame (it cost 0.74 s on the frame path, LIVE-APP 2026-10-25). `None` for
+/// good after a failed build (the animals stay SKIN; the failure is printed once).
+pub(crate) fn live_for(gpu: &Arc<Gpu>, renderer: &VoxelRenderer) -> Option<LivePipelines> {
+    let key = LivePipelines::key_of(gpu, renderer);
+    {
+        let mut store = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = store.ready.iter().find(|p| p.fits(gpu, renderer)) {
+            return Some(p.clone());
+        }
+        if store.building.contains(&key) || store.failed.contains(&key) {
+            return None;
+        }
+        store.building.push(key.clone());
+    }
+    let (theirs, layout, params) = (gpu.clone(), renderer.world_layout().clone(), renderer.params());
+    let built = key.clone();
+    let started = spawn_fallback(
+        "cubarium-live-warm",
+        move || {
+            lower_priority();
+            build_live(&theirs, &layout, &params, built);
+        },
+        |e| eprintln!("cubarium fine pass: no LIVE warm-up thread ({e}); the animals stay SKIN"),
+    );
+    if !started {
+        // Not started (stopping, or no thread): the claim is given up as failed, so the key is
+        // never left `building`.
+        let mut store = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        store.building.retain(|k| *k != key);
+        store.failed.push(key);
+    }
+    None
+}
+
+/// Compile LIVE's pipelines a [`live_for`] took on, and publish them (or the failure).
+fn build_live(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, key: LiveKey) {
+    /// A build that unwinds is published as failed, so no fine pass waits on it.
+    struct Unwound(Option<LiveKey>);
+    impl Drop for Unwound {
+        fn drop(&mut self) {
+            if let Some(key) = self.0.take() {
+                let mut store = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+                store.building.retain(|k| *k != key);
+                store.failed.push(key);
+            }
+        }
+    }
+    let mut unwound = Unwound(Some(key.clone()));
+    let at = Instant::now();
+    let made = LivePipelines::build(gpu, layout, params);
+    let ms = at.elapsed().as_secs_f64() * 1e3;
+    unwound.0 = None;
+    let mut store = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    store.building.retain(|k| *k != key);
+    match made {
+        Ok(p) => {
+            eprintln!("cubarium fine pass: LIVE's pipelines compiled in the background in {ms:.0} ms");
+            store.ready.push(p);
+        }
+        Err(e) => {
+            eprintln!("cubarium fine pass: compiling LIVE's pipelines failed ({ms:.0} ms), the animals stay SKIN: {e:#}");
+            store.failed.push(key);
+        }
+    }
+    drop(store);
+    save_now(gpu, "LIVE's build");
 }
 
 #[cfg(test)]

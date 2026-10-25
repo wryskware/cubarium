@@ -47,7 +47,7 @@ use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
 pub use fine::{FineInstance, FineLive, FinePlace, FineScene, FineStats};
-pub use fine_live::{LiveCounts, LiveStats, LiveTimes};
+pub use fine_live::{LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
 /// How the edge rules are drawn ([`CoreLook::edges`]).
@@ -1804,6 +1804,21 @@ impl RenderCore {
         if let Some(f) = &mut self.fine {
             f.set_style(style);
         }
+    }
+
+    /// LIVE-WARM: hand the fine pass LIVE's pipelines compiled off the frame path, or `None`
+    /// while they compile; from the first call on, a switch to LIVE keeps drawing SKIN until
+    /// they are here, then cross-fades (never a frame waiting on a compile). Nothing without a
+    /// fine pass.
+    pub fn set_fine_live_pipelines(&mut self, pipes: Option<LivePipelines>) {
+        if let Some(f) = &mut self.fine {
+            f.set_live_pipelines(pipes);
+        }
+    }
+
+    /// LIVE-WARM: whether the fine pass has a rig and neither LIVE nor its pipelines yet.
+    pub fn fine_wants_live_pipelines(&self) -> bool {
+        self.fine.as_ref().is_some_and(|f| f.wants_live_pipelines())
     }
 
     /// FINE-RIG Arm LIVE: its last frame's jobs, room and GPU times (`None` until it is built).

@@ -36,7 +36,9 @@ json.dump({
     "done_marker": "DONE",
     "fail_marker": "FAILED",
     "priority": 10,
-    "env": {"MESA_VK_DEVICE_SELECT": "10de:2b85!"},
+    # CUBARIUM_RENDER_TIMING: the cache saves, bakes and the capture's slow frames on one
+    # clock in capture.log (LIVE-WARM).
+    "env": {"MESA_VK_DEVICE_SELECT": "10de:2b85!", "CUBARIUM_RENDER_TIMING": "1"},
 }, open(spec, "w"), indent=1)
 PY
 /home/wrysk/wryskware/cubarium/scripts/lab/lab submit "$spec"

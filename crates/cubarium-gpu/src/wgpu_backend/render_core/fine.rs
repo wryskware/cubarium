@@ -295,6 +295,11 @@ pub(super) struct FinePass {
     live: Option<super::fine_live::LivePass>,
     style: FineStyle,
     styles: HashMap<u64, StyleFade>,
+    /// LIVE-WARM: LIVE's pipelines compiled ahead, once handed ([`Self::set_live_pipelines`]),
+    /// and whether the pass waits for them (`false`, the default until something hands or
+    /// promises them: the first frame asking for LIVE compiles them itself, as before).
+    live_pipes: Option<super::fine_live::LivePipelines>,
+    live_handed: bool,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -432,6 +437,8 @@ impl FinePass {
             live: None,
             style: FineStyle::Skin,
             styles: HashMap::new(),
+            live_pipes: None,
+            live_handed: false,
         })
     }
 
@@ -465,6 +472,23 @@ impl FinePass {
     /// each instance in view cross-fades to it over the levels' fade.
     pub(super) fn set_style(&mut self, style: FineStyle) {
         self.style = style;
+    }
+
+    /// **LIVE-WARM**: LIVE's pipelines, compiled off the frame path, or `None` while they still
+    /// compile. From the first call on the pass waits for them: until they are handed a switch
+    /// to LIVE keeps drawing SKIN (no fade starts, [`crate::fine::style_to_show`]), and the
+    /// first frame drawing LIVE after only makes its buffers and uploads the rig.
+    pub(super) fn set_live_pipelines(&mut self, pipes: Option<super::fine_live::LivePipelines>) {
+        self.live_handed = true;
+        if pipes.is_some() {
+            self.live_pipes = pipes;
+        }
+    }
+
+    /// LIVE-WARM: whether the pass has a rig to draw LIVE and neither LIVE nor its pipelines yet
+    /// (the caller then hands them, [`Self::set_live_pipelines`]).
+    pub(super) fn wants_live_pipelines(&self) -> bool {
+        self.scene.live.is_some() && self.live.is_none() && self.live_pipes.is_none()
     }
 
     /// FINE-RIG Arm LIVE's last frame (its jobs, room and GPU times), once it is built.
@@ -507,13 +531,21 @@ impl FinePass {
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
         // FINE-RIG Arm LIVE: built the first frame it is asked for (the style, or a switch still
-        // fading from it), kept while the pass lives.
+        // fading from it), kept while the pass lives. LIVE-WARM: with its pipelines promised
+        // (`set_live_pipelines`), LIVE is asked only once they are here; until then the rig's
+        // instances keep to SKIN.
         let live_model = self.scene.live.as_ref().map(|l| l.model);
+        let live_ready = self.live.is_some() || self.live_pipes.is_some() || !self.live_handed;
+        let asked = crate::fine::style_to_show(self.style, live_ready);
         if self.live.is_none()
             && let Some(src) = &self.scene.live
-            && (self.style == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
+            && (asked == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
         {
-            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
+            let began = std::time::Instant::now();
+            self.live = Some(match &self.live_pipes {
+                Some(pipes) if pipes.fits(gpu, renderer) => super::fine_live::LivePass::with_pipelines(gpu, pipes, src.rig.clone(), src.unit_m, began)?,
+                _ => super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?,
+            });
         }
         let mut live_batch = self.live.as_ref().map(|l| l.batch());
         let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
@@ -534,7 +566,6 @@ impl FinePass {
                     let Some(&fi) = by_id.get(&id) else {
                         // Not drawn this frame: like an instance out of sight, it takes the style
                         // asked for at once, so it never fades in on its return.
-                        let asked = self.style;
                         if let Some(s) = self.styles.get_mut(&inst.key) {
                             s.snap(asked);
                         }
@@ -581,7 +612,7 @@ impl FinePass {
             }
             // The rig's instances have a style (SKIN or LIVE) and switch it by a fade.
             let rig_instance = live_model == Some(inst.model) && matches!(inst.place, FinePlace::Figure { .. } | FinePlace::Posed { .. });
-            let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(self.style)));
+            let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(asked)));
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
@@ -610,13 +641,13 @@ impl FinePass {
             if in_laps.is_empty() {
                 // Out of sight it takes the style asked for at once.
                 if let Some(mut s) = style {
-                    s.snap(self.style);
+                    s.snap(asked);
                     self.styles.insert(inst.key, s);
                 }
                 continue;
             }
             if let Some(s) = &mut style {
-                s.update(self.style, b.is_some(), now, &look);
+                s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
             }
             // Each layer's level and style: a switch draws the style it leaves into layer A and

@@ -732,6 +732,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 p.reset();
             }
         }
+        // LIVE-WARM: LIVE's pipelines compile in the background as soon as a rig is loaded and
+        // the fine pass is on, whatever the style; until they are handed, a switch to LIVE
+        // keeps drawing SKIN, then cross-fades (the first switch stalled 0.74 s on the frame).
+        if core.fine_wants_live_pipelines() {
+            core.set_fine_live_pipelines(warm::live_for(&self.gpu, &self.renderer));
+        }
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
         let mut rows = Vec::new();
