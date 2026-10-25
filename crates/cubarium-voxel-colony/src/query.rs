@@ -80,6 +80,10 @@ pub enum ColonyEdit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         n: Option<u32>,
     },
+    /// SUMMON-READY: land the landing party (`fauna.settlement.landing.party`), with its store
+    /// and provisions, at the site the readiness check (`crate::readiness`) judged best;
+    /// refused, with the check's words, while the world is not ready.
+    Summon {},
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
 }

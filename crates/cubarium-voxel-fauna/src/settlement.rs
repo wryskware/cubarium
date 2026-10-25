@@ -111,11 +111,66 @@ pub struct LandingKnobs {
     /// World days (`DayClock::day_s`) of meals the landing's store holds for its party. 1.5
     /// ("the first day or so"). 0: none.
     pub provisions_days: f64,
+    /// SUMMON-READY: when a world is ready for a landing ([`ReadyKnobs`]).
+    pub ready: ReadyKnobs,
 }
 
 impl Default for LandingKnobs {
     fn default() -> LandingKnobs {
-        LandingKnobs { party: 3, provisions_days: 1.5 }
+        LandingKnobs { party: 3, provisions_days: 1.5, ready: ReadyKnobs::default() }
+    }
+}
+
+/// **When a world is ready for colonists** (SUMMON-READY; Wrysk, 2026-10-24: "C was the plan",
+/// summoning unlocks once a world passes a readiness check, on any grown or saved world; the
+/// colonists' meat comes from hunting, not carrion). The check
+/// (`cubarium_voxel_colony::readiness`) asks whether the food in reach of a landing site feeds
+/// the party for `days` world days once its provisions are gone (they are not counted): the
+/// huntable prey in reach (a share `prey_take` of its standing meat) plus the fruit the reach
+/// sets over those days, at least `prey_share` of it from prey and `fruit_share` from fruit.
+/// Carcasses never count. Interim engineering values, for Wrysk to tune.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadyKnobs {
+    /// Horizontal distance from the landing site, metres, within which food counts as in
+    /// reach. 30: half a minute's walk each way at a colonist's ~1 m/s cruise; from its middle
+    /// it covers most of the 80 m strip and of a 64 m square world.
+    pub reach_m: f64,
+    /// World days (`DayClock::day_s`) of the party's food the reach must hold. 3: "a few days"
+    /// past the provisions.
+    pub days: f64,
+    /// Share of the standing huntable meat in reach (the bodies' organic matter, what a kill
+    /// pools) the party may count on, 0..1. 0.25: a herd hunted out is no food supply, and the
+    /// wildlife's own hunters take their share.
+    pub prey_take: f64,
+    /// Least share of the need that must come from prey, 0..1. 0.5: meat is the staple
+    /// (FOOD-STAPLE), from hunting.
+    pub prey_share: f64,
+    /// Least share of the need that must come from fruit, 0..1. 0.05: fruit is the side food
+    /// (the 10-21 food budget: all of a grown wide world's fruit feeds about 0.6 colonist), but
+    /// a world with no fruit setting near the site is not yet the live world they find.
+    pub fruit_share: f64,
+    /// Spacing of the candidate landing sites the check weighs, metres (a square grid over
+    /// the world's dry land; the best one is where a summon lands). 4: a cost and resolution
+    /// value, not an ecological one.
+    pub site_step_m: f64,
+    /// SUMMON-2: **no landing near a pack**: a candidate site within this horizontal distance,
+    /// metres, of a pack's den or of any pack member (the Veilhound, the one lineage with a
+    /// pack table today) is not a landing site. 10: the Veilhound's `pack.territory_radius_m`
+    /// (a pack's heuristic never paths within that of another pack's den), the pack table's
+    /// own measure of the ground a den holds.
+    pub pack_clear_m: f64,
+    /// SUMMON-2: **what a colonist can hunt**: the least body (structure, organic units) a
+    /// huntable prey has, as a share of the colonist's adult body (`core.body_max`); flying
+    /// lineages never count. 0.1: a body a tenth of a colonist's (a ~1 m humanoid) or more —
+    /// the grazers and the tall browser; the shredders, gnawers, snails, seedporters and a
+    /// young lanternjaw are snacks, not a staple.
+    pub prey_min_body_share: f64,
+}
+
+impl Default for ReadyKnobs {
+    fn default() -> ReadyKnobs {
+        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
     }
 }
 

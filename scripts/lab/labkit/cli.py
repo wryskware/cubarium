@@ -15,7 +15,7 @@ from . import budget
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
-from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec
+from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
 from .hosts import Inventory, charges, group_label, lane
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
@@ -328,12 +328,19 @@ def print_gpu_lanes(store, paths):
                 cap = share_caps.get(host_name, "?")
                 line += f"; shared {shared_count}/{cap}, VRAM budget {shared_budget:g} GiB + 3 GiB reserve"
             print(line)
+            idle = idle_exclusive_reason(store, host_name, lane_name, time.time())
+            if idle:
+                print(f"  {idle}")
             watch = store.kv_get(f"{WATCH_KEY}:{host_name}", {})
             if lane_name == "3070":
                 print(f"  ssh kernel watch: {watch.get('state', 'starting')}" +
                       (f" ({watch['error']})" if watch.get("error") else ""))
     for row in store.q("SELECT job, name, host, state, spec, reason FROM tasks WHERE state IN ('pending','running')"):
         spec = json.loads(row["spec"])
+        if spec.get("meta", {}).get("timing_for"):
+            print(f"  {row['job']}/{row['name']}: timing phase {row['state']}; exclusive; "
+                  f"{spec['timeout_h'] * 60:g} min cap" + (f"; {row['reason']}" if row['reason'] else ""))
+            continue
         build_name = spec.get("meta", {}).get("prebuild")
         if not build_name:
             continue

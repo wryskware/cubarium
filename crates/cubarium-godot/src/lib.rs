@@ -465,7 +465,7 @@ impl CubariumSession {
         to_variant(&self.session.map_life_pick(&to_json(&pick.to_variant()))).to::<VarDictionary>()
     }
 
-    /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
+    /// `query` without the wait: `colony`, `colonist`, `jobs_at` and `readiness` go to the loop now; any
     /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
     #[func]
     fn query_send(&self, name: GString, args: Variant) -> i64 {
