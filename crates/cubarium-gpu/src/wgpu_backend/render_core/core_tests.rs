@@ -1582,3 +1582,6 @@ fn the_live_style_draws_the_rig_by_its_mesh_and_skin_by_its_chain() {
     rig.no_errors();
 }
 mod torus_haze;
+
+// LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
+mod fine_style;
