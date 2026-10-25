@@ -33,6 +33,7 @@ var settle_s := 36.0
 var settle_speed := 5.0
 var phase_s := 15.0
 var particles := ""
+var reuse_image := true
 var rows: Array = []
 var info := {}
 
@@ -49,6 +50,7 @@ func _initialize() -> void:
 			"--settle-speed": settle_speed = float(args[i + 1])
 			"--phase-s": phase_s = float(args[i + 1])
 			"--particles": particles = args[i + 1]
+			"--reuse-image": reuse_image = args[i + 1] != "0"
 	if saves_dir == "" or out_path == "":
 		push_error("perf_ab: --saves DIR and --out FILE are required")
 		quit(2)
@@ -93,6 +95,8 @@ func run() -> void:
 		return
 	info["founded_ms"] = Time.get_ticks_msec() - t0
 	view = main.world_view
+	view.reuse_image = reuse_image
+	info["reuse_image"] = reuse_image
 	if not await until(func(): return view.frames_shown > 0, 120.0):
 		say("no live frame")
 		finish(6)
@@ -161,6 +165,7 @@ func stats() -> Dictionary:
 ## Frame times and renderer stats over `seconds` while `step(frame_index)` drives the camera.
 func phase(name: String, seconds: float, step: Callable) -> void:
 	var s0 := stats()
+	var take0: float = float(view.get("take_ms")) if view.get("take_ms") != null else 0.0
 	var up0: float = view.upload_ms
 	var shown0: int = view.frames_shown
 	var vp := root.get_viewport_rid()
@@ -205,7 +210,10 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["godot"] = g
 	var shown: int = view.frames_shown - shown0
 	row["godot_frames_taken"] = shown
+	var take1: float = float(view.get("take_ms")) if view.get("take_ms") != null else 0.0
+	row["take_ms_per_frame"] = (take1 - take0) / maxf(float(shown), 1.0)
 	row["bridge_ms_per_frame"] = (float(view.upload_ms) - up0) / maxf(float(shown), 1.0)
+	row["bridge_total_ms_per_frame"] = row["take_ms_per_frame"] + row["bridge_ms_per_frame"]
 	row["raster"] = [view.raster_size.x, view.raster_size.y]
 	# FREE-WATER: the free camera's zoom (voxels: the eye's distance) at the phase's end.
 	if view.renderer != null and view.renderer.free_on():
@@ -235,6 +243,9 @@ func phase(name: String, seconds: float, step: Callable) -> void:
 	row["pack_ms_per_pack"] = d.call("pack_ms") / maxf(d.call("packs"), 1.0)
 	row["uploads"] = d.call("uploads")
 	row["upload_bytes"] = d.call("upload_bytes")
+	if s1.has("bridge_resizes"):
+		row["bridge_resizes"] = int(d.call("bridge_resizes"))
+		row["bridge_in_place"] = int(d.call("bridge_in_place"))
 	print("PERF " + JSON.stringify(row))
 	rows.append(row)
 
