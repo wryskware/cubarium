@@ -478,6 +478,8 @@ pub(super) struct Life {
     fig_data: wgpu::BindGroup,
     fig_buffers: [wgpu::Buffer; 4],
     plant: Option<PlantPipelines>,
+    /// Compute bindings for each prepared plant ring slot, keyed by buffer identity.
+    plant_data_compute_groups: Vec<([wgpu::Buffer; 2], wgpu::BindGroup)>,
     targets: Option<Targets>,
     /// RC-LOD: plant cells whose face texels span fewer pixels than this are shaded as one
     /// box (one texel a face); 0 shades every texel.
@@ -865,6 +867,7 @@ impl Life {
             fig_data,
             fig_buffers,
             plant: pipes.plant.clone(),
+            plant_data_compute_groups: Vec::new(),
             targets: None,
             plant_lod: 0.0,
             counts,
@@ -1099,13 +1102,24 @@ impl Life {
                     _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.job),
                 };
                 let jobs = &t.plant_jobs;
-                let compute_data = plants_in.core_buffers().map(|(cells, tips)| {
-                    group(gpu, "plant data (compute)", &plant_data_compute_layout(gpu), &[
-                        (0, cells.as_entire_binding()),
-                        (1, tips.as_entire_binding()),
-                    ])
-                });
-                if let (true, Some(compute_data)) = (self.split_shade, &compute_data) {
+                let compute_data = if self.split_shade {
+                    plants_in.core_buffers().map(|(cells, tips)| {
+                        let slot = self.plant_data_compute_groups.iter().position(|(buffers, _)| {
+                            &buffers[0] == cells && &buffers[1] == tips
+                        }).unwrap_or_else(|| {
+                            let data = group(gpu, "plant data (compute)", &plant_data_compute_layout(gpu), &[
+                                (0, cells.as_entire_binding()),
+                                (1, tips.as_entire_binding()),
+                            ]);
+                            self.plant_data_compute_groups.push(([cells.clone(), tips.clone()], data));
+                            self.plant_data_compute_groups.len() - 1
+                        });
+                        &self.plant_data_compute_groups[slot].1
+                    })
+                } else {
+                    None
+                };
+                if let Some(compute_data) = compute_data {
                     gpu.queue.write_buffer(&jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
                     {
                         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
