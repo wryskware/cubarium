@@ -277,7 +277,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 // Hands empty: on to the site.
                 (CLEARING, _) => out.push(Out::Job(job.at(Phase::Travel, f.tick))),
                 // A cut in hand (this one, or one it held): to a store.
-                (CUTTING, _) if me.carry.load.as_ref().is_some_and(meat) => deliver(f, me, body, out),
+                (CUTTING, _) if me.carry.load.as_ref().is_some_and(meat) => {
+                    // STATIONS-A: a cut taken is a butcher's practice.
+                    if matches!(r.outcome, Outcome::Committed(_)) {
+                        out.push(Out::Practice(crate::stations::Trade::Butcher));
+                    }
+                    deliver(f, me, body, out)
+                }
                 (CUTTING, _) => out.push(Out::Done),
                 (STORING, Outcome::Rejected(_)) if me.carry.load.is_some() => set_down(f, me, out),
                 _ => out.push(Out::Done),

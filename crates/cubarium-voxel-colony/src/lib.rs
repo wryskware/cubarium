@@ -49,6 +49,7 @@ pub mod offer;
 pub mod ops;
 pub mod query;
 pub mod route;
+pub mod stations;
 pub mod stock;
 pub(crate) mod trip;
 pub mod wear;
@@ -70,6 +71,7 @@ pub use ledger::{ColonyLedger, Holdings};
 pub use marks::ColonyMarks;
 pub use ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject, Request};
 pub use route::{RouteCache, RouteCounters};
+pub use stations::{Kit, Practice, Station, StationKind, Stations, Trade};
 pub use stock::{BioFood, Cell, Held, Item, Lot, LotKey, Owner, Stock, StockId};
 
 /// The name the colony's state is saved under in the animal layer's snapshot.
@@ -100,6 +102,9 @@ pub const SAVE_NAME: &str = "colony";
 /// variants by name (`StoneWall` reads the old `Wall`): not a bump.
 /// ORDERS-SIM-A (on 7): a designation's `priority`, `delivery`, `interrupted` and `refusals` are
 /// `#[serde(default)]` fields (normal dots, delivered at once, none, none): not a bump.
+/// STATIONS-A (on 7): the stations, a colonist's practice and a designation's `station` are
+/// `#[serde(default)]` fields (none, none, a painted order); the rack is a new building kind, the
+/// kit's errand a new job kind and its station a new destination: not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -110,7 +115,7 @@ pub const PLACEHOLDER_COLONY: u64 = 0;
 /// **This body is a colonist** of colony `colony`. Sparse: few bodies have one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
-#[require(Job, Carry, Needs, Wary)]
+#[require(Job, Carry, Needs, Wary, Practice)]
 pub struct Colonist {
     pub colony: u64,
 }
@@ -243,6 +248,9 @@ pub struct ColonyState {
     /// assignment pass does not hand that colonist that target again (its travel was dropped for
     /// no progress).
     pub shunned: std::collections::BTreeMap<(u64, Target), u64>,
+    /// **STATIONS-A: the stations** and their posts (`crate::stations`), by id.
+    #[serde(default)]
+    pub stations: Stations,
 }
 
 impl ColonyState {
@@ -678,6 +686,8 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
         state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
     state.buildings.0.push(b);
+    // STATIONS-A: a station's building gets its station.
+    stations::found(&mut state, id, kind, &knobs);
     Ok(id)
 }
 
@@ -865,6 +875,27 @@ pub fn wary(fauna: &Fauna, id: u64) -> Option<Wary> {
     let entity = world.get_resource::<IdIndex>()?.get(id)?;
     world.get::<Colonist>(entity)?;
     world.get::<Wary>(entity).cloned()
+}
+
+/// **STATIONS-A: colonist `id`'s practice**, if it is one.
+pub fn practice(fauna: &Fauna, id: u64) -> Option<Practice> {
+    let world = fauna.ecs();
+    let entity = world.get_resource::<IdIndex>()?.get(id)?;
+    world.get::<Colonist>(entity)?;
+    world.get::<Practice>(entity).copied()
+}
+
+/// **STATIONS-A, dev/test: set colonist `id`'s practice** (a fixture's history). Between ticks only.
+pub fn set_practice(fauna: &mut Fauna, id: u64, practice: Practice) -> Result<(), String> {
+    install(fauna).map_err(|e| format!("{e:#}"))?;
+    fauna.reconcile();
+    let world = fauna.ecs_mut();
+    let entity = world.resource::<IdIndex>().get(id).ok_or_else(|| format!("no animal {id}"))?;
+    if world.get::<Colonist>(entity).is_none() {
+        return Err(format!("animal {id} is not a colonist"));
+    }
+    world.entity_mut(entity).insert(practice);
+    Ok(())
 }
 
 /// Body `id`'s colony components, when it is a colonist.

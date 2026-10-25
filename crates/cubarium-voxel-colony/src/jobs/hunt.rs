@@ -201,8 +201,12 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             match f.state.receipts.0.get(&op) {
                 None if f.state.ops.0.contains_key(&op) => {}
                 None => out.push(Out::Done),
-                Some(_) => {
+                Some(r) => {
                     out.push(Out::Consume(op));
+                    // STATIONS-A: a kill handed on is a hunt's practice.
+                    if matches!(r.outcome, crate::ops::Outcome::Committed(_)) {
+                        out.push(Out::Practice(crate::stations::Trade::Hunt));
+                    }
                     out.push(Out::Done);
                 }
             }

@@ -1272,9 +1272,13 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
                 .unwrap();
         assert_eq!(detail.colonist, row);
     }
-    // Templates and unlock state belong to other slices; the API must not fake a success.
+    // STATIONS-A: a blueprint on a top face places its template (J-DIG-BUILD's); one on a side
+    // face, and unlock state (another slice's), are refused: the API must not fake a success.
+    let mut top = colony_fixture("edit_blueprint.json");
+    top["colony"]["at"] = json!([4, 1, 4]);
+    let reply = colony_edit(&session, top);
+    assert!(reply.ok && reply.id.is_some() && reply.count == 1, "a top-face blueprint is placed: {reply:?}");
     for name in [
-        "edit_blueprint.json",
         "edit_blueprint_side.json",
         "edit_unlock.json",
     ] {

@@ -152,7 +152,8 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
         match b.kind {
             BuildingKind::Store => stores.push(mark),
             BuildingKind::Workbench => workbenches.push(mark),
-            BuildingKind::Shelter => {}
+            // STATIONS-A: the rack's look is Wrysk's; its built block is its stand-in.
+            BuildingKind::Shelter | BuildingKind::HuntersRack => {}
         }
     }
     let pending = state

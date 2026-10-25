@@ -308,6 +308,10 @@ pub struct Designation {
     /// ORDERS-SIM-A: the colonists that weighed it and declined, by colonist id.
     #[serde(default)]
     pub refusals: Vec<Refusal>,
+    /// STATIONS-A: the station whose post made it (a rack holder's hunt), none for a painted
+    /// order. Such an order is its holder's alone: open again, it is removed.
+    #[serde(default)]
+    pub station: Option<u64>,
 }
 
 impl Designation {
@@ -327,6 +331,7 @@ impl Designation {
             delivery_from: None,
             interrupted: None,
             refusals: Vec::new(),
+            station: None,
         }
     }
 
