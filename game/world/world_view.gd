@@ -264,9 +264,15 @@ var _scratch := RID()
 var _forget_next: Array = []
 var _check := RID()
 var _check_size := Vector2i.ZERO
+## Keyed by Vector2i(generation, serial): each generation's serials start again at 1.
 var _check_bytes := {}
 var _verify_bytes := {}
 var _early := false
+## FRAME-HANDOFF's fault injection (the harnesses'): `CUBARIUM_FRAME_HANDOFF_FAULT=download:N`
+## fails the Nth slot frame's GPU-done download as Godot does when it cannot make one; the
+## frames that follow must come the CPU way. -1: none.
+var _fault_at := -1
+var _slot_frames := 0
 var _material: ShaderMaterial
 ## What to draw once the view has a size: ["live", session] or ["candidate", session, i].
 var _pending: Array = []
@@ -346,22 +352,53 @@ func _handoff_start() -> void:
 	if handoff_state.begins_with("off"):
 		print("WorldView: frames come the CPU way (%s)" % handoff_state)
 		return
+	_fault_at = fault_frame(OS.get_environment("CUBARIUM_FRAME_HANDOFF_FAULT"))
 	_tick = _rd.storage_buffer_create(4)
 	var fmt := RDTextureFormat.new()
 	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
 	fmt.width = 1
 	fmt.height = 1
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
-	_scratch = _rd.texture_create(fmt, RDTextureView.new(), [])
+	if not _tick.is_valid() or not _scratch.is_valid():
+		_handoff_fail("Godot could not make the handoff's buffer or arming texture")
 	print("WorldView: frame handoff asked (%s%s): %s" % [frame_path, ", early release" if _early else "",
 		JSON.stringify(renderer.handoff_probe())])
+
+
+## The fault injection's frame: "download:N" -> N (from 1), anything else -> -1.
+static func fault_frame(spec: String) -> int:
+	var parts := spec.strip_edges().split(":")
+	if parts.size() == 2 and parts[0] == "download" and parts[1].is_valid_int() and int(parts[1]) >= 1:
+		return int(parts[1])
+	return -1
+
+
+## FRAME-HANDOFF: something on Godot's side failed: the handoff goes off for good (one log
+## line, from the renderer), frames come the CPU way from the next one on, and the slots whose
+## release can no longer be confirmed stay Godot's (the renderer never writes them again).
+func _handoff_fail(why: String) -> void:
+	if renderer != null:
+		renderer.handoff_disable(why)
+		handoff_state = renderer.handoff_state()
+
+
+## Ask Godot to call `done` once the frame being recorded has finished on its GPU (a 4-byte
+## download, the callback after Godot waited on that frame's fence); false when it would not
+## (the fault injection fails the Nth slot frame's).
+func _when_done(done: Callable, slot_frame := false) -> bool:
+	if slot_frame and _slot_frames == _fault_at:
+		print("WorldView: frame handoff fault injected: slot frame %d's download fails" % _slot_frames)
+		return false
+	return _rd.buffer_get_data_async(_tick, done, 0, 4) == OK
 
 
 ## FRAME-HANDOFF, each frame before the take: wrap and arm a generation of slots the
 ## renderer made, free the textures of retired ones (and forget them a frame later).
 func _handoff_service() -> void:
 	for gen in _forget_next:
-		_rd.buffer_get_data_async(_tick, _handoff_forgotten.bind(gen), 0, 4)
+		if not _when_done(_handoff_forgotten.bind(gen)):
+			# Never confirmed: Godot's side of it stays until the renderer goes.
+			_handoff_fail("could not ask when generation %d's textures were done with" % gen)
 	_forget_next = []
 	var s: Dictionary = renderer.handoff_service()
 	if s.has("failed"):
@@ -371,23 +408,30 @@ func _handoff_service() -> void:
 		var usage := (RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT)
 		var rids: Array[RID] = []
+		var ok := _scratch.is_valid()
 		for image in s["images"]:
+			if not ok:
+				break
 			var rid := _rd.texture_create_from_extension(RenderingDevice.TEXTURE_TYPE_2D,
 				RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.TEXTURE_SAMPLES_1, usage, image,
 				int(s["width"]), int(s["height"]), 1, 1, 1)
 			if not rid.is_valid():
-				for r in rids:
-					_rd.free_rid(r)
-				renderer.handoff_armed(gen, false)
-				return
+				ok = false
+				break
 			rids.append(rid)
 			# Godot's tracker meets the image here, while the renderer may not write it yet:
 			# cleared (from UNDEFINED), then copied from, so it holds it in
 			# TRANSFER_SRC_OPTIMAL from now on, the layout the renderer's copies leave it in.
-			_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1)
-			_rd.texture_copy(rid, _scratch, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1, 1), 0, 0, 0, 0)
-		_slot_rids[gen] = rids
-		_rd.buffer_get_data_async(_tick, _handoff_armed.bind(gen), 0, 4)
+			ok = (_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1) == OK
+				and _rd.texture_copy(rid, _scratch, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1, 1), 0, 0, 0, 0) == OK)
+		ok = ok and _when_done(_handoff_armed.bind(gen))
+		if not ok:
+			# Never armed: the renderer never writes these, and they go with the renderer.
+			for r in rids:
+				_rd.free_rid(r)
+			renderer.handoff_armed(gen, false)
+		else:
+			_slot_rids[gen] = rids
 	for gen in s.get("retire", []):
 		for rid in _slot_rids.get(gen, []):
 			_rd.free_rid(rid)
@@ -416,18 +460,20 @@ func _handoff_done(_data: PackedByteArray, gen: int, slot: int, serial: int) -> 
 
 ## The self-check: a slot as Godot's copy left it, against the same frame read back. Any
 ## difference turns the handoff off (the renderer logs it once).
-func _checked(data: PackedByteArray, serial: int) -> void:
-	var want = _check_bytes.get(serial)
-	_check_bytes.erase(serial)
+func _checked(data: PackedByteArray, gen: int, serial: int) -> void:
+	var key := Vector2i(gen, serial)
+	var want = _check_bytes.get(key)
+	_check_bytes.erase(key)
 	if want == null or renderer == null:
 		return
 	renderer.handoff_checked(data == want)
 
 
 ## The verify mode: the texture as the copy left it, against the same frame read back.
-func _verified(data: PackedByteArray, serial: int) -> void:
-	var want = _verify_bytes.get(serial)
-	_verify_bytes.erase(serial)
+func _verified(data: PackedByteArray, gen: int, serial: int) -> void:
+	var key := Vector2i(gen, serial)
+	var want = _verify_bytes.get(key)
+	_verify_bytes.erase(key)
 	if want == null:
 		return
 	if data == want:
@@ -435,13 +481,13 @@ func _verified(data: PackedByteArray, serial: int) -> void:
 	else:
 		verify_differ += 1
 		if verify_first_differ.size() < 8:
-			verify_first_differ.append(serial)
+			verify_first_differ.append(key)
 
 
 ## A texture of `w` x `h` the slots are copied into: the one this view draws (Texture2DRD,
 ## sampled as an ImageTexture of FORMAT_RGBA8 is: R8G8B8A8_UNORM with its sRGB view), or the
 ## self-check's. Made again when the size changes (RenderingDevice frees the old one once the
-## frames using it are done).
+## frames using it are done); an invalid RID when it cannot be, and then the old one stays.
 func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
 	if old.is_valid() and old_size == Vector2i(w, h):
 		return old
@@ -454,6 +500,8 @@ func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
 	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
 	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB)
 	var made := _rd.texture_create(fmt, RDTextureView.new(), [])
+	if not made.is_valid():
+		return RID()
 	if old.is_valid():
 		if _rd_texture != null and _rd_texture.texture_rd_rid == old:
 			_rd_texture.texture_rd_rid = made
@@ -461,58 +509,81 @@ func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
 	return made
 
 
-func _ensure_display(w: int, h: int) -> void:
-	_display = _rd_target(_display, _display_size, w, h)
+## False (nothing changed) when the texture of the new size cannot be made.
+func _ensure_display(w: int, h: int) -> bool:
+	var made := _rd_target(_display, _display_size, w, h)
+	if not made.is_valid():
+		return false
+	_display = made
 	_display_size = Vector2i(w, h)
 	if _rd_texture == null:
 		_rd_texture = Texture2DRD.new()
 	if _rd_texture.texture_rd_rid != _display:
 		_rd_texture.texture_rd_rid = _display
 	_texture = _rd_texture
+	return true
 
 
 ## FRAME-HANDOFF: a frame in a shared slot, finished on the renderer's GPU and acquired on
 ## Godot's queue: copied on Godot's GPU in this frame into the texture this view draws (true),
 ## or, while the self-check runs, into the check texture only and compared with its bytes,
 ## which are what is shown (false: the CPU path draws them). False too for frames with no slot.
-## True with nothing drawn only for a slot the view has no texture for and no bytes.
+## Any failure on the way (no texture for the slot, a texture or copy Godot refuses, a download
+## it will not make) turns the handoff off: a frame with bytes is then drawn from them (false),
+## one without keeps the last picture (true). The slot is given back only by the GPU-done
+## callback of this frame, which also covers the acquire; with none, it stays Godot's.
 func _handoff_upload(f: Dictionary, w: int, h: int) -> bool:
 	if not f.has("slot"):
 		return false
 	var gen := int(f["slot_gen"])
 	var slot := int(f["slot"])
 	var serial := int(f["slot_serial"])
+	var key := Vector2i(gen, serial)
+	var has_bytes := f.has("rgba")
 	var rids: Array = _slot_rids.get(gen, [])
-	if slot >= rids.size():
-		# No texture for its slot (cannot happen once armed): given straight back, nothing
-		# was recorded; the bytes, if any, go the CPU way.
-		renderer.handoff_release(gen, slot, serial)
-		if f.has("rgba"):
-			return false
-		# Nothing to draw it from: the last picture stays, and the handoff goes off.
-		renderer.handoff_disable("a frame came in a slot the view has no texture for")
-		return true
 	var check := bool(f.get("check", false))
-	if check:
-		_check = _rd_target(_check, _check_size, w, h)
-		_check_size = Vector2i(w, h)
-		_rd.texture_copy(rids[slot], _check, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0)
-		_check_bytes[serial] = f["rgba"]
-		_rd.texture_get_data_async(_check, 0, _checked.bind(serial))
+	var why := ""
+	var shown := false
+	_slot_frames += 1
+	if slot >= rids.size():
+		why = "a frame came in a slot the view has no texture for"
+	elif check:
+		var target := _rd_target(_check, _check_size, w, h)
+		if not target.is_valid():
+			why = "Godot could not make the self-check's texture"
+		else:
+			_check = target
+			_check_size = Vector2i(w, h)
+			if _rd.texture_copy(rids[slot], _check, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
+				why = "Godot refused the self-check's copy"
+			else:
+				_check_bytes[key] = f["rgba"]
+				if _rd.texture_get_data_async(_check, 0, _checked.bind(gen, serial)) != OK:
+					_check_bytes.erase(key)
+					why = "Godot refused the self-check's download"
+	elif not _ensure_display(w, h):
+		why = "Godot could not make the view's texture"
+	elif _rd.texture_copy(rids[slot], _display, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
+		why = "Godot refused the copy into the view's texture"
 	else:
-		_ensure_display(w, h)
-		_rd.texture_copy(rids[slot], _display, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0)
-		if f.has("rgba"):
-			_verify_bytes[serial] = f["rgba"]
-			_rd.texture_get_data_async(_display, 0, _verified.bind(serial))
-	if not _early:
-		_rd.buffer_get_data_async(_tick, _handoff_done.bind(gen, slot, serial), 0, 4)
-	if check:
-		return false
-	handoff_frames += 1
-	last_frame_path = "gpu"
-	_image = null
-	return true
+		shown = true
+		if has_bytes:
+			_verify_bytes[key] = f["rgba"]
+			if _rd.texture_get_data_async(_display, 0, _verified.bind(gen, serial)) != OK:
+				_verify_bytes.erase(key)
+				why = "Godot refused the verify mode's download"
+	# The acquire went on Godot's queue for this frame whatever was recorded after it: the slot
+	# is the renderer's again only once a frame from now on has finished on Godot's GPU.
+	if not _early and not _when_done(_handoff_done.bind(gen, slot, serial), true) and why == "":
+		why = "Godot will not say when frame %d's copy finished" % serial
+	if why != "":
+		_handoff_fail(why)
+	if shown:
+		handoff_frames += 1
+		last_frame_path = "gpu"
+		_image = null
+		return true
+	return not has_bytes
 
 
 ## The newest frame as an Image (null before one): the CPU path keeps it; the GPU texture's
@@ -1064,8 +1135,8 @@ func _picture_delta(d: Vector2) -> Vector2:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _rd != null:
 		# FRAME-HANDOFF: the GPU textures go with the view (RenderingDevice frees each once
-		# the frames using it are done); the shared images stay (the renderer leaks Godot's
-		# side rather than free it under a frame still in flight).
+		# the frames using it are done); the shared images go with the renderer, once a later
+		# frame confirms Godot is done with them (its deferred owner).
 		if _rd_texture != null:
 			_rd_texture.texture_rd_rid = RID()
 		for gen in _slot_rids:

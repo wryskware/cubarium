@@ -32,15 +32,31 @@
 //! [`godot_transfer_family`] repeats). So: acquires are submitted only from the render
 //! thread (the caller checks, every time), only when that family differs (checked here), and
 //! the pool turns the handoff off otherwise: frames then come the CPU way.
+//!
+//! **What the safe functions check** (HANDOFF-FIX): every image and memory carries the device
+//! that made it ([`Owner`]), and each raw call on one checks it is the calling device's; an
+//! import checks the exporter is the same GPU and driver (UUIDs); the acquire and the queue
+//! marks are submitted only from the thread Godot's device was opened on ([`ThreadBound`]);
+//! a copy is recorded only for the device it was asked of, from a frame wgpu validated as that
+//! device's, and is submitted only with it ([`HandedCopy`]); our image is destroyed only when
+//! no use of it is counted on our GPU ([`InUse`]). A failed check is an error and the
+//! resource is left alone (leaked at worst), never a call on the wrong device. **The one
+//! entry contract left** is [`GodotDevice::from_godot`]'s: the raw handles are Godot's (they
+//! cannot be checked before a call through them; what can be is checked there). The other
+//! preconditions are the slot ring's ([`crate::handoff`]): Godot's side of an image is
+//! destroyed only once Godot freed its texture and a later Godot frame finished.
 #![allow(unsafe_code)]
 
 use std::ffi::CStr;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use ash::vk::{self, Handle};
 use wgpu::hal::api::Vulkan;
 
+use crate::handoff::{HandedCopy, InUse, Owner, QueueMarks, ThreadBound};
 use crate::wgpu_backend::Gpu;
 
 /// The shared images' format: what Godot's `ImageTexture` of `FORMAT_RGBA8` uses, and what a
@@ -114,6 +130,18 @@ pub struct Exported {
     allocation: u64,
     memory_type: u32,
     pub size: (u32, u32),
+    /// The device that made it, and its GPU and driver (an import checks them).
+    owner: Owner,
+    ids: Option<DeviceIds>,
+    /// Uses of it on our GPU not known to have finished ([`InUse`]).
+    in_use: Arc<AtomicU32>,
+}
+
+impl Exported {
+    /// No use of it on our GPU is counted: it may be destroyed.
+    pub fn idle(&self) -> bool {
+        self.in_use.load(Ordering::Acquire) == 0
+    }
 }
 
 /// The same memory bound to an image on Godot's device.
@@ -121,6 +149,7 @@ pub struct Exported {
 pub struct Imported {
     image: vk::Image,
     memory: vk::DeviceMemory,
+    owner: Owner,
 }
 
 impl Imported {
@@ -198,8 +227,13 @@ fn device_local(instance: &ash::Instance, physical: vk::PhysicalDevice, bits: u3
 
 /// Our renderer's device, seen through wgpu-hal for the handoff's few raw calls.
 pub struct OurDevice {
-    /// Keeps the device (and its instance) alive while the raw clones below are used.
-    _device: wgpu::Device,
+    /// Keeps the device (and its instance) alive while the raw clones below are used; its
+    /// queue is the one every copy is submitted on ([`HandedCopy`]).
+    wgpu_device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// The one-texel buffer the layout copy of each frame lands in.
+    layout_probe: wgpu::Buffer,
+    owner: Owner,
     instance: ash::Instance,
     device: ash::Device,
     physical: vk::PhysicalDevice,
@@ -227,7 +261,25 @@ impl OurDevice {
         ensure!(probe.memory_fd_enabled, "our device has no VK_KHR_external_memory_fd ({probe:?})");
         ensure!(probe.exportable, "our device cannot export RGBA8 images through opaque fds");
         let memory_fd = ash::khr::external_memory_fd::Device::new(&instance, &device);
-        Ok(OurDevice { _device: gpu.device.clone(), instance, device, physical, family, memory_fd, gpu_id: gpu.id(), probe })
+        let layout_probe = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("handoff layout probe"),
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(OurDevice {
+            wgpu_device: gpu.device.clone(),
+            queue: gpu.queue.clone(),
+            layout_probe,
+            owner: Owner::fresh(),
+            instance,
+            device,
+            physical,
+            family,
+            memory_fd,
+            gpu_id: gpu.id(),
+            probe,
+        })
     }
 
     /// A shared image of `size` on our device, its memory exported.
@@ -282,6 +334,9 @@ impl OurDevice {
                     allocation: req.size,
                     memory_type,
                     size,
+                    owner: self.owner,
+                    ids: self.probe.ids,
+                    in_use: Arc::new(AtomicU32::new(0)),
                 }),
                 result => {
                     self.device.free_memory(memory, None);
@@ -291,23 +346,29 @@ impl OurDevice {
         }
     }
 
-    /// Destroy a shared image of ours. The caller guarantees no submission of ours that
-    /// uses it is unfinished ([`crate::handoff::SlotRing::quiet_ours`]); Godot's import of
-    /// the same memory lives on (the memory is freed when its last handle goes).
-    pub fn destroy(&self, e: Exported) {
-        // SAFETY: as stated: no pending GPU use on this device; image and memory are this
-        // device's and are destroyed once (`e` is consumed).
+    /// Destroy a shared image of ours: refused (and left, never freed) when another device
+    /// made it or a use of it on our GPU may be unfinished ([`Exported::idle`]). Godot's
+    /// import of the same memory lives on (the memory is freed when its last handle goes).
+    pub fn destroy(&self, e: Exported) -> Result<()> {
+        self.owner.check(e.owner, "the shared image")?;
+        ensure!(e.idle(), "the shared image is still in use on our GPU");
+        // SAFETY: checked above: the image and memory are this device's, and every copy into
+        // it was counted from its recording until its submission finished (or it was dropped
+        // unsubmitted), so no GPU work of ours uses it; destroyed once (`e` is consumed).
         unsafe {
             self.device.destroy_image(e.image, None);
             self.device.free_memory(e.memory, None);
         }
+        Ok(())
     }
 
-    /// An encoder holding the copy of `from` (the frame, in `TRANSFER_SRC_OPTIMAL`: the
-    /// caller's encoder submitted before this one ends with a wgpu copy from it) into `to`,
-    /// then `to`'s release to Godot: `TRANSFER_SRC_OPTIMAL`, queue family external. Submit
-    /// it right after that encoder, in the same submission.
-    pub fn record_copy(&self, gpu: &Gpu, from: &wgpu::Texture, to: &Exported, size: (u32, u32)) -> Result<wgpu::CommandEncoder> {
+    /// The copy of `from` (the frame, `gpu`'s) into `to`, then `to`'s release to Godot:
+    /// `TRANSFER_SRC_OPTIMAL`, queue family external; [`HandedCopy::submit`] it with the
+    /// frame's own commands. Refused when `gpu` is not this device's, `to` is another
+    /// device's, or wgpu does not take `from` as a copy source of this device.
+    pub fn record_copy(&self, gpu: &Gpu, from: &wgpu::Texture, to: &Exported, size: (u32, u32)) -> Result<HandedCopy> {
+        ensure!(gpu.id() == self.gpu_id, "the frame handoff's device is not the renderer's");
+        self.owner.check(to.owner, "the shared image")?;
         ensure!(
             matches!(from.format(), wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb),
             "the frame is {:?}, not RGBA8",
@@ -316,9 +377,25 @@ impl OurDevice {
         ensure!(from.width() == size.0 && from.height() == size.1, "the frame is not {size:?}");
         ensure!(size.0 <= to.size.0 && size.1 <= to.size.1, "the frame does not fit the shared image");
         ensure!(from.usage().contains(wgpu::TextureUsages::COPY_SRC), "the frame cannot be copied from");
-        // SAFETY: `as_hal` on a live texture; only its raw handle is taken (not destroyed),
-        // and the caller keeps `from` alive until the submission holding this copy finishes
-        // (the ring drains before a renderer's textures are replaced).
+        // One texel of `from` through wgpu, validated: `from` is then known to be a live copy
+        // source of this device, wgpu leaves it in TRANSFER_SRC_OPTIMAL at the end of this
+        // command buffer (it runs right before the raw copy, `HandedCopy::submit`) and keeps
+        // it alive until the submission holding both finishes.
+        let layout = gpu.validated("the frame handoff's layout copy", || {
+            let mut e = gpu.encoder("frame handoff layout");
+            e.copy_texture_to_buffer(
+                from.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.layout_probe,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: None, rows_per_image: None },
+                },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+            Ok(e.finish())
+        })?;
+        // SAFETY: `as_hal` on a live texture (validated above as this device's); only its raw
+        // handle is taken (not destroyed), and the layout copy, in the same submission,
+        // keeps it alive until the raw copy finished.
         let src = unsafe {
             let hal = from.as_hal::<Vulkan>().context("the frame is not a Vulkan texture")?;
             hal.raw_handle()
@@ -349,11 +426,13 @@ impl OurDevice {
                 .image(dst)
                 .subresource_range(range);
             // SAFETY: `cb` is the open command buffer wgpu-hal hands this callback (not
-            // ended or destroyed here); `src` is the live frame in TRANSFER_SRC_OPTIMAL by
-            // queue order (above); `dst` is our live shared image, whole and free of other
-            // use on our GPU (its slot is Writing, `crate::handoff`), so it is taken from
-            // UNDEFINED (its old contents are not needed) and left as Godot's tracker holds
-            // it. Both are this device's; the region lies inside both.
+            // ended or destroyed here), of our device (`gpu` is, checked above); `src` is the
+            // live frame, this device's, in TRANSFER_SRC_OPTIMAL by queue order (the layout
+            // copy runs right before it, `HandedCopy::submit`); `dst` is our live shared
+            // image (checked ours; counted in use, so not destroyed before the submission
+            // finished), whole and free of other use on our GPU (its slot is Writing,
+            // `crate::handoff`), so it is taken from UNDEFINED (its old contents are not
+            // needed) and left as Godot's tracker holds it. The region lies inside both.
             unsafe {
                 let cb = encoder.raw_handle();
                 device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[acquire]);
@@ -362,12 +441,13 @@ impl OurDevice {
             }
             true
         };
+        let in_use = InUse::take(&to.in_use);
         let mut encoder = gpu.encoder("frame handoff copy");
         // SAFETY: this encoder is used only through this callback (never the wgpu API, which
         // wgpu forbids mixing), which records into it and neither ends nor destroys it.
         let recorded = unsafe { encoder.as_hal_mut::<Vulkan, _, _>(record) };
         ensure!(recorded, "the handoff encoder is not a recording Vulkan encoder");
-        Ok(encoder)
+        Ok(HandedCopy::new(self.wgpu_device.clone(), self.queue.clone(), layout, encoder.finish(), in_use))
     }
 }
 
@@ -432,19 +512,40 @@ pub struct GodotDevice {
     queue: vk::Queue,
     family: u32,
     acquires: std::sync::Mutex<Option<Acquires>>,
+    /// Images imported here carry it; the thread it was opened on, the only one its queue is
+    /// submitted to from (Godot's render thread).
+    owner: Owner,
+    thread: ThreadBound,
     pub probe: Probe,
+}
+
+/// A mark on Godot's main queue ([`QueueMarks`]): a fence signalled once everything submitted
+/// to that queue before it finished.
+#[derive(Debug)]
+pub struct GodotMark {
+    fence: vk::Fence,
 }
 
 impl GodotDevice {
     /// Godot's device from `instance`, `physical`, `device`, `queue` and `family`: the raw
     /// `VkInstance`, `VkPhysicalDevice`, `VkDevice`, main `VkQueue` and its family index of
     /// Godot's main RenderingDevice (`DRIVER_RESOURCE_TOPMOST_OBJECT`, `_PHYSICAL_DEVICE`,
-    /// `_LOGICAL_DEVICE`, `_COMMAND_QUEUE`, `_QUEUE_FAMILY`). They must be exactly those, and
-    /// that RenderingDevice must outlive this value (the app's lives until it exits): the
-    /// handles cannot be checked beyond non-null. [`godot_refusal`] of its probe says whether
+    /// `_LOGICAL_DEVICE`, `_COMMAND_QUEUE`, `_QUEUE_FAMILY`), asked on Godot's render thread
+    /// and passed here on it.
+    ///
+    /// **The handoff's one entry contract** (the only caller is the Godot glue's
+    /// `handoff_enable`, which passes exactly those): `instance` and `device` are live handles
+    /// made through the process's Vulkan loader, and that RenderingDevice outlives this value
+    /// (the app's lives until it exits; deferred owners keep this value past a view, never
+    /// past the process). A raw handle cannot be checked before a call through it, so what is
+    /// checked is everything after the first: non-null, `physical` one of `instance`'s
+    /// physical devices, the device's dispatch resolving, `family` one of `physical`'s
+    /// families, and `queue` being that family's queue of `device` (Godot makes one per
+    /// family). The pool then checks both devices' UUIDs. This thread becomes the only one
+    /// the acquires and marks are submitted from. [`godot_refusal`] of its probe says whether
     /// it can take the shared images.
     pub fn from_godot(instance: u64, physical: u64, device: u64, queue: u64, family: u64) -> Result<GodotDevice> {
-        ensure!(instance != 0 && physical != 0 && device != 0, "Godot gave no Vulkan handles");
+        ensure!(instance != 0 && physical != 0 && device != 0 && queue != 0, "Godot gave no Vulkan handles");
         // SAFETY: loading the system Vulkan loader, which Godot's Vulkan driver already
         // loaded into this process (volk, libvulkan.so.1): no new initialisation runs.
         let entry = unsafe { ash::Entry::load() }.context("load the Vulkan loader")?;
@@ -457,21 +558,33 @@ impl GodotDevice {
             (i, d)
         };
         let physical = vk::PhysicalDevice::from_raw(physical);
+        // SAFETY: `instance` is live (this function's contract); the call fills a vector.
+        let physicals = unsafe { instance.enumerate_physical_devices() }.context("list Godot's physical devices")?;
+        ensure!(physicals.contains(&physical), "Godot's physical device is not one of its instance's");
+        // SAFETY: `device` is live (this function's contract); the call only looks up a name.
+        let dispatch = unsafe { instance.get_device_proc_addr(device.handle(), c"vkQueueSubmit".as_ptr()) };
+        ensure!(dispatch.is_some(), "Godot's device does not resolve vkQueueSubmit");
         let mut probe = probe(&instance, physical, Some(device.handle()));
-        // SAFETY: `physical` is a physical device of the live `instance` (this function's
-        // contract); the call only fills a returned vector.
+        // SAFETY: `physical` is a physical device of the live `instance` (checked above); the
+        // call only fills a returned vector.
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
         let flags: Vec<vk::QueueFlags> = families.iter().map(|f| f.queue_flags).collect();
-        let family = u32::try_from(family).ok().filter(|f| (*f as usize) < families.len());
-        probe.queue_family = family.filter(|_| queue != 0);
+        let family = u32::try_from(family).ok().filter(|f| (*f as usize) < families.len()).context("Godot's queue family is not one of its GPU's")?;
+        // SAFETY: `device` is live and `family` one of its GPU's families (checked above), in
+        // which Godot made its queue (this function's contract): the call returns that queue.
+        let own = unsafe { device.get_device_queue(family, 0) };
+        ensure!(own.as_raw() == queue, "Godot's queue is not its device's queue of family {family}");
+        probe.queue_family = Some(family);
         probe.transfer_family = godot_transfer_family(&flags);
         Ok(GodotDevice {
             _entry: entry,
             _instance: instance,
             device,
-            queue: vk::Queue::from_raw(queue),
-            family: family.unwrap_or(0),
+            queue: own,
+            family,
             acquires: std::sync::Mutex::new(None),
+            owner: Owner::fresh(),
+            thread: ThreadBound::here(),
             probe,
         })
     }
@@ -484,6 +597,7 @@ impl GodotDevice {
     /// The shared image `e` (made on our device) on Godot's device: the same memory, through
     /// its fd (taken from `e`; an image is imported once).
     pub fn import(&self, e: &mut Exported) -> Result<Imported> {
+        ensure!(e.ids.is_some() && e.ids == self.probe.ids, "the shared image was made on another GPU or driver");
         let fd = e.fd.take().context("the shared image was imported already")?;
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(HANDLE);
         let info = image_info(e.size, &mut external);
@@ -525,7 +639,7 @@ impl GodotDevice {
                 self.device.free_memory(memory, None);
                 bail!("bind Godot's shared image: {err}");
             }
-            Ok(Imported { image, memory })
+            Ok(Imported { image, memory, owner: self.owner })
         }
     }
 
@@ -575,6 +689,8 @@ impl GodotDevice {
     /// submits to that queue, module docs) and only once our GPU finished the release (the slot
     /// is offered only then, [`crate::handoff`]).
     pub fn acquire(&self, image: &Imported) -> Result<()> {
+        self.owner.check(image.owner, "the shared image")?;
+        self.thread.check("an acquire on Godot's queue")?;
         let mut guard = self.acquires.lock().map_err(|_| anyhow::anyhow!("the acquire lock is poisoned"))?;
         if guard.is_none() {
             *guard = Some(self.make_acquires()?);
@@ -602,12 +718,13 @@ impl GodotDevice {
         let submit = vk::SubmitInfo::default().command_buffers(&buffers);
         // SAFETY: `cb` and `fence` are ours, under this lock, and no longer in use: the fence
         // (signalled by the last submission of `cb`) was waited on above, so `cb` may be
-        // reset and re-recorded. `image` is a live image of this device (an `Imported` lives
-        // until `destroy`, which the pool calls only after Godot's later frames finished). The
-        // barrier is the acquire half of the release `OurDevice::record_copy` recorded: the
-        // same layouts, external to this queue's family. `self.queue` is Godot's main queue of
-        // `self.family` (this type's contract); host synchronisation of it holds because the
-        // caller is on Godot's render thread, the only other submitter (module docs), and
+        // reset and re-recorded. `image` is a live image of this device (checked ours; an
+        // `Imported` lives until `destroy`, which the pool calls only after Godot's later
+        // frames finished). The barrier is the acquire half of the release
+        // `OurDevice::record_copy` recorded: the same layouts, external to this queue's family.
+        // `self.queue` is Godot's main queue of `self.family` (checked in `from_godot`); host
+        // synchronisation of it holds because this is the thread the device was opened on,
+        // Godot's render thread (checked above), the only other submitter (module docs), and
         // `refusal` said no transfer worker shares it.
         unsafe {
             self.device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).context("reset an acquire buffer")?;
@@ -621,16 +738,55 @@ impl GodotDevice {
         Ok(())
     }
 
-    /// Destroy an imported image. The caller guarantees Godot no longer refers to it: its
-    /// RenderingDevice texture was freed, and a frame recorded after that one has finished on
-    /// Godot's GPU (the pool's forget step), which also finished every acquire of it (they
-    /// were submitted before it on the same queue).
-    pub fn destroy(&self, i: Imported) {
+    /// Destroy an imported image (refused, and left, when another device imported it). The
+    /// caller guarantees Godot no longer refers to it: its RenderingDevice texture was freed,
+    /// and a frame recorded after that one has finished on Godot's GPU (the pool's forget
+    /// step, or a [`QueueMarks`] mark that passed), which also finished every acquire of it
+    /// (they were submitted before it on the same queue).
+    pub fn destroy(&self, i: Imported) -> Result<()> {
+        self.owner.check(i.owner, "the shared image")?;
         // SAFETY: as stated: no Godot texture or pending Godot work refers to it; image and
-        // memory are this device's and destroyed once (`i` is consumed).
+        // memory are this device's (checked) and destroyed once (`i` is consumed).
         unsafe {
             self.device.destroy_image(i.image, None);
             self.device.free_memory(i.memory, None);
+        }
+        Ok(())
+    }
+}
+
+impl QueueMarks for GodotDevice {
+    type Mark = GodotMark;
+
+    /// A fence on Godot's main queue after everything submitted to it so far (an empty
+    /// submission); only from the thread this device was opened on.
+    fn mark(&self) -> Result<GodotMark> {
+        self.thread.check("a mark on Godot's queue")?;
+        // SAFETY: a fence of Godot's live device, ours; submitted with no command buffers on
+        // Godot's main queue from its render thread (checked above; host synchronisation as
+        // in `acquire`). On a failed submit the fence was never pending and is destroyed.
+        unsafe {
+            let fence = self.device.create_fence(&vk::FenceCreateInfo::default(), None).context("create a mark")?;
+            if let Err(e) = self.device.queue_submit(self.queue, &[], fence) {
+                self.device.destroy_fence(fence, None);
+                bail!("submit a mark on Godot's queue: {e}");
+            }
+            Ok(GodotMark { fence })
+        }
+    }
+
+    fn passed(&self, mark: &GodotMark) -> bool {
+        // SAFETY: a live fence of this device (a `GodotMark` lives until `forget_mark`).
+        unsafe { self.device.get_fence_status(mark.fence) }.unwrap_or(false)
+    }
+
+    fn forget_mark(&self, mark: GodotMark) {
+        // SAFETY: a fence of this device, destroyed only once signalled (no pending queue
+        // operation refers to it); one still pending is left to the process's end.
+        unsafe {
+            if self.device.get_fence_status(mark.fence) == Ok(true) {
+                self.device.destroy_fence(mark.fence, None);
+            }
         }
     }
 }

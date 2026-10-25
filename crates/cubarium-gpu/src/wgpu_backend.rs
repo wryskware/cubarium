@@ -988,11 +988,8 @@ pub struct ReadbackRing {
     size: (u32, u32),
     stride: u32,
     tight: Vec<u8>,
-    /// FRAME-HANDOFF: where frames go instead of (or, verifying, as well as) the read-back,
-    /// and the one-texel buffer a handed-over frame is copied into so its texture ends the
-    /// frame's encoder as a copy source.
+    /// FRAME-HANDOFF: where frames go instead of (or, verifying, as well as) the read-back.
     handoff: Option<Arc<dyn crate::handoff::FrameHandoff>>,
-    probe: Option<wgpu::Buffer>,
 }
 
 impl ReadbackRing {
@@ -1026,7 +1023,6 @@ impl ReadbackRing {
             stride,
             tight: Vec::new(),
             handoff: None,
-            probe: None,
         })
     }
 
@@ -1180,9 +1176,9 @@ impl ReadbackRing {
         let i = (0..self.slots.len())
             .find(|i| !self.flight.contains(i))
             .expect("free readback slot");
-        // FRAME-HANDOFF: the frame into a slot when the handoff takes it (its copy recorded
-        // in an encoder of its own, submitted after this one); read back otherwise, and
-        // also when it verifies.
+        // FRAME-HANDOFF: the frame into a slot when the handoff takes it (its copy submitted
+        // after this encoder, in the same submission: `HandedCopy::submit`); read back
+        // otherwise, and also when it verifies.
         let handed = self.handoff.as_ref().and_then(|h| h.begin(gpu, texture));
         let read_back = handed.is_none() || self.handoff.as_ref().is_some_and(|h| h.also_read_back());
         let slot = &mut self.slots[i];
@@ -1203,25 +1199,6 @@ impl ReadbackRing {
                     depth_or_array_layers: 1,
                 },
             );
-        } else {
-            // One texel, so the frame's texture ends this encoder as a copy source
-            // (TRANSFER_SRC_OPTIMAL) for the slot's copy that follows in queue order.
-            let probe = self.probe.get_or_insert_with(|| {
-                gpu.buffer(&wgpu::BufferDescriptor {
-                    label: Some("handoff layout probe"),
-                    size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
-                    usage: wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            });
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: probe,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: None, rows_per_image: None },
-                },
-                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            );
         }
         let commands = encoder.finish();
         if let Err(e) = check() {
@@ -1231,19 +1208,27 @@ impl ReadbackRing {
             }
             return Err(e);
         }
-        slot.tag = tag;
-        slot.read_back = read_back;
-        slot.submission = Some(match handed {
+        let submission = match handed {
             Some((copy, ticket)) => {
-                let submission = gpu.queue.submit([commands, copy.finish()]);
                 // Our GPU's side of the hand-over: the slot is offered once this finishes.
                 let done = ticket.clone();
-                gpu.queue.on_submitted_work_done(move || done.mark_done());
-                slot.handoff = Some(ticket);
-                submission
+                match copy.submit(commands, move || done.mark_done()) {
+                    Ok(submission) => {
+                        slot.handoff = Some(ticket);
+                        submission
+                    }
+                    Err(e) => {
+                        // Refused whole: nothing of it reached our GPU.
+                        ticket.unsubmitted();
+                        return Err(e);
+                    }
+                }
             }
             None => gpu.queue.submit([commands]),
-        });
+        };
+        slot.tag = tag;
+        slot.read_back = read_back;
+        slot.submission = Some(submission);
         if read_back {
             let ready = slot.ready.clone();
             slot.buffer

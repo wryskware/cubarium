@@ -32,8 +32,11 @@
 //! Every move names the slot's serial, so a late or repeated call for an earlier use of a
 //! slot changes nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+
+use anyhow::{Result, bail};
 
 /// Where a slot is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,13 +228,177 @@ pub trait FrameHandoff: Send + Sync {
     /// Whether a frame of `size` may be submitted now: false only while the slots for that
     /// size are all taken (the renderer waits a pass; the app holds them).
     fn has_room(&self, size: (u32, u32)) -> bool;
-    /// Hand `frame` over in a slot: an encoder holding its copy (submitted right after the
-    /// frame's own, in the same submission, once that encoder ended with a copy from
-    /// `frame`), and the slot's ticket; `None`: this frame goes the CPU way.
-    fn begin(&self, gpu: &crate::Gpu, frame: &wgpu::Texture) -> Option<(wgpu::CommandEncoder, Arc<SlotTicket>)>;
+    /// Hand `frame` over in a slot: its copy ([`HandedCopy::submit`] it with the frame's own
+    /// commands) and the slot's ticket; `None`: this frame goes the CPU way.
+    fn begin(&self, gpu: &crate::Gpu, frame: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)>;
     /// Read each frame back as well (the verify mode and the self-check: the app compares
     /// the two).
     fn also_read_back(&self) -> bool;
+}
+
+/// **A frame's copy into a slot, ready to submit.** Only the handoff's Vulkan side makes one
+/// (`handoff_vk::OurDevice::record_copy`, which checked that the device, the frame and the
+/// slot's image are one device's), so nothing else can hand a raw copy to a queue. It holds a
+/// wgpu copy of one texel from the frame (wgpu then leaves the frame a copy source, and keeps
+/// it alive until the submission finishes) and the raw copy into the slot with its release to
+/// the app; [`HandedCopy::submit`] submits both after the frame's own commands, in one
+/// submission, which wgpu makes all or nothing.
+pub struct HandedCopy {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::CommandBuffer,
+    copy: wgpu::CommandBuffer,
+    in_use: InUse,
+}
+
+impl HandedCopy {
+    #[cfg(feature = "frame-handoff")]
+    pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue, layout: wgpu::CommandBuffer, copy: wgpu::CommandBuffer, in_use: InUse) -> HandedCopy {
+        HandedCopy { device, queue, layout, copy, in_use }
+    }
+
+    /// Submit `frame` (the frame's own commands) and then this copy, in one submission;
+    /// `done` runs once it finished on our GPU. An error: nothing was submitted (wgpu refuses
+    /// a submission whole) and `done` never runs.
+    pub fn submit(self, frame: wgpu::CommandBuffer, done: impl FnOnce() + Send + 'static) -> Result<wgpu::SubmissionIndex> {
+        let HandedCopy { device, queue, layout, copy, in_use } = self;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let index = queue.submit([frame, layout, copy]);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            bail!("the frame handoff's submission was refused: {error}");
+        }
+        queue.on_submitted_work_done(move || {
+            // The image is free on our GPU before its slot is offered (the pool frees an
+            // image only once no use of it is counted, [`InUse`]).
+            drop(in_use);
+            done();
+        });
+        Ok(index)
+    }
+}
+
+/// One use of a shared image on our GPU, counted while it lasts (from the copy's recording
+/// until its submission finished, or until it was dropped unsubmitted): an image is destroyed
+/// only when none is counted.
+#[derive(Debug)]
+pub struct InUse(Arc<AtomicU32>);
+
+impl InUse {
+    pub fn take(counter: &Arc<AtomicU32>) -> InUse {
+        counter.fetch_add(1, Ordering::AcqRel);
+        InUse(counter.clone())
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// **Which device made a resource**: a number unique in the process, given to each device the
+/// handoff opens. Every raw call on a resource first checks it is the calling device's, so a
+/// resource handed to another device is an error, never a call on the wrong device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner(u64);
+
+impl Owner {
+    pub fn fresh() -> Owner {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Owner(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// `what`, made by `made_by`, may be used by this device.
+    pub fn check(self, made_by: Owner, what: &str) -> Result<()> {
+        if self != made_by {
+            bail!("{what} belongs to another device (#{} is not #{})", made_by.0, self.0);
+        }
+        Ok(())
+    }
+}
+
+/// **The one thread a queue may be submitted to from**: the thread a device was opened on
+/// (the app's render thread, for Godot's queue). Submitting from another is an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadBound(ThreadId);
+
+impl ThreadBound {
+    pub fn here() -> ThreadBound {
+        ThreadBound(std::thread::current().id())
+    }
+
+    pub fn check(self, what: &str) -> Result<()> {
+        if std::thread::current().id() != self.0 {
+            bail!("{what} off the thread it is bound to");
+        }
+        Ok(())
+    }
+}
+
+/// What a [`Deferred`] owner needs of the app's device: a mark on its queue after everything
+/// submitted to it so far, and whether that mark passed.
+pub trait QueueMarks {
+    type Mark;
+    fn mark(&self) -> Result<Self::Mark>;
+    fn passed(&self, mark: &Self::Mark) -> bool;
+    /// Done with `mark` (it passed, or it is given up: then its resources are left).
+    fn forget_mark(&self, mark: Self::Mark);
+}
+
+/// **A deferred owner**: things the app's GPU may still use when their owner went (a view
+/// dropped while its last frames were in flight). Their app frame `after` may have recorded
+/// work on them; on a later app frame a mark goes on the app's queue (after that frame's work,
+/// by queue order), and once it passed they are freed, each exactly once.
+pub struct Deferred<D: QueueMarks, T> {
+    device: Arc<D>,
+    items: Vec<T>,
+    after: u64,
+    mark: Option<D::Mark>,
+}
+
+impl<D: QueueMarks, T> Deferred<D, T> {
+    pub fn new(device: Arc<D>, items: Vec<T>, after: u64) -> Deferred<D, T> {
+        Deferred { device, items, after, mark: None }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// One step at app frame `frame`: true once everything was freed (`free`, once each) and
+    /// this owner may go. A mark that cannot be made is tried again next frame.
+    pub fn step(&mut self, frame: u64, mut free: impl FnMut(&D, T)) -> bool {
+        if self.items.is_empty() {
+            if let Some(m) = self.mark.take() {
+                self.device.forget_mark(m);
+            }
+            return true;
+        }
+        match &self.mark {
+            None => {
+                if frame > self.after
+                    && let Ok(m) = self.device.mark()
+                {
+                    self.mark = Some(m);
+                }
+                false
+            }
+            Some(m) if self.device.passed(m) => {
+                for t in self.items.drain(..) {
+                    free(&self.device, t);
+                }
+                if let Some(m) = self.mark.take() {
+                    self.device.forget_mark(m);
+                }
+                true
+            }
+            Some(_) => false,
+        }
+    }
 }
 
 /// **The self-check's verdict so far**: the first `need` frames through the slots are compared
@@ -423,6 +590,82 @@ mod tests {
         assert!(!r.lock().unwrap().quiet_app(), "held by the app");
         r.lock().unwrap().release(0, 1);
         assert!(r.lock().unwrap().quiet_app());
+    }
+
+    #[test]
+    fn a_use_is_counted_until_it_goes() {
+        let counter = Arc::new(AtomicU32::new(0));
+        let a = InUse::take(&counter);
+        let b = InUse::take(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        drop(a);
+        assert_eq!(counter.load(Ordering::Acquire), 1, "one use still running");
+        drop(b);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_resource_of_another_device_or_a_call_off_the_bound_thread_is_refused() {
+        let (ours, theirs) = (Owner::fresh(), Owner::fresh());
+        assert!(ours.check(ours, "image").is_ok());
+        assert!(ours.check(theirs, "image").is_err(), "made by another device");
+        assert!(theirs.check(ours, "image").is_err());
+        let bound = ThreadBound::here();
+        assert!(bound.check("submit").is_ok());
+        let elsewhere = std::thread::spawn(move || bound.check("submit").is_err()).join().unwrap();
+        assert!(elsewhere, "another thread is refused");
+    }
+
+    /// A stand-in for Godot's queue: marks pass when the test says so; a mark can be made to
+    /// fail once.
+    #[derive(Default)]
+    struct FakeQueue {
+        made: std::cell::Cell<u32>,
+        passed_up_to: std::cell::Cell<u32>,
+        refuse_next: std::cell::Cell<bool>,
+        forgotten: std::cell::Cell<u32>,
+    }
+
+    impl QueueMarks for FakeQueue {
+        type Mark = u32;
+        fn mark(&self) -> Result<u32> {
+            if self.refuse_next.replace(false) {
+                bail!("refused");
+            }
+            self.made.set(self.made.get() + 1);
+            Ok(self.made.get())
+        }
+        fn passed(&self, mark: &u32) -> bool {
+            *mark <= self.passed_up_to.get()
+        }
+        fn forget_mark(&self, _mark: u32) {
+            self.forgotten.set(self.forgotten.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_deferred_owner_frees_each_thing_once_only_after_a_mark_from_a_later_frame_passed() {
+        let q = Arc::new(FakeQueue::default());
+        let mut d = Deferred::new(q.clone(), vec!["a", "b"], 10);
+        let mut freed = Vec::new();
+        assert!(!d.step(10, |_, t| freed.push(t)), "the frame its work may be in: no mark yet");
+        assert_eq!(q.made.get(), 0);
+        q.refuse_next.set(true);
+        assert!(!d.step(11, |_, t| freed.push(t)), "a mark refused is tried again");
+        assert_eq!(q.made.get(), 0);
+        assert!(!d.step(12, |_, t| freed.push(t)));
+        assert_eq!(q.made.get(), 1, "one mark, on a later frame");
+        assert!(!d.step(13, |_, t| freed.push(t)), "the mark has not passed");
+        assert!(freed.is_empty() && d.len() == 2);
+        q.passed_up_to.set(1);
+        assert!(d.step(14, |_, t| freed.push(t)));
+        assert_eq!(freed, vec!["a", "b"]);
+        assert!(d.step(15, |_, t| freed.push(t)), "nothing left: done, nothing freed twice");
+        assert_eq!(freed.len(), 2);
+        assert_eq!(q.made.get(), 1, "no second mark");
+        assert_eq!(q.forgotten.get(), 1, "its mark let go once");
+        let mut empty: Deferred<FakeQueue, &str> = Deferred::new(q.clone(), Vec::new(), 0);
+        assert!(empty.step(0, |_, _| panic!("nothing to free")));
     }
 
     /// Any interleaving of the renderer, its GPU, the mailbox and the app keeps the

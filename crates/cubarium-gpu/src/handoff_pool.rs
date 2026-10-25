@@ -23,20 +23,56 @@
 //! same does it show the slots; one that differs turns the handoff off.
 //!
 //! Any failure (no extension, different GPUs, an export, import or acquire refused, a device
-//! lost or changed, a self-check frame that differs) turns the handoff off for good: every
-//! frame goes the CPU way, nothing is freed early.
+//! lost or changed, a self-check frame that differs, anything the app reports through
+//! [`HandoffPool::disable`], slots not given back for [`STALL_LIMIT`]) turns the handoff off for
+//! good: every frame goes the CPU way, no slot is acquired again, nothing is freed early. Slots
+//! the app never gave back stay its (quarantined): never written again, their images freed
+//! only by the deferred owner once the pool is gone (below).
+//!
+//! **A pool dropped with Godot's side of images left** (a view freed while frames were in
+//! flight) hands them to a deferred owner ([`crate::handoff::Deferred`]) in a process-wide
+//! list, which a later [`HandoffPool::service`] of any pool steps: a mark on Godot's queue on
+//! a later app frame, and once it passed the images go. So repeated views do not pile up VRAM.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
 use crate::Gpu;
-use crate::handoff::{FrameHandoff, SelfCheck, SlotRing, SlotTicket};
+use crate::handoff::{Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
 use crate::handoff_vk::{Exported, GodotDevice, Imported, OurDevice, Probe, same_gpu};
 
 /// Shared images per generation: two frames in flight on our GPU, the one offered, and the
 /// ones Godot still copies (its frames in flight).
 pub const SLOTS: usize = 5;
+
+/// How long every slot of the size may stay taken before the handoff gives up on the app
+/// giving one back (a GPU-done callback that never came) and frames go the CPU way: the
+/// renderer never waits on the app longer than this. The app gives a slot back a few of its
+/// frames after it took it.
+pub const STALL_LIMIT: Duration = Duration::from_secs(2);
+
+/// Godot's side of the images of pools that went, until a later frame confirms Godot is done
+/// with them ([`HandoffPool::service`] steps them).
+static DEFERRED: Mutex<Vec<Deferred<GodotDevice, Imported>>> = Mutex::new(Vec::new());
+
+/// Step every deferred owner at app frame `frame` (Godot's render thread).
+fn step_deferred(frame: u64) {
+    let Ok(mut list) = DEFERRED.lock() else { return };
+    list.retain_mut(|d| {
+        !d.step(frame, |godot, image| {
+            if let Err(e) = godot.destroy(image) {
+                eprintln!("cubarium frame handoff: a shared image left: {e:#}");
+            }
+        })
+    });
+}
+
+/// Godot's images of the pools that went, not freed yet.
+pub fn deferred_images() -> usize {
+    DEFERRED.lock().map(|l| l.iter().map(Deferred::len).sum()).unwrap_or(0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -90,6 +126,11 @@ struct Inner {
     generations: Vec<Generation>,
     next_id: u64,
     stats: HandoffStats,
+    /// Since when every slot of the frame's size has been taken ([`STALL_LIMIT`]).
+    stalled_since: Option<Instant>,
+    /// The newest app frame [`HandoffPool::service`] ran in: Godot's work on the images was
+    /// recorded no later than it.
+    last_frame: u64,
 }
 
 impl Inner {
@@ -102,17 +143,71 @@ impl Inner {
             generations: Vec::new(),
             next_id: 0,
             stats: HandoffStats::default(),
+            stalled_since: None,
+            last_frame: 0,
         }
     }
 
     fn checking(&self) -> bool {
         self.failed.is_none() && self.check.checking()
     }
+
+    fn checked(&mut self, same: bool) {
+        if !self.checking() {
+            return;
+        }
+        self.check.record(same);
+        self.stats.checked = self.check.same();
+        if self.check.failed() {
+            fail(self, "the self-check found a frame through the shared images that differs from its read-back".into());
+        }
+    }
+
+    /// [`FrameHandoff::has_room`] at `now`: false only while every slot of the size is taken
+    /// and one will come back, and then for [`STALL_LIMIT`] at most (then the handoff is off).
+    fn room(&mut self, size: (u32, u32), now: Instant) -> bool {
+        if self.failed.is_some() {
+            return true;
+        }
+        let waiting = match self.generations.iter().rev().find(|g| g.phase != Phase::Retired) {
+            // Wait a pass only for a slot that will come back; with none (all lost), frames go
+            // the CPU way instead of stalling.
+            Some(g) if g.phase == Phase::Armed && g.size.0 >= size.0 && g.size.1 >= size.1 => {
+                g.ring.lock().is_ok_and(|r| !r.has_free() && r.any_coming_back())
+            }
+            _ => false,
+        };
+        if !waiting {
+            self.stalled_since = None;
+            return true;
+        }
+        let since = *self.stalled_since.get_or_insert(now);
+        if now.duration_since(since) >= STALL_LIMIT {
+            fail(self, format!("no slot came back from the app in {STALL_LIMIT:?}"));
+            return true;
+        }
+        false
+    }
+
+    /// Whether the app may acquire `slot` of generation `id` for `serial`: never once the
+    /// handoff is off (a frame then comes from its bytes, if any), and only for the slot's
+    /// current use.
+    fn acquirable(&self, id: u64, slot: usize, serial: u64) -> Result<Option<&Imported>, String> {
+        if self.failed.is_some() {
+            return Ok(None);
+        }
+        let g = self.generations.iter().find(|g| g.id == id).ok_or_else(|| format!("no generation {id}"))?;
+        let shown = g.ring.lock().is_ok_and(|r| r.state(slot) == Some(crate::handoff::SlotState::Shown { serial }));
+        match g.theirs.get(slot) {
+            Some(image) if shown => Ok(Some(image)),
+            _ => Err(format!("slot {slot} of generation {id} is not shown for frame {serial}")),
+        }
+    }
 }
 
 /// The handoff between one renderer and the app's view.
 pub struct HandoffPool {
-    godot: GodotDevice,
+    godot: Arc<GodotDevice>,
     slots: usize,
     verify: bool,
     inner: Mutex<Inner>,
@@ -133,7 +228,7 @@ impl HandoffPool {
         if let Some(why) = godot.refusal() {
             bail!(why);
         }
-        Ok(Arc::new(HandoffPool { godot, slots: slots.max(2), verify, inner: Mutex::new(Inner::new(check_frames)) }))
+        Ok(Arc::new(HandoffPool { godot: Arc::new(godot), slots: slots.max(2), verify, inner: Mutex::new(Inner::new(check_frames)) }))
     }
 
     pub fn godot_probe(&self) -> &Probe {
@@ -173,14 +268,8 @@ impl HandoffPool {
     /// The app compared a self-check frame's slot with its read-back: the same, or not (the
     /// handoff turns off).
     pub fn checked(&self, same: bool) {
-        let Ok(mut inner) = self.inner.lock() else { return };
-        if !inner.checking() {
-            return;
-        }
-        inner.check.record(same);
-        inner.stats.checked = inner.check.same();
-        if inner.check.failed() {
-            fail(&mut inner, "the self-check found a frame through the shared images that differs from its read-back".into());
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.checked(same);
         }
     }
 
@@ -192,32 +281,36 @@ impl HandoffPool {
     }
 
     /// The app is about to copy `slot` of generation `id`, shown for `serial`: acquire it on
-    /// Godot's queue first. False (and the handoff off) when that cannot be done: the app
-    /// then must not read the slot. Call it on Godot's render thread only.
+    /// Godot's queue first. False when the handoff is off (then nothing is acquired: the app
+    /// gives the slot straight back and shows the frame's bytes, if any) or the acquire cannot
+    /// be done (then the handoff turns off): the app then must not read the slot. Call it on
+    /// Godot's render thread only (the device refuses any other).
     pub fn acquire(&self, id: u64, slot: usize, serial: u64) -> bool {
         let Ok(mut guard) = self.inner.lock() else { return false };
         let inner = &mut *guard;
-        let Some(g) = inner.generations.iter().find(|g| g.id == id) else { return false };
-        let shown = g.ring.lock().is_ok_and(|r| r.state(slot) == Some(crate::handoff::SlotState::Shown { serial }));
-        let result = match g.theirs.get(slot) {
-            Some(image) if shown => self.godot.acquire(image),
-            _ => Err(anyhow::anyhow!("slot {slot} of generation {id} is not shown for frame {serial}")),
+        let result = match inner.acquirable(id, slot, serial) {
+            Ok(None) => return false,
+            Ok(Some(image)) => self.godot.acquire(image).map_err(|e| format!("{e:#}")),
+            Err(e) => Err(e),
         };
         match result {
             Ok(()) => true,
             Err(e) => {
-                fail(inner, format!("{e:#}"));
+                fail(inner, e);
                 false
             }
         }
     }
 
-    /// The app's turn, each frame on Godot's main thread: import a generation the renderer
-    /// exported, retire old ones, free what is quiet.
-    pub fn service(&self) -> Service {
+    /// The app's turn, each app frame `frame` (Godot's process frame) on Godot's main
+    /// thread: import a generation the renderer exported, retire old ones, free what is quiet,
+    /// and step the deferred owners of pools that went.
+    pub fn service(&self, frame: u64) -> Service {
+        step_deferred(frame);
         let mut out = Service::default();
         let Ok(mut guard) = self.inner.lock() else { return out };
         let inner = &mut *guard;
+        inner.last_frame = inner.last_frame.max(frame);
         if let Some(f) = &inner.failed
             && !inner.failed_told
         {
@@ -241,7 +334,9 @@ impl HandoffPool {
             if failure.is_some() {
                 // Godot never saw these: they go at once.
                 for i in theirs {
-                    self.godot.destroy(i);
+                    if let Err(e) = self.godot.destroy(i) {
+                        eprintln!("cubarium frame handoff: a shared image left: {e:#}");
+                    }
                 }
                 g.phase = Phase::Retired;
                 g.told = true;
@@ -259,9 +354,8 @@ impl HandoffPool {
             if ring.0
                 && let Some(ours) = &inner.ours
             {
-                for e in g.ours.drain(..) {
-                    ours.destroy(e);
-                }
+                // A lost slot's copy may still be running: its image waits until it is idle.
+                destroy_idle(ours, &mut g.ours);
             }
             if ring.1 && !g.told && !g.theirs.is_empty() {
                 g.told = true;
@@ -302,7 +396,9 @@ impl HandoffPool {
         let Ok(mut inner) = self.inner.lock() else { return };
         if let Some(g) = inner.generations.iter_mut().find(|g| g.id == id && g.phase == Phase::Retired && g.told) {
             for i in g.theirs.drain(..) {
-                self.godot.destroy(i);
+                if let Err(e) = self.godot.destroy(i) {
+                    eprintln!("cubarium frame handoff: a shared image left: {e:#}");
+                }
             }
         }
         inner.generations.retain(|g| g.phase != Phase::Retired || !g.ours.is_empty() || !g.theirs.is_empty());
@@ -316,9 +412,8 @@ impl HandoffPool {
             match ours.export(size) {
                 Ok(e) => made.push(e),
                 Err(err) => {
-                    for e in made {
-                        ours.destroy(e);
-                    }
+                    let mut made = made;
+                    destroy_idle(ours, &mut made);
                     fail(inner, format!("{err:#}"));
                     return;
                 }
@@ -339,23 +434,23 @@ impl HandoffPool {
     }
 }
 
-impl FrameHandoff for HandoffPool {
-    fn has_room(&self, size: (u32, u32)) -> bool {
-        let Ok(inner) = self.inner.lock() else { return true };
-        if inner.failed.is_some() {
-            return true;
-        }
-        match inner.generations.iter().rev().find(|g| g.phase != Phase::Retired) {
-            // Wait a pass only for a slot that will come back; with none (all lost), frames go
-            // the CPU way instead of stalling.
-            Some(g) if g.phase == Phase::Armed && g.size.0 >= size.0 && g.size.1 >= size.1 => {
-                g.ring.lock().is_ok_and(|r| r.has_free() || !r.any_coming_back())
-            }
-            _ => true,
+/// Destroy the images of `list` no use of which is counted on our GPU; the rest stay in it.
+fn destroy_idle(ours: &OurDevice, list: &mut Vec<Exported>) {
+    let (idle, busy): (Vec<Exported>, Vec<Exported>) = list.drain(..).partition(Exported::idle);
+    *list = busy;
+    for e in idle {
+        if let Err(err) = ours.destroy(e) {
+            eprintln!("cubarium frame handoff: a shared image of ours left: {err:#}");
         }
     }
+}
 
-    fn begin(&self, gpu: &Gpu, frame: &wgpu::Texture) -> Option<(wgpu::CommandEncoder, Arc<SlotTicket>)> {
+impl FrameHandoff for HandoffPool {
+    fn has_room(&self, size: (u32, u32)) -> bool {
+        self.inner.lock().map_or(true, |mut inner| inner.room(size, Instant::now()))
+    }
+
+    fn begin(&self, gpu: &Gpu, frame: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> {
         let size = (frame.width(), frame.height());
         let mut guard = self.inner.lock().ok()?;
         let inner = &mut *guard;
@@ -409,9 +504,9 @@ impl FrameHandoff for HandoffPool {
         let ticket = Arc::new(SlotTicket::new(g.ring.clone(), g.id, slot, serial, size));
         let recorded = inner.ours.as_ref()?.record_copy(gpu, frame, &g.ours[slot], size);
         match recorded {
-            Ok(encoder) => {
+            Ok(copy) => {
                 inner.stats.gpu_frames += 1;
-                Some((encoder, ticket))
+                Some((copy, ticket))
             }
             Err(e) => {
                 // Nothing was submitted: the slot is free again.
@@ -429,17 +524,110 @@ impl FrameHandoff for HandoffPool {
 
 impl Drop for HandoffPool {
     fn drop(&mut self) {
-        // Our side of every quiet generation goes; Godot's side is never destroyed here (the
-        // app may still hold textures of it): it lives until the process ends.
+        // Our side: every image no copy of ours still uses goes (the rest are left). Godot's
+        // side is never destroyed here (frames of the app's may still use it): a deferred
+        // owner frees it once a mark on Godot's queue, made on a later app frame, passed.
         let Ok(inner) = self.inner.get_mut() else { return };
-        let Some(ours) = inner.ours.take() else { return };
-        for g in inner.generations.iter_mut() {
-            if g.ring.lock().is_ok_and(|r| r.quiet_ours()) {
-                for e in g.ours.drain(..) {
-                    ours.destroy(e);
-                }
+        if let Some(ours) = inner.ours.take() {
+            for g in inner.generations.iter_mut() {
+                destroy_idle(&ours, &mut g.ours);
             }
-            std::mem::forget(std::mem::take(&mut g.theirs));
         }
+        let theirs: Vec<Imported> = inner.generations.iter_mut().flat_map(|g| g.theirs.drain(..)).collect();
+        if !theirs.is_empty()
+            && let Ok(mut list) = DEFERRED.lock()
+        {
+            list.push(Deferred::new(self.godot.clone(), theirs, inner.last_frame));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pool's state with one armed generation of `slots` slots (no device: the decisions
+    /// below never touch one).
+    fn armed(slots: usize, check_frames: u64) -> (Inner, Arc<Mutex<SlotRing>>) {
+        let mut inner = Inner::new(check_frames);
+        let ring = Arc::new(Mutex::new(SlotRing::new(slots)));
+        inner.generations.push(Generation {
+            id: 1,
+            size: (8, 8),
+            phase: Phase::Armed,
+            ring: ring.clone(),
+            ours: Vec::new(),
+            theirs: Vec::new(),
+            told: false,
+        });
+        (inner, ring)
+    }
+
+    /// Every slot taken by the app (shown, never released).
+    fn fill(ring: &Arc<Mutex<SlotRing>>) -> Vec<(usize, u64)> {
+        let mut r = ring.lock().unwrap();
+        let mut held = Vec::new();
+        while let Some((slot, serial)) = r.begin() {
+            r.written(slot, serial);
+            assert_eq!(r.show(slot, serial), crate::handoff::Show::Shown);
+            held.push((slot, serial));
+        }
+        held
+    }
+
+    #[test]
+    fn the_renderer_waits_for_a_slot_the_app_holds_but_never_past_the_limit() {
+        let (mut inner, ring) = armed(2, 0);
+        let t0 = Instant::now();
+        assert!(inner.room((8, 8), t0), "free slots");
+        let held = fill(&ring);
+        assert!(!inner.room((8, 8), t0), "all held: wait a pass");
+        assert!(!inner.room((8, 8), t0 + STALL_LIMIT / 2));
+        // One comes back: the wait is over, and a later one starts its own clock.
+        assert!(ring.lock().unwrap().release(held[0].0, held[0].1));
+        assert!(inner.room((8, 8), t0 + STALL_LIMIT * 3 / 4));
+        fill(&ring);
+        let t1 = t0 + STALL_LIMIT;
+        assert!(!inner.room((8, 8), t1), "a new wait, not the old one's");
+        assert!(inner.failed.is_none());
+        assert!(inner.room((8, 8), t1 + STALL_LIMIT), "never longer than the limit");
+        assert!(inner.failed.is_some(), "and the handoff is off");
+        assert!(inner.room((8, 8), t1 + STALL_LIMIT * 10), "off: frames go the CPU way, never waiting");
+        assert!(!ring.lock().unwrap().has_free(), "the slots the app holds stay its (quarantined)");
+    }
+
+    #[test]
+    fn a_ring_of_lost_slots_or_another_size_never_waits() {
+        let (mut inner, ring) = armed(1, 0);
+        let t0 = Instant::now();
+        {
+            let mut r = ring.lock().unwrap();
+            let (slot, serial) = r.begin().unwrap();
+            r.dropped(slot, serial);
+        }
+        assert!(inner.room((8, 8), t0), "nothing will come back: no wait");
+        let (mut inner, ring) = armed(1, 0);
+        fill(&ring);
+        assert!(inner.room((16, 8), t0), "a bigger frame makes a new generation, it does not wait");
+    }
+
+    #[test]
+    fn nothing_is_acquired_once_the_handoff_is_off_and_a_failed_self_check_turns_it_off() {
+        let (mut inner, ring) = armed(2, 3);
+        let held = fill(&ring);
+        let (slot, serial) = held[0];
+        assert!(inner.checking());
+        // Before: a slot with no image here is an error (and the pool turns off on it).
+        assert!(inner.acquirable(1, slot, serial).is_err());
+        assert!(inner.acquirable(1, slot, serial + 7).is_err(), "not the slot's use");
+        inner.checked(true);
+        assert!(inner.checking(), "one of three");
+        inner.checked(false);
+        assert!(inner.failed.is_some() && !inner.checking(), "one differs: off");
+        // Check frames still queued now come as bytes: no acquire, nothing to read.
+        assert!(matches!(inner.acquirable(1, slot, serial), Ok(None)));
+        assert!(matches!(inner.acquirable(9, 0, 1), Ok(None)), "any slot, any generation");
+        inner.checked(true);
+        assert!(inner.failed.is_some(), "a late comparison changes nothing");
     }
 }

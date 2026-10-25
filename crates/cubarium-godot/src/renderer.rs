@@ -150,8 +150,10 @@ impl WorldRenderer {
         {
             // The slot is acquired on Godot's queue before the view records its copy (this is
             // Godot's render thread under the "safe" thread model, checked again here: the
-            // acquire is submitted only from it). If it cannot be, the slot goes straight back
-            // and the frame comes as bytes or not at all; the handoff is off from now on.
+            // acquire is submitted only from it). If it cannot be, or the handoff is off (a
+            // failed self-check, a failure the view reported), nothing is acquired: the slot
+            // goes straight back and the frame comes as bytes (a self-check frame has them)
+            // or not at all.
             let on_render_thread = RenderingServer::singleton().is_on_render_thread();
             if !on_render_thread {
                 p.disable("a frame was taken off Godot's render thread");
@@ -684,7 +686,7 @@ impl WorldRenderer {
     fn handoff_service(&mut self) -> VarDictionary {
         let mut d = VarDictionary::new();
         let Some(p) = &self.handoff else { return d };
-        let s = p.service();
+        let s = p.service(godot::classes::Engine::singleton().get_process_frames());
         if let Some((id, size, images)) = s.import {
             d.set("import_gen", id as i64);
             d.set("width", size.0 as i64);
