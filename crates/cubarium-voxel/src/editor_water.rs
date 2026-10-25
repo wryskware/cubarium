@@ -6,7 +6,7 @@
 //! [`crate::water`] still decide how water moves.
 use serde::{Deserialize, Serialize};
 
-use crate::{World, raised::RaisedLake};
+use crate::{Command, World, raised::RaisedLake};
 
 /// What feeds the spring's stream ([`SpringSpec::supply`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +94,30 @@ pub struct DeclarationProblem {
 }
 
 impl World {
+    /// **The free water in these columns, removed** (map editor checkpoint 3, a brush's fade
+    /// fallback): every wet void cell of each column `(x, z)` emptied, each as a
+    /// [`Command::RemoveWater`] (booked `user_in −=`, the drain's convention), so the books
+    /// close. Pore water stays. Columns off the world are skipped. The volume taken, m³.
+    pub fn fade_water(&mut self, columns: &[(u32, u32)]) -> f64 {
+        let (wrap, height) = (self.config.wrap(), self.config.height);
+        let cell = self.config.voxel_volume();
+        let mut taken = 0.0;
+        for &(x, z) in columns {
+            // Only canonical columns of this world.
+            if wrap.col(i64::from(x), i64::from(z)) != Some((x, z)) {
+                continue;
+            }
+            for y in 0..height {
+                let i = self.config.index(i64::from(x), y, z);
+                if self.material[i].is_solid() || !(self.free[i] > 0.0) {
+                    continue;
+                }
+                taken -= self.apply(Command::RemoveWater { x: i64::from(x), y, z, volume_m3: 2.0 * cell });
+            }
+        }
+        taken
+    }
+
     /// **A dry copy**: the same config, material and declarations (outlet cell,
     /// `outlet_open`, spring cell, lake drain, lake datum, raised lakes), with every water
     /// store zero, the ledger the default and the tick 0. What Rebuild prepares water on,

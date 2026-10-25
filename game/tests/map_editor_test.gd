@@ -241,6 +241,7 @@ func run() -> void:
 	settle()
 	check(editor.status_label.text.contains("replaced") and editor.ticket == -1, "lost tickets are reported without blocking")
 	await checkpoint_2()
+	await checkpoint_3()
 	if has_main:
 		editor.pages["Map"].get_child(-1).pressed.emit()
 		check(not main.editor_mode and not editor.visible and main.menu.visible and main.menu.startup,
@@ -336,7 +337,7 @@ func checkpoint_2() -> void:
 	editor.refresh()
 	var slider: Control = editor.bar.find_children("*", "Control", true, false).filter(
 		func(c): return c.get_script() == Kit.DotSlider)[0]
-	check(slider.disabled, "the brush-size slider stays disabled")
+	check(slider.disabled, "the brush-size slider is off on the Water stage (the hose keeps its rate row)")
 	# Run and speed.
 	editor.speed_choice.index = editor.SPEEDS.find(2.0)
 	editor.run_button.pressed.emit()
@@ -503,9 +504,11 @@ func checkpoint_2() -> void:
 		and editor.life_label.text.contains("Refused 0 · approximate 0") and editor.life_stage_label.text.contains("authored"),
 		"Populate fills the entry counts and sets mode authored")
 	sent = backend.calls.size()
-	editor.populate_button.pressed.emit()
+	check(not editor.populate_button.visible and editor.replace_button.visible and editor.fill_button.visible,
+		"with life here the Life tab offers Fill around and Replace instead of Populate")
+	editor.replace_button.pressed.emit()
 	check(shell_double.dialog.asked.size() == 1 and backend.calls.size() == sent,
-		"Populate over existing life asks before replacing")
+		"Replace over existing life asks before replacing")
 	shell_double.dialog.confirm()
 	check(last("populate")["args"] == [{"replace": true}], "confirming sends replace true")
 	settle()
@@ -562,6 +565,428 @@ func checkpoint_2() -> void:
 	editor.shell = shell_before
 	shell_double.queue_free()
 	await process_frame
+
+
+## Checkpoint 3 (map-editor-3 contract §6, "UI's own checks"): the terrain brushes against the
+## fake, one step in flight with coalesced samples, stroke numbering, the dt_s cap, undo and
+## redo with labels and keys, the chunked undo, the catalog's display names, hand placement,
+## dens, the entry list, Fill around and Replace, the faded Rebuild prompt and the heatmap.
+func checkpoint_3() -> void:
+	var shell_double := ShellDouble.new()
+	root.add_child(shell_double)
+	var shell_before = editor.shell
+	editor.shell = shell_double
+	if not editor.panel.visible:
+		editor.toggle_panel()
+	editor.size_choice.index = 0
+	editor.blank()
+	check(not editor.stage_tools_enabled("Terrain"), "no tool acts while Blank works")
+	settle()
+	editor.show_tab("Terrain")
+	editor.refresh()
+	var chips := tool_chips()
+	check(chips.keys() == ["Raise", "Lower", "Flatten", "Smooth", "Paint"],
+		"the Terrain stage's tool row holds raise, lower, flatten, smooth and paint")
+	check(chips.values().all(func(c): return not c.disabled), "terrain tools act on a dry map")
+	check(not editor.stage_tools_enabled("Life") and not editor.stage_tools_enabled("Water"),
+		"life and water tools wait for water on a dry map")
+	check(not editor.size_slider.disabled, "the brush-size slider is live for the terrain brushes")
+	check(editor.undo_button.disabled and editor.undo_note.text.contains("history cleared by Blank"),
+		"a fresh blank has no history and says why")
+	# One step in flight; samples coalesce while waiting; dt_s measured and capped.
+	view.pick = {"cell": Vector3i(10, 5, 20), "face": 1, "sky": false}
+	chips["Raise"].button_pressed = true
+	check(editor.armed_tool == "Raise" and view.tool == editor, "pressing the Raise chip arms it")
+	var stroke_before: int = editor.stroke
+	editor.tool_input(mouse(true))
+	editor.brush_tick(0.1)
+	var steps := edits("sculpt")
+	var step: Dictionary = steps[-1] if not steps.is_empty() else {}
+	var limits: Dictionary = backend.map_state()["sculpt"]["limits"]
+	check(steps.size() == 1 and step.get("kind") == "raise" and step.get("samples") == [[10, 5, 20]]
+		and step.get("stroke") == stroke_before + 1 and step.get("radius") == editor.brush_radius()
+		and is_equal_approx(float(step.get("dt_s", -1.0)), 0.1)
+		and is_equal_approx(float(step.get("strength", 0.0)), float(limits["strength_cells_s"]) * editor.STRENGTH_SCALES[editor.strength_choice.index]),
+		"the first poll sends one raise step: the press's cell, the stroke, radius, strength and dt_s since the press")
+	view.pick = {"cell": Vector3i(11, 5, 20), "face": 1, "sky": false}
+	editor.brush_tick(0.1)
+	view.pick = {"cell": Vector3i(11, 6, 20), "face": 1, "sky": false}
+	editor.brush_tick(0.1)
+	view.pick = {"cell": Vector3i(12, 5, 21), "face": 1, "sky": false}
+	editor.brush_tick(0.1)
+	check(edits("sculpt").size() == 1 and editor.brush.in_flight(), "no second step while the first waits for its reply")
+	backend.advance(0.0)
+	editor.brush_tick(0.0)
+	step = edits("sculpt")[-1]
+	check(edits("sculpt").size() == 2 and step.get("samples") == [[11, 6, 20], [12, 5, 21]],
+		"the next step carries the samples taken while waiting, each column once, the latest cell kept")
+	check(float(step["dt_s"]) <= editor.brush.max_dt_s + 1e-6 and is_equal_approx(float(step["dt_s"]), minf(0.3, editor.brush.max_dt_s)),
+		"dt_s is the time since the last send, capped at max_dt_s")
+	backend.lag_steps = 2
+	backend.advance(0.0)
+	editor.brush_tick(5.0)
+	check(edits("sculpt").size() == 3 and float(edits("sculpt")[-1]["dt_s"]) <= editor.brush.max_dt_s + 1e-6,
+		"a stall never lands as a step longer than max_dt_s")
+	backend.advance(0.0)
+	editor.brush_tick(0.0)
+	backend.advance(0.0)
+	editor.brush_tick(0.0)
+	check(edits("sculpt").size() == 3, "a held reply (lag_steps) holds the next step")
+	backend.lag_steps = 0
+	backend.advance(0.0)
+	editor.brush_tick(0.0)
+	check(edits("sculpt").size() == 4, "the lagged reply lands after its advances and the next step goes")
+	var t_before: int = backend.map_state()["revisions"]["t"]
+	backend.advance(0.0)
+	editor.brush_tick(0.0)
+	editor.tool_input(mouse(false))
+	check(not edits("sculpt")[-1].get("end", false), "the release waits for the step in flight")
+	drain()
+	step = edits("sculpt")[-1]
+	check(step.get("end", false) and step.get("stroke") == stroke_before + 1 and edits("sculpt").size() == 6,
+		"the release's last step carries end: true")
+	check(backend.map_state()["revisions"]["t"] > t_before and not editor.undo_button.disabled
+		and editor.undo_note.text.contains("Undo raise") and editor.undo_button.tooltip_text.contains("raise"),
+		"a closed stroke is one transaction: Undo is offered with its label")
+	# stroke rises per press; a release with no new samples sends stroke_end.
+	editor.tool_input(mouse(true))
+	editor.brush_tick(0.05)
+	check(edits("sculpt")[-1]["stroke"] == stroke_before + 2, "stroke rises per press")
+	view.pick = {"sky": true, "at": Vector2i(1, 1)}
+	backend.advance(0.0)
+	editor.brush_tick(0.05)
+	var sent: int = edits("sculpt").size()
+	editor.tool_input(mouse(false))
+	editor.brush_tick(0.0)
+	check(edits("sculpt").size() == sent and last("edit")["args"][0] == {"op": "stroke_end", "stroke": stroke_before + 2},
+		"a release with no new samples sends stroke_end")
+	drain()
+	# A refused step ends the stroke and is shown by name.
+	view.pick = {"cell": Vector3i(30, 5, 30), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	editor.brush.radius = 999
+	editor.brush_tick(0.05)
+	backend.advance(0.0)
+	editor.brush_tick(0.05)
+	editor.refresh()
+	sent = edits("sculpt").size()
+	editor.brush_tick(0.05)
+	check(editor.status_label.text.contains("map_brush_size") and not editor.brush.held and edits("sculpt").size() == sent,
+		"a refused step (map_brush_size) is shown and the stroke stops sending")
+	editor.tool_input(mouse(false))
+	drain()
+	# Paint: material and depth.
+	chips["Paint"].button_pressed = true
+	editor.material_choice.index = editor.MATERIALS.find("rock")
+	editor.depth_choice.index = 2
+	view.pick = {"cell": Vector3i(32, 5, 30), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	editor.brush_tick(0.05)
+	var paint: Array = edits("paint")
+	check(paint.size() == 1 and paint[0]["material"] == "rock" and paint[0]["depth"] == 3 and not paint[0].has("strength"),
+		"Paint sends its material and depth")
+	editor.tool_input(mouse(false))
+	drain()
+	editor.disarm()
+	editor.refresh()
+	check(editor.undo_note.text.contains("Undo paint rock"), "the undo label names the last stroke")
+	# Undo and redo by key; labels follow.
+	editor.history_key(key(true, false))
+	check(last("edit")["args"][0] == {"op": "undo"}, "Ctrl+Z sends undo")
+	editor.refresh()
+	check(not editor.redo_button.disabled and editor.undo_note.text.contains("redo paint rock"), "after an undo, Redo is offered with its label")
+	editor.history_key(key(true, true))
+	check(last("edit")["args"][0] == {"op": "redo"}, "Ctrl+Shift+Z sends redo")
+	editor.refresh()
+	check(editor.redo_button.disabled and editor.status_label.text.contains("Redid paint rock"), "redo lands and Redo is spent")
+	check(not editor.history_key(key(false, false)), "plain Z is not an undo key")
+	# Chunked undo: progress without Cancel; cancel() does not stop it.
+	backend.big_next = true
+	chips["Raise"].button_pressed = true
+	stroke_at(Vector3i(40, 5, 40))
+	editor.disarm()
+	editor.refresh()
+	editor.undo_button.pressed.emit()
+	backend.advance(0.2)
+	editor.refresh()
+	check(editor.progress.visible and editor.progress.value > 0.0 and editor.progress.value < 1.0 and not editor.cancel_button.visible
+		and editor.undo_note.text.contains("Undoing") and editor.undo_button.disabled,
+		"a chunked undo shows progress and no Cancel")
+	check(not editor.stage_tools_enabled("Terrain"), "tools wait while a chunked undo works")
+	editor.cancel_operation()
+	backend.advance(0.2)
+	editor.refresh()
+	check(backend.map_state()["undo"]["working"] and editor.progress.visible, "cancel() does not stop a chunked undo")
+	backend.advance(2.0)
+	editor.refresh()
+	check(not editor.progress.visible and editor.status_label.text.contains("Undid raise"), "the chunked undo's reply lands at its end")
+	# Water, then life by hand.
+	editor.add_water()
+	settle()
+	editor.show_tab("Life")
+	editor.refresh()
+	chips = tool_chips()
+	check(chips.keys() == ["Place", "Move", "Remove", "Den", "Cover"] and chips.values().all(func(c): return not c.disabled),
+		"the Life stage's tools act once the map has water")
+	var code: String = backend.CATALOG["lineages"][0]["code"]
+	var options: Array = Array(editor.picker_choice.options)
+	check(options.any(func(o): return o.contains("Veilhound")) and options.any(func(o): return o.contains("Frondgrazer"))
+		and options.any(func(o): return o.contains("Springturf")), "the picker lists the catalog's display names")
+	editor.picker_choice.index = picker_index("Frondgrazer")
+	chips["Place"].button_pressed = true
+	var mode_before: String = backend.map_state()["life"]["mode"]
+	for i in 3:
+		view.pick = {"cell": Vector3i(50 + i, 7, 60), "face": 1, "sky": false}
+		editor.tool_input(mouse(true))
+		editor.tool_input(mouse(false))
+		editor.refresh()
+	var place: Dictionary = last("edit")["args"][0]
+	check(place == {"op": "life_place", "kind": "animal", "code": "frondgrazer", "at": {"face": [52, 7, 60]}},
+		"Place sends the picked species' code and kind at the picked face")
+	check(mode_before == "none" and editor.life_stage_label.text.contains("authored") and editor.status_label.text.contains("Frondgrazer"),
+		"the first hand placement switches the mode to authored and says so")
+	editor.show_tab("Checks")
+	editor.refresh()
+	var rows := check_texts()
+	check(rows.any(func(t): return t.contains("off its lineage's founding faces")), "a placement's expectation row appears as it lands")
+	editor.show_tab("Life")
+	backend.fail_next = "life_place"
+	view.pick = {"cell": Vector3i(70, 7, 70), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	editor.refresh()
+	check(editor.status_label.text.contains("map_place_refused") and backend.map_checks()["rows"].any(
+		func(r): return r["check"] == "place" and r["group"] == "errors"), "a refused placement shows its reason and an error row")
+	# Move: pick, then place; Remove by pick.
+	chips["Move"].button_pressed = true
+	view.pick = {"cell": Vector3i(50, 7, 60), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	var moved_id: int = editor.selected.get("id", -1)
+	check(moved_id > 0 and editor.selected.get("display") == "Frondgrazer", "Move's first click picks the entry by map_life_pick")
+	view.pick = {"cell": Vector3i(55, 8, 61), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	check(last("edit")["args"][0] == {"op": "life_move", "id": moved_id, "at": {"face": [55, 8, 61]}}, "Move's next click sends life_move")
+	editor.refresh()
+	check(editor.selected.is_empty() and editor.status_label.text.contains("Moved #%d" % moved_id), "the move lands and clears the pick")
+	chips["Remove"].button_pressed = true
+	view.pick = {"cell": Vector3i(51, 7, 60), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	var removed_id: int = last("edit")["args"][0].get("id", -1)
+	editor.refresh()
+	check(last("edit")["args"][0]["op"] == "life_remove" and removed_id > 0 and editor.status_label.text.contains("Removed #%d" % removed_id),
+		"Remove sends life_remove for the picked entry")
+	view.pick = {"cell": Vector3i(99, 7, 99), "face": 1, "sky": false}
+	sent = backend.calls.size()
+	editor.tool_input(mouse(true))
+	check(backend.calls.filter(func(c): return c["method"] == "edit").size() == backend.calls.slice(0, sent).filter(
+		func(c): return c["method"] == "edit").size() and editor._message.contains("Nothing placed"),
+		"Remove on bare ground sends nothing")
+	editor.edit({"op": "life_remove", "id": 9999})
+	editor.refresh()
+	check(editor.status_label.text.contains("map_life_id"), "an unknown ID is refused by name")
+	# Den: designate (with an expectation row), pick it, move it.
+	editor.picker_choice.index = picker_index("Springturf")
+	chips["Den"].button_pressed = true
+	backend.den_expect_next = true
+	view.pick = {"cell": Vector3i(80, 9, 80), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	var den: Dictionary = last("edit")["args"][0]
+	check(den == {"op": "life_den", "code": code, "face": [80, 9, 80]},
+		"Den designates a den for the pack lineage at the picked face")
+	editor.refresh()
+	var den_id: int = backend.map_state()["life"]["dens"][0]["id"]
+	check(backend.map_state()["life"]["dens"][0]["members"] == 4 and editor.status_label.text.contains("4 members"),
+		"the den lands with its members")
+	check(backend.map_checks()["rows"].any(func(r): return r["check"] == "den" and r["group"] == "expectations"),
+		"a den's expectation row appears")
+	editor.tool_input(mouse(true))
+	check(editor.selected.get("id") == den_id, "a click on a den picks it")
+	view.pick = {"cell": Vector3i(84, 9, 82), "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	check(last("edit")["args"][0] == {"op": "life_den", "pack": den_id, "face": [84, 9, 82]}, "the next click moves the den")
+	editor.refresh()
+	# Cover brush.
+	editor.picker_choice.index = picker_index("Springturf")
+	chips["Cover"].button_pressed = true
+	editor.cover_clear_box.button_pressed = false
+	stroke_at(Vector3i(86, 9, 86))
+	var cover: Array = edits("life_cover")
+	check(cover.size() == 2 and cover[0]["code"] == "springturf" and cover[0]["clear"] == false
+		and cover[0]["radius"] == editor.brush_radius() and cover[-1].get("end", false),
+		"Cover paints with the picked plant through the brush")
+	editor.disarm()
+	editor.refresh()
+	# The catalog's code identifier never reaches the screen.
+	var shown := screen_texts()
+	check(shown.any(func(t): return t.contains("Veilhound")) and not shown.any(func(t): return t.contains(code)),
+		"display names only: the pack lineage's code is on no label, option or row")
+	# Removed by a brush, listed, and back on undo.
+	var before_count: int = editor.entry_count()
+	editor.show_tab("Terrain")
+	tool_chips()["Lower"].button_pressed = true
+	var size_before: int = editor.size_slider.index
+	editor.size_slider.index = 0
+	stroke_at(Vector3i(55, 8, 61))
+	editor.size_slider.index = size_before
+	editor.disarm()
+	editor.refresh()
+	check(editor.entry_count() == before_count - 1 and editor.status_label.text.contains("removed 1")
+		and backend.map_checks()["rows"].any(func(r): return r["id"].begins_with("removed_by_edit:txn")),
+		"a stroke over a placed entry removes it, says so and adds a removed-by-edit row")
+	editor.undo()
+	editor.refresh()
+	check(editor.entry_count() == before_count and not backend.map_checks()["rows"].any(func(r): return r["id"].begins_with("removed_by_edit:txn"))
+		and backend.map_checks()["rows"].any(func(r): return r["check"] == "undo_water"),
+		"undo brings the entry back, drops its removed row and adds the undo-water row")
+	# Fill around, Replace and the entry list.
+	editor.show_tab("Life")
+	editor.refresh()
+	check(not editor.populate_button.visible and editor.fill_button.visible and editor.replace_button.visible,
+		"with entries the Life tab offers Fill around and Replace")
+	sent = backend.calls.size()
+	editor.fill_button.pressed.emit()
+	check(last("populate")["args"] == [{"fill": true}] and shell_double.dialog.asked.is_empty(), "Fill around sends fill: true without asking")
+	settle()
+	check(editor.entry_count() == before_count + 187 and editor.status_label.text.begins_with("Filled around"),
+		"Fill around keeps the hand entries and adds the table's")
+	check(editor.undo_button.disabled and editor.undo_note.text.contains("history cleared by Populate"), "a Populate clears the history")
+	var listed: Array = editor.entry_rows.get_children().filter(func(c): return c is BaseButton)
+	check(listed.size() == editor.LIFE_PAGE and editor.entry_page_label.text == "1–%d of %d" % [editor.LIFE_PAGE, editor.entry_count()],
+		"the entry list shows one page of map_life_entries")
+	editor.entry_next.pressed.emit()
+	listed = editor.entry_rows.get_children().filter(func(c): return c is BaseButton)
+	check(last("life_entries")["args"][0]["offset"] == editor.LIFE_PAGE and listed[0].get_meta("entry_id") > 0,
+		"Next pages the entry list")
+	var first_id: int = listed[0].get_meta("entry_id")
+	backend.refuse_entry(first_id, "no headroom for the body")
+	editor.refresh()
+	listed = editor.entry_rows.get_children().filter(func(c): return c is BaseButton)
+	check(Kit.button_text(listed[0]).text.contains("REFUSED: no headroom for the body"), "a refused entry shows its reason")
+	listed[0].pressed.emit()
+	var face: Array = backend.map_life_entries({"offset": editor.LIFE_PAGE, "limit": 1})["entries"][0]["face"]
+	check(view.focus == Vector3(face[0], face[1], face[2]) and editor.selected.get("id") == first_id,
+		"a row flies the camera to its entry and picks it")
+	editor.entry_kind_choice.choose(editor.LIFE_KINDS.map(func(k): return k[0]).find("den"))
+	check(last("life_entries")["args"][0].get("kind") == "den" and editor.entry_total == 2, "the kind filter narrows the list")
+	editor.entry_kind_choice.choose(0)
+	editor.replace_button.pressed.emit()
+	check(shell_double.dialog.asked.size() == 1, "Replace asks first")
+	shell_double.dialog.confirm()
+	check(last("populate")["args"] == [{"replace": true}], "confirming Replace sends replace: true")
+	settle()
+	# The faded Rebuild prompt.
+	editor.edit({"op": "brush_water", "mode": "fade"})
+	editor.show_tab("Terrain")
+	tool_chips()["Smooth"].button_pressed = true
+	stroke_at(Vector3i(200, 8, 200))
+	editor.disarm()
+	editor.show_tab("Water")
+	editor.refresh()
+	check(editor.water_stage_label.text.contains("stale") and editor.rebuild_button.theme_type_variation == &"MainButton"
+		and editor.rebuild_note.visible and editor.rebuild_note.text.contains("faded")
+		and editor.rebuild_note.text.contains(editor._m3(backend.map_state()["sculpt"]["faded_m3"])),
+		"a faded stroke makes Rebuild prominent with the faded volume")
+	check(editor.brush_water_label.text.contains("fade"), "the brush-water mode shows as dev text")
+	check(backend.map_checks()["rows"].any(func(r): return r["check"] == "water_faded"), "the water_faded row appears")
+	editor.rebuild_water()
+	settle()
+	check(not editor.rebuild_note.visible and editor.water_stage_label.text.contains("live"), "Rebuild clears the faded prompt")
+	# The top-down view and its heatmap.
+	editor.show_tab("Terrain")
+	editor.topdown_ms = 0
+	var fetches := func(): return backend.calls.filter(func(c): return c["method"] == "heightmap").size()
+	check(fetches.call() == 0 and not editor.topdown.visible, "the heightmap is not fetched while the view is off")
+	editor.topdown_box.button_pressed = true
+	editor.refresh()
+	check(editor.topdown.visible and editor.topdown_image != null and editor.topdown_image.get_size() == Vector2i(8, 8),
+		"the top-down image has one pixel per column")
+	var px: Color = editor.topdown_image.get_pixel(3, 2)
+	check(int(round(px.r * 255.0)) + 256 * int(round(px.g * 255.0)) == 5, "each pixel holds its column's top (u16)")
+	editor.refresh()
+	check(fetches.call() == 1, "no refetch while t stands")
+	editor.topdown_ms = 1000000
+	editor._topdown_next_ms = Time.get_ticks_msec() + 1000000
+	tool_chips()["Raise"].button_pressed = true
+	stroke_at(Vector3i(3, 5, 3))
+	editor.disarm()
+	editor.refresh()
+	check(fetches.call() == 1, "a change of t waits for the fetch interval")
+	editor._topdown_next_ms = 0
+	editor.refresh()
+	check(fetches.call() == 2, "a change of t refetches the heightmap")
+	editor.heatmap_box.button_pressed = true
+	check((editor.topdown_rect.material as ShaderMaterial).get_shader_parameter("heatmap") == true, "the heatmap toggle switches the picture")
+	editor.topdown_box.button_pressed = false
+	editor.refresh()
+	editor.edit({"op": "brush_water", "mode": "live"})
+	editor.refresh()
+	editor.shell = shell_before
+	shell_double.queue_free()
+	await process_frame
+
+
+## One short stroke at `cell`: press, a step, release, and the replies drained.
+func stroke_at(cell: Vector3i) -> void:
+	view.pick = {"cell": cell, "face": 1, "sky": false}
+	editor.tool_input(mouse(true))
+	editor.brush_tick(0.05)
+	editor.tool_input(mouse(false))
+	drain()
+
+
+## Let the fake's command point answer whatever the brush has in flight (bounded).
+func drain() -> void:
+	for i in 6:
+		backend.advance(0.0)
+		editor.brush_tick(0.0)
+	editor.refresh()
+
+
+func tool_chips() -> Dictionary:
+	var chips := {}
+	for chip in editor.tool_row.get_children():
+		if not chip.is_queued_for_deletion():
+			chips[chip.get_meta("tool", "")] = chip
+	return chips
+
+
+func picker_index(display: String) -> int:
+	for i in editor.picker_rows.size():
+		if editor.picker_rows[i]["display"] == display:
+			return i
+	return -1
+
+
+## The map_edit commands sent with this op, oldest first.
+func edits(op: String) -> Array:
+	return backend.calls.filter(func(c): return c["method"] == "edit" and c["args"][0].get("op") == op).map(
+		func(c): return c["args"][0])
+
+
+func check_texts() -> Array:
+	return editor.check_rows.get_children().filter(func(c): return c is BaseButton).map(
+		func(r): return Kit.button_text(r).text)
+
+
+## Every text the editor can put on screen: labels, arrows options and their tooltips.
+func screen_texts() -> Array:
+	var out: Array = []
+	for node in editor.find_children("*", "Control", true, false):
+		if node is Label:
+			out.append(node.text)
+		if node.get_script() == preload("res://ui/neon/neon_arrows.gd"):
+			out.append_array(Array(node.options))
+		if node is Control and node.tooltip_text != "":
+			out.append(node.tooltip_text)
+	return out
+
+
+func key(ctrl: bool, shift: bool) -> InputEventKey:
+	var e := InputEventKey.new()
+	e.keycode = KEY_Z
+	e.pressed = true
+	e.ctrl_pressed = ctrl
+	e.shift_pressed = shift
+	return e
 
 
 func mouse(pressed: bool) -> InputEventMouseButton:

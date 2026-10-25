@@ -8058,6 +8058,27 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `map_life.checks_background_debounce_ms` | 1500 | ms | [0, inf) | map editor: quiet time after the last edit before the background checks start by themselves |
 | `map_life.checks_debounce_ms` | 250 | ms | [0, inf) | map editor: quiet time after the last edit before the quick checks run |
 | `map_life.populate_tries` | 3 | count | [1, inf) | map editor: placement tries Populate makes on the editor's water |
+| `map_life.removed_rows_max` | 64 | count | [0, inf) | map editor: retained removed-life transaction rows |
+
+**`map_sculpt.*`** (map editor: brushes and the undo history; session settings, never map content)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `map_sculpt.fade_margin_cells` | 1 | cells | [0, inf) | map editor: the ring round a faded footprint whose water is faded too |
+| `map_sculpt.max_columns_per_step` | 4096 | count | [1, inf) | map editor: the most columns one brush step's footprint may cover (more is refused) |
+| `map_sculpt.max_dt_s` | 0.25 | s | (0, inf) | map editor: the most elapsed time one brush step applies, so a stall never lands as a cliff |
+| `map_sculpt.max_samples_per_step` | 64 | count | [1, inf) | map editor: the most cursor samples one brush step carries |
+| `map_sculpt.paint_depth_max` | 8 | cells | [1, inf) | map editor: the deepest paint, in cells |
+| `map_sculpt.radius_max` | 16 | cells | [0, inf) | map editor: the largest brush radius, in columns |
+| `map_sculpt.smooth_radius_cells` | 1 | cells | [0, inf) | map editor: the neighbourhood the smooth brush averages tops over |
+| `map_sculpt.strength_cells_s` | 4.0 | cells/s | (0, inf) | map editor: a brush's rate at strength 1; the UI offers multiples |
+| `map_sculpt.stroke_idle_ms` | 2000 | ms | [0, inf) | map editor: quiet time with no step before a stroke's undo transaction closes |
+| `map_sculpt.top_margin_cells` | 2 | cells | [0, inf) | map editor: the room a raise leaves below the world's top |
+| `map_sculpt.undo_budget_mb` | 256 | MB | [1, inf) | map editor: the undo history's memory budget; the oldest edits go past it |
+| `map_sculpt.undo_chunk_cells` | 2048 | count | [1, inf) | map editor: cells an undo applies per loop pass; a longer undo is chunked |
+| `map_sculpt.undo_snapshot_cells` | 1000000 | count | [1, inf) | map editor: changed cells at which an undo transaction becomes a compressed snapshot |
+| `map_sculpt.brush_water_live` | true | bool | [0, 1] | map editor: brushes carry live water (true) or fade the brushed water first (false) |
+| `map_sculpt.carry_life` | false | bool | [0, 1] | map editor: column-shift brushes try to carry life with the ground before removing it |
 
 **`light.*`** (presentation distance haze; `[light]` in the desktop config)
 

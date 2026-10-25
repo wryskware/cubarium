@@ -17,7 +17,7 @@ fn rev(t: u64) -> Revisions {
 
 fn checks(quick_ms: u64, background_ms: u64) -> EditorChecks {
     let mut c = EditorChecks::default();
-    c.config = EditorLifeConfig { checks_debounce_ms: quick_ms, checks_background_debounce_ms: background_ms, populate_tries: 1 };
+    c.config = EditorLifeConfig { checks_debounce_ms: quick_ms, checks_background_debounce_ms: background_ms, populate_tries: 1, ..EditorLifeConfig::default() };
     c
 }
 

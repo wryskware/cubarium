@@ -431,6 +431,40 @@ impl CubariumSession {
         to_variant(&self.session.map_checks()).to::<VarDictionary>()
     }
 
+    // --- Map sculpt and undo ------------------------------------------------------------
+    // Map editor checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §2.2):
+    // the brushes, `stroke_end`, `undo`, `redo` and `brush_water` travel through `map_edit`.
+
+    /// The editor map's heightmap, never waiting: `{t, width, depth, height, top}`, `top` the
+    /// top solid row per column as a little-endian `u16` in column order `z·width + x`
+    /// (`0xFFFF`: no solid). `{}` before an editor map's first heightmap.
+    #[func]
+    fn map_heightmap(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        if let Some(h) = self.session.map_heightmap() {
+            put(&mut d, "t", h.t as i64);
+            put(&mut d, "width", i64::from(h.width));
+            put(&mut d, "depth", i64::from(h.depth));
+            put(&mut d, "height", i64::from(h.height));
+            put(&mut d, "top", PackedByteArray::from(h.top.as_slice()));
+        }
+        d
+    }
+
+    // --- Map hand life ---------------------------------------------------------------
+    #[func]
+    fn map_life_catalog(&self) -> VarDictionary {
+        to_variant(&self.session.map_life_catalog()).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_entries(&self, filter: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_entries(&to_json(&filter.to_variant()))).to::<VarDictionary>()
+    }
+    #[func]
+    fn map_life_pick(&self, pick: VarDictionary) -> VarDictionary {
+        to_variant(&self.session.map_life_pick(&to_json(&pick.to_variant()))).to::<VarDictionary>()
+    }
+
     /// `query` without the wait: `colony`, `colonist` and `jobs_at` go to the loop now; any
     /// other read is answered at once. Returns its ticket; take the reply with `take_reply`.
     #[func]

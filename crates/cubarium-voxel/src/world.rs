@@ -2305,6 +2305,13 @@ impl World {
     /// the world's own terrain caches brought along locally (the sky memo's cone, the void
     /// runs' columns). A batch that changes nothing moves no version.
     pub fn apply_batch(&mut self, edits: &[CellEdit]) -> Committed {
+        self.apply_batch_logged(edits).0
+    }
+
+    /// [`World::apply_batch`], with the cells it committed: each changed cell once, its
+    /// material before the batch's first write and after its last, in cell order (map editor
+    /// checkpoint 3: a brush step's undo record and the life it touched).
+    pub fn apply_batch_logged(&mut self, edits: &[CellEdit]) -> (Committed, Vec<crate::CellChange>) {
         crate::voxel_reader!(Apply);
         let mut touched: Vec<(u32, Material)> = Vec::with_capacity(edits.len());
         for e in edits {
@@ -2323,7 +2330,8 @@ impl World {
             .filter(|&(i, was)| self.material[i as usize] != was)
             .map(|(cell, was)| crate::edit_log::Edit { cell, was, now: self.material[cell as usize], version: 0 })
             .collect();
-        self.commit_terrain(&mut log)
+        let changes = log.iter().map(|e| crate::CellChange { cell: e.cell, was: e.was, now: e.now }).collect();
+        (self.commit_terrain(&mut log), changes)
     }
 
     /// Commit `edits` (each cell once, already written into `material`) as one batch of the
@@ -2723,6 +2731,10 @@ mod default_threads_tests {
 #[cfg(test)]
 #[path = "world_record_tests.rs"]
 mod record_tests;
+
+#[cfg(test)]
+#[path = "wet_stroke_tests.rs"]
+mod wet_stroke_tests;
 
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for World {

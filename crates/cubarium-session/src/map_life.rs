@@ -12,8 +12,8 @@
 //!
 //! **Re-apply by itself.** When the editor's water steps (stage `live` or `stale`), its layers
 //! are empty and the intent has entries, the loop starts a re-apply: after a Rebuild (which
-//! hands the layers back empty) and after a load whose water is live. Once per terrain
-//! revision, so a re-apply that every entry refuses is not retried until the map changes.
+//! hands the layers back empty) and after a load whose water is live. Once per layers
+//! epoch, so a re-apply that every entry refuses is not retried until the map changes.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -40,17 +40,20 @@ pub(crate) struct EditorLife {
     pub(crate) ids: BTreeMap<u64, RuntimeId>,
     /// Entries a whole-map replace removed.
     pub(crate) removed: usize,
+    pub(crate) layers_epoch: u64,
+    pub(crate) cover_stroke: Option<(i64,u64)>,
+    pub(crate) removed_rows: std::collections::VecDeque<(u64, CheckRow)>,
     /// A worker's result, waiting for the loop's command point.
     commit: Option<Box<Commit>>,
     /// The automatic re-apply in flight, and the terrain revision it was last started for.
-    auto: Option<Arc<AtomicBool>>,
-    auto_for_t: Option<u64>,
+    pub(crate) auto: Option<Arc<AtomicBool>>,
+    pub(crate) auto_for_epoch: Option<u64>,
     /// Worker threads that ended, joined at the next command point.
     finished: Vec<JoinHandle<()>>,
 }
 
 enum Kind {
-    Populate { intent: PopulationIntent },
+    Populate { frozen: intent::Frozen, refused: Vec<Refusal>, approximate: usize },
     Apply { refused: Vec<Refusal>, approximate: usize, ids: BTreeMap<u64, RuntimeId> },
 }
 
@@ -74,6 +77,8 @@ struct Commit {
 struct PopulateSpec {
     #[serde(default)]
     replace: bool,
+    #[serde(default)]
+    fill: bool,
     counts: Option<BTreeMap<String, usize>>,
     tries: Option<usize>,
 }
@@ -81,14 +86,16 @@ struct PopulateSpec {
 /// `map_state().life` (contract §2).
 pub(crate) fn state_value(e: &Editor) -> Value {
     let l = &e.life;
-    json!({"mode": l.intent.mode.name(), "applied": l.applied, "entries": l.intent.entries(),
+    let mut value = json!({"mode": l.intent.mode.name(), "applied": l.applied, "entries": l.intent.entries(),
         "refused": l.refused.len(), "approximate": l.approximate, "removed": l.removed,
-        "waiting_for_water": l.intent.placeable() > 0 && !e.water.stage.steps()})
+        "waiting_for_water": l.intent.placeable() > 0 && !e.water.stage.steps()});
+    if let (Some(v), Some(hand)) = (value.as_object_mut(), super::map_hand::life_state(e).as_object()) { v.extend(hand.clone()); }
+    value
 }
 
 /// Keep the map document's `population_intent` and `P#` in step with the intent, so a save
 /// writes what the editor holds. Absent when the mode is `none` with no entries (§4).
-fn sync_meta(e: &mut Editor) {
+pub(crate) fn sync_meta(e: &mut Editor) {
     let intent = &e.life.intent;
     let present = intent.mode != Mode::None || intent.has_entries();
     let (value, digest) = if present {
@@ -99,6 +106,7 @@ fn sync_meta(e: &mut Editor) {
     if let Some(c) = e.current.as_mut() {
         c.meta.population_intent = value;
         c.meta.population_digest = digest;
+        c.meta.refresh_keys();
     }
 }
 
@@ -109,6 +117,7 @@ fn sync_meta(e: &mut Editor) {
 pub(crate) fn on_map_install(e: &mut Editor, removed_by_edit: bool) {
     let before = e.life.intent.entries();
     let next_id = e.life.intent.next_id;
+    let layers_epoch = e.life.layers_epoch + 1;
     let read = e.current.as_ref().and_then(|c| c.meta.population_intent.clone().filter(|v| !v.is_null()).map(|v| {
         let digest = c.meta.population_digest.clone();
         intent::parse(&v).and_then(|i| match digest {
@@ -139,10 +148,16 @@ pub(crate) fn on_map_install(e: &mut Editor, removed_by_edit: bool) {
     let rev = e.revisions;
     e.life = EditorLife {
         intent,
+        layers_epoch,
         removed,
         finished: std::mem::take(&mut e.life.finished),
         ..EditorLife::default()
     };
+    e.checks.op_rows.clear();
+    if e.life.intent.mode == Mode::Automatic && e.life.intent.has_entries() {
+        e.checks.set_op_rows("population_mode_read", vec![CheckRow { tier: Tier::Quick, check: "population_mode_read".into(), group: Group::Expectations,
+            message: "automatic population with entries is read as fill around the fixed entries".into(), at: None, subject: None }], rev, 0);
+    }
     if removed > 0 {
         rows.push(CheckRow {
             tier: Tier::Quick,
@@ -156,7 +171,6 @@ pub(crate) fn on_map_install(e: &mut Editor, removed_by_edit: bool) {
             subject: None,
         });
     }
-    e.checks.op_rows.clear();
     e.checks.set_op_rows("population_intent", rows.iter().filter(|r| r.check == "population_intent").cloned().collect(), rev, 0);
     e.checks.set_op_rows("removed_by_edit", rows.into_iter().filter(|r| r.check == "removed_by_edit").collect(), rev, 0);
 }
@@ -293,8 +307,10 @@ impl Session {
                 Some("map_none: no editor map is installed")
             } else if !e.water.stage.steps() {
                 Some("map_dry: Populate places life on the map's water; add water first")
-            } else if e.life.intent.has_entries() && !spec.replace {
-                Some("map_populated: the map already has life; Populate with replace to replace it")
+            } else if spec.fill && spec.replace {
+                Some("map_spec: choose fill or replace")
+            } else if e.life.intent.has_entries() && !spec.replace && !spec.fill {
+                Some("map_populated: the map already has life; choose fill around or replace")
             } else {
                 None
             };
@@ -434,10 +450,12 @@ fn populate(
         counts[intent::lineage(name).expect("checked").index()] = *n;
     }
     let watch = LifeWatch { job: Some(job), cancel: job.cancel.clone(), total: 0 };
+    let fixed = lock(&job.editor).life.intent.clone();
+    let population = if spec.fill { Population::Around(Box::new(fixed.clone())) } else { Population::Automatic };
     let founded = found::place_life_judged(
         &snap.world,
         &prepared,
-        &Population::Automatic,
+        &population,
         &layers,
         counts,
         tries,
@@ -455,7 +473,7 @@ fn populate(
                     tier: Tier::Quick,
                     check: "populate_refused".into(),
                     group: Group::Errors,
-                    message: format!("Populate try {} of {} was refused: {w}", k + 1, why.len()),
+                    message: cubarium_voxel_sim::found::checks::row_message(format!("Populate try {} of {} was refused: {w}", k + 1, why.len())),
                     at: None,
                     subject: None,
                 })
@@ -469,7 +487,7 @@ fn populate(
                 tier: Tier::Quick,
                 check: "populate_refused".into(),
                 group: Group::Errors,
-                message: format!("Populate: the founding refused this terrain: {r}"),
+                message: cubarium_voxel_sim::found::checks::row_message(format!("Populate: the founding refused this terrain: {r}")),
                 at: None,
                 subject: None,
             };
@@ -480,7 +498,9 @@ fn populate(
     };
     job.progress(0.95, "Freezing the life into the map").map_err(plain)?;
     let mut next = next_id;
-    let mut intent = intent::freeze(&f.world, &f.flora, &f.fauna, &mut next);
+    let mut frozen = if spec.fill { intent::freeze_around(&f.world, &f.flora, &f.fauna, &fixed, &f.placed.ids, &mut next) }
+        else { intent::freeze(&f.world, &f.flora, &f.fauna, &mut next) };
+    let intent = &mut frozen.intent;
     intent.counts = Some(Founder::ALL.iter().filter(|l| counts[l.index()] > 0).map(|l| (l.name().to_string(), counts[l.index()])).collect());
     intent.source = Some(intent::Source {
         placement_seed: f.placement_seed,
@@ -488,9 +508,9 @@ fn populate(
         water_digest: snap.meta.water_digest.clone(),
         tick: snap.tick,
     });
-    let found::FoundedTerrain { world, flora, fauna, .. } = *f;
+    let found::FoundedTerrain { world, flora, fauna, placed, .. } = *f;
     Ok(Commit {
-        kind: Kind::Populate { intent },
+        kind: Kind::Populate { frozen, refused: placed.refused, approximate: placed.approximate },
         world,
         flora,
         fauna,
@@ -625,18 +645,22 @@ impl Loop {
         let mut e = lock(&editor);
         let rev = e.revisions;
         let (value, notice) = match kind {
-            Kind::Populate { intent } => {
-                let placed = intent.entries();
-                e.life.intent = intent;
+            Kind::Populate { frozen, refused, approximate } => {
+                let placed = frozen.intent.entries();
+                e.life.intent = frozen.intent;
                 e.life.applied = true;
-                e.life.refused.clear();
-                e.life.approximate = 0;
-                e.life.ids.clear();
+                e.life.refused = refused;
+                e.life.approximate = approximate;
+                e.life.ids = frozen.ids;
+                e.undo.clear("Populate");
+                e.life.removed_rows.clear();
                 e.life.removed = 0;
                 e.dirty = true;
                 sync_meta(&mut e);
                 e.checks.set_op_rows("populate_refused", Vec::new(), rev, tick);
-                e.checks.set_op_rows("placement_refused", Vec::new(), rev, tick);
+                let rows = refusal_rows(&e.life.intent, &e.life.refused);
+                e.checks.set_op_rows("placement_refused", rows, rev, tick);
+                e.checks.set_op_rows("removed_by_edit", Vec::new(), rev, tick);
                 e.checks.set_op_rows("reapplied_approximately", Vec::new(), rev, tick);
                 (json!({"ok": true, "placed": placed, "life": state_value(&e)}), None)
             }
@@ -668,7 +692,7 @@ impl Loop {
                 (value, notice)
             }
         };
-        e.life.auto_for_t = Some(e.revisions.t);
+        e.life.auto_for_epoch = Some(e.life.layers_epoch);
         e.restore_run(was);
         if let Some(j) = &job
             && e.id == j.id
@@ -686,7 +710,7 @@ impl Loop {
     }
 
     /// Start the automatic re-apply when the editor's water steps, its layers are empty, the
-    /// intent has entries, no operation is working, and none was started for this terrain.
+    /// intent has entries, no operation is working, and none was started for these layers.
     fn life_auto_apply(&mut self, editor: &Arc<Mutex<Editor>>) {
         let empty = self.run.as_ref().is_some_and(|r| {
             let (_, flora, fauna) = r.sim.layers();
@@ -702,7 +726,7 @@ impl Loop {
                 && e.water.busy.is_none()
                 && e.water.stage.steps()
                 && e.life.intent.placeable() > 0
-                && e.life.auto_for_t != Some(e.revisions.t)
+                && e.life.auto_for_epoch != Some(e.life.layers_epoch)
         };
         if !wanted {
             return;
@@ -711,7 +735,7 @@ impl Loop {
         let cancel = Arc::new(AtomicBool::new(false));
         let (intent, layers, was) = {
             let mut e = lock(editor);
-            e.life.auto_for_t = Some(snap.revisions.t);
+            e.life.auto_for_epoch = Some(e.life.layers_epoch);
             e.life.auto = Some(cancel.clone());
             let layers = layers_for(&e, snap.world.config().voxel_m).map(|(l, _)| l);
             (e.life.intent.clone(), layers, e.pause_water_for("apply_life"))
@@ -778,7 +802,7 @@ impl Loop {
                 }
             }
             let (run, cancel) = e.checks.begin(tier, snap.revisions, run);
-            (run, cancel, RunInputs { layers, counts })
+            (run, cancel, RunInputs { layers, counts, intent: e.life.intent.clone() })
         };
         let spawned = map_checks::spawn(editor.clone(), tier, run, cancel, snap, inputs);
         let mut e = lock(editor);
@@ -802,3 +826,7 @@ mod tests;
 #[cfg(test)]
 #[path = "map_2_indep_tests.rs"]
 mod indep_tests;
+
+#[cfg(test)]
+#[path = "map_3_indep_tests.rs"]
+mod indep3_tests;

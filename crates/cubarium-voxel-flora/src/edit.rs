@@ -325,6 +325,44 @@ impl Flora {
         (stands, vines)
     }
 
+    /// Remove the selected editor species' cover or seed bank, booking its stock out.
+    /// Other species, ground pools and vines on the face stay in place.
+    pub fn remove_editor_patch(&mut self, world: &World, species: Species, sites: &[Site], seeds_only: bool) {
+        let mut out = (0.0, 0.0, 0.0);
+        let energy = self.config.species(species).energy_density;
+        for &site in sites {
+            if seeds_only {
+                if let Ok(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
+                    self.ground[i].seeds.retain(|s| {
+                        if s.species != species { return true; }
+                        out.0 += s.organic; out.1 += s.mineral; out.2 += energy * s.organic; false
+                    });
+                }
+                self.field.seeds.retain(|s| {
+                    if s.site != site || s.species != species { return true; }
+                    out.0 += s.organic; out.1 += s.mineral; out.2 += energy * s.organic; false
+                });
+            } else {
+                let ids: Vec<_> = self.stands.iter().filter(|s| s.site == site && s.species == species).map(|s| s.id).collect();
+                for id in ids { let _ = self.remove_stand(world, id); }
+                if let Ok(i) = self.field.cells.binary_search_by_key(&site, |c| c.site) {
+                    let faces = f64::from(self.field.cells[i].faces);
+                    self.field.cells[i].stocks.retain(|s| {
+                        if s.species != species { return true; }
+                        out.0 += s.organic(); out.1 += s.mineral; out.2 += energy * s.organic();
+                        self.ledger.cover_removed[species.index()] += faces * s.cover.max(0.0); false
+                    });
+                    if self.field.cells[i].stocks.is_empty() { self.field.cells.remove(i); }
+                }
+            }
+        }
+        self.ledger.removed_organic_out += out.0;
+        self.ledger.removed_mineral_out += out.1;
+        self.ledger.removed_energy_out += out.2;
+        self.field.bump();
+        crate::groundcover::sync_shown(&self.config, &mut self.field);
+    }
+
     /// The stands on `site`, for a picker.
     pub fn stands_at(&self, site: Site) -> &[Stand] {
         &self.stands[crate::on_site(&self.stands, site)]
@@ -813,6 +851,23 @@ mod flora_take_tests {
             ],
             before
         );
+        closes(&flora);
+    }
+
+    #[test]
+    fn hand_patch_removal_books_cover_and_seeds_without_removing_other_ground() {
+        let (world, mut flora) = fixture(SpoilSeeds::Ride);
+        flora.config.groundcover_field = true;
+        assert!(flora.apply(&world, Command::Seed { x:1,z:1,species:Species::Springturf,wood:flora.config.springturf.wood_max }));
+        assert!(flora.deposit_seeds(SITE,Species::Springturf,0.02,0.003,flora.config.springturf.energy_density*0.02));
+        let before = flora.view().field.cell_at(SITE).unwrap().stock(Species::Springturf).unwrap().organic();
+        let removed = flora.ledger.removed_organic_out;
+        flora.remove_editor_patch(&world,Species::Springturf,&[SITE],false);
+        assert!(flora.field.cells().is_empty()); assert!(!flora.field.seeds().is_empty());
+        close(flora.ledger.removed_organic_out-removed,before);
+        flora.remove_editor_patch(&world,Species::Springturf,&[SITE],true);
+        assert!(flora.field.seeds().is_empty());
+        assert!(flora.view().ground.iter().any(|g| g.site == DUMP));
         closes(&flora);
     }
 

@@ -33,6 +33,8 @@ pub mod watch;
 #[cfg(test)]
 mod feed_tests;
 #[cfg(test)]
+mod feed_edit_tests;
+#[cfg(test)]
 mod guide_tests;
 #[cfg(test)]
 mod tests;

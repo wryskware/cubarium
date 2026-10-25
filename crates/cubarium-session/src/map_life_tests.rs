@@ -185,3 +185,20 @@ fn the_command_point_runs_both_tiers_on_snapshots_one_at_a_time() {
     assert!(rows.iter().all(|r| r["current"] == true));
     assert!(lock(&s.editor).checks.running.is_none(), "nothing runs once both tiers ran");
 }
+
+#[test]
+fn hand_populate_fill_keeps_fixed_editor_ids_and_commits_runtime_ids() {
+    let (s, _) = with_water();
+    reply(&s,s.map_populate(&json!({}))).unwrap();
+    let fixed = lock(&s.editor).life.intent.clone();
+    assert!(fixed.has_entries());
+    let result = reply(&s,s.map_populate(&json!({"fill":true,"tries":1}))).unwrap();
+    assert_eq!(result["life"]["mode"],"authored");
+    let e = lock(&s.editor);
+    assert!(!e.life.ids.is_empty(),"Populate must retain the frozen runtime mapping");
+    for entry in fixed.all() { assert_eq!(e.life.intent.get(entry.id()),Some(entry)); }
+    let rows = e.checks.value(e.revisions);
+    for refusal in &e.life.refused {
+        assert!(rows["rows"].as_array().unwrap().iter().any(|r| r["check"] == "placement_refused" && r["subject"]["editor_id"] == refusal.id));
+    }
+}

@@ -52,6 +52,8 @@ pub mod cpus;
 /// Hydraulic erosion on a heightfield. Generation only; geological time is iterations.
 pub mod edit_log;
 pub mod editor_water;
+pub mod sculpt;
+pub use sculpt::CellChange;
 pub mod erosion;
 /// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
 pub mod fixture;
