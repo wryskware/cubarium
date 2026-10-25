@@ -137,8 +137,9 @@ def timing(source, task_out):
                 lambda d: [d, config, save, '3840', '2160'], OUT / 'timing' / arm / example,
                 {'VPI_TIMING': '1', 'FWC_TIMING_ONLY': '1', 'FWC_WATERS': 'weather', 'WRAP_WATERS': 'weather'})
             log = child / ('times.txt' if example == 'free_water_capture' else 'wrap.txt')
-            marker = 'time lake weather ' if example == 'free_water_capture' else 'normal torus weather '
-            rows = [line for line in log.read_text().splitlines() if line.startswith(marker)]
+            # The frame row carries "(zoom"; the water diagnostics share its view prefix.
+            marker = r'time lake weather\S* \(zoom' if example == 'free_water_capture' else r'normal torus weather \(zoom'
+            rows = [line for line in log.read_text().splitlines() if re.match(marker, line)]
             if len(rows) != 1:
                 raise ValueError(f'{log}: missing unique timing row')
             row = rows[0]
