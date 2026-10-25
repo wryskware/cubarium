@@ -71,7 +71,10 @@ def fx():
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
     (repo / ".gitignore").write_text("/target\n/out/\n")
-    c1 = commit_files(repo, {"Cargo.toml": "[workspace]\n", "a/src/lib.rs": "// a one\n", "b/src/lib.rs": "// b\n"}, "c1")
+    c1 = commit_files(repo, {"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+                             "a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n',
+                             "b/Cargo.toml": '[package]\nname = "b"\nversion = "0.1.0"\n',
+                             "a/src/lib.rs": "// a one\n", "b/src/lib.rs": "// b\n"}, "c1")
     c2 = commit_files(repo, {"a/src/lib.rs": "// a two\n"}, "c2")
     c3 = commit_files(repo, {"a/src/lib.rs": "// a three\n"}, "c3")
     git(repo, "checkout", "-q", "-b", "far", c1)
@@ -235,6 +238,45 @@ def test_seed_runs_once_and_mtimes_are_never_realigned(fx):
     held.release()
 
 
+def test_reset_prunes_owned_hashes_under_exclusive_lease(fx, monkeypatch):
+    held, _ = ready_lease(fx, fx.c1, count=1)
+    slot = held.path
+    paths = {}
+    for name in ("a", "external"):
+        for index in range(1, 4):
+            key = index + (10 if name == "external" else 0)
+            path = slot / "target/release/deps" / f"lib{name}-{key:016x}.rlib"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"unit")
+            os.utime(path, (time.time() + index, time.time() + index))
+            paths[name, index] = path
+    held.release()
+    real_prune = snaprun.build_cache.prune
+    calls = []
+
+    def check_exclusive(target, ours, *args, **kwargs):
+        assert git(slot, "rev-parse", "HEAD") == fx.c2
+        with open(fx.slots / "0.lock", "a") as contender:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        calls.append((target, ours))
+        return real_prune(target, ours, *args, **kwargs)
+
+    monkeypatch.setattr(snaprun.build_cache, "prune", check_exclusive)
+    monkeypatch.setenv("WRYSK_BUILD_KEEP", "1")
+    held = lease(fx, fx.c2, count=1)
+    log = io.StringIO()
+    try:
+        snaprun.prepare_slot(args_for(fx, fx.c2), held, log)
+        assert len(calls) == 1 and calls[0][0] == slot / "target"
+        assert calls[0][1] == {"a", "b"}
+        for (name, index), path in paths.items():
+            assert path.exists() == (name == "external" or index == 3)
+        assert "2 units, 8 bytes" in log.getvalue()
+    finally:
+        held.release()
+
+
 # ------------------------------------------------------------------ snaprun end to end
 
 
@@ -390,19 +432,31 @@ def test_sweep_prunes_stale_units_in_free_slots_and_skips_leased_ones(fx):
     deps = held.path / "target" / "release" / "deps"
     (held.path / "target" / "release" / ".fingerprint").mkdir(parents=True)
     deps.mkdir(parents=True, exist_ok=True)
-    stale = deps / "libold-0123456789abcdef.rlib"
+    stale = deps / "liba-0123456789abcdef.rlib"
     fresh = deps / "libnew-fedcba9876543210.rlib"
     stale.write_text("old")
     fresh.write_text("new")
+    external = deps / "libexternal-1111111111111111.rlib"
+    external.write_text("external")
+    own = []
+    for index in range(1, 4):
+        path = deps / f"libb-{index:016x}.rlib"
+        path.write_text("own")
+        os.utime(path, (time.time() + index, time.time() + index))
+        own.append(path)
     month_ago = stale.stat().st_mtime - 30 * 86400
     os.utime(stale, (month_ago, month_ago))
+    os.utime(external, (month_ago, month_ago))
     done = run(SWEEP, env=sweep_env(fx, build))
     assert done.returncode == 0, done.stderr
     assert "skipped busy slot" in done.stdout and stale.exists()
+    assert all(path.exists() for path in own)
     held.release()
     done = run(SWEEP, env=sweep_env(fx, build))
     assert done.returncode == 0, done.stderr
     assert not stale.exists() and fresh.exists() and (held.path / "target").is_dir()
+    assert external.exists()
+    assert not own[0].exists() and all(path.exists() for path in own[1:])
     # The sweep released the lease when it was done.
     assert run("flock", "-n", "-x", fx.slots / "0.lock", "true").returncode == 0
 

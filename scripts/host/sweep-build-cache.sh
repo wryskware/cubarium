@@ -8,14 +8,15 @@
 #   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole target, by
 #     `btrfs subvolume delete` when it is a subvolume (rm -rf at low IO priority when it is
 #     not, or when the mount lacks user_subvol_rm_allowed), one at a time;
-#   - its tree is alive: delete incremental sessions older than SWEEP_INCR_DAYS (7), and
-#     artifact units (deps/, examples/, build/, .fingerprint/ entries sharing one -<hash>) none
-#     of whose files changed in SWEEP_UNIT_DAYS (14). The mount is noatime, so mtime is the
-#     signal: a dependency compiled long ago and still in use goes too, and rebuilds once;
+#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (2) workspace-owned hashes per
+#     profile/name, independently for artifacts and incremental dirs. Also remove owned
+#     incremental units older than SWEEP_INCR_DAYS (7) and owned artifact units unchanged in
+#     SWEEP_UNIT_DAYS (14). External libraries are never pruned. Ownership and whole-unit
+#     removal are shared with snaprun in scripts/lab/labkit/build_cache.py;
 #   - a cargo/rustc process in the tree or a binary running out of the target: skip it;
 #   - no marker, or the tree's target points elsewhere: leave it and say so.
 # labd's build slots (<root>/labd/slots/<k>/target; LABD_SLOTS names another slots dir) are live
-# targets too and get the same age rules, under the slot's lease: the sweep takes
+# targets too and get the same retention/age rules, under the slot's lease: the sweep takes
 # <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
 # never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
 #
@@ -189,32 +190,6 @@ calm_enough() {
         busy_waited=$((busy_waited + busy_poll))
     done
     return 0
-}
-
-# stale_units <profile dir> <cutoff epoch>: print artifact entries whose whole unit is older
-# than the cutoff. An entry is a direct child of deps/, examples/, build/ or .fingerprint/; a
-# unit is every entry carrying the same 16-hex -<hash>; an entry without one stands alone.
-stale_units() {
-    local profile=$1 cutoff=$2 subs=() sub
-    for sub in deps examples build .fingerprint; do
-        [[ -d $profile/$sub ]] && subs+=("$profile/$sub")
-    done
-    ((${#subs[@]})) || return 0
-    find "${subs[@]}" -mindepth 1 \( -type f -o -type l \) -printf '%T@\t%p\n' 2>/dev/null \
-        | awk -F'\t' -v base="$profile/" -v cutoff="$cutoff" '
-            {
-                rel = substr($2, length(base) + 1)
-                n = split(rel, part, "/")
-                entry = part[1] "/" part[2]
-                name = part[2]
-                key = entry
-                if (match(name, /-[0-9a-f]{16}([.]|$)/)) key = substr(name, RSTART + 1, 16)
-                unit[entry] = key
-                if ($1 > newest[key]) newest[key] = $1
-            }
-            END { for (e in unit) if (newest[unit[e]] < cutoff) print base e }' \
-        | sort
-    # Entries that are empty directories (no files to date them) are left alone.
 }
 
 now=$(date +%s)
@@ -459,27 +434,24 @@ for dir in "$root"/targets/*/*/ "$slots"/*/target/; do
             continue
         fi
     fi
-    freed=0
     if [[ -n $slot ]]; then
         dir_incr_days=$slot_incr_days dir_cutoff=$cutoff_slot_artifacts
     else
         dir_incr_days=$incr_days dir_cutoff=$cutoff_artifacts
     fi
-    while IFS= read -r -d '' fingerprint; do
-        profile=$(dirname "$fingerprint")
-        doomed=()
-        if [[ -d $profile/incremental ]]; then
-            mapfile -t doomed < <(find "$profile/incremental" -mindepth 2 -maxdepth 2 -mmin +$((dir_incr_days * 1440)) 2>/dev/null)
+    prune_args=("$dir" --repo "$owner" --artifact-cutoff "$dir_cutoff"
+                --incremental-cutoff "$((now - dir_incr_days * 86400))")
+    ((dry)) && prune_args+=(--dry-run)
+    if result=$(python3 "$here/../lab/labkit/build_cache.py" "${prune_args[@]}"); then
+        read -r count freed < <(python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["units"], r["bytes"])' <<< "$result")
+        say "  owned units: $deleted $count units, $freed bytes ($(human "$freed"))"
+        if ((dry)); then
+            python3 -c 'import json,sys; print("".join("  would delete " + p + "\n" for p in json.load(sys.stdin)["paths"]), end="")' <<< "$result"
         fi
-        mapfile -t -O "${#doomed[@]}" doomed < <(stale_units "$profile" "$dir_cutoff")
-        ((${#doomed[@]})) || continue
-        bytes=$(sum_bytes "${doomed[@]}")
-        remove "${doomed[@]}"
-        freed=$((freed + bytes))
-        say "  ${profile#"$dir"/}: ${#doomed[@]} entries, $(human "$bytes")"
-    done < <(find "$dir" -mindepth 2 -maxdepth 3 -type d -name .fingerprint -print0)
-    # Emptied incremental crate directories.
-    ((dry)) || find "$dir" -mindepth 3 -maxdepth 4 -path '*/incremental/*' -type d -empty -delete 2>/dev/null || true
+    else
+        freed=0
+        say "left live units alone (ownership/prune failed): $dir"
+    fi
     if [[ -n $lease ]]; then
         exec {lease}>&-
     fi
