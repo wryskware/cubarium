@@ -32,6 +32,9 @@ pub mod mesher;
 pub mod rtx;
 pub mod water;
 mod list_probe;
+// MESH-EXTRA-2D-TESTS: msDispatchGrow's laws (rows of 4096, the old 1-D grid below one).
+#[cfg(test)]
+mod list_grow_tests;
 
 use std::collections::HashMap;
 use std::time::Instant;

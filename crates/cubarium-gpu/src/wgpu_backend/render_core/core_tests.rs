@@ -1474,6 +1474,9 @@ mod astra_tests;
 // (FAR-512-TESTS).
 mod far_split;
 
+// MESH-EXTRA-2D's list-fed dispatches past 65,535 workgroups at 4K (MESH-EXTRA-2D-TESTS).
+mod mesh_list_2d;
+
 // MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
 mod built;
 
