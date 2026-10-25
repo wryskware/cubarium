@@ -38,7 +38,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_transfer_cap", "fraction of a cell per substep", nonneg, "cap on one cell's free-water change per substep (0: none)")
             .grade("N")
             .prov("numerics"),
-        p("free_flow_deadband", "cells of head", nonneg, "the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero")
+        p("free_flow_deadband", "cells of head", nonneg, "head difference required for a horizontal free-water offer or virtual-pipe head drive (0: any); 12.5 micrometres at 0.125 m cells with the default; level water is an exact fixed point above zero")
             .grade("N")
             .prov("numerics"),
         p("film_retention_rock_m", "m", nonneg, "free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none)")

@@ -2614,6 +2614,8 @@ fn print_header() {
     for f in Founder::ALL {
         header.push_str(&format!(",pressed_stuck_{}", f.name()));
     }
+    // Keep the in-world ledger separate from the whole water budget (including the sky).
+    header.push_str(",total_water_m3,water_ledger_error_m3");
     println!("{header}");
 }
 
@@ -3270,6 +3272,8 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
     row.push(sim.world().config().seed.to_string());
     row.extend(colony_run.row(sim));
     row.extend(sim.fauna().stuck_by_founder(STUCK_PRESSED_S).iter().map(|n| n.to_string()));
+    row.push(format!("{:.9}", w.total_water_m3()));
+    row.push(format!("{:.9e}", w.water_residual()));
     println!("{}", row.join(","));
 }
 

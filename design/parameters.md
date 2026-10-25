@@ -18,7 +18,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
-| `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
+| `world.free_flow_deadband` | 0.0001 | cells of head | [0, inf) |  | N | numerics | head difference required for a horizontal free-water offer or virtual-pipe head drive (0: any); 12.5 micrometres at 0.125 m cells with the default; level water is an exact fixed point above zero |
 | `world.film_retention_rock_m` | 0.002 | m | [0, inf) |  | B | measured | free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.film_hold_m` | 0.0005 | m | [0, inf) |  | C | placeholder | free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none) |
