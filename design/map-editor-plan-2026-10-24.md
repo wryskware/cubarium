@@ -71,6 +71,11 @@ we should potentially think ahead to how map editing might work on cube worlds."
   stays Wrysk's; nothing is built for it yet. Keep UI text and icons swappable so a glyph layer can come later.
 - **Cube worlds, thinking ahead** (see §14).
 
+**Look calls (2026-10-25).** On the panel sheets (art/gen/runs/map-editor-3-ui-2026-10-24/), asked to take the
+heatmap in the game's palette instead of the rainbow, to show developer text only in dev mode and keep Rebuild an
+ordinary button, and to leave undo without a Cancel, Wrysk: "sure go ahead". The heatmap runs mid violet → cyan →
+magenta → warm accent (this replaces "the standard heatmap gradient" he asked for on 10-24); the dev lines show on F4.
+
 ## 1. What exists to build on
 
 | Piece | Where | What the editor takes from it |

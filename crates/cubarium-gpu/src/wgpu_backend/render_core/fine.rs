@@ -159,6 +159,8 @@ struct EntryGpu {
 #[repr(C)]
 struct FinePush {
     k: [i32; 4],
+    /// LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for (x, y).
+    origin: [i32; 4],
 }
 
 struct ModelGpu {
@@ -193,6 +195,9 @@ pub(super) struct FineFrame {
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Vec<bool>,
     has_b: bool,
+    /// LAYER-B-RECT: the spheres (world centre on its lap, radius, voxels) of the instances
+    /// drawn into layer B: the lap cull's own ([`CULL_MARGIN`] past the model's sphere).
+    b_spheres: Vec<([f32; 3], f32)>,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
@@ -207,6 +212,10 @@ impl FineFrame {
     pub(super) fn has_b(&self) -> bool {
         self.has_b
     }
+    /// LAYER-B-RECT: the spheres of the instances drawn into layer B.
+    pub(super) fn b_spheres(&self) -> &[([f32; 3], f32)] {
+        &self.b_spheres
+    }
     /// Whether frame figure `index` is drawn by a fine instance instead.
     pub(super) fn hides(&self, index: usize) -> bool {
         self.hidden.get(index).copied().unwrap_or(false)
@@ -216,7 +225,8 @@ impl FineFrame {
         bytemuck::cast_slice(&self.figs)
     }
     /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
-    /// after the frame's `before` figure records.
+    /// after the frame's `before` figure records; the layer's texel (0, 0) is screen pixel
+    /// `origin` (LAYER-B-RECT).
     pub(super) fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -225,6 +235,7 @@ impl FineFrame {
         cam: &wgpu::BindGroup,
         images: &wgpu::BindGroup,
         before: u32,
+        origin: (u32, u32),
     ) {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before);
@@ -241,7 +252,10 @@ impl FineFrame {
             pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
         }
         for d in self.draws.iter().filter(|d| d.b == b) {
-            let push = FinePush { k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())] };
+            let push = FinePush {
+                k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
+                origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+            };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             if self.quads.is_some() {
                 let mut at = 0;
@@ -342,7 +356,7 @@ impl FinePass {
                 gpu,
                 "core fine layer",
                 &[Some(renderer.world_layout()), Some(&data_layout), Some(&cam_layout), Some(&images_layout)],
-                16,
+                32,
                 (&module, "rcFineVert", &constants),
                 (&module, "rcFineFrag", &constants),
                 &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
@@ -508,6 +522,7 @@ impl FinePass {
         let keys: std::collections::HashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
         self.styles.retain(|k, _| keys.contains(k));
         self.book.retain(|k| keys.contains(&k));
+        let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
         for inst in &self.scene.instances {
             let Some(model) = self.scene.models.get(inst.model) else { continue };
             let gpu_model = &self.models[inst.model];
@@ -694,6 +709,9 @@ impl FinePass {
                 }
             }
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+            if layers.iter().any(|l| l.1) {
+                b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([centre[0] + dx, centre[1], centre[2] + dz], r)));
+            }
             for (_, dx, dz) in in_laps {
                 for &(level, layer_b, _) in layers.iter().filter(|l| l.2 == FineStyle::Skin) {
                     let lv = &model.levels[level as usize];
@@ -763,7 +781,7 @@ impl FinePass {
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, plant_cells, live })
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, plant_cells, live })
     }
 }
 

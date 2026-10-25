@@ -16,7 +16,8 @@ fn base() -> ParticleConfig {
         trail: false,
         mist: true,
         mote: false,
-        probe_lifetime_s: 7.0,
+        event_fade_s: 0.75,
+        colony: ColonyFx { swarm_count: 7, ..ColonyFx::default() },
     }
 }
 
@@ -37,7 +38,8 @@ fn each_level_maps_as_listed_and_keeps_the_configs_other_knobs() {
             assert_eq!(c.max, max, "{level:?} budget");
         }
         assert_eq!((c.puff, c.trail, c.swarm, c.mist, c.mote), (puff, trail, swarm, mist, mote), "{level:?} kinds");
-        assert_eq!((c.soft_vox, c.max_px, c.probe_lifetime_s), (b.soft_vox, b.max_px, b.probe_lifetime_s), "{level:?} keeps the drawing knobs");
+        assert_eq!((c.soft_vox, c.max_px, c.event_fade_s), (b.soft_vox, b.max_px, b.event_fade_s), "{level:?} keeps the drawing knobs");
+        assert_eq!(c.colony, b.colony, "{level:?} keeps the colony looks");
         assert_eq!(ParticleLevel::parse(level.name()), Some(level));
         assert_eq!(ParticleLevel::of(&c), level, "{level:?} reads back as itself");
     }

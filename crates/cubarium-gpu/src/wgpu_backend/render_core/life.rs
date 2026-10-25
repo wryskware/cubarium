@@ -402,6 +402,8 @@ pub(crate) struct PlantHw<'a> {
 
 struct Image {
     view: wgpu::TextureView,
+    /// Logical texture bytes, from the descriptor (driver overhead excluded).
+    bytes: u64,
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
@@ -421,6 +423,8 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, 
     });
     Image {
         view: texture.create_view(&Default::default()),
+        bytes: u64::from(size.0) * u64::from(size.1) * u64::from(samples)
+            * u64::from(format.block_copy_size(None).expect("life target has a texel byte size")),
     }
 }
 
@@ -431,12 +435,100 @@ struct Layer {
     depth: Image,
 }
 
+impl Layer {
+    fn bytes(&self) -> u64 {
+        self.colour.bytes + self.fig.bytes + self.emit.bytes + self.depth.bytes
+    }
+}
+
+/// An animal layer (`name` A or B) of `size` pixels.
+fn layer(gpu: &Gpu, name: &str, size: (u32, u32)) -> Layer {
+    use wgpu::TextureFormat as F;
+    Layer {
+        colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
+        fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
+        emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
+        depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
+    }
+}
+
+/// Opt-in measurement only; no changes to allocation, bindings, or drawing.
+/// The harness enters the free camera after settling the live world. Discard its
+/// first three seconds, then count every Life::record for at least sixty seconds.
+struct LayerBStudy {
+    out: std::path::PathBuf,
+    start: std::time::Instant,
+    sample_start: Option<std::time::Instant>,
+    frames: u64,
+    b_frames: u64,
+    fine_b_frames: u64,
+    animal_frames: u64,
+    max_figures: usize,
+    finished: bool,
+}
+
+impl LayerBStudy {
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            out: std::env::var_os("CUBARIUM_LAYER_B_STUDY")?.into(),
+            start: std::time::Instant::now(),
+            sample_start: None,
+            frames: 0,
+            b_frames: 0,
+            fine_b_frames: 0,
+            animal_frames: 0,
+            max_figures: 0,
+            finished: false,
+        })
+    }
+
+    fn observe(&mut self, targets: &Targets, figures: usize, has_b: bool, fine_b: bool) {
+        if self.finished || self.start.elapsed().as_secs_f64() < 3.0 {
+            return;
+        }
+        let start = *self.sample_start.get_or_insert_with(std::time::Instant::now);
+        self.frames += 1;
+        self.b_frames += u64::from(has_b);
+        self.fine_b_frames += u64::from(fine_b);
+        self.animal_frames += u64::from(figures > 0);
+        self.max_figures = self.max_figures.max(figures);
+        let elapsed = start.elapsed().as_secs_f64();
+        if elapsed < 60.0 {
+            return;
+        }
+        // LAYER-B-RECT: B's bytes a pixel of its own allocation (today's full-screen figure).
+        let bytes = targets.b.bytes();
+        let alloc = targets.b_plan.alloc;
+        let bytes_per_pixel = bytes / (u64::from(alloc.0) * u64::from(alloc.1));
+        let fraction = self.b_frames as f64 / self.frames as f64;
+        let report = serde_json::json!({
+            "wall_s": elapsed, "frames": self.frames, "b_frames": self.b_frames,
+            "b_fraction": fraction, "fine_b_frames": self.fine_b_frames,
+            "animal_frames": self.animal_frames, "max_figures": self.max_figures,
+            "raster": targets.size, "b_descriptor_bytes": bytes,
+            "b_bytes_per_pixel": bytes_per_pixel,
+            "b_bytes_1080p": bytes_per_pixel * 1920 * 1080,
+            "b_bytes_4k": bytes_per_pixel * 3840 * 2160,
+            "stop_lazy_allocation": fraction > 0.30,
+        });
+        self.finished = true;
+        if let Err(error) = std::fs::write(&self.out, format!("{report}\n")) {
+            eprintln!("LAYER-B study write failed: {error}");
+        }
+        eprintln!("LAYER-B {report}");
+    }
+}
+
 struct Targets {
     size: (u32, u32),
     /// The core targets' generation the groups bind ([`CoreTargets::generation`]).
     generation: u64,
     a: Layer,
+    /// LAYER-B-RECT ([`super::layer_b`]): layer B at its plan's size, and the screen pixel its
+    /// texel (0, 0) stands for this frame.
     b: Layer,
+    b_plan: super::layer_b::Plan,
+    b_origin: (u32, u32),
     plant_ids: Image,
     plant_depth: Image,
     occluder: Image,
@@ -501,6 +593,10 @@ pub(super) struct Life {
     /// FINE-VOXEL trial: this frame's fine models ([`super::fine`]), drawn into the figure
     /// layers by the next [`Life::record`] (which takes it).
     pub(super) fine: Option<super::fine::FineFrame>,
+    layer_b_study: Option<LayerBStudy>,
+    /// LAYER-B-RECT: draw any cross-fade into the full-screen layer B (today's), not its rect
+    /// (a test and debug switch).
+    pub(super) full_layer_b: bool,
 }
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
@@ -881,6 +977,8 @@ impl Life {
             split_shade: true,
             cull_figure_laps: true,
             fine: None,
+            layer_b_study: LayerBStudy::from_env(),
+            full_layer_b: false,
         })
     }
 
@@ -916,13 +1014,9 @@ impl Life {
             return;
         }
         use wgpu::TextureFormat as F;
-        let layer = |name: &str| Layer {
-            colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
-            fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
-            emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
-            depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
-        };
-        let (a, b) = (layer("A"), layer("B"));
+        // LAYER-B-RECT: B starts as its plan's placeholder; `fit_b` sizes it to each frame's fades.
+        let b_plan = super::layer_b::Plan::new();
+        let (a, b) = (layer(gpu, "A", size), layer(gpu, "B", b_plan.alloc));
         self.serial += 1;
         let aa = self.plant_aa;
         let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
@@ -932,17 +1026,7 @@ impl Life {
         let tv = wgpu::BindingResource::TextureView;
         let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
         let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
-        let comp_images = group(gpu, "core animal composite", &self.comp_layout, &[
-            (20, tv(&a.colour.view)),
-            (21, tv(&a.fig.view)),
-            (22, tv(&a.depth.view)),
-            (23, tv(&b.colour.view)),
-            (24, tv(&b.fig.view)),
-            (25, tv(&b.depth.view)),
-            (26, tv(core.surface)),
-            (27, tv(&a.emit.view)),
-            (28, tv(&b.emit.view)),
-        ]);
+        let comp_images = self.comp_group(gpu, &a, &b, core.surface);
         let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) });
         let plant_images = self.plant.as_ref().map(|pl| {
             group(gpu, "core plant images", &pl.images_layout, &[
@@ -958,6 +1042,8 @@ impl Life {
             generation: core.generation,
             a,
             b,
+            b_plan,
+            b_origin: (0, 0),
             plant_ids,
             plant_depth,
             occluder,
@@ -967,6 +1053,109 @@ impl Life {
             plant_images,
             plant_jobs,
         });
+    }
+
+    /// The composite's images: layers `a` and `b`, the core's surface.
+    fn comp_group(&self, gpu: &Gpu, a: &Layer, b: &Layer, surface: &wgpu::TextureView) -> wgpu::BindGroup {
+        let tv = wgpu::BindingResource::TextureView;
+        group(gpu, "core animal composite", &self.comp_layout, &[
+            (20, tv(&a.colour.view)),
+            (21, tv(&a.fig.view)),
+            (22, tv(&a.depth.view)),
+            (23, tv(&b.colour.view)),
+            (24, tv(&b.fig.view)),
+            (25, tv(&b.depth.view)),
+            (26, tv(surface)),
+            (27, tv(&a.emit.view)),
+            (28, tv(&b.emit.view)),
+        ])
+    }
+
+    /// LAYER-B-RECT: size layer B for this frame's `need` ([`super::layer_b::Plan::step`]),
+    /// remaking it and the composite's group when its size changes.
+    fn fit_b(&mut self, gpu: &Gpu, need: super::layer_b::Need, surface: &wgpu::TextureView) {
+        let t = self.targets.as_mut().unwrap();
+        let (made, origin) = t.b_plan.step(t.size, need);
+        t.b_origin = origin;
+        if let Some(size) = made {
+            let b = layer(gpu, "B", size);
+            let comp = self.comp_group(gpu, &self.targets.as_ref().unwrap().a, &b, surface);
+            let t = self.targets.as_mut().unwrap();
+            t.b = b;
+            t.comp_images = comp;
+        }
+    }
+
+    /// LAYER-B-RECT: what layer B covers this frame ([`super::layer_b`]): every B tile's
+    /// spheres on each lap it is drawn on (the draw loop's own lap cull), and each fine
+    /// instance's B spheres; the whole screen for a tile without a reach.
+    fn b_need(
+        &self,
+        view: &CoreView,
+        size: (u32, u32),
+        frame: &figures::FigureFrame,
+        packed: &figures::Packed,
+        fine: Option<&super::fine::FineFrame>,
+        laps: &[(i32, i32)],
+    ) -> super::layer_b::Need {
+        let mut cover = super::layer_b::Cover::new(size);
+        if self.full_layer_b {
+            cover.full();
+        }
+        for (tile, _, count, fig, is_b) in packed.core_draws() {
+            let index = packed.core_frame_index(fig);
+            if !is_b || count == 0 || fine.is_some_and(|f| f.hides(index)) {
+                continue;
+            }
+            let Some(t) = frame.figures.get(index).and_then(|f| f.b) else {
+                cover.full();
+                continue;
+            };
+            for (_, _, base) in self.tile_laps(view, laps, packed.reach.get(tile as usize).copied()) {
+                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.sphere(view, c, r));
+            }
+        }
+        if let Some(f) = fine {
+            for &(c, r) in f.b_spheres() {
+                cover.sphere(view, c, r + FIGURE_CULL_MARGIN);
+            }
+        }
+        cover.need()
+    }
+
+    /// The laps a tile is drawn on (FAR-512: those its anchor `pos`, out to its `reach` and
+    /// the margin, can be in view on; all when it has no reach or the cull is off), with
+    /// its anchor on each lap.
+    fn tile_laps<'a>(
+        &self,
+        view: &'a CoreView,
+        laps: &'a [(i32, i32)],
+        reach: Option<([f32; 3], f32)>,
+    ) -> impl Iterator<Item = (i32, i32, [f32; 3])> + 'a {
+        let (pos, reach) = reach.unwrap_or(([0.0; 3], f32::INFINITY));
+        let (w, _, d) = self.world_size;
+        let (wf, df) = (w as f32, d as f32);
+        let x0 = pos[0] - wf * (pos[0] / wf).floor();
+        // WRAP-RENDER: on a torus z wraps as x does.
+        let z0 = if self.wrap_z { pos[2] - df * (pos[2] / df).floor() } else { pos[2] };
+        let r = reach + FIGURE_CULL_MARGIN;
+        let cull = r.is_finite() && self.cull_figure_laps;
+        laps.iter().filter_map(move |&(lap, lap_z)| {
+            let x = x0 + lap as f32 * wf;
+            let z = z0 + lap_z as f32 * df;
+            if cull {
+                let (lo, hi) = ([x - r, pos[1] - r, z - r], [x + r, pos[1] + r, z + r]);
+                if !crate::wgpu_backend::mesh_core::in_view(&view.view_proj, lo, hi) {
+                    return None;
+                }
+            }
+            Some((lap, lap_z, [x, pos[1], z]))
+        })
+    }
+
+    /// LAYER-B-RECT: layer B's screen origin, size and bytes (with targets).
+    pub(super) fn layer_b(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.targets.as_ref().map(|t| (t.b_origin, t.b_plan.alloc, t.b.bytes()))
     }
 
     /// FAR-512: count the plant passes' work from the next frame (a debug switch; the
@@ -1046,12 +1235,26 @@ impl Life {
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
         let lod: Vec<u8> = [self.plant_lod, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
-        let t = self.targets.as_ref().unwrap();
         let (frame, _, plant_pass) = renderer.life_inputs();
+        let fine = self.fine.take().filter(|f| f.draws_any());
+        // The animals' frame (drawn after the plants), and LAYER-B-RECT's layer B sized for
+        // the screen rect its cross-fades can reach this frame.
+        let packed = figures::pack_core(frame, self.s);
+        let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
+        let has_b = packed.core_has_b() || fine_b;
+        let fig_laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
+        let need = if has_b {
+            self.b_need(view, size, frame, &packed, fine.as_ref(), &fig_laps)
+        } else {
+            super::layer_b::Need::None
+        };
+        self.fit_b(gpu, need, core.surface);
+        // No B fragment can reach the screen otherwise: the composite then reads no B, as it
+        // reads none from a cleared layer.
+        let draw_b = need != super::layer_b::Need::None;
+        let t = self.targets.as_ref().unwrap();
         self.counts.begin(gpu);
         let mut drew = LifeDraws::default();
-
-        let fine = self.fine.take().filter(|f| f.draws_any());
 
         // The plants.
         let mut occluded = false;
@@ -1227,7 +1430,9 @@ impl Life {
         mark(encoder, 0);
 
         // The animals (and the FINE-VOXEL trial's models, after them in the same layers).
-        let packed = figures::pack_core(frame, self.s);
+        if let Some(study) = &mut self.layer_b_study {
+            study.observe(t, packed.figs.len(), has_b, fine_b);
+        }
         if !packed.figs.is_empty() || fine.is_some() {
             for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
                 if !bytes.is_empty() {
@@ -1237,10 +1442,9 @@ impl Life {
             if let Some(f) = &fine {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
-            let has_b = packed.core_has_b() || fine.as_ref().is_some_and(|f| f.has_b());
-            let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
+            let (ox, oy) = t.b_origin;
             for (layer, b) in [(&t.a, false), (&t.b, true)] {
-                if b && !has_b {
+                if b && !draw_b {
                     continue;
                 }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1253,39 +1457,30 @@ impl Life {
                     depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
                     ..Default::default()
                 });
+                // LAYER-B-RECT: B's texel (0, 0) is screen pixel (ox, oy): the screen's
+                // viewport shifted by it, and the fragments read the occluder `atlas.xy` on.
+                let origin = if b { (ox, oy) } else { (0, 0) };
+                if b {
+                    pass.set_viewport(-(ox as f32), -(oy as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
+                }
                 pass.set_pipeline(&self.fig_layer);
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.fig_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
                 pass.set_bind_group(3, if occluded { &t.fig_images } else { &t.fig_images_core }, &[]);
-                drew.figure_laps = laps.len() as u32;
+                drew.figure_laps = fig_laps.len() as u32;
                 for (tile, first, count, fig, is_b) in packed.core_draws() {
                     if is_b != b || count == 0 || fine.as_ref().is_some_and(|f| f.hides(packed.core_frame_index(fig))) {
                         continue;
                     }
                     // FAR-512: only the laps the tile's cells can reach in view (its anchor on
                     // the lap, out to its reach and a margin for the pose and bones).
-                    let (pos, reach) = packed.reach.get(tile as usize).copied().unwrap_or(([0.0; 3], f32::INFINITY));
-                    let wf = w as f32;
-                    let x0 = pos[0] - wf * (pos[0] / wf).floor();
-                    // WRAP-RENDER: on a torus z wraps as x does.
-                    let df = d as f32;
-                    let z0 = if self.wrap_z { pos[2] - df * (pos[2] / df).floor() } else { pos[2] };
-                    let r = reach + FIGURE_CULL_MARGIN;
-                    for &(lap, lap_z) in &laps {
-                        if r.is_finite() && self.cull_figure_laps {
-                            let x = x0 + lap as f32 * wf;
-                            let z = z0 + lap_z as f32 * df;
-                            let (lo, hi) = ([x - r, pos[1] - r, z - r], [x + r, pos[1] + r, z + r]);
-                            if !crate::wgpu_backend::mesh_core::in_view(&view.view_proj, lo, hi) {
-                                continue;
-                            }
-                        }
+                    for (lap, lap_z, _) in self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()) {
                         drew.figure_draws += 1;
                         drew.figure_instances += u64::from(count);
                         let push = FigurePush {
                             k: [tile as i32, fig as i32, lap, lap_z],
-                            atlas: [0.0; 4],
+                            atlas: [origin.0 as f32, origin.1 as f32, 0.0, 0.0],
                         };
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
                         pass.draw(0..36, first..first + count);
@@ -1293,7 +1488,7 @@ impl Life {
                 }
                 if let Some(f) = &fine {
                     let images = if occluded { &t.fig_images } else { &t.fig_images_core };
-                    f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32);
+                    f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
                 }
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1306,7 +1501,7 @@ impl Life {
             pass.set_bind_group(2, &self.cam_group, &[]);
             pass.set_bind_group(3, &t.comp_images, &[]);
             let push = FigurePush {
-                k: [i32::from(has_b), 0, 0, 0],
+                k: [i32::from(draw_b), ox as i32, oy as i32, 0],
                 atlas: [0.0; 4],
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));

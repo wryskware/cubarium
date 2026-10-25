@@ -354,6 +354,12 @@ impl VoxelRenderer {
         &self.particles
     }
 
+    /// The particle state, to swap in another (a capture comparing presenters side by side keeps
+    /// one book per arm, so each arm's admission and budget run on their own).
+    pub fn particle_book_mut(&mut self) -> &mut super::render_core::particles::ParticleBook {
+        &mut self.particles
+    }
+
     /// Turn the picture round the ring by `x` raster columns: what was drawn at column `x`
     /// is drawn at column 0. The camera's pan, in whole pixels; 0 is the strip as it always
     /// was. A change redraws.
@@ -612,6 +618,11 @@ impl VoxelRenderer {
     /// The plant pass's drawn list and the clock it was last drawn at ([`crate::plants::PlantPass::drawn`]).
     pub fn plant_drawn(&self) -> Option<(&crate::plants::PlantList, f64)> {
         self.plants.as_ref().map(|p| p.drawn())
+    }
+
+    /// The figures the next frame draws ([`Self::set_figures`]).
+    pub fn figure_frame(&self) -> &crate::figures::FigureFrame {
+        &self.figure_frame
     }
 
     /// The figures the next frame draws (H2's model pass). A change redraws.

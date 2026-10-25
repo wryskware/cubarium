@@ -767,12 +767,13 @@ func _on_fine_draw_changed(draw: String) -> void:
 
 
 ## The particle level in force: the viewer's stored one, else what the renderer's config
-## reads as, else Off.
+## reads as, else (no renderer yet) Medium, what `[particles]` reads as by default since the
+## colony looks were picked (2026-10-25, `ParticleConfig::default`).
 func current_particle_level() -> String:
 	if settings.has_section_key("view", "particles"):
 		return settings.get_value("view", "particles", "off")
 	var live: String = world_view.particle_level() if world_view.has_method("particle_level") else ""
-	return live if live != "" else "off"
+	return live if live != "" else "medium"
 
 
 func _on_particles_changed(level: String) -> void:
