@@ -2739,7 +2739,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         // SUMMON-READY: the landing party at the site the readiness check judged, refused with
         // the check's words while the world is not ready (`Sim::summon`).
         ColonyEdit::Summon {} => sim.summon().map(|(_, first, count)| (first, count, Vec::new())),
-        ColonyEdit::Blueprint { kind: _, at, face, wall: _ } => {
+        ColonyEdit::Blueprint { kind, at, face, wall } => {
             colony_face(face)?;
             let c = sim.world().config();
             if at[0] < 0
@@ -2751,7 +2751,20 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             {
                 return Err("blueprint origin is outside the world".into());
             }
-            Err("blueprint templates are not available yet (J-DIG-BUILD)".into())
+            // STATIONS-A: a blueprint goes on a top face: its origin is the picked floor cell
+            // (J-DIG-BUILD's templates, `blueprints::plan_with`), its Build orders open at once.
+            if face != [0, 1, 0] {
+                return Err("a blueprint goes on the top of the ground".into());
+            }
+            let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
+            if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
+                return Err("a blueprint needs solid ground under it".into());
+            }
+            let config = *sim.fauna().config();
+            let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
+            let bp = colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall);
+            let id = colony::blueprints::place(sim.fauna_mut(), bp)?;
+            Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Unlock { what: _ } => {
             Err("unlock state is not available in the colony contract yet".into())
@@ -2891,6 +2904,7 @@ fn colony_worker(
             }
             Dest::Dump(c) => format!("dump {},{},{}", c[0], c[1], c[2]),
             Dest::Column { x, z } => format!("column {x},{z}"),
+            Dest::Station(s) => format!("station {s}"),
         }),
         op: job.op,
         progress: job.progress,
@@ -2918,10 +2932,12 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     }
     let tick = sim.world().tick();
     let units = &fauna.config().settlement.units;
-    let colonists = colony::colonists(fauna)
+    let colonists: Vec<_> = colony::colonists(fauna)
         .into_iter()
         .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
         .collect();
+    // STATIONS-A: the stations, their dials counted for the colonists standing.
+    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m);
     let designations = state
         .designations
         .list
@@ -2986,6 +3002,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
             ops: state.pending.queue.len() as u32,
             next_flush_tick: state.pending.next_flush_tick,
         },
+        stations,
     }))
 }
 

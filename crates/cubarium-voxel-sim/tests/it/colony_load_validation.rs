@@ -80,6 +80,7 @@ fn rec(id: u64, stock: u64) -> BodyRecord {
         needs: Needs { hunger: 0.25, rest: 0.5, fear: 0.0 },
         at: pose(id),
         wary: Default::default(),
+        practice: Default::default(),
     }
 }
 
@@ -114,6 +115,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         ledger: ColonyLedger::default(),
         haul_blocked: Default::default(),
         shunned: Vec::new(),
+        stations: Default::default(),
     }
 }
 

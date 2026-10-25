@@ -133,6 +133,9 @@ pub struct Assigned {
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {
     let mut why = PassReasons::default();
+    // STATIONS-A: the stations' needs, holders and open posts first, so a post goes to the
+    // best-suited free colonist before any of them takes other work.
+    crate::stations::upkeep(f, state, seats);
     let out = pass(f, state, routes, seats, &mut why);
     why.write(f, state, seats);
     out
@@ -235,7 +238,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state)
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -348,10 +351,24 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             crate::jobs::eat::Need::Body => true,
             crate::jobs::eat::Need::Free => false,
         };
+        // STATIONS-A: a kit in hands with no post goes back to its rack first; a post's holder
+        // works its trade's chain (butcher orders, meat hauls, painted hunts) before the post.
+        let post = state.stations.holding(seat.id);
+        if post.is_none()
+            && let Some((station, p)) = state.stations.kit_of(seat.id)
+        {
+            let generation = seats[k].job.generation.wrapping_add(1);
+            seats[k].job = Job { generation, since: f.tick, ..crate::stations::kit_job(station, p, false) };
+            out.jobs += 1;
+            continue;
+        }
         if !food_only {
             why.searched = true;
         }
         let mut cands = candidates(f, state, routes, &field, seat, w, d, why, food_only);
+        if post.is_some() {
+            cands.retain(|c| crate::stations::chain(state, &c.job));
+        }
         let failures: std::collections::BTreeSet<_> = state.haul_blocked.values().copied().collect();
         for why in failures { note(state, why, f.tick); }
         // BRUSH-REASON: an order another colonist's job names is not free for this one.
@@ -413,6 +430,15 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
             }
         }
         let Some(ci) = chosen else {
+            // STATIONS-A: nothing on the chain: the post's own work (the kit, then a quarry).
+            if let Some((station, p)) = post
+                && let Some(job) = crate::stations::work(f, state, routes, &epoch.graph, &field, &seats[k], station, p)
+            {
+                let generation = seats[k].job.generation.wrapping_add(1);
+                seats[k].job = Job { generation, since: f.tick, ..job };
+                out.jobs += 1;
+                continue;
+            }
             if food_only {
                 // No food work it takes: its body's own rules see to it, as before.
                 why.tending.insert(k);

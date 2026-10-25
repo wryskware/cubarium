@@ -24,6 +24,8 @@ pub enum BuildingKind {
     Store,
     Workbench,
     Shelter,
+    /// STATIONS-A: the hunter's rack, a station (`crate::stations`).
+    HuntersRack,
 }
 
 impl BuildingKind {
@@ -32,6 +34,7 @@ impl BuildingKind {
             BuildingKind::Store => "store",
             BuildingKind::Workbench => "workbench",
             BuildingKind::Shelter => "shelter",
+            BuildingKind::HuntersRack => "hunters_rack",
         }
     }
 }

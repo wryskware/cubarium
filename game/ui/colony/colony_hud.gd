@@ -88,6 +88,8 @@ var overlay: Control
 var marks: Control
 var ring: Control
 var brush_button: BaseButton
+## STATIONS-A: place a hunter's rack blueprint (one click on the ground's top).
+var rack_button: BaseButton
 var radius_label: Label
 ## The colonist bar: chips in a wrapping row inside a scroll (see `_layout_bar`).
 var bar: HFlowContainer
@@ -506,6 +508,13 @@ func _build() -> void:
 		if on != brush.armed:
 			_toggle_brush())
 	tools.add_child(brush_button)
+	rack_button = Kit.button(&"SecondaryButton", Words.HUD["rack"], true)
+	rack_button.name = "RackButton"
+	rack_button.focus_mode = Control.FOCUS_NONE
+	rack_button.toggled.connect(func(on: bool):
+		if on != (dev_box == "rack"):
+			_set_dev_box("rack" if on else ""))
+	tools.add_child(rack_button)
 	radius_label = Kit.label("", &"SmallText")
 	radius_label.name = "Radius"
 	tools.add_child(radius_label)
@@ -737,6 +746,11 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 	var payload: Dictionary
 	if dev_box == "blueprint":
 		payload = Dev.blueprint_payload("store", cell, face)
+	elif dev_box == "rack":
+		# STATIONS-A: one rack a click; the tool lets go after it.
+		payload = Dev.blueprint_payload("hunters_rack", cell, face)
+		dev_box = ""
+		_sync_controls()
 	else:
 		var layer := "top" if dev_box_face == [0, 1, 0] and not event.shift_pressed else "slice"
 		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width, world_depth, wrap_z)
@@ -1128,6 +1142,8 @@ func _sync_controls() -> void:
 	if brush_button == null:
 		return
 	brush_button.set_pressed_no_signal(brush.armed)
+	if rack_button != null:
+		rack_button.set_pressed_no_signal(dev_box == "rack")
 	var t := Kit.button_text(brush_button)
 	if t != null:
 		t.text = Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"]

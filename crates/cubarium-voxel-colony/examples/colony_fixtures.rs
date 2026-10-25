@@ -224,6 +224,7 @@ fn main() -> anyhow::Result<()> {
         }],
         loose: vec![StockRow { id: 64, item: Item::Spoil, items: 0.375 }],
         backlog: Backlog { ops: 3, next_flush_tick: 72_020 },
+        stations: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;

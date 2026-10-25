@@ -94,6 +94,33 @@ pub struct SettlementConfig {
     pub orders: OrderKnobs,
     /// LANDING-PROVISIONS: the landing party and the meals it brings ([`LandingKnobs`]).
     pub landing: LandingKnobs,
+    /// STATIONS-A: the hunter's rack and its posts ([`StationKnobs`]).
+    pub stations: StationKnobs,
+}
+
+/// **Stations** (STATIONS-A; Wrysk, 2026-10-23: "it could be done via stations - like a hunters
+/// rack ... someone will do it ... because its an open job role"; "probably need an upgrade path
+/// so that stations support more than a single worker"). A station opens posts while its need
+/// is unmet; the best-suited free colonist takes one. Engineering values: Wrysk tunes them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StationKnobs {
+    /// **The hunter's rack's "keep this much meat" dial** a new rack starts with, in world days
+    /// (`DayClock::day_s`) of meat per standing colonist (the landing's own per-colonist day,
+    /// `cubarium_voxel_colony::provisions_per_colonist`). Its post is open while the stores hold
+    /// less meat than this. 1 (his "about a day of food per colonist").
+    pub rack_keep_days: f64,
+    /// Posts each upgrade level of a station adds. 1: a level-1 rack has one post.
+    pub posts_per_level: u32,
+    /// Timber cells a rack blueprint stacks on its floor face (its stand-in block, built by the
+    /// Build job like any wall cell). 1.
+    pub rack_cells: u32,
+}
+
+impl Default for StationKnobs {
+    fn default() -> StationKnobs {
+        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1 }
+    }
 }
 
 /// **The landing** (LANDING-PROVISIONS; Wrysk, 2026-10-22: "shouldnt colonists land with enough
@@ -230,6 +257,7 @@ impl Default for SettlementConfig {
             wood_meat: WoodMeatConfig::default(),
             orders: OrderKnobs::default(),
             landing: LandingKnobs::default(),
+            stations: StationKnobs::default(),
         }
     }
 }
