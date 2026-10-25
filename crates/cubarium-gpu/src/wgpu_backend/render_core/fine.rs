@@ -21,11 +21,21 @@
 //! widened where the bones pull apart, for an instance that brings its own skinning rows
 //! ([`FinePlace::Posed`], rows from [`FinePass::set_poses`]); without rows it draws at rest.
 //!
+//! **LIVE** (FINE-RIG Arm LIVE, [`super::fine_live`], [`crate::fine_live`]): with a rig set
+//! ([`FineScene::live`]) and the pass's style LIVE ([`FinePass::set_style`]), the rig's
+//! instances (the model the rig stands for, followed or posed) draw the posed mesh voxelised
+//! afresh each frame instead of SKIN's bending voxels, at the same levels, poses, figure
+//! records and laps. A switch of style cross-fades each instance through the two layers over
+//! the levels' fade ([`crate::fine::StyleFade`]), as a change of level does.
+//!
 //! **Indexed quads** (FINE-SKIN-APP): each face is drawn from four vertices through a shared
 //! index buffer (two triangles, the same corners as six unindexed vertices), so the GPU's vertex
 //! reuse skins a face's voxel about four times instead of six; [`FinePass::set_indexed`] off
 //! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 
@@ -35,8 +45,9 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use super::camera::transform;
 use super::life;
-use crate::fine::{LodBook, LodLook, LodState, Model, ideal_level};
+use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, StyleFade, ideal_level};
 use crate::figures;
+use crate::frig::Rig;
 
 const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
 
@@ -86,6 +97,18 @@ pub struct FineScene {
     pub look: LodLook,
     /// Every instance at this level (no pick, no fade): a study arm, e.g. the world's voxel.
     pub level: Option<u8>,
+    /// FINE-RIG Arm LIVE's rig, when one can draw LIVE ([`FinePass::set_style`]).
+    pub live: Option<FineLive>,
+}
+
+/// **FINE-RIG Arm LIVE's source**: the rig model `model` (SKIN's chain of it, whose levels and
+/// level pick LIVE shares) is made from, its rest metres over `unit_m` (the world voxel). Its
+/// followed or posed instances draw LIVE while the pass's style says so.
+#[derive(Clone, Debug)]
+pub struct FineLive {
+    pub model: usize,
+    pub rig: Arc<Rig>,
+    pub unit_m: f32,
 }
 
 /// What the last frame drew.
@@ -104,8 +127,11 @@ pub struct FineStats {
     pub dropped: u32,
     /// The device bytes of every model's faces, skin and palette.
     pub model_bytes: u64,
-    /// Bone rows this frame uploaded (48 B each).
+    /// Bone rows this frame uploaded (48 B each), one pose an instance whichever style draws it.
     pub bones: u32,
+    /// Instances drawn LIVE (in some layer), and those mid-fade between styles (in `fading`).
+    pub live: u32,
+    pub style_fading: u32,
 }
 
 const ENTRY_BYTES: u64 = 7 * 16;
@@ -168,12 +194,14 @@ pub(super) struct FineFrame {
     hidden: Vec<bool>,
     has_b: bool,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
+    /// The LIVE instances' faces this frame, their figure records among `figs`.
+    live: Option<super::fine_live::LiveFrame>,
 }
 
 impl FineFrame {
     /// Whether anything draws.
     pub(super) fn draws_any(&self) -> bool {
-        !self.draws.is_empty()
+        !self.draws.is_empty() || self.live.as_ref().is_some_and(|l| l.any)
     }
     /// Whether any instance draws into layer B (a change of level fading).
     pub(super) fn has_b(&self) -> bool {
@@ -198,6 +226,9 @@ impl FineFrame {
         images: &wgpu::BindGroup,
         before: u32,
     ) {
+        if let Some(live) = &self.live {
+            live.draw(pass, b, world, cam, images, before);
+        }
         if !self.draws.iter().any(|d| d.b == b) {
             return;
         }
@@ -245,6 +276,11 @@ pub(super) struct FinePass {
     now: f64,
     debug_levels: bool,
     pub(super) stats: FineStats,
+    /// FINE-RIG Arm LIVE, built the first frame a LIVE instance draws and kept while the pass
+    /// lives; the style asked for, and each instance's style over time.
+    live: Option<super::fine_live::LivePass>,
+    style: FineStyle,
+    styles: HashMap<u64, StyleFade>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -379,6 +415,9 @@ impl FinePass {
             now: 0.0,
             debug_levels: false,
             stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
+            live: None,
+            style: FineStyle::Skin,
+            styles: HashMap::new(),
         })
     }
 
@@ -408,15 +447,33 @@ impl FinePass {
         self.poses = rows;
     }
 
+    /// How the rig's instances draw ([`FineScene::live`]; without a rig, nothing changes):
+    /// each instance in view cross-fades to it over the levels' fade.
+    pub(super) fn set_style(&mut self, style: FineStyle) {
+        self.style = style;
+    }
+
+    /// FINE-RIG Arm LIVE's last frame (its jobs, room and GPU times), once it is built.
+    pub(super) fn live_stats(&self) -> Option<super::fine_live::LiveStats> {
+        self.live.as_ref().map(|l| l.stats())
+    }
+
+    /// FINE-RIG Arm LIVE: the device's counts of its last frame (waits).
+    pub(super) fn live_counts(&self, gpu: &Gpu) -> Result<Option<super::fine_live::LiveCounts>> {
+        self.live.as_ref().map(|l| l.counts(gpu)).transpose()
+    }
+
     /// The device bytes of the pass's own buffers: the models' (faces, skin, palette), the
     /// entries and the bone rows.
     pub(super) fn buffer_bytes(&self) -> u64 {
         self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+            + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
-    /// Forget every instance's level (the next frame picks afresh, with no fades).
+    /// Forget every instance's level and style (the next frame picks afresh, with no fades).
     pub(super) fn forget_levels(&mut self) {
         self.book.clear();
+        self.styles.clear();
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
@@ -435,6 +492,18 @@ impl FinePass {
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
+        // FINE-RIG Arm LIVE: built the first frame it is asked for (the style, or a switch still
+        // fading from it), kept while the pass lives.
+        let live_model = self.scene.live.as_ref().map(|l| l.model);
+        if self.live.is_none()
+            && let Some(src) = &self.scene.live
+            && (self.style == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
+        {
+            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
+        }
+        let mut live_batch = self.live.as_ref().map(|l| l.batch());
+        let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
+        let mut live_rows_only = 0u32;
         for inst in &self.scene.instances {
             let Some(model) = self.scene.models.get(inst.model) else { continue };
             let gpu_model = &self.models[inst.model];
@@ -485,10 +554,15 @@ impl FinePass {
                 stats.dropped += 1;
                 continue;
             }
-            // The level, from the voxel the instance's anchor sees.
+            // The rig's instances have a style (SKIN or LIVE) and switch it by a fade.
+            let rig_instance = live_model == Some(inst.model) && matches!(inst.place, FinePlace::Figure { .. } | FinePlace::Posed { .. });
+            let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(self.style)));
+            let style_fading = style.is_some_and(|s| s.fading(now, &look));
+            // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
             let (a, b) = match self.scene.level {
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
+                None if style_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
                 None => {
                     let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
                     s.draw(now, &look)
@@ -501,21 +575,55 @@ impl FinePass {
             let base_x = pos[0] - wf * (pos[0] / wf).floor();
             let shift0 = base_x - pos[0];
             let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
-            let in_laps: Vec<(f32, f32)> = laps.iter()
-                .map(|&(x, z)| (shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
-                .filter(|&(dx, dz)| {
+            // (lap index, shift x, shift z) of the laps in view.
+            let in_laps: Vec<(usize, f32, f32)> = laps.iter().enumerate()
+                .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
+                .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
                     super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }).collect();
             if in_laps.is_empty() {
+                // Out of sight it takes the style asked for at once.
+                if let Some(mut s) = style {
+                    s.snap(self.style);
+                    self.styles.insert(inst.key, s);
+                }
                 continue;
             }
+            if let Some(s) = &mut style {
+                s.update(self.style, b.is_some(), now, &look);
+                self.styles.insert(inst.key, *s);
+            }
+            // Each layer's level and style: a switch draws the style it leaves into layer A and
+            // the one it reaches into B, at the held level; else a change of level, in the style
+            // shown. A LIVE layer needs the arm (built above whenever one can be asked for).
+            let (style_a, style_b) = style.map_or((FineStyle::Skin, None), |s| s.draw(now, &look));
+            let mut layers: Vec<(u8, bool, FineStyle)> = vec![(a, false, style_a)];
+            let weight_b = match (style_b, b) {
+                (Some((sb, w)), _) => {
+                    layers.push((a, true, sb));
+                    w
+                }
+                (None, Some((lb, w))) => {
+                    layers.push((lb, true, style_a));
+                    w
+                }
+                (None, None) => 0.0,
+            };
+            if live_batch.is_none() {
+                for l in &mut layers {
+                    l.2 = FineStyle::Skin;
+                }
+            }
+            let drawn_skin = layers.iter().any(|l| l.2 == FineStyle::Skin);
+            let drawn_live = layers.iter().any(|l| l.2 == FineStyle::Live);
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
-            stats.per_level[(b.map_or(a, |b| b.0) as usize).min(7)] += 1;
-            stats.fading += u32::from(b.is_some());
+            stats.per_level[(layers.last().map_or(a, |l| l.0) as usize).min(7)] += 1;
+            stats.fading += u32::from(layers.len() > 1);
+            stats.style_fading += u32::from(style_b.is_some());
+            stats.live += u32::from(drawn_live);
             let local = figs.len() as i32;
-            let weight_b = b.map_or(0.0, |b| b.1);
             figs.push([
                 0f32.to_bits(),
                 0f32.to_bits(),
@@ -531,6 +639,7 @@ impl FinePass {
                 0,
             ]);
             let bone_base = match bone_span {
+                _ if !drawn_skin => -1,
                 Some((first, n)) if posed.is_none() && model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
                     let (first, n) = (first as usize, n as usize);
                     match frame.bones.get(first..first + n) {
@@ -556,9 +665,27 @@ impl FinePass {
                     _ => -1,
                 },
             };
+            // LIVE: the pose's rows (its rest without), one job a LIVE layer over the laps in view.
+            if drawn_live
+                && let (Some(batch), Some(lp)) = (live_batch.as_mut(), self.live.as_ref())
+            {
+                let pose = posed.and_then(|(first, n)| self.poses.get(first as usize..(first + n) as usize));
+                if let Some(first) = batch.rows(pose.unwrap_or(&[]), lp.rig.bones.len()) {
+                    if pose.is_some() && bone_base < 0 {
+                        live_rows_only += lp.rig.bones.len() as u32;
+                    }
+                    let mask = in_laps.iter().filter(|l| l.0 < 31).fold(0u32, |m, l| m | 1 << l.0);
+                    let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
+                    for &(level, layer_b, st) in &layers {
+                        if st == FineStyle::Live {
+                            lp.job(batch, first, &place, model.levels[level as usize].size, layer_b, mask, local as u32);
+                        }
+                    }
+                }
+            }
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
-            for (dx, dz) in in_laps {
-                for (level, layer_b) in [(a, false)].into_iter().chain(b.map(|b| (b.0, true))) {
+            for (_, dx, dz) in in_laps {
+                for &(level, layer_b, _) in layers.iter().filter(|l| l.2 == FineStyle::Skin) {
                     let lv = &model.levels[level as usize];
                     keyed.push((
                         (inst.model, level, layer_b),
@@ -603,10 +730,14 @@ impl FinePass {
             (5, self.skin.as_entire_binding()),
         ]);
         stats.entries = entries.len() as u32;
-        stats.bones = bones.len() as u32;
+        stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-        let has_b = draws.iter().any(|d| d.b);
+        let live = match (self.live.as_mut(), live_batch) {
+            (Some(lp), Some(batch)) => Some(lp.finish(gpu, batch, lap_shifts)?),
+            _ => None,
+        };
+        let has_b = draws.iter().any(|d| d.b) || live.as_ref().is_some_and(|l| l.has_b);
         self.stats = stats;
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
@@ -622,7 +753,7 @@ impl FinePass {
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, plant_cells })
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, plant_cells, live })
     }
 }
 

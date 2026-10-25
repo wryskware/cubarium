@@ -310,6 +310,7 @@ custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
 size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../FineField/Row/FineModels")
+focus_neighbor_bottom = NodePath("../../../FineDrawField/Row/FineDraw")
 script = ExtResource("5_slider")
 stops = PackedStringArray("Normal", "Fine")
 index = 0
@@ -328,4 +329,48 @@ layout_mode = 2
 size_flags_horizontal = 0
 theme_type_variation = &"SmallTextLabel"
 text = "How big a fine model's voxels are, the same at any resolution. Normal: 4 pixels at 1080p. Fine: 2, and more work for the GPU."
+autowrap_mode = 3
+
+[node name="FineDrawField" type="VBoxContainer" parent="Margin/Stack/Form"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/FineDrawField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 24
+
+[node name="Label" type="Label" parent="Margin/Stack/Form/FineDrawField/Row"]
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Animal style"
+vertical_alignment = 1
+uppercase = true
+
+[node name="FineDraw" type="Control" parent="Margin/Stack/Form/FineDrawField/Row"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 2
+size_flags_vertical = 4
+focus_neighbor_top = NodePath("../../../FineDetailField/Row/FineDetail")
+script = ExtResource("5_slider")
+stops = PackedStringArray("Skin", "Live")
+index = 0
+
+[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/FineDrawField"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 224
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 0
+theme_override_constants/margin_bottom = 0
+
+[node name="FineDrawNote" type="Label" parent="Margin/Stack/Form/FineDrawField/Note"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SmallTextLabel"
+text = "How a fine model with a skeleton moves. Skin: its voxels bend with the bones. Live: its mesh is turned into upright voxels every frame, and more work for the GPU."
 autowrap_mode = 3

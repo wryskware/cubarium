@@ -446,7 +446,7 @@ impl BuiltConfig {
 ///                   # with the frame's height (8 or 4 at 4K)
 /// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
 /// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
-/// animal_draw = "skin"  # skin (bending voxels); live is not in the app yet
+/// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

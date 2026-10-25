@@ -639,6 +639,19 @@ impl WorldRenderer {
         self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_detail().name()))
     }
 
+    /// How rigged fine animals draw, "skin" (bending voxels) or "live" (the posed mesh
+    /// voxelised each frame); the Settings choice. Anything else is ignored.
+    #[func]
+    fn set_fine_animal_draw(&self, draw: GString) {
+        let Some(d) = cubarium::voxel::FineAnimalDraw::from_name(&draw.to_string()) else { return };
+        if let Some(h) = &self.hosted { h.set_fine_animal_draw(d); }
+    }
+
+    #[func]
+    fn fine_animal_draw(&self) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_animal_draw().name()))
+    }
+
     /// The animals' live settings: `models` (false: stamped animals, which they do not
     /// apply to), `movement` and `subpixel` asked for, `drawn_movement` and `drawn_subpixel`
     /// those the newest frame was drawn with (absent before one), and `env_movement`,

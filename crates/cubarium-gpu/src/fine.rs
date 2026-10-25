@@ -513,6 +513,81 @@ impl LodBook {
     pub fn clear(&mut self) {
         self.states.clear();
     }
+
+    /// The instance `key`'s state as it stands (not stepped).
+    pub fn get(&self, key: u64) -> Option<LodState> {
+        self.states.get(&key).copied()
+    }
+}
+
+// --- the rigged animals' drawing style ------------------------------------------------------
+
+/// How a rigged fine animal is drawn (FINE-RIG, Wrysk 2026-10-24: both kept, switchable):
+/// Arm SKIN's bending voxels (its level chain moved by the bones) or Arm LIVE's posed mesh
+/// voxelised afresh each frame ([`crate::fine_live`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FineStyle {
+    #[default]
+    Skin,
+    Live,
+}
+
+/// **One instance's style over time**, so a switch never pops: the style it shows and, while
+/// a switch cross-fades (over the levels' `fade_s`, on the frame clock, through the figure
+/// layers as a change of level does), the one it leaves. A switch waits for a level fade in
+/// progress to end, and while it fades the level holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StyleFade {
+    shown: FineStyle,
+    from: Option<FineStyle>,
+    since: f64,
+}
+
+impl StyleFade {
+    /// First sight: drawn in `style` at once.
+    pub fn new(style: FineStyle) -> StyleFade {
+        StyleFade { shown: style, from: None, since: f64::NEG_INFINITY }
+    }
+
+    /// The style it shows (the one a switch is heading to).
+    pub fn shown(&self) -> FineStyle {
+        self.shown
+    }
+
+    /// Whether a switch is still fading at `now`.
+    pub fn fading(&self, now: f64, look: &LodLook) -> bool {
+        self.from.is_some() && now >= self.since && now - self.since < f64::from(look.fade_s)
+    }
+
+    /// Move toward `want` at `now`: a switch starts only when none is fading and the instance's
+    /// level is not fading (`level_fading`).
+    pub fn update(&mut self, want: FineStyle, level_fading: bool, now: f64, look: &LodLook) {
+        if self.from.is_some() && !self.fading(now, look) {
+            self.from = None;
+        }
+        if self.from.is_none() && !level_fading && want != self.shown {
+            self.from = Some(self.shown);
+            self.shown = want;
+            self.since = now;
+            if look.fade_s <= 0.0 {
+                self.from = None;
+            }
+        }
+    }
+
+    /// Drawn in `style` at once (an instance nobody sees).
+    pub fn snap(&mut self, style: FineStyle) {
+        *self = StyleFade::new(style);
+    }
+
+    /// What to draw at `now`: the style leaving (or the only one) and, while a switch fades, the
+    /// style arriving with its weight (0 -> 1, the figure layers' mix as for a change of level).
+    pub fn draw(&self, now: f64, look: &LodLook) -> (FineStyle, Option<(FineStyle, f32)>) {
+        match self.from {
+            Some(from) if self.fading(now, look) => (from, Some((self.shown, ease((now - self.since) / f64::from(look.fade_s.max(1e-6)))))),
+            _ => (self.shown, None),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -763,5 +838,39 @@ mod tests {
         assert_eq!(far.level(), 3);
         far.update(-5.0, 4, 1.0, &l);
         assert_eq!(far.level(), 0);
+    }
+
+    #[test]
+    fn a_style_switch_waits_for_a_level_fade_then_cross_fades_without_a_jump() {
+        let l = LodLook { target_px: 2.0, hysteresis: 0.25, fade_s: 0.5 };
+        let mut s = StyleFade::new(FineStyle::Skin);
+        // Asked while the level fades: nothing starts.
+        s.update(FineStyle::Live, true, 1.0, &l);
+        assert_eq!(s.draw(1.0, &l), (FineStyle::Skin, None));
+        // Then it starts at weight 0, rises, and lands on the new style alone.
+        s.update(FineStyle::Live, false, 2.0, &l);
+        let mut last = -1.0;
+        for i in 0..=10 {
+            let t = 2.0 + 0.05 * f64::from(i);
+            s.update(FineStyle::Live, false, t, &l);
+            match s.draw(t, &l) {
+                (FineStyle::Skin, Some((FineStyle::Live, w))) => {
+                    assert!(w >= last && (0.0..=1.0).contains(&w), "t {t}: weight {w} after {last}");
+                    if i == 0 {
+                        assert_eq!(w, 0.0, "a switch starts from the old style alone");
+                    }
+                    last = w;
+                }
+                other => assert!(t >= 2.5 && other == (FineStyle::Live, None), "t {t}: {other:?}"),
+            }
+        }
+        assert_eq!(s.draw(2.6, &l), (FineStyle::Live, None));
+        // Asked back mid-fade: the fade runs out first, then fades back.
+        let mut s = StyleFade::new(FineStyle::Skin);
+        s.update(FineStyle::Live, false, 0.0, &l);
+        s.update(FineStyle::Skin, false, 0.2, &l);
+        assert_eq!(s.draw(0.2, &l).1.map(|b| b.0), Some(FineStyle::Live));
+        s.update(FineStyle::Skin, false, 0.6, &l);
+        assert_eq!(s.draw(0.6, &l), (FineStyle::Live, Some((FineStyle::Skin, 0.0))));
     }
 }

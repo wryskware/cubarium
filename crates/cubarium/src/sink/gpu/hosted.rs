@@ -841,6 +841,8 @@ struct Controls {
     fine: Option<bool>,
     /// The fine models' detail a viewer picked ([`Hosted::set_fine_detail`]).
     fine_detail: Option<crate::voxel::FineDetail>,
+    /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
+    fine_draw: Option<crate::voxel::FineAnimalDraw>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -907,7 +909,7 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail))>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw))>,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -1199,6 +1201,9 @@ impl Shared {
         }
         if let Some(detail) = self.controls.lock().ok().and_then(|c| c.fine_detail) {
             sink.set_fine_detail(detail);
+        }
+        if let Some(draw) = self.controls.lock().ok().and_then(|c| c.fine_draw) {
+            sink.set_fine_animal_draw(draw);
         }
         if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
             sink.set_particles(level.config(&self.cfg.particles));
@@ -1626,7 +1631,7 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
-        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail));
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw));
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
         let fine_fading = st.sink.fine_animating();
@@ -1953,7 +1958,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None }),
+            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -2358,6 +2363,17 @@ impl Hosted {
     pub fn fine_detail(&self) -> crate::voxel::FineDetail {
         self.shared.controls.lock().ok().and_then(|c| c.fine_detail)
             .unwrap_or(self.shared.cfg.render.fine.detail)
+    }
+
+    /// The Settings page's animal style ("skin" or "live": how rigged fine animals draw) over
+    /// the config's, in this and subsequent worlds; a switch cross-fades each animal in view.
+    pub fn set_fine_animal_draw(&self, draw: crate::voxel::FineAnimalDraw) {
+        if let Ok(mut c) = self.shared.controls.lock() { c.fine_draw = Some(draw); }
+    }
+
+    pub fn fine_animal_draw(&self) -> crate::voxel::FineAnimalDraw {
+        self.shared.controls.lock().ok().and_then(|c| c.fine_draw)
+            .unwrap_or(self.shared.cfg.render.fine.animal_draw)
     }
 
     /// Draw animal `id` highlighted, or none.

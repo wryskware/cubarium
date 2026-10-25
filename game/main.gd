@@ -137,6 +137,8 @@ func _ready() -> void:
 		world_view.set_fine_enabled(settings.get_value("view", "fine", false))
 	if settings.has_section_key("view", "fine_detail"):
 		world_view.set_fine_detail(settings.get_value("view", "fine_detail", "normal"))
+	if settings.has_section_key("view", "fine_animal_draw"):
+		world_view.set_fine_animal_draw(settings.get_value("view", "fine_animal_draw", "skin"))
 	# FX-SETTING: the Settings tab's particle level, once a viewer has picked one, over the
 	# config's [particles]; never picked, the config's stand.
 	if settings.has_section_key("view", "particles") and world_view.has_method("set_particle_level"):
@@ -261,6 +263,7 @@ func _build_ui() -> void:
 	settings_page.particles_changed.connect(_on_particles_changed)
 	settings_page.fine_changed.connect(_on_fine_changed)
 	settings_page.fine_detail_changed.connect(_on_fine_detail_changed)
+	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -749,6 +752,18 @@ func _on_fine_detail_changed(detail: String) -> void:
 	settings.set_value("view", "fine_detail", detail)
 	settings.save(settings_path)
 	world_view.set_fine_detail(detail)
+
+
+## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,
+## else the renderer config.
+func current_fine_animal_draw() -> String:
+	return settings.get_value("view", "fine_animal_draw", world_view.fine_animal_draw())
+
+
+func _on_fine_draw_changed(draw: String) -> void:
+	settings.set_value("view", "fine_animal_draw", draw)
+	settings.save(settings_path)
+	world_view.set_fine_animal_draw(draw)
 
 
 ## The particle level in force: the viewer's stored one, else what the renderer's config
