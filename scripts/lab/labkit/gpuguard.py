@@ -36,6 +36,7 @@ running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart
 free-VRAM watchdog that kills its unit below 1.5 GiB.
 """
 
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ import shlex
 import shutil
 import subprocess
 
-from .core import gpu_lane, validate_gpu
+from .core import Task, gpu_lane, validate_gpu
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
@@ -590,6 +591,72 @@ SCAN_KEY = "gpu-logscan"
 SCAN_CHUNK = 4 << 20
 
 
+IDLE_KEY = "gpu-idle-exclusive"
+IDLE_SAMPLE_S = 30
+IDLE_WINDOW_S = 10 * 60
+
+
+def idle_exclusive_reason(store, host, lane, now):
+    """A fresh diagnostic for the same running attempt, never an admission policy."""
+    for key, sample in store.kv_get(IDLE_KEY, {}).items():
+        if sample["host"] != host or sample["lane"] != lane or now - sample["at"] > IDLE_SAMPLE_S * 2:
+            continue
+        job, name = key.split("/", 1)
+        row = store.one("SELECT state, started, spec FROM tasks WHERE job=? AND name=?", job, name)
+        if row and row["state"] == "running" and row["started"] == sample["started"] \
+                and not json.loads(row["spec"]).get("gpu_share"):
+            return f"waiting behind exclusive {key} (GPU {sample['sm']:.0f}% for 10 min)"
+    return None
+
+
+def process_members(root, proc=Path("/proc")):
+    """Child session plus descendants, including a renderer orphaned into that session."""
+    children, members = {}, {root}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            fields = stat[stat.rindex(")") + 2:].split()
+            parent, session = int(fields[1]), int(fields[3])
+        except (OSError, ValueError, IndexError):
+            continue
+        pid = int(entry.name)
+        children.setdefault(parent, []).append(pid)
+        if session == root:
+            members.add(pid)
+    stack = list(members)
+    while stack:
+        for pid in children.get(stack.pop(), ()):
+            if pid not in members:
+                members.add(pid)
+                stack.append(pid)
+    return members
+
+
+def pmon_sm(text, members):
+    """Sum only the holder's process SM readings; missing/unsupported samples are unknown."""
+    total, seen = 0.0, False
+    for line in text.splitlines():
+        columns = line.split()
+        if not columns or columns[0].startswith("#"):
+            continue
+        if len(columns) < 4 or not columns[0].isdigit():
+            raise ValueError("invalid pmon row")
+        seen = True
+        if columns[1] == "-":  # valid empty device row
+            continue
+        pid = int(columns[1])
+        if pid in members:
+            value = float(columns[3])
+            if not 0 <= value <= 100:
+                raise ValueError("invalid process SM reading")
+            total += value
+    if not seen:
+        raise ValueError("no pmon samples")
+    return min(100.0, total)
+
+
 class GpuGuard:
     """Watches for GPU faults and holds a faulted host's GPU lane (labkit/daemon.py calls it)."""
 
@@ -602,6 +669,86 @@ class GpuGuard:
         self.last_vram = None
         self.remote_kernels = {}
         self.remote_sources = {}
+        self.idle_samples = {}
+        self.last_idle = None
+
+    def idle_reason(self, task, host):
+        return idle_exclusive_reason(self.d.store, host.name, gpu_lane(task.gpu), self.d.clock())
+
+    def sample_sm(self, row, lane):
+        root = int(json.loads((Path(self.d.lab_dir(row)) / "pid.json").read_text())["child"])
+        members = process_members(root)
+        if not Path(f"/proc/{root}").exists():
+            raise ValueError("task process no longer exists")
+        done = subprocess.run(["nvidia-smi", "pmon", "-i", "1" if lane == "5080" else "0",
+                               "-s", "u", "-c", "1"], capture_output=True, text=True, timeout=3)
+        if done.returncode:
+            raise ValueError(done.stderr.strip() or "pmon failed")
+        return pmon_sm(done.stdout, members)
+
+    def idle_tick(self):
+        """Observe exclusive holders with ready GPU waiters, without changing their contracts."""
+        now = self.d.clock()
+        if self.last_idle is not None and now - self.last_idle < IDLE_SAMPLE_S:
+            return
+        self.last_idle = now
+        rows = self.d.store.q("SELECT t.*, j.spec AS js FROM tasks t JOIN jobs j ON t.job=j.id "
+                              "WHERE t.state IN ('running','pending') AND j.state='running'")
+        states = {(r["job"], r["name"]): r["state"] for r in self.d.store.q("SELECT job, name, state FROM tasks")}
+        waiters = []
+        for row in rows:
+            task = Task.from_dict(json.loads(row["spec"]))
+            if row["state"] == "pending" and task.gpu and not json.loads(row["js"]).get("paused") \
+                    and all(states.get((row["job"], dep)) == "done" for dep in task.deps):
+                waiters.append((row, task))
+        active, reports = set(), {}
+        from .hosts import could_ever_fit
+        from .preempt import frozen_info
+        for row in rows:
+            task = Task.from_dict(json.loads(row["spec"]))
+            host = self.d.host(row["host"])
+            if row["state"] != "running" or not task.gpu or task.gpu_share \
+                    or not host or host.kind != "local" or frozen_info(row):
+                continue
+            lane = gpu_lane(task.gpu)
+            waiting = False
+            for waiter, other in waiters:
+                if gpu_lane(other.gpu) != lane or not could_ever_fit(other, host):
+                    continue
+                previous = other.meta.get("timing_for") or other.meta.get("prebuild")
+                if previous:
+                    built = self.d.store.one("SELECT host FROM tasks WHERE job=? AND name=?", waiter["job"], previous)
+                    if not built or built["host"] != host.name:
+                        continue
+                waiting = True
+                break
+            if not waiting:
+                continue
+            key = (row["job"], row["name"], row["started"])
+            active.add(key)
+            samples = self.idle_samples.setdefault(key, deque())
+            try:
+                sm = self.sample_sm(row, lane)
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+                samples.clear()  # unknown is never counted as idle
+                continue
+            if samples and now - samples[-1][0] > IDLE_SAMPLE_S * 2:
+                samples.clear()
+            samples.append((now, sm))
+            while len(samples) > 1 and samples[1][0] <= now - IDLE_WINDOW_S:
+                samples.popleft()
+            if now - samples[0][0] < IDLE_WINDOW_S:
+                continue
+            # Weight by covered wall time rather than the number of daemon ticks.
+            points = list(samples)
+            average = sum(max(0, b[0] - max(a[0], now - IDLE_WINDOW_S)) * a[1]
+                          for a, b in zip(points, points[1:])) / IDLE_WINDOW_S
+            if average < 10:
+                reports[f"{row['job']}/{row['name']}"] = dict(host=host.name, lane=lane,
+                    started=row["started"], at=now, sm=average)
+        self.idle_samples = {key: value for key, value in self.idle_samples.items() if key in active}
+        if reports != self.d.store.kv_get(IDLE_KEY, {}):
+            self.d.store.kv_set(IDLE_KEY, reports)
 
     def remote_tick(self):
         for host in self.d.hosts():
@@ -695,7 +842,7 @@ class GpuGuard:
         if task.gpu_share:
             from .hosts import gpu_waiting
             if gpu_waiting(task, host, usage):
-                return f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
+                return self.idle_reason(task, host) or f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
             # Reserve full declared peaks, including tasks not yet allocating VRAM. Comparing
             # against live free space is deliberately conservative when peers already allocate.
             budget += sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
@@ -756,6 +903,7 @@ class GpuGuard:
                 self.d.events.emit("gpu-watch", source=state["source"])
         self.watchdog()
         self.scan_logs()
+        self.idle_tick()
 
     def launched(self, job_id, name, spec, out):
         """A local GPU task just started: scan its logs from here (taskwrap appends across attempts)."""
