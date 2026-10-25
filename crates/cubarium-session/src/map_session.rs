@@ -871,3 +871,7 @@ impl Loop {
 #[cfg(test)]
 #[path = "map_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "map_fill_verdict_tests.rs"]
+mod fill_verdict_tests;
