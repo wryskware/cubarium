@@ -602,6 +602,7 @@ impl WorldRenderer {
             d.set("handoff_cpu_frames", hs.cpu_frames as i64);
             d.set("handoff_full", hs.full as i64);
             d.set("handoff_generations", hs.generations as i64);
+            d.set("handoff_checked", hs.checked as i64);
         }
         d
     }
