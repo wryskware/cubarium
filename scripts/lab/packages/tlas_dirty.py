@@ -81,7 +81,7 @@ def prebuild(source, out, tip):
                 '--commit', commits[arm], '--slots', f'/build/labd/tlas-dirty-2026-10-25-{arm}',
                 '--slot-count', '1', '--seed', source / 'target', '--out', artifacts]
         for name in EXAMPLES:
-            args += ['--artifact', f'{name}=target/release/examples/{name}']
+            args += ['--artifact', f'{name}=release/examples/{name}']
         args += ['--', 'python3', Path(__file__).resolve(), 'worker', source, out, tip, arm]
         # This detached prebuild may span two bounded Cargo commands plus snapshot setup.
         run(args, seconds=1200)
