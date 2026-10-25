@@ -285,6 +285,7 @@ fn main() -> Result<()> {
     let mut core = {
         let cells = sink.cells();
         let (gpu, renderer) = sink.renderer_parts();
+        #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
         let mut core = RenderCore::new(gpu, renderer)?;
         #[cfg(feature = "rtx")]
         if gpu.ray_queries() && (std::env::var_os("RC_LOD_RTX").is_some() || mode == "terrarium") {
