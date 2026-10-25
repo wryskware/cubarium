@@ -435,6 +435,7 @@ mod cull;
 pub struct MeshCore {
     /// CPU bounds and draw buffers, reused until the next frame.
     cull: cull::Cull,
+    last_cull_ms: f64,
     world: [u32; 3],
     solid: Solid,
     slots: Vec<Slot>,
@@ -1507,6 +1508,7 @@ impl MeshCore {
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
         let mut core = Self {
             cull: cull::Cull::default(),
+            last_cull_ms: 0.0,
             world,
             solid,
             slots: vec![Slot::default(); n],
@@ -1955,6 +1957,11 @@ impl MeshCore {
         }
     }
 
+    /// CPU time spent constructing the last frame's mesh draw list, excluding upload.
+    pub fn last_cull_ms(&self) -> f64 {
+        self.last_cull_ms
+    }
+
     /// FAR-512: count the shade and extra passes' work from the next frame (a debug switch;
     /// [`MeshCore::work_counts`] reads them).
     pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
@@ -2128,6 +2135,7 @@ impl MeshCore {
         let t = Instant::now();
         self.draws(view, top, glyphs.is_some());
         let cull_ms = ms(t);
+        self.last_cull_ms = cull_ms;
         let Draws { args, quads, .. } = &self.cull.out;
         if args.len() as u64 > self.indirect_cap {
             self.indirect_cap = (args.len() as u64).next_power_of_two();
