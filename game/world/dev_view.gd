@@ -89,7 +89,10 @@ func _process(delta: float) -> void:
 				_mark = clock
 				state = "settle"
 		"settle":
-			if clock - _mark >= SETTLE_S:
+			# A candidate is a still world: its stills wait for its final lighting too, so two
+			# runs (or two frame paths) draw the same picture (FRAME-HANDOFF's comparisons).
+			var lit: bool = view.settled or not opts.has("candidate") or clock - _mark >= 120.0
+			if clock - _mark >= SETTLE_S and lit:
 				_stills()
 		"panning":
 			if clock - _mark >= 1.5:
