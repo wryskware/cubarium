@@ -360,7 +360,10 @@ fn an_unsensed_quarry_is_weighed_as_an_unhurt_adult() {
 // Can a colonist hunt this: one rule for the rack and the summon readiness.
 
 /// The spec, written out: not a colonist, not a flyer, body ≥ share × the colonist's adult body;
-/// readiness additionally drops a lineage that hunts colonists.
+/// readiness additionally drops a lineage that hunts colonists, and (READY-ODDS) a body a
+/// newcomer would refuse alone. In the test below every body the first two terms keep is one a
+/// newcomer takes (asserted), so that last term never decides there: it has its own
+/// hand-worked tests in `summon_ready_odds_indep.rs`.
 fn spec(config: &FaunaConfig, a: &Animal, readiness: bool) -> bool {
     let Some(f) = a.founder else { return false };
     let least = config.settlement.landing.ready.prey_min_body_share * config.founder(Founder::Colonist).core.body_max;
@@ -371,15 +374,20 @@ fn spec(config: &FaunaConfig, a: &Animal, readiness: bool) -> bool {
 
 /// **`can_hunt` and readiness's `huntable` follow the stated rule for every lineage**, at a body
 /// exactly at the share's least (taken) and just under it (not), with a second predation
-/// relation (the grazer made a hunter of colonists, the hound not). Catches: a size test off by
-/// its boundary, a flyer let through, readiness's set changing for a lineage that does not hunt
-/// colonists, or `can_hunt` dropping colonist hunters (that is readiness's alone).
+/// relation (the grazer made a hunter of colonists, the hound not). The hound's strike (the
+/// grazer's, flipped) is 0, so some hunter dropped is one a newcomer would take alone
+/// (asserted): only the predation relation drops it. Catches: a size test off by its boundary, a flyer let through,
+/// readiness's set changing for a lineage that does not hunt colonists, or `can_hunt` dropping
+/// colonist hunters (that is readiness's alone).
 #[test]
 fn can_hunt_and_readiness_huntable_follow_the_rule_for_every_lineage() {
     let k = Knobs { width: 32, power: 0.5, cycle_c: 2.65, cycle_h: 3.0, danger_allow: 0.5, danger_radius_m: 0.0, kin_radius_m: 10.0 };
     for flipped in [false, true] {
         let mut sim = scene(k, |c| {
             c.settlement.landing.ready.prey_min_body_share = 0.1;
+            // A harmless hound strike (the grazer's too, when flipped): the hunter it drops is
+            // dropped by the predation relation, not by the newcomer term.
+            c.founders[HOUND.index()].hunter.as_mut().expect("the hound hunts").strike_power = 0.0;
             if flipped {
                 let h = c.founders[HOUND.index()].hunter.expect("the hound hunts");
                 c.founders[HOUND.index()].hunter.as_mut().unwrap().prey[Founder::Colonist.index()] = false;
@@ -394,12 +402,17 @@ fn can_hunt_and_readiness_huntable_follow_the_rule_for_every_lineage() {
         for &f in Founder::ALL.iter() {
             for b in [least, least * (1.0 - 1e-9), least * 4.0] {
                 let a = Animal { founder: Some(f), body: b, ..template };
+                let takes = colony::quarry::newcomer_takes(&config, &a);
+                if spec(&config, &a, true) {
+                    let o = colony::quarry::newcomer_odds(&config, f, b);
+                    assert!(takes, "fixture: a newcomer takes {f:?} body {b} alone: {o:?}");
+                }
                 assert_eq!(colony::quarry::can_hunt(&config, &a), spec(&config, &a, false), "can_hunt {f:?} body {b} (flipped {flipped})");
                 assert_eq!(colony::readiness::huntable(&config, &a), spec(&config, &a, true), "huntable {f:?} body {b} (flipped {flipped})");
-                seen_hunter_dropped |= spec(&config, &a, false) && !spec(&config, &a, true);
+                seen_hunter_dropped |= spec(&config, &a, false) && !spec(&config, &a, true) && takes;
             }
         }
-        assert!(seen_hunter_dropped, "fixture: some lineage hunts colonists and is big enough");
+        assert!(seen_hunter_dropped, "fixture: some lineage hunts colonists, is big enough, and a newcomer would take it");
     }
 }
 

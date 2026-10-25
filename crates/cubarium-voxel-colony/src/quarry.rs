@@ -7,7 +7,8 @@
 //!
 //! **Can a colonist hunt it** ([`can_hunt`]): not a colonist, not a flyer, and its body at least
 //! `landing.ready.prey_min_body_share` of a colonist's adult body. The hunter's rack ranks its
-//! quarry by it; the summon readiness's `huntable` is it less the lineages that hunt colonists.
+//! quarry by it; the summon readiness's `huntable` is it less the lineages that hunt colonists
+//! and less the bodies a newcomer would refuse alone ([`newcomer_takes`]).
 //!
 //! **The estimate** ([`estimate`]) is the fight the strike machine would resolve, worked as
 //! expectations from the same quantities (`cubarium_voxel_fauna`'s `step/act.rs`, `kick.rs`):
@@ -232,17 +233,45 @@ fn body_from_length(config: &FaunaConfig, f: Founder, length_m: f64) -> f64 {
 /// of the blow, at its condition).
 pub fn colonist_stand(config: &FaunaConfig, body: &Animal) -> Stand {
     let f = body.founder.unwrap_or(Founder::Colonist);
-    let phys = config.founder(f);
-    let cap = phys.core.reserve_of(body.body);
+    let cap = config.founder(f).core.reserve_of(body.body);
     let condition = if cap > 0.0 { body.reserve / cap } else { 0.0 };
+    stand_of(config, f, body.body, 1.0 - body.wound, condition)
+}
+
+/// A body of lineage `f`'s standing at body `body`, room `room` and condition `condition`.
+fn stand_of(config: &FaunaConfig, f: Founder, body: f64, room: f64, condition: f64) -> Stand {
+    let phys = config.founder(f);
     let dodge = cubarium_voxel_fauna::dodge_chance_with(&config.predation, phys.agility, config.predation.awareness_sensed, false, condition);
-    Stand { size: phys.size(body.body), room: 1.0 - body.wound, armour: phys.armour, dodge }
+    Stand { size: phys.size(body), room, armour: phys.armour, dodge }
+}
+
+/// A weapon's repeated blow: its power, and the seconds of its whole strike.
+fn blow_of(w: &Weapon) -> Blow {
+    Blow { damage: w.power, cycle_s: w.windup_s + w.lunge_s + w.recovery_s }
 }
 
 /// A colonist's [`Hunter`]: its standing and its weapon's blow.
 pub fn hunter_of(config: &FaunaConfig, body: &Animal) -> Hunter {
-    let w = weapon_of(config, body);
-    Hunter { stand: colonist_stand(config, body), blow: Blow { damage: w.power, cycle_s: w.windup_s + w.lunge_s + w.recovery_s } }
+    Hunter { stand: colonist_stand(config, body), blow: blow_of(weapon_of(config, body)) }
+}
+
+/// **A newcomer's lone hunt** of a body of lineage `lineage` at body `body`: the estimate for one
+/// colonist just landed (a grown, unhurt adult at full condition, bare hands) against it unhurt,
+/// with no kin counted. The summon readiness asks it of the world's bodies before any colonist
+/// is there to sense them.
+pub fn newcomer_odds(config: &FaunaConfig, lineage: Founder, body: f64) -> Odds {
+    let me = config.founder(Founder::Colonist);
+    let hunter = Hunter { stand: stand_of(config, Founder::Colonist, me.core.body_max, 1.0, 1.0), blow: blow_of(&config.settlement.wood_meat.strike) };
+    let quarry = quarry_of(config, lineage, body, 1.0, Founder::Colonist);
+    estimate(&Fight { party: vec![hunter], quarry, kin: Vec::new(), give_up_s: config.settlement.wood_meat.hunt_give_up_s })
+}
+
+/// **Whether a newcomer would take a lone hunt of body `a`** ([`newcomer_odds`]): its danger
+/// within the offer rule's allowance at normal dots for a colonist of middling temperament (bold
+/// 0: `orders.danger_allow`, `crate::offer::weigh`). False for a body without a lineage.
+pub fn newcomer_takes(config: &FaunaConfig, a: &Animal) -> bool {
+    let orders = &config.settlement.orders;
+    a.founder.is_some_and(|f| newcomer_odds(config, f, a.body).danger <= orders.allowance(orders.danger_allow, orders.normal_dots()))
 }
 
 /// The strike lineage `f` throws at colonists, if it hunts them.
@@ -257,13 +286,13 @@ pub fn strike_at_colonists(config: &FaunaConfig, f: Founder) -> Option<Blow> {
 /// without a kick, its kick-back, and its strikes when its lineage hunts colonists.
 pub fn quarry_of(config: &FaunaConfig, lineage: Founder, body: f64, room: f64, me: Founder) -> Quarry {
     let phys = config.founder(lineage);
-    let dodge = cubarium_voxel_fauna::dodge_chance_with(&config.predation, phys.agility, config.predation.awareness_sensed, false, 1.0);
+    let stand = stand_of(config, lineage, body, room, 1.0);
     let shields = phys.hunker.enabled && config.founder(me).active_hunter().is_some_and(|h| h.hunts(lineage));
     let glance = if shields { phys.hunker.shield_of(body, phys.core.birth_body, 1.0 - room) } else { 0.0 };
     let grown = body >= phys.core.birth_body;
     let counter = if phys.kick.is_none() && grown { phys.counter.map(|c| c.damage) } else { None };
     let kick = phys.kick.filter(|k| k.kick_back).map(|k| Blow { damage: k.damage, cycle_s: k.windup_s + k.recovery_s });
-    Quarry { stand: Stand { size: phys.size(body), room, armour: phys.armour, dodge }, glance, counter, kick, strike: strike_at_colonists(config, lineage) }
+    Quarry { stand, glance, counter, kick, strike: strike_at_colonists(config, lineage) }
 }
 
 /// **Hunt order `kind` weighed for colonist `seat`** (module note): `None` unless it is a hunt of
@@ -404,6 +433,14 @@ mod tests {
                     let o = estimate(&Fight { party: vec![h; n], quarry: q, kin: blows, give_up_s: config.settlement.wood_meat.hunt_give_up_s });
                     println!("  kin {kin} party {n}: hits {} time {:.1} s odds {:.3} risk {:.3} danger {:.3}", o.hits, o.time_s, o.odds, o.risk, o.danger);
                 }
+            }
+        }
+        // What the summon readiness counts: a newcomer's lone hunt of each lineage, adult and at birth.
+        for lineage in Founder::ALL {
+            let core = &config.founder(lineage).core;
+            for (stage, body) in [("adult", core.body_max), ("birth", core.birth_body)] {
+                let o = newcomer_odds(&config, lineage, body);
+                println!("newcomer vs {lineage:?} {stage} body {body:.3}: odds {:.3} risk {:.3} danger {:.3}", o.odds, o.risk, o.danger);
             }
         }
     }
