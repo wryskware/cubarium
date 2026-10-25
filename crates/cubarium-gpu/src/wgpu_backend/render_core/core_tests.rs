@@ -1479,4 +1479,63 @@ mod built;
 
 mod weather_periodic;
 
+
+#[test]
+fn switching_fine_off_draws_no_fine_instances() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let view = CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC);
+    let before = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    let model = Model::build(&ModelSpec { name: "one cube".into(), finest: 1.0,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells([([0, 0, 0], 0, 0)]),
+        vec![Colour { base: [1.0, 0.0, 0.0], emit: None }]).unwrap();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model],
+        instances: vec![FineInstance { key: 1, model: 0,
+            place: FinePlace::Free { pos: [12.0, 5.0, 6.0], heading: 0.0 } }],
+        ..Default::default() })).unwrap();
+    let _ = rig.shot(&mut core, &view, CoreLook::default());
+    assert!(core.fine_stats().unwrap().instances > 0);
+    core.set_fine(&rig.gpu, &rig.r, None).unwrap();
+    let after = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    assert!(core.fine_stats().is_none());
+    assert_eq!(before, after);
+    rig.no_errors();
+}
+
+/// FINE-RIG Arm SKIN: a skinned model posed by its rest rows draws what it draws unposed (its
+/// rest model), and turning one bone changes the picture.
+#[test]
+fn a_skinned_fine_model_at_rest_draws_its_rest_model_and_a_bent_bone_moves_it() {
+    use crate::frig::{IDENTITY, bending_cylinder, rows_of, turn_about_z};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let at = [10.0, 5.0, 6.0];
+    let view = CoreCamera::framing([12.0, 5.5, 6.0], 20.0, 25.0, 35.0, 12.0, PIC).view(PIC);
+    let arm = bending_cylinder(0.06, 0.25, 0.06, std::f32::consts::FRAC_PI_2, 24, 0.02);
+    let model = crate::fine_skin::model("cylinder", &arm, 0.125, 8, 1).unwrap();
+    let look = crate::fine::LodLook::default();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], ..Default::default() })).unwrap();
+    core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place: FinePlace::Free { pos: at, heading: std::f32::consts::FRAC_PI_2 } }], look, Some(0));
+    let free = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    let posed = FinePlace::Posed { pos: at, heading: std::f32::consts::FRAC_PI_2, first: 0, count: 2 };
+    core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place: posed }], look, Some(0));
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    let rest = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    assert_eq!(core.fine_stats().unwrap().bones, 2);
+    // The weights' bytes sum to 255/255, a float's last bit off 1: an edge pixel may flip.
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count();
+    let n = (PIC.0 * PIC.1) as usize;
+    assert!(differ(&free, &rest) * 200 <= n, "{} of {n} pixels differ at rest", differ(&free, &rest));
+    let pivot = [0.25, 0.06, 0.0];
+    core.set_fine_poses(vec![IDENTITY, rows_of(&turn_about_z(std::f32::consts::FRAC_PI_2, pivot), 0.125)]);
+    let bent = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    assert!(differ(&rest, &bent) * 200 > n, "turning the second bone moved {} of {n} pixels", differ(&rest, &bent));
+    rig.no_errors();
+}
 mod torus_haze;

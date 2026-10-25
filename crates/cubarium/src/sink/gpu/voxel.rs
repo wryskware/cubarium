@@ -93,6 +93,7 @@ pub mod warm;
 #[path = "snapshot.rs"]
 pub mod snapshot;
 mod plants;
+pub use plants::PlantSlot;
 use snapshot::{Hint, Mirror, PackSnapshot};
 
 /// Capacity for the sim driver, the bio leg's coordinator, the pack and presenter.
@@ -270,6 +271,17 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     // --- the model pass (H2) ---
     /// The figures between ticks, when animals are drawn as models (`[figures] animals`).
     figure_track: Option<FigureTrack>,
+    fine_config: crate::voxel::FineConfig,
+    fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
+    /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
+    fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
+    /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
+    fine_seen: Vec<(u64, [f32; 2])>,
+    fine_turn: bool,
+    fine_exponent: f32,
+    fine_emission: bool,
+    fine_voxel_m: f64,
+    fine_started: Instant,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
     /// The last frame's figures, for picking.
@@ -438,6 +450,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figure_track: models_on.then(|| {
                 FigureTrack::new(cfg.figures.clone(), params.width).wrapping_z(params.wrap_z.then_some(params.depth))
             }),
+            fine_config: cfg.render.fine.clone(),
+            fine_models: None,
+            fine_poses: None,
+            fine_seen: Vec::new(),
+            fine_turn: cfg.plants.turn,
+            fine_exponent: cfg.plants.bend_exponent as f32,
+            fine_emission: cfg.light.emission,
+            fine_voxel_m: cfg.sim.world.voxel_m,
+            fine_started: Instant::now(),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
@@ -600,9 +621,118 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
+        self.prepare_fine(size)?;
         let (core, _) = self.core.as_mut().unwrap();
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// The same fine trial setting for the desktop and the hosted Godot session.
+    pub fn set_fine_enabled(&mut self, enabled: bool) {
+        self.fine_config.enabled = enabled;
+    }
+
+    /// The fine models' detail (FINE-SKIN-APP): a fine voxel's size on screen in 1080-row
+    /// pixels, from the next frame on (levels change by their fades).
+    pub fn set_fine_detail(&mut self, detail: crate::voxel::FineDetail) {
+        self.fine_config.detail = detail;
+    }
+
+    /// A capture's A/B: fine faces as indexed quads (the default) or six vertices each, on
+    /// the free camera's core (nothing before it exists).
+    pub fn set_fine_indexed(&mut self, on: bool) {
+        if let Some((core, _)) = &mut self.core { core.set_fine_indexed(on); }
+    }
+
+    /// What the free camera's last frame drew of the fine trial (`None`: no fine pass).
+    pub fn fine_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::FineStats> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_stats())
+    }
+
+    /// The fine trial's settings in force.
+    pub fn fine_config(&self) -> &crate::voxel::FineConfig {
+        &self.fine_config
+    }
+
+    /// Whether the fine pass's last frame left something moving on a still camera: a level
+    /// fading, or a rigged animal walking, grazing or changing clip.
+    pub fn fine_animating(&self) -> bool {
+        self.fine_config.enabled
+            && (self.fine_poses.as_ref().is_some_and(|p| p.animating())
+                || self.core.as_ref().and_then(|(core, _)| core.fine_stats()).is_some_and(|s| s.fading > 0))
+    }
+
+    fn pose_look(&self) -> cubarium_gpu::fine_pose::PoseLook {
+        let c = &self.fine_config;
+        cubarium_gpu::fine_pose::PoseLook {
+            fade_s: c.clip_fade_s,
+            walk_min_bl_s: c.walk_min_bl_s,
+            speed_smooth_s: c.speed_smooth_s,
+        }
+    }
+
+    fn prepare_fine(&mut self, size: (u32, u32)) -> Result<()> {
+        use cubarium_gpu::wgpu_backend::render_core::FineScene;
+        let Some((core, _)) = &mut self.core else { return Ok(()) };
+        if !self.fine_config.enabled {
+            if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
+            if let Some(p) = &mut self.fine_poses { p.reset(); }
+            return Ok(());
+        }
+        if self.fine_models.is_none() {
+            let mut models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
+                .context("fine models")?;
+            // A rigged frondgrazer (FINE-SKIN-APP) in place of its static model.
+            if let Some((rig, model)) = crate::voxel::fine::load_rig(&self.fine_config, self.fine_voxel_m)? {
+                let p = self.renderer.params();
+                let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
+                self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
+                models[0] = model;
+            }
+            self.fine_models = Some(models);
+        }
+        let Some((core, _)) = &mut self.core else { return Ok(()) };
+        if core.fine_stats().is_none() {
+            core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
+                models: self.fine_models.as_ref().unwrap().clone(), ..FineScene::default()
+            }))?;
+            if let Some(p) = &mut self.fine_poses {
+                // A fresh pass: the next frame starts every body afresh, at rest.
+                p.reset();
+            }
+        }
+        let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
+        let look = self.pose_look();
+        let mut rows = Vec::new();
+        let animals: Vec<(u64, Option<(u32, u32)>)> = match &mut self.fine_poses {
+            Some(driver) => {
+                let eating: rustc_hash::FxHashMap<u64, bool> = self.packer.fine_animals.iter().copied().collect();
+                let seen: Vec<_> = self.fine_seen.iter()
+                    .map(|&(id, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
+                    .collect();
+                driver.step(now, &seen, &look);
+                let n = driver.bones() as u32;
+                self.packer.fine_animals.iter().map(|&(id, _)| {
+                    let pose = driver.rows(id, &look).map(|r| {
+                        let first = rows.len() as u32;
+                        rows.extend(r);
+                        (first, n)
+                    });
+                    (id, pose)
+                }).collect()
+            }
+            None => self.packer.fine_animals.iter().map(|&(id, _)| (id, None)).collect(),
+        };
+        let plants = self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default();
+        let plants: Vec<_> = plants.into_iter().filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand)).map(|s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect();
+        let instances = crate::voxel::fine::instances(&self.fine_config, &animals, &plants, self.fine_exponent);
+        let Some((core, _)) = &mut self.core else { return Ok(()) };
+        core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
+            target_px: self.fine_config.target_px(size.1), ..Default::default()
+        }, None);
+        core.set_fine_poses(rows);
+        core.set_fine_clock(now);
+        Ok(())
     }
 
     /// The CPU-side cells the volume is uploaded from (the pack's master, the volume's
@@ -644,6 +774,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     pub fn read_raster(&self) -> Result<Vec<u8>> {
         self.renderer.read_raster(&self.gpu)
+    }
+
+    /// FINE-VOXEL trial: the plant pass leaves `species` out from the next pack on (`None`:
+    /// every species drawn, the default). Its cells stay in the volume, so it still shades.
+    pub fn set_hidden_plant_species(&mut self, species: Option<cubarium_voxel_flora::Species>) {
+        if let Some(t) = self.packer.plants.as_mut() {
+            t.set_hidden(species);
+        }
+    }
+
+    /// FINE-VOXEL trial: the plants of the last pack's plant list (empty unless plants are
+    /// drawn as models).
+    pub fn plant_slots(&self) -> Vec<PlantSlot> {
+        self.packer.plants.as_ref().map_or_else(Vec::new, |t| t.slots())
     }
 
     /// The look the next frame draws, and the ground fog's floor (voxels up): what a
@@ -896,6 +1040,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.figure_tick = Some(tick);
         }
         let (frame, figures) = track.frame(t, self.figure_highlight, &self.packer.figure_models);
+        self.fine_seen.clear();
+        if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
+            let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
+            self.fine_seen.extend(frame.figures.iter().filter(|f| ids.contains(&f.id)).map(|f| (f.id, [f.a.pos[0], f.a.pos[2]])));
+        }
         self.renderer.set_figures(frame);
         self.figure_pick = Arc::new(FigurePick {
             s: p.s,
@@ -1665,6 +1814,9 @@ struct Packer {
     figures: bool,
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
+    /// FINE-VOXEL trial: the adult frondgrazers drawn fine, and whether each is eating.
+    fine_animals: Vec<(u64, bool)>,
+    fine_bloomcrowns: Vec<u64>,
     /// A capture's own cells for some animals, by id, in place of their baked model
     /// ([`VoxelGpuSink::set_figure_cells`]; the FEED-RIG flipbook arm).
     figure_cells: rustc_hash::FxHashMap<u64, Arc<Vec<crate::voxel::model::ModelCell>>>,
@@ -2128,6 +2280,8 @@ impl Packer {
             figures: false,
             figure_models: FigureModels::default(),
             figure_specs: Vec::new(),
+            fine_animals: Vec::new(),
+            fine_bloomcrowns: Vec::new(),
             figure_cells: Default::default(),
             figure_emitters: Vec::new(),
             specimens: Vec::new(),
@@ -2389,7 +2543,24 @@ impl Packer {
             t.detect(view, flora, &self.stands, &delta.master, |i| delta.is_keyed(i), &mut self.palette, view.tick, candle_s);
             lap!("plant changes");
         }
+        self.fine_bloomcrowns.clear();
+        self.fine_bloomcrowns.extend(flora.stands.iter().filter(|s| {
+            use cubarium_voxel_flora::{Species, CropStage};
+            s.species == Species::Bloomcrown && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species))
+                == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
+        }).map(|s| s.id));
         if self.figures {
+            self.fine_animals.clear();
+            self.fine_animals.extend(fauna.animals.iter()
+                .filter(|a| {
+                    use cubarium_voxel_fauna::Founder;
+                    if a.founder != Some(Founder::Browser) { return false; }
+                    let Some(model) = self.models.as_deref().and_then(|l| l.animal(Founder::Browser)) else { return false; };
+                    let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
+                    crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                        .is_some_and(|i| i + 1 == model.bins.len())
+                })
+                .map(|a| (a.id, a.state == cubarium_voxel_fauna::State::Cropping)));
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
             if self.light.as_ref().is_some_and(|l| l.emission.on) {

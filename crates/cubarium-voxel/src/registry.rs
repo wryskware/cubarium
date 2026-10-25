@@ -878,6 +878,157 @@ pub fn torus_haze() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
+/// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FineDetail {
+    /// [`FineConfig::normal_px`] at 1080 (4 px: 8 px at 4K).
+    #[default]
+    Normal,
+    /// [`FineConfig::fine_px`] at 1080 (2 px: 4 px at 4K).
+    Fine,
+}
+
+impl FineDetail {
+    pub fn name(self) -> &'static str {
+        match self {
+            FineDetail::Normal => "normal",
+            FineDetail::Fine => "fine",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<FineDetail> {
+        match name {
+            "normal" => Some(FineDetail::Normal),
+            "fine" => Some(FineDetail::Fine),
+            _ => None,
+        }
+    }
+}
+
+/// How a rigged fine animal is drawn from its posed skeleton.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FineAnimalDraw {
+    /// Bending voxels: the rest model's voxels moved by their bones' blend (FINE-RIG Arm SKIN).
+    #[default]
+    Skin,
+    /// The skinned mesh voxelised every frame (FINE-RIG Arm LIVE). Not in the app yet: drawn
+    /// as `Skin`, with a log line.
+    Live,
+}
+
+/// The frame height the detail's pixels are counted at.
+pub const FINE_REFERENCE_ROWS: f32 = 1080.0;
+
+/// Opt-in presentation trial; defaults shared with the viewer and registry dump.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FineConfig {
+    /// Draw fine model level chains in the free camera.
+    pub enabled: bool,
+    /// Which of the two sizes below a fine voxel takes on screen.
+    pub detail: FineDetail,
+    /// `normal` detail: screen pixels a fine voxel covers at its instance's anchor, in a frame
+    /// 1080 rows high (scaled with the frame's height: twice this at 4K).
+    pub normal_px: f32,
+    /// `fine` detail: the same, smaller.
+    pub fine_px: f32,
+    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    pub models_dir: std::path::PathBuf,
+    /// The frondgrazer's rig (a FRIG1 folder: `cubarium_gpu::frig`); empty: its static model.
+    pub rig_dir: std::path::PathBuf,
+    /// Fine voxels a world voxel along an edge at the rig's finest level (a power of two).
+    pub rig_per_world: u32,
+    /// How a rigged animal is drawn from its pose.
+    pub animal_draw: FineAnimalDraw,
+    /// Seconds a rigged animal's change of clip (rest, walk, graze) cross-fades over.
+    pub clip_fade_s: f64,
+    /// Body lengths a second of drawn ground speed above which a rigged animal walks.
+    pub walk_min_bl_s: f64,
+    /// Seconds the drawn ground speed is smoothed over before walking is decided.
+    pub speed_smooth_s: f64,
+}
+impl Default for FineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            detail: FineDetail::Normal,
+            normal_px: 4.0,
+            fine_px: 2.0,
+            models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            rig_dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(),
+            rig_per_world: 32,
+            animal_draw: FineAnimalDraw::Skin,
+            clip_fade_s: 0.3,
+            walk_min_bl_s: 0.05,
+            speed_smooth_s: 0.25,
+        }
+    }
+}
+
+impl FineConfig {
+    /// The detail's pixels at 1080 rows.
+    pub fn reference_px(&self) -> f32 {
+        match self.detail {
+            FineDetail::Normal => self.normal_px,
+            FineDetail::Fine => self.fine_px,
+        }
+    }
+
+    /// Screen pixels a fine voxel covers in a frame `rows` high: the detail's, scaled from
+    /// 1080 rows.
+    pub fn target_px(&self, rows: u32) -> f32 {
+        self.reference_px() * rows.max(1) as f32 / FINE_REFERENCE_ROWS
+    }
+}
+
+/// The presentation knobs in `[render.fine]`.
+pub fn fine_render() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.fine.enabled", "bool", Range::fraction(), "draw the fine model trial in the free camera"),
+        Row::new("render.fine.detail", "mode (normal, fine)", Range::any(), "which on-screen fine voxel size: normal_px or fine_px"),
+        Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "the rigged model's finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live; not yet: skin)"),
+        Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
+        Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
+        Row::new("render.fine.speed_smooth_s", "s", Range::positive(), "the drawn ground speed's smoothing time before walking is decided"),
+    ], Vec::new(), Vec::new()))
+}
+
+#[cfg(test)]
+mod fine_detail_tests {
+    use super::*;
+
+    #[test]
+    fn the_detail_scales_its_1080_pixels_with_the_frame_height() {
+        // Hand-picked sizes, not the defaults: a fine voxel of 3 px at 1080 is 4 px at 1440
+        // and 6 px at 2160; the other detail's 5 px likewise.
+        let normal = FineConfig { detail: FineDetail::Normal, normal_px: 3.0, fine_px: 5.0, ..FineConfig::default() };
+        let fine = FineConfig { detail: FineDetail::Fine, ..normal.clone() };
+        for (rows, a, b) in [(1080, 3.0, 5.0), (1440, 4.0, 20.0 / 3.0), (2160, 6.0, 10.0)] {
+            assert!((normal.target_px(rows) - a).abs() < 1e-5, "{rows}: {}", normal.target_px(rows));
+            assert!((fine.target_px(rows) - b).abs() < 1e-5, "{rows}: {}", fine.target_px(rows));
+        }
+    }
+
+    #[test]
+    fn the_fine_knobs_read_by_name_and_dump() {
+        let doc = "detail = \"fine\"\nanimal_draw = \"live\"".parse::<toml::Table>().unwrap();
+        let cfg: FineConfig = from_value(Value::Table(doc)).unwrap();
+        assert_eq!((cfg.detail, cfg.animal_draw), (FineDetail::Fine, FineAnimalDraw::Live));
+        let wrapped = std::collections::BTreeMap::from([("fine", cfg)]);
+        let table = fine_render();
+        table.check(&wrapped).unwrap();
+        let dump = table.dump(&wrapped).unwrap();
+        assert!(dump.iter().any(|d| d.path == "render.fine.detail" && d.value == "\"fine\""), "{:?}", dump.iter().map(|d| (&d.path, &d.value)).collect::<Vec<_>>());
+        assert_eq!(FineDetail::from_name(FineDetail::Fine.name()), Some(FineDetail::Fine));
+    }
+}
+
 /// Pitch-aware free-camera limits, shared by the app and parameter dump.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
