@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6010 rows)
+**`fauna.*`** (6011 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7933,6 +7933,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.teachers.give_up_zone_bl` | 2.0 | body lengths | [0, inf) | 0.5–6 | - | placeholder | a stay continues, and a given-up patch is avoided, within this of where the stay began |
 | `fauna.teachers.give_up_leave_s` | 3.0 | s | [0, inf) | 0.5–15 log | - | placeholder | after giving a patch up, any feeding answer of the heuristic becomes a walk straight on for this long |
 | `fauna.teachers.give_up_memory_s` | 600.0 | s | (0, inf) | 60–3600 log | - | placeholder | LS-ROAM: time constant of a body's remembered intake while foraging, travel included, that a lineage with give_up_vs_memory weighs a patch against |
+| `fauna.teachers.give_up_defence_weight` | 1.0 | fraction of the stand's induced defence | [0, 1] | 0–1 | - | placeholder | CAPGNAWER-STAGE: the giving-up offer of a bite at a stand is scaled by 1 - weight x the stand's induced defence, so a self-defending stand is left as a bare one is (0: stock only) |
 | `fauna.teachers.search_patience_s` | 30.0 | s | [0, inf) | 5–300 log | - | placeholder | this long after its last taste of food, a hungry heuristic forager's own no-signal search gives way to legs away from ground it has covered (HUNGRY-SEARCH) |
 | `fauna.teachers.search_leg_bl` | 12.0 | body lengths | [0, inf) | 3–40 log | - | placeholder | one hungry-search leg: the net way it holds a heading for (0 turns the search off) |
 | `fauna.teachers.search_cell_bl` | 2.0 | body lengths | (0, inf) | 0.5–6 | - | placeholder | the hungry search's visited-ground memory cell |
@@ -8149,11 +8150,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time on the frame clock |
+| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time in presentation wall seconds |
 | `water.weather.rain_roughness` | 0.3499999940395355 | fraction | [0, inf) | extra slope at full rain-ring density |
 | `water.weather.ring_gain` | 1.0 | factor | [0, inf) | rain ring strength; density follows rainfall |
 | `water.weather.wind_calm` | 0.0 | dry peak | [0, inf) | calm anchor breeze strength |
-| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time on the frame clock |
-| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on actual plant breeze strength |
+| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time in presentation wall seconds |
+| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on sustained weather wind plus plant gusts |
 | `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
 | `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |

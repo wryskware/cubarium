@@ -2145,7 +2145,27 @@ pub(super) fn founder_feed(
     // FORAGE-LEAVE: what this patch offers the mouth, for the giving-up rule. The offer is
     // the stand's (its stripping counts), not the picking's: a slow mouth does not make a
     // stand poorer than the one it remembers.
-    forage::note_bite(fauna, i, phys, food, manifest.controller_period_s, effort * strip, stock, None);
+    //
+    // CAPGNAWER-STAGE: a stand's induced defence takes `(1 − d)` of every bite
+    // (`Flora::take_foliage_of`), so the offer counts it (`teachers.give_up_defence_weight`):
+    // a body leaves a stand that defends itself as it leaves a bare one. A cap bite on the
+    // fungus's own face makes up its defended shortfall from the exposed mycelium (below),
+    // which no defence guards, so there the defence costs the mouth nothing.
+    let defence = match meal {
+        body::Meal::Stand { root, place, .. } => {
+            let fv = flora.view();
+            fv.stand_in(root, place).map_or(0.0, |s| {
+                let topped = food == Food::CapTissue
+                    && root.y == site_y
+                    && body::mouth_crown_layers(site_y, geometry, view.config.voxel_m).contains(&(i64::from(site_y) + 1))
+                    && fv.edible_mycelium(s) > 0.0;
+                if topped { 0.0 } else { s.defence.clamp(0.0, 1.0) }
+            })
+        }
+        _ => 0.0,
+    };
+    let undefended = 1.0 - fauna.config.teachers.give_up_defence_weight.clamp(0.0, 1.0) * defence;
+    forage::note_bite(fauna, i, phys, food, manifest.controller_period_s, effort * strip * undefended, stock, None);
     // The bite this body, this stock and this stomach's room allow.
     let bite = gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * strip * handling, stock);
     if !(bite > 0.0) {
