@@ -332,6 +332,23 @@ def print_gpu_lanes(store, paths):
             if lane_name == "3070":
                 print(f"  ssh kernel watch: {watch.get('state', 'starting')}" +
                       (f" ({watch['error']})" if watch.get("error") else ""))
+    for row in store.q("SELECT job, name, host, state, spec, reason FROM tasks WHERE state IN ('pending','running')"):
+        spec = json.loads(row["spec"])
+        build_name = spec.get("meta", {}).get("prebuild")
+        if not build_name:
+            continue
+        build = store.one("SELECT state, host, reason FROM tasks WHERE job=? AND name=?", row["job"], build_name)
+        lane_name = gpu_lane(spec["gpu"])
+        host = row["host"] or build["host"] or "unassigned"
+        if build["state"] != "done":
+            detail = f"prebuild {build['state']}; no GPU reservation"
+            if build["reason"]:
+                detail += f"; {build['reason']}"
+        else:
+            detail = f"GPU phase {row['state']}"
+            if row["reason"]:
+                detail += f"; {row['reason']}"
+        print(f"  {row['job']}/{row['name']} ({host}-{lane_name}): {detail}")
 
 
 def cmd_hosts(args, paths):
