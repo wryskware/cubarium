@@ -354,6 +354,12 @@ impl Params {
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }
+        let table = registry::water_film();
+        let dump = table.dump(&registry::WaterFilmConfig::default())?;
+        md.push_str("\n**`water.*`** (thin-water depth fade, both GPU cameras)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         let table = registry::water_weather();
         let dump = table.dump(&std::collections::BTreeMap::from([("weather", registry::WaterWeatherConfig::default())]))?;
         md.push_str("\n**`water.weather.*`** (free-camera water: wind and falling rain)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");

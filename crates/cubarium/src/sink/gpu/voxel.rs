@@ -4214,6 +4214,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         plants: (cfg.figures.plants == PlantDraw::Models).then(|| cfg.plants.motion()),
         drape_cords: cfg.drape.renderer(),
+        film: cfg.water.depth_film(cfg.sim.world.voxel_m),
         built: cfg.built.look(),
     }
 }
@@ -4893,6 +4894,7 @@ mod tests {
         assert_eq!((m.breath, m.breath_s, m.flow), (0.3, 25.0, 0.8));
         assert!(toml::from_str::<VoxelConfig>("[light]\nfog_motion = \"swirling\"\n").is_err());
     }
+
     #[test]
     fn the_cheap_pack_writes_the_texels_the_old_pack_wrote() {
         let c = config();

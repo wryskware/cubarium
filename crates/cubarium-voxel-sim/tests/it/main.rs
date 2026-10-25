@@ -47,6 +47,7 @@ mod colony_wrap_app;
 mod summon_ready;
 mod summon_ready_indep;
 mod summon_ready_born_indep;
+mod summon_ready_odds_indep;
 mod decay_glowcap_founding;
 mod ecs_barrier;
 mod ecs_s8b_busy_world;

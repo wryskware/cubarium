@@ -38,11 +38,15 @@
 //! # The packing
 //!
 //! [`VoxelTexel`] is the one place the layout is written down, and `voxel.frag` unpacks
-//! it the same way. Free water is quantised to 8 bits with a **floor**: any water at all
-//! is at least 1, because the CPU presenter draws at least one row of water for any
-//! `free` above its epsilon and a plain `round` would lose a film. The quantisation is
-//! the one knowingly lossy step in the path (±1/510 in the fraction, which moves a
-//! drawn water row only where `free · s` sits within that of a half-pixel).
+//! it the same way. Free water is quantised to 8 bits **as its square root**, with a
+//! **floor**: any water at all is at least 1, because the CPU presenter draws at least one
+//! row of water for any `free` above its epsilon and a plain `round` would lose a film.
+//! The square root (WATER-FADE) spends the byte's steps where thin water needs them: the
+//! first step is 1.5e-5 of a cell (2 µm at 0.125 m voxels) instead of 1/255 (0.5 mm), so
+//! a film's wet darkening and its surface fade in by depth ([`WaterFilm`]) without a
+//! visible step; near full a step is 1/128 of a cell. The quantisation is the one knowingly
+//! lossy step in the path (at most ±1/255 in the fraction, ±√free/255, which moves a drawn water row
+//! only where `free · s` sits within that of a half-pixel).
 
 use anyhow::{Result, bail};
 
@@ -761,7 +765,7 @@ impl VoxelTexel {
         pore: f32,
         style: u8,
     ) -> VoxelTexel {
-        let g = if dry { 0 } else { quantise(free).max(1) };
+        let g = if dry { 0 } else { quantise_free(free).max(1) };
         VoxelTexel([
             (material & 0x03) | ((part & 0x07) << 2) | ((glyph & 0x07) << 5),
             g,
@@ -782,9 +786,11 @@ impl VoxelTexel {
         self.0[0] >> 5
     }
 
-    /// The free-water fraction the shader sees, which is the quantised one.
+    /// The free-water fraction the shader sees, which is the quantised one (the byte is
+    /// its square root: `world.wgsl`'s `freeOfQ`).
     pub fn free(self) -> f32 {
-        f32::from(self.0[1]) / 255.0
+        let r = f32::from(self.0[1]) / 255.0;
+        r * r
     }
 
     /// Whether the cell holds no water at all.
@@ -819,6 +825,80 @@ fn quantise(v: f32) -> u8 {
         return 0;
     }
     (v.min(1.0) * 255.0 + 0.5) as u8
+}
+
+/// The free-water byte: `free`'s square root, quantised ([`VoxelTexel::free`] squares it
+/// back).
+#[inline]
+fn quantise_free(v: f32) -> u8 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    quantise(v.min(1.0).sqrt())
+}
+
+/// **WATER-FADE** (Wrysk, 2026-10-19): how thin water on the ground draws, by its depth,
+/// in fractions of a voxel cell (the sink converts `[water]`'s millimetres). A water cell
+/// standing on solid ground is a film of its own depth; any other water cell (one over
+/// more water, or falling) is deep. A film darkens the top face it lies on by up to
+/// `darken`, ramping in from `wet_from` to `wet_full`; its surface (the skin colour, the
+/// Fresnel mirror, foam, glints and rain rings) ramps in from `skin_from` to `full`. Both
+/// ramps are smoothsteps; a ramp whose ends meet is a step at that depth.
+/// [`WaterFilm::OFF`] draws every water cell with its full surface and darkens nothing,
+/// as before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterFilm {
+    pub wet_from: f32,
+    pub wet_full: f32,
+    pub skin_from: f32,
+    pub full: f32,
+    pub darken: f32,
+}
+
+impl WaterFilm {
+    /// Every water cell its full surface, no darkening: the picture before WATER-FADE.
+    pub const OFF: WaterFilm = WaterFilm {
+        wet_from: 0.0,
+        wet_full: 0.0,
+        skin_from: 0.0,
+        full: 0.0,
+        darken: 0.0,
+    };
+
+    /// The `waterF` row: wet from, wet full, skin from, full (cells).
+    fn uniform(self) -> [f32; 4] {
+        let wet_from = self.wet_from.max(0.0);
+        let skin_from = self.skin_from.max(0.0);
+        [
+            wet_from,
+            self.wet_full.max(wet_from),
+            skin_from,
+            self.full.max(skin_from),
+        ]
+    }
+
+    /// The surface's weight (0..1) on a film `depth` cells deep, as `world.wgsl`'s
+    /// `filmSurface` computes it.
+    pub fn surface(self, depth: f32) -> f32 {
+        let [_, _, a, b] = self.uniform();
+        film_ramp(depth, a, b)
+    }
+
+    /// What a film `depth` cells deep multiplies the top face under it by, as
+    /// `world.wgsl`'s `filmDarken` computes it.
+    pub fn wet_factor(self, depth: f32) -> f32 {
+        let [a, b, _, _] = self.uniform();
+        1.0 - self.darken.clamp(0.0, 1.0) * film_ramp(depth, a, b)
+    }
+}
+
+/// `world.wgsl`'s `filmRamp`: a smoothstep from `a` to `b`, a step at `a` where they meet.
+fn film_ramp(d: f32, a: f32, b: f32) -> f32 {
+    if b <= a {
+        return if d >= a { 1.0 } else { 0.0 };
+    }
+    let t = ((d - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// One plant style as the style texture carries it: wood, crown, heart, in linear light.
@@ -1067,6 +1147,10 @@ pub struct VoxelParams {
     ///
     /// [`DrapeCords::OFF`]: crate::cord::DrapeCords::OFF
     pub drape_cords: crate::cord::DrapeCords,
+    /// **Thin water** ([`WaterFilm`]): a film draws as darker wet ground, its surface and
+    /// mirror growing in with depth. [`WaterFilm::OFF`] draws every water cell's full
+    /// surface. Read every frame from the uniform.
+    pub film: WaterFilm,
     /// **The built cells' looks** (colony P1, MAT-BUILT): each built material's base colour
     /// and which interim pattern it wears. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltLook,
@@ -1277,7 +1361,12 @@ impl VoxelParams {
                 self.dither,
                 if self.sky_gradient { 1.0 } else { 0.0 },
             ],
-            water: [self.skin_alpha_gain, self.water_top_alpha, 0.0, 0.0],
+            water: [
+                self.skin_alpha_gain,
+                self.water_top_alpha,
+                self.film.darken.clamp(0.0, 1.0),
+                0.0,
+            ],
             plant_a: [
                 self.plant_top_gain,
                 self.plant_top_tint,
@@ -1427,6 +1516,7 @@ impl VoxelParams {
             fog_m: self.fog_motion.uniform(),
             rain_h: [look.rain_haze[0], look.rain_haze[1], look.rain_haze[2], 0.0],
             camera: [0, self.raster_h as i32, 0, 0],
+            water_f: self.film.uniform(),
             built: self.built.rows(),
         }
     }
@@ -1581,6 +1671,9 @@ pub(crate) struct VoxelUniforms {
     /// [`crate::weather::Look::rain_haze`]).
     pub(crate) rain_h: [f32; 4],
     pub(crate) camera: [i32; 4],
+    /// Thin water ([`WaterFilm`]): wet from, wet full, skin from, full, in cells; the
+    /// darkening rides in `water[2]`.
+    pub(crate) water_f: [f32; 4],
     /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`, `timberC`, `earthC`.
     pub(crate) built: [[f32; 4]; 4],
 }
@@ -2488,6 +2581,10 @@ mod rcg_gpu_tests;
 mod sky_planes_tests;
 
 #[cfg(test)]
+#[path = "water_film_tests.rs"]
+mod water_film_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
@@ -2573,6 +2670,7 @@ pub(crate) mod tests {
             fog_motion: crate::weather::FogMotion::default(),
             plants: None,
             drape_cords: crate::cord::DrapeCords::OFF,
+            film: WaterFilm::OFF,
             built: BuiltLook::default(),
         }
     }
@@ -2664,6 +2762,45 @@ pub(crate) mod tests {
         assert_eq!((off.role(), off.faces()), (ROLE_LEAF, [Some(3), None]));
     }
 
+    /// The free byte is √free: thin films a hundredth of a 1/255 step apart still pack
+    /// apart, and the decoded fraction never runs backwards as water deepens.
+    #[test]
+    fn thin_water_keeps_its_depth_through_the_byte() {
+        let a = VoxelTexel::pack(0, PART_NONE, 2e-4, false, 0.0, 0);
+        let b = VoxelTexel::pack(0, PART_NONE, 8e-4, false, 0.0, 0);
+        assert!(b.free() > a.free() && a.free() > 0.0, "{} {}", a.free(), b.free());
+        let mut last = 0.0;
+        for i in 1..=1000 {
+            let free = i as f32 / 1000.0;
+            let t = VoxelTexel::pack(0, PART_NONE, free, false, 0.0, 0);
+            assert!(t.free() >= last, "{free}: {} < {last}", t.free());
+            last = t.free();
+        }
+    }
+
+    /// A film's ramps: none below their start, full past their end, smooth between (no
+    /// step a fine depth increment can see), and OFF is the full surface at any depth.
+    #[test]
+    fn a_film_fades_in_by_depth_and_off_is_the_old_picture() {
+        let off = WaterFilm::OFF;
+        for d in [1e-5f32, 0.01, 0.5, 1.0] {
+            assert_eq!((off.surface(d), off.wet_factor(d)), (1.0, 1.0));
+        }
+        let film = WaterFilm { wet_from: 0.0, wet_full: 0.004, skin_from: 0.016, full: 0.24, darken: 0.4 };
+        assert_eq!(film.surface(0.01), 0.0);
+        assert_eq!(film.surface(0.3), 1.0);
+        assert!((film.wet_factor(0.01) - 0.6).abs() < 1e-6);
+        assert_eq!(film.wet_factor(0.0), 1.0);
+        let (mut s0, mut w0) = (film.surface(0.0), film.wet_factor(0.0));
+        for i in 1..=3000 {
+            let d = i as f32 * 1e-4;
+            let (s1, w1) = (film.surface(d), film.wet_factor(d));
+            assert!(s1 >= s0 && w1 <= w0, "monotone at {d}");
+            assert!(s1 - s0 < 0.01 && w0 - w1 < 0.03, "no step at {d}: {s0}->{s1}, {w0}->{w1}");
+            (s0, w0) = (s1, w1);
+        }
+    }
+
     #[test]
     fn the_texel_packing_round_trips_a_voxel() {
         let t = VoxelTexel::pack(3, PART_TRUNK, 0.0, true, 0.75, 9);
@@ -2683,9 +2820,9 @@ pub(crate) mod tests {
 
         for &free in &[0.125f32, 0.375, 0.5, 0.875, 1.0] {
             let t = VoxelTexel::pack(0, PART_NONE, free, false, 0.0, 0);
-            // Half a step of the 8-bit channel: the quantisation's whole error.
+            // Half a step of the 8-bit channel in √free: the quantisation's whole error.
             assert!(
-                (t.free() - free).abs() <= 1.0 / 509.0,
+                (t.free() - free).abs() <= 2.0 * free.sqrt() / 509.0,
                 "{free} -> {}",
                 t.free()
             );

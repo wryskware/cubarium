@@ -1023,3 +1023,55 @@ fn every_device_takes_the_adapters_buffer_sizes_and_holds_a_4k_floor_room_where_
         Err(e) => eprintln!("the trial's device: not opened ({e})"),
     }
 }
+
+
+#[test]
+fn screen_water_keeps_small_buffers_and_switching_to_traced_grows_before_drawing() {
+    use crate::wgpu_backend::render_core::screen_water::{ScreenWater, WeatherInputs, WeatherWater};
+    let Some((rig, mut core, _)) = lake_rig(true, ShadeCap::OFF) else { return };
+    let (_, view) = far_views().swap_remove(1);
+    let traced = far_look();
+    let screen = CoreLook { water_screen: Some(ScreenWater::lake()), ..traced };
+    let px = u64::from(PIC.0) * u64::from(PIC.1);
+    let mesh_bytes = |core: &RenderCore| {
+        let m = core.meshes().unwrap().water_inputs().unwrap();
+        (m.floors.size(), m.floor_at.size())
+    };
+    frame(&rig, &mut core, &view, screen, PIC);
+    assert_eq!(mesh_bytes(&core), (32, 4));
+    assert_eq!(core.water_layer.extra_list_bytes(), Some(20));
+    let weather = CoreLook {
+        water_weather: Some(WeatherWater {
+            inputs: WeatherInputs {
+                wind_calm: 0.0, wind_lake: 1.0, wind_lively: 2.0, wind_gain: 1.0,
+                wind_ease_s: 1.0, rain_ease_s: 1.0, rain_roughness: 0.0, ring_gain: 1.0,
+            },
+            presets: [ScreenWater::calm(), ScreenWater::lake(), ScreenWater::lively()],
+        }),
+        ..traced
+    };
+    frame(&rig, &mut core, &view, weather, PIC);
+    assert_eq!(mesh_bytes(&core), (32, 4));
+    assert_eq!(core.water_layer.extra_list_bytes(), Some(20));
+    let (first, counts) = counted(&rig, &mut core, &view, traced);
+    assert_eq!(mesh_bytes(&core), (16 + 16 * 4 * px, 4 * px));
+    assert_eq!(core.water_layer.extra_list_bytes(), Some(16 + 4 * px));
+    assert!(counts.water.floor_want > 0);
+    assert!(counts.water.floor_want <= counts.water.floor_room);
+    let mut fresh = rig.core();
+    fresh.set_shade_cap(ShadeCap::OFF);
+    let reference = frame(&rig, &mut fresh, &view, traced, PIC);
+    same_water(&first, &reference, "first traced frame after screen water");
+    frame(&rig, &mut core, &view, screen, PIC);
+    assert_eq!(mesh_bytes(&core), (32, 4));
+    assert_eq!(core.water_layer.extra_list_bytes(), Some(20));
+    // Ray primaries have no mesh attachment epoch: the look itself must invalidate the list.
+    for water_screen in [None, Some(ScreenWater::lake()), None] {
+        frame(&rig, &mut core, &view, CoreLook { primary: Primary::Ray, water_screen, ..traced }, PIC);
+        assert_eq!(core.water_layer.extra_list_bytes(), Some(if water_screen.is_none() { 16 + 4 * px } else { 20 }));
+    }
+    frame(&rig, &mut core, &view, CoreLook { water: false, ..traced }, PIC);
+    assert_eq!(mesh_bytes(&core), (32, 4));
+    assert_eq!(core.water_layer.extra_list_bytes(), None);
+    rig.no_errors();
+}
