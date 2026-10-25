@@ -298,3 +298,31 @@ fn the_heightmap_follows_each_step() {
     assert_eq!(h2.t, s.map_state()["revisions"]["t"].as_u64().unwrap());
     assert_eq!(s.map_state()["heights_t"], h2.t);
 }
+
+/// Solid cells in column (`x`, `z`).
+fn solid_in(s: &Session, x: i64, z: u32) -> usize {
+    let w = world(s);
+    let c = w.config().clone();
+    (0..c.height).filter(|&y| w.view().material[c.index(x, y, z)].is_solid()).count()
+}
+
+#[test]
+fn fast_steps_each_under_a_cell_add_up_and_the_stroke_is_one_transaction() {
+    // The real UI sends a step per reply: at strength 4 cells/s and dt 0.05 s each step owes
+    // 0.2 cells. Twelve of them owe 2.4, so the column rises by 2 and keeps 0.4 owed.
+    let s = session();
+    installed(&s, Topology::Torus, (16, 16), &[]);
+    let before = mats(&s);
+    let rise0 = solid_in(&s, 5, 5);
+    for k in 0..12 {
+        edit(&s, json!({"op": "sculpt", "kind": "raise", "stroke": 7, "samples": [[5, 5, 5]], "radius": 0,
+            "strength": 4.0, "dt_s": 0.05, "falloff": "flat", "end": k == 11}))
+        .unwrap();
+    }
+    assert_eq!(solid_in(&s, 5, 5), rise0 + 2, "floor(12 × 4 × 0.05) cells");
+    let state = s.map_state();
+    assert_eq!(state["undo"]["depth"], 1, "{}", state["undo"]);
+    assert_eq!(state["undo"]["undo_label"], "raise");
+    edit(&s, json!({"op": "undo"})).unwrap();
+    assert_eq!(mats(&s), before, "one undo takes back the whole stroke");
+}
