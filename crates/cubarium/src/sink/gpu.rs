@@ -98,6 +98,21 @@ pub mod voxel;
 pub mod weather;
 pub use voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 
+/// Joins GPU warm-ups and cache saves before process teardown.
+///
+/// Bind this at the start of `main`, before any renderer or hosted session. Locals drop in
+/// reverse declaration order, including on `?` and unwinding, so renderers release their
+/// device handles before the guard quiesces the warm-up stores and shared device.
+/// `std::process::exit` skips destructors and must shut down warm-ups explicitly.
+#[must_use = "bind the guard before creating renderers so it outlives them"]
+pub struct GpuShutdownGuard;
+
+impl Drop for GpuShutdownGuard {
+    fn drop(&mut self) {
+        voxel::warm::quiesce();
+    }
+}
+
 /// `--sink gpu`.
 pub struct GpuSink {
     /// The presenter that decides everything; it never draws.

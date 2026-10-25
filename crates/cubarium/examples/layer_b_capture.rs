@@ -39,6 +39,7 @@ fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("layer_b_capture OUT CONFIG SAVE [W H]");

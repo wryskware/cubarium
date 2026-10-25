@@ -26,6 +26,7 @@ use cubarium_voxel_fauna::{Animal, Founder, MobilityMode, PerchAnchor, TICK_HZ};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut out, mut config, mut seed) = (None, "config/desktop/terrarium.toml".to_string(), 1u64);
     let (mut px, mut scale, mut search_min) = (8u32, 4u32, 30u64);
     let mut args = std::env::args().skip(1);

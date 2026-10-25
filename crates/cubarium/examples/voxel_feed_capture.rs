@@ -315,6 +315,7 @@ fn weight_at(ws: &[Option<(f64, f64)>], td: f64) -> f64 {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut px = 6u32;
     let mut heading_deg = 90.0f64;

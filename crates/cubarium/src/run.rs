@@ -4,7 +4,8 @@
 //! This module also owns the process-wide SIGINT handler. [`run`] installs it once,
 //! before either loop starts, and both loops read the flag it sets once per iteration:
 //! the first Ctrl-C is a clean stop (the `run` loop's final snapshot, the sinks'
-//! `finish`), a second one exits immediately with the shell's 128+SIGINT status.
+//! `finish`), a second one joins GPU warm-ups before exiting with the shell's
+//! 128+SIGINT status, without waiting for the final snapshot.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,9 @@ fn install_interrupt_handler() -> Arc<AtomicBool> {
     let installed = ctrlc::set_handler(move || {
         if flag.swap(true, Ordering::SeqCst) {
             eprintln!("cubarium: interrupted again; exiting without a final snapshot");
+            // Exit skips the main guard. Refuse new warm-ups too: the renderer may still
+            // be running on another thread while this handler joins the compiler threads.
+            crate::sink::gpu::voxel::warm::stop();
             std::process::exit(SIGINT_EXIT);
         }
         eprintln!("cubarium: interrupted; stopping cleanly (Ctrl-C again to exit now)");

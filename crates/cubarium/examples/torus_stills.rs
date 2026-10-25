@@ -79,6 +79,7 @@ fn draw(cfg: &VoxelConfig, sim: &Sim, views: &[View], size: (u32, u32), out: &st
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 3 {
         bail!("torus_stills OUT CONFIG SEED [W H]");

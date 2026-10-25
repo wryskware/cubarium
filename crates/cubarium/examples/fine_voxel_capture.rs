@@ -1010,6 +1010,7 @@ fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, sce
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("synthetic-rig") {
         // The trial's synthetic rig in the engine's form: a two-bone cylinder of the

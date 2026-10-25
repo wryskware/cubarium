@@ -8,6 +8,7 @@ use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions};
 use cubarium_session::{Session, SessionOptions, WorldSpec};
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut present = None;
     let mut screen = (3840, 2160);
     let mut zoom = 1.0f32;

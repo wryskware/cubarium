@@ -175,6 +175,7 @@ fn side(
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() != 6 {
         bail!("haze_capture OUT CONFIG SAVE W H stills|timing|smoke");

@@ -238,6 +238,7 @@ fn still_stages() -> Vec<(&'static str, Look)> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut args = std::env::args().skip(1);
     let mode = args.next().context("usage: bloomcrown_fruit_capture MODE OUT [--px N] [--scale N]")?;
     let out = PathBuf::from(args.next().context("OUT")?);
