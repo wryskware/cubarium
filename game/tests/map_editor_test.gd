@@ -325,8 +325,7 @@ func checkpoint_2() -> void:
 		"the books show total, authored net, residual and displaced_out")
 	check(chips.values().all(func(c): return not c.disabled) and editor.add_water_button.disabled
 		and not editor.rebuild_button.disabled, "live water enables the tools and Rebuild, not Add water")
-	check(editor.rebuild_button.theme_type_variation == &"SecondaryButton" and not editor.rebuild_note.visible,
-		"Rebuild is not prominent while the water is live")
+	check(not editor.rebuild_note.visible, "no Rebuild note while the water is live")
 	editor.show_tab("Terrain")
 	check(not editor.tool_row.get_children().any(func(c): return c.get_meta("tool", "") == "Hose"),
 		"the Terrain stage shows its own tools")
@@ -448,8 +447,8 @@ func checkpoint_2() -> void:
 	editor.refresh()
 	check(last("edit")["args"][0] == {"op": "water_table", "head_m": 3.5} and editor.water_stage_label.text.contains("stale"),
 		"setting the water table makes the water stale")
-	check(editor.rebuild_button.theme_type_variation == &"MainButton" and editor.rebuild_note.visible
-		and editor.status_label.text.contains("Rebuild"), "Rebuild is prominent while stale")
+	check(editor.rebuild_note.visible and editor.status_label.text.contains("Rebuild"), "the Rebuild note shows while stale")
+	check(editor.rebuild_button.theme_type_variation == &"SecondaryButton", "Rebuild stays an ordinary button while stale")
 	editor.lake_field.text = ""
 	editor.lake_button.pressed.emit()
 	check(last("edit")["args"][0] == {"op": "lake_level", "y": null}, "an empty lake level sends null")
@@ -881,11 +880,16 @@ func checkpoint_3() -> void:
 	editor.disarm()
 	editor.show_tab("Water")
 	editor.refresh()
-	check(editor.water_stage_label.text.contains("stale") and editor.rebuild_button.theme_type_variation == &"MainButton"
+	check(editor.water_stage_label.text.contains("stale")
 		and editor.rebuild_note.visible and editor.rebuild_note.text.contains("faded")
 		and editor.rebuild_note.text.contains(editor._m3(backend.map_state()["sculpt"]["faded_m3"])),
-		"a faded stroke makes Rebuild prominent with the faded volume")
-	check(editor.brush_water_label.text.contains("fade"), "the brush-water mode shows as dev text")
+		"a faded stroke shows the Rebuild note with the faded volume")
+	check(not editor.brush_water_label.visible and not editor.water_tick_label.visible, "the dev lines are hidden by default")
+	editor.set_dev_lines(true)
+	check(editor.brush_water_label.visible and editor.brush_water_label.text.contains("fade") and editor.water_tick_label.visible,
+		"the dev key shows the brush-water mode and the water's tick")
+	editor.set_dev_lines(false)
+	check(not editor.brush_water_label.visible, "the dev key hides them again")
 	check(backend.map_checks()["rows"].any(func(r): return r["check"] == "water_faded"), "the water_faded row appears")
 	editor.rebuild_water()
 	settle()
