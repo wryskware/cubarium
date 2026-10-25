@@ -3101,12 +3101,13 @@ fn mouth_patterns_for_faces(
     let axis_steps = ((axis / (0.5 * v)).ceil() as usize).max(1);
     let side_steps = ((2.0 * r / (0.5 * v)).ceil() as usize).max(1);
 
+    // Preserve Pose::forward and mouth_columns_each arithmetic and probe order exactly.
     let n_probes = HEADING_SAMPLES * ((axis_steps + 1) + (side_steps + 1));
     let mut probes_x: Vec<(f64, f64)> = Vec::with_capacity(n_probes);
     let mut probes_z: Vec<(f64, f64)> = Vec::with_capacity(n_probes);
     for k in 0..HEADING_SAMPLES {
         let heading = std::f64::consts::TAU * (k as f64) / (HEADING_SAMPLES as f64);
-        let (fx, fz) = (heading.cos(), heading.sin());
+        let (fx, fz) = (heading.sin(), heading.cos());
         let (rx, rz) = (fz, -fx);
         for si in 0..=axis_steps {
             let d = axis * (si as f64) / (axis_steps as f64);
@@ -3124,8 +3125,8 @@ fn mouth_patterns_for_faces(
         let t = q as i64;
         if (t as f64) > q { t - 1 } else { t }
     };
-    let mut x_classes: FxHashMap<Box<[i32]>, u16> = FxHashMap::default();
-    let mut x_class: Vec<u16> = Vec::with_capacity(c.width as usize);
+    let mut x_classes: FxHashMap<Box<[i32]>, usize> = FxHashMap::default();
+    let mut x_class: Vec<usize> = Vec::with_capacity(c.width as usize);
     for x in 0..c.width {
         let cx = i64::from(x);
         let pose_x = (f64::from(x) + 0.5) * v;
@@ -3137,13 +3138,13 @@ fn mouth_patterns_for_faces(
                 i32::try_from(ex - cx).expect("a mouth column offset fits i32")
             })
             .collect();
-        let next_id = u16::try_from(x_classes.len()).expect("x classes fit u16");
+        let next_id = x_classes.len();
         let id = *x_classes.entry(seq).or_insert(next_id);
         x_class.push(id);
     }
 
-    let mut z_classes: FxHashMap<Box<[i32]>, u16> = FxHashMap::default();
-    let mut z_class: Vec<u16> = Vec::with_capacity(c.depth as usize);
+    let mut z_classes: FxHashMap<Box<[i32]>, usize> = FxHashMap::default();
+    let mut z_class: Vec<usize> = Vec::with_capacity(c.depth as usize);
     for z in 0..c.depth {
         let cz = i64::from(z);
         let pose_z = (f64::from(z) + 0.5) * v;
@@ -3157,7 +3158,7 @@ fn mouth_patterns_for_faces(
                 }
             })
             .collect();
-        let next_id = u16::try_from(z_classes.len()).expect("z classes fit u16");
+        let next_id = z_classes.len();
         let id = *z_classes.entry(seq).or_insert(next_id);
         z_class.push(id);
     }
@@ -3168,7 +3169,7 @@ fn mouth_patterns_for_faces(
     let mut global: FxHashMap<Box<[(i32, i32)]>, u32> = FxHashMap::default();
     let mut pattern_of: Vec<u32> = Vec::with_capacity(faces.len());
     for f in faces {
-        let cid = usize::from(x_class[f.x as usize]) * num_z + usize::from(z_class[f.z as usize]);
+        let cid = x_class[f.x as usize] * num_z + z_class[f.z as usize];
         let pid = match class_to_pattern[cid] {
             u32::MAX => {
                 let pattern = mouth_offsets(*f, &mouth_columns_from_face(view, *f, body));
@@ -3674,7 +3675,33 @@ mod tests {
     }
 
     #[test]
-    fn route_map_class_dedup_matches_per_face_mouth_scan_and_invalidates_with_key() {
+    fn mouth_pattern_classes_follow_body_scale_and_topology_inputs() {
+        // Rebuild the call-local classes for each changed key, checking the actual
+        // per-face mouth columns rather than a stored hash or a tuned world output.
+        for topology in [cubarium_voxel::Topology::Ring, cubarium_voxel::Topology::Torus] {
+            for voxel_m in [0.125, 0.3, 0.375] {
+                let world = World::empty(VoxelConfig {
+                    width: 7, height: 10, depth: 5, voxel_m, topology,
+                    ..VoxelConfig::default()
+                });
+                let view = world.view();
+                let mut body = crate::FounderPhysiology::frozen(Founder::Browser).adult_body();
+                let faces: Vec<_> = (0..7).flat_map(|x| (0..5).map(move |z| Site { x, y: 0, z })).collect();
+                for reach in [0.0, 0.17, 0.63] {
+                    body.mouth_reach_m = reach;
+                    let (patterns, ids) = mouth_patterns_for_faces(&view, &faces, &body);
+                    for (face, id) in faces.iter().zip(ids) {
+                        let got = patterns.get(id).to_vec();
+                        let expected = mouth_offsets(*face, &mouth_columns_from_face(&view, *face, &body));
+                        assert_eq!(got.as_slice(), expected.as_ref(), "{topology:?} {voxel_m} {reach} {face:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn route_map_class_dedup_matches_per_face_scan_and_shared_graph() {
         for topology in [cubarium_voxel::Topology::Ring, cubarium_voxel::Topology::Torus] {
             let mut world = World::empty(VoxelConfig {
                 width: 12,

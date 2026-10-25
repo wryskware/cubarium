@@ -2189,14 +2189,14 @@ struct FoundingRouteKey {
 
 struct FoundingRoutes<'a> {
     world: &'a World,
-    l0: cubarium_voxel_fauna::FoundingL0<'a>,
+    l0: Option<cubarium_voxel_fauna::FoundingL0<'a>>,
     maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
     graphs: Vec<(FoundingRouteKey, Arc<RouteGraph>)>,
 }
 
 impl<'a> FoundingRoutes<'a> {
     fn new(world: &'a World) -> Self {
-        Self { world, l0: cubarium_voxel_fauna::FoundingL0::new(&world.view()), maps: Vec::new(), graphs: Vec::new() }
+        Self { world, l0: None, maps: Vec::new(), graphs: Vec::new() }
     }
 
     fn key(&self, phys: &FounderPhysiology, margin: f64) -> FoundingRouteKey {
@@ -2218,7 +2218,8 @@ impl<'a> FoundingRoutes<'a> {
         if let Some((_, graph)) = self.graphs.iter().find(|(k, _)| *k == key) {
             return Arc::clone(graph);
         }
-        let graph = Arc::new(self.l0.for_founder(phys, margin));
+        let l0 = self.l0.get_or_insert_with(|| cubarium_voxel_fauna::FoundingL0::new(&self.world.view()));
+        let graph = Arc::new(l0.for_founder(phys, margin));
         self.graphs.push((key, Arc::clone(&graph)));
         graph
     }
@@ -4002,6 +4003,33 @@ mod tests {
         let changed = routes.graph(&phys, margin);
         assert!(!Arc::ptr_eq(&graph, &changed));
         assert!(!Arc::ptr_eq(&first, &routes.map(&phys, margin, &changed)));
+    }
+
+    #[test]
+    fn founding_route_cache_is_rebuilt_after_terrain_edit() {
+        let mut world = plain(12, 4);
+        let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let phys = *fauna.config().founder(Founder::Browser);
+        let before = {
+            let mut routes = FoundingRoutes::new(&world);
+            routes.graph(&phys, 0.0)
+        };
+        // The immutable borrow prevents editing while the cache is live. A new
+        // borrow and cache after the edit must see the obstruction.
+        let site = before.faces[0];
+        world.apply(cubarium_voxel::Command::SetMaterial {
+            x: i64::from(site.x), y: site.y + 1, z: site.z, material: Material::Rock,
+        });
+        let mut routes = FoundingRoutes::new(&world);
+        let after = routes.graph(&phys, 0.0);
+        assert!(before.face(site).is_some());
+        assert!(after.face(site).is_none());
+        let direct = RouteGraph::for_founder(&world.view(), &phys, 0.0);
+        assert_eq!(after.faces, direct.faces);
+        for (i, site) in after.faces.iter().enumerate() {
+            assert_eq!(after.component_of(*site), direct.component_of(*site));
+            assert_eq!(after.neighbours(i).collect::<Vec<_>>(), direct.neighbours(i).collect::<Vec<_>>());
+        }
     }
 
     /// A lineage founded per world keeps its count on a bigger world; every other
