@@ -127,6 +127,11 @@ pub(crate) fn wind(breeze: Breeze, ring: f64, seconds: f64, rain: [f32; 3]) -> f
     breeze.strength(ring, seconds, rain) as f32
 }
 
+/// WATER-V2B independent tests (wv2b-tests).
+#[cfg(test)]
+#[path = "weather_indep_tests.rs"]
+mod indep_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
