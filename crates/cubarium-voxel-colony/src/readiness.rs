@@ -140,7 +140,7 @@ impl Readiness {
                 Part::Prey => format!("too little prey to hunt within {r:.0} m ({:.1} of the {:.1} days of food it should give)", s.have_days, s.want_days),
                 Part::Fruit => format!("too little fruit within {r:.0} m ({:.2} of the {:.2} days of food it should give)", s.have_days, s.want_days),
                 Part::Food => format!("too little food within {r:.0} m ({:.1} of {:.1} days for {} colonists)", s.have_days, s.want_days, self.party),
-                Part::Born => format!("the herds are still the founders ({} of {} huntable animals born here; {}% needed)", self.born_animals, self.huntable_animals, 100.0 * self.born_share),
+                Part::Born => format!("the herds are still the founders ({} of {} huntable animals born here; {:.0}% needed)", self.born_animals, self.huntable_animals, 100.0 * self.born_share),
             });
         }
         let mut text = String::from("Not ready for colonists yet: ");
