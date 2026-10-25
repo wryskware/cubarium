@@ -51,6 +51,7 @@ fn config() -> FaunaConfig {
     l.ready.prey_take = PREY_TAKE;
     l.ready.prey_share = PREY_SHARE;
     l.ready.fruit_share = FRUIT_SHARE;
+    l.ready.born_share = 0.0; // these fixtures test food and sites with placed animals
     l.ready.site_step_m = 1.0;
     l.ready.pack_clear_m = 2.0;
     l.ready.prey_min_body_share = 0.0;
@@ -223,6 +224,149 @@ fn ready_sim() -> Sim {
     graze_until(&mut s, n);
     assert!(s.readiness().ready, "fixture: ready before the pack");
     s
+}
+
+/// Four hand-built huntable bodies with food comfortably over every requirement.
+fn grown_sim() -> (Sim, Vec<u64>) {
+    let n = need(&sim(0.0));
+    let mut s = sim(n);
+    set_ready(&mut s, |k| k.born_share = 0.5);
+    let ids: Vec<_> = (0..4)
+        .map(|i| place(&mut s, Founder::Browser, 2 + i * 6, 2))
+        .collect();
+    for &id in &ids {
+        let mut a = s.fauna_mut().body_mut(id);
+        a.body = n / PREY_TAKE;
+        a.reserve = 0.0;
+        a.reproduction.native = false;
+        a.mother = None;
+    }
+    (s, ids)
+}
+
+#[test]
+fn a_placed_only_herd_is_refused_as_founders_even_when_food_passes() {
+    let (mut s, ids) = grown_sim();
+    // Ancestry alone is not birth: dev calves and founding families can have a mother.
+    s.fauna_mut().body_mut(ids[1]).mother = Some(ids[0]);
+    let r = s.readiness();
+    assert!(
+        r.prey >= PREY_SHARE * r.need
+            && r.fruit >= FRUIT_SHARE * r.need
+            && r.prey + r.fruit >= r.need,
+        "fixture: food passes: {r:?}"
+    );
+    assert!(!r.ready);
+    assert_eq!(parts(&r), vec![Part::Born]);
+    assert_eq!(
+        (r.born_animals, r.huntable_animals, r.born_share),
+        (0, 4, 0.5)
+    );
+    assert!(
+        r.why().contains(
+            "herds are still the founders (0 of 4 huntable animals born here; 50% needed)"
+        ),
+        "{}",
+        r.why()
+    );
+    assert!(s.summon().unwrap_err().contains("founders"));
+    assert_eq!(colonists(&s), 0);
+}
+
+#[test]
+fn the_same_herd_with_enough_born_bodies_is_ready() {
+    let (mut s, ids) = grown_sim();
+    let before = s.readiness();
+    for &id in &ids[..3] {
+        // Hatchlings have no mother id, but their shared birth constructor sets native.
+        s.fauna_mut().body_mut(id).reproduction.native = true;
+    }
+    let r = s.readiness();
+    assert_eq!(
+        (r.prey, r.fruit),
+        (before.prey, before.fruit),
+        "birth changes no food"
+    );
+    assert_eq!(
+        (r.born_animals, r.huntable_animals, r.born_share),
+        (3, 4, 0.5)
+    );
+    assert!(r.ready && r.short.is_empty() && r.why().is_empty(), "{r:?}");
+    assert_eq!(s.summon().expect("grown herd unlocks summoning").2, PARTY);
+}
+
+#[test]
+fn the_born_share_passes_at_the_boundary_and_fails_below_it() {
+    let (mut s, ids) = grown_sim();
+    for &id in &ids[..2] {
+        s.fauna_mut().body_mut(id).reproduction.native = true;
+    }
+    assert!(s.readiness().ready, "exactly half meets a half threshold");
+    set_ready(&mut s, |k| k.born_share = 0.5001);
+    let r = s.readiness();
+    assert!(!r.ready);
+    assert_eq!(parts(&r), vec![Part::Born]);
+    let short = r.short[0];
+    assert_eq!(
+        (short.have, short.want, short.have_days, short.want_days),
+        (0.5, 0.5001, 0.0, 0.0)
+    );
+    set_ready(&mut s, |k| k.born_share = 0.25);
+    s.fauna_mut().body_mut(ids[1]).reproduction.native = false;
+    assert!(
+        s.readiness().ready,
+        "the threshold is tunable: one of four meets a quarter"
+    );
+}
+
+#[test]
+fn no_huntable_bodies_has_zero_born_share_and_is_not_ready() {
+    let mut s = sim(0.0);
+    set_ready(&mut s, |k| {
+        k.days = 0.0; // isolate the birth gate from food
+        k.born_share = 0.25;
+    });
+    // Bodies excluded by huntable never dilute or satisfy the share.
+    for f in [Founder::Colonist, Founder::Bellwing] {
+        let id = place(&mut s, f, 4, 4);
+        s.fauna_mut().body_mut(id).reproduction.native = true;
+    }
+    let r = s.readiness();
+    assert!(!r.ready);
+    assert_eq!((r.born_animals, r.huntable_animals), (0, 0));
+    assert_eq!(parts(&r), vec![Part::Born]);
+    assert_eq!(r.short[0].have, 0.0);
+    set_ready(&mut s, |k| k.born_share = 0.0);
+    assert!(
+        s.readiness().ready,
+        "zero explicitly disables the gate even on a bare world"
+    );
+}
+
+#[test]
+fn the_born_share_counts_huntable_bodies_outside_the_landing_reach() {
+    let (mut s, ids) = grown_sim();
+    set_ready(&mut s, |k| {
+        k.reach_m = 0.1;
+        k.days = 0.0; // isolate world-wide birth share from local food
+        k.born_share = 0.5;
+    });
+    let a = *s.fauna().view().animal(ids[0]).unwrap();
+    let at = [a.pose.x, f64::from(TOP + 1) * V, a.pose.z];
+    s.fauna_mut().body_mut(ids[0]).reproduction.native = true;
+    let r = readiness::report_at(s.world(), s.flora(), s.fauna(), PARTY, at);
+    assert_eq!(
+        r.prey_animals, 1,
+        "fixture: only the born body is within reach"
+    );
+    assert_eq!((r.born_animals, r.huntable_animals), (1, 4));
+    assert_eq!(parts(&r), vec![Part::Born]);
+    // An out-of-reach birth completes the half; site food is unchanged.
+    s.fauna_mut().body_mut(ids[3]).reproduction.native = true;
+    let r = readiness::report_at(s.world(), s.flora(), s.fauna(), PARTY, at);
+    assert_eq!(r.prey_animals, 1);
+    assert_eq!((r.born_animals, r.huntable_animals), (2, 4));
+    assert!(r.ready, "{r:?}");
 }
 
 #[test]

@@ -872,6 +872,7 @@ fn knob_rows() -> Vec<Row> {
         s("landing.ready.prey_take", "fraction", fraction, "SUMMON-READY: share of the standing huntable meat in reach (not carcasses) the party counts on"),
         s("landing.ready.prey_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from prey"),
         s("landing.ready.fruit_share", "fraction", fraction, "SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days)"),
+        s("landing.ready.born_share", "fraction", fraction, "SUMMON-GROWN: least share of all huntable bodies in the world born here rather than placed; 0 disables the gate"),
         s("landing.ready.site_step_m", "m", pos, "SUMMON-READY: spacing of the candidate landing sites the check weighs over dry land"),
         s("landing.ready.pack_clear_m", "m", nonneg, "SUMMON-2: a candidate landing site within this of a pack's den or any pack member (the Veilhound) is no landing site; interim from the Veilhound's pack.territory_radius_m"),
         s("landing.ready.prey_min_body_share", "fraction", nonneg, "SUMMON-2: prey a colonist can hunt has a body at least this share of the colonist's adult body_max; flyers never count"),

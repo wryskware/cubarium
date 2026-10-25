@@ -1650,12 +1650,24 @@ fn colony_dev_spawn_without_a_count_lands_the_party_with_provisions() {
     assert!(lots.iter().any(|l| l.to_string().contains("meat")), "the store holds the provisions: {lots:?}");
 }
 
+/// The Godot summon test's overrides go through the same WorldSpec parameter resolution.
+#[test]
+fn summon_born_share_override_is_accepted_by_the_world_spec_path() {
+    let spec = WorldSpec {
+        sets: vec!["fauna.settlement.landing.ready.days=0".into(), "fauna.settlement.landing.ready.born_share=0".into()],
+        ..WorldSpec::default()
+    };
+    let params = spec.sim_params().expect("the Godot test's world spec");
+    params.resolve_sets(&spec.sets).expect("the Godot test's readiness overrides are registered and accepted");
+}
+
 /// SUMMON-READY: a world with no prey reads not ready through `query("readiness")`, its `why`
 /// naming prey, and a summon is refused with those words and lands nobody.
 #[test]
 fn readiness_query_says_why_and_a_summon_on_an_unready_world_is_refused() {
     let session = colony_session_with(|_, _, fauna| {
         fauna.config_mut().settlement.landing.ready.fruit_share = 0.0;
+        fauna.config_mut().settlement.landing.ready.born_share = 0.0;
     });
     let r = session.query("readiness", &Value::Null).unwrap();
     assert_eq!(r["ready"], json!(false), "{r}");
@@ -1677,6 +1689,7 @@ fn a_summon_on_a_ready_world_lands_the_party_with_provisions() {
         k.party = 2;
         k.provisions_days = 1.0;
         k.ready.days = 0.0;
+        k.ready.born_share = 0.0;
     });
     let r = session.query("readiness", &Value::Null).unwrap();
     assert_eq!(r["ready"], json!(true), "{r}");
