@@ -785,7 +785,7 @@ impl VoxelRenderer {
             "canopy",
             (cw, ch, 1),
             wgpu::TextureDimension::D2,
-            wgpu::TextureFormat::Rgba8Uint,
+            wgpu::TextureFormat::Rgba16Uint,
         );
         add(
             "glow",
@@ -1734,7 +1734,7 @@ impl VoxelRenderer {
                     self.params.lit && slow[PLANE_CANOPY],
                     7,
                     (cw, ch, 1),
-                    4,
+                    8,
                     &b.canopy,
                 ),
                 (

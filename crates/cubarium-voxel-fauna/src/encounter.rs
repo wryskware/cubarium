@@ -2877,41 +2877,27 @@ impl RouteGraph {
     }
 }
 
-/// The faces a lineage's founders may be placed on (fix 2,
-/// `design/handoffs/browser-stuck-in-crags-2026-10-01.md`): standable for its adult body,
-/// in the **largest** component of the graph below. A founder with its disc in a wall can
-/// move nowhere; one in a pocket of a few square metres eats it bare and cannot leave.
-///
-/// The graph is the disc's, not the column's, with `margin_m`
-/// ([`crate::FoundingConfig::clearance_margin_m`]) added to the radius:
-/// - a face is a node when the disc at its centre ([`crate::Pose::at_site`]) is clear of
-///   solid over its headroom ([`crate::body::pose_clear`], the motion's own clearance);
-/// - two neighbouring nodes within the lineage's mutual step are joined when the disc is
-///   also clear at the midpoint between their centres, standing on either layer, so a
-///   corner the swept disc meets between two clear centres cuts the edge;
-/// - a climber's wall links ([`crate::wall_ascent`]) join as in [`route_components`].
-///
-/// The margin is why a corridor exactly as wide as the disc is not a way out: the live
-/// body passes one only on its exact centre line.
-/// Shared L0 terrain columns and face order reused across multiple [`RouteGraph::for_founder`]
-/// builds on one immutable terrain (`FoundingRoutes`).
-pub struct FoundingL0 {
+/// Shared terrain columns for founding graphs on one immutably borrowed world.
+/// Changing terrain or water requires dropping this cache and borrowing a new view.
+pub struct FoundingL0<'a> {
+    view: VoxelView<'a>,
     l0: crate::route_l0::SharedL0,
 }
 
-impl FoundingL0 {
-    pub fn new(view: &VoxelView<'_>) -> Self {
+impl<'a> FoundingL0<'a> {
+    pub fn new(view: &VoxelView<'a>) -> Self {
         Self {
+            view: *view,
             l0: crate::route_l0::SharedL0::new(view),
         }
     }
 
     pub fn for_founder(
         &mut self,
-        view: &VoxelView<'_>,
         phys: &crate::FounderPhysiology,
         margin_m: f64,
     ) -> RouteGraph {
+        let view = &self.view;
         if self.l0.lineages().len() >= crate::route_l0::MAX_LINEAGES {
             return RouteGraph::for_founder(view, phys, margin_m);
         }
@@ -2919,26 +2905,6 @@ impl FoundingL0 {
         let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, margin_m, wade);
         let slot = self.l0.annotate(view, &[lin], cubarium_voxel::default_threads())[0];
         RouteGraph::from_raw(RawGraph::from_l0(view, &self.l0, slot))
-    }
-}
-
-impl RouteGraph {
-    /// The faces in this graph's largest walkable component (ties broken by lowest
-    /// [`ComponentId`]), in node order: what [`founding_faces`] returns for a graph built
-    /// by [`RouteGraph::for_founder`].
-    pub fn founding_component_faces(&self) -> Vec<Site> {
-        let Some(big) = self
-            .sizes()
-            .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-            .map(|(c, _)| c)
-        else {
-            return Vec::new();
-        };
-        self.nodes()
-            .filter(|&i| self.components[i] == big)
-            .map(|i| self.faces[i])
-            .collect()
     }
 }
 
@@ -2959,17 +2925,6 @@ impl RouteGraph {
 /// The margin is why a corridor exactly as wide as the disc is not a way out: the live
 /// body passes one only on its exact centre line.
 pub fn founding_faces(
-    view: &VoxelView<'_>,
-    phys: &crate::FounderPhysiology,
-    margin_m: f64,
-) -> Vec<Site> {
-    if !phys.climbs_walls || !view.config.topology.wraps_z() {
-        return RouteGraph::for_founder(view, phys, margin_m).founding_component_faces();
-    }
-    founding_faces_monolithic(view, phys, margin_m)
-}
-
-fn founding_faces_monolithic(
     view: &VoxelView<'_>,
     phys: &crate::FounderPhysiology,
     margin_m: f64,
@@ -3075,7 +3030,6 @@ fn founding_faces_monolithic(
 /// thing through it. Every rule in it is
 /// one of the helpers above: [`standable_faces`], [`walkable_components`],
 /// [`mouth_columns_from_face`], the mouth band and [`reachable_layers_of`].
-#[derive(Clone)]
 pub struct RouteMap {
     /// The standable faces, in [`standable_faces`] order.
     pub faces: Vec<Site>,
@@ -3102,7 +3056,7 @@ pub struct RouteMap {
 /// [`mouth_columns_from_face`] as `(x − face.x, z − face.z)` offsets, kept in its order; a
 /// face's columns are its face plus its pattern's offsets, exactly the columns it found.
 /// Faces away from the world's edges share a handful of patterns.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct MouthPatterns {
     starts: Vec<u32>,
     offsets: Vec<(i32, i32)>,
@@ -3464,9 +3418,6 @@ impl RouteMap {
         diet: Diet,
     ) -> Vec<usize> {
         let accept = |sp: cubarium_voxel_flora::Species| diet.accepts(fv.config.species(sp).trophic);
-        if !cell.stocks.iter().any(|s| s.foliage > 0.0 && accept(s.species)) {
-            return Vec::new();
-        }
         let width = i64::from(view.config.width);
         // No disc of the cell's covers reaches past this, at any size.
         let span = cell.stocks.iter().map(|s| cubarium_voxel_flora::reach_span(fv.config, s.species)).max().unwrap_or(0);
@@ -3797,7 +3748,7 @@ mod tests {
                 assert_eq!(map.patterns.starts, ref_starts, "{founder:?} on {topology:?}");
                 assert_eq!(map.patterns.offsets, ref_offsets, "{founder:?} on {topology:?}");
 
-                let graph_shared = l0.for_founder(&view, &phys, 0.05);
+                let graph_shared = l0.for_founder(&phys, 0.05);
                 let graph_direct = RouteGraph::for_founder(&view, &phys, 0.05);
                 assert_eq!(graph_shared.faces, graph_direct.faces);
                 for (i, site) in graph_shared.faces.iter().enumerate() {
@@ -3807,11 +3758,6 @@ mod tests {
                         graph_direct.neighbours(i).collect::<Vec<_>>()
                     );
                 }
-                assert_eq!(
-                    founding_faces(&view, &phys, 0.05),
-                    founding_faces_monolithic(&view, &phys, 0.05),
-                    "{founder:?} on {topology:?}"
-                );
                 let custom: Vec<usize> = (0..map.faces.len()).map(|i| i ^ 3).collect();
                 let with_comp = RouteMap::for_founder_with_components(&view, &phys, |_| custom.clone());
                 assert_eq!(with_comp.faces, map.faces);

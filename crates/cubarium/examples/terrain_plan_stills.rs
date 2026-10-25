@@ -38,8 +38,9 @@ fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
             // One finished frame before the render core reads the renderer's world (as torus_stills does).
             return sink.render();
         }
-        // Blocking worker notification with a deadline, not a sleep/poll loop.
-        if !sink.wait_sky(std::time::Duration::from_secs(30)) {
+        // Blocking worker notification with a deadline, not a sleep/poll loop; 120 s because
+        // a shared GPU (the 5090 lane) can hold a 32 m sky bake past 30 s.
+        if !sink.wait_sky(std::time::Duration::from_secs(120)) {
             bail!("sky bake deadline");
         }
         sink.land_shafts();
@@ -108,6 +109,12 @@ fn draw(
             "{}: focus {:?} yaw {} pitch {}\n",
             v.name, v.camera.focus, v.camera.yaw_deg, v.camera.pitch_deg
         ));
+    }
+    // What the device holds after these views (the world volume among it), for the cost of
+    // a taller world; `None` on a backend without an allocator report.
+    match gpu.memory_report() {
+        Some(m) => log.push_str(&format!("gpu_memory world {}x{}x{}: {}", cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, m.table(12))),
+        None => log.push_str("gpu_memory: no allocator report on this backend\n"),
     }
     Ok(())
 }
@@ -203,6 +210,9 @@ fn main() -> Result<()> {
             None => ("-".to_string(), "-".to_string()),
         };
         log.push_str(&format!("readouts: {read} | levels per upland {storeys} | geometry {geometry_s}\n"));
+        if let Some(stack) = made.as_ref().and_then(|(made, _)| made.report.stack.as_ref()) {
+            log.push_str(&format!("spread: {}\n", stack.spread()));
+        }
         wet
     };
     if let cubarium_voxel::Landform::Planned(settings) = &c.landform {
@@ -295,7 +305,9 @@ fn main() -> Result<()> {
         ));
     }
     let (w, d) = (c.width as f32, c.depth as f32);
-    let focus = [w * 0.5, c.height as f32 * 0.25, d * 0.5];
+    // A quarter of the world's height, but never over a quarter of 16 m: a taller world (the
+    // round-5 stack is 32 m) is framed as the 16 m one was.
+    let focus = [w * 0.5, (c.height as f32).min(16.0 / c.voxel_m as f32) * 0.25, d * 0.5];
     let cam = |f, yaw, pitch, across| CoreCamera::framing(f, yaw, pitch, FOV, across, size);
     let mut views = Vec::new();
     for (name, yaw) in [

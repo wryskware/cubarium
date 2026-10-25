@@ -1034,7 +1034,6 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
     let mut refused = Vec::new();
     let mut rejection = None;
     let mut attempts = 0;
-    let mut geom = habitat::FoundingGeometry::default();
     for k in 0..tries.max(1) {
         let placement = placement_seed(seed, k as u64);
         if !watcher.go_on() {
@@ -1043,18 +1042,14 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
         if k > 0 {
             // Settled water can remove potential habitat. Use an optimistic source
             // bound again, never one unlucky plant layout as proof of impossibility.
-            // `settled`, `layers`, and `counts` are invariant across placement tries,
-            // so once `k == 1` passes, later tries on the same settled world cannot fail it.
-            if k == 1 && fixed.is_none() {
-                rejection = structural_refusal(settled, layers, counts);
-                if rejection.is_some() { break; }
-            }
+            // These inputs stay fixed across retries; one successful check suffices.
+            if k == 1 && fixed.is_none() { rejection = structural_refusal(settled, layers, counts); }
+            if rejection.is_some() { break; }
             watcher.attempt(k, tries.max(1), placement);
         }
         attempts += 1;
         let mut stage = cubarium_voxel::profile::founding::span("clone_and_layers");
         let mut world = settled.clone();
-        world.share_sky_memo(settled);
         world.reseed(placement);
         let (mut flora, mut fauna) = layers.layers();
         stage.next("seed");
@@ -1063,9 +1058,11 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
             habitat::install_heuristics(&mut fauna);
             placed = intent::place_entries_watched(&mut crate::edit::Edit::new(&world, &mut flora, &mut fauna), &fixed.all(), &mut std::collections::BTreeMap::new(), watcher).ok()?;
             let reserved = habitat::Reserved::of(&flora, &fauna);
-            habitat::seed_pre_rolled_reserved_with(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher, &mut geom)
+            let mut seeded = habitat::seed_pre_rolled_reserved(&mut world, &mut flora, &mut fauna, pre, counts, &reserved, watcher);
+            seeded.fill_verdict = Some(habitat::fill_verdict(&world, &flora, &fauna, &seeded.acceptance, &placed.ids));
+            seeded
         } else {
-            habitat::seed_pre_rolled_reserved_with(&mut world, &mut flora, &mut fauna, pre, counts, &habitat::Reserved::default(), watcher, &mut geom)
+            habitat::seed_pre_rolled_watched(&mut world, &mut flora, &mut fauna, pre, counts, watcher)
         };
         if !watcher.go_on() {
             return None;
@@ -1104,7 +1101,7 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
     }
     let best = best.expect("at least one placement");
     if rejection.is_none() {
-        rejection = habitat::food_capacity_refusal_cached(&best.world, &best.flora, &best.fauna, &best.seeded, &mut geom.routes);
+        rejection = habitat::food_capacity_refusal(&best.world, &best.flora, &best.fauna, &best.seeded);
     }
     Some((FoundedTerrain { refused, ..best }, false, rejection, attempts))
 }

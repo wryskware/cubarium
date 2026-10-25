@@ -1,0 +1,17 @@
+# Installed by scripts/host/sweep-build-cache.sh --install (@SWEEP@ becomes the script path).
+[Unit]
+Description=Sweep the build drive now if it is nearly full (pressed mode)
+ConditionPathIsMountPoint=/build
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash @SWEEP@ --if-full
+# The build drive's IO budget (IOWeight=10, read/write caps).
+Slice=background-build.slice
+Environment=WRYSK_IN_BUILD_SLICE=1
+Nice=19
+CPUSchedulingPolicy=idle
+# Best-effort at the lowest level, not idle: BFQ can starve idle-class IO, and an idle-class
+# writer holding a btrfs transaction commit stalls every writer behind it.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

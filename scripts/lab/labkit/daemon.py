@@ -51,7 +51,7 @@ def quick_limit_reason(task, elapsed_s):
     return (f"{QUICK_LIMIT}: ran {elapsed_s / 60:.1f} min against a {task.timeout_h * 60:g} min cap "
             f"([lab] quick_timeout_min or the task's timeout_h); this was not a quick task, "
             f"resubmit it without quick")
-TOOLS = ("taskwrap.py", "snaprun.py", "census_resume.py", "transfer.py")
+TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py")
 
 
 def parse_probe(text):

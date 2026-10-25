@@ -33,6 +33,11 @@ import subprocess
 import sys
 import time
 
+try:
+    from . import build_cache
+except ImportError:  # Also shipped as standalone scripts to execution hosts.
+    import build_cache
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -556,6 +561,10 @@ def prepare_slot(args, lease, log):
         # (all of its profiles), else a reflink copy of its profile, else cold. Never again.
         note += "; " + seed(args, slot, log)
         (slot / "target" / ".wrysk-tree").write_text(f"{slot}\n")
+    # Still exclusive here: run_in_slot only shares the lease after prepare_slot returns.
+    result = build_cache.prune(slot / "target", build_cache.workspace_names(slot))
+    log.write(build_cache.summary(result) + f" in {slot / 'target'}\n")
+    log.flush()
     previous = slot_state(lease.slots, lease.k)
     write_slot_state(lease.slots, lease.k, sha=commit, ready=True, used=previous.get("used", time.time()))
     return note
