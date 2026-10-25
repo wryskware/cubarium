@@ -53,12 +53,14 @@ func run() -> void:
 	var page = await open_page()
 	var in_force: String = main.current_particle_level()
 	check(page.visible and page.particle_level == in_force, "the page shows the level in force: %s (in force %s)" % [page.particle_level, in_force])
-	page.choose_particles("medium")
+	# A level other than the one in force, so moving the slider is a change.
+	var pick := "low" if in_force != "low" else "medium"
+	page.choose_particles(pick)
 	await frames(1)
-	check(main.world_view.particle_level() == "medium", "Medium reaches the world view at once: %s" % main.world_view.particle_level())
+	check(main.world_view.particle_level() == pick, "%s reaches the world view at once: %s" % [pick, main.world_view.particle_level()])
 	var reread := ConfigFile.new()
 	reread.load(cfg_path)
-	check(reread.get_value("view", "particles", "") == "medium", "Medium is stored under [view]: %s" % reread.get_value("view", "particles", ""))
+	check(reread.get_value("view", "particles", "") == pick, "%s is stored under [view]: %s" % [pick, reread.get_value("view", "particles", "")])
 	check(reread.get_value("view", "zoom_scope", null) == true, "the other [view] settings stay")
 	page.choose_particles("high")
 	await frames(1)
