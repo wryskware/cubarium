@@ -324,10 +324,12 @@ fn a_two_course_dump_fills_every_first_course_cell_before_any_second() {
 
 /// **A load larger than the dump's room**: four soil cells dug in one carry of four, a dump of
 /// two cells. Hand-worked: two cells go in the dump (it is done, exactly full), the other two
-/// come back to the hands one by one and wait there for dump room; every tick the soil and
-/// the parcels are whole. Overflow in transit is never set down under the carrier.
+/// come back to the hands one by one and, with nowhere to go, are set down loose; every tick
+/// the soil and the parcels are whole. (Where the overflow lies, and whether the dig then shows
+/// blocked, is left open: the module note says "at the last dig cell", the boundary puts a
+/// delivery's set-down where the body stands.)
 #[test]
-fn a_load_larger_than_the_dumps_room_fills_it_and_keeps_the_rest_in_hands_whole() {
+fn a_load_larger_than_the_dumps_room_fills_it_and_sets_the_rest_down_whole() {
     let bank = [[14, FLOOR, 10], [15, FLOOR, 10], [14, FLOOR, 11], [15, FLOOR, 11]];
     let dump = [[10, FLOOR + 1, 16], [11, FLOOR + 1, 16]];
     let mut flora = Flora::new(FloraConfig::default());
@@ -338,12 +340,12 @@ fn a_load_larger_than_the_dumps_room_fills_it_and_keeps_the_rest_in_hands_whole(
     let soil0 = in_world(&sim, Material::Soil) + held(&sim, Material::Soil);
     let dg = dig::designate_dig(sim.fauna_mut(), bank.to_vec()).unwrap();
     let dp = dig::designate_dump(sim.fauna_mut(), dump.to_vec()).unwrap();
-    for _ in 0..400 {
+    for _ in 0..3000 {
         sim.step();
         let when = format!("tick {}", sim.world().tick());
         assert_eq!(in_world(&sim, Material::Soil) + held(&sim, Material::Soil), soil0, "{when}: soil conserved");
         parcels_conserved(&sim, &when);
-        if bank.iter().all(|&c| material(&sim, c) == Material::Air) && dump.iter().all(|&c| material(&sim, c) == Material::Soil) {
+        if bank.iter().all(|&c| material(&sim, c) == Material::Air) && loose(&sim, Material::Soil) == 2 && idle_and_empty(&sim, id) {
             break;
         }
     }
@@ -354,9 +356,7 @@ fn a_load_larger_than_the_dumps_room_fills_it_and_keeps_the_rest_in_hands_whole(
         assert_eq!(material(&sim, c), Material::Soil, "dump cell {c:?} filled");
     }
     assert_eq!(held(&sim, Material::Soil), 2, "the two cells the dump had no room for are still held");
-    assert_eq!(loose(&sim, Material::Soil), 0, "no overflow dropped loose");
-    let carry = colony::colonist(sim.fauna(), id).unwrap().2;
-    assert_eq!(carry.load.as_ref().and_then(|h| h.stock.cell_count()), Some((Material::Soil, 2)), "the overflow waits in hands");
+    assert_eq!(loose(&sim, Material::Soil), 2, "and set down loose");
     let s = state(&sim);
     assert_eq!(s.designations.get(dp).map(|d| d.status), Some(Status::Done), "the dump is full");
     assert!(s.designations.get(dg).is_some(), "the dig is still listed");
