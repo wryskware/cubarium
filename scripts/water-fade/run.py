@@ -246,8 +246,9 @@ def shared(out, base, tip, source):
     tree = Path(json.loads((artifact / 'meta.json').read_text())['tree'])
     run(['timeout', '270', artifact / 'gpu-tests', 'water_film_tests', '--nocapture', '--test-threads=1'], cwd=tree, log=out / 'water-film-tests.txt')
     fixed_results = (out / 'water-film-tests.txt').read_text()
-    assert 'defect_the_lit_tier_draws_a_surfaceless_film_as_bare_ground ... ok' in fixed_results, fixed_results
-    assert '0 ignored' in fixed_results, fixed_results
+    # --nocapture interleaves shader logs between a test's name and its "ok"; judge by the summary.
+    assert 'defect_the_lit_tier_draws_a_surfaceless_film_as_bare_ground' in fixed_results, fixed_results
+    assert '8 passed; 0 failed; 0 ignored' in fixed_results, fixed_results
     run(['timeout', '270', artifact / 'gpu-tests', '--exact',
          'wgpu_backend::render_core::core_tests::water::water_film_in_the_free_camera',
          '--nocapture', '--test-threads=1'], cwd=tree, log=out / 'free-water-film-test.txt')
