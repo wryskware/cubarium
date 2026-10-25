@@ -141,6 +141,10 @@ func _ready() -> void:
 	# yet: `ray_queries = false` under [view] in the settings file keeps it marched).
 	if world_view.has_method("set_ray_queries"):
 		world_view.set_ray_queries(settings.get_value("view", "ray_queries", true))
+	# FRAME-HANDOFF: frames handed to the view on the GPU where it can run (no Settings control
+	# yet: `frame_handoff = false` under [view] in the settings file keeps them on the CPU path).
+	if world_view.has_method("set_frame_handoff"):
+		world_view.set_frame_handoff(settings.get_value("view", "frame_handoff", true))
 
 	open_menu()
 	if start_new:

@@ -638,6 +638,9 @@ pub struct HostedFrame {
     /// is the picture the app asked for, shown one to one; the raster fields above are the
     /// overview's.
     pub free: bool,
+    /// FRAME-HANDOFF: the shared slot the picture is in, finished on the GPU (`rgba` is then
+    /// empty unless the handoff verifies); dropping the frame unshown gives the slot back.
+    pub handoff: Option<Arc<cubarium_gpu::handoff::SlotTicket>>,
 }
 
 /// What the presenter has spent, cumulatively.
@@ -691,6 +694,8 @@ pub struct HostedStats {
     /// down), and the fit's step now (0: full settings; see [`free_cam::FreeFit`]).
     pub free_faults: u64,
     pub free_fit_step: u32,
+    /// FRAME-HANDOFF: frames handed over in a shared slot (the rest were read back).
+    pub handoff_frames: u64,
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -975,6 +980,8 @@ struct Shared {
     /// The render core's pipelines to compile on a thread of their own (RCG-WARM): claimed
     /// by the presenter ([`warm::claim_core`]), started by its loop.
     core_job: Mutex<Option<CoreJob>>,
+    /// FRAME-HANDOFF: where frames go instead of being read back ([`Hosted::set_handoff`]).
+    handoff: Mutex<Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>>,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -1171,6 +1178,10 @@ impl Shared {
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
         let Some(st) = guard.as_mut() else { return Ok(false) };
         self.apply_particles(&mut st.sink);
+        // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
+        let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
+        st.ring.set_handoff(handoff.clone());
+        st.free_flight.set_handoff(handoff);
         // Finished frames, oldest first.
         let mut out = Vec::new();
         let mut copy_ms = 0.0;
@@ -1192,6 +1203,7 @@ impl Shared {
                             traced.1 |= meta.lighting_ready;
                         }
                         meta.rgba = std::mem::take(&mut buf);
+                        meta.handoff = bytes.handoff.cloned();
                         out.push(meta);
                         break;
                     }
@@ -1415,7 +1427,7 @@ impl Shared {
             let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
             rows.copy_into(&mut buf);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
-            done.push((meta, buf, times, latency));
+            done.push((meta, buf, times, latency, rows.handoff.cloned()));
         })?;
         // ASTRA D4: the picks read with those frames (or between them), each published with
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
@@ -1458,7 +1470,7 @@ impl Shared {
             }
         }
         let n = done.len();
-        for (meta, buf, times, latency) in done {
+        for (meta, buf, times, latency, handoff) in done {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
                 s.frames += 1;
@@ -1486,7 +1498,7 @@ impl Shared {
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
-            out.push(HostedFrame { rgba: buf, ..meta.frame });
+            out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -1895,6 +1907,7 @@ impl Hosted {
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
+            handoff: Mutex::new(None),
         });
         let presenter = {
             let shared = shared.clone();
@@ -1977,7 +1990,21 @@ impl Hosted {
 
     /// The newest frame not yet taken.
     pub fn take_frame(&self) -> Option<HostedFrame> {
-        self.shared.mailbox.take()
+        let frame = self.shared.mailbox.take();
+        if frame.as_ref().is_some_and(|f| f.handoff.is_some())
+            && let Ok(mut s) = self.shared.stats.lock()
+        {
+            s.handoff_frames += 1;
+        }
+        frame
+    }
+
+    /// FRAME-HANDOFF: hand frames over through `handoff` from the next frame on (`None`: read
+    /// them back, the default).
+    pub fn set_handoff(&self, handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>) {
+        if let Ok(mut h) = self.shared.handoff.lock() {
+            *h = handoff;
+        }
     }
 
     /// Give a taken frame's buffer back for reuse.
