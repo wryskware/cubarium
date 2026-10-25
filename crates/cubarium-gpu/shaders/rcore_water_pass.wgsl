@@ -313,10 +313,10 @@ fn mwDecode(v: vec4<u32>) -> MwHit {
     h.n = msNormalOf(i32((v.w >> 1u) & 7u));
     h.c = vec3(i32(cell & 0xFFFu) + lap * W, i32((cell >> 12u) & 0x1FFu), i32(cell >> 21u));
     if (WRAP_Z) {
-        // A torus: the high byte is the laps' slot (`mesh_water.wgsl`).
-        let laps = rcLapsOf(i32(v.w >> 8u));
-        h.c.x = i32(cell & 0xFFFu) + laps.x * W;
-        h.c.z += laps.y * D;
+        // A torus (TORUS-VIS): 12-bit slot in v.w[8..15] | cell[28..31] << 8, cell in 10+8+10 bits.
+        let slot = i32((v.w >> 8u) | ((cell >> 28u) << 8u));
+        let laps = rcLapsOf(slot);
+        h.c = vec3(i32(cell & 0x3FFu) + laps.x * W, i32((cell >> 10u) & 0xFFu), i32((cell >> 18u) & 0x3FFu) + laps.y * D);
     }
     let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
     let ua = (a + 1) % 3;

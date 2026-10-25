@@ -106,16 +106,16 @@ fn samples_text(vis: &[[u32; 4]]) -> String {
         if v[3] & 1 == 0 {
             write!(out, "sky;").unwrap();
         } else {
-            let slot = (v[3] >> 8) as i32;
             let cell = v[0] | (v[1] << 16);
+            let slot = ((v[3] >> 8) | ((cell >> 28) << 8)) as i32;
             write!(
                 out,
                 "lap({},{}) cell({},{},{}) face={} uv={} raw={v:?};",
                 slot % 64 - 32,
                 slot / 64 - 32,
-                cell & 0xFFF,
-                (cell >> 12) & 0x1FF,
-                cell >> 21,
+                cell & 0x3FF,
+                (cell >> 10) & 0xFF,
+                (cell >> 18) & 0x3FF,
                 (v[3] >> 1) & 7,
                 v[2]
             )
