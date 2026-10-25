@@ -82,6 +82,7 @@ struct Arm {
 const ARMS: [Arm; 3] = [Arm { name: "off", slots: 0 }, Arm { name: "p1024", slots: 1024 }, Arm { name: "p8192", slots: 8192 }];
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("particle_core_capture OUT CONFIG SAVE wide|w512 [W H]");

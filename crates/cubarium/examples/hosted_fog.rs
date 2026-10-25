@@ -24,6 +24,7 @@ use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions};
 use cubarium_session::{Prepared, Session, SessionOptions, SimParams};
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut load, mut config, mut seconds, mut log, mut video, mut crop) =
         (None, PathBuf::from("config/desktop/terrarium.toml"), 60.0f64, None, None, None);
     let mut it = std::env::args().skip(1);

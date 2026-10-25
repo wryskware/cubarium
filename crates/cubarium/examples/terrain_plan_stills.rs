@@ -120,6 +120,7 @@ fn draw(
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 3 {
         bail!("terrain_plan_stills OUT CONFIG SEED [W H [FLOW_TICKS]]");

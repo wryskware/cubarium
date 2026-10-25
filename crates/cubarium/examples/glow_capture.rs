@@ -498,6 +498,7 @@ fn ffmpeg(path: &PathBuf, w: u32, h: u32, fps: f64) -> Result<Child> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a = args()?;
     let (cfg_a, cfg_b) = (config(&a, &a.a)?, config(&a, &a.b)?);
     let tick_hz = f64::from(cubarium_voxel::TICK_HZ);

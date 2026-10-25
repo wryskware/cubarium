@@ -60,6 +60,7 @@ fn fraction_at(t: f64) -> f64 {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut out = None;
     let mut px = 8u32;
     let mut args = std::env::args().skip(1);

@@ -319,6 +319,7 @@ fn write_zoomed(out: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut dir: Option<PathBuf> = None;
     let mut pxs = vec![4u32, 6, 12];
     let mut no_vines = false;

@@ -456,6 +456,7 @@ fn vram_report<T: cubarium::sink::gpu::voxel::SinkTarget>(sink: &VoxelGpuSink<T>
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let get = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
     let num =

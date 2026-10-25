@@ -22,6 +22,7 @@ use cubarium::voxel::project::Projection;
 use cubarium::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut config = PathBuf::from("config/desktop/terrarium.toml");
     let (mut size, mut screen, mut steps, mut together) =
         ([288u32, 138, 48], (576u32, 324u32), "still,still,all".to_string(), 0usize);
