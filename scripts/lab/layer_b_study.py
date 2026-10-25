@@ -3,7 +3,7 @@
 
 Allocation and the picture stay unchanged (art direction:
 design/art-direction/Cubarium_Art_Direction_v0.1.md). No unsafe code is added.
-Each child is bounded to 270 seconds; no job waiting or polling.
+Each child is bounded to 30 minutes (the job, not an agent, waits); no polling.
 """
 import json
 import os
@@ -16,7 +16,7 @@ import sys
 def run(argv, log, **kwargs):
     with log.open("w") as output:
         subprocess.run(argv, stdout=output, stderr=subprocess.STDOUT,
-                       check=True, timeout=270, **kwargs)
+                       check=True, timeout=1800, **kwargs)
 
 
 def main():
