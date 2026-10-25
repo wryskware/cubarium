@@ -98,6 +98,45 @@ The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd 
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
 refusal (see `lab events`).
 
+### Build before reserving the GPU
+
+For a `command` job, move CPU-only compilation into the optional `prebuild` argv.
+Declare `gpu` explicitly. For example (JSON):
+
+```json
+{
+  "kind": "command", "gpu": "5090", "gpu_share": true, "vram_gb": 4,
+  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "threads": 4, "mem_gb": 8, "timeout_h": 1,
+  "prebuild": ["cargo", "build", "-p", "cubarium-godot"],
+  "argv": ["godot", "--headless", "--path", "game", "--quit-after", "2"]
+}
+```
+
+labd plans `<task>-prebuild` (default `run-prebuild`) and `<task>` (`run`). The build
+uses the declared threads and memory, with **no GPU slot, VRAM reservation, device
+selector or GPU watchdog**. `prebuild` is a CPU-only contract: do not render or run
+GPU tests there (`cargo test --no-run` is fine). The GPU phase waits for a successful
+build, then reacquires CPU/memory and the usual GPU budget on that same host. Its
+wait holds **no threads, memory or VRAM**. A missing/down build host must return;
+compiled files are not automatically moved to a different host.
+
+Both phases share `cwd`, env, inputs and file staging. The remote default cwd is
+the GPU phase's output directory. `{out}` and logs belong to each phase separately:
+put shared build products in `cwd` or under `{job}`, rather than the prebuild's
+`{out}`. Results/markers, liveness and produced artifacts belong only to the GPU
+phase; `timeout_h` and retries apply independently to each phase (queue time is
+excluded). Job pause/resume and cancellation cover both phases. Restart recovery
+uses each phase's existing unit and result file. `lab gpu status` and task reasons
+report prebuild versus GPU admission/running; pending GPU work still reports VRAM,
+exclusive/count limits and fault holds.
+
+For an existing script that does `cargo build ...; godot ...`, move the build
+command into `prebuild` and leave the render command in `argv` (or keep a run-only
+script there). Both phases must use the same Cargo target directory and cwd;
+`prebuild` does not pin a mutable source checkout. Specs without `prebuild` retain
+their current admission and reservation behavior. No new CLI command is needed.
+
 Eidolon's RTX 3070 is the `gpu = "3070"` lane for small headless stills and captures.
 It always shares by budget: declare a positive finite `vram_gb` peak; up to
 `[hosts.eidolon] gpu_share_max` tasks may stack while combined peaks plus 3 GiB fit
