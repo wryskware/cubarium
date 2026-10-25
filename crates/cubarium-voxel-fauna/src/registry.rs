@@ -939,6 +939,7 @@ fn knob_rows() -> Vec<Row> {
         s("wood_meat.strike_ask_m", "m", pos, "COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike"),
         s("wood_meat.chase_forward", "x cruise", pos, "COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows)"),
         s("wood_meat.hunt_give_up_s", "s", pos, "COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again)"),
+        s("wood_meat.hunt_kin_radius_m", "m", nonneg, "HUNT-ODDS: a colonist weighing a hunt counts the quarry's kin it senses within this of the quarry in the fight (those that hunt colonists strike at the hunters; 0: the quarry alone)"),
         s("wood_meat.carcass_search_cells", "cells", nonneg, "COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill"),
         s("wood_meat.strike.power", "wound per hit", nonneg, "COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour)"),
         s("wood_meat.strike.reach_length_fraction", "x length", pos, "COLONY P1: a colonist's strike reach ahead of its hand"),

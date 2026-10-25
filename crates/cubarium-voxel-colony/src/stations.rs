@@ -31,7 +31,8 @@
 //! hands on to (a butcher order, a meat haul, a painted hunt), as offers like any order; else
 //! the post's own work. **The kit** is an abstract held state ([`Kit`]): with the kit on the rack
 //! it walks there and takes it (`jobs::kit`); with the kit in hand it picks a quarry — every
-//! standing animal of another lineage on its route field, nearest first, each weighed as a hunt
+//! standing animal a colonist can hunt ([`crate::quarry::can_hunt`]: not a colonist, not a flyer,
+//! big enough) on its route field, nearest first, each weighed as a hunt
 //! offer by the offer rule ([`crate::offer::weigh`] with [`crate::offer::quarry`], hunger not
 //! counted: a hunt is food work), so the rack inherits any change to that rule — and hunts the
 //! first it accepts through an ordinary hunt order the station makes and the holder claims. The
@@ -40,7 +41,7 @@
 //! the rules read the bodies' state and the stores.
 
 use bevy_ecs::prelude::Component;
-use cubarium_voxel_fauna::{Founder, SettlementConfig};
+use cubarium_voxel_fauna::SettlementConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::assign::Target;
@@ -425,7 +426,7 @@ fn free(f: &Ctx<'_>, store_food: bool, c: &Seat, at: [f64; 3]) -> bool {
         return false;
     }
     let orders = f.knobs.orders;
-    let b = crate::offer::Weigher::of(f, c).at(at, orders.danger_radius_m, f.wrap, false);
+    let b = crate::offer::Weigher::of(f, c).at(at, orders.danger_radius_m, f.wrap, None);
     crate::offer::weigh(&orders, f.config, &c.body, orders.normal_dots(), b).is_none()
 }
 
@@ -525,8 +526,8 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
         .collect();
     let mut ranked: Vec<(u32, u64, [f64; 3])> = Vec::new();
     for a in f.view.bodies() {
-        let Some(lineage) = a.founder else { continue };
-        if lineage == Founder::Colonist || hunted.contains(&a.id) || state.claims.holder(Target::Animal(a.id)).is_some() {
+        // HUNT-ODDS: only what a colonist can hunt ([`crate::quarry::can_hunt`]).
+        if !crate::quarry::can_hunt(f.config, a) || hunted.contains(&a.id) || state.claims.holder(Target::Animal(a.id)).is_some() {
             continue;
         }
         let at = [a.pose.x, a.pose.y_m, a.pose.z];
@@ -544,7 +545,8 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
     let mut refused: Vec<(u64, Refuse)> = Vec::new();
     for &(_, animal, at) in &ranked {
         let kind = DesignationKind::Hunt { animal };
-        let mut b = weigher.at(at, orders.danger_radius_m, f.wrap, crate::offer::quarry(f, &seat.body, &kind));
+        let hunt = crate::offer::quarry(f, state, seat, &kind, &weigher, at);
+        let mut b = weigher.at(at, orders.danger_radius_m, f.wrap, hunt.as_ref());
         // LANDING-PROVISIONS: a hunt is food work; hunger never refuses it.
         b.hunger = 0.0;
         match crate::offer::weigh(&orders, f.config, &seat.body, dots, b) {
