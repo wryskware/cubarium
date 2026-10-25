@@ -640,6 +640,9 @@ pub struct FreeSubmit {
     pub tiles: Option<usize>,
     /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
     pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// This frame's hardware acceleration-structure work (CPU counters).
+    #[cfg(feature = "rtx")]
+    pub rtx: Option<cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxBuild>,
     /// DIG-PATH: what the patch told the core the terrain did (0: nothing, 1: boxes, 2:
     /// unknown, recast whole), and the boxes.
     pub terrain: (u8, usize),
@@ -882,6 +885,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
+        #[cfg(feature = "rtx")]
+        { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
         flight.next += 1;

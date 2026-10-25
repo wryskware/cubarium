@@ -557,6 +557,29 @@ struct HardwareSun {
     plants_off: bool,
 }
 
+#[cfg(feature = "rtx")]
+impl HardwareSun {
+    fn remember_build(&mut self, built: super::mesh_core::rtx::RtxBuild) {
+        if built.tlas_recreated {
+            self.epoch += 1;
+        }
+        self.last = Some(built);
+    }
+}
+
+#[cfg(all(test, feature = "rtx"))]
+#[test]
+fn tlas_slot_replacement_invalidates_plant_bindings() {
+    use super::mesh_core::rtx::RtxBuild;
+    let mut hw = HardwareSun::default();
+    // First TLAS, an ordinary dirty-slot rebuild, an idle sync, then a layout replacement.
+    for (built, tlas_recreated, epoch) in [(true, true, 1), (true, false, 1), (false, false, 1), (true, true, 2)] {
+        hw.remember_build(RtxBuild { built, tlas_recreated, ..Default::default() });
+        assert_eq!(hw.epoch, epoch, "only a different TLAS invalidates the cached plant group");
+        assert_eq!(hw.last.unwrap().built, built, "the latest sync's stats survive even when idle");
+    }
+}
+
 /// What the meshes owe the volume ([`RenderCore::update_tiles`], [`RenderCore::rebuild_bricks`]):
 /// brought up to date at the next mesh frame, so the ray primary pays nothing for them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1500,8 +1523,8 @@ impl RenderCore {
         false
     }
 
-    /// The acceleration structures' last build (on the frame path its GPU time is the build
-    /// before's), once a frame drew with the hardware sun.
+    /// The most recent hardware frame's acceleration-structure sync (built is false when
+    /// unchanged). Its GPU time is the previous timed build's on the frame path.
     #[cfg(feature = "rtx")]
     pub fn hardware_sun_build(&self) -> Option<super::mesh_core::rtx::RtxBuild> {
         self.hw.last
@@ -1547,20 +1570,15 @@ impl RenderCore {
             self.hw.drawn = false;
             return Ok(());
         };
-        match self.hw.rtx.as_mut() {
+        let built = match self.hw.rtx.as_mut() {
             None => {
                 let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
-                self.hw.last = Some(built);
                 self.hw.rtx = Some(rtx);
-                self.hw.epoch += 1;
+                built
             }
-            Some(rtx) => {
-                let b = rtx.sync_frame(gpu, mesh)?;
-                if b.built {
-                    self.hw.last = Some(b);
-                }
-            }
-        }
+            Some(rtx) => rtx.sync_frame(gpu, mesh)?,
+        };
+        self.hw.remember_build(built);
         if let Some(rtx) = &self.hw.rtx {
             rtx.shade(mesh, MeshSun::Hardware);
         }

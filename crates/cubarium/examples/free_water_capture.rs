@@ -36,6 +36,9 @@ use cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, RenderCore, SkyLook};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
+#[path = "support/tlas_capture.rs"]
+mod tlas_capture;
+
 const FOV: f32 = 35.0;
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim, fraction: f64) -> Result<()> {
@@ -173,7 +176,7 @@ fn main() -> Result<()> {
         log.push('\n');
     };
     let t0 = Instant::now();
-    let sim = load_or_found(&cfg, Path::new(&a[2]))?;
+    let mut sim = load_or_found(&cfg, Path::new(&a[2]))?;
     note(format!("world at tick {} ({:.1} s)", sim.world().tick(), t0.elapsed().as_secs_f64()));
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     // The app's device: ray queries allowed, as the Godot app allows them.
@@ -234,6 +237,13 @@ fn main() -> Result<()> {
 
     // The pictures: each view at two clock phases, three frames each, the last kept.
     for (phase, fraction, ticks) in [("p0", 0.0, 0u64), ("p1", 0.5, 7u64)] {
+        if phase == "p1" && std::env::var_os("TLAS_CAPTURE").is_some() {
+            let tile = tlas_capture::dig(&mut sim)?;
+            stage(&mut sink, &sim, fraction)?;
+            let (gpu, renderer) = sink.renderer_parts();
+            core.update_tiles(gpu, std::slice::from_ref(&tile))?;
+            core.sync_meshes(gpu, renderer, sink.cells())?;
+        }
         let sim_at = sim.world().tick() + ticks;
         sink.set_clock(sim_at, fraction);
         sink.render()?;
@@ -242,8 +252,14 @@ fn main() -> Result<()> {
             let view = camera.view(size);
             let (gpu, renderer) = sink.renderer_parts();
             let mut last = Vec::new();
-            for _ in 0..3 {
+            for frame in 0..3 {
                 last = core.render(gpu, renderer, &view, look, size)?.0;
+                if frame == 0 && *name == "whole" && std::env::var_os("TLAS_CAPTURE").is_some() {
+                    note(tlas_capture::report(&core, phase == "p1")?);
+                    if phase == "p1" {
+                        cubarium_gpu::target::write_png(&out.join("frames/whole-partial.png"), size.0, size.1, &last)?;
+                    }
+                }
             }
             cubarium_gpu::target::write_png(&out.join("frames").join(format!("{name}-{phase}.png")), size.0, size.1, &last)?;
             note(format!("frame {name}-{phase} (clock {sim_at} + {fraction}), hardware sun {}", core.hardware_sun_drawn()));

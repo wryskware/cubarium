@@ -712,6 +712,12 @@ impl WorldRenderer {
             d.set("free_uploads", s.free_uploads as i64);
             d.set("free_latency_ms", s.free_latency_ms);
             d.set("free_uploads_owed", s.free_uploads_owed as i64);
+            d.set("rtx_wall_ms", s.rtx_wall_ms);
+            d.set("rtx_builds", s.rtx_builds as i64);
+            d.set("rtx_slots_written", s.rtx_slots_written as i64);
+            d.set("rtx_blas_built", s.rtx_blas_built as i64);
+            d.set("rtx_instances", s.rtx_instances as i64);
+            d.set("rtx_slots_total", s.rtx_slots_total as i64);
             // APP-PERF-AB: cumulative GPU ms per pass and their sample counts.
             for (name, ms) in cubarium::sink::gpu::voxel::hosted::PASS_NAMES.iter().zip(s.passes) {
                 d.set(format!("pass_{name}_ms").as_str(), ms);

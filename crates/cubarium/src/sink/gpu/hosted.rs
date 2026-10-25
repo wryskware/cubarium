@@ -687,6 +687,14 @@ pub struct HostedStats {
     /// because the last one was still on the GPU.
     pub free_latency_ms: f64,
     pub free_uploads_owed: u64,
+    /// Cumulative hardware build CPU ms, build count, slots written and BLASes built;
+    /// instances and total slots describe the most recently submitted hardware frame.
+    pub rtx_wall_ms: f64,
+    pub rtx_builds: u64,
+    pub rtx_slots_written: u64,
+    pub rtx_blas_built: u64,
+    pub rtx_instances: u64,
+    pub rtx_slots_total: u64,
     /// APP-PERF-AB: cumulative GPU ms per pass, named by [`PASS_NAMES`]; the fixed view's
     /// (the last retired frame's split, once per delivery: `pass_fixed_n` samples) and the free
     /// camera's (every free frame's [`CoreTimes`](cubarium_gpu::wgpu_backend::render_core::CoreTimes):
@@ -1671,6 +1679,15 @@ impl Shared {
                     s.free_wall_ms += sub.wall_ms;
                     s.free_uploads += u64::from(sub.uploaded);
                     s.free_uploads_owed += u64::from(sub.upload_owed);
+                    #[cfg(feature = "rtx")]
+                    if let Some(b) = sub.rtx {
+                        s.rtx_wall_ms += b.wall_ms;
+                        s.rtx_builds += u64::from(b.built);
+                        s.rtx_slots_written += b.slots_written as u64;
+                        s.rtx_blas_built += (b.blas + b.stop_blas) as u64;
+                        s.rtx_instances = b.instances as u64;
+                        s.rtx_slots_total = b.slots_total as u64;
+                    }
                 }
                 if fs.sync {
                     self.free_deliver(st, true, out)?;
