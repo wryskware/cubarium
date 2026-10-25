@@ -350,7 +350,7 @@ pub(crate) fn release(state: &mut ColonyState, by: u64) {
 }
 
 /// Loose item `item` into colonist `by`'s carry, when `by` holds its claim and has room (empty
-/// hands, or a stock of the same kind: merged). The item's claim goes with it.
+/// hands, or a stock of the same kind: merged). Picking it up releases the loose item claim.
 pub(crate) fn pick_up(state: &mut ColonyState, carry: &mut Carry, item: StockId, by: u64) -> bool {
     if state.claims.holder(Target::Item(item)) != Some(by) {
         return false;

@@ -149,3 +149,29 @@ fn a_hauler_takes_several_stump_lots_whole_up_to_its_share() {
         assert!((q - 2.0 * lot).abs() < 1e-9, "a trip carries two whole lots: {loads:?}");
     }
 }
+
+#[test]
+fn colony_carried_items_have_no_item_claim() {
+    for orphaned in [false, true] {
+        let mut config = FaunaConfig::default();
+        config.settlement.sleep.go_below = 0.0;
+        let mut sim = sim_with(FloraConfig::default(), config);
+        let me = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, 0.0).unwrap();
+        let stock = cubarium_voxel_colony::Stock::bio(BioFood::Wood, cubarium_voxel_flora::Taken { organic: 1.0, mineral: 0.0, energy: 0.0 });
+        let store = place_store(sim.fauna_mut(), [2.5 * V, f64::from(SUPPORT_Y + 1) * V, 6.5 * V], V, 2.0).unwrap();
+        let item = if orphaned {
+            cubarium_voxel_colony::give_carry(sim.fauna_mut(), me, stock).unwrap()
+        } else {
+            let a = *sim.fauna().view().animal(me).unwrap();
+            let item = cubarium_voxel_colony::place_item(sim.fauna_mut(), stock, [a.pose.x, a.pose.y_m, a.pose.z]).unwrap();
+            sim.set_colonist_job(me, cubarium_voxel_colony::Job::haul(item, cubarium_voxel_colony::Dest::Store(store))).unwrap();
+            item
+        };
+        sim.step();
+        let (_, job, carry, _) = cubarium_voxel_colony::colonist(sim.fauna(), me).unwrap();
+        assert_eq!(job.kind, JobKind::Haul);
+        assert_eq!(carry.load.as_ref().map(|h| h.id), Some(item));
+        assert_eq!(state(sim.fauna()).claims.holder(cubarium_voxel_colony::Target::Item(item)), None, "orphaned {orphaned}: the load belongs to its carrier");
+        closes(&sim, 0);
+    }
+}

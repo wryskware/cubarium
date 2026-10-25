@@ -285,7 +285,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 let frozen = crate::boundary::Frozen { cx: f, state, routes };
                 crate::jobs::dig::dump_cell(&frozen, &seat.body).map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
             } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
-                .ok_or(Blocked::NoReachableStore)
+                .ok_or(Blocked::Unreachable)
                 .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
                     f.knobs.reach_m, f.wrap, f.knobs.route_fields_max as usize)).map(Dest::Store) };
             crate::release(state, seat.id);
@@ -298,7 +298,6 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 Ok(dest) => {
                     job.dest = Some(dest);
                     job.target = Some(Target::Item(load.id));
-                    state.claims.take(Target::Item(load.id), seat.id);
                     if let Dest::Store(store) = dest {
                         state.reservations.0.insert(seat.id, Reservation {
                             qty: load.stock.qty(), store: Some(store), room: items, measure,
@@ -307,7 +306,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 }
                 Err(why) => {
                     // A destinationless delivery uses haul's transactional SetDown.
-                    job.blocked = Some(if why == Blocked::NoProgress { why } else { Blocked::NoReachableStore });
+                    job.blocked = Some(why);
                     job.blocked_since = Some(f.tick);
                 }
             }
@@ -662,7 +661,7 @@ fn output_gate(
             Some(f.knobs.carry_load(seat.body.body))
         }
         // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
-        // whole lot), never more than the stand's wood.
+        // whole lot), never more than the wood felling will yield.
         DesignationKind::Fell { stand, site } => {
             let wood = f
                 .flora
@@ -670,7 +669,7 @@ fn output_gate(
                 .stands_on(site)
                 .iter()
                 .find(|s| s.id == stand)
-                .map_or(f64::INFINITY, |s| s.wood);
+                .map_or(f64::INFINITY, |s| s.wood * f.flora.config().fell_wood_fraction);
             Some(
                 f.knobs
                     .carry_load(seat.body.body)
