@@ -316,6 +316,18 @@ impl Params {
             let values: Vec<_> = dump.iter().filter(|d| d.row.path == row.path).map(|d| d.value.as_str()).collect();
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", row.path, values.join(", "), row.unit, row.range, row.what));
         }
+        let table = crate::found::checks::registry();
+        let dump = table.dump(&crate::found::checks::EditorLifeConfig::default())?;
+        md.push_str("\n**`map_life.*`** (map editor: the check worker's timings and Populate; session settings)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
+        let table = cubarium_voxel::sculpt::registry();
+        let dump = table.dump(&cubarium_voxel::sculpt::SculptConfig::default())?;
+        md.push_str("\n**`map_sculpt.*`** (map editor: brushes and the undo history; session settings, never map content)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         let table = registry::torus_haze();
         let dump = table.dump(&registry::TorusHazeConfig::default())?;
         md.push_str("\n**`light.*`** (presentation distance haze; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");

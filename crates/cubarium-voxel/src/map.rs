@@ -12,8 +12,21 @@ use sha2::{Digest, Sha256};
 
 use crate::{Config, Material, World, config::Topology};
 
+pub mod digest;
+
 pub const FORMAT: u32 = 1;
 const ENCODING: &str = "zstd-u8-v1";
+/// Required capability of a map that carries [`MapMeta::water_intent`].
+pub const WATER_INTENT_CAPABILITY: &str = "water-intent-v1";
+/// Required capability of a map that carries [`MapMeta::population_intent`] (MAP-LIFE).
+pub const POPULATION_INTENT_CAPABILITY: &str = "population-intent-v1";
+/// Automatic founding around fixed authored entries.
+pub const POPULATION_AROUND_CAPABILITY: &str = "population-around-v1";
+/// `water.bin`'s encoding ([`WaterBin::encoding`]).
+pub const WATER_BIN_ENCODING: &str = "postcard-zstd-water-v1";
+const WATER_BIN: &str = "water.bin";
+const WATER_STATE_SCHEMA: u32 = 1;
+const WATER_DIGEST_PREFIX: &[u8] = b"cubarium-map-water-v1\0";
 const AXIS_ORDER: &str = "(y*depth+z)*width+x";
 /// Reader resource limit, not a terrain tuning parameter (128 Mi cells).
 pub const MAX_TERRAIN_CELLS: usize = 128 * 1024 * 1024;
@@ -40,7 +53,8 @@ pub struct Declarations {
 }
 
 impl Declarations {
-    fn of(world: &World) -> Self {
+    /// The declarations a world carries now.
+    pub fn of(world: &World) -> Self {
         Self {
             outlet: world.outlet_cell,
             outlet_open: world.outlet_open,
@@ -71,9 +85,117 @@ impl Declarations {
     }
 }
 
+/// **Authored water** (map editor 2 contract §4): the editor's hose and drain, net per
+/// cell, signed, sorted by cell. Replayed after W by [`apply_authored`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Authored {
+    /// The sum of every pour, m³.
+    pub net_m3: f64,
+    pub pours: Vec<Pour>,
+}
+
+/// One cell's net authored water, m³ (negative: drained).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pour {
+    pub cell: [u32; 3],
+    pub m3: f64,
+}
+
+impl Authored {
+    /// Book `m3` (signed) at `cell`, keeping the pours net per cell and sorted.
+    pub fn add(&mut self, cell: [u32; 3], m3: f64) {
+        if !m3.is_finite() || m3 == 0.0 {
+            return;
+        }
+        self.net_m3 += m3;
+        match self.pours.binary_search_by(|p| p.cell.cmp(&cell)) {
+            Ok(k) => {
+                self.pours[k].m3 += m3;
+                if self.pours[k].m3 == 0.0 {
+                    self.pours.remove(k);
+                }
+            }
+            Err(k) => self.pours.insert(k, Pour { cell, m3 }),
+        }
+    }
+
+    fn validate(&self, c: &Config) -> Result<()> {
+        ensure!(self.net_m3.is_finite(), "water_intent: net_m3 is not finite");
+        let mut sum = 0.0;
+        for (k, p) in self.pours.iter().enumerate() {
+            let [x, y, z] = p.cell;
+            ensure!(
+                x < c.width && y < c.height && z < c.depth,
+                "water_intent: pour cell ({x}, {y}, {z}) is outside map dimensions"
+            );
+            ensure!(p.m3.is_finite(), "water_intent: pour at ({x}, {y}, {z}) is not finite");
+            ensure!(
+                k == 0 || self.pours[k - 1].cell < p.cell,
+                "water_intent: pours are not net per cell and sorted by cell"
+            );
+            sum += p.m3;
+        }
+        ensure!(
+            (sum - self.net_m3).abs() <= 1e-9 * sum.abs().max(1.0),
+            "water_intent: net_m3 {} differs from its pours' sum {sum}",
+            self.net_m3
+        );
+        Ok(())
+    }
+}
+
+/// **Water intent** (`map.json`'s `water_intent`): whether the map's water was prepared,
+/// and the authored water. Every other water input stays in `resolved_config` and
+/// `declarations`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaterIntent {
+    pub version: u32,
+    pub prepared: bool,
+    pub authored: Authored,
+}
+
+impl Default for WaterIntent {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            prepared: false,
+            authored: Authored::default(),
+        }
+    }
+}
+
+/// `map.json`'s record of `water.bin`, the map's live water. Keyed by `T#` and `W#`: a
+/// file whose keys or digest no longer match is ignored ([`load_water`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaterBin {
+    pub encoding: String,
+    /// SHA-256 of the file.
+    pub digest: String,
+    pub terrain_digest: String,
+    pub water_digest: String,
+    pub tick: u64,
+}
+
+/// A 1a map wrote `null`, and a hand-made one may hold `{}`: both are no intent.
+fn de_water_intent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<WaterIntent>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    match v {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Object(o)) if o.is_empty() => Ok(None),
+        Some(v) => serde_json::from_value(v)
+            .map(Some)
+            .map_err(|e| serde::de::Error::custom(format!("water_intent: {e}"))),
+    }
+}
+
 /// Named map fields. The resolved config carries material properties, climate,
 /// water inputs and raised-lake declarations; it needs no external config path.
-/// Water/population intent are reserved and must be empty in checkpoint 1a.
+/// Water intent is typed ([`WaterIntent`]); population intent is MAP-LIFE's schema,
+/// kept here as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MapMeta {
     pub format: u32,
@@ -92,10 +214,13 @@ pub struct MapMeta {
     pub declarations: Declarations,
     #[serde(default)]
     pub provenance: Provenance,
-    #[serde(default)]
-    pub water_intent: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "de_water_intent")]
+    pub water_intent: Option<WaterIntent>,
     #[serde(default)]
     pub population_intent: Option<serde_json::Value>,
+    /// The map's live water, when it was saved with any ([`save_map`]'s `water`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_bin: Option<WaterBin>,
     /// SHA-256 of the exact compressed terrain.bin bytes.
     pub terrain_bin_digest: String,
     /// T revision: SHA-256 of shape fields and the compressed terrain.bin bytes.
@@ -104,6 +229,18 @@ pub struct MapMeta {
     pub water_digest: Option<String>,
     #[serde(default)]
     pub population_digest: Option<String>,
+    /// Verified document identity and the typed inputs it decoded to. Callers leave this
+    /// alone: serde defaults are not edits. Skipped by serde; rebuilt on map load.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub water_identity: Option<WaterIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterIdentity {
+    typed: String,
+    stored: String,
+    inputs: serde_json::Value,
 }
 
 /// Small listing record; obtaining it opens only map.json.
@@ -144,10 +281,12 @@ impl MapMeta {
             },
             water_intent: None,
             population_intent: None,
+            water_bin: None,
             terrain_bin_digest: String::new(),
             terrain_digest: String::new(),
             water_digest: None,
             population_digest: None,
+            water_identity: None,
         }
     }
 
@@ -159,8 +298,18 @@ impl MapMeta {
         );
         for name in &self.required_capabilities {
             ensure!(
-                name == ENCODING,
+                [ENCODING, WATER_INTENT_CAPABILITY, POPULATION_INTENT_CAPABILITY, POPULATION_AROUND_CAPABILITY]
+                    .contains(&name.as_str()),
                 "unsupported required map capability: {name}"
+            );
+        }
+        for (cap, present) in [
+            (WATER_INTENT_CAPABILITY, self.water_intent.is_some()),
+            (POPULATION_INTENT_CAPABILITY, self.population_intent.is_some()),
+        ] {
+            ensure!(
+                self.required_capabilities.iter().any(|c| c == cap) == present,
+                "required capability {cap} must be listed exactly when its intent is present"
             );
         }
         ensure!(
@@ -192,22 +341,136 @@ impl MapMeta {
         );
         c.validate().context("map resolved_config")?;
         self.declarations.validate(c)?;
-        for (name, value) in [
-            ("water_intent", &self.water_intent),
-            ("population_intent", &self.population_intent),
-        ] {
+        if let Some(intent) = &self.water_intent {
             ensure!(
-                value
-                    .as_ref()
-                    .is_none_or(|v| v.is_null() || v.as_object().is_some_and(|o| o.is_empty())),
-                "unsupported nonempty {name} in map format 1 checkpoint 1a"
+                intent.version == 1,
+                "unsupported water_intent version {}",
+                intent.version
             );
+            intent.authored.validate(c)?;
         }
         ensure!(
-            self.water_digest.is_none() && self.population_digest.is_none(),
-            "unsupported water_digest or population_digest in checkpoint 1a"
+            self.water_digest == self.water_key(),
+            "water_digest does not match the map's water inputs"
         );
+        ensure!(
+            self.population_intent.is_some() || self.population_digest.is_none(),
+            "population_digest without population_intent"
+        );
+        if let Some(bin) = &self.water_bin {
+            ensure!(
+                bin.encoding == WATER_BIN_ENCODING,
+                "unsupported water.bin encoding: {}",
+                bin.encoding
+            );
+        }
         Ok(n)
+    }
+
+    /// **`W#`**: the stored JSON water inputs, with recursively sorted object keys.
+    /// A loaded map keeps its verified identity until its typed inputs really change.
+    /// Ticks do not change these inputs.
+    pub fn water_key(&self) -> Option<String> {
+        let typed = self.typed_water_key()?;
+        if let Some(identity) = &self.water_identity
+            && identity.typed == typed
+        {
+            return Some(identity.stored.clone());
+        }
+        Some(typed)
+    }
+
+    fn typed_water_inputs(&self) -> Option<serde_json::Value> {
+        let intent = self.water_intent.as_ref()?;
+        let mut config = serde_json::to_value(&self.resolved_config).expect("config serialises");
+        // Preserve checkpoint 1a readability. This is also the config save_map writes.
+        if self.resolved_config.map_editor.is_default() {
+            config
+                .as_object_mut()
+                .expect("config is an object")
+                .remove("map_editor");
+        }
+        Some(serde_json::json!([config, self.declarations, intent]))
+    }
+
+    fn typed_water_key(&self) -> Option<String> {
+        Some(digest::canonical(
+            WATER_DIGEST_PREFIX,
+            &self.typed_water_inputs()?,
+        ))
+    }
+
+    /// Preserve a loaded writer's field set until an edit changes its typed inputs.
+    fn water_document_inputs(&self) -> Option<serde_json::Value> {
+        let typed = self.typed_water_key()?;
+        let mut inputs = match &self.water_identity {
+            Some(identity) if identity.typed == typed => identity.inputs.clone(),
+            _ => self.typed_water_inputs()?,
+        };
+        if self.resolved_config.map_editor.is_default() {
+            inputs[0].as_object_mut().expect("config is an object").remove("map_editor");
+        }
+        Some(inputs)
+    }
+
+    fn verify_water_document(&mut self, doc: &serde_json::Value) -> Result<()> {
+        let Some(intent) = &self.water_intent else {
+            return Ok(());
+        };
+        let raw = serde_json::json!([
+            doc["resolved_config"],
+            doc.get("declarations")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+            doc["water_intent"]
+        ]);
+        let want = self
+            .water_digest
+            .as_deref()
+            .context("water_digest missing for water inputs")?;
+        let typed = (&self.resolved_config, &self.declarations, intent);
+        let mut valid = digest::canonical(WATER_DIGEST_PREFIX, &raw) == want
+            || digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &raw, want);
+        if !valid && doc["resolved_config"].get("map_editor").is_none() {
+            // Legacy writers hashed this section even when save_map omitted it. Freeze
+            // the two historical field sets, so future defaulted fields stay excluded.
+            let defaults = crate::config::MapEditor::default();
+            let mut legacy = raw.clone();
+            legacy[0]["map_editor"] = serde_json::json!({
+                "hose_m3_s": defaults.hose_m3_s,
+                "books_refresh_ms": defaults.books_refresh_ms
+            });
+            valid = digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &legacy, want);
+            legacy[0]["map_editor"]["hose_reach_m"] = defaults.hose_reach_m.into();
+            valid |= digest::legacy_matches(WATER_DIGEST_PREFIX, &typed, &legacy, want);
+        }
+        ensure!(valid, "water_digest does not match the map's water inputs");
+        self.water_identity = Some(WaterIdentity {
+            typed: self.typed_water_key().expect("water intent is present"),
+            stored: want.to_owned(),
+            inputs: raw,
+        });
+        Ok(())
+    }
+
+    fn population_around(&self) -> bool {
+        self.population_intent.as_ref().is_some_and(|v| v["mode"] == "automatic" &&
+            ["plants", "animals", "dens", "cover", "extras"].iter().any(|k| v[*k].as_array().is_some_and(|a| !a.is_empty())))
+    }
+
+    /// Recompute capabilities and `W#`, preserving unrelated required capabilities.
+    pub fn refresh_keys(&mut self) {
+        self.required_capabilities
+            .retain(|c| c != WATER_INTENT_CAPABILITY && c != POPULATION_INTENT_CAPABILITY && c != POPULATION_AROUND_CAPABILITY);
+        if self.water_intent.is_some() {
+            self.required_capabilities.push(WATER_INTENT_CAPABILITY.into());
+        }
+        if self.population_intent.is_some() {
+            self.required_capabilities
+                .push(POPULATION_INTENT_CAPABILITY.into());
+        }
+        if self.population_around() { self.required_capabilities.push(POPULATION_AROUND_CAPABILITY.into()); }
+        self.water_digest = self.water_key();
     }
 
     pub fn info(&self) -> MapInfo {
@@ -304,9 +567,16 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 fn read_meta(dir: &Path) -> Result<MapMeta> {
     let bytes = read_bounded(&dir.join("map.json"), MAX_META_BYTES)?;
-    let meta: MapMeta = serde_json::from_slice(&bytes).context("parse map.json")?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).context("parse map.json")?;
+    let mut meta: MapMeta = serde_json::from_value(doc.clone()).context("parse map.json")?;
+    meta.verify_water_document(&doc)?;
     meta.validate()?;
     Ok(meta)
+}
+
+/// The validated `map.json` alone (no terrain read).
+pub fn load_meta(dir: impl AsRef<Path>) -> Result<MapMeta> {
+    read_meta(dir.as_ref())
 }
 
 pub fn read_info(dir: impl AsRef<Path>) -> Result<MapInfo> {
@@ -381,13 +651,20 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Stage a complete directory beside the destination, then replace it. A sibling
-/// lock serializes writers; failed installs restore the previous map. No water
-/// state or derived caches are saved. thumb_png, when present, is copied verbatim.
+/// lock serializes writers; failed installs restore the previous map. thumb_png, when
+/// present, is copied verbatim.
+///
+/// The material comes from `terrain`; the resolved inputs, declarations and intent from
+/// `meta` (a stale input lives in the document until Rebuild), validated against the
+/// terrain's shape, with the capabilities and `W#` recomputed ([`MapMeta::refresh_keys`]).
+/// With `water`, its live water is written to `water.bin`, keyed by `T#` and `W#`; it
+/// needs water intent and the terrain's material.
 pub fn save_map(
     dir: impl AsRef<Path>,
-    world: &World,
+    terrain: &World,
     meta: &MapMeta,
     thumb_png: Option<&[u8]>,
+    water: Option<&World>,
 ) -> Result<()> {
     let dir = dir.as_ref();
     let parent = dir
@@ -415,23 +692,67 @@ pub fn save_map(
     ensure!(!old_path.exists(), "map replacement path already exists");
     fs::create_dir(&stage_path)?;
     let stage = OwnedDir(stage_path);
-    terrain_cells(
-        world.config().width,
-        world.config().height,
-        world.config().depth,
-    )?;
-    let bytes = crate::savefile::compress(bytemuck::cast_slice(world.view().material));
-    let mut saved = MapMeta::new(&meta.name, world);
-    saved.format = meta.format;
-    saved.required_capabilities = meta.required_capabilities.clone();
-    saved.provenance = meta.provenance.clone();
-    saved.water_intent = meta.water_intent.clone();
-    saved.population_intent = meta.population_intent.clone();
-    saved.water_digest = meta.water_digest.clone();
-    saved.population_digest = meta.population_digest.clone();
+    let tc = terrain.config();
+    terrain_cells(tc.width, tc.height, tc.depth)?;
+    let bytes = crate::savefile::compress(bytemuck::cast_slice(terrain.view().material));
+    let mut saved = meta.clone();
+    saved.width = tc.width;
+    saved.height = tc.height;
+    saved.depth = tc.depth;
+    saved.voxel_m = tc.voxel_m;
+    saved.topology = tc.topology;
+    saved.material_encoding = ENCODING.into();
+    saved.axis_order = AXIS_ORDER.into();
+    saved.water_bin = None;
+    // Keep the stored field set when nothing was edited. Upgrade legacy hashes to the
+    // canonical algorithm over those exact fields; water.bin below receives the same key.
+    saved.water_identity = saved.water_document_inputs().map(|inputs| WaterIdentity {
+        typed: saved.typed_water_key().expect("water intent is present"),
+        stored: digest::canonical(WATER_DIGEST_PREFIX, &inputs),
+        inputs,
+    });
+    saved.refresh_keys();
+    saved.population_digest = saved.population_intent.as_ref().map(digest::population);
     saved.validate()?;
     (saved.terrain_bin_digest, saved.terrain_digest) = digests(&saved, &bytes);
-    let json = serde_json::to_vec_pretty(&saved)?;
+    let water_bytes = match water {
+        Some(wet) => {
+            ensure!(
+                std::sync::Arc::ptr_eq(&wet.material, &terrain.material)
+                    || wet.material == terrain.material,
+                "water.bin's world has other terrain than the map"
+            );
+            let water_digest = saved
+                .water_digest
+                .clone()
+                .context("water.bin needs water intent")?;
+            let state = encode_water(wet)?;
+            saved.water_bin = Some(WaterBin {
+                encoding: WATER_BIN_ENCODING.into(),
+                digest: format!("{:x}", Sha256::digest(&state)),
+                terrain_digest: saved.terrain_digest.clone(),
+                water_digest,
+                tick: wet.tick,
+            });
+            Some(state)
+        }
+        None => None,
+    };
+    let mut doc = serde_json::to_value(&saved)?;
+    if let Some(identity) = &saved.water_identity {
+        doc["resolved_config"] = identity.inputs[0].clone();
+        doc["declarations"] = identity.inputs[1].clone();
+        doc["water_intent"] = identity.inputs[2].clone();
+    }
+    // A config section newer than checkpoint 1a is left out at its default, so a 1a reader
+    // (whose `Config` refuses unknown fields) still reads a dry, lifeless map. W# was
+    // computed over the same omission by water_document_inputs, before water.bin was keyed.
+    if saved.resolved_config.map_editor.is_default()
+        && let Some(c) = doc.get_mut("resolved_config").and_then(|c| c.as_object_mut())
+    {
+        c.remove("map_editor");
+    }
+    let json = serde_json::to_vec_pretty(&doc)?;
     // Also refuse non-finite resolved inputs that JSON would encode as null.
     let _: MapMeta =
         serde_json::from_slice(&json).context("map inputs must be finite JSON values")?;
@@ -441,6 +762,9 @@ pub fn save_map(
     );
     write_synced(&stage.0.join("map.json"), &json)?;
     write_synced(&stage.0.join("terrain.bin"), &bytes)?;
+    if let Some(state) = &water_bytes {
+        write_synced(&stage.0.join(WATER_BIN), state)?;
+    }
     if let Some(thumb) = thumb_png {
         write_synced(&stage.0.join("thumb.png"), thumb)?;
     }
@@ -460,6 +784,225 @@ pub fn save_map(
         fs::remove_dir_all(&old_path).context("remove replaced map")?;
     }
     Ok(())
+}
+
+/// `water.bin`'s content, borrowed for writing.
+#[derive(Serialize)]
+struct WaterStateRef<'a> {
+    schema: u32,
+    /// Free water, sparse: `(cell index, fraction of the voxel)`.
+    free: Vec<(u32, f64)>,
+    soil: &'a crate::soil::Soil,
+    pipe_flow: &'a crate::water::PipeFlow,
+    aquifer_m3: f64,
+    reservoir_m3: f64,
+    atmosphere_m3: f64,
+    cloud_m3: f64,
+    outlet_open: bool,
+    weather: &'a crate::weather::Weather,
+    ledger: &'a crate::Ledger,
+    tick: u64,
+}
+
+/// `water.bin`'s content, read back.
+#[derive(Deserialize)]
+struct WaterState {
+    schema: u32,
+    free: Vec<(u32, f64)>,
+    soil: crate::soil::Soil,
+    pipe_flow: crate::water::PipeFlow,
+    aquifer_m3: f64,
+    reservoir_m3: f64,
+    atmosphere_m3: f64,
+    cloud_m3: f64,
+    outlet_open: bool,
+    weather: crate::weather::Weather,
+    ledger: crate::Ledger,
+    tick: u64,
+}
+
+fn encode_water(w: &World) -> Result<Vec<u8>> {
+    let free = w
+        .free
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| **f != 0.0)
+        .map(|(i, f)| (i as u32, *f))
+        .collect();
+    let state = WaterStateRef {
+        schema: WATER_STATE_SCHEMA,
+        free,
+        soil: &w.soil,
+        pipe_flow: &w.pipe_flow,
+        aquifer_m3: w.aquifer_m3,
+        reservoir_m3: w.reservoir_m3,
+        atmosphere_m3: w.atmosphere_m3,
+        cloud_m3: w.cloud_m3,
+        outlet_open: w.outlet_open,
+        weather: &w.weather,
+        ledger: &w.ledger,
+        tick: w.tick,
+    };
+    let raw = postcard::to_stdvec(&state).context("encode water.bin")?;
+    Ok(crate::savefile::compress(&raw))
+}
+
+/// **The map's live water** (`water.bin`) on `terrain`, the dry world [`load_map`] returned
+/// for `meta`. `None` — and W is rebuilt from intent — when the map has no `water.bin`, or
+/// its digest, either key (`T#`, `W#`) or its decoding does not match; never an error for
+/// those. The reason is the `Err` of [`load_water_why`].
+pub fn load_water(dir: impl AsRef<Path>, meta: &MapMeta, terrain: &World) -> Result<Option<World>> {
+    Ok(load_water_why(dir, meta, terrain).ok().flatten())
+}
+
+/// [`load_water`], with the reason a present `water.bin` was ignored.
+pub fn load_water_why(
+    dir: impl AsRef<Path>,
+    meta: &MapMeta,
+    terrain: &World,
+) -> Result<Option<World>> {
+    let Some(bin) = &meta.water_bin else {
+        return Ok(None);
+    };
+    ensure!(
+        bin.encoding == WATER_BIN_ENCODING,
+        "water.bin encoding {} is not {WATER_BIN_ENCODING}",
+        bin.encoding
+    );
+    ensure!(
+        bin.terrain_digest == meta.terrain_digest,
+        "water.bin was saved on other terrain"
+    );
+    ensure!(
+        Some(bin.water_digest.as_str()) == meta.water_key().as_deref(),
+        "water.bin was saved for other water inputs"
+    );
+    let n = terrain.config().cells();
+    // Reader resource bounds: a cell's free water and soil are a few words each.
+    let limit = (n as u64).saturating_mul(64).saturating_add(64 << 20);
+    let bytes = read_bounded(&dir.as_ref().join(WATER_BIN), limit)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == bin.digest,
+        "water.bin digest mismatch"
+    );
+    let mut decoder = zstd::stream::read::Decoder::with_buffer(bytes.as_slice())
+        .context("open water.bin zstd")?;
+    decoder
+        .window_log_max(27)
+        .context("bound water.bin window")?;
+    let mut raw = Vec::new();
+    decoder
+        .take(limit + 1)
+        .read_to_end(&mut raw)
+        .context("decompress water.bin")?;
+    ensure!(
+        raw.len() as u64 <= limit,
+        "water.bin exceeds its size limit"
+    );
+    let state: WaterState = postcard::from_bytes(&raw).context("decode water.bin")?;
+    ensure!(
+        state.schema == WATER_STATE_SCHEMA,
+        "water.bin schema {}",
+        state.schema
+    );
+    let mut w = terrain.clone();
+    w.free = vec![0.0; n];
+    for (i, f) in state.free {
+        let i = i as usize;
+        ensure!(
+            i < n && f.is_finite() && f > 0.0 && !w.material[i].is_solid(),
+            "water.bin holds free water outside the void"
+        );
+        w.free[i] = f;
+    }
+    w.soil = state.soil;
+    w.pipe_flow = state.pipe_flow;
+    w.aquifer_m3 = state.aquifer_m3;
+    w.reservoir_m3 = state.reservoir_m3;
+    w.atmosphere_m3 = state.atmosphere_m3;
+    w.cloud_m3 = state.cloud_m3;
+    w.outlet_open = state.outlet_open;
+    w.weather = state.weather;
+    w.ledger = state.ledger;
+    w.tick = state.tick;
+    w.rebuild_active_sets();
+    Ok(Some(w))
+}
+
+/// What [`apply_authored`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AuthoredApplied {
+    /// Positive pours, m³: all of it went in, into its column or the aquifer.
+    pub added_m3: f64,
+    /// Negative pours the aquifer covered, m³ (positive).
+    pub withdrawn_m3: f64,
+    /// Withdrawals the aquifer could not cover, m³: a check error.
+    pub short_m3: f64,
+}
+
+/// **Replay authored water after W.** Each positive pour is an `AddWater` into its cell,
+/// continuing up the same column while the cell refuses; whatever is left goes into the
+/// aquifer (`ChargeAquifer`). Each negative pour is a `ChargeAquifer` withdrawal, capped by
+/// the aquifer; what it could not cover is `short_m3` (positive). The total changes by
+/// exactly `net_m3 + short_m3`: the uncovered part of a withdrawal never left.
+pub fn apply_authored(world: &mut World, a: &Authored) -> AuthoredApplied {
+    let mut out = AuthoredApplied::default();
+    let height = world.config.height;
+    for p in &a.pours {
+        let [x, y, z] = p.cell;
+        if p.m3 > 0.0 {
+            let mut left = p.m3;
+            let mut row = y;
+            while left > 0.0 && row < height {
+                left -= world.apply(crate::Command::AddWater {
+                    x: i64::from(x),
+                    y: row,
+                    z,
+                    volume_m3: left,
+                });
+                row += 1;
+            }
+            if left > 0.0 {
+                world.apply(crate::Command::ChargeAquifer { volume_m3: left });
+            }
+            out.added_m3 += p.m3;
+        } else if p.m3 < 0.0 {
+            let got = -world.apply(crate::Command::ChargeAquifer { volume_m3: p.m3 });
+            out.withdrawn_m3 += got;
+            out.short_m3 += -p.m3 - got;
+        }
+    }
+    out
+}
+
+/// **The dry world Rebuild prepares water on**: `world`'s terrain drained
+/// ([`World::drained`]) under the document's water inputs — `resolved_config` and
+/// `declarations` — which may have moved since the water was prepared. Refused by name
+/// when the document's config does not fit the terrain's shape or a declaration its
+/// geometry refuses.
+pub fn drained_with(world: &World, meta: &MapMeta) -> Result<World> {
+    let c = &meta.resolved_config;
+    let wc = world.config();
+    ensure!(
+        (c.width, c.height, c.depth, c.voxel_m, c.topology)
+            == (wc.width, wc.height, wc.depth, wc.voxel_m, wc.topology),
+        "map resolved_config shape differs from the terrain"
+    );
+    c.validate().context("map resolved_config")?;
+    meta.declarations.validate(c)?;
+    let mut w = world.drained();
+    w.config = c.clone();
+    let d = &meta.declarations;
+    w.outlet_cell = d.outlet;
+    w.outlet_open = d.outlet_open;
+    w.spring_cell = d.spring;
+    w.lake_drain = d.lake_drain.clone();
+    w.lake_datum_y = d.lake_datum_y;
+    w.soil = crate::soil::Soil::build(&w.config, &w.material);
+    w.weather = crate::weather::Weather::fresh(&w.config, 0, None);
+    crate::raised::validate_declarations(&mut w)?;
+    w.rebuild_active_sets();
+    Ok(w)
 }
 
 #[cfg(test)]

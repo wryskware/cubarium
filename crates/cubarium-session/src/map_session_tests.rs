@@ -99,6 +99,11 @@ fn editor_install_pauses_both_clocks_keeps_outlet_and_has_no_home() {
     }
 }
 
+/// The editor world as it stands at a loop command point.
+fn editor_world(s: &Session) -> World {
+    take_snapshot(&s.to_sim).expect("an editor snapshot").world
+}
+
 #[test]
 fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     let s = session();
@@ -112,12 +117,7 @@ fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     assert_eq!(made["map"]["size"], "terrarium");
     assert!(s.status().paused);
     assert!(s.home().is_none());
-    let before = lock(&s.editor)
-        .current
-        .as_ref()
-        .unwrap()
-        .world
-        .terrain_hash();
+    let before = editor_world(&s).terrain_hash();
     let png = b"thumbnail bytes are passed through unchanged";
     let saved = reply(&s, s.map_save(&scratch.map(), "Flat specimen", png)).unwrap();
     assert_eq!(saved["info"]["name"], "Flat specimen");
@@ -125,25 +125,8 @@ fn map_blank_save_load_through_session_keeps_material_and_thumbnail() {
     assert_eq!(s.map_state()["dirty"], false);
     let loaded = reply(&s, s.map_load(&scratch.map())).unwrap();
     assert_eq!(loaded["map"]["name"], "Flat specimen");
-    assert_eq!(
-        lock(&s.editor)
-            .current
-            .as_ref()
-            .unwrap()
-            .world
-            .terrain_hash(),
-        before
-    );
-    assert_eq!(
-        lock(&s.editor)
-            .current
-            .as_ref()
-            .unwrap()
-            .world
-            .view()
-            .total_water_m3(),
-        0.0
-    );
+    assert_eq!(editor_world(&s).terrain_hash(), before);
+    assert_eq!(editor_world(&s).view().total_water_m3(), 0.0);
     assert!(s.status().paused && !s.status().running);
     assert!(s.home().is_none());
 }
@@ -157,9 +140,9 @@ fn map_generate_uses_dry_candidate_and_installs_no_water() {
     )
     .unwrap();
     assert_eq!(made["ok"], true);
+    assert_eq!(editor_world(&s).view().total_water_m3(), 0.0);
     let e = lock(&s.editor);
     let current = e.current.as_ref().unwrap();
-    assert_eq!(current.world.view().total_water_m3(), 0.0);
     assert_eq!(current.meta.provenance.seed, Some(7));
     assert_eq!(
         current.meta.provenance.generator.as_deref(),
@@ -177,7 +160,7 @@ fn map_list_reads_metadata_even_when_terrain_is_missing() {
         scratch.map(),
         &p.world,
         &MapMeta::new("metadata only", &p.world),
-        None,
+        None, None,
     )
     .unwrap();
     std::fs::remove_file(scratch.map().join("terrain.bin")).unwrap();
@@ -189,6 +172,102 @@ fn map_list_reads_metadata_even_when_terrain_is_missing() {
     assert_eq!(rows[1]["name"], "metadata only");
     assert!(rows[1].get("error").is_none());
     assert_eq!(rows[1]["dir"], scratch.map().to_string_lossy().as_ref());
+}
+
+fn founding_fixture(scratch: &Scratch) -> (World, WorldSpec) {
+    let mut recipe = cubarium_voxel::Recipe::DEFAULT;
+    recipe.water.min_lake_m2 = 0.0;
+    recipe.water.min_tier_pools = 0;
+    let mut config = cubarium_voxel::Config {
+        width: 32, height: 24, depth: 4, voxel_m: 0.25, seed: 6,
+        landform: cubarium_voxel::Landform::Staged(recipe), ..Default::default()
+    };
+    config.climate.opening_min_s = 1.0;
+    config.founding.water_preroll = cubarium_voxel::WaterPreroll::Direct;
+    let world = World::dry(config).unwrap();
+    map::save_map(scratch.map(), &world, &MapMeta::new("Named garden", &world), Some(b"thumbnail"), None).unwrap();
+    // Placement tests use explicit counts, so tuning a lineage cannot break the fixture.
+    let spec = WorldSpec {
+        sets: Founder::ALL.iter().map(|f| format!("fauna.founders.{}.founding_count=0", f.name())).collect(),
+        ..Default::default()
+    };
+    (world, spec)
+}
+
+fn join_founding(s: &Session) -> FoundingInfo {
+    s.threads.workers.lock().unwrap().pop().unwrap().join().unwrap();
+    s.founding()
+}
+
+fn map_files(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>, std::time::SystemTime)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| {
+        let e = e.unwrap();
+        (e.file_name(), std::fs::read(e.path()).unwrap(), e.metadata().unwrap().modified().unwrap())
+    }).collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn saved_map_founding_preserves_terrain_and_files_and_installs_a_separate_home() {
+    let scratch = Scratch::new();
+    let (world, spec) = founding_fixture(&scratch);
+    let before = map_files(&scratch.map());
+    let s = session();
+    s.command(cubarium_observatory::Command::Pause);
+    let home = scratch.0.join("world-home");
+    s.found_map_into(&scratch.map(), &spec, Some(home.clone())).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "done", "{f:?}");
+    assert_eq!(f.terrain, Some(format!("{:016x}", world.terrain_hash())));
+    assert!(f.told.iter().any(|p| p == "placing") && f.told.last().unwrap() == "starting");
+    // A normal save roundtrip also barriers the asynchronous installation.
+    s.save_blocking(&home, Duration::from_secs(10)).unwrap();
+    assert_eq!(s.home(), Some(home.clone()));
+    let saved = prepare_loaded(&SimParams::default(), &home).unwrap();
+    assert_eq!(saved.world.terrain_hash(), world.terrain_hash());
+    let c = saved.world.config();
+    let original = world.config();
+    assert_eq!((c.width, c.height, c.depth), (original.width, original.height, original.depth));
+    for at in [(0, 0, 0), (4, 5, 2), (20, 15, 1)] {
+        assert_eq!(saved.world.view().material_at(at.0, at.1, at.2), world.view().material_at(at.0, at.1, at.2));
+    }
+    assert_eq!(map_files(&scratch.map()), before, "files, bytes and mtimes unchanged");
+    assert!(home.join("meta.json").exists());
+}
+
+#[test]
+fn saved_map_corrupt_terrain_and_rejected_founders_are_named_and_install_nothing() {
+    let scratch = Scratch::new();
+    let (_, mut spec) = founding_fixture(&scratch);
+    let s = session();
+    spec.sets.push("fauna.founders.frondgrazer.founding_count=100000".into());
+    s.found_map_into(&scratch.map(), &spec, None).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "rejected", "{f:?}");
+    assert!(f.terrain_rejection.is_some());
+    assert!(f.error.unwrap().contains("Named garden"));
+    std::fs::write(scratch.map().join("terrain.bin"), b"broken").unwrap();
+    assert_eq!(s.map_list(&scratch.0)[0]["name"], "Named garden");
+    s.found_map_into(&scratch.map(), &WorldSpec::default(), None).unwrap();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "failed", "{f:?}");
+    assert!(f.error.unwrap().contains("Named garden"));
+    assert_eq!(s.status().generation, 0);
+    assert!(s.home().is_none());
+}
+
+#[test]
+fn saved_map_cancel_and_source_home_refusal_install_nothing() {
+    let scratch = Scratch::new();
+    let (_, spec) = founding_fixture(&scratch);
+    let s = session();
+    assert!(s.found_map_into(&scratch.map(), &spec, Some(scratch.map().join("save"))).unwrap_err().contains("map_home"));
+    s.found_map_into(&scratch.map(), &spec, None).unwrap();
+    s.cancel();
+    let f = join_founding(&s);
+    assert_eq!(f.state, "cancelled");
+    assert_eq!(s.status().generation, 0);
 }
 
 #[test]
@@ -229,7 +308,7 @@ fn map_refusals_name_bad_size_preset_kind_path_capability_and_missing_map() {
         scratch.map(),
         &p.world,
         &MapMeta::new("capability", &p.world),
-        None,
+        None, None,
     )
     .unwrap();
     let path = scratch.map().join("map.json");
@@ -308,4 +387,59 @@ fn map_tickets_survive_the_short_edit_timeout() {
     assert_eq!(s.take_reply(ticket), Reply::Pending);
     tx.send(Ok(json!({"ok": true}))).unwrap();
     assert_eq!(s.take_reply(ticket), Reply::Ready(Ok(json!({"ok": true}))));
+}
+
+#[test]
+fn map_compat_session_load_and_save_keep_water_and_population() {
+    use cubarium_voxel_sim::found::intent::{self, Mode, PopulationIntent};
+    let scratch = Scratch::new();
+    let s = session();
+    let mut world = tiny().world;
+    world.apply(cubarium_voxel::Command::AddWater { x: 2, y: 4, z: 2, volume_m3: 0.001 });
+    let mut meta = MapMeta::new("old", &world);
+    meta.water_intent = Some(map::WaterIntent { prepared: true, ..Default::default() });
+    let pop = PopulationIntent { mode: Mode::Authored, ..Default::default() };
+    let old_pop = serde_json::to_string(&pop).unwrap().replace("\"counts\":null,", "");
+    meta.population_intent = Some(serde_json::from_str(&old_pop).unwrap());
+    map::save_map(scratch.map(), &world, &meta, None, Some(&world)).unwrap();
+    let inputs = serde_json::to_string(&(&meta.resolved_config, &meta.declarations, meta.water_intent.as_ref().unwrap())).unwrap();
+    let section = serde_json::to_string(&meta.resolved_config.map_editor).unwrap();
+    let older = inputs.replace(&format!(",\"map_editor\":{section}"), "");
+    let water_key = map::digest::hash(b"cubarium-map-water-v1\0", older.as_bytes());
+    let population_key = map::digest::hash(b"cubarium-map-population-v1\0", old_pop.as_bytes());
+    let path = scratch.map().join("map.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["water_digest"] = water_key.clone().into();
+    doc["water_bin"]["water_digest"] = water_key.clone().into();
+    doc["population_digest"] = population_key.clone().into();
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    reply(&s, s.map_load(&scratch.map())).expect("old map loads in the session");
+    let state = s.map_state();
+    assert_eq!(state["water"]["water_bin"], "loaded", "no Rebuild: {state}");
+    assert_eq!(state["life"]["mode"], "authored", "population not discarded: {state}");
+    assert_eq!(editor_world(&s).view().free, world.view().free);
+    let before = lock(&s.editor).revisions;
+    {
+        let e = lock(&s.editor);
+        let meta = &e.current.as_ref().unwrap().meta;
+        assert_eq!(meta.water_key(), Some(water_key));
+        assert_eq!(meta.population_digest, Some(population_key));
+    }
+    let second = scratch.0.join("resaved");
+    reply(&s, s.map_save(&second, "resaved", b"")).unwrap();
+    assert_eq!(lock(&s.editor).revisions, before, "saving moves no input revision");
+    let saved = map::load_meta(&second).unwrap();
+    {
+        let e = lock(&s.editor);
+        let current = &e.current.as_ref().unwrap().meta;
+        assert_eq!(current.water_digest, saved.water_digest);
+        assert_eq!(current.water_key(), saved.water_digest);
+        assert_eq!(current.population_digest, saved.population_digest);
+        let value = current.population_intent.as_ref().unwrap();
+        assert!(value.get("counts").is_none(), "no population edit inserts a default");
+        assert!(intent::matches_digest(value, &e.life.intent, current.population_digest.as_deref().unwrap()));
+    }
+    reply(&s, s.map_load(&second)).unwrap();
+    assert_eq!(s.map_state()["water"]["water_bin"], "loaded");
+    assert_eq!(s.map_state()["life"]["mode"], "authored");
 }

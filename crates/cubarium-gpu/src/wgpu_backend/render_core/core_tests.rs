@@ -277,6 +277,10 @@ struct Rig {
 }
 
 fn rig() -> Option<Rig> {
+    rig_with_params(params())
+}
+
+fn rig_with_params(p: VoxelParams) -> Option<Rig> {
     let gpu = match Gpu::open() {
         Ok(gpu) => gpu,
         Err(e) => {
@@ -284,7 +288,6 @@ fn rig() -> Option<Rig> {
             return None;
         }
     };
-    let p = params();
     let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
     let target = Headless::new(&gpu, &r).expect("headless target");
     Some(Rig { gpu, r, target, key: 0 })
@@ -837,6 +840,52 @@ fn update_tiles_across_the_seam_rebuilds_exactly_the_touched_bricks() {
             .collect();
         assert!(wrong.is_empty(), "lap {lap}: 4^3 bricks (x, y, z), got, expected: {wrong:?}");
         assert_eq!(got2, expect2, "lap {lap}: the 16^3 bricks");
+    }
+    rig.no_errors();
+}
+
+/// Both brick levels and the volume-readback mesh path must read both sides of z.
+#[test]
+fn update_tiles_across_the_z_seam_rebuilds_exactly_the_touched_bricks() {
+    use crate::wgpu_backend::mesh_core::MeshCore;
+    let Some(mut rig) = rig_with_params(VoxelParams { wrap_z: true, ..params() }) else { return };
+    let before = Scene::empty().floor();
+    let mut expected = before.clone();
+    expected.solid(2, 10, D - 1, 2);
+    expected.solid(2, 10, 0, 2);
+    expected.part(3, 20, 1, PART_TRUNK);
+    let mut after = expected.clone();
+    // Outside the box, including one edit inside the same mesh chunk.
+    after.solid(2, 10, 8, 2);
+    after.solid(20, 10, 0, 2);
+    let expect1 = level1(&expected);
+    assert_ne!(expect1, level1(&before));
+    assert_ne!(expect1, level1(&after));
+
+    rig.load(&expected);
+    let reference = rig.core();
+    let meshes = MeshCore::new(&rig.gpu, &rig.r, reference.bricks(), reference.sky_cut()).unwrap().fresh_meshes();
+    for lap in [0, D] {
+        rig.load(&before);
+        let mut core = rig.core();
+        core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+        rig.load(&after);
+        // Test both a straddling box and the same box wholly beyond the first lap.
+        let tiles = [TileBox { x: 1..4, z: lap + D - 2..lap + D + 2 }];
+        core.update_tiles(&rig.gpu, &tiles).unwrap();
+        let (l1, l2) = core.bricks();
+        assert_eq!(read_bricks(&rig.gpu, l1, B1), expect1, "level 1");
+        assert_eq!(read_bricks(&rig.gpu, l2, B2), level2(&expect1), "level 2");
+        // Exercise the readback method directly so the remesh count is observable.
+        let mesh = core.mesh.as_mut().unwrap();
+        let remesh = mesh.update_tiles_here(&rig.gpu, &tiles).unwrap();
+        assert_eq!(remesh.chunks, 4, "one x column, both y and z chunks");
+        let cells: Vec<_> = expected.cells.iter().map(|c| c.0).collect();
+        assert!(mesh.classes_match(&cells), "only the boxes were read");
+        for (got, want) in mesh.read_meshes(&rig.gpu).unwrap().iter().zip(&meshes) {
+            assert_eq!(got.positions, want.positions, "mesh positions");
+            assert_eq!(got.faces, want.faces, "mesh faces");
+        }
     }
     rig.no_errors();
 }
