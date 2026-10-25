@@ -96,6 +96,7 @@ fn a_hungry_colonist_eats_the_carrion_it_stands_on() {
         let world = clock_off(402);
         let mut flora = Flora::new(FloraConfig::default());
         let mut c = config();
+        c.founders[COL.index()].scavenge_carrion = true;
         if !meat {
             c.founders[COL.index()].diet = crate::Diet::only(Food::Fruit);
         }
