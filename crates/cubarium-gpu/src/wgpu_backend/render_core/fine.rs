@@ -504,6 +504,10 @@ impl FinePass {
         let mut live_batch = self.live.as_ref().map(|l| l.batch());
         let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
         let mut live_rows_only = 0u32;
+        // Instances gone from the scene (an animal that died) leave the level and style books.
+        let keys: std::collections::HashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
+        self.styles.retain(|k, _| keys.contains(k));
+        self.book.retain(|k| keys.contains(&k));
         for inst in &self.scene.instances {
             let Some(model) = self.scene.models.get(inst.model) else { continue };
             let gpu_model = &self.models[inst.model];
@@ -513,6 +517,12 @@ impl FinePass {
                 FinePlace::Figure { id, pose } => {
                     posed = pose;
                     let Some(&fi) = by_id.get(&id) else {
+                        // Not drawn this frame: like an instance out of sight, it takes the style
+                        // asked for at once, so it never fades in on its return.
+                        let asked = self.style;
+                        if let Some(s) = self.styles.get_mut(&inst.key) {
+                            s.snap(asked);
+                        }
                         stats.dropped += 1;
                         continue;
                     };

@@ -514,6 +514,11 @@ impl LodBook {
         self.states.clear();
     }
 
+    /// Keep only the instances whose key `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        self.states.retain(|&k, _| keep(k));
+    }
+
     /// The instance `key`'s state as it stands (not stepped).
     pub fn get(&self, key: u64) -> Option<LodState> {
         self.states.get(&key).copied()

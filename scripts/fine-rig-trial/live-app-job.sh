@@ -43,7 +43,9 @@ idx="$(nvidia-smi --query-gpu=index,name --format=csv,noheader | awk -F', ' '/50
 [[ -x "$bin" ]]
 # The GPU tests, then small first.
 cargo nextest run "${tests[@]}" --test-threads 1 -E "$filter" > "$root/gpu-tests.log" 2>&1
-scripts/run-study.py --slot 0 -- "$bin" app-smoke "$root/smoke" "${args[@]}" > "$root/smoke.log" 2>&1
+# A run that ends before main's background RTX water compile can die in the driver at exit
+# (SIGSEGV, rc 139; told colony-sim 10-25): its own DONE marker is what says it finished.
+scripts/run-study.py --slot 0 -- "$bin" app-smoke "$root/smoke" "${args[@]}" > "$root/smoke.log" 2>&1 || true
 [[ -f "$root/smoke/DONE" ]]
 nvidia-smi pmon -i "$idx" -s um -d 1 -o DT > "$root/pmon.log" 2>&1 &
 mon+=($!)
@@ -57,6 +59,6 @@ mon=()
 if [[ -f "$root/rows.csv" && -f "$root/pid.txt" ]]; then
   python3 "$here/contention.py" "$root/rows.csv" "$root/pmon.log" "$root/gpu.csv" "$(cat "$root/pid.txt")" > "$root/contention.txt"
 fi
-(( capture == 0 ))
+(( capture == 0 || capture == 139 ))
 [[ -f "$root/DONE" ]]
 printf '%s\n' "$root/DONE" > "$job_out/DONE"
