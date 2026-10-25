@@ -135,3 +135,10 @@ preset = "default"
 #
 # [fauna.founders.frondgrazer.core]
 # maintenance_per_s = 0.002
+
+[water]
+water_film_wet_from_mm = 0.0   # thin water on ground (GPU): wet darkening starts at this depth
+water_film_wet_full_mm = 0.5   # ... full by this depth
+water_film_darken = 0.3        # a fully wet film darkens the ground under it this much (0: none)
+water_film_skin_from_mm = 2.0  # its surface (skin, mirror, foam, glints, rings) grows in from here
+water_film_full_mm = 30.0      # ... to the lake's by this depth (skin_from 0 and this 0: the old look)

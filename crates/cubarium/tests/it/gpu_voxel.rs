@@ -103,6 +103,16 @@ fn the_gpu_draws_the_same_small_world_as_the_cpu_presenter() {
             animals: cubarium::voxel::figure::AnimalDraw::Stamped,
             ..Default::default()
         },
+        // Compare the basic picture: the CPU presenter does not draw water films.
+        water: cubarium::voxel::WaterConfig {
+            film: cubarium_voxel::registry::WaterFilmConfig {
+                water_film_darken: 0.0,
+                water_film_skin_from_mm: 0.0,
+                water_film_full_mm: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         ..VoxelConfig::default()
     };
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &c).unwrap();
@@ -127,6 +137,7 @@ fn the_gpu_draws_the_same_small_world_as_the_cpu_presenter() {
         }
     };
 
+    assert_eq!(gpu.params().film, cubarium_gpu::voxel::WaterFilm::OFF);
     let (world, flora) = fixture(&c);
     // One grazer on the strip too, so the animal part class is compared on both
     // renderers and not only the plants'.

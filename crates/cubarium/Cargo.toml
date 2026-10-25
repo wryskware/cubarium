@@ -124,3 +124,7 @@ wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 version = "0.4"
 default-features = false
 features = ["clock"]
+
+[[example]]
+name = "water_fade_capture"
+required-features = ["rtx"]
