@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 SOURCE = Path(__file__).resolve().parents[2]
 MAIN = Path('/home/wrysk/wryskware/cubarium')
@@ -31,6 +32,18 @@ def run(argv, *, log, env=None, cwd=SOURCE):
         subprocess.run(['timeout', '270', *map(str, argv)], cwd=cwd,
                        env=os.environ | (env or {}), stdout=stream,
                        stderr=subprocess.STDOUT, check=True, timeout=275)
+
+
+def wait_free(mib, limit_s=3600):
+    """Wait (bounded) until GPU 0 has `mib` MiB free."""
+    for _ in range(limit_s // 10):
+        free = int(subprocess.check_output(
+            ['nvidia-smi', '-i', '0', '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
+            timeout=30).split()[0])
+        if free >= mib:
+            return
+        time.sleep(10)
+    raise RuntimeError(f'no {mib} MiB free on the 5090 within {limit_s} s')
 
 
 def build_arm(arm, tip):
@@ -152,9 +165,20 @@ def gpu(base, tip, marker):
     slot = 0
 
     def capture(argv, log, env=None):
+        # Blender, ComfyUI and vLLM hold the 5090 outside labd: wait for room before each
+        # capture and retry an out-of-memory failure (torus-vis gpu-4k.sh pattern).
         nonlocal slot
-        run([SOURCE / 'scripts/run-study.py', '--slot', str(slot), '--', *argv],
-            log=log, env=env)
+        for attempt in range(4):
+            wait_free(10000)
+            try:
+                run([SOURCE / 'scripts/run-study.py', '--slot', str(slot), '--', *argv],
+                    log=log, env=env)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 3:
+                    raise
+                print(f'capture failed (attempt {attempt + 1}); retrying after a pause', flush=True)
+                time.sleep(30)
         slot += 1
 
     # Bounded tiny probes before full-resolution GPU work.
