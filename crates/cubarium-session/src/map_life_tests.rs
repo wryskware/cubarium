@@ -202,3 +202,32 @@ fn hand_populate_fill_keeps_fixed_editor_ids_and_commits_runtime_ids() {
         assert!(rows["rows"].as_array().unwrap().iter().any(|r| r["check"] == "placement_refused" && r["subject"]["editor_id"] == refusal.id));
     }
 }
+
+#[test]
+fn fill_around_foodless_fixed_predator_reports_an_expectation_and_fills() {
+    let (mut s, _) = with_water();
+    s.accept = None;
+    let snap = take_snapshot(&s.to_sim).unwrap();
+    let y = snap.world.view().surface_y(20, 2).unwrap();
+    let placed = reply(&s, s.map_edit(&json!({
+        "op": "life_place", "kind": "animal", "code": Founder::Lanternjaw.name(),
+        "at": {"face": [20, y, 2]}
+    }))).expect("hand place the predator");
+    let id = placed["id"].as_u64().unwrap();
+    let counts: BTreeMap<_, _> = Founder::ALL.into_iter().map(|f| (f.name(), 0)).collect();
+    let made = reply(&s, s.map_populate(&json!({"fill": true, "counts": counts, "tries": 3})))
+        .expect("a fixed predator's food expectation must not refuse Fill around");
+    assert_eq!(made["ok"], true, "Fill around succeeds: {made}");
+    assert!(made["placed"]["plants"].as_u64().unwrap() > 0, "the automatic fill added plants: {made}");
+    let checks = s.map_checks();
+    let rows: Vec<_> = checks["rows"].as_array().unwrap().iter()
+        .filter(|r| r["check"] == "fill_acceptance").collect();
+    assert_eq!(rows.len(), 1, "one fixed predator's expectation: {checks}");
+    assert_eq!(rows[0]["group"], "expectations");
+    assert_eq!(rows[0]["subject"]["editor_id"], id);
+    assert!(rows[0]["message"].as_str().unwrap().contains(
+        cubarium_voxel_sim::found::checks::display(Founder::Lanternjaw)));
+    let after = take_snapshot(&s.to_sim).unwrap();
+    assert_eq!(after.fauna.view().animals.len(), 1, "the hand-placed animal is kept");
+    assert_eq!(s.map_life_pick(&json!({"animal": after.fauna.view().animals[0].id}))["id"], id);
+}

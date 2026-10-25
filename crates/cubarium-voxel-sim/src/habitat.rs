@@ -202,6 +202,85 @@ pub struct Acceptance {
     pub accepted: bool,
 }
 
+/// Fill around can keep an author's foodless founders while judging every automatic
+/// founder normally. The original, whole-world acceptance remains in [`Seeded`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillVerdict {
+    pub acceptance: Acceptance,
+    pub expectations: Vec<crate::found::checks::CheckRow>,
+}
+
+pub(crate) fn fill_verdict(
+    world: &World, flora: &Flora, fauna: &Fauna, acceptance: &Acceptance,
+    fixed_ids: &BTreeMap<u64, crate::found::intent::RuntimeId>,
+) -> FillVerdict {
+    use crate::found::{checks::{CheckRow, Group, Subject, Tier, display}, intent::RuntimeId};
+    let fixed: BTreeMap<u64, u64> = fixed_ids.iter().filter_map(|(&editor, runtime)| {
+        match runtime { RuntimeId::Animal(body) => Some((*body, editor)), _ => None }
+    }).collect();
+    let (view, fv, av) = (world.view(), flora.view(), fauna.view());
+    let mut verdict = acceptance.clone();
+    let mut expectations = Vec::new();
+    for founder in Founder::ALL {
+        let l = &mut verdict.lineages[founder.index()];
+        if l.accepted { continue; }
+        let phys = fauna.config().founder(founder);
+        // Match acceptance's product range for flyers/gliders; walkers use the same
+        // route map. Ownership is per (lineage, component), never per lineage alone.
+        let product = if phys.founding_site == cubarium_voxel_fauna::FoundingSite::NearNectar {
+            Some((nectar_sources(&view, &fv), founder.manifest().cone_range_m))
+        } else {
+            phys.glider.map(|g| (fruit_sources(&view, &fv), g.roost_search_m))
+        };
+        let map = product.is_none().then(|| judged_route_map(&view, phys, fauna.config().founding.clearance_margin_m));
+        let mut automatic = std::collections::BTreeSet::new();
+        let mut authored: BTreeMap<Option<usize>, Vec<_>> = BTreeMap::new();
+        for a in av.animals.iter().filter(|a| a.founder == Some(founder)) {
+            let component = match &product {
+                Some((sources, reach)) => near_nectar(&view, sources, a.site, *reach).then_some(0),
+                None => map.as_ref().unwrap().component_of(a.site),
+            };
+            if let Some(&id) = fixed.get(&a.id) {
+                authored.entry(component).or_default().push((id, a.site));
+            } else {
+                automatic.insert(component);
+            }
+        }
+        let mut report = |component, message: String| {
+            // A mixed component retains its full demand, including its fixed bodies.
+            if automatic.contains(&component) { return false; }
+            let Some(entries) = authored.get(&component) else { return false; };
+            for &(id, site) in entries {
+                expectations.push(CheckRow {
+                    tier: Tier::Quick,
+                    check: "fill_acceptance".into(),
+                    group: Group::Expectations,
+                    message: format!("the acceptance check would refuse the {}: {message}", display(founder)),
+                    at: Some([site.x as f64, site.y as f64, site.z as f64]),
+                    subject: Some(Subject { editor_id: Some(id), lineage: Some(founder.name().into()), ..Subject::default() }),
+                });
+            }
+            true
+        };
+        for c in l.components.iter_mut().filter(|c| !c.habitable) {
+            if report(Some(c.component), format!(
+                "component {} holds {:.3} food for {} founder(s) needing {:.3}{}",
+                c.component, c.food.stock, c.founders,
+                l.accept_hours * l.upkeep_per_h * c.founders as f64,
+                if l.needs_producer && c.food.producers == 0 { " and has no living producer" } else { "" },
+            )) { c.habitable = true; }
+        }
+        if l.stranded > 0 && report(None, format!("{} off the route map", l.stranded)) {
+            l.stranded = 0;
+        }
+        // Missing requested founders are the fill's responsibility, even if a fixed
+        // body elsewhere in this lineage also has an expectation.
+        l.accepted = l.placed >= l.wanted && l.stranded == 0 && l.components.iter().all(|c| c.habitable);
+    }
+    verdict.accepted = verdict.lineages.iter().all(|l| l.accepted);
+    FillVerdict { acceptance: verdict, expectations }
+}
+
 impl Acceptance {
     /// The lower of the two lineages' ratios: what "best of a bad lot" ranks on.
     pub fn worse_ratio(&self) -> f64 {
@@ -266,6 +345,8 @@ pub struct Seeded {
     pub pre_roll: PreRollReport,
     /// The acceptance check on the seeded world.
     pub acceptance: Acceptance,
+    /// Optional editor Fill verdict; ordinary founding still uses `acceptance`.
+    pub fill_verdict: Option<FillVerdict>,
     /// Latticevine founders rooted.
     pub vines: usize,
     /// Faces the founding seeded with glassfilm (roster R2b,
@@ -343,6 +424,11 @@ pub fn scaled_founder_counts(
 }
 
 impl Seeded {
+    /// The Fill verdict, or the original verdict when no entries were fixed.
+    pub fn fill_acceptance(&self) -> &Acceptance {
+        self.fill_verdict.as_ref().map_or(&self.acceptance, |v| &v.acceptance)
+    }
+
     /// Every animal the seeder introduced.
     pub fn animals(&self) -> usize {
         self.founders.iter().sum()
