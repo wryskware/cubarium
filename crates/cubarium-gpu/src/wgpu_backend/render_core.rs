@@ -2382,8 +2382,10 @@ impl RenderCore {
                     if let Some(weather) = look.water_weather {
                         let focus_x = view.eye[0] + view.forward[0] * view.camera_focus_depth.unwrap_or(0.0);
                         let ring = f64::from(focus_x) / f64::from(p.width.max(1));
-                        let wind = self.water_weather_wind.unwrap_or_else(|| screen_water::weather::wind(f.breeze, ring, f.seconds, f.rain));
-                        let (wind, rain) = self.water_weather.advance(weather.inputs, f.seconds, wind, renderer.look().rings);
+                        let (wind, rain) = self.water_weather.frame(
+                            weather.inputs, &f, ring, self.water_weather_wind,
+                            renderer.look().rings, std::time::Instant::now(),
+                        );
                         let mut rows = weather.block(&f, wind, rain);
                         if self.water_weather_wind.is_some() {
                             // Capture-only constant wind, with its transitions still eased.
