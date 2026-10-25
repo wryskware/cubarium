@@ -89,7 +89,10 @@ func _process(delta: float) -> void:
 				_mark = clock
 				state = "settle"
 		"settle":
-			if clock - _mark >= SETTLE_S:
+			# A candidate is a still world: its stills wait for its final lighting too, so two
+			# runs (or two frame paths) draw the same picture (FRAME-HANDOFF's comparisons).
+			var lit: bool = view.settled or not opts.has("candidate") or clock - _mark >= 120.0
+			if clock - _mark >= SETTLE_S and lit:
 				_stills()
 		"panning":
 			if clock - _mark >= 1.5:
@@ -118,9 +121,13 @@ func _process(delta: float) -> void:
 func _stills() -> void:
 	if opts.has("still"):
 		_save_screen(str(opts["still"]))
-	if opts.has("raster") and view._image != null:
-		view._image.save_png(str(opts["raster"]))
-		print("dev_view: raster " + str(opts["raster"]))
+	var raster: Image = view.frame_image() if opts.has("raster") else null
+	if raster != null:
+		raster.save_png(str(opts["raster"]))
+		print("dev_view: raster %s (%s path, last frame %s, handoff %s, %d frames through it, settled %s)" % [
+			opts["raster"], view.frame_path, view.last_frame_path, view.handoff_state, view.handoff_frames, view.settled])
+		if view.renderer != null and view.renderer.has_method("handoff_probe") and view.handoff_frames > 0:
+			print("dev_view: handoff probe " + JSON.stringify(view.renderer.handoff_probe()))
 	if opts.has("capture"):
 		view.capture(Vector2i(320, 160)).save_png(str(opts["capture"]))
 	print("dev_view: " + view.perf_line())

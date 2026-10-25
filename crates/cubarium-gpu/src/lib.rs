@@ -15,6 +15,16 @@ pub mod cord;
 mod cord_tests;
 #[forbid(unsafe_code)]
 pub mod figures;
+/// FRAME-HANDOFF: the slots frames are handed to the app in (safe bookkeeping).
+#[forbid(unsafe_code)]
+pub mod handoff;
+/// FRAME-HANDOFF's pool and its Vulkan side: the handoff's one `unsafe` module
+/// (`handoff_vk`, approved by Wrysk 2026-10-24), behind the `frame-handoff` feature.
+#[cfg(feature = "frame-handoff")]
+#[forbid(unsafe_code)]
+pub mod handoff_pool;
+#[cfg(feature = "frame-handoff")]
+pub mod handoff_vk;
 #[forbid(unsafe_code)]
 pub mod fine;
 // FINE-RIG trial, Arm SKIN: rigged models' voxels bent by their skin (`fine_skin`), read from

@@ -121,9 +121,10 @@ func found_world() -> void:
 
 
 func save(wv, name: String) -> void:
-	if out == "" or wv._image == null:
+	var image: Image = wv.frame_image() if out != "" else null
+	if image == null:
 		return
-	wv._image.save_png(out.path_join(name + ".png"))
+	image.save_png(out.path_join(name + ".png"))
 
 
 func card_view(i: int):
