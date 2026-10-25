@@ -8143,3 +8143,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | --- | --- | --- | --- | --- |
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
+
+**`water.weather.*`** (free-camera water: wind and falling rain)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time on the frame clock |
+| `water.weather.rain_roughness` | 0.3499999940395355 | fraction | [0, inf) | extra slope at full rain-ring density |
+| `water.weather.ring_gain` | 1.0 | factor | [0, inf) | rain ring strength; density follows rainfall |
+| `water.weather.wind_calm` | 0.0 | dry peak | [0, inf) | calm anchor breeze strength |
+| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time on the frame clock |
+| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on actual plant breeze strength |
+| `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
+| `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |

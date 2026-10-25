@@ -22,7 +22,7 @@
 // Nothing traces the voxel world per pixel on the lit path: one sun query, the foam's and
 // light's neighbour reads, and at most `ws[2].x` + 4 depth reads for the mirror.
 
-const MWS_LAYERS = 4u;
+const MWS_LAYERS = 8u;
 // `mwc.ws` rows:
 //   0: mirror gain (times `waterL.y`), mirror F0, refraction (voxels a voxel of path), clarity
 //   1: glint gain (times `waterM.y`), glint exponent, foam, rings (times `waterM.x`, `.z`)
@@ -111,7 +111,7 @@ fn mwsRipple(w: vec2<f32>) -> vec4<f32> {
         let tilt = select(b.z * (1.0 + mwc.ws[3].x * gust), b.z * gust, b.w > 0.5);
         if (tilt == 0.0) { continue; }
         let g = vec2((w.x - a.z) / a.x, (w.y - a.w) / a.y);
-        let nz = mwsNoise(g, vec2<i32>(b.xy), i32(i));
+        let nz = mwsNoise(g, vec2<i32>(b.xy), i32(i % 4u));
         slope += tilt * nz.yz * (min(a.x, a.y) / a.xy);
         most += abs(tilt);
     }

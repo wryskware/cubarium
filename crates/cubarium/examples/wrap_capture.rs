@@ -219,10 +219,12 @@ fn main() -> Result<()> {
     let arms = water_motion::arms("WRAP_WATERS")?;
     let named = std::env::var_os("WRAP_WATERS").is_some();
     for (vname, camera) in &views {
+        if std::env::var_os("WRAP_NORMAL_WHOLE").is_some() && !matches!(*vname, "normal" | "whole") { continue; }
         for (arm, water) in &arms {
             for s in &mut sides {
                 let base = s.look;
-                s.look.water_screen = *water;
+                s.look = water_motion::look(s.look, *water, arm)?;
+                water_motion::weather_arm(&mut s.sink, &mut s.core, arm, sim.world().tick())?;
                 s.core.set_sky(SkyLook::for_camera(camera));
                 let (rgba, t) = steady(&mut s.core, &s.sink, camera, s.look, size)?;
                 let (gpu, renderer) = s.sink.renderer_parts();

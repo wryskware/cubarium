@@ -8,8 +8,12 @@ fn parse(text: &str) -> anyhow::Result<VoxelConfig> {
 }
 
 #[test]
-fn todays_water_unless_a_preset_is_named() {
-    assert_eq!(parse("").unwrap().water.screen().unwrap(), None);
+fn weather_by_default_with_traced_and_fixed_looks_selectable() {
+    let cfg = parse("").unwrap();
+    assert_eq!(cfg.water.look, WaterLook::Weather);
+    let mut look = cubarium_gpu::wgpu_backend::render_core::CoreLook::default();
+    cfg.water.apply(&mut look).unwrap();
+    assert!(look.water_weather.is_some());
     assert_eq!(parse("[water]\nlook = \"today\"\n").unwrap().water.screen().unwrap(), None);
     for (name, want) in [("calm", ScreenWater::calm()), ("lake", ScreenWater::lake()), ("lively", ScreenWater::lively())] {
         let cfg = parse(&format!("[water]\nlook = \"{name}\"\n")).unwrap();
@@ -34,4 +38,20 @@ fn a_misspelt_knob_or_look_is_an_error() {
     assert!(cfg.water.screen().is_err());
     assert!(parse("[water]\nlook = \"glassy\"\n").is_err());
     assert!(parse("[water]\nloook = \"calm\"\n").is_err());
+}
+
+#[test]
+fn weather_knobs_validate_and_tune_all_anchors() {
+    let cfg = parse("[water]\nlook = \"weather\"\n[water.tune]\nclarity = 3.5\n[water.weather]\nwind_lake = 2.0\nwind_lively = 4.0\nwind_ease_s = 0.7\n").unwrap();
+    let mut look = cubarium_gpu::wgpu_backend::render_core::CoreLook::default();
+    cfg.water.apply(&mut look).unwrap();
+    let rows = cubarium_voxel::registry::water_weather().dump(&std::collections::BTreeMap::from([("weather", cfg.water.weather)])).unwrap();
+    assert_eq!(rows.len(), toml::Value::try_from(cfg.water.weather).unwrap().as_table().unwrap().len());
+    let w = look.water_weather.unwrap();
+    assert_eq!(w.inputs.wind_lake, 2.0);
+    assert!(w.presets.iter().all(|p| p.clarity == 3.5));
+    for text in ["wind_lake = 4.0\nwind_lively = 2.0", "wind_ease_s = 0.0", "rain_roughness = -1.0"] {
+        let cfg = parse(&format!("[water.weather]\n{text}\n")).unwrap();
+        assert!(cfg.water.apply(&mut look).is_err(), "{text}");
+    }
 }

@@ -243,8 +243,8 @@ pub struct VoxelConfig {
     pub drape: DrapeConfig,
     /// GPU walk cost and the opt-in fine-model free-camera trial (`[render]`).
     pub render: RenderConfig,
-    /// **The free camera's water** (`[water]`, WATER-V2): today's traced water, or the water
-    /// drawn from the frame in one of its presets. Presentation only.
+    /// Free-camera water (`[water]`): weather-driven screen water by default; traced
+    /// water and fixed presets remain selectable. Presentation only.
     pub water: WaterConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
@@ -439,33 +439,25 @@ impl BuiltConfig {
     }
 }
 
-/// **The free camera's water** (WATER-V2, `design/water-v2-2026-10-25.md`): today's water,
-/// traced through the voxel world per pixel (the default), or the water drawn from what the
-/// frame already holds (screen space: mirror, refraction, ripples drifting with the breeze) in
-/// one of its presets, whose numbers `[water.tune]` may override one by one
-/// (`cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater`'s fields). A look for
-/// Wrysk to pick. The fixed view and the cube keep today's water whatever this says.
-///
-/// ```toml
-/// [water]
-/// look = "today"   # today | calm | lake | lively
-/// [water.tune]     # read with a screen look only
-/// ripple_tilt = [0.06, 0.04, 0.02]
-/// clarity = 2.0
-/// ```
+/// Free-camera water: weather-driven screen water by default. The fixed view and cube
+/// keep their traced water. `[water.tune]` overrides fields on all weather anchors, or
+/// on the selected fixed preset. `look = "today"` selects traced water for testing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterConfig {
     pub look: WaterLook,
     pub tune: toml::Table,
+    pub weather: cubarium_voxel::registry::WaterWeatherConfig,
 }
 
 /// `[water] look`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WaterLook {
-    /// Today's traced water.
+    /// Ease along the presets with plant wind and falling rain.
     #[default]
+    Weather,
+    /// Today's traced water.
     Today,
     /// The screen water's presets (`ScreenWater::calm`, `lake`, `lively`).
     Calm,
@@ -474,6 +466,25 @@ pub enum WaterLook {
 }
 
 impl WaterConfig {
+    /// Resolve and validate once at free-camera startup; per-frame mapping is CPU-only.
+    pub fn apply(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
+        use cubarium_gpu::wgpu_backend::render_core::screen_water::{WeatherInputs, WeatherWater};
+        let weather = if self.look == WaterLook::Weather {
+            cubarium_voxel::registry::water_weather().check(&std::collections::BTreeMap::from([("weather", self.weather)])).map_err(anyhow::Error::msg)?;
+            let k = self.weather;
+            anyhow::ensure!(k.wind_calm < k.wind_lake && k.wind_lake < k.wind_lively,
+                "[water.weather] needs wind_calm < wind_lake < wind_lively");
+            let inputs: WeatherInputs = toml::Value::try_from(k)?.try_into()?;
+            let anchor = |water| -> Result<_> {
+                Self { look: water, ..self.clone() }.screen()?.context("screen anchor")
+            };
+            Some(WeatherWater { inputs, presets: [anchor(WaterLook::Calm)?, anchor(WaterLook::Lake)?, anchor(WaterLook::Lively)?] })
+        } else { None };
+        look.water_screen = self.screen()?;
+        look.water_weather = weather;
+        Ok(())
+    }
+
     /// The free camera's [`CoreLook::water_screen`](cubarium_gpu::wgpu_backend::render_core::CoreLook):
     /// `None` for today's water, else the preset with `tune`'s numbers over it. A key the
     /// screen water does not have, or a value of the wrong kind, is an error.
@@ -481,7 +492,7 @@ impl WaterConfig {
         use cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater;
         let preset = match self.look {
             WaterLook::Today => return Ok(None),
-            WaterLook::Calm => ScreenWater::calm(),
+            WaterLook::Weather | WaterLook::Calm => ScreenWater::calm(),
             WaterLook::Lake => ScreenWater::lake(),
             WaterLook::Lively => ScreenWater::lively(),
         };

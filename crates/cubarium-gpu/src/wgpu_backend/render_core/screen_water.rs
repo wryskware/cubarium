@@ -1,7 +1,7 @@
 //! WATER-V2 (2026-10-25, `design/water-v2-2026-10-25.md`): the free camera's water drawn from
 //! what the frame already holds instead of traced through the voxel world per pixel
 //! (`shaders/rcore_water_screen.wgsl`'s `waterScreen`, in place of `waterShade` and
-//! `waterExtra`). Off by default: [`super::CoreLook::water_screen`] `None` draws today's water.
+//! `waterExtra`). The low-level default stays traced: [`super::CoreLook::water_screen`] `None` draws today's water.
 //!
 //! - The mirror is a bounded march over the frame's depth (screen space), fading to the sky
 //!   passes' sky where it leaves the picture or runs out; Fresnel sets its share.
@@ -11,8 +11,8 @@
 //!   ([`crate::plants::Breeze`]) and stronger in its gusts. The simulation's water is untouched.
 //! - One sun query a pixel; a highlight off the ripples facing the sun.
 //!
-//! Every number is a field here (Wrysk picks among [`ScreenWater::PRESETS`]; the app's
-//! `[water]` table names one and may override any field).
+//! The app defaults to weather-driven interpolation of [`ScreenWater::PRESETS`].
+//! `[water.tune]` may override fields on all three anchors.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,10 @@ use crate::plants::Breeze;
 /// Ripple layers the shader sums (`MWS_LAYERS`): three round ones and the wind's streaks.
 pub const LAYERS: usize = 4;
 /// Rows of four floats the shade block (`MwCam.ws`) carries for the screen water.
-pub(crate) const ROWS: usize = 7 + 2 * LAYERS;
+pub(crate) const ROWS: usize = 7 + 4 * LAYERS;
+
+pub mod weather;
+pub use weather::{WeatherInputs, WeatherWater};
 /// The lattice period in z of a layer on a world that does not wrap in z (voxels): any whole
 /// number of cells works there, so long as the drift's offset wraps with it.
 const RING_Z_PERIOD: f32 = 1024.0;
@@ -160,6 +163,40 @@ impl ScreenWater {
         }
     }
 
+    /// Interpolate continuous knobs; march counts are shared by the three anchors.
+    pub fn mix(self, b: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        if t == 0.0 { return self; }
+        if t == 1.0 { return b; }
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            mirror: lerp(self.mirror, b.mirror),
+            mirror_floor: lerp(self.mirror_floor, b.mirror_floor),
+            gust: lerp(self.gust, b.gust),
+            streak_tilt: lerp(self.streak_tilt, b.streak_tilt),
+            streak_voxels: lerp(self.streak_voxels, b.streak_voxels),
+            streak_stretch: lerp(self.streak_stretch, b.streak_stretch),
+            streak_speed: lerp(self.streak_speed, b.streak_speed),
+            refraction: lerp(self.refraction, b.refraction),
+            refraction_max: lerp(self.refraction_max, b.refraction_max),
+            clarity: lerp(self.clarity, b.clarity),
+            sun_glint: lerp(self.sun_glint, b.sun_glint),
+            sun_tightness: lerp(self.sun_tightness, b.sun_tightness),
+            sun_facing: lerp(self.sun_facing, b.sun_facing),
+            foam: lerp(self.foam, b.foam),
+            rings: lerp(self.rings, b.rings),
+            march_px: lerp(self.march_px, b.march_px),
+            march_reach: lerp(self.march_reach, b.march_reach),
+            march_thickness: lerp(self.march_thickness, b.march_thickness),
+            march_edge_px: lerp(self.march_edge_px, b.march_edge_px),
+            ripple_tilt: std::array::from_fn(|i| lerp(self.ripple_tilt[i], b.ripple_tilt[i])),
+            ripple_voxels: std::array::from_fn(|i| lerp(self.ripple_voxels[i], b.ripple_voxels[i])),
+            ripple_speed: std::array::from_fn(|i| lerp(self.ripple_speed[i], b.ripple_speed[i])),
+            ripple_heading: std::array::from_fn(|i| lerp(self.ripple_heading[i], b.ripple_heading[i])),
+            march_steps: self.march_steps,
+        }
+    }
+
     /// The ripple layers at `frame`: three round, then the streaks.
     pub fn layers(&self, frame: &ScreenFrame) -> [Layer; LAYERS] {
         let sign = if frame.breeze.sweeps < 0 { -1.0 } else { 1.0 };
@@ -289,7 +326,7 @@ mod tests {
         let pass = include_str!("../../../shaders/rcore_water_pass.wgsl");
         assert!(pass.contains(&format!("ws: array<vec4<f32>, {ROWS}>")), "MwCam.ws is not {ROWS} rows");
         let screen = include_str!("../../../shaders/rcore_water_screen.wgsl");
-        assert!(screen.contains(&format!("const MWS_LAYERS = {LAYERS}u;")));
+        assert!(screen.contains(&format!("const MWS_LAYERS = {}u;", 2 * LAYERS)));
         assert!(super::super::super::mesh_core::water::WATER.contains("fn waterScreen("));
     }
 

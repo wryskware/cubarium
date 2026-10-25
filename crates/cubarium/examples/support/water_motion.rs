@@ -26,11 +26,125 @@ pub fn arms(var: &str) -> Result<Vec<Arm>> {
         .filter(|s| !s.is_empty())
         .map(|n| match n {
             "today" => Ok((n.to_string(), None)),
+            "weather" | "weather-calm" | "weather-windy" | "weather-storm" => Ok((n.to_string(), Some(ScreenWater::calm()))),
             other => ScreenWater::preset(other).map(|w| (other.to_string(), Some(w))).with_context(|| format!("{var}: no water {other:?}")),
         })
         .collect::<Result<_>>()?;
     ensure!(!arms.is_empty(), "{var} names no water");
     Ok(arms)
+}
+
+/// Resolve a weather arm through the same config as the app. Fixed/traced arms retain
+/// their original path. Capture-only overrides are applied separately below.
+pub fn look(base: CoreLook, water: Option<ScreenWater>, name: &str) -> Result<CoreLook> {
+    let mut look = CoreLook { water_screen: water, water_weather: None, ..base };
+    if name.starts_with("weather") {
+        cubarium::voxel::WaterConfig::default().apply(&mut look)?;
+    }
+    Ok(look)
+}
+
+/// Frozen weather for the stills and timing rows. Rain is the renderer's real weather
+/// input, eased before the row; the wind override bypasses only the packet target.
+pub fn weather_arm(sink: &mut VoxelGpuSink, core: &mut RenderCore, name: &str, tick: u64) -> Result<()> {
+    let state = match name {
+        "weather-calm" => Some((0.0, cubarium_gpu::weather::Rain::Clear, 0.0)),
+        "weather-windy" => Some((1.0, cubarium_gpu::weather::Rain::Clear, 0.0)),
+        "weather-storm" => Some((1.75, cubarium_gpu::weather::Rain::Downpour, 0.0001)),
+        _ => None,
+    };
+    core.set_water_weather_wind(state.map(|s| s.0));
+    core.reset_water_weather();
+    if let Some((_, rain, rate)) = state {
+        sink.renderer_mut().set_weather(cubarium_gpu::weather::Weather {
+            rain, rain_m_per_s: rate, cloud_cover: if rate > 0.0 { 1.0 } else { 0.0 },
+            ..cubarium_gpu::weather::Weather::CLEAR_NOON
+        });
+        // Let existing sky/rain easing settle, using the frame clock, without sim ticks.
+        sink.set_clock(tick, 0.0);
+        sink.set_clock(tick + 300 * u64::from(cubarium_voxel::TICK_HZ), 0.0);
+        sink.render()?;
+    }
+    Ok(())
+}
+
+/// Keep a shore in the central crop: follow the lake in four directions and focus on
+/// its closest wet column before dry ground. The world is frozen throughout the sweep.
+#[allow(dead_code)] // Also compiled by wrap_capture.
+fn shore_focus(sink: &VoxelGpuSink, sim: &Sim, lake: [f32; 3]) -> [f32; 3] {
+    let p = sink.params();
+    let view = sim.world().view();
+    let mut best = (p.width.max(p.depth), lake);
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let mut previous = lake;
+        for step in 1..p.width.max(p.depth) {
+            let x = lake[0] as i32 + dx * step as i32;
+            let z = lake[2] as i32 + dz * step as i32;
+            if x < 0 || x >= p.width as i32 || z < 0 || z >= p.depth as i32 { break; }
+            if !(0..p.height).any(|y| view.free_at(i64::from(x), y, z as u32) > 0.0) {
+                if step < best.0 { best = (step, previous); }
+                break;
+            }
+            previous = [x as f32 + 0.5, lake[1], z as f32 + 0.5];
+        }
+    }
+    best.1
+}
+
+/// Forty seconds, one fixed lake/shore view. Stream 4K into ffmpeg; only the central
+/// 1920x1080 crop plus a readable header is encoded, never a directory of raw frames.
+#[allow(dead_code)] // Also compiled by wrap_capture.
+pub fn weather_sweep(out: &Path, sink: &mut VoxelGpuSink, sim: &Sim, core: &mut RenderCore,
+    lake: [f32; 3], fov: f32, size: (u32, u32)) -> Result<()> {
+    ensure!(size == (3840, 2160), "weather sweep crops a 4K source");
+    use cubarium_gpu::weather::{Rain, Weather};
+    let lake = shore_focus(sink, sim, lake);
+    let camera = CoreCamera::framing(lake, 25.0, 25.0, fov, 48.0, size);
+    let look = look(cubarium::sink::gpu::voxel::hosted::free_cam::app_look(), None, "weather")?;
+    let labels = [("CALM", 0, 5), ("BREEZY", 5, 11), ("WINDY", 11, 17),
+        ("SHOWER", 17, 23), ("STORM", 23, 29), ("CALM - settling", 29, 40)];
+    let mut filter = format!("crop=1920:1080,pad=1920:{}:0:{BAND}:color=0x121218", 1080 + BAND);
+    for (name, start, end) in labels {
+        filter.push_str(&format!(",drawtext=fontfile=/usr/share/fonts/noto/NotoSans-Bold.ttf:text='{name}':fontsize=64:fontcolor=0xffe678:x=32:y=22:enable='gte(t,{start})*lt(t,{end})'"));
+    }
+    let mut enc = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "3840x2160", "-r", "30", "-i", "pipe:0",
+        "-vf", &filter, "-filter_threads", "4", "-an", "-c:v", "libx264", "-threads", "4",
+        "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv444p"])
+        .arg(out.join("weather-sweep.mp4")).stdin(Stdio::piped()).spawn()?;
+    let mut input = enc.stdin.take().context("weather encoder stdin")?;
+    let tick0 = sim.world().tick() + 300 * u64::from(cubarium_voxel::TICK_HZ);
+    sink.renderer_mut().set_weather(Weather::CLEAR_NOON);
+    sink.set_clock(tick0, 0.0);
+    core.reset_water_weather();
+    core.reset_history();
+    core.set_sky(SkyLook::for_camera(&camera));
+    let result = (|| -> Result<()> {
+        for frame in 0..1200u32 {
+            let seconds = f64::from(frame) / 30.0;
+            let (wind, rain, rate) = if seconds < 5.0 { (0.0, Rain::Clear, 0.0) }
+                else if seconds < 11.0 { (0.35, Rain::Clear, 0.0) }
+                else if seconds < 17.0 { (1.0, Rain::Clear, 0.0) }
+                else if seconds < 23.0 { (0.7, Rain::Shower, 0.00001) }
+                else if seconds < 29.0 { (1.75, Rain::Downpour, 0.0001) }
+                else { (0.0, Rain::Clear, 0.0) };
+            core.set_water_weather_wind(Some(wind));
+            sink.renderer_mut().set_weather(Weather { rain, rain_m_per_s: rate,
+                cloud_cover: if rate > 0.0 { 1.0 } else { 0.0 }, ..Weather::CLEAR_NOON });
+            let ticks = seconds * f64::from(cubarium_voxel::TICK_HZ);
+            sink.set_clock(tick0 + ticks.floor() as u64, ticks.fract());
+            let (gpu, renderer) = sink.renderer_parts();
+            let (rgba, _) = core.render(gpu, renderer, &camera.view(size), look, size)?;
+            input.write_all(&rgba)?;
+        }
+        Ok(())
+    })();
+    drop(input);
+    let status = enc.wait()?;
+    result?;
+    ensure!(status.success(), "weather sweep encoder failed: {status}");
+    core.set_water_weather_wind(None);
+    Ok(())
 }
 
 /// Where the paths go: the deepest water's surface, the world's middle, the view's tilt, the

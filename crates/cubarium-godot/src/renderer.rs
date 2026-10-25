@@ -457,21 +457,24 @@ impl WorldRenderer {
     }
 
     /// WATER-V2: the free camera's water (a look for Wrysk to pick): "today" (today's traced
-    /// water, the default) or a screen-space preset, "calm", "lake" or "lively", at the
-    /// preset's own numbers (`[water.tune]` is read once, at start-up). Returns "" or why not.
+    /// water), weather-driven screen water (the default), or a fixed screen preset.
+    /// Runtime selections use default knobs. Returns "" or why not.
     #[func]
     fn free_set_water(&self, look: GString) -> GString {
-        use cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater;
         let name = look.to_string();
-        let water = match name.as_str() {
-            "today" => None,
-            other => match ScreenWater::preset(other) {
-                Some(p) => Some(p),
-                None => return GString::from(format!("no water \"{other}\" (today, calm, lake, lively)").as_str()),
-            },
+        let mut config = cubarium::voxel::WaterConfig::default();
+        config.look = match name.as_str() {
+            "weather" => cubarium::voxel::WaterLook::Weather,
+            "today" => cubarium::voxel::WaterLook::Today,
+            "calm" => cubarium::voxel::WaterLook::Calm,
+            "lake" => cubarium::voxel::WaterLook::Lake,
+            "lively" => cubarium::voxel::WaterLook::Lively,
+            other => return GString::from(format!("no water {other:?} (weather, today, calm, lake, lively)").as_str()),
         };
+        let mut look = cubarium_gpu::wgpu_backend::render_core::CoreLook::default();
+        if let Err(e) = config.apply(&mut look) { return GString::from(e.to_string().as_str()); }
         if let Some(h) = &self.hosted {
-            h.free_edit_look(|l| l.water_screen = water);
+            h.free_edit_look(|l| { l.water_screen = look.water_screen; l.water_weather = look.water_weather; });
         }
         GString::new()
     }

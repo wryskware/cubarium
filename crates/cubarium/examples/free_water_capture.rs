@@ -262,36 +262,39 @@ fn main() -> Result<()> {
     ensure!(sink.renderer_parts().0.ray_queries() || std::env::var_os("FWC_MARCH").is_some(), "no ray queries on this adapter (FWC_MARCH=1 draws the march)");
 
     // The pictures: each view at two clock phases, three frames each, the last kept.
-    for (phase, fraction, ticks) in [("p0", 0.0, 0u64), ("p1", 0.5, 7u64)] {
-        if phase == "p1" && std::env::var_os("TLAS_CAPTURE").is_some() {
-            let tile = tlas_capture::dig(&mut sim)?;
-            stage(&mut sink, &sim, fraction)?;
-            let (gpu, renderer) = sink.renderer_parts();
-            core.update_tiles(gpu, std::slice::from_ref(&tile))?;
-            core.sync_meshes(gpu, renderer, sink.cells())?;
-        }
-        let sim_at = sim.world().tick() + ticks;
-        sink.set_clock(sim_at, fraction);
-        sink.render()?;
-        for (name, camera) in &views {
-            for (arm, water) in &arms {
-                let look = CoreLook { water_screen: *water, ..look };
-                core.set_sky(SkyLook::for_camera(camera));
-                let view = camera.view(size);
+    if std::env::var_os("FWC_TIMING_ONLY").is_none() {
+        for (phase, fraction, ticks) in [("p0", 0.0, 0u64), ("p1", 0.5, 7u64)] {
+            if phase == "p1" && std::env::var_os("TLAS_CAPTURE").is_some() {
+                let tile = tlas_capture::dig(&mut sim)?;
+                stage(&mut sink, &sim, fraction)?;
                 let (gpu, renderer) = sink.renderer_parts();
-                let mut last = Vec::new();
-                for frame in 0..3 {
-                    last = core.render(gpu, renderer, &view, look, size)?.0;
-                    if frame == 0 && *name == "whole" && std::env::var_os("TLAS_CAPTURE").is_some() {
-                        note(tlas_capture::report(&core, phase == "p1")?);
-                        if phase == "p1" {
-                            cubarium_gpu::target::write_png(&out.join("frames/whole-partial.png"), size.0, size.1, &last)?;
+                core.update_tiles(gpu, std::slice::from_ref(&tile))?;
+                core.sync_meshes(gpu, renderer, sink.cells())?;
+            }
+            let sim_at = sim.world().tick() + ticks;
+            sink.set_clock(sim_at, fraction);
+            sink.render()?;
+            for (name, camera) in &views {
+                for (arm, water) in &arms {
+                    let look = water_motion::look(look, *water, arm)?;
+                    water_motion::weather_arm(&mut sink, &mut core, arm, sim.world().tick())?;
+                    core.set_sky(SkyLook::for_camera(camera));
+                    let view = camera.view(size);
+                    let (gpu, renderer) = sink.renderer_parts();
+                    let mut last = Vec::new();
+                    for frame in 0..3 {
+                        last = core.render(gpu, renderer, &view, look, size)?.0;
+                        if frame == 0 && *name == "whole" && std::env::var_os("TLAS_CAPTURE").is_some() {
+                            note(tlas_capture::report(&core, phase == "p1")?);
+                            if phase == "p1" {
+                                cubarium_gpu::target::write_png(&out.join("frames/whole-partial.png"), size.0, size.1, &last)?;
+                            }
                         }
                     }
+                    let file = if named { format!("{name}-{phase}-{arm}.png") } else { format!("{name}-{phase}.png") };
+                    cubarium_gpu::target::write_png(&out.join("frames").join(file), size.0, size.1, &last)?;
+                    note(format!("frame {name}-{phase} {arm} (clock {sim_at} + {fraction}), hardware sun {}", core.hardware_sun_drawn()));
                 }
-                let file = if named { format!("{name}-{phase}-{arm}.png") } else { format!("{name}-{phase}.png") };
-                cubarium_gpu::target::write_png(&out.join("frames").join(file), size.0, size.1, &last)?;
-                note(format!("frame {name}-{phase} {arm} (clock {sim_at} + {fraction}), hardware sun {}", core.hardware_sun_drawn()));
             }
         }
     }
@@ -299,14 +302,17 @@ fn main() -> Result<()> {
     // The times.
     sink.set_clock(sim.world().tick(), 0.0);
     sink.render()?;
-    for (name, camera) in &views {
-        for (arm, water) in &arms {
-            let look = CoreLook { water_screen: *water, ..look };
-            core.set_sky(SkyLook::for_camera(camera));
-            let (_, t) = steady(&mut core, &sink, &camera.view(size), look, size)?;
-            let (q, room) = core.water_quads(sink.renderer_parts().0)?;
-            let label = if named { format!("{name} {arm}") } else { name.to_string() };
-            note(format!("time {label} (zoom {:.0}): {}; {q} water quads of {room}", camera.zoom, times(&t)));
+    if std::env::var_os("FWC_SKIP_TIMING").is_none() {
+        for (name, camera) in &views {
+            for (arm, water) in &arms {
+                let look = water_motion::look(look, *water, arm)?;
+                water_motion::weather_arm(&mut sink, &mut core, arm, sim.world().tick())?;
+                core.set_sky(SkyLook::for_camera(camera));
+                let (_, t) = steady(&mut core, &sink, &camera.view(size), look, size)?;
+                let (q, room) = core.water_quads(sink.renderer_parts().0)?;
+                let label = if named { format!("{name} {arm}") } else { name.to_string() };
+                note(format!("time {label} (zoom {:.0}): {}; {q} water quads of {room}", camera.zoom, times(&t)));
+            }
         }
     }
 
@@ -374,6 +380,9 @@ fn main() -> Result<()> {
             note(format!("cap {name} u2 vs u1: mean {mean:.3}/255, p99 {p99}, max {max}"));
         }
         core.set_shade_cap(ShadeCap::default().for_height(size.1));
+    }
+    if std::env::var_os("FWC_WEATHER_SWEEP").is_some() {
+        water_motion::weather_sweep(&out, &mut sink, &sim, &mut core, lk, FOV, size)?;
     }
     // WATER-V2: the camera paths, each water's frames cropped round the lake.
     if let Ok(paths) = std::env::var("FWC_MOTION") {

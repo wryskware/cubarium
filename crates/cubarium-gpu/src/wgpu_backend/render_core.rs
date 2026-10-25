@@ -172,6 +172,8 @@ pub struct CoreLook {
     /// WATER-V2: the water drawn from the frame (screen space, [`screen_water`]) with these
     /// numbers, in place of today's traced water; `None` (the default) draws today's.
     pub water_screen: Option<screen_water::ScreenWater>,
+    /// Free-camera weather mapping; takes precedence over a fixed screen preset.
+    pub water_weather: Option<screen_water::WeatherWater>,
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
@@ -253,6 +255,7 @@ impl Default for CoreLook {
             water_smooth: false,
             stream: StreamLook::Sheet,
             water_screen: None,
+            water_weather: None,
             sun: SunPath::March,
         }
     }
@@ -584,6 +587,8 @@ pub struct RenderCore {
     counting: bool,
     drew_water: bool,
     water_none: bool,
+    water_weather: screen_water::weather::WeatherState,
+    water_weather_wind: Option<f32>,
 }
 
 /// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
@@ -1204,6 +1209,8 @@ impl RenderCore {
             counting: false,
             drew_water: false,
             water_none: false,
+            water_weather: Default::default(),
+            water_weather_wind: None,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -1914,6 +1921,17 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// Capture-only wind target in dry packet peaks. Rain still uses the renderer's
+    /// actual eased falling amount. Never called by the app or the cube.
+    pub fn set_water_weather_wind(&mut self, wind: Option<f32>) {
+        self.water_weather_wind = wind;
+    }
+
+    /// Capture-only: start an independent weather arm without inheriting the last arm.
+    pub fn reset_water_weather(&mut self) {
+        self.water_weather = Default::default();
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -2352,16 +2370,33 @@ impl RenderCore {
                 s: renderer.params().s,
                 sky_on: sky.on,
                 generation: t.generation,
-                screen: look.water_screen.map(|w| {
+                screen: {
                     let p = renderer.params();
-                    w.block(&screen_water::ScreenFrame {
+                    let f = screen_water::ScreenFrame {
                         seconds: renderer.frame_clock().seconds,
                         breeze: p.plants.map_or_else(crate::plants::Breeze::default, |m| m.breeze),
                         rain: renderer.look().rain,
                         world: [p.width, p.depth],
                         wrap_z: p.wrap_z,
-                    })
-                }),
+                    };
+                    if let Some(weather) = look.water_weather {
+                        let focus_x = view.eye[0] + view.forward[0] * view.camera_focus_depth.unwrap_or(0.0);
+                        let ring = f64::from(focus_x) / f64::from(p.width.max(1));
+                        let wind = self.water_weather_wind.unwrap_or_else(|| screen_water::weather::wind(f.breeze, ring, f.seconds, f.rain));
+                        let (wind, rain) = self.water_weather.advance(weather.inputs, f.seconds, wind, renderer.look().rings);
+                        let mut rows = weather.block(&f, wind, rain);
+                        if self.water_weather_wind.is_some() {
+                            // Capture-only constant wind, with its transitions still eased.
+                            rows[3][3] = wind;
+                            rows[4] = [0.0, 1.0, 0.0, 1.0];
+                            rows[5] = [0.0; 4];
+                        }
+                        Some(rows)
+                    } else {
+                        self.water_weather = Default::default();
+                        look.water_screen.map(|w| w.block(&f))
+                    }
+                },
             };
             let mesh = if mesh_samples.is_some() { self.mesh.as_ref().and_then(|m| m.water_inputs()) } else { None };
             ensure!(mesh_samples.is_none() || mesh.is_some(), "the mesh primary drew no samples for the water to test against");

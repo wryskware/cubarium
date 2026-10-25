@@ -24,6 +24,49 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::Value;
 
+/// Free-camera water response, `[water.weather]`. Presentation only, never saved state.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaterWeatherConfig {
+    /// Calm breakpoint, units of a dry breeze packet's full peak.
+    pub wind_calm: f32,
+    /// Lake breakpoint, dry packet peaks; strictly above calm.
+    pub wind_lake: f32,
+    /// Lively breakpoint, dry packet peaks; strictly above lake. Clamp beyond it.
+    pub wind_lively: f32,
+    /// Gain on plant breeze strength, including flutter and weather gains.
+    pub wind_gain: f32,
+    /// Wind exponential response time, frame-clock seconds.
+    pub wind_ease_s: f32,
+    /// Falling rain exponential response time, frame-clock seconds.
+    pub rain_ease_s: f32,
+    /// Added fractional ripple slope at full falling rain (rings' density, 0..1).
+    pub rain_roughness: f32,
+    /// Multiplier on existing rain rings; their density follows falling rain.
+    pub ring_gain: f32,
+}
+
+impl Default for WaterWeatherConfig {
+    fn default() -> Self {
+        Self { wind_calm: 0.0, wind_lake: 0.5, wind_lively: 1.0, wind_gain: 1.0,
+            wind_ease_s: 1.5, rain_ease_s: 2.0, rain_roughness: 0.35, ring_gain: 1.0 }
+    }
+}
+
+pub fn water_weather() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("water", vec![
+        Row::new("water.weather.wind_calm", "dry peak", Range::nonneg(), "calm anchor breeze strength"),
+        Row::new("water.weather.wind_lake", "dry peak", Range::positive(), "lake anchor breeze strength"),
+        Row::new("water.weather.wind_lively", "dry peak", Range::positive(), "lively anchor breeze strength; clamp above this"),
+        Row::new("water.weather.wind_gain", "factor", Range::nonneg(), "gain on actual plant breeze strength"),
+        Row::new("water.weather.wind_ease_s", "s", Range::positive(), "wind response time on the frame clock"),
+        Row::new("water.weather.rain_ease_s", "s", Range::positive(), "falling rain response time on the frame clock"),
+        Row::new("water.weather.rain_roughness", "fraction", Range::nonneg(), "extra slope at full rain-ring density"),
+        Row::new("water.weather.ring_gain", "factor", Range::nonneg(), "rain ring strength; density follows rainfall"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

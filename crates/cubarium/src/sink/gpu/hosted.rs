@@ -877,14 +877,14 @@ struct FreeState {
 
 impl FreeState {
     /// The free camera as it is first asked for, at picture `size`: framed by the presenter
-    /// from today's view, its water `[water]`'s (WATER-V2: `None` today's).
-    fn fresh(size: (u32, u32), water: Option<cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater>) -> FreeState {
+    /// from today's view, with the free-camera look resolved from `[water]`.
+    fn fresh(size: (u32, u32), look: CoreLook) -> FreeState {
         FreeState {
             rig: None,
             size,
             // MESH-GLYPHS: the mesh primary at 4x (`free_edit_look` switches back to
             // Ray), APP-FRAME's falling-water sheet (`free_cam::app_look`).
-            look: CoreLook { water_screen: water, ..free_cam::app_look() },
+            look,
             perspective: true,
             pointer: None,
             follow: None,
@@ -1201,16 +1201,14 @@ impl Shared {
         packed
     }
 
-    /// The viewer's particle level, if one was picked, into `sink` (a change only once:
-    /// [`VoxelGpuSink::set_particles`] ignores the same knobs). Both the pack (before the feed
-    /// observes a tick) and the presenter (a paused world still fades) apply it.
-    /// WATER-V2: the free camera's water as `[water]` names it (`None`: today's); a `[water]`
-    /// it cannot read is said and draws today's.
-    fn free_water(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::screen_water::ScreenWater> {
-        self.cfg.water.screen().unwrap_or_else(|e| {
+    /// Resolve `[water]` for the free camera. Report invalid settings and fall back
+    /// to traced water. The fixed view and cube never use this look.
+    fn free_water(&self) -> CoreLook {
+        let mut look = free_cam::app_look();
+        if let Err(e) = self.cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
-            None
-        })
+        }
+        look
     }
 
     fn apply_particles(&self, sink: &mut VoxelGpuSink<Offscreen>) {

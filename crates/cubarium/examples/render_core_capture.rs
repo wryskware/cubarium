@@ -142,6 +142,7 @@ const FIXED: CoreLook = CoreLook {
     // RC-WATER's falling-water rule (RC-STREAM's default).
     stream: cubarium_gpu::wgpu_backend::render_core::StreamLook::Flat,
     water_screen: None,
+    water_weather: None,
     // RTX-APP: the ray primary marches its sun on every device.
     sun: cubarium_gpu::wgpu_backend::render_core::SunPath::March,
 };
