@@ -10,26 +10,33 @@
 //!   colonist's awake upkeep over `DayClock::day_s`, at its meat yield, the same sizing as the
 //!   landing's provisions) × the party × `days`;
 //! - **prey**: `prey_take` of the organic matter ([`Animal::organic`], what a kill pools as
-//!   carrion) of every body in reach a colonist may hunt — any other lineage's but one whose
-//!   lineage hunts the colonist's (the offer rule's HUNT-DANGER relation: unarmed, a colonist
-//!   does not take that work). Carcasses lying about never count (meat from hunting, 10-24);
-//! - **fruit**: what the fruit-bearing stands and the latticevine faces in reach hold, times
-//!   how often that stock turns over in `days` (the horizon over its hang time:
-//!   the species' `fruit_drop_s`, the vine's `latticevine.fruit_s`; at least once). By
-//!   Little's law the standing stock over its longest residence is a floor on the rate it sets
-//!   at. Counted at the colonist's fruit yield against its meat yield (meat-equivalent);
+//!   carrion) of every body in reach a colonist can hunt ([`huntable`]): any other lineage's
+//!   but one whose lineage hunts the colonist's (the offer rule's HUNT-DANGER relation:
+//!   unarmed, a colonist does not take that work), not a flyer, and with a body of at least
+//!   `prey_min_body_share` of the colonist's adult body. The Hunt job has no feasibility test
+//!   of its own (it designates any live animal and asks the strike machine each tick), so
+//!   the rule is the body's (SUMMON-2). Carcasses lying about never count (meat from hunting,
+//!   10-24);
+//! - **fruit**: what hangs in reach now plus what the plants there are expected to set within
+//!   the `days` horizon at their own rates (SUMMON-2, [`stand_fruit`], [`face_fruit`]): a
+//!   fruiting stand's current crop still to make and its next crops on the species' cycle
+//!   (rest, flowering, hang), each at the unvisited set (`pollination_floor` of `fruit_cap`;
+//!   the crop in flower now at its visits so far); a latticevine face's long-run rate
+//!   (`fruit_per_face_s` at its unvisited floor) over the horizon while its vine is not
+//!   dormant. Counted at the colonist's fruit yield against its meat yield (meat-equivalent);
 //! - **ready** while prey ≥ `prey_share` × need, fruit ≥ `fruit_share` × need and prey + fruit ≥
 //!   need. Each part that falls short is named with what it holds and what it lacks, in world
 //!   days of the party's food.
 //!
 //! **The site** ([`report`]): the best of a square grid of candidate columns `site_step_m`
 //! apart over the world's dry land (a support face with no free water on it, the top solid of
-//! its column): the one whose worst part is furthest along (the smallest of have ÷ want over the
-//! three), first in scan order on a tie. A summon lands its party there.
+//! its column) and clear of the packs (none within `pack_clear_m` of a pack's den or of any
+//! pack member, SUMMON-2): the one whose worst part is furthest along (the smallest of have ÷
+//! want over the three), first in scan order on a tie. A summon lands its party there.
 
 use cubarium_voxel::World;
 use cubarium_voxel_fauna::{Animal, Fauna, FaunaConfig, Food, Founder, ReadyKnobs};
-use cubarium_voxel_flora::Flora;
+use cubarium_voxel_flora::{CoveredFace, CropPhase, Flora, SpeciesConfig, Stand, VineConfig};
 use serde::{Deserialize, Serialize};
 
 /// A part of the food the check weighs.
@@ -44,6 +51,8 @@ pub enum Part {
     Food,
     /// No dry land to land on.
     Site,
+    /// Dry land, but all of it near a pack's den or its members (SUMMON-2).
+    Pack,
 }
 
 /// One part that falls short, in meat-equivalent organic units and in world days of the
@@ -90,6 +99,11 @@ pub struct Readiness {
     /// The reach, metres, and the days asked, as the knobs said.
     pub reach_m: f64,
     pub days: f64,
+    /// Candidate sites left out for a pack near them (SUMMON-2), and the clearance asked.
+    #[serde(default)]
+    pub pack_excluded: u32,
+    #[serde(default)]
+    pub pack_clear_m: f64,
     /// The parts that fall short (empty when ready).
     pub short: Vec<Shortfall>,
 }
@@ -106,6 +120,7 @@ impl Readiness {
         for s in &self.short {
             parts.push(match s.part {
                 Part::Site => "there is no dry land to land on".to_string(),
+                Part::Pack => format!("every landing site is within {:.0} m of a Veilhound den or pack", self.pack_clear_m),
                 Part::Prey => format!("too little prey to hunt within {r:.0} m ({:.1} of the {:.1} days of food it should give)", s.have_days, s.want_days),
                 Part::Fruit => format!("too little fruit within {r:.0} m ({:.2} of the {:.2} days of food it should give)", s.have_days, s.want_days),
                 Part::Food => format!("too little food within {r:.0} m ({:.1} of {:.1} days for {} colonists)", s.have_days, s.want_days, self.party),
@@ -118,11 +133,62 @@ impl Readiness {
     }
 }
 
-/// Whether a body of `a`'s lineage is one a colonist may hunt (module note): not a colonist, and
-/// not of a lineage that hunts colonists.
+/// Whether body `a` is one a colonist can hunt (module note): not a colonist, not of a lineage
+/// that hunts colonists, not a flyer, and its body at least `prey_min_body_share` of the
+/// colonist's adult body.
 pub fn huntable(config: &FaunaConfig, a: &Animal) -> bool {
     let Some(f) = a.founder else { return false };
-    f != Founder::Colonist && !config.founder(f).active_hunter().is_some_and(|h| h.hunts(Founder::Colonist))
+    let phys = config.founder(f);
+    let least = config.settlement.landing.ready.prey_min_body_share.max(0.0) * config.founder(Founder::Colonist).core.body_max;
+    f != Founder::Colonist && !phys.active_hunter().is_some_and(|h| h.hunts(Founder::Colonist)) && phys.flight.is_none() && a.body >= least
+}
+
+/// **The fruit stand `s` hangs now plus what it is expected to set within `horizon_s`** (module
+/// note, SUMMON-2), organic units: the hanging fruit, the crop's set still to make, and for an
+/// adult stand of a fruiting species each crop that sets within the horizon on the species'
+/// cycle — the crop in flower at its visits so far when its flowers close, then one every
+/// `fruit_rest_s + flower_s + fruit_drop_s` (the uneaten cycle; the rest at the species'
+/// mean), each at the unvisited set `pollination_floor · fruit_cap`. What the reserve can pay
+/// is not modelled.
+pub fn stand_fruit(sc: &SpeciesConfig, s: &Stand, horizon_s: f64) -> f64 {
+    let now = s.fruit.max(0.0) + if s.crop.phase == CropPhase::Fruit { s.crop.to_make.max(0.0) } else { 0.0 };
+    if !(sc.fruit_per_s > 0.0 && sc.fruit_cap > 0.0) || s.profile_stage < 1 || !(horizon_s > 0.0) {
+        return now;
+    }
+    let share = |visits: f64| {
+        let floor = sc.pollination_floor.clamp(0.0, 1.0);
+        let got = if sc.pollination_visits > 0.0 { (visits / sc.pollination_visits).min(1.0) } else if visits > 0.0 { 1.0 } else { 0.0 };
+        floor + (1.0 - floor) * got
+    };
+    let flower = sc.flower_s.max(0.0);
+    let cycle = flower + sc.fruit_drop_s.max(0.0) + sc.fruit_rest_s.max(0.0);
+    let (first, next) = match s.crop.phase {
+        CropPhase::Fruit => (0.0, (sc.fruit_drop_s - s.fruit_age_s).max(0.0) + sc.fruit_rest_s.max(0.0) + flower),
+        CropPhase::Flower => {
+            let at = s.crop.flower_left_s.max(0.0);
+            let set = if at <= horizon_s { share(f64::from(s.crop.visits)) * sc.fruit_cap } else { 0.0 };
+            (set, at + cycle)
+        }
+        CropPhase::Idle => (0.0, s.fruit_rest_s.max(0.0) + flower),
+    };
+    let later = if next <= horizon_s {
+        let more = if cycle > 0.0 { ((horizon_s - next) / cycle).floor() } else { 0.0 };
+        (1.0 + more) * share(0.0) * sc.fruit_cap
+    } else {
+        0.0
+    };
+    now + first + later
+}
+
+/// **The fruit covered face `f` holds now plus what it is expected to set within `horizon_s`**
+/// (module note, SUMMON-2), organic units: its beads, and while its vine is not dormant the
+/// long-run set `fruit_per_face_s` at the unvisited floor over the horizon.
+pub fn face_fruit(vc: &VineConfig, f: &CoveredFace, dormant: bool, horizon_s: f64) -> f64 {
+    let now = f.fruit.max(0.0);
+    if dormant || !vc.spur_cycle_s().is_finite() || !(horizon_s > 0.0) {
+        return now;
+    }
+    now + vc.pollination_floor.clamp(0.0, 1.0) * vc.fruit_per_face_s.max(0.0) * horizon_s
 }
 
 /// A food source at `(x, z)` metres holding `amount` (as the check counts it).
@@ -194,29 +260,34 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
     let (y_meat, y_fruit) = (phys.yield_by_food[Food::Carrion.index()], phys.yield_by_food[Food::Fruit.index()]);
     let worth = if y_meat > 0.0 { (y_fruit / y_meat).max(0.0) } else { 0.0 };
     let horizon_s = days * day_s;
-    let turns = |hang_s: f64| if hang_s > 0.0 { (horizon_s / hang_s).max(1.0) } else { 1.0 };
     let fc = flora.config();
     let fv = flora.view();
     let mut fruit: Vec<Source> = fv
         .stands
         .iter()
-        .filter(|s| s.fruit > 0.0)
-        .map(|s| Source {
-            x: (f64::from(s.site.x) + 0.5) * v,
-            z: (f64::from(s.site.z) + 0.5) * v,
-            amount: s.fruit * worth * turns(fc.species(s.species).fruit_drop_s),
-            standing: s.fruit,
+        .filter_map(|s| {
+            let amount = stand_fruit(fc.species(s.species), s, horizon_s);
+            (amount > 0.0).then(|| Source { x: (f64::from(s.site.x) + 0.5) * v, z: (f64::from(s.site.z) + 0.5) * v, amount: amount * worth, standing: s.fruit.max(0.0) })
         })
         .collect();
-    let vine_turns = turns(fc.latticevine.fruit_s);
-    fruit.extend(fv.cover.iter().filter(|f| f.fruit > 0.0).map(|f| Source {
-        x: (f64::from(f.face.x) + 0.5) * v,
-        z: (f64::from(f.face.z) + 0.5) * v,
-        amount: f.fruit * worth * vine_turns,
-        standing: f.fruit,
+    let vc = &fc.latticevine;
+    fruit.extend(fv.cover.iter().filter_map(|f| {
+        let dormant = fv.cover.vine(f.owner).is_none_or(|o| o.dormant);
+        let amount = face_fruit(vc, f, dormant, horizon_s);
+        (amount > 0.0).then(|| Source { x: (f64::from(f.face.x) + 0.5) * v, z: (f64::from(f.face.z) + 0.5) * v, amount: amount * worth, standing: f.fruit.max(0.0) })
     }));
     let wrap = c.wrap_m();
     let reach = k.reach_m.max(0.0);
+    // SUMMON-2: the packs' dens and members; a site within `pack_clear_m` of one is left out.
+    let clear = k.pack_clear_m.max(0.0);
+    let mut packs: Vec<(f64, f64)> = fauna.packs().iter().map(|p| ((f64::from(p.den.x) + 0.5) * v, (f64::from(p.den.z) + 0.5) * v)).collect();
+    packs.extend(fauna.view().animals.iter().filter(|a| a.pack.is_some()).map(|a| (a.pose.x, a.pose.z)));
+    let near_pack = |at: [f64; 3]| {
+        packs.iter().any(|&(x, z)| {
+            let (dx, dz) = wrap.delta((at[0], at[2]), (x, z));
+            dx.hypot(dz) < clear
+        })
+    };
     let sum = |src: &[Source], at: [f64; 3]| -> (f64, f64, u32) {
         let mut out = (0.0, 0.0, 0);
         for s in src {
@@ -232,7 +303,12 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
     let wants = [(Part::Prey, k.prey_share.clamp(0.0, 1.0) * need), (Part::Fruit, k.fruit_share.clamp(0.0, 1.0) * need), (Part::Food, need)];
     let ratio = |have: f64, want: f64| if want > 0.0 { have / want } else { f64::INFINITY };
     let mut chosen: Option<(f64, Readiness)> = None;
+    let mut excluded = 0u32;
     for &at in sites {
+        if near_pack(at) {
+            excluded += 1;
+            continue;
+        }
         let (p, p_standing, p_n) = sum(&prey, at);
         let (f, f_standing, _) = sum(&fruit, at);
         let haves = [p, f, p + f];
@@ -261,11 +337,14 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
             days_held: in_days(p + f),
             reach_m: reach,
             days,
+            pack_excluded: 0,
+            pack_clear_m: clear,
             short,
         };
         chosen = Some((score, r));
     }
-    chosen.map(|(_, r)| r).unwrap_or(Readiness {
+    let part = if excluded > 0 { Part::Pack } else { Part::Site };
+    chosen.map(|(_, r)| Readiness { pack_excluded: excluded, ..r }).unwrap_or(Readiness {
         ready: false,
         site: None,
         party,
@@ -279,6 +358,8 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
         days_held: 0.0,
         reach_m: reach,
         days,
-        short: vec![Shortfall { part: Part::Site, have: 0.0, want: 0.0, have_days: 0.0, want_days: 0.0 }],
+        pack_excluded: excluded,
+        pack_clear_m: clear,
+        short: vec![Shortfall { part, have: 0.0, want: 0.0, have_days: 0.0, want_days: 0.0 }],
     })
 }

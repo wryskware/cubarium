@@ -3,16 +3,16 @@
 //!
 //! Every knob the rule reads is set here, so no shipped default is pinned: a reach that covers
 //! the whole small world, a 10-minute day, the colonist's upkeep and its meat and fruit yields
-//! (equal, so a unit of fruit is a unit of meat), and a vine's fruit phase longer than the
-//! horizon (its standing beads count once). The need is the party's meat over `DAYS` days from
+//! (equal, so a unit of fruit is a unit of meat), a vine that sets no new fruit (its standing
+//! beads count once), a pack clearance and no least prey body unless a test sets them. The need is the party's meat over `DAYS` days from
 //! the provision sizing the landing uses (`colony::provisions_per_colonist`).
 
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::readiness::{self, Part};
 use cubarium_voxel_colony::{self as colony, BioFood, LotKey};
-use cubarium_voxel_fauna::{BodySpec, Fauna, FaunaConfig, Food, Founder, Placed};
-use cubarium_voxel_flora::{Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, Site, SpurPhase, VineSeed};
+use cubarium_voxel_fauna::{BodySpec, Command as FaunaCommand, Fauna, FaunaConfig, Food, Founder, Placed, StartingStores};
+use cubarium_voxel_flora::{CropPhase, Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, PlantStage, Site, Species, SpurPhase, VineSeed};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
 
@@ -52,6 +52,8 @@ fn config() -> FaunaConfig {
     l.ready.prey_share = PREY_SHARE;
     l.ready.fruit_share = FRUIT_SHARE;
     l.ready.site_step_m = 1.0;
+    l.ready.pack_clear_m = 2.0;
+    l.ready.prey_min_body_share = 0.0;
     c.settlement.store_organic = 1e9;
     let p = &mut c.founders[Founder::Colonist.index()];
     // Upkeep high enough that one grazer's meat is a small part of the need.
@@ -70,6 +72,7 @@ fn sim(beads: f64) -> Sim {
     fc.latticevine.sister_cost = 1e12;
     fc.latticevine.transpiration_m3_per_s = 0.0;
     fc.latticevine.fruit_s = 1e12;
+    fc.latticevine.fruit_per_face_s = 0.0;
     let mut flora = Flora::new(fc);
     let face = Face::new(20, TOP + 1, 6, FaceDir::NegX);
     flora.seed_vine(&world, VineSeed { root: Site { x: 19, y: TOP, z: 6 }, first: face, reserve: 1e4, lineage: None }).expect("fixture: the vine roots");
@@ -204,4 +207,140 @@ fn summon_lands_the_party_with_provisions_and_refuses_while_not_ready() {
 
 fn colonists(s: &Sim) -> usize {
     s.fauna().view().animals.iter().filter(|a| a.founder == Some(Founder::Colonist)).count()
+}
+
+/// Changes the readiness knobs on a running sim.
+fn set_ready(s: &mut Sim, f: impl FnOnce(&mut cubarium_voxel_fauna::ReadyKnobs)) {
+    let mut c = s.fauna().config().clone();
+    f(&mut c.settlement.landing.ready);
+    s.fauna_mut().replace_config(c).expect("fixture: the knobs");
+}
+
+/// The ready fixture: grazers for the whole need and fruit for its share.
+fn ready_sim() -> Sim {
+    let n = need(&sim(0.0));
+    let mut s = sim(FRUIT_SHARE * n * 1.01);
+    graze_until(&mut s, n);
+    assert!(s.readiness().ready, "fixture: ready before the pack");
+    s
+}
+
+#[test]
+fn no_site_near_a_pack_and_says_so_when_none_is_clear() {
+    let mut s = ready_sim();
+    let den = Site { x: 4, y: TOP, z: 6 };
+    let world = s.world().clone();
+    assert!(
+        s.fauna_mut().apply(&world, FaunaCommand::FoundPack { den, founder: Founder::Chorister, stores: StartingStores::FULL, heading_rad: 0.0 }),
+        "fixture: a Veilhound pack"
+    );
+    let members: Vec<(f64, f64)> = s.fauna().view().animals.iter().filter(|a| a.pack.is_some()).map(|a| (a.pose.x, a.pose.z)).collect();
+    assert!(!members.is_empty(), "fixture: the pack's members");
+    let den_m = ((f64::from(den.x) + 0.5) * V, (f64::from(den.z) + 0.5) * V);
+    let clear = 2.0;
+    set_ready(&mut s, |k| k.pack_clear_m = clear);
+    let r = s.readiness();
+    assert!(r.pack_excluded > 0, "sites near the pack are left out: {r:?}");
+    let site = r.site.expect("a clear site on the far side");
+    let wrap = s.world().config().wrap_m();
+    for &(x, z) in members.iter().chain([&den_m]) {
+        let (dx, dz) = wrap.delta((site[0], site[2]), (x, z));
+        assert!(dx.hypot(dz) >= clear, "site {site:?} is {} m from a den or member at {:?}", dx.hypot(dz), (x, z));
+    }
+    // A clearance wider than the world: no site, and the report says why.
+    set_ready(&mut s, |k| k.pack_clear_m = 100.0);
+    let r = s.readiness();
+    assert!(!r.ready && r.site.is_none(), "{r:?}");
+    assert_eq!(parts(&r), vec![Part::Pack], "{r:?}");
+    assert!(r.why().contains("Veilhound den or pack"), "{}", r.why());
+    assert!(s.summon().is_err());
+}
+
+#[test]
+fn prey_is_what_a_colonist_can_hunt_flyers_and_small_bodies_out() {
+    let mut s = sim(0.0);
+    let grazer = place(&mut s, Founder::Browser, 6, 6);
+    let flyer = place(&mut s, Founder::Bellwing, 10, 6);
+    let a = *s.fauna().view().animal(grazer).unwrap();
+    let mut c = s.fauna().config().clone();
+    let colonist_body = c.founder(Founder::Colonist).core.body_max;
+    let fb = s.fauna().view().animal(flyer).unwrap();
+    c.settlement.landing.ready.prey_min_body_share = 0.0;
+    assert!(!readiness::huntable(&c, fb), "a flyer never counts, whatever its size");
+    assert!(readiness::huntable(&c, &a));
+    c.settlement.landing.ready.prey_min_body_share = 0.99 * a.body / colonist_body;
+    assert!(readiness::huntable(&c, &a), "a body just over the least counts");
+    c.settlement.landing.ready.prey_min_body_share = 1.01 * a.body / colonist_body;
+    assert!(!readiness::huntable(&c, &a), "a body just under the least does not");
+    // And the report counts by the same rule.
+    let before = s.readiness();
+    assert_eq!(before.prey_animals, 1, "only the grazer: {before:?}");
+    set_ready(&mut s, |k| k.prey_min_body_share = 1.01 * a.body / colonist_body);
+    let after = s.readiness();
+    assert_eq!((after.prey_animals, after.prey), (0, 0.0), "{after:?}");
+}
+
+/// A mature fruit stand from the flora's own placement, and a species table with a hand-set
+/// crop cycle: flower 100 s, hang 300 s, rest 600 s (a 1,000 s cycle), a 4-unit crop with an
+/// unvisited set of a quarter (1 unit), full at 2 visits.
+fn crop_fixture() -> (cubarium_voxel_flora::SpeciesConfig, cubarium_voxel_flora::Stand) {
+    let world = world();
+    let mut flora = Flora::new(FloraConfig::default());
+    flora.place_plant(&world, Species::Bloomcrown, Site { x: 6, y: TOP, z: 6 }, PlantStage::Mature).expect("fixture: a stand");
+    let mut st = flora.view().stands[0];
+    st.profile_stage = st.profile_stage.max(1);
+    st.fruit = 0.0;
+    st.fruit_rest_s = 0.0;
+    st.fruit_age_s = 0.0;
+    st.crop = Default::default();
+    let mut sc = flora.config().species(Species::Bloomcrown).clone();
+    sc.fruit_per_s = 1e-3;
+    sc.fruit_cap = 4.0;
+    sc.flower_s = 100.0;
+    sc.fruit_drop_s = 300.0;
+    sc.fruit_rest_s = 600.0;
+    sc.pollination_floor = 0.25;
+    sc.pollination_visits = 2.0;
+    (sc, st)
+}
+
+#[test]
+fn stand_fruit_is_what_hangs_plus_the_crops_set_within_the_horizon() {
+    let (sc, mut st) = crop_fixture();
+    // Bare and adult: flowers open at once, set at 100 s, then every 1,000 s: 100, 1,100, 2,100.
+    assert!((readiness::stand_fruit(&sc, &st, 2_500.0) - 3.0).abs() < 1e-9);
+    assert!((readiness::stand_fruit(&sc, &st, 50.0) - 0.0).abs() < 1e-9, "no set within 50 s");
+    // Hanging 2 with 1 still to make, 100 s into its 300 s hang: the next set is at
+    // 200 + 600 + 100 = 900 s, then 1,900 s.
+    st.crop.phase = CropPhase::Fruit;
+    st.crop.to_make = 1.0;
+    st.fruit = 2.0;
+    st.fruit_age_s = 100.0;
+    assert!((readiness::stand_fruit(&sc, &st, 2_500.0) - 5.0).abs() < 1e-9);
+    // Standing fruit is counted once, not multiplied by the horizon over its hang time.
+    assert!((readiness::stand_fruit(&sc, &st, 850.0) - 3.0).abs() < 1e-9);
+    // In flower with full visits, closing in 50 s: a full crop (4), then 1,050 s and 2,050 s.
+    st = crop_fixture().1;
+    st.crop.phase = CropPhase::Flower;
+    st.crop.flower_left_s = 50.0;
+    st.crop.visits = 2;
+    assert!((readiness::stand_fruit(&sc, &st, 2_500.0) - 6.0).abs() < 1e-9);
+    // A juvenile sets nothing new: only what hangs.
+    st = crop_fixture().1;
+    st.profile_stage = 0;
+    st.fruit = 0.5;
+    assert!((readiness::stand_fruit(&sc, &st, 2_500.0) - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn face_fruit_is_its_beads_plus_the_long_run_set_while_awake() {
+    let s = sim(0.3);
+    let face = Face::new(20, TOP + 1, 6, FaceDir::NegX);
+    let f = *s.flora().view().cover.face(face).expect("fixture: the covered face");
+    let mut vc = s.flora().config().latticevine.clone();
+    vc.fruit_per_face_s = 1e-4;
+    vc.pollination_floor = 0.5;
+    let h = 1_000.0;
+    assert!((readiness::face_fruit(&vc, &f, false, h) - (0.3 + 0.5 * 1e-4 * h)).abs() < 1e-9);
+    assert!((readiness::face_fruit(&vc, &f, true, h) - 0.3).abs() < 1e-9, "a dormant vine sets nothing new");
 }

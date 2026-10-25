@@ -154,11 +154,23 @@ pub struct ReadyKnobs {
     /// the world's dry land; the best one is where a summon lands). 4: a cost and resolution
     /// value, not an ecological one.
     pub site_step_m: f64,
+    /// SUMMON-2: **no landing near a pack**: a candidate site within this horizontal distance,
+    /// metres, of a pack's den or of any pack member (the Veilhound, the one lineage with a
+    /// pack table today) is not a landing site. 10: the Veilhound's `pack.territory_radius_m`
+    /// (a pack's heuristic never paths within that of another pack's den), the pack table's
+    /// own measure of the ground a den holds.
+    pub pack_clear_m: f64,
+    /// SUMMON-2: **what a colonist can hunt**: the least body (structure, organic units) a
+    /// huntable prey has, as a share of the colonist's adult body (`core.body_max`); flying
+    /// lineages never count. 0.1: a body a tenth of a colonist's (a ~1 m humanoid) or more —
+    /// the grazers and the tall browser; the shredders, gnawers, snails, seedporters and a
+    /// young lanternjaw are snacks, not a staple.
+    pub prey_min_body_share: f64,
 }
 
 impl Default for ReadyKnobs {
     fn default() -> ReadyKnobs {
-        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, site_step_m: 4.0 }
+        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
     }
 }
 

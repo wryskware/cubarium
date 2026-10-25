@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6004 rows)
+**`fauna.*`** (6006 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7767,6 +7767,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.landing.ready.prey_share` | 0.5 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from prey |
 | `fauna.settlement.landing.ready.fruit_share` | 0.05 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days) |
 | `fauna.settlement.landing.ready.site_step_m` | 4.0 | m | (0, inf) |  | N | placeholder | SUMMON-READY: spacing of the candidate landing sites the check weighs over dry land |
+| `fauna.settlement.landing.ready.pack_clear_m` | 10.0 | m | [0, inf) |  | N | placeholder | SUMMON-2: a candidate landing site within this of a pack's den or any pack member (the Veilhound) is no landing site; interim from the Veilhound's pack.territory_radius_m |
+| `fauna.settlement.landing.ready.prey_min_body_share` | 0.1 | fraction | [0, inf) |  | N | placeholder | SUMMON-2: prey a colonist can hunt has a body at least this share of the colonist's adult body_max; flyers never count |
 | `fauna.settlement.orders.levels` | 5 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: how many priority dot levels an order has (dots run 1..=levels) |
 | `fauna.settlement.orders.normal` | 3 | dots | (0, inf) |  | N | placeholder | ORDERS-SIM-A: the dots a new order gets unless set (normal), within 1..=levels |
 | `fauna.settlement.orders.allow_per_dot` | 0.25 | burden 0..1 per dot | [0, inf) |  | N | placeholder | ORDERS-SIM-A: each dot above normal adds this to every allowance (below normal takes it off) |
