@@ -23,6 +23,7 @@ mod lifespan_law;
 mod mobility;
 mod mouth_reach;
 mod new_plants_browse;
+mod no_wild_carrion_indep;
 mod organism_budget;
 mod plant_layers;
 mod registry;
