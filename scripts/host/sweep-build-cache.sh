@@ -8,7 +8,7 @@
 #   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole target, by
 #     `btrfs subvolume delete` when it is a subvolume (rm -rf at low IO priority when it is
 #     not, or when the mount lacks user_subvol_rm_allowed), one at a time;
-#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (2) workspace-owned hashes per
+#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (4) workspace-owned hashes per
 #     profile/name, independently for artifacts and incremental dirs. Also remove owned
 #     incremental units older than SWEEP_INCR_DAYS (7) and owned artifact units unchanged in
 #     SWEEP_UNIT_DAYS (14). External libraries are never pruned. Ownership and whole-unit

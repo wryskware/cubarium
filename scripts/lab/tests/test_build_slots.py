@@ -452,7 +452,8 @@ def test_sweep_prunes_stale_units_in_free_slots_and_skips_leased_ones(fx):
     assert "skipped busy slot" in done.stdout and stale.exists()
     assert all(path.exists() for path in own)
     held.release()
-    done = run(SWEEP, env=sweep_env(fx, build))
+    # Keep two of our three hashes (the default count is a knob; this test sets it).
+    done = run(SWEEP, env={**sweep_env(fx, build), "WRYSK_BUILD_KEEP": "2"})
     assert done.returncode == 0, done.stderr
     assert not stale.exists() and fresh.exists() and (held.path / "target").is_dir()
     assert external.exists()
