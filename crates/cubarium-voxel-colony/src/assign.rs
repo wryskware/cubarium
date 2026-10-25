@@ -285,7 +285,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 let frozen = crate::boundary::Frozen { cx: f, state, routes };
                 crate::jobs::dig::dump_cell(&frozen, &seat.body).map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
             } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
-                .ok_or(Blocked::NoReachableStore)
+                .ok_or(Blocked::Unreachable)
                 .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
                     f.knobs.reach_m, f.wrap, f.knobs.route_fields_max as usize)).map(Dest::Store) };
             crate::release(state, seat.id);
@@ -307,7 +307,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 }
                 Err(why) => {
                     // A destinationless delivery uses haul's transactional SetDown.
-                    job.blocked = Some(if why == Blocked::NoProgress { why } else { Blocked::NoReachableStore });
+                    job.blocked = Some(why);
                     job.blocked_since = Some(f.tick);
                 }
             }
