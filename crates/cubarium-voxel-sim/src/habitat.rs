@@ -929,6 +929,16 @@ pub(crate) fn seed_pre_rolled_reserved(
     world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pre: &PreRoll,
     founder_counts: [usize; Founder::COUNT], reserved: &Reserved, watcher: &dyn FoundingWatch,
 ) -> Seeded {
+    let mut geom = FoundingGeometry::default();
+    seed_pre_rolled_reserved_with(world, flora, fauna, pre, founder_counts, reserved, watcher, &mut geom)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seed_pre_rolled_reserved_with(
+    world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pre: &PreRoll,
+    founder_counts: [usize; Founder::COUNT], reserved: &Reserved, watcher: &dyn FoundingWatch,
+    geom: &mut FoundingGeometry,
+) -> Seeded {
     let _profile = cubarium_voxel::profile::founding::span("placement");
     let mut stage = cubarium_voxel::profile::founding::span("land_and_sky");
     watcher.progress(FoundingPhase::Placing, 0);
@@ -972,10 +982,10 @@ pub(crate) fn seed_pre_rolled_reserved(
         watcher.judged();
         return seeded;
     };
-    let mut sky = site_sky(world, sites, ComputeTaskPool::try_get().map(|p| &**p));
-    let first_sites = first_site_indices(sites);
     // Terrain sky alone, before any crown placed below shades it: what darkness reads.
-    let terrain_sky = sky.clone();
+    // The lake, read once: a species that needs standing water is offered only its banks.
+    let (lake, terrain_sky, first_sites) = geom.lake_and_sky(world, sites);
+    let mut sky = terrain_sky.clone();
     let area = world.config().cell_area();
     let rise = (STEP_M / world.config().voxel_m).floor().max(1.0) as u32;
     let founding = flora.config().clone();
@@ -989,8 +999,6 @@ pub(crate) fn seed_pre_rolled_reserved(
     let mut occupied: Vec<_> = reserved.faces.iter().copied().collect();
     occupied.sort_unstable();
     let mut taken = TakenSites::from(occupied.clone());
-    // The lake, read once: a species that needs standing water is offered only its banks.
-    let lake = lake_cells(world);
 
     // The producers. Suitability is the **flora layer's own** establishment gates
     // plus its adult-upkeep check — a seed gate alone does not establish that a founder
@@ -1259,9 +1267,10 @@ pub(crate) fn seed_pre_rolled_reserved(
     // Every lineage in [`Founder::ALL`] order, by its physiology's founding mode and
     // site ([`cubarium_voxel_fauna::Founding`], [`cubarium_voxel_fauna::FoundingSite`]);
     // a count of 0 founds nothing.
-    // From here to acceptance only flora/fauna change. The borrow keeps the
-    // material and free-water arrays immutable for every cached geometry label.
-    let mut routes = FoundingRoutes::new(world);
+    // From here to acceptance only flora/fauna change. The cached geometry labels
+    // verify the world's terrain and water digests before reusing any route graph or map.
+    let routes = &mut geom.routes;
+    routes.sync(world);
     for founder in Founder::ALL {
         let _lineage = cubarium_voxel::profile::founding::enabled().then(||
             cubarium_voxel::profile::founding::span(&format!("lineage_{}", founder.index())));
@@ -1282,7 +1291,7 @@ pub(crate) fn seed_pre_rolled_reserved(
                         .filter(|a| a.founder == Some(founder))
                         .count();
                     let stores = founder_arrival(&fauna.config().founding);
-                    let _ = found_packs(world, flora, fauna, founder, want, stores, None);
+                    let _ = found_packs_cached(world, flora, fauna, founder, want, stores, None, routes);
                     let after = fauna
                         .view()
                         .animals
@@ -1297,7 +1306,7 @@ pub(crate) fn seed_pre_rolled_reserved(
             }
             cubarium_voxel_fauna::Founding::Clutches => {
                 if want > 0 {
-                    match bury_founding_clutches(world, flora, fauna, founder, want) {
+                    match bury_founding_clutches_cached(world, flora, fauna, founder, want, routes) {
                         Ok(eggs) => seeded.founding_eggs += eggs,
                         Err(why) => seeded.founding_bank_refused = Some(why),
                     }
@@ -1332,7 +1341,7 @@ pub(crate) fn seed_pre_rolled_reserved(
             wettest,
             &mut taken,
             usize::MAX,
-            &mut routes,
+            routes,
             &reserved.faces,
         );
         // CONTRACTS (behaviour-AI §11.6): founders placed together are one family, recorded
@@ -1376,7 +1385,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     for i in 0..Founder::COUNT { seeded.founders[i] += reserved.bodies[i]; }
     for i in 0..Species::COUNT { seeded.stands_by_species[i] += reserved.stands[i]; }
     seeded.stands += reserved.stands.iter().sum::<usize>();
-    seeded.acceptance = accept_cached(world, flora, fauna, wanted, &mut routes);
+    seeded.acceptance = accept_cached(world, flora, fauna, wanted, routes);
     watcher.judged();
     seeded
 }
@@ -1472,11 +1481,22 @@ pub(crate) fn terrain_food_refusal(
 
 /// After placement retries, distinguish inadequate habitat from an unlucky placement.
 /// Only a lineage's missing stock or clear perches can justify drawing new terrain.
+#[allow(dead_code)]
 pub(crate) fn food_capacity_refusal(world: &World, flora: &Flora, fauna: &Fauna, seeded: &Seeded) -> Option<crate::found::TerrainRejection> {
+    let mut routes = FoundingRoutes::new(world);
+    food_capacity_refusal_cached(world, flora, fauna, seeded, &mut routes)
+}
+
+pub(crate) fn food_capacity_refusal_cached(
+    world: &World,
+    flora: &Flora,
+    fauna: &Fauna,
+    seeded: &Seeded,
+    routes: &mut FoundingRoutes,
+) -> Option<crate::found::TerrainRejection> {
     let _profile = cubarium_voxel::profile::founding::span("food_capacity_refusal");
     use crate::found::TerrainRejection;
     use cubarium_voxel_fauna::{Founding, FoundingSite};
-    let view = world.view();
     let fv = flora.view();
     for founder in Founder::ALL {
         let wanted = seeded.wanted[founder.index()];
@@ -1486,11 +1506,13 @@ pub(crate) fn food_capacity_refusal(world: &World, flora: &Flora, fauna: &Fauna,
         if phys.founding_site == FoundingSite::NearNectar || phys.glider.is_some() {
             return Some(TerrainRejection::NoFoodPerches { lineage: founder });
         }
-        let graph = RouteGraph::for_founder(&view, phys, fauna.config().founding.clearance_margin_m);
-        let (_, food) = food_on_graph(&view, &fv, phys, &graph);
+        let margin = fauna.config().founding.clearance_margin_m;
+        let graph = routes.graph(world, phys, margin);
+        let map = routes.map(world, phys, margin, &graph);
+        let food = routes.food_on(world, &map, &fv, phys, margin);
         let need = fauna.config().founding.accept_founder_hours * founding_upkeep_per_hour(phys);
         let mut available = 0usize;
-        for (&component, f) in &food {
+        for (&component, f) in food.iter() {
             if component == usize::MAX { continue; }
             if phys.founding_site == FoundingSite::LitterBed && f.producers == 0 { continue; }
             // Starter litter is deposited at each shredder's own founder face.
@@ -1574,6 +1596,7 @@ pub fn place_bodies(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_bodies_cached(
     world: &World,
     flora: &mut Flora,
@@ -1584,7 +1607,7 @@ fn place_bodies_cached(
     wettest: &[f64],
     taken: &mut TakenSites,
     max_attempts: usize,
-    routes: &mut FoundingRoutes<'_>,
+    routes: &mut FoundingRoutes,
 ) -> BodyPlacement {
     place_bodies_reserved(world, flora, fauna, founder, stores, sites, wettest, taken, max_attempts, routes, &FxHashSet::default())
 }
@@ -1592,7 +1615,7 @@ fn place_bodies_cached(
 #[allow(clippy::too_many_arguments)]
 fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Founder,
     stores: &[StartingStores], sites: &[Site], wettest: &[f64], taken: &mut TakenSites,
-    max_attempts: usize, routes: &mut FoundingRoutes<'_>, reserved: &FxHashSet<Site>,
+    max_attempts: usize, routes: &mut FoundingRoutes, reserved: &FxHashSet<Site>,
 ) -> BodyPlacement {
     let _profile = cubarium_voxel::profile::founding::span("place_bodies");
     let want = stores.len();
@@ -1679,7 +1702,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
     // whole disc clears its headroom. Every component with enough food is a candidate;
     // a small dark grove can carry capgnawers even when the largest component is bright.
     // An aquatic body's graph wades any depth, so its water faces are in it.
-    let graph = routes.graph(&phys, founding.clearance_margin_m);
+    let graph = routes.graph(world, &phys, founding.clearance_margin_m);
     // LS-MESA: never on a component the adult reads as an island ([`RouteGraph::island`],
     // the square `RouteGraph::node_under` refuses): a body founded there is off its graph
     // from its first tick, with no way on and nowhere to drop. Seed 1 of the wide world
@@ -1750,7 +1773,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
         return out;
     }
     let need = founding.accept_founder_hours * founding_upkeep_per_hour(&phys);
-    let map = routes.map(&phys, founding.clearance_margin_m, &graph);
+    let map = routes.map(world, &phys, founding.clearance_margin_m, &graph);
     // The food totals and source faces query exactly the same immutable layers.
     // Reuse reach results here, before this lineage can deposit litter or spawn larvae.
     let view = world.view();
@@ -1761,6 +1784,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
         let food = food_on_reach(&map, &fv, &phys, &reach);
         (reach, food)
     };
+    routes.store_food(world, &fv, &phys, founding.clearance_margin_m, food.clone());
     let nearest = nearest_food_faces(&graph,
         &food_faces_reach(&map, &fv, phys.diet, &reach), world.config().seed);
     drop(reach);
@@ -2071,6 +2095,7 @@ pub fn lineage_food(
     (map, food)
 }
 
+#[allow(dead_code)]
 fn food_on_graph(
     view: &VoxelView<'_>,
     fv: &FloraView<'_>,
@@ -2091,70 +2116,280 @@ pub fn judged_route_map(view: &VoxelView<'_>, phys: &FounderPhysiology, clearanc
     route_map_on_graph(view, phys, &RouteGraph::for_founder(view, phys, clearance_margin_m))
 }
 
-/// Cache only geometry, on a world borrowed immutably for the cache's whole life.
-/// Food and flooded eligibility are always read afresh by their callers.
-#[derive(PartialEq, Eq)]
-struct FoundingRouteKey {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FoundingWorldKey {
+    terrain_hash: u64,
+    water_digest: u64,
+    voxel_m: u64,
+    width: u32,
+    height: u32,
+    depth: u32,
+    topology: cubarium_voxel::Topology,
+}
+
+impl FoundingWorldKey {
+    fn of(world: &World) -> Self {
+        let c = world.config();
+        Self {
+            terrain_hash: world.terrain_hash(),
+            water_digest: world.water_digest(),
+            voxel_m: c.voxel_m.to_bits(),
+            width: c.width,
+            height: c.height,
+            depth: c.depth,
+            topology: c.topology,
+        }
+    }
+}
+
+/// Cache only geometry and immutable food reaches, keyed by the world's terrain/water
+/// digest and the flora's stock/deposit digest. Any world or flora change invalidates
+/// stale entries automatically.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FoundingMapKey {
     body_and_wade: [u64; 9],
     step: cubarium_voxel_fauna::StepLimits,
     climbs: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FoundingRouteKey {
+    map: FoundingMapKey,
     margin: u64,
 }
 
-struct FoundingRoutes<'a> {
-    world: &'a World,
-    maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
-    graphs: Vec<(FoundingRouteKey, Arc<RouteGraph>)>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FoundingFoodKey {
+    route: FoundingRouteKey,
+    diet: cubarium_voxel_fauna::Diet,
+    founding_site: cubarium_voxel_fauna::FoundingSite,
+    flora_digest: u64,
 }
 
-impl<'a> FoundingRoutes<'a> {
-    fn new(world: &'a World) -> Self {
-        Self { world, maps: Vec::new(), graphs: Vec::new() }
+fn flora_food_digest(fv: &FloraView<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    fv.stands.len().hash(&mut h);
+    for s in fv.stands {
+        s.site.hash(&mut h);
+        (s.species as u8).hash(&mut h);
+        s.wood.to_bits().hash(&mut h);
+        s.foliage.to_bits().hash(&mut h);
+        for l in s.layer_stock {
+            l.to_bits().hash(&mut h);
+        }
+    }
+    fv.field.cells().len().hash(&mut h);
+    for c in fv.field.cells() {
+        c.site.hash(&mut h);
+        c.faces.hash(&mut h);
+        c.stocks.len().hash(&mut h);
+        for st in &c.stocks {
+            (st.species as u8).hash(&mut h);
+            st.cover.to_bits().hash(&mut h);
+            st.wood.to_bits().hash(&mut h);
+            st.foliage.to_bits().hash(&mut h);
+        }
+    }
+    fv.ground.len().hash(&mut h);
+    for g in fv.ground {
+        g.site.hash(&mut h);
+        g.litter.to_bits().hash(&mut h);
+        g.carrion.to_bits().hash(&mut h);
+        g.film.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn sites_digest(sites: &[Site]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    sites.hash(&mut h);
+    h.finish()
+}
+
+/// Reusable terrain-derived geometry across placement attempts on the same settled world.
+/// Invalidates automatically if the world's terrain/water or `sites` slice changes.
+#[derive(Default)]
+pub(crate) struct FoundingGeometry {
+    world_key: Option<FoundingWorldKey>,
+    sites_hash: u64,
+    lake: Option<Arc<Vec<bool>>>,
+    base_sky: Option<Arc<Vec<f64>>>,
+    first_index: Option<Arc<FxHashMap<Site, usize>>>,
+    pub(crate) routes: FoundingRoutes,
+}
+
+impl FoundingGeometry {
+    pub(crate) fn lake_and_sky(
+        &mut self,
+        world: &World,
+        sites: &[Site],
+    ) -> (Arc<Vec<bool>>, Vec<f64>, Arc<FxHashMap<Site, usize>>) {
+        let key = FoundingWorldKey::of(world);
+        let sh = sites_digest(sites);
+        if self.world_key != Some(key) || self.sites_hash != sh {
+            self.world_key = Some(key);
+            self.sites_hash = sh;
+            self.lake = None;
+            self.base_sky = None;
+            self.first_index = None;
+        }
+        self.routes.sync(world);
+        let lake = Arc::clone(self.lake.get_or_insert_with(|| Arc::new(lake_cells(world))));
+        let sky = self
+            .base_sky
+            .get_or_insert_with(|| Arc::new(site_sky(world, sites, compute_pool())))
+            .as_ref()
+            .clone();
+        let first = Arc::clone(
+            self.first_index
+                .get_or_insert_with(|| Arc::new(first_site_indices(sites))),
+        );
+        (lake, sky, first)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FoundingRoutes {
+    world_key: Option<FoundingWorldKey>,
+    l0: Option<cubarium_voxel_fauna::FoundingL0>,
+    maps: Vec<(FoundingRouteKey, Arc<RouteMap>)>,
+    hunter_maps: Vec<(FoundingMapKey, Arc<RouteMap>)>,
+    graphs: Vec<(FoundingRouteKey, Arc<RouteGraph>)>,
+    foods: Vec<(FoundingFoodKey, Arc<BTreeMap<usize, ComponentFood>>)>,
+}
+
+impl FoundingRoutes {
+    pub(crate) fn new(world: &World) -> Self {
+        let mut out = Self::default();
+        out.sync(world);
+        out
     }
 
-    fn key(&self, phys: &FounderPhysiology, margin: f64) -> FoundingRouteKey {
+    pub(crate) fn sync(&mut self, world: &World) {
+        let key = FoundingWorldKey::of(world);
+        if self.world_key != Some(key) {
+            self.world_key = Some(key);
+            self.l0 = None;
+            self.maps.clear();
+            self.hunter_maps.clear();
+            self.graphs.clear();
+            self.foods.clear();
+        }
+    }
+
+    fn map_key(world: &World, phys: &FounderPhysiology) -> FoundingMapKey {
         let body = phys.adult_body();
         // Exact float bits include signed zero. These are all the inputs used by
         // RouteMap::for_founder and RouteGraph::for_founder on this fixed world.
-        FoundingRouteKey {
+        FoundingMapKey {
             body_and_wade: [body.length_m, body.width_m, body.height_m, body.eye_m,
                 body.mouth_floor_m, body.mouth_ceiling_m, body.contact_m, body.mouth_reach_m,
                 phys.wade_depth_m(&body)].map(f64::to_bits),
-            step: phys.step_limits(self.world.config().voxel_m),
+            step: phys.step_limits(world.config().voxel_m),
             climbs: phys.climbs_walls,
+        }
+    }
+
+    fn key(world: &World, phys: &FounderPhysiology, margin: f64) -> FoundingRouteKey {
+        FoundingRouteKey {
+            map: Self::map_key(world, phys),
             margin: margin.to_bits(),
         }
     }
 
-    fn graph(&mut self, phys: &FounderPhysiology, margin: f64) -> Arc<RouteGraph> {
-        let key = self.key(phys, margin);
+    fn graph(&mut self, world: &World, phys: &FounderPhysiology, margin: f64) -> Arc<RouteGraph> {
+        self.sync(world);
+        let key = Self::key(world, phys, margin);
         if let Some((_, graph)) = self.graphs.iter().find(|(k, _)| *k == key) {
             return Arc::clone(graph);
         }
-        let graph = Arc::new(RouteGraph::for_founder(&self.world.view(), phys, margin));
+        let view = world.view();
+        let l0 = self
+            .l0
+            .get_or_insert_with(|| cubarium_voxel_fauna::FoundingL0::new(&view));
+        let graph = Arc::new(l0.for_founder(&view, phys, margin));
         self.graphs.push((key, Arc::clone(&graph)));
         graph
     }
 
-    fn map(&mut self, phys: &FounderPhysiology, margin: f64, graph: &RouteGraph) -> Arc<RouteMap> {
-        let key = self.key(phys, margin);
+    fn map(&mut self, world: &World, phys: &FounderPhysiology, margin: f64, graph: &RouteGraph) -> Arc<RouteMap> {
+        self.sync(world);
+        let key = Self::key(world, phys, margin);
         if let Some((_, map)) = self.maps.iter().find(|(k, _)| *k == key) {
             return Arc::clone(map);
         }
-        let map = Arc::new(route_map_on_graph(&self.world.view(), phys, graph));
+        let map = Arc::new(route_map_on_graph(&world.view(), phys, graph));
         self.maps.push((key, Arc::clone(&map)));
         map
+    }
+
+    fn hunter_map(&mut self, world: &World, phys: &FounderPhysiology) -> Arc<RouteMap> {
+        self.sync(world);
+        let key = Self::map_key(world, phys);
+        if let Some((_, map)) = self.hunter_maps.iter().find(|(k, _)| *k == key) {
+            return Arc::clone(map);
+        }
+        let map = Arc::new(RouteMap::for_founder(&world.view(), phys));
+        self.hunter_maps.push((key, Arc::clone(&map)));
+        map
+    }
+
+    fn food_key(world: &World, fv: &FloraView<'_>, phys: &FounderPhysiology, margin: f64) -> FoundingFoodKey {
+        FoundingFoodKey {
+            route: Self::key(world, phys, margin),
+            diet: phys.diet,
+            founding_site: phys.founding_site,
+            flora_digest: flora_food_digest(fv),
+        }
+    }
+
+    fn store_food(
+        &mut self,
+        world: &World,
+        fv: &FloraView<'_>,
+        phys: &FounderPhysiology,
+        margin: f64,
+        food: BTreeMap<usize, ComponentFood>,
+    ) {
+        self.sync(world);
+        let key = Self::food_key(world, fv, phys, margin);
+        if let Some((_, slot)) = self.foods.iter_mut().find(|(k, _)| *k == key) {
+            *slot = Arc::new(food);
+        } else {
+            self.foods.push((key, Arc::new(food)));
+        }
+    }
+
+    fn food_on(
+        &mut self,
+        world: &World,
+        map: &RouteMap,
+        fv: &FloraView<'_>,
+        phys: &FounderPhysiology,
+        margin: f64,
+    ) -> Arc<BTreeMap<usize, ComponentFood>> {
+        self.sync(world);
+        let key = Self::food_key(world, fv, phys, margin);
+        if let Some((_, food)) = self.foods.iter().find(|(k, _)| *k == key) {
+            return Arc::clone(food);
+        }
+        let computed = Arc::new(food_on(map, &world.view(), fv, phys));
+        self.foods.push((key, Arc::clone(&computed)));
+        computed
     }
 }
 
 fn route_map_on_graph(view: &VoxelView<'_>, phys: &FounderPhysiology, graph: &RouteGraph) -> RouteMap {
     let _profile = cubarium_voxel::profile::founding::span("route_map_on_graph");
-    let mut map = RouteMap::for_founder(view, phys);
     // Mouth reach and body-clear walking must refer to the same components.
-    for (site, component) in map.faces.iter().zip(&mut map.components) {
-        *component = graph.component_of(*site).map(ComponentId::label).unwrap_or(usize::MAX);
-    }
-    map
+    RouteMap::for_founder_with_components(view, phys, |faces| {
+        faces
+            .iter()
+            .map(|site| graph.component_of(*site).map(ComponentId::label).unwrap_or(usize::MAX))
+            .collect()
+    })
 }
 
 fn placement_rank(seed: u64, s: Site) -> u64 {
@@ -2250,11 +2485,43 @@ fn food_reach(
     map: &RouteMap, view: &VoxelView<'_>, fv: &FloraView<'_>, diet: cubarium_voxel_fauna::Diet,
     pool: Option<&TaskPool>,
 ) -> FoodReach {
+    let any_stand = fv
+        .stands
+        .iter()
+        .any(|s| s.foliage > 0.0 && diet.accepts(fv.config.species(s.species).trophic));
+    let any_field = fv.field.cells().iter().any(|c| {
+        c.stocks
+            .iter()
+            .any(|s| s.foliage > 0.0 && diet.accepts(fv.config.species(s.species).trophic))
+    });
     FoodReach {
-        stands: ordered_map(fv.stands, pool, |stand| fv.layers(stand).into_iter().map(|layer|
-            (map.faces_reaching_layer(fv, view, stand, &layer, diet), layer.edible())
-        ).collect()),
-        field: ordered_map(fv.field.cells(), pool, |cell| map.faces_reaching_field(fv, view, cell, diet)),
+        stands: if any_stand {
+            ordered_map(fv.stands, pool, |stand| {
+                if !(stand.foliage > 0.0
+                    && diet.accepts(fv.config.species(stand.species).trophic))
+                {
+                    return Vec::new();
+                }
+                fv.layers(stand)
+                    .into_iter()
+                    .map(|layer| {
+                        (
+                            map.faces_reaching_layer(fv, view, stand, &layer, diet),
+                            layer.edible(),
+                        )
+                    })
+                    .collect()
+            })
+        } else {
+            vec![Vec::new(); fv.stands.len()]
+        },
+        field: if any_field {
+            ordered_map(fv.field.cells(), pool, |cell| {
+                map.faces_reaching_field(fv, view, cell, diet)
+            })
+        } else {
+            vec![Vec::new(); fv.field.cells().len()]
+        },
     }
 }
 
@@ -2574,7 +2841,7 @@ fn accept_cached(
     flora: &Flora,
     fauna: &Fauna,
     wanted: [usize; Founder::COUNT],
-    routes: &mut FoundingRoutes<'_>,
+    routes: &mut FoundingRoutes,
 ) -> Acceptance {
     let _profile = cubarium_voxel::profile::founding::span("accept");
     let view = world.view();
@@ -2676,9 +2943,6 @@ fn accept_cached(
             out.lineages[founder.index()] = v;
             continue;
         }
-        let graph = routes.graph(&phys, fauna.config().founding.clearance_margin_m);
-        let map = routes.map(&phys, fauna.config().founding.clearance_margin_m, &graph);
-        let food = food_on(&map, &view, &fv, &phys);
         let u = founding_upkeep_per_hour(&phys);
         // A carnivore arrives from its egg bank, not as a placed body: the seeder places
         // none of it and the verdict asks for none (its count is the bank's clutches).
@@ -2694,6 +2958,24 @@ fn accept_cached(
             }
             cubarium_voxel_fauna::Founding::Bodies => wanted[founder.index()],
         };
+        let accept_hours = fauna.config().founding.accept_founder_hours;
+        let mut v = LineageVerdict {
+            wanted: wanted_bodies,
+            upkeep_per_h: u,
+            accept_hours,
+            needs_producer: phys.founding_site == cubarium_voxel_fauna::FoundingSite::LitterBed,
+            ..LineageVerdict::default()
+        };
+        if !av.animals.iter().any(|a| a.founder == Some(founder)) {
+            v.accepted = v.wanted == 0;
+            v.ratio = if v.wanted == 0 { f64::INFINITY } else { 0.0 };
+            out.lineages[founder.index()] = v;
+            continue;
+        }
+        let margin = fauna.config().founding.clearance_margin_m;
+        let graph = routes.graph(world, &phys, margin);
+        let map = routes.map(world, &phys, margin, &graph);
+        let food = routes.food_on(world, &map, &fv, &phys, margin);
         let prey_here: std::collections::BTreeSet<usize> = match (pack, phys.hunter) {
             (true, Some(h)) => av
                 .animals
@@ -2702,14 +2984,6 @@ fn accept_cached(
                 .filter_map(|a| map.component_of(a.site))
                 .collect(),
             _ => Default::default(),
-        };
-        let accept_hours = fauna.config().founding.accept_founder_hours;
-        let mut v = LineageVerdict {
-            wanted: wanted_bodies,
-            upkeep_per_h: u,
-            accept_hours,
-            needs_producer: phys.founding_site == cubarium_voxel_fauna::FoundingSite::LitterBed,
-            ..LineageVerdict::default()
         };
         let mut count: BTreeMap<usize, usize> = BTreeMap::new();
         for a in av.animals.iter().filter(|a| a.founder == Some(founder)) {
@@ -2784,8 +3058,19 @@ pub(crate) fn prey_components(
     fauna: &Fauna,
     hunter: Founder,
 ) -> (RouteMap, BTreeMap<usize, Vec<Site>>) {
+    let mut routes = FoundingRoutes::new(world);
+    let (map, out) = prey_components_cached(world, fauna, hunter, &mut routes);
+    ((*map).clone(), out)
+}
+
+fn prey_components_cached(
+    world: &World,
+    fauna: &Fauna,
+    hunter: Founder,
+    routes: &mut FoundingRoutes,
+) -> (Arc<RouteMap>, BTreeMap<usize, Vec<Site>>) {
     let phys = *fauna.config().founder(hunter);
-    let map = RouteMap::for_founder(&world.view(), &phys);
+    let map = routes.hunter_map(world, &phys);
     let mut out: BTreeMap<usize, Vec<Site>> = BTreeMap::new();
     let Some(h) = phys.hunter else {
         return (map, out);
@@ -2927,6 +3212,21 @@ fn found_packs(
     stores: StartingStores,
     size: Option<usize>,
 ) -> Result<Vec<u64>, String> {
+    let mut routes = FoundingRoutes::new(world);
+    found_packs_cached(world, flora, fauna, founder, n, stores, size, &mut routes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn found_packs_cached(
+    world: &World,
+    flora: &Flora,
+    fauna: &mut Fauna,
+    founder: Founder,
+    n: usize,
+    stores: StartingStores,
+    size: Option<usize>,
+    routes: &mut FoundingRoutes,
+) -> Result<Vec<u64>, String> {
     let phys = *fauna.config().founder(founder);
     let Some(t) = phys.pack else {
         return Err(format!("the {} lineage has no pack table", founder.name()));
@@ -2934,7 +3234,7 @@ fn found_packs(
     if n == 0 {
         return Ok(Vec::new());
     }
-    let (map, prey) = prey_components(world, fauna, founder);
+    let (map, prey) = prey_components_cached(world, fauna, founder, routes);
     if prey.is_empty() {
         return Err(format!(
             "no prey component: nothing a {} hunts stands anywhere it could walk",
@@ -2963,16 +3263,24 @@ fn found_packs(
     };
     // A pack walks: only where the whole disc clears its headroom, in the largest
     // walkable component (fix 2, `design/handoffs/browser-stuck-in-crags-2026-10-01.md`).
-    let found: std::collections::HashSet<Site> =
-        cubarium_voxel_fauna::founding_faces(&view, &phys, fauna.config().founding.clearance_margin_m)
-            .into_iter()
-            .collect();
-    let faces: Vec<(Site, usize)> = map
+    let margin = fauna.config().founding.clearance_margin_m;
+    let found_vec = if !phys.climbs_walls || !view.config.topology.wraps_z() {
+        routes.graph(world, &phys, margin).founding_component_faces()
+    } else {
+        cubarium_voxel_fauna::founding_faces(&view, &phys, margin)
+    };
+    let found: FxHashSet<Site> = found_vec.into_iter().collect();
+    let all: Vec<(Site, usize)> = map
         .faces
         .iter()
         .zip(&map.components)
-        .filter(|(f, c)| prey.contains_key(c) && dry(f) && found.contains(*f))
+        .filter(|(f, _)| found.contains(*f) && dry(f))
         .map(|(f, c)| (*f, *c))
+        .collect();
+    let faces: Vec<(Site, usize)> = all
+        .iter()
+        .copied()
+        .filter(|(_, c)| prey.contains_key(c))
         .collect();
     if faces.is_empty() {
         return Err("the prey components have no dry face it fits on".to_string());
@@ -2991,12 +3299,16 @@ fn found_packs(
     // Rank its actual shelter, rather than roof thickness or proximity to an arbitrary
     // founding point: a dark hall beats a bright overhang, and either beats open ground.
     let glowcap = flora.config().species(Species::Glowcap);
-    let all: Vec<(Site, usize)> = map.faces.iter().zip(&map.components)
-        .filter(|(f, _)| dry(f) && found.contains(*f))
-        .map(|(f, c)| (*f, *c)).collect();
-    let qualities: std::collections::HashMap<Site, cubarium_voxel_fauna::DenQuality> = all.iter()
-        .map(|(s, _)| (*s, cubarium_voxel_fauna::den_quality(&view, glowcap, *s, &t))).collect();
-    let quality = |s| qualities[&s];
+    let qualities: std::cell::RefCell<FxHashMap<Site, cubarium_voxel_fauna::DenQuality>> =
+        std::cell::RefCell::new(FxHashMap::default());
+    let quality = |s: Site| -> cubarium_voxel_fauna::DenQuality {
+        if let Some(&q) = qualities.borrow().get(&s) {
+            return q;
+        }
+        let q = cubarium_voxel_fauna::den_quality(&view, glowcap, s, &t);
+        qualities.borrow_mut().insert(s, q);
+        q
+    };
     let choose = |point: (Site, usize)| -> (Site, Site, DenChoice) {
         let den = all.iter()
             .filter(|(f, c)| *c == point.1 && dist(*f, point.0) <= t.den_search_m)
@@ -3128,8 +3440,20 @@ pub fn bury_founding_clutches(
     founder: Founder,
     clutches: usize,
 ) -> Result<usize, String> {
+    let mut routes = FoundingRoutes::new(world);
+    bury_founding_clutches_cached(world, flora, fauna, founder, clutches, &mut routes)
+}
+
+fn bury_founding_clutches_cached(
+    world: &World,
+    flora: &Flora,
+    fauna: &mut Fauna,
+    founder: Founder,
+    clutches: usize,
+    routes: &mut FoundingRoutes,
+) -> Result<usize, String> {
     let _ = flora;
-    let (_, prey) = prey_components(world, fauna, founder);
+    let (_, prey) = prey_components_cached(world, fauna, founder, routes);
     if prey.is_empty() {
         return Err(
             format!(
@@ -3308,19 +3632,22 @@ fn faces_at_food(
 pub fn support_sites(world: &World) -> Vec<Site> {
     let view = world.view();
     let c = world.config();
-    let mut out: Vec<Site> = Vec::new();
-    for z in 0..c.depth {
-        for x in 0..c.width as i64 {
-            for y in view.supports_in_column(x, z) {
-                out.push(Site {
-                    x: x.rem_euclid(i64::from(c.width)) as u32,
-                    y,
-                    z,
-                });
+    // Iterating x in 0..width then z in 0..depth visits columns in ascending (x, z)
+    // order; bucketing by y produces exact (y, x, z) sorted order in O(N) without sorting.
+    let mut by_y: Vec<Vec<Site>> = vec![Vec::new(); c.height as usize];
+    for x in 0..c.width {
+        let xi = i64::from(x);
+        for z in 0..c.depth {
+            for y in view.supports_in_column(xi, z) {
+                by_y[y as usize].push(Site { x, y, z });
             }
         }
     }
-    out.sort_by_key(|s| (s.y, s.x, s.z));
+    let total: usize = by_y.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for mut bucket in by_y {
+        out.append(&mut bucket);
+    }
     out
 }
 
@@ -3862,26 +4189,39 @@ mod tests {
 
     #[test]
     fn founding_routes_reuse_only_identical_geometry_inputs() {
-        let world = plain(12, 4);
+        let mut world = plain(12, 4);
+        let mut flora = Flora::new(cubarium_voxel_flora::FloraConfig::for_voxel_size(world.config().voxel_m));
         let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
         let phys = *fauna.config().founder(Founder::Browser);
-        let mut routes = FoundingRoutes::new(&world);
-        let graph = routes.graph(&phys, 0.0);
-        assert!(Arc::ptr_eq(&graph, &routes.graph(&phys, 0.0)));
+        let mut geom = FoundingGeometry::default();
+        let sites = support_sites(&world);
+        let (lake1, sky1, first1) = geom.lake_and_sky(&world, &sites);
+        let (lake2, sky2, first2) = geom.lake_and_sky(&world, &sites);
+        assert!(Arc::ptr_eq(&lake1, &lake2));
+        assert_eq!(sky1, sky2);
+        assert!(Arc::ptr_eq(&first1, &first2));
+
+        let routes = &mut geom.routes;
+        let graph = routes.graph(&world, &phys, 0.0);
+        assert!(Arc::ptr_eq(&graph, &routes.graph(&world, &phys, 0.0)));
         let direct_graph = RouteGraph::for_founder(&world.view(), &phys, 0.0);
         assert_eq!(graph.faces, direct_graph.faces);
+        assert_eq!(
+            graph.founding_component_faces(),
+            cubarium_voxel_fauna::founding_faces(&world.view(), &phys, 0.0)
+        );
         for (i, site) in graph.faces.iter().enumerate() {
             assert_eq!(graph.component_of(*site), direct_graph.component_of(*site));
             assert_eq!(graph.neighbours(i).collect::<Vec<_>>(), direct_graph.neighbours(i).collect::<Vec<_>>());
         }
-        assert!(!Arc::ptr_eq(&graph, &routes.graph(&phys, -0.0)));
+        assert!(!Arc::ptr_eq(&graph, &routes.graph(&world, &phys, -0.0)));
         // The adult's authored size is what the graph reads (`body_max` scales only a
         // growing body, never the adult's): a wider adult is a different graph.
         let mut larger = phys;
         larger.adult_width_m *= 2.0;
-        assert!(!Arc::ptr_eq(&graph, &routes.graph(&larger, 0.0)));
-        let first = routes.map(&phys, 0.0, &graph);
-        let again = routes.map(&phys, 0.0, &graph);
+        assert!(!Arc::ptr_eq(&graph, &routes.graph(&world, &larger, 0.0)));
+        let first = routes.map(&world, &phys, 0.0, &graph);
+        let again = routes.map(&world, &phys, 0.0, &graph);
         assert!(Arc::ptr_eq(&first, &again));
         let direct = route_map_on_graph(&world.view(), &phys, &graph);
         assert_eq!(first.faces, direct.faces);
@@ -3889,15 +4229,42 @@ mod tests {
         for i in 0..first.faces.len() {
             assert_eq!(first.mouth_columns(i), direct.mouth_columns(i));
         }
+        let h1 = routes.hunter_map(&world, &phys);
+        let h2 = routes.hunter_map(&world, &phys);
+        assert!(Arc::ptr_eq(&h1, &h2));
+
+        // Food cache reuses across identical flora and invalidates when flora changes.
+        let food1 = routes.food_on(&world, &first, &flora.view(), &phys, 0.0);
+        let food2 = routes.food_on(&world, &first, &flora.view(), &phys, 0.0);
+        assert!(Arc::ptr_eq(&food1, &food2));
+        plant(&mut flora, &world, 4, 2, Species::Umbrellafrond, 1.0);
+        let food3 = routes.food_on(&world, &first, &flora.view(), &phys, 0.0);
+        assert!(!Arc::ptr_eq(&food1, &food3));
+
         let mut climbing = phys;
         climbing.climbs_walls = !phys.climbs_walls;
-        let changed = routes.graph(&climbing, 0.0);
+        let changed = routes.graph(&world, &climbing, 0.0);
         assert!(!Arc::ptr_eq(&graph, &changed));
-        assert!(!Arc::ptr_eq(&first, &routes.map(&climbing, 0.0, &changed)));
+        assert!(!Arc::ptr_eq(&first, &routes.map(&world, &climbing, 0.0, &changed)));
         let margin = 0.1;
-        let changed = routes.graph(&phys, margin);
+        let changed = routes.graph(&world, &phys, margin);
         assert!(!Arc::ptr_eq(&graph, &changed));
-        assert!(!Arc::ptr_eq(&first, &routes.map(&phys, margin, &changed)));
+        assert!(!Arc::ptr_eq(&first, &routes.map(&world, &phys, margin, &changed)));
+
+        // Mutating world terrain invalidates both FoundingGeometry and FoundingRoutes caches.
+        let at = sites[0];
+        world.apply(cubarium_voxel::Command::SetMaterial {
+            x: i64::from(at.x),
+            y: at.y + 2,
+            z: at.z,
+            material: Material::Rock,
+        });
+        let new_sites = support_sites(&world);
+        let (lake_after, _, first_after) = geom.lake_and_sky(&world, &new_sites);
+        assert!(!Arc::ptr_eq(&lake1, &lake_after));
+        assert!(!Arc::ptr_eq(&first1, &first_after));
+        let graph_after = geom.routes.graph(&world, &phys, 0.0);
+        assert!(!Arc::ptr_eq(&graph, &graph_after));
     }
 
     /// A lineage founded per world keeps its count on a bigger world; every other

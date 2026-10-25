@@ -1955,6 +1955,20 @@ impl World {
         self.config.seed = seed;
     }
 
+    /// Share `from`'s sky-visibility memo when both worlds hold the same terrain version
+    /// and shape (for instance, a clone of a settled world across placement tries). Any
+    /// later terrain edit detaches the memo via `Arc::make_mut` before mutating it.
+    pub fn share_sky_memo(&mut self, from: &World) {
+        if self.terrain_version == from.terrain_version
+            && self.material.len() == from.material.len()
+            && self.config.width == from.config.width
+            && self.config.depth == from.config.depth
+            && self.config.topology == from.config.topology
+        {
+            self.sky_memo.share_from(&from.sky_memo);
+        }
+    }
+
     pub fn tick(&self) -> u64 {
         self.tick
     }
