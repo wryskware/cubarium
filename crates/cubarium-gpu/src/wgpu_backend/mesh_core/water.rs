@@ -624,6 +624,10 @@ pub struct WaterCounts {
     pub x_suns: u32,
     pub x_tlas: u32,
     pub x_tlas_march: u32,
+    /// WATER-EXTRA: the extra pass's cell steps (walks' and marches') a thread: the most any
+    /// took, and how many threads took < 32, < 128, < 512 and more.
+    pub x_steps_max: u32,
+    pub x_steps_hist: [u32; 4],
     /// The chunks with a draw, of all, and their quads (a lap's); the ring laps drawn.
     pub chunks_drawn: u32,
     pub quads_drawn: u32,
@@ -631,6 +635,46 @@ pub struct WaterCounts {
     pub chunk_draws: u32,
     pub chunks: u32,
     pub laps: u32,
+}
+
+impl WaterCounts {
+    /// WATER-EXTRA: why pixels went to the extra pass and what each took there, as report lines.
+    pub fn extra_report(&self) -> Vec<String> {
+        let per = |a: u32| if self.x_pixels == 0 { 0.0 } else { f64::from(a) / f64::from(self.x_pixels) };
+        let listed = self.listed_keys + self.listed_floor + self.listed_life + self.listed_terms + self.listed_hits;
+        let h = self.x_steps_hist;
+        vec![
+            format!(
+                "listed {listed} of {} water pixels (shade wrote {}): keys/planes {}, floor {}, life {}, terms {}, fifth mirror texel {}",
+                self.pixels, self.shaded, self.listed_keys, self.listed_floor, self.listed_life, self.listed_terms, self.listed_hits
+            ),
+            format!(
+                "extra {} px, a pixel: {:.2} walks ({:.1} steps), {:.2} mirror rays ({:.2} TLAS, {:.3} fell back; {:.1} march steps), {:.2} mirror texels shaded, {:.2} floor texels shaded, {:.2} sun queries",
+                self.x_pixels,
+                per(self.x_walks),
+                per(self.x_walk_steps),
+                per(self.x_traces),
+                per(self.x_tlas),
+                per(self.x_tlas_march),
+                per(self.x_march_steps),
+                per(self.x_hit_shades),
+                per(self.x_floors),
+                per(self.x_suns)
+            ),
+            format!(
+                "extra steps a thread: max {}, threads < 32: {}, < 128: {}, < 512: {}, more: {}",
+                self.x_steps_max, h[0], h[1], h[2], h[3]
+            ),
+            format!(
+                "shade for scale: {} px, a pixel: {:.2} mirror rays, {:.1} walk steps, {:.1} march steps, {:.2} sun queries",
+                self.pixels,
+                if self.pixels == 0 { 0.0 } else { f64::from(self.traces) / f64::from(self.pixels) },
+                if self.pixels == 0 { 0.0 } else { f64::from(self.walk_steps) / f64::from(self.pixels) },
+                if self.pixels == 0 { 0.0 } else { f64::from(self.march_steps) / f64::from(self.pixels) },
+                if self.pixels == 0 { 0.0 } else { f64::from(self.suns) / f64::from(self.pixels) }
+            ),
+        ]
+    }
 }
 
 /// The water layer of one render core ([`super::super::render_core::RenderCore`]).
@@ -861,6 +905,8 @@ impl WaterLayer {
             units_max: n[37],
             floor_want: n[38],
             floor_room: n[39],
+            x_steps_max: n[40],
+            x_steps_hist: [n[41], n[42], n[43], n[44]],
             chunks_drawn: args.iter().filter(|a| a[0] > 0).count() as u32,
             chunk_draws: self.last_chunk_draws,
             quads_drawn: args.iter().map(|a| a[0] / 6).sum(),

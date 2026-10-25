@@ -203,6 +203,9 @@ fn main() -> Result<()> {
             s.core.render(gpu, renderer, &camera.view(size), s.look, size)?;
             let c = s.core.work_counts(gpu)?;
             s.core.set_counting(gpu, false);
+            for l in c.water.extra_report() {
+                log.push_str(&format!("{vname} {} water: {l}\n", s.name));
+            }
             let laps = s.core.laps(&camera.view(size), 0.0);
             let line = format!(
                 "{vname} {} (zoom {:.0}): {}; laps {}x{} {:?}; drawn: mesh {} (stamped {}), plants {} ({} instances), animals {} ({} draws)",
