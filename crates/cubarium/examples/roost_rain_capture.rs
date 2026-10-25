@@ -58,6 +58,7 @@ fn ffmpeg(path: &Path, w: u32, h: u32) -> Result<Child> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut a = std::env::args().skip(1);
     let out = PathBuf::from(a.next().context("OUT_DIR")?);
     let what = a.next().context("seedporter|bellwing")?;

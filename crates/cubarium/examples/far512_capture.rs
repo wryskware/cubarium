@@ -496,6 +496,7 @@ fn deepest_water(sim: &Sim, w: u32, h: u32, d: u32) -> Option<[f32; 3]> {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         bail!("far512_capture OUT CONFIG SAVE wide|w512 [W H]");

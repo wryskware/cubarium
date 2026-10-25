@@ -802,8 +802,8 @@ fn detail_factor(base_s: u32, zoom: f32) -> u32 {
     [4, (64 / base_s.max(1)).clamp(1, 4), 2, 1].into_iter().find(|&f| f as f32 <= zoom + 0.001 && (f == 1 || base_s * f <= 64)).unwrap_or(1)
 }
 
-/// A detail tier covers the fitted screen at its entry zoom. Extra room allows
-/// fractional panning without a new allocation on every wheel or mouse event.
+/// A detail tier covers the fitted screen at its entry zoom. One voxel of pad
+/// absorbs the centered whole-voxel vertical snap and fractional panning.
 fn detail_projection(overview: Projection, factor: u32, screen: (u32, u32)) -> Result<(Projection, Projection)> {
     let mut full = overview;
     full.s *= factor;
@@ -816,11 +816,20 @@ fn detail_projection(overview: Projection, factor: u32, screen: (u32, u32)) -> R
         let (w, h) = (screen.0.max(1), screen.1.max(1));
         let step = (f64::from(overview.raster_w) / f64::from(w))
             .max(f64::from(overview.raster_h) / f64::from(h));
-        let pad = 4 * full.s;
+        let pad = full.s;
         target.raster_w = ((f64::from(w) * step).ceil() as u32 + pad).min(u32::from(full.raster_w)) as u16;
         target.raster_h = ((f64::from(h) * step).ceil() as u32 + pad).min(u32::from(full.raster_h)) as u16;
     }
     Ok((full, target))
+}
+
+fn detail_origin(center: [f32; 2], factor: u32, raster_w: u32, raster_h: u32, s: u32) -> (i32, i32) {
+    let f = factor as f32;
+    let x = (center[0] * f - raster_w as f32 * 0.5).floor() as i32;
+    // set_view_y floors to a whole voxel; offset by half a voxel so the
+    // remaining displacement is centered inside the crop's one-voxel pad.
+    let y = (center[1] * f - (raster_h as f32 - s as f32) * 0.5).floor() as i32;
+    (x, y)
 }
 
 struct Controls {
@@ -1392,10 +1401,7 @@ impl Shared {
             }
             let p = st.sink.renderer.params();
             let (x, y) = camera.map_or((view_x, 0), |c| {
-                let f = st.factor as f32;
-                let x = (c.center[0] * f - p.raster_w as f32 * 0.5).floor() as i32;
-                let y = (c.center[1] * f - p.raster_h as f32 * 0.5).floor() as i32;
-                (x, y)
+                detail_origin(c.center, st.factor, p.raster_w, p.raster_h, p.s)
             });
             st.sink.renderer.set_view_x(x);
             st.sink.renderer.set_view_y(y, u32::from(st.overview.raster_h) * st.factor);
@@ -2699,6 +2705,43 @@ mod tests {
         assert_eq!(super::detail_factor(7, 2.2), 2);
     }
 
+    #[test]
+    fn detail_crop_covers_subpixel_pan_bounds() {
+        let c = cubarium_voxel::Config { width: 288, height: 138, depth: 48, ..Default::default() };
+        // Hand-built scales exercise rounding, both detail factors, and portrait crops.
+        for (s, screen, factor) in [
+            (3, (192, 108), 2), (7, (1920, 1080), 4),
+            (13, (3840, 2160), 4), (14, (2160, 3840), 4),
+        ] {
+            let overview = Projection::new(30.0, s, 0, &c).unwrap();
+            let (_, fit) = super::detail_projection(overview, 1, screen).unwrap();
+            assert_eq!((fit.raster_w, fit.raster_h), (overview.raster_w, overview.raster_h));
+            let (_, crop) = super::detail_projection(overview, factor, screen).unwrap();
+            let step = (f64::from(overview.raster_w) / f64::from(screen.0))
+                .max(f64::from(overview.raster_h) / f64::from(screen.1));
+            let vis_w = f64::from(screen.0) * step;
+            let vis_h = f64::from(screen.1) * step;
+            let base_cx = f32::from(overview.raster_w) * 0.5;
+            let base_cy = f32::from(overview.raster_h) * 0.5;
+            // Sweep sub-pixel offsets across a full voxel in both axes.
+            for ix in 0..=(s * factor * 2) {
+                for iy in 0..=(s * factor * 2) {
+                    let center = [base_cx + ix as f32 * 0.125, base_cy + iy as f32 * 0.125];
+                    let (vx, vy_raw) = super::detail_origin(center, factor, u32::from(crop.raster_w), u32::from(crop.raster_h), crop.s);
+                    let vy = vy_raw.div_euclid(crop.s as i32) * crop.s as i32;
+                    let src_x = f64::from(center[0]) * f64::from(factor) - f64::from(vx);
+                    let src_y = f64::from(center[1]) * f64::from(factor) - f64::from(vy);
+                    let lo_x = (src_x - 0.5 * vis_w).floor() as i32;
+                    let hi_x = (src_x + 0.5 * vis_w).ceil() as i32 - 1;
+                    let lo_y = (src_y - 0.5 * vis_h).floor() as i32;
+                    let hi_y = (src_y + 0.5 * vis_h).ceil() as i32 - 1;
+                    assert!(lo_x >= 0 && hi_x < i32::from(crop.raster_w), "x bounds {lo_x}..={hi_x} outside {}", crop.raster_w);
+                    assert!(lo_y >= 0 && hi_y < i32::from(crop.raster_h), "y bounds {lo_y}..={hi_y} outside {}", crop.raster_h);
+                }
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -3320,4 +3363,5 @@ mod tests {
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
         report("polled");
     }
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pad-1s/fixed_study.rs"));
 }

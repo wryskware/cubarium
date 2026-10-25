@@ -96,6 +96,7 @@ fn scene(c: &Config, wall: Material) -> World {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
     let Some(out) = a.first().map(PathBuf::from) else {
         bail!("built_looks_capture OUT [W H]");

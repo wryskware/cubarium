@@ -32,6 +32,7 @@ use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions};
 use cubarium_session::{Prepared, Session, SessionOptions, SimParams, WorldSpec};
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let (mut config, mut seed, mut warm, mut free_after, mut timeout, mut load) =
         (PathBuf::from("config/desktop/terrarium-wide.toml"), 1u64, true, 0.0f64, 240.0f64, None::<PathBuf>);
     let (mut rtx, mut hold) = (false, 0.0f64);

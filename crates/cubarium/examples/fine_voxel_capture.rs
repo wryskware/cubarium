@@ -1020,11 +1020,10 @@ fn transition(run: &mut Run, sink: &mut VoxelGpuSink, core: &mut RenderCore, sce
 }
 
 fn main() -> Result<()> {
-    let r = run();
-    // Join the renderer's background warm-ups (the hardware sun's RTX water compile) after every
-    // renderer has dropped: exiting under one dies in the driver (colony-sim, 2026-10-25).
-    cubarium::sink::gpu::voxel::warm::quiesce();
-    r
+    // Joins the renderer's background warm-ups (the hardware sun's RTX water compile) after
+    // `run`'s renderers drop: exiting under one dies in the driver (colony-sim, 2026-10-25).
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
+    run()
 }
 
 fn run() -> Result<()> {

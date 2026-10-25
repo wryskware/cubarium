@@ -182,6 +182,7 @@ struct Variant {
 }
 
 fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let mut config = PathBuf::from("config/desktop/terrarium.toml");
     let (mut save, mut out) = (None::<PathBuf>, None::<PathBuf>);
     let mut sets: Vec<String> = Vec::new();
