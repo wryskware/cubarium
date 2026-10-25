@@ -3804,7 +3804,7 @@ impl Default for FloraConfig {
             provision: Provision::Lazy,
             fell_wood_fraction: 0.8,
             fell_dead_wood_fraction: 0.2,
-            spoil_seeds: SpoilSeeds::Vanish,
+            spoil_seeds: SpoilSeeds::Ride,
             seed_check_s: 30.0,
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
@@ -4636,13 +4636,14 @@ pub struct Taken {
 }
 
 /// Fate of seeds in returned spoil. Only the seed banks are affected; the rest of
-/// an excavated face always travels with the spoil. Until Q6 is answered, seeds vanish.
+/// an excavated face always travels with the spoil. Seeds ride by default (Wrysk 2026-10-25,
+/// P1 plan Q6): they join the dump site's bank and may sprout there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpoilSeeds {
+    #[default]
     Ride,
     Rot,
-    #[default]
     Vanish,
 }
 
