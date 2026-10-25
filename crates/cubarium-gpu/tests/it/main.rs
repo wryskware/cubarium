@@ -1,5 +1,6 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
+mod fine_pose_contract;
 mod golden;
 mod shader_inline;
 mod window_present;

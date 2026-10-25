@@ -1042,7 +1042,8 @@ fn place_settled_around(settled: &World, seed: u64, layers: &LayerConfig, counts
         if k > 0 {
             // Settled water can remove potential habitat. Use an optimistic source
             // bound again, never one unlucky plant layout as proof of impossibility.
-            rejection = if fixed.is_none() { structural_refusal(settled, layers, counts) } else { None };
+            // These inputs stay fixed across retries; one successful check suffices.
+            if k == 1 && fixed.is_none() { rejection = structural_refusal(settled, layers, counts); }
             if rejection.is_some() { break; }
             watcher.attempt(k, tries.max(1), placement);
         }

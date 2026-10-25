@@ -3,17 +3,22 @@
   "name": "one-test-binary-proof",
   "argv": [
     "python3",
-    "/home/wrysk/wryskware/cubarium/.claude/worktrees/one-test-binary/scripts/one-test-binary/proof.py"
+    "/home/wrysk/wryskware/cubarium/.claude/worktrees/one-test-binary/scripts/one-test-binary/proof.py",
+    "--tip",
+    "HEAD",
+    "--task-out",
+    "{out}"
   ],
   "cwd": "/home/wrysk/wryskware/cubarium/.claude/worktrees/one-test-binary",
   "hosts": [
     "desktop"
   ],
-  "threads": 16,
+  "threads": 8,
   "mem_gb": 48,
   "est_h": 1.0,
   "timeout_h": 4,
   "priority": 10,
-  "outputs": "/home/wrysk/wryskware/cubarium/runs/one-test-binary-2026-10-24",
+  "gpu": false,
+  "outputs": "/home/wrysk/wryskware/cubarium/runs/one-test-binary-2026-10-24b",
   "done_marker": "DONE"
 }

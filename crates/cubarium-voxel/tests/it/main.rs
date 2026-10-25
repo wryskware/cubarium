@@ -8,6 +8,7 @@ mod cpus;
 mod door_lend;
 mod door_open_view;
 mod edit_log;
+mod fine_detail_contract;
 mod landform_composition;
 mod lend;
 mod map_indep;

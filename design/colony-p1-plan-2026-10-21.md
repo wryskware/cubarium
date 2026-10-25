@@ -64,6 +64,13 @@ at `470155f3`; the colony, fauna, flora and sim crates are unchanged there since
   colonists' AI, "there already kindof observing". The open problem he named: making simulation-accurate worlds
   without simming a fresh one for 24 h. Relayed to cubarium-50. Consequence here: colony quicks and tests found
   colonies on a matured checkpoint, not a just-founded world.
+  **2026-10-24:** asked how the player reaches a grown world (a growing screen, starter worlds, or summon unlocking
+  on any grown world), Wrysk: "C was the plan. when we get more settled, we might create some starter worlds." So
+  summoning unlocks once a world passes a readiness check, on any grown or saved world; starter worlds come later.
+- **Meat from hunting, not carrion (2026-10-24, direction).** "i dont love the idea of colonists just collecting
+  carrion... like they shouldnt be eating rotting food... most meat that they eat should really be from hunting (or
+  livestock later on)". This narrows the 10-22 food call above: colonists butcher their own kills, and scavenging
+  carcasses they didn't kill stops being a meat source.
 - **A leaning on square maps (2026-10-21), not a decision.** "my guess is that we'll want to keep all
   three generators": the central massif, the crater round a lake and the tilted plateau that SC2-STUDY
   builds tonight. This plan treats them as three map types, one per world (each asteroid is its own

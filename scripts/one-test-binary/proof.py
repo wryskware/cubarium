@@ -11,14 +11,13 @@ import subprocess
 import tempfile
 import time
 
-BASE = "1b7804b1"
-OUT = Path("/home/wrysk/wryskware/cubarium/runs/one-test-binary-2026-10-24")
+BASE = "82d3d79307c57af81ec6aa77a2b095cf94e92965"
+OUT = Path("/home/wrysk/wryskware/cubarium/runs/one-test-binary-2026-10-24b")
 GUARD = ("cubarium-surface", "test", "it",
          "integration_layout::integration_tests_share_one_target", False)
 CHECKS = {
     "workspace": ["cargo", "check", "--workspace", "--all-targets"],
-    "rtx": ["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium",
-            "--features", "cubarium/rtx", "--all-targets"],
+    "rtx": ["cargo", "check", "-p", "cubarium", "--features", "rtx", "--all-targets"],
 }
 
 
@@ -139,30 +138,43 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static-only", action="store_true")
     parser.add_argument("--check", action="append", choices=CHECKS, default=[])
+    parser.add_argument("--tip", default="HEAD", help="commit to compare; pin the SHA when submitting")
+    parser.add_argument("--task-out", type=Path, help="labd {out}, where its DONE marker is checked")
     args = parser.parse_args()
-    tree = Path(__file__).resolve().parents[2]
-    counts = static_counts(tree)
+    source_tree = Path(__file__).resolve().parents[2]
     if args.static_only:
-        print(json.dumps(counts, indent=2))
+        print(json.dumps(static_counts(source_tree), indent=2))
         return
     if not os.environ.get("LABD_TASK"):
         raise RuntimeError("submit this proof through labd; it performs long builds")
-    if git(tree, "status", "--porcelain", "--untracked-files=no"):
-        raise RuntimeError("proof requires a clean committed tip")
     OUT.mkdir(parents=True, exist_ok=True)
     if (OUT / "DONE").exists():
         raise RuntimeError("proof already completed; refusing to overwrite it")
-    lines = [f"base {git(tree, 'rev-parse', BASE)}", f"tip {git(tree, 'rev-parse', 'HEAD')}",
-             "Static integration-test attribute counts (base -> tip; new guard excluded):"]
-    lines += [f"{crate}: {a} -> {b}" for crate, (a, b) in sorted(counts.items())]
-    base_tree = Path(tempfile.mkdtemp(prefix="one-test-binary-base-", dir=tree.parent))
-    added = False
+    task_out = args.task_out or OUT
+    task_out.mkdir(parents=True, exist_ok=True)
+    lines = []
+    worktrees = []
     ok = False
     try:
-        git(tree, "worktree", "add", "--detach", str(base_tree), BASE)
-        added = True
+        tip = git(source_tree, "rev-parse", "--verify", f"{args.tip}^{{commit}}")
+        if git(source_tree, "rev-parse", "HEAD") != tip:
+            raise RuntimeError("submitted tip no longer matches checkout HEAD")
+        if git(source_tree, "status", "--porcelain", "--untracked-files=no"):
+            raise RuntimeError("proof requires a clean committed tip")
+        tree = source_tree
+        lines += [f"base {git(source_tree, 'rev-parse', BASE)}", f"tip {tip}"]
+        base_tree = Path(tempfile.mkdtemp(prefix="one-test-binary-base-", dir=tree.parent))
+        try:
+            git(tree, "worktree", "add", "--detach", str(base_tree), BASE)
+        except Exception:
+            base_tree.rmdir()
+            raise
+        worktrees.append(base_tree)
         run([str(tree / "scripts/seed-target.sh"), str(base_tree), "--from", str(tree)],
             tree, OUT / "seed.log")
+        counts = static_counts(tree)
+        lines.append("Static integration-test attribute counts (base -> tip; new guard excluded):")
+        lines += [f"{crate}: {a} -> {b}" for crate, (a, b) in sorted(counts.items())]
         before, base_seconds, base_size = inventory(base_tree, "base")
         after, tip_seconds, tip_size = inventory(tree, "tip")
         comparison, ok = compare(before, after, moved_targets(tree))
@@ -183,17 +195,16 @@ def main():
         lines.append(f"FAILED: {error}")
         ok = False
     finally:
-        try:
-            if added:
-                run([str(tree / "scripts/remove-worktree.sh"), str(base_tree), "--force"],
-                    tree, OUT / "cleanup.log")
-            else:
-                base_tree.rmdir()
-        except Exception as error:
-            lines.append(f"FAILED cleanup: {error}")
-            ok = False
+        for checkout in reversed(worktrees):
+            try:
+                run([str(source_tree / "scripts/remove-worktree.sh"), str(checkout), "--force"],
+                    source_tree, OUT / f"cleanup-{checkout.name}.log")
+            except Exception as error:
+                lines.append(f"FAILED cleanup: {error}")
+                ok = False
         (OUT / "compare.txt").write_text("\n".join(lines) + "\n")
-        (OUT / "DONE").write_text("PASS\n" if ok else "FAIL: read compare.txt and build logs\n")
+        for folder in {OUT, task_out}:
+            (folder / "DONE").write_text("PASS\n" if ok else f"FAIL: read {OUT / 'compare.txt'} and build logs\n")
     if not ok:
         raise SystemExit(1)
 

@@ -191,6 +191,9 @@ var frame_base_s := 1
 var scope_enabled := true
 ## The particle level asked for (`set_particle_level`); "" for the config's.
 var particles := ""
+var fine_override: Variant = null
+## The fine detail asked for (`set_fine_detail`); "" for the config's.
+var fine_detail_override := ""
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -201,8 +204,12 @@ var settled := false
 ## How a candidate shown here is lit: "refined" or "fast" (a renderer option a lighting
 ## setting can switch; read when the view starts drawing).
 var still_lighting := "refined"
-## Milliseconds spent turning frames into the texture (create + upload), cumulative.
+## Milliseconds spent taking frames into Godot's `PackedByteArray`, cumulative.
+var take_ms := 0.0
+## Milliseconds spent turning frames into the texture (create/set_data + upload), cumulative.
 var upload_ms := 0.0
+## S1 BRIDGE-REUSE: reuse one `Image` via `set_data` (`false` in A/B base arm uses `create_from_data`).
+var reuse_image := true
 ## The free camera's falling-water look ([constant STREAM_KEY]).
 var free_stream := FREE_STREAM_DEFAULT
 
@@ -342,6 +349,30 @@ func set_scope_enabled(enabled: bool) -> void:
 ## renderer to start opens the device with ray queries only if they are allowed then.
 func set_ray_queries(on: bool) -> void:
 	WorldRenderer.set_ray_queries(on)
+
+
+func set_fine_enabled(enabled: bool) -> void:
+	fine_override = enabled
+	if renderer != null:
+		renderer.set_fine_enabled(enabled)
+
+
+func set_fine_detail(detail: String) -> void:
+	fine_detail_override = detail
+	if renderer != null:
+		renderer.set_fine_detail(detail)
+
+
+func fine_detail() -> String:
+	if fine_detail_override != "":
+		return fine_detail_override
+	return renderer.fine_detail() if renderer != null else "normal"
+
+
+func fine_enabled() -> bool:
+	if fine_override != null:
+		return bool(fine_override)
+	return renderer.fine_enabled() if renderer != null else false
 
 
 func set_particle_level(level: String) -> void:
@@ -520,6 +551,10 @@ func _begin() -> void:
 			renderer.set_highlight(highlighted)
 		_apply_motion()
 		_apply_particles()
+		if fine_override != null:
+			renderer.set_fine_enabled(bool(fine_override))
+		if fine_detail_override != "":
+			renderer.set_fine_detail(fine_detail_override)
 		if free_camera:
 			_apply_free()
 	var lighting_refused: String = renderer.set_still_lighting(still_lighting)
@@ -536,19 +571,23 @@ func _begin() -> void:
 
 
 func _take_frame() -> void:
+	var asked := Time.get_ticks_usec()
 	var f = renderer.take_frame()
 	if f == null:
 		return
 	var at := Time.get_ticks_usec()
+	take_ms += (at - asked) / 1000.0
 	var w := int(f["width"])
 	var h := int(f["height"])
-	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
-	if _texture == null or Vector2i(w, h) != raster_size:
-		_texture = ImageTexture.create_from_image(img)
+	if _image == null or not reuse_image:
+		_image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
 	else:
-		_texture.update(img)
+		_image.set_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+	if _texture == null or Vector2i(w, h) != raster_size:
+		_texture = ImageTexture.create_from_image(_image)
+	else:
+		_texture.update(_image)
 	upload_ms += (Time.get_ticks_usec() - at) / 1000.0
-	_image = img
 	var fresh := int(f["generation"]) != frame_generation or baseline_size == Vector2i.ZERO
 	raster_size = Vector2i(w, h)
 	baseline_size = Vector2i(int(f.get("ring_width", w)), int(f.get("full_height", h)))

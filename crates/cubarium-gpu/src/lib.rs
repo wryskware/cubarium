@@ -15,6 +15,14 @@ pub mod cord;
 mod cord_tests;
 #[forbid(unsafe_code)]
 pub mod figures;
+#[forbid(unsafe_code)]
+pub mod fine;
+// FINE-RIG trial, Arm SKIN: rigged models' voxels bent by their skin (`fine_skin`), read from
+// the engine's rig form (`frig`).
+pub mod fine_skin;
+pub mod frig;
+// FINE-SKIN-APP: rigged fine animals' poses from the sim (rest, walk, graze), for any drawing.
+pub mod fine_pose;
 pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]

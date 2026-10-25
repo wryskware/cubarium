@@ -263,10 +263,11 @@ fn serial_exchange<L: Layout>(
             continue;
         }
         let [d0, d1] = drive;
+        // These per-cell outputs are cheaper to store than to load and compare first.
         column_heads_words(grid, layout, col, w, fm, free, |i, h| {
-            put(&mut head[i], h);
-            put(&mut d0[i], h);
-            put(&mut d1[i], h);
+            head[i] = h;
+            d0[i] = h;
+            d1[i] = h;
         });
         super::confined_words(grid, layout, layout.column(void, col), fm, cm);
         any_confined |= cm.iter().any(|&m| m != 0);
@@ -287,7 +288,7 @@ fn serial_exchange<L: Layout>(
             for col in 0..plane {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
-                        put(&mut dst[i], h);
+                        dst[i] = h;
                     });
                 }
             }
@@ -355,10 +356,7 @@ fn serial_exchange<L: Layout>(
     for col in 0..plane {
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
         if let Some((_, _, took)) = out.as_mut() {
-            let v = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
-            if took[col] != v {
-                took[col] = v;
-            }
+            took[col] = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
         }
         for k in 0..words {
             let at = col * words + k;
@@ -408,15 +406,6 @@ fn clear_words(words: &mut [u128]) {
 fn zero(v: &mut f64) {
     if v.to_bits() != 0 {
         *v = 0.0;
-    }
-}
-
-/// Set one scratch float to `new`, storing only when its bits change: the value ends with the
-/// exact bits `*v = new` leaves, without dirtying a line that already holds them.
-#[inline(always)]
-fn put(v: &mut f64, new: f64) {
-    if v.to_bits() != new.to_bits() {
-        *v = new;
     }
 }
 
@@ -1325,7 +1314,7 @@ mod par {
     use super::{
         ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
         SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
-        column_edges, column_heads_words, commit, flip_wet, looked, moved, on, put_u8,
+        column_edges, column_heads_words, commit, flip_wet, looked, moved, on,
     };
 
     /// The process's water pool of `threads` workers: built on the first call for that
@@ -1473,10 +1462,11 @@ mod par {
                             clear_words(cm);
                         } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
                             // Otherwise a wet column keeps what it had (as Serial).
+                            // Store each visited cell directly; comparing adds three loads.
                             column_heads_words(grid, layout, col, w, fm, free, |i, v| {
-                                h.put(i, v);
-                                d0.put(i, v);
-                                d1.put(i, v);
+                                h.store(i, v);
+                                d0.store(i, v);
+                                d1.store(i, v);
                             });
                             super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
                             if cm.iter().any(|&m| m != 0) {
@@ -1500,7 +1490,7 @@ mod par {
                         .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
                         .map(|col| {
                             column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.put(i, v);
+                                dst.store(i, v);
                             })
                         })
                         .reduce(|| false, |a, b| a | b);
@@ -1604,7 +1594,7 @@ mod par {
                     let mut count = 0isize;
                     if let Some(tk) = took {
                         for (j, t) in tch.chunks(words).enumerate() {
-                            put_u8(&tk[c * grain + j], u8::from(t.iter().any(|&m| m != 0)));
+                            tk[c * grain + j].store(u8::from(t.iter().any(|&m| m != 0)), Ordering::Relaxed);
                         }
                     }
                     for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
