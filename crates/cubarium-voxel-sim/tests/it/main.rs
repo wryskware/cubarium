@@ -28,6 +28,7 @@ mod colony_gather_smoke;
 mod colony_hunt_danger_indep;
 mod colony_hunt_odds_indep;
 mod colony_hunt_party;
+mod colony_hunt_party_indep;
 mod colony_landing;
 mod colony_landing_indep;
 mod colony_lifecycle;
