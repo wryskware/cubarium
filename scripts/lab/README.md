@@ -44,6 +44,23 @@ state directly. Other CLI commands remain available through `lab --help`.
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
 
+Ordinary backfill must have a positive `est_h` that finishes by every reserved start on its host.
+For an estimated running task at or past its finish estimate, labd uses `now + overdue_grace_min`
+minutes as its estimated end, recalculated each scheduling pass. Set `overdue_grace_min`
+under `[lab]` in the host inventory (default **15 minutes**). This sliding window lets short
+backfills use spare capacity while an overdue task still runs. For example, a 30-minute
+grace admits a 0.4-hour backfill but blocks a 2-hour one.
+
+The reserved task keeps priority/FIFO admission when the overdue tasks finish; new backfill
+must still fit before its reserved start. A backfill already admitted in the sliding window
+may run past a start that later turns real, delaying the reservation until it frees enough
+resources. Estimates are admission hints, not runtime limits.
+
+Unestimated running tasks (`est_h` missing or zero) keep an unknown end and stay charged in
+reservation forecasts: without a finish estimate, repeatedly admitting backfill could keep
+estimated work waiting indefinitely. Frozen tasks also keep an unknown end; paused tasks
+free their threads but retain memory and GPU slots with no estimated release.
+
 ## GPU
 
 Code: `labkit/gpuguard.py` (inference, kernel-log watch, the hold), `labkit/hosts.py` (slots, lane);
