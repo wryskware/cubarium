@@ -328,6 +328,7 @@ pub struct PlantHwShade {
     pub(crate) images_layout: wgpu::BindGroupLayout,
     /// The split shade's plan and job passes over the same module and layouts.
     pub(crate) plan: wgpu::ComputePipeline,
+    pub(crate) args: wgpu::ComputePipeline,
     pub(crate) job: wgpu::ComputePipeline,
 }
 
@@ -391,8 +392,9 @@ pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayo
         let compute_data = plant_data_compute_layout(gpu);
         let layouts = [Some(world_layout), Some(&compute_data), Some(&cam), Some(&images_layout)];
         let plan = compute_pipeline(gpu, "core plant plan (hardware sun)", &layouts, &module, "rcPlantPlan", &constants);
+        let args = compute_pipeline(gpu, "core plant arguments (hardware sun)", &layouts, &module, "rcPlantArgs", &constants);
         let job = compute_pipeline(gpu, "core plant jobs (hardware sun)", &layouts, &module, "rcPlantJob", &constants);
-        Ok(PlantHwShade { pipeline, images_layout, plan, job })
+        Ok(PlantHwShade { pipeline, images_layout, plan, args, job })
     })
 }
 
@@ -633,6 +635,7 @@ struct PlantPipelines {
     images_layout: wgpu::BindGroupLayout,
     /// FAR-512: the split shade's plan and job passes.
     plan: wgpu::ComputePipeline,
+    args: wgpu::ComputePipeline,
     job: wgpu::ComputePipeline,
     /// FAR-512: what the visibility pass's counting build is made from.
     module: wgpu::ShaderModule,
@@ -802,12 +805,14 @@ impl LifePipelines {
                 let compute_data = plant_data_compute_layout(gpu);
                 let layouts = [Some(world_layout), Some(&compute_data), Some(&cam_layout), Some(&images_layout)];
                 let plan = compute_pipeline(gpu, "core plant plan", &layouts, &module, "rcPlantPlan", &constants);
+                let args = compute_pipeline(gpu, "core plant arguments", &layouts, &module, "rcPlantArgs", &constants);
                 let job = compute_pipeline(gpu, "core plant jobs", &layouts, &module, "rcPlantJob", &constants);
                 Ok(PlantPipelines {
                     vis,
                     shade,
                     images_layout,
                     plan,
+                    args,
                     job,
                     module: module.clone(),
                     constants: constants.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
@@ -1358,9 +1363,9 @@ impl Life {
             mark(encoder, 2);
             if let Some((data, ..)) = inputs {
                 // FAR-512: the shade's texels lit a texel a thread first (or, split off, in it).
-                let (images, plan, job) = match (&hw, &self.hw_images) {
-                    (Some(h), Some((_, g))) => (g, &h.shade.plan, &h.shade.job),
-                    _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.job),
+                let (images, plan, args, job) = match (&hw, &self.hw_images) {
+                    (Some(h), Some((_, g))) => (g, &h.shade.plan, &h.shade.args, &h.shade.job),
+                    _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.args, &pl.job),
                 };
                 let jobs = &t.plant_jobs;
                 let fresh_compute;
@@ -1405,6 +1410,19 @@ impl Life {
                         pass.set_bind_group(2, &self.cam_group, &[]);
                         pass.set_bind_group(3, images, &[]);
                         pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                    }
+                    {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("core plant arguments"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(args);
+                        pass.set_immediates(0, bytemuck::bytes_of(&push((0, 0))));
+                        pass.set_bind_group(0, world, &[0]);
+                        pass.set_bind_group(1, compute_data, &[]);
+                        pass.set_bind_group(2, &self.cam_group, &[]);
+                        pass.set_bind_group(3, images, &[]);
+                        pass.dispatch_workgroups(1, 1, 1);
                     }
                     encoder.copy_buffer_to_buffer(&jobs.jobs, 0, &jobs.args, 0, 16);
                     {
