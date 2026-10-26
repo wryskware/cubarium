@@ -106,10 +106,11 @@ fn the_gpu_draws_the_same_small_world_as_the_cpu_presenter() {
         // Compare the basic picture: the CPU presenter does not draw water films.
         water: cubarium::voxel::WaterConfig {
             film: cubarium_voxel::registry::WaterFilmConfig {
+                water_film_wet_from_mm: 0.0,
+                water_film_wet_full_mm: 0.0,
                 water_film_darken: 0.0,
                 water_film_skin_from_mm: 0.0,
                 water_film_full_mm: 0.0,
-                ..Default::default()
             },
             ..Default::default()
         },

@@ -142,6 +142,7 @@ fn fx_feed_bounded_memory_under_a_truncated_event_stream() {
 fn fx_feed_grounds_only_once_per_tick_when_trails_on() {
     let (w, f, a, _) = fixture();
     let mut fx = enabled();
+    fx.config.trail = false;
     observe(&mut fx, &w, &f, &a, 0, &[]);
     observe(&mut fx, &w, &f, &a, 1, &[]);
     assert_eq!(fx.grounds_calls, 0);
@@ -289,7 +290,7 @@ pub(super) fn ground_fixture() -> (World, Flora, Fauna) {
 }
 
 #[test]
-fn fx_feed_snapshot_grounds_equal_live_grounds_and_defaults_are_empty() {
+fn fx_feed_snapshot_grounds_equal_live_grounds_and_master_off_is_empty() {
     use crate::sink::gpu::voxel::snapshot::{Mirror, PackSnapshot, SnapshotCopier};
     let (w, f, a) = ground_fixture();
     let live = colony::grounds(&a.view(), &f.view(), &w.view());
@@ -309,7 +310,10 @@ fn fx_feed_snapshot_grounds_equal_live_grounds_and_defaults_are_empty() {
     let (world, flora, fauna) = mirror.views(&snapshot);
     assert_eq!(fauna.colony_events, events);
     assert_eq!(colony::grounds(&fauna, &flora, &world), live);
-    let mut off = Effects::default();
+    let mut off = Effects::new(ParticleConfig {
+        on: false, puff: true, swarm: true, trail: true, mist: true, mote: true,
+        ..ParticleConfig::default()
+    }, 0.5);
     off.observe(&world, flora, fauna, snapshot.world_id());
     assert!(off.frame(0.1).packet().emitters.is_empty());
     assert_eq!(off.grounds_calls, 0);
