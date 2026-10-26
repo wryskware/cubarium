@@ -22,6 +22,7 @@
 //!   blueprints and stores;
 //! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
 //! - [`beacons`]: ongoing work in an area (BEACONS), growing outward from its centre;
+//! - [`plan`]: the AI's plan of the world (PLAN-LAYER); its diff with the world is dig and build;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -49,6 +50,7 @@ pub mod ledger;
 pub mod marks;
 pub mod needs;
 pub mod offer;
+pub mod plan;
 pub mod quarry;
 pub mod ops;
 pub mod query;
@@ -113,6 +115,8 @@ pub const SAVE_NAME: &str = "colony";
 /// kit's errand a new job kind and its station a new destination: not a bump.
 /// BEACONS (on 7): the beacons and a designation's `beacon` are `#[serde(default)]` fields (none,
 /// none): not a bump.
+/// PLAN-LAYER (on 7): the plan and a designation's `plan` are `#[serde(default)]` fields (none,
+/// none), and the plan building a new building kind: not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -262,6 +266,9 @@ pub struct ColonyState {
     /// **BEACONS: the beacons** (`crate::beacons`), by id.
     #[serde(default)]
     pub beacons: beacons::Beacons,
+    /// **PLAN-LAYER: the AI's plan** (`crate::plan`), its pieces by id.
+    #[serde(default)]
+    pub plan: plan::Plan,
 }
 
 impl ColonyState {

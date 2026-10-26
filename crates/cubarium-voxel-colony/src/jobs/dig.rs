@@ -204,6 +204,15 @@ pub(crate) fn next_cell(f: &Frozen<'_>, body: &Animal, cells: &[Cell]) -> Option
     order.into_iter().find_map(|(_, c)| stand_for(f, body, c, Stand::Dig, &|_| false).map(|s| (c, s)))
 }
 
+/// Whether cell `c` is still one of the job's Dig designation's cells (PLAN-LAYER: a plan
+/// piece's diff, or a cleared plan, can take a cell out of its order while it is worked).
+fn listed(f: &Frozen<'_>, job: &Job, c: Cell) -> bool {
+    job.designation.and_then(|d| f.state.designations.get(d)).is_none_or(|d| match &d.kind {
+        DesignationKind::Dig { cells } => cells.contains(&c),
+        _ => true,
+    })
+}
+
 /// The material cell `c` holds now.
 fn material(f: &Frozen<'_>, c: Cell) -> Material {
     f.world.material_at(i64::from(c[0]), c[1], c[2])
@@ -221,20 +230,43 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
 /// courses one cell high), then by route distance from the load, ties by cell. (DIG-CLOSE: ranked
 /// by distance alone, the near cells of a dump were stacked three high before its far cells had
 /// a first course, and the piles walled two colonists into a one-cell pocket of the dump.)
+///
+/// **PLAN-LAYER: the plan's soil fills first.** A plan building's unbuilt soil cell holding no
+/// supplied stock is a dump cell by the same rules (`crate::plan`: spoil goes to the plan's soil
+/// fills before any dump); only with none of them free is a Dump designation's cell chosen.
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
     f.routes.epoch(body.founder?)?;
+    let free = |c: Cell| {
+        if c[1] == 0 || c[1] >= wc.height || c[2] >= wc.depth || f.state.pending.by_cell.contains_key(&c) {
+            return None;
+        }
+        let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
+        if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() {
+            return None;
+        }
+        stand_for(f, body, c, Stand::Fill, &|_| false).map(|site| (c, site))
+    };
+    let planned: Vec<(Cell, Site)> = f
+        .state
+        .buildings
+        .0
+        .iter()
+        .filter(|b| b.kind == crate::buildings::BuildingKind::Plan && !b.complete)
+        .flat_map(|b| b.cells.iter())
+        .filter(|c| !c.built && c.material == Material::Soil && c.stock.is_none())
+        .filter_map(|c| free(c.cell))
+        .collect();
+    if !planned.is_empty()
+        && let Some(choice) = f.routes.dump_choice(body.founder?, source, planned, f.knobs.route_fields_max as usize)
+    {
+        return Some(choice);
+    }
     let mut targets = Vec::new();
     for d in &f.state.designations.list {
         let DesignationKind::Dump { cells } = &d.kind else { continue };
         if d.status == Status::Done { continue; }
-        for &c in cells {
-            if c[1] == 0 || c[1] >= wc.height || c[2] >= wc.depth || f.state.pending.by_cell.contains_key(&c) { continue; }
-            let (x, y, z) = (i64::from(c[0]), c[1], c[2]);
-            if f.world.material_at(x, y, z).is_solid() || f.world.free_at(x, y, z) > 0.0 || !f.world.material_at(x, y - 1, z).is_solid() { continue; }
-            let Some(site) = stand_for(f, body, c, Stand::Fill, &|_| false) else { continue };
-            targets.push((c, site));
-        }
+        targets.extend(cells.iter().filter_map(|&c| free(c)));
     }
     f.routes.dump_choice(body.founder?, source, targets, f.knobs.route_fields_max as usize)
 }
@@ -465,7 +497,7 @@ fn set_down(f: &Frozen<'_>, body: &Animal, mut job: Job, out: &mut Vec<Out>) {
 fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let job = me.job;
     let Some(Target::Site(c)) = job.target else { return decide(f, me, body, job, out) };
-    if !diggable(f, c) {
+    if !diggable(f, c) || !listed(f, &job, c) {
         return decide(f, me, body, job, out);
     }
     let Some(s) = stand_for(f, body, c, Stand::Dig, &|_| false) else {
@@ -493,7 +525,7 @@ fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
         return work_dump(f, me, body, out);
     }
     let Some(Target::Site(c)) = job.target else { return decide(f, me, body, job, out) };
-    if !diggable(f, c) {
+    if !diggable(f, c) || !listed(f, &job, c) {
         return decide(f, me, body, job, out);
     }
     if !reaches(f, body, c) || [body.site.x, body.site.y, body.site.z] == c {

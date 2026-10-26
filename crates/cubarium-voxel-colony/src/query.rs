@@ -125,6 +125,71 @@ pub enum ColonyEdit {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         instant: bool,
     },
+    /// **PLAN-LAYER: plan cells as `target`** (`crate::plan`): every cell of the box (all its
+    /// rows, `y` inclusive) and of `cells`, at `priority` dots (normal when absent). No drone:
+    /// the plan's diff opens at once. Bedrock cells are skipped. `count`: cells planned; `ids`:
+    /// the orders opened.
+    Plan {
+        #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<BoxSel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cells: Vec<[i64; 3]>,
+        target: crate::plan::PlanTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+    },
+    /// PLAN-LAYER: clear the box's and `cells`' planned cells from the plan; their open work
+    /// goes at once (built fills stay built). `count`: cells cleared.
+    PlanClear {
+        #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<BoxSel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cells: Vec<[i64; 3]>,
+    },
+    /// PLAN-LAYER: set the dots of the box's and `cells`' planned cells (held to the levels).
+    /// `count`: cells re-dotted.
+    PlanPriority {
+        #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<BoxSel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cells: Vec<[i64; 3]>,
+        dots: u8,
+    },
+}
+
+/// **PLAN-LAYER: the cells a plan edit names**: every cell of `bounds` (its columns, x wrapped,
+/// z on a torus, and every row of its `y`) and of `cells` (each inside the world `wrap`, `height`
+/// rows), each once in cell order; refused over `max` cells (before the box is walked).
+pub fn plan_cells(bounds: Option<&BoxSel>, cells: &[[i64; 3]], wrap: cubarium_voxel::Wrap, height: u32, max: u32) -> Result<Vec<crate::stock::Cell>, String> {
+    let mut out: Vec<crate::stock::Cell> = Vec::new();
+    if let Some(b) = bounds {
+        let region = b.region(wrap, height)?;
+        let rows = u64::from(region.y.1 - region.y.0) + 1;
+        let volume = u64::from(region.x.len) * u64::from(region.z.len) * rows;
+        if volume + cells.len() as u64 > u64::from(max) {
+            return Err(format!("a plan edit of {volume} cells is over plan.edit_max_cells ({max})"));
+        }
+        region.for_each_col(|x, z| {
+            for y in region.y.0..=region.y.1 {
+                out.push([x, y, z]);
+            }
+        });
+    }
+    if out.len() + cells.len() > max as usize {
+        return Err(format!("a plan edit of {} cells is over plan.edit_max_cells ({max})", out.len() + cells.len()));
+    }
+    for c in cells {
+        if c[0] < 0 || c[0] >= i64::from(wrap.width) || c[1] < 0 || c[1] >= i64::from(height) || c[2] < 0 || c[2] >= i64::from(wrap.depth) {
+            return Err(format!("plan cell {c:?} is outside the world"));
+        }
+        out.push([c[0] as u32, c[1] as u32, c[2] as u32]);
+    }
+    if out.is_empty() {
+        return Err("a plan edit names no cells".into());
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
 
 /// **BEACONS: a beacon's until as `beacon_set` takes it**: a stop condition, or `"never"` to
@@ -349,7 +414,9 @@ pub struct DesignationRow {
     pub refused: Vec<RefusalRow>,
     /// BEACONS: the beacon that opened it (absent: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub beacon: Option<u64>,
+    pub beacon: Option<u64>,    /// PLAN-LAYER: the plan piece whose diff opened it (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u64>,
 }
 
 /// ORDERS-SIM-A: an order not yet delivered: `reason` is `en_route` (its drone flying, arriving
@@ -511,7 +578,106 @@ pub struct ColonyReply {
     pub stations: Vec<StationRow>,
     /// BEACONS: the beacons (absent: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub beacons: Vec<BeaconRow>,
+    pub beacons: Vec<BeaconRow>,    /// PLAN-LAYER: the plan's pieces, their counts per state (absent: no plan). Their cells
+    /// come from `query("plan")`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<PlanPieceRow>,
+}
+
+/// **PLAN-LAYER: one plan piece in `query("colony")` and `query("plan")`** (`crate::plan`): its
+/// tile and the index chunk of its first cell, its cells counted by state (`crate::plan::cell_state`:
+/// `dig`, `fill`, `working`, `done`, and `blocked` by why), the orders its diff opened (each
+/// naming it) and its plan building.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanPieceRow {
+    pub id: u64,
+    pub tile: [u32; 2],
+    pub chunk: u32,
+    pub cells: u32,
+    pub dig: u32,
+    pub fill: u32,
+    pub working: u32,
+    pub done: u32,
+    /// Blocked cells by why.
+    pub blocked: std::collections::BTreeMap<String, u32>,
+    pub orders: Vec<u64>,
+    pub building: Option<u64>,
+}
+
+/// PLAN-LAYER: one planned cell in `query("plan")`: its target, dots, state and why (blocked).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanCellRow {
+    pub cell: [u32; 3],
+    pub target: crate::plan::PlanTarget,
+    pub priority: u8,
+    pub piece: u64,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// PLAN-LAYER: the planned cells of one index chunk (`crate::designate::INDEX_CHUNK` columns,
+/// `Designations::chunk`), in cell order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanChunkRow {
+    pub chunk: u32,
+    pub cells: Vec<PlanCellRow>,
+}
+
+/// **PLAN-LAYER: `query("plan", {chunks?: [n…]})`'s reply**: every piece's row, and the planned
+/// cells, sparse, by index chunk (only the chunks asked for, when given).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanReply {
+    pub pieces: Vec<PlanPieceRow>,
+    pub chunks: Vec<PlanChunkRow>,
+}
+
+/// **PLAN-LAYER: the plan's rows** from `state` against `world`: every piece's counts and, when
+/// `cells`, the planned cells by chunk (only `only`'s chunks when given). `job_blocked` reads a
+/// working colonist's stopped job's reason.
+pub fn plan_rows(state: &crate::ColonyState, world: &cubarium_voxel::VoxelView<'_>, job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>, cells: bool, only: Option<&[u32]>) -> PlanReply {
+    let width = world.config.width;
+    let spoil = crate::plan::spoil_coming(state, world);
+    let mut pieces = Vec::new();
+    let mut chunks: std::collections::BTreeMap<u32, Vec<PlanCellRow>> = std::collections::BTreeMap::new();
+    for p in &state.plan.pieces {
+        let mut row = PlanPieceRow {
+            id: p.id,
+            tile: p.tile,
+            chunk: p.cells.first().map_or(0, |c| crate::Designations::chunk(width, c.cell[0], c.cell[2])),
+            cells: p.cells.len() as u32,
+            dig: 0,
+            fill: 0,
+            working: 0,
+            done: 0,
+            blocked: Default::default(),
+            orders: state.designations.list.iter().filter(|d| d.plan == Some(p.id) && d.status != crate::Status::Done).map(|d| d.id).collect(),
+            building: p.building,
+        };
+        for c in &p.cells {
+            let (st, why) = crate::plan::cell_state(state, world, p, c, spoil, job_blocked);
+            match st {
+                "dig" => row.dig += 1,
+                "fill" => row.fill += 1,
+                "working" => row.working += 1,
+                "done" => row.done += 1,
+                _ => *row.blocked.entry(why.unwrap_or("unknown").to_string()).or_default() += 1,
+            }
+            let chunk = crate::Designations::chunk(width, c.cell[0], c.cell[2]);
+            if cells && only.is_none_or(|o| o.contains(&chunk)) {
+                chunks.entry(chunk).or_default().push(PlanCellRow { cell: c.cell, target: c.target, priority: c.priority, piece: p.id, state: st.into(), why: why.map(Into::into) });
+            }
+        }
+        pieces.push(row);
+    }
+    let chunks = chunks
+        .into_iter()
+        .map(|(chunk, mut cells)| {
+            cells.sort_by_key(|c| c.cell);
+            PlanChunkRow { chunk, cells }
+        })
+        .collect();
+    PlanReply { pieces, chunks }
 }
 
 /// **BEACONS: one beacon in `query("colony")`** (`crate::beacons`): its terms, its state in the

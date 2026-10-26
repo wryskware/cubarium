@@ -117,6 +117,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         shunned: Vec::new(),
         stations: Default::default(),
         beacons: Default::default(),
+        plan: Default::default(),
     }
 }
 

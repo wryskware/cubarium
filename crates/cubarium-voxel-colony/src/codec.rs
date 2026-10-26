@@ -82,6 +82,9 @@ pub struct ColonySave {
     /// BEACONS: the beacons (a save without them: none).
     #[serde(default)]
     pub beacons: crate::beacons::Beacons,
+    /// PLAN-LAYER: the plan's pieces (a save without them: none).
+    #[serde(default)]
+    pub plan: Vec<crate::plan::Piece>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -146,6 +149,7 @@ impl ColonySave {
             shunned: state.shunned.iter().filter(|((by, _), _)| saved(by)).map(|(&k, &t)| (k, t)).collect(),
             stations: state.stations.clone(),
             beacons: state.beacons.clone(),
+            plan: state.plan.pieces.clone(),
             bodies,
         }
     }
@@ -253,6 +257,32 @@ impl ColonySave {
             if !rising(b.orders.iter().map(|o| o.id)) || b.orders.iter().any(|o| o.id >= next) {
                 return Err(format!("beacon {}'s orders are not each once in id order", b.id));
             }
+        }
+        // PLAN-LAYER: the pieces each once in id order; each piece's cells each once in cell
+        // order, no cell in two pieces, every cell's dots at least one; its building a plan
+        // building.
+        if !rising(self.plan.iter().map(|p| p.id)) {
+            return Err("its plan pieces are not each once in id order".into());
+        }
+        let mut planned: Vec<crate::stock::Cell> = Vec::new();
+        for p in &self.plan {
+            record.push((p.id, format!("plan piece {}", p.id)));
+            if p.cells.windows(2).any(|w| w[0].cell >= w[1].cell) {
+                return Err(format!("plan piece {}'s cells are not each once in order", p.id));
+            }
+            if p.cells.iter().any(|c| c.priority == 0) {
+                return Err(format!("plan piece {} has a cell with no priority dots", p.id));
+            }
+            if let Some(b) = p.building
+                && self.buildings.get(b).is_none_or(|b| b.kind != BuildingKind::Plan)
+            {
+                return Err(format!("plan piece {} names building {b}, which is not a plan building", p.id));
+            }
+            planned.extend(p.cells.iter().map(|c| c.cell));
+        }
+        planned.sort_unstable();
+        if planned.windows(2).any(|w| w[0] == w[1]) {
+            return Err("a cell is planned in two plan pieces".into());
         }
         // Stores and their lots.
         if !rising(self.stores.0.iter().map(|s| s.id)) {
@@ -417,6 +447,7 @@ impl ColonySave {
             shunned: self.shunned.into_iter().collect(),
             stations: self.stations,
             beacons: self.beacons,
+            plan: crate::plan::Plan::from_pieces(self.plan),
         };
         (state, self.bodies)
     }

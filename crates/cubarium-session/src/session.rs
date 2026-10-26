@@ -223,6 +223,8 @@ enum ToSim {
     /// as an `edit` notice when there is none.
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
+    /// PLAN-LAYER: `query("plan")`, its chunks filter (none: every chunk).
+    PlanQuery(Option<Vec<u32>>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
     /// SUMMON-READY: the running world's readiness report (`Sim::readiness`).
     Readiness(Sender<Result<Value, String>>),
@@ -1151,6 +1153,14 @@ impl Session {
                 self.send(ToSim::JobsAt(JobsAtArgs { cell, animal, stand, face }, tx));
             }
             "readiness" => self.send(ToSim::Readiness(tx)),
+            // PLAN-LAYER: `{chunks: [n…]}` optional.
+            "plan" => {
+                let chunks = match args.get("chunks") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(serde_json::from_value::<Vec<u32>>(v.clone()).map_err(|e| format!("invalid plan chunks: {e}"))?),
+                };
+                self.send(ToSim::PlanQuery(chunks, tx));
+            }
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1265,16 +1275,19 @@ impl Session {
     /// `change_1h` is null until a comparison row exists.
     /// `colony` and `colonist` (`{id}`) read CONTRACT’s reply types at the next command
     /// point, including edits while paused; they wait up to five seconds without a hub lock.
+    /// `plan` (PLAN-LAYER, `{chunks: [n…]}` optional) is read the same way: the plan's pieces
+    /// and its cells, sparse, by index chunk (`colony::query::PlanReply`).
     /// `readiness` (SUMMON-READY) is read the same way: the running world's readiness report
     /// for the landing party (`cubarium_voxel_colony::readiness::Readiness`) plus `why`, its
     /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" | "readiness" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
                 let what = match name {
                     "jobs_at" => "jobs_at",
                     "readiness" => "readiness",
+                    "plan" => "plan",
                     _ => "colony",
                 };
                 return rx
@@ -1614,6 +1627,7 @@ impl ToSim {
             ToSim::Hook(..) => "a hook change",
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
+            ToSim::PlanQuery(..) => "a plan read",
             ToSim::JobsAt(..) => "a jobs_at read",
             ToSim::Readiness(..) => "a readiness read",
             ToSim::EditorSnapshot(..) => "an editor snapshot",
@@ -1961,6 +1975,13 @@ impl Loop {
                     .as_ref()
                     .ok_or_else(|| "no world is running".to_string())
                     .and_then(|r| colony_query(&r.sim, id));
+                let _ = reply.send(out);
+            }
+            ToSim::PlanQuery(chunks, reply) => {
+                let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).map(|r| {
+                    let state = colony::state(r.sim.fauna());
+                    to(&colony_plan(&r.sim, &state, true, chunks.as_deref()))
+                });
                 let _ = reply.send(out);
             }
             ToSim::JobsAt(args, reply) => {
@@ -2757,6 +2778,10 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             if face != [0, 1, 0] {
                 return Err("a blueprint goes on the top of the ground".into());
             }
+            // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
+            if kind == colony::BuildingKind::Plan {
+                return Err("a plan building comes from the plan (the `plan` edit)".into());
+            }
             let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
             if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
                 return Err("a blueprint needs solid ground under it".into());
@@ -2786,6 +2811,22 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             colony::beacons::move_to(sim.fauna_mut(), id, at, instant)?;
             Ok((Some(id), 1, Vec::new()))
         }
+        // PLAN-LAYER: the AI's plan (`colony::plan`); no drone, its diff opens at once.
+        ColonyEdit::Plan { bounds, cells, target, priority } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::set(fauna, &world.view(), &cells, target, priority))?;
+            Ok((None, change.cells, change.opened))
+        }
+        ColonyEdit::PlanClear { bounds, cells } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::clear(fauna, &world.view(), &cells))?;
+            Ok((None, change.cells, change.opened))
+        }
+        ColonyEdit::PlanPriority { bounds, cells, dots } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::set_dots(fauna, &world.view(), &cells, dots))?;
+            Ok((None, change.cells, change.opened))
+        }
     };
     if result.is_ok() {
         // Publish commands while paused too, without advancing the simulation or committing jobs.
@@ -2802,6 +2843,14 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         }
     }
     result
+}
+
+/// PLAN-LAYER: a plan edit's cells (its box's every row and its listed cells), at most the
+/// running world's `plan.edit_max_cells`.
+fn colony_plan_cells(sim: &Sim, bounds: Option<&colony::query::BoxSel>, cells: &[[i64; 3]]) -> Result<Vec<colony::Cell>, String> {
+    let c = sim.world().config();
+    let max = sim.fauna().config().settlement.plan.edit_max_cells;
+    colony::query::plan_cells(bounds, cells, c.wrap(), c.height, max)
 }
 
 /// A beacon's cell from an edit's `at`: inside the world (x and z as given, not wrapped).
@@ -3013,6 +3062,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
                 interrupted: colony::query::interrupted(d),
                 refused: colony::query::refused(d),
                 beacon: d.beacon,
+                plan: d.plan,
             }
         })
         .collect();
@@ -3046,7 +3096,16 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         stations,
         // BEACONS: each beacon's terms and state.
         beacons: colony::query::beacon_rows(&state, tick, sim.world().config().voxel_m),
+        // PLAN-LAYER: each plan piece's counts (its cells: `query("plan")`).
+        plan: colony_plan(sim, &state, false, None).pieces,
     }))
+}
+
+/// PLAN-LAYER: the plan's rows against the running world (`colony::query::plan_rows`).
+fn colony_plan(sim: &Sim, state: &colony::ColonyState, cells: bool, only: Option<&[u32]>) -> colony::query::PlanReply {
+    let fauna = sim.fauna();
+    let blocked = |c: u64| colony::colonist(fauna, c).and_then(|(_, j, _, _)| j.blocked);
+    colony::query::plan_rows(state, &sim.world().view(), &blocked, cells, only)
 }
 
 #[cfg(test)]
