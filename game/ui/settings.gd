@@ -152,6 +152,8 @@ func open(p_movement: String, p_subpixel: bool) -> void:
 		fine_draw = _fine_draw_of(shell)
 	set_values(p_movement, p_subpixel)
 	visible = true
+	# It opens at the top, whatever was scrolled when it last closed.
+	scroll.scroll_vertical = 0
 	focus_first()
 
 
