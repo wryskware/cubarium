@@ -165,7 +165,22 @@ impl CoreShader {
 /// mesh shade module, multisampled, with the water layer's kernels), `shade1` (one sample),
 /// `water` and `water1` (the water passes' module where the device reads the core's images
 /// directly), or `glyph` (the stamped cells' raster: `vs` and `fsGlyph`, render stages).
+///
+/// CORE-3070 round 4: with `CUBARIUM_PROBE_SOURCES=DIR`, `DIR/<name>.wgsl` stands in for the
+/// built-in source where it exists (compile-only source transforms staged as files; probes and
+/// `core_callgraph` only, never the app).
 pub fn probe_source(name: &str) -> Result<String> {
+    if let Some(dir) = std::env::var_os("CUBARIUM_PROBE_SOURCES") {
+        let path = std::path::Path::new(&dir).join(format!("{name}.wgsl"));
+        if path.exists() {
+            return std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()));
+        }
+    }
+    builtin_probe_source(name)
+}
+
+/// The probe source `name` as built in ([`probe_source`] without the override).
+pub fn builtin_probe_source(name: &str) -> Result<String> {
     use super::super::mesh_core::{glyph_raster_source, shade_sources, water::direct_source};
     Ok(match name {
         "core" => super::source()?,
@@ -177,6 +192,9 @@ pub fn probe_source(name: &str) -> Result<String> {
         other => bail!("no core source {other:?} (core, shade, shade1, water, water1, glyph)"),
     })
 }
+
+/// The probe sources' names.
+pub const PROBE_SOURCES: &[&str] = &["core", "shade", "shade1", "water", "water1", "glyph"];
 
 /// The compute entry points of a probe source.
 pub fn probe_entries(name: &str) -> Result<Vec<String>> {

@@ -2,7 +2,7 @@
 //! language features those functions use that the compiling entry points' functions do not.
 //! CPU only: each source specialised (`core_modules::entry_module`, nothing inlined) per entry.
 //!
-//!   cargo run -p cubarium-gpu --example core_callgraph -- [spec bits] [--features]
+//!   cargo run -p cubarium-gpu --example core_callgraph -- [spec bits] [--features] [--stores]
 //!
 //! Prints, per entry, the reachable functions; then the crash-only set (reached by a crashing
 //! entry, by no compiling one, matched by name) with each function's features, and a
@@ -61,6 +61,8 @@ struct Feat {
     stores_through_ptr_arg: usize,
     private_stores: usize,
     private_rmw_in_loop: usize,
+    /// The private globals stored inside a loop (round 4, `--stores`).
+    in_loop_globals: Vec<String>,
     bool_in_struct_ret: bool,
     image_ops: usize,
     atomics: usize,
@@ -200,6 +202,7 @@ fn walk(block: &Block, depth: usize, f: &mut Feat, func: &Function, module: &Mod
                                 f.private_stores += 1;
                                 if depth > 0 {
                                     f.private_rmw_in_loop += 1;
+                                    f.in_loop_globals.push(module.global_variables[g].name.clone().unwrap_or_default());
                                 }
                             }
                         }
@@ -346,6 +349,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let bits = args.iter().find(|a| a.chars().all(|c| c == '0' || c == '1') && a.len() == 12).cloned().unwrap_or("111011000001".into());
     let json = args.iter().any(|a| a == "--json");
+    let stores = args.iter().any(|a| a == "--stores");
     let mut spec = [false; 12];
     for (i, c) in bits.chars().enumerate() {
         spec[i] = c == '1';
@@ -374,6 +378,25 @@ fn main() -> Result<()> {
                 only.entry(name.clone()).or_insert_with(|| (f.clone(), Vec::new())).1.push(e.label.clone());
             }
         }
+    }
+    if stores {
+        // Every reached function that stores a private global inside a loop, and which
+        // entries reach it (crash or pass).
+        let mut sites: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+        for e in crash.iter().chain(&pass) {
+            let crashing = crash.iter().any(|c| c.label == e.label);
+            for (name, f) in e.reached.iter().map(|(n, f)| (n.clone(), f)).chain([(format!("{} (entry)", e.label), &e.body)]) {
+                if !f.in_loop_globals.is_empty() {
+                    let row = sites.entry(name).or_insert_with(|| (f.in_loop_globals.clone(), Vec::new()));
+                    row.1.push(format!("{}{}", if crashing { "CRASH " } else { "pass " }, e.label));
+                }
+            }
+        }
+        println!("spec {bits}: private globals stored inside a loop");
+        for (name, (globals, by)) in &sites {
+            println!("  {name}: {} [{}]", globals.join(" "), by.join(", "));
+        }
+        return Ok(());
     }
     if json {
         let quote = |v: Vec<&String>| v.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
