@@ -301,6 +301,13 @@ pub fn quarry_of(config: &FaunaConfig, lineage: Founder, body: f64, room: f64, m
 ///
 /// [`ExtView::sensed`]: cubarium_voxel_fauna::ExtView::sensed
 pub(crate) fn hunt(f: &Ctx<'_>, state: &ColonyState, seat: &Seat, kind: &DesignationKind, sensed: &[Track], at: [f64; 3]) -> Option<Hunt> {
+    hunt_with(f, state, seat, kind, sensed, at, &[])
+}
+
+/// [`hunt`] with `mates` in the party besides the colonists already on hunts of the same fight
+/// (HUNT-PARTY: a mustering party's other seats, `crate::stations`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hunt_with(f: &Ctx<'_>, state: &ColonyState, seat: &Seat, kind: &DesignationKind, sensed: &[Track], at: [f64; 3], mates: &[Hunter]) -> Option<Hunt> {
     let DesignationKind::Hunt { animal } = *kind else { return None };
     let config = f.config;
     let lineage = f.view.body(animal)?.founder?;
@@ -340,6 +347,7 @@ pub(crate) fn hunt(f: &Ctx<'_>, state: &ColonyState, seat: &Seat, kind: &Designa
             party.push(hunter_of(config, b));
         }
     }
+    party.extend_from_slice(mates);
     let odds = estimate(&Fight { party, quarry, kin, give_up_s: f.knobs.wood_meat.hunt_give_up_s });
     Some(Hunt { odds, bodies })
 }

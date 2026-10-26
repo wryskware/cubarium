@@ -114,6 +114,11 @@ pub(crate) fn quarry(f: &Ctx<'_>, state: &crate::ColonyState, seat: &Seat, kind:
     crate::quarry::hunt(f, state, seat, kind, &w.sensed, at)
 }
 
+/// [`quarry`] with `mates` in the party too (HUNT-PARTY: a mustering party's other seats).
+pub(crate) fn quarry_with(f: &Ctx<'_>, state: &crate::ColonyState, seat: &Seat, kind: &DesignationKind, w: &Weigher, at: [f64; 3], mates: &[crate::quarry::Hunter]) -> Option<crate::quarry::Hunt> {
+    crate::quarry::hunt_with(f, state, seat, kind, &w.sensed, at, mates)
+}
+
 /// **FLEE-SITE: a flight's end weighs the order again** (module note): for colonist `me`, whose
 /// job yielded to a flight that is now over, the burden its order is refused for, if any — its
 /// order's work place weighed as an offer at the order's dots, with the places it fled from in

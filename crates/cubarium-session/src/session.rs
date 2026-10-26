@@ -3008,6 +3008,7 @@ fn colony_worker(
             Target::Item(id) => format!("item {id}"),
             Target::Designation(id) => format!("designation {id}"),
             Target::Site(c) => format!("site {},{},{}", c[0], c[1], c[2]),
+            Target::Seat { party, seat } => format!("party {party} seat {seat}"),
         }),
         dest: job.dest.map(|d| match d {
             Dest::Store(id) => format!("store {id}"),
@@ -3050,7 +3051,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
         .collect();
     // STATIONS-A: the stations, their dials counted for the colonists standing.
-    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m);
+    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m, sim.world().tick());
     let designations = state
         .designations
         .list

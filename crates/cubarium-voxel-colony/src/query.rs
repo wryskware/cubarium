@@ -562,6 +562,34 @@ pub struct PostRow {
     /// Who last left it and why (`LeftWhy`'s name).
     pub left_by: Option<u64>,
     pub left_why: Option<String>,
+    /// HUNT-PARTY: the party mustering for its holder, if any.
+    #[serde(default)]
+    pub muster: Option<MusterRow>,
+    /// HUNT-PARTY: the latest party whose muster ended, and how (`PartyEnd`'s name).
+    #[serde(default)]
+    pub party: Option<PartyRow>,
+}
+
+/// **HUNT-PARTY: a mustering party's row**: its id, quarry, seats, leader and the colonists
+/// holding seats (the leader first, then by seat), and the game seconds it has mustered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MusterRow {
+    pub id: u64,
+    pub quarry: u64,
+    pub seats: u32,
+    pub leader: u64,
+    pub members: Vec<u64>,
+    pub mustered_s: f64,
+}
+
+/// **HUNT-PARTY: an ended party's row**: its id, quarry, seats, members and how it ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartyRow {
+    pub id: u64,
+    pub quarry: u64,
+    pub seats: u32,
+    pub members: Vec<u64>,
+    pub end: String,
 }
 
 /// **`query("colony")`'s reply.**
@@ -752,8 +780,8 @@ pub fn beacon_rows(state: &crate::ColonyState, tick: u64, voxel_m: f64) -> Vec<B
 }
 
 /// **STATIONS-A: the stations' rows** from `state`, with `colonists` standing, a world day of
-/// `day_s` seconds and the voxel edge `voxel_m`.
-pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64) -> Vec<StationRow> {
+/// `day_s` seconds and the voxel edge `voxel_m`, at tick `tick`.
+pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64, tick: u64) -> Vec<StationRow> {
     let meat = crate::stations::meat(state);
     state
         .stations
@@ -784,6 +812,15 @@ pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::F
                         taken_why: p.pick.map(|k| k.why.name().into()),
                         left_by: p.left.map(|l| l.by),
                         left_why: p.left.map(|l| l.why.name().into()),
+                        muster: p.muster.map(|m| MusterRow {
+                            id: m.id,
+                            quarry: m.quarry,
+                            seats: m.seats,
+                            leader: m.leader,
+                            members: crate::stations::members(state, m.id),
+                            mustered_s: tick.saturating_sub(m.since) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ),
+                        }),
+                        party: p.party.as_ref().map(|q| PartyRow { id: q.id, quarry: q.quarry, seats: q.seats, members: q.members.clone(), end: q.end.name().into() }),
                     })
                     .collect(),
             }

@@ -356,6 +356,8 @@ pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, targe
         Target::Animal(id) => stands(id),
         Target::Designation(id) => state.designations.get(id).is_some(),
         Target::Plant(_) | Target::Site(_) => true,
+        // HUNT-PARTY: a seat of a party still mustering.
+        Target::Seat { party, .. } => state.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some_and(|m| m.id == party))),
     };
     there && state.claims.take(target, by)
 }

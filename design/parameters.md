@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6019 rows)
+**`fauna.*`** (6021 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7763,6 +7763,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
 | `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
+| `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
+| `fauna.settlement.stations.muster_s` | 120.0 | s | [0, inf) |  | N | placeholder | HUNT-PARTY: game seconds a mustering hunt party waits at the rack for its seats to fill; then the order closes, its joiners go free, and the holder sets the quarry aside until its next hunt |
 | `fauna.settlement.beacons.crew` | 2 | orders | (0, inf) |  | N | placeholder | BEACONS: the crew a new beacon gets unless set: how many of its own orders it keeps open or taken at once |
 | `fauna.settlement.beacons.scan_s` | 2.0 | s | [0, inf) |  | N | placeholder | BEACONS: how often a beacon looks for new targets nearest its centre within its radius (0: every boundary) |
 | `fauna.settlement.beacons.stale_s` | 30.0 | s | [0, inf) |  | N | placeholder | BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target |

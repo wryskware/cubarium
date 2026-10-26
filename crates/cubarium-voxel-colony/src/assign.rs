@@ -38,6 +38,9 @@ pub enum Target {
     Site(Cell),
     /// A designation (one colonist works it at a time).
     Designation(u64),
+    /// HUNT-PARTY: seat `seat` of hunt party `party` mustering at a station (`crate::stations`);
+    /// seat 0 is its leader's. The claim is the seat: who holds it is in the party.
+    Seat { party: u64, seat: u32 },
 }
 
 /// **The claims**: each target's claiming colonist (its animal id). Saved.
@@ -141,6 +144,8 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     // STATIONS-A: the stations' needs, holders and open posts first, so a post goes to the
     // best-suited free colonist before any of them takes other work.
     crate::stations::upkeep(f, state, seats);
+    // HUNT-PARTY: the mustering parties kept, filled from the free colonists, or set off.
+    crate::stations::muster(f, state, seats);
     let mut out = pass(f, state, routes, seats, &mut why);
     out.free = why.searched;
     out.declined = why.refused.iter().chain(why.each.keys()).copied().collect();
@@ -440,7 +445,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         let Some(ci) = chosen else {
             // STATIONS-A: nothing on the chain: the post's own work (the kit, then a quarry).
             if let Some((station, p)) = post
-                && let Some(job) = crate::stations::work(f, state, routes, &epoch.graph, &field, &seats[k], station, p)
+                && let Some(job) = crate::stations::work(f, state, routes, &epoch.graph, &field, &seats[k], station, p, seats)
             {
                 let generation = seats[k].job.generation.wrapping_add(1);
                 seats[k].job = Job { generation, since: f.tick, ..job };
