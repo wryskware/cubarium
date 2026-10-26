@@ -74,14 +74,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.peek().map(String::as_str) == Some("--core-entry") {
-        // CORE-3070: entry points of a core source as `CUBARIUM_CORE_MODULES=inline[:KEEP]`
-        // builds them (`render_core::core_modules`).
+        // CORE-3070: entry points of a core source as `CUBARIUM_CORE_MODULES=inline[:KEEP]` or
+        // `inline-only[:NAMES]` builds them (`render_core::core_modules`).
         args.next();
         let output = args.next().context("output .spv")?;
         let source = args.next().context("source")?;
         let entries = args.next().context("entries")?;
         let how = core_modules::CoreModule::parse(&args.next().context("module setting")?)?;
-        let core_modules::CoreModule::Inlined(keep) = how else { anyhow::bail!("wgsl: use --core") };
+        anyhow::ensure!(how != core_modules::CoreModule::Wgsl, "wgsl: use --core");
         let bits = args.next().context("spec bits")?;
         let wrap = args.next().as_deref() == Some("wrap");
         let mut spec = [false; 12];
@@ -92,7 +92,7 @@ fn main() -> Result<()> {
         let constants = core_modules::spec_constants(&source, spec, wrap)?;
         let entries: Vec<&str> = entries.split(',').collect();
         let start = std::time::Instant::now();
-        let words = core_modules::entry_spirv(&source, &constants, &entries, &keep)?;
+        let words = core_modules::entry_spirv(&source, &constants, &entries, &how)?;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         std::fs::write(&output, bytes)?;
         println!("{output}: {} words in {} ms", words.len(), start.elapsed().as_millis());

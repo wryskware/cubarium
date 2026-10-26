@@ -405,7 +405,15 @@ fn main() -> Result<()> {
             .map(|e| {
                 let reached: Vec<&String> = e.reached.keys().collect();
                 let suspects: Vec<&String> = e.reached.keys().filter(|n| !passed.contains(n)).collect();
-                format!("  \"{}\": {{\"reached\": [{}], \"suspects\": [{}]}}", e.label, quote(reached), quote(suspects))
+                // Round 5: the reached functions holding a loop (single-keep order).
+                let loops: Vec<&String> = e.reached.iter().filter(|(_, f)| f.loops > 0).map(|(n, _)| n).collect();
+                format!(
+                    "  \"{}\": {{\"reached\": [{}], \"suspects\": [{}], \"loops\": [{}]}}",
+                    e.label,
+                    quote(reached),
+                    quote(suspects),
+                    quote(loops)
+                )
             })
             .collect();
         println!("{{\"spec\": \"{bits}\",\n{}\n}}", rows.join(",\n"));
