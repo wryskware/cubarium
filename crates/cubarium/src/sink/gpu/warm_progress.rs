@@ -91,6 +91,11 @@ impl Progress {
     }
 }
 
+/// WARM-PROGRESS-TESTS: the independent contract checks.
+#[cfg(test)]
+#[path = "warm_progress_indep_tests.rs"]
+mod indep_tests;
+
 #[cfg(test)]
 mod tests {
     use super::super::{Hosted, HostedOptions};

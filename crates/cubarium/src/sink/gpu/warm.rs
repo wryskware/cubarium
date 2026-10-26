@@ -899,3 +899,49 @@ mod completion_tests {
         };
     }
 }
+
+/// WARM-PROGRESS-TESTS: what a renderer waiting on the warm-up hears about finished tiers
+/// (the loading bar's terrain/plants steps come from it). It reports only tiers that are
+/// done for its own key, at once when they already are, and a tier that finishes while it
+/// waits before it returns. A private store, so no other test's warm-up is involved.
+#[cfg(test)]
+mod observed_tests {
+    use super::*;
+
+    fn store(key: &str, still: Phase, all: Phase) -> Warm {
+        Warm { state: Mutex::new(State { key: Some(key.into()), still, all, started: None }), moved: Condvar::new() }
+    }
+
+    #[test]
+    fn wait_observed_reports_only_finished_tiers_of_its_own_key() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let give_up = || Instant::now() > deadline;
+
+        // Still compiled, All running: a still-wanting renderer hears exactly that, at once.
+        let w = store("k", Phase::Done, Phase::Running);
+        let mut heard = Vec::new();
+        wait_observed_in(&w, "k", Pipelines::Still, give_up, |t, a| heard.push((t, a)));
+        assert!(!heard.is_empty(), "a finished tier went unreported");
+        assert!(heard.iter().all(|&h| h == (true, false)), "reported {heard:?} for still done, all running");
+
+        // Another config's warm-up compiled nothing this renderer can use.
+        let w = store("other", Phase::Done, Phase::Done);
+        let mut heard = Vec::new();
+        wait_observed_in(&w, "k", Pipelines::All, give_up, |t, a| heard.push((t, a)));
+        assert!(heard.iter().all(|&h| h == (false, false)), "another key's tiers reported {heard:?}");
+
+        // All finishes while the renderer waits for it: heard before the wait returns.
+        let w = store("k", Phase::Done, Phase::Running);
+        let mut heard = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                w.state.lock().unwrap().all = Phase::Done;
+                w.moved.notify_all();
+            });
+            wait_observed_in(&w, "k", Pipelines::All, give_up, |t, a| heard.push((t, a)));
+        });
+        assert!(Instant::now() <= deadline, "the waiter only returned at its give-up deadline");
+        assert_eq!(heard.last(), Some(&(true, true)), "the finished All tier went unreported: {heard:?}");
+        assert!(heard.iter().all(|&(t, _)| t), "still was done throughout: {heard:?}");
+    }
+}
