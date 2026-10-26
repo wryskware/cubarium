@@ -2104,9 +2104,15 @@ class Daemon:
         if leftovers:
             self._remove_tree(leftovers[0])
             return
+        from contextlib import ExitStack
+        from .snaprun import tree_lock
         for tree in excess:
-            lock = trees / f"{tree.name}.lock"
-            with open(lock, "w") as stream:
+            with ExitStack() as guards:
+                lease = tree_lock(trees, tree.name + ".lease", fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if lease is None:
+                    continue
+                guards.enter_context(lease)
+                stream = guards.enter_context(open(trees / f"{tree.name}.lock", "a"))
                 try:
                     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -2114,8 +2120,8 @@ class Daemon:
                 trash = trees / f".trash-{tree.name}-{int(time.time())}"
                 tree.rename(trash)
                 self._remove_tree(trash)
-                # The lock outlived every pruned tree (196 empty files by 2026-10-18).
-                lock.unlink(missing_ok=True)
+                # Keep lock inodes stable: a waiting builder must share the same lock
+                # with callers arriving after this delete.
             self.events.emit("tree-pruned", path=str(tree))
             return
 
