@@ -51,6 +51,16 @@ extends Control
 ## frames it from today's view again. A click picks what the core's surface output names
 ## under the cursor: `animal_clicked(id)`, and `cell_clicked(cell)` for the voxel.
 ##
+## **The app's live world: the render core, locked orthographic by default** (APP-LOCKED-ORTHO,
+## Wrysk 2026-10-25: "the two render modes were the same for everything but the camera"). A
+## live world (`attach`) is drawn through the render core only (`WorldRenderer.set_core_only`;
+## the fixed view stays for the LED cube, the panel and the CLI), strip and torus alike, and
+## its first picture is the core's. The camera starts locked (`camera_locked`): orthographic,
+## from one of four cardinal sides at the fixed view's elevation, or straight down. Locked, Q/E
+## snap a quarter turn (eased), T looks straight down and back, pans and the wheel's zoom work
+## as in the free camera, and orbit drags do nothing; V frees the camera where it looks (the
+## free camera's controls above) and locks it again. The keys are placeholders (Wrysk's).
+##
 ## **A tool** (ORDERS-UI-SHELL): `tool` (the colony HUD, ui/colony/colony_hud.gd) sees pointer
 ## events and keys first, through `tool_input(event) -> bool` and `tool_key(event) -> bool`;
 ## what it uses the view leaves alone (an armed brush takes the left button; Shift + wheel
@@ -86,6 +96,10 @@ const PICK_MIN_PX := 10.0
 ## The free camera's controls (study choices): the toggle, degrees a dragged pixel turns
 ## and tilts, degrees a second Q/E turns, and the screen edge that pans, pixels.
 const FREE_KEY := KEY_V
+## APP-LOCKED-ORTHO's placeholder keys: the locked view's quarter turns and its top-down view.
+const SIDE_PREV_KEY := KEY_Q
+const SIDE_NEXT_KEY := KEY_E
+const TOP_KEY := KEY_T
 ## Study choice (APP-FRAME, Wrysk 2026-10-20): the free camera's falling water is RC-STREAM's
 ## soft sheet ("sheet", C) by default; this key toggles RC-WATER's flat rule ("flat") and back.
 const STREAM_KEY := KEY_B
@@ -176,6 +190,9 @@ var tool = null
 ## latest frame shown is one of its frames.
 var free_camera := false
 var frame_free := false
+## APP-LOCKED-ORTHO: the free camera is asked locked (orthographic, cardinal sides or top
+## down; the default) rather than free ([method set_camera_locked]).
+var camera_locked := true
 var _orbiting := false
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
@@ -690,6 +707,15 @@ func _apply_map_overview() -> void:
 		distance = minf(distance, minf(w, d) * 0.5)
 	var focus_y := maxf(h * 0.5, h + 1.0 - distance * sin(deg_to_rad(MAP_PITCH)))
 	renderer.free_follow(-1)
+	if bool(camera.get("locked", false)):
+		# APP-LOCKED-ORTHO: a locked view keeps its side and tilt, its picture as tall as the
+		# perspective overview's at the focus (35° field of view).
+		renderer.free_set_focus(Vector3(w * 0.5, h * 0.5, d * 0.5))
+		var tall := 2.0 * distance * tan(deg_to_rad(35.0 * 0.5))
+		renderer.free_zoom(tall / maxf(float(camera["zoom"]), 0.001))
+		_map_pending = false
+		_map_applied_frame = frames_shown
+		return
 	renderer.free_set_focus(Vector3(w * 0.5, focus_y, d * 0.5))
 	renderer.free_orbit(MAP_YAW - float(camera["yaw"]), MAP_PITCH - float(camera["pitch"]))
 	# Torus overviews stay within half the shortest lap; normal zoom limits still apply.
@@ -823,9 +849,25 @@ func free_only() -> bool:
 	return renderer != null and renderer.has_method("free_only") and renderer.free_only()
 
 
+## APP-LOCKED-ORTHO: lock the camera (orthographic, the cardinal side nearest where it looks,
+## at the fixed view's elevation) or free it where it looks (V).
+func set_camera_locked(on: bool) -> void:
+	camera_locked = on
+	_orbiting = false
+	if free_camera and renderer != null and renderer.has_method("free_set_locked"):
+		renderer.free_set_locked(on)
+
+
+## Whether the free camera is drawn locked: asked so, by a renderer that has the locked view.
+func locked_view() -> bool:
+	return free_camera and camera_locked and renderer != null and renderer.has_method("free_set_locked")
+
+
 func _apply_free() -> void:
 	renderer.set_free(free_camera)
 	if free_camera:
+		if renderer.has_method("free_set_locked"):
+			renderer.free_set_locked(camera_locked)
 		renderer.free_set_size(Vector2i(size))
 		renderer.free_follow(following)
 		if free_stream != FREE_STREAM_DEFAULT:
@@ -956,6 +998,10 @@ func _begin() -> void:
 		push_warning("WorldView: " + lighting_refused)
 	match what[0]:
 		"live":
+			# APP-LOCKED-ORTHO: the live world is drawn through the render core only.
+			if renderer.has_method("set_core_only"):
+				renderer.set_core_only(true)
+				set_free_camera(true)
 			renderer.attach(what[1])
 			_open_frame_log()
 		"candidate":
@@ -1165,7 +1211,10 @@ func _apply_pan() -> void:
 	var target := _y_range(_zoom_to)
 	_center_to.y = clampf(_center_to.y, target.x, target.y)
 	_center.y = clampf(_center.y, r.x, r.y)
-	if renderer != null and baseline_size.x > 0:
+	# Today's camera, for the fixed view (and where a free camera framed afresh starts). Not
+	# sent while the free camera draws: its frames keep no fixed-view centre, and a new world
+	# framed from a stale one would open off to one side (APP-LOCKED-ORTHO).
+	if renderer != null and baseline_size.x > 0 and not free_camera:
 		renderer.set_camera(_zoom, _center, Vector2i(size))
 	if _material != null:
 		_material.set_shader_parameter("view_size", size)
@@ -1277,7 +1326,8 @@ func _free_gui_input(event: InputEvent) -> void:
 			renderer.free_zoom(pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0)))
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
-		_orbiting = event.pressed
+		# Locked, the view keeps its side and tilt: no orbit.
+		_orbiting = event.pressed and not locked_view()
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -1402,11 +1452,13 @@ func _free_input_pan(delta: float) -> void:
 		var k := PAN_SPEED * size.x / maxf(size.y, 1.0) * delta
 		var d := dir.limit_length(1.0) * k
 		renderer.free_pan_views(d.x, -d.y)
+	# Held Q/E turn the free camera; locked, a press snaps a side (_unhandled_key_input).
 	var turn := 0.0
-	if Input.is_key_pressed(KEY_Q):
-		turn -= 1.0
-	if Input.is_key_pressed(KEY_E):
-		turn += 1.0
+	if not locked_view():
+		if Input.is_key_pressed(KEY_Q):
+			turn -= 1.0
+		if Input.is_key_pressed(KEY_E):
+			turn += 1.0
 	if turn != 0.0:
 		renderer.free_orbit(turn * FREE_TURN_PER_S * delta, 0.0)
 
@@ -1450,7 +1502,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		reset_framing()
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode == FREE_KEY:
-		set_free_camera(not free_camera)
+		# A live world has the render core only: V frees and locks its camera. Elsewhere it
+		# toggles the free camera.
+		if free_only() and renderer.has_method("free_set_locked"):
+			set_camera_locked(not camera_locked)
+		else:
+			set_free_camera(not free_camera)
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode in [SIDE_PREV_KEY, SIDE_NEXT_KEY] and locked_view():
+		renderer.free_turn_side(-1 if event.physical_keycode == SIDE_PREV_KEY else 1)
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == TOP_KEY and locked_view():
+		renderer.free_set_top(not bool(renderer.free_camera().get("top", false)))
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode == STREAM_KEY and free_camera and renderer != null:
 		free_stream = "flat" if free_stream == "sheet" else "sheet"

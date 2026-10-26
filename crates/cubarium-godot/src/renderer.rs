@@ -331,6 +331,43 @@ impl WorldRenderer {
         self.hosted.as_ref().is_some_and(|h| h.free_only())
     }
 
+    /// APP-LOCKED-ORTHO (Wrysk 2026-10-25): draw every world through the render core (the
+    /// app's live view; the cube, the panel and the CLI keep the fixed view). On, the world
+    /// opens in the free camera, `set_free(false)` does nothing and `free_only()` is true, and
+    /// no frame of a world comes before the core's first of it.
+    #[func]
+    fn set_core_only(&self, on: bool) {
+        if let Some(h) = &self.hosted {
+            h.set_core_only(on);
+        }
+    }
+
+    /// Lock the view (`true`: orthographic, from the cardinal side nearest where it looks, at
+    /// the fixed view's elevation) or free it where it looks (`false`: orbit and tilt free).
+    /// Kept for a camera framed afresh.
+    #[func]
+    fn free_set_locked(&self, locked: bool) {
+        if let Some(h) = &self.hosted {
+            h.free_set_locked(locked);
+        }
+    }
+
+    /// Locked: turn `steps` quarter turns to the next side (positive toward +x), easing.
+    #[func]
+    fn free_turn_side(&self, steps: i64) {
+        if let Some(h) = &self.hosted {
+            h.free_turn_side(steps.clamp(-4, 4) as i32);
+        }
+    }
+
+    /// Locked: look straight down (`true`) or from the side (`false`), easing.
+    #[func]
+    fn free_set_top(&self, top: bool) {
+        if let Some(h) = &self.hosted {
+            h.free_set_top(top);
+        }
+    }
+
     /// Frame the free camera from today's view again.
     #[func]
     fn free_reset(&self) {
@@ -540,7 +577,9 @@ impl WorldRenderer {
 
     /// The camera asked for: `focus` (Vector3, voxels), `yaw`, `pitch` (degrees), `zoom`
     /// (voxels: the eye's distance, or the picture's height orthographic), `perspective`,
-    /// `slice` (−1: all); {} while off or before its first frame.
+    /// `slice` (−1: all), `locked`, `side` (0–3; −1 free) and `top`, and the newest frame's
+    /// `drawn_zoom`, `drawn_yaw`, `drawn_pitch`, `drawn_focus`; {} while off or before its first
+    /// frame.
     #[func]
     fn free_camera(&self) -> VarDictionary {
         use cubarium_gpu::wgpu_backend::render_core::Projection;
@@ -552,8 +591,16 @@ impl WorldRenderer {
         d.set("zoom", f64::from(c.zoom));
         d.set("perspective", matches!(c.projection, Projection::Perspective { .. }));
         d.set("slice", c.slice.map_or(-1, i64::from));
+        // APP-LOCKED-ORTHO: whether the view is locked, its side (0–3, −1 free) and top.
+        let lock = self.hosted.as_ref().and_then(|h| h.free_lock());
+        d.set("locked", lock.is_some());
+        d.set("side", lock.map_or(-1, |l| i64::from(l.side)));
+        d.set("top", lock.is_some_and(|l| l.top));
         if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
             d.set("drawn_zoom", f64::from(shown.zoom));
+            d.set("drawn_yaw", f64::from(shown.yaw_deg));
+            d.set("drawn_pitch", f64::from(shown.pitch_deg));
+            d.set("drawn_focus", Vector3::new(shown.focus[0], shown.focus[1], shown.focus[2]));
         }
         d
     }

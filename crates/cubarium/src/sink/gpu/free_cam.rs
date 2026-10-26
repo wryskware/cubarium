@@ -6,6 +6,8 @@
 //! - [`FreeRig`]: the camera the app steers (orbit, tilt, zoom, pan, the max visible level)
 //!   and the one drawn, which eases toward it on the frame clock.
 //! - [`today_framing`]: the free camera that starts where today's view is looking.
+//! - [`Locked`]: the app's default camera (APP-LOCKED-ORTHO): orthographic, from one of four
+//!   cardinal sides at the fixed view's elevation or straight down; pan and zoom stay free.
 //! - [`VoxelGpuSink::free_frame`]: one free-camera frame, the volume kept current by an
 //!   upload-only walk frame ([`cubarium_gpu::voxel::VoxelRenderer::set_upload_only`]).
 //! - [`SurfaceHit`]: the render core's surface texel under the cursor, decoded (picking).
@@ -98,6 +100,41 @@ pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i3
     hi
 }
 
+/// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25: "fixed camera would be fine on square worlds tbh
+/// just have to choose one of four cardinals to view from (or above)", "the point isnt just
+/// that its fixed, its that its orthographic too"): the app's default camera. Orthographic,
+/// turned to one of four cardinal sides at the fixed view's elevation, or looking straight
+/// down; a side or top change eases on the frame clock like any other camera move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Locked {
+    /// The side looked from: 0 is today's (yaw 0, looking toward +z); each step a quarter
+    /// turn toward +x (yaw `90 * side`).
+    pub side: u8,
+    /// Straight down ([`PITCH_MAX`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MAX))
+    /// instead of at `elevation_deg`.
+    pub top: bool,
+    /// The fixed view's elevation, degrees below the horizon (its ray falls `rise` px for each
+    /// `s` px of depth: `atan2(rise, s)`).
+    pub elevation_deg: f32,
+}
+
+impl Locked {
+    /// The side nearest `yaw_deg`, at `elevation_deg`, not from the top.
+    pub fn nearest(yaw_deg: f32, elevation_deg: f32) -> Locked {
+        let side = (yaw_deg / 90.0).round() as i32;
+        Locked { side: side.rem_euclid(4) as u8, top: false, elevation_deg }
+    }
+
+    pub fn yaw_deg(self) -> f32 {
+        f32::from(self.side) * 90.0
+    }
+
+    pub fn pitch_deg(self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, PITCH_MIN};
+        if self.top { PITCH_MAX } else { self.elevation_deg.clamp(PITCH_MIN, PITCH_MAX) }
+    }
+}
+
 /// The camera the app steers (`target`) and the one drawn (`current`), easing toward it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FreeRig {
@@ -105,16 +142,71 @@ pub struct FreeRig {
     pub current: CoreCamera,
     /// Seconds to close `1 - 1/e` of the way; 0 snaps.
     pub ease_s: f32,
+    /// The locked view ([`Locked`]), or `None` for the free camera (orbit and tilt free, in
+    /// perspective unless asked otherwise).
+    pub lock: Option<Locked>,
 }
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None }
     }
 
     /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range).
+    /// Locked, the camera keeps its side and tilt ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
-        self.target.orbit(dyaw, dpitch);
+        if self.lock.is_none() {
+            self.target.orbit(dyaw, dpitch);
+        }
+    }
+
+    /// Lock the view (APP-LOCKED-ORTHO): orthographic at once (the picture's height at the
+    /// focus kept), then easing to the cardinal side nearest the asked turn, at
+    /// `elevation_deg`. Already locked, only the elevation is taken.
+    pub fn lock(&mut self, elevation_deg: f32) {
+        match &mut self.lock {
+            Some(l) => l.elevation_deg = elevation_deg,
+            None => {
+                self.set_perspective(false);
+                self.lock = Some(Locked::nearest(self.target.yaw_deg, elevation_deg));
+            }
+        }
+        self.aim_lock();
+    }
+
+    /// Free the camera where it is looking: orbit and tilt free again, in perspective when
+    /// `perspective` (the picture's height at the focus kept).
+    pub fn unlock(&mut self, perspective: bool) {
+        if self.lock.take().is_some() {
+            self.set_perspective(perspective);
+        }
+    }
+
+    /// Locked: turn to the side `steps` quarter turns on (positive toward +x), easing the
+    /// short way. Free: nothing.
+    pub fn turn_side(&mut self, steps: i32) {
+        if let Some(l) = &mut self.lock {
+            l.side = (i32::from(l.side) + steps).rem_euclid(4) as u8;
+        }
+        self.aim_lock();
+    }
+
+    /// Locked: look straight down (`true`) or from the side at the fixed view's elevation.
+    /// Free: nothing.
+    pub fn set_top(&mut self, top: bool) {
+        if let Some(l) = &mut self.lock {
+            l.top = top;
+        }
+        self.aim_lock();
+    }
+
+    /// Point the asked camera where the lock says (the drawn one eases there).
+    fn aim_lock(&mut self) {
+        if let Some(l) = self.lock {
+            self.target.yaw_deg = l.yaw_deg();
+            self.target.pitch_deg = l.pitch_deg();
+            self.target.projection = Projection::Orthographic;
+        }
     }
 
     /// Zoom by `factor` (under 1 moves in) toward the focus.
@@ -1391,5 +1483,95 @@ mod tests {
             let hit = SurfaceHit::decode([index, 3 << 11, 2.5f32.to_bits(), 0]).expect("a figure texel is a hit");
             assert_eq!((hit.kind, hit.figure(), hit.depth), (3, Some(index as usize), 2.5));
         }
+    }
+
+    // --- APP-LOCKED-ORTHO: the locked view ---------------------------------------------
+
+    /// Ease `r` for `secs` seconds at 60 frames a second, on a ring 4096 wide.
+    fn run(r: &mut FreeRig, secs: f32) {
+        for _ in 0..(secs * 60.0).round() as usize {
+            r.advance(1.0 / 60.0, 4096);
+        }
+    }
+
+    #[test]
+    fn locking_goes_orthographic_from_the_nearest_side_at_the_elevation_keeping_the_picture() {
+        let mut r = rig();
+        r.orbit(100.0, 20.0);
+        run(&mut r, 2.0);
+        let tall = r.current.picture_height();
+        r.lock(26.5);
+        assert_eq!(r.lock.map(|l| (l.side, l.top)), Some((1, false)), "yaw 100 is nearest side 1");
+        assert_eq!(r.target.projection, Projection::Orthographic);
+        assert_eq!(r.current.projection, Projection::Orthographic, "the projection changes at once");
+        assert!((r.current.picture_height() - tall).abs() < 1e-3 * tall, "the picture's height is kept");
+        run(&mut r, 2.0);
+        assert!((r.current.yaw_deg - 90.0).abs() < 0.01 && (r.current.pitch_deg - 26.5).abs() < 0.01,
+            "it settles on the side at the elevation: {:?}", r.current);
+    }
+
+    #[test]
+    fn locked_orbit_does_nothing_and_a_side_snap_eases_the_short_way() {
+        let mut r = rig();
+        r.lock(30.0);
+        run(&mut r, 1.0);
+        let before = r.target;
+        r.orbit(45.0, 20.0);
+        assert_eq!(r.target, before, "orbit and tilt are ignored while locked");
+        r.turn_side(-1);
+        assert_eq!(r.target.yaw_deg, 270.0);
+        // Each frame moves the drawn camera part of the way, never past the goal, always
+        // through the quarter between 0 and 270 (the short way), never by 90 or 180.
+        let mut last = 0.0f32;
+        for _ in 0..90 {
+            r.advance(1.0 / 60.0, 4096);
+            let back = (360.0 - r.current.yaw_deg).rem_euclid(360.0);
+            assert!(back >= last - 1e-3 && back <= 90.0 + 1e-3, "short way, monotonic: {back} after {last}");
+            assert!(back - last < 45.0, "no frame jumps half the turn: {last} -> {back}");
+            last = back;
+        }
+        assert!((r.current.yaw_deg - 270.0).abs() < 0.01, "lands on the side");
+        r.turn_side(5);
+        assert_eq!(r.lock.map(|l| l.side), Some(0), "sides wrap round four");
+    }
+
+    #[test]
+    fn top_down_and_back_keep_the_side_and_unlocking_frees_the_camera() {
+        let mut r = rig();
+        r.lock(30.0);
+        r.turn_side(2);
+        r.set_top(true);
+        run(&mut r, 2.0);
+        assert!((r.current.pitch_deg - 90.0).abs() < 0.01 && (r.current.yaw_deg - 180.0).abs() < 0.01);
+        r.set_top(false);
+        run(&mut r, 2.0);
+        assert!((r.current.pitch_deg - 30.0).abs() < 0.01, "back at the elevation");
+        let tall = r.current.picture_height();
+        r.unlock(true);
+        assert!(r.lock.is_none() && matches!(r.current.projection, Projection::Perspective { .. }));
+        assert!((r.current.picture_height() - tall).abs() < 1e-3 * tall, "the picture's height is kept");
+        r.orbit(10.0, 5.0);
+        assert!((r.target.yaw_deg - 190.0).abs() < 1e-3 && (r.target.pitch_deg - 35.0).abs() < 1e-3, "free again");
+        // Free, the side keys do nothing.
+        let before = r.target;
+        r.turn_side(1);
+        r.set_top(true);
+        assert_eq!(r.target, before);
+    }
+
+    #[test]
+    fn a_locked_pan_moves_the_focus_across_the_side_looked_from() {
+        let mut r = rig();
+        r.lock(30.0);
+        r.turn_side(1);
+        let f = r.target.focus;
+        r.pan_views(1.0, 0.0);
+        let h = r.target.picture_height();
+        // Side 1 looks toward +x; its right is -z.
+        assert!((r.target.focus[2] - (f[2] - h)).abs() < 1e-3 && (r.target.focus[0] - f[0]).abs() < 1e-3,
+            "{:?} from {:?}", r.target.focus, f);
+        let z = r.target.zoom;
+        r.zoom_by(0.5);
+        assert!((r.target.zoom - z * 0.5).abs() < 1e-3, "the wheel's zoom works locked");
     }
 }
