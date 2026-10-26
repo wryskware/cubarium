@@ -7,7 +7,8 @@
 //! 2. **route preparation**: each colonist lineage's walking graph prepared once, against the
 //!    world the animals read this tick, as an immutable epoch (`crate::route`);
 //! 3. **the serial assignment pass** (`crate::assign`): idle colonists in id order take the
-//!    nearest reachable work, reserving as they go;
+//!    nearest reachable work, reserving as they go (after the beacons' step, `crate::beacons`,
+//!    which opens a beacon's next targets);
 //! 4. **the plans**: each colonist plans from the frozen view (the bodies as the act will start
 //!    from them, the plants as the boundary finds them, the colony's state and the route cache);
 //! 5. **one serial apply**, in `(colonist id, sequence)` order, in **one** animal-layer lane: held
@@ -348,7 +349,7 @@ impl ColonyParam<'_, '_> {
         self.routes.begin();
         let raw: Vec<(u64, Entity, Job, Carry, Wary, Practice)> = self.colonists.iter().map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice)).collect();
         pass.colonists = raw.len() as u32;
-        if raw.is_empty() && self.state.designations.list.is_empty() {
+        if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() {
             return;
         }
         let config = *fauna.core().config();
@@ -392,7 +393,9 @@ impl ColonyParam<'_, '_> {
             || jobs::eat::needs_work(&self.state)
             || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick)
             // STATIONS-A: a station may hand an idle colonist its post's work.
-            || !self.state.stations.0.is_empty();
+            || !self.state.stations.0.is_empty()
+            // BEACONS: a working beacon's scan may open orders this boundary.
+            || self.state.beacons.working();
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -411,10 +414,15 @@ impl ColonyParam<'_, '_> {
         let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon, day_s: wc.day.day_s() };
         // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
         // designations), then the assignment pass.
+        // BEACONS: each beacon's orders booked and, on its scan tick, its crew filled from the
+        // targets nearest its centre (`crate::beacons`), before anyone is assigned.
+        crate::beacons::upkeep(&cx, &mut self.state);
         let people = seats.iter().find_map(|s| s.body.founder);
         crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);
         lap.book(|t| &mut t.scavenge_ns);
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
+        // BEACONS (no stall): the orders a free colonist searched past this pass.
+        crate::beacons::after_pass(&mut self.state, assigned.free, &assigned.declined);
         lap.book(|t| &mut t.assign_ns);
         pass.assigned = assigned.jobs;
         // 4. Goals prepared, then the plans; then the travel watchdog on each.

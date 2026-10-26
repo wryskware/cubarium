@@ -120,11 +120,16 @@ struct Candidate {
 }
 
 /// What the pass did (the boundary's record).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Assigned {
     pub jobs: u32,
     pub idle: u32,
     pub searched: u32,
+    /// BEACONS: a free colonist (idle, awake, not fleeing, its needs met) searched for work.
+    pub free: bool,
+    /// BEACONS: the orders a searcher (a hungry one too) weighed and refused, or found closed to
+    /// it, this pass; rising id.
+    pub declined: Vec<u64>,
 }
 
 /// **The assignment pass** (module note): `seats` (id order) whose job is idle and who may work
@@ -136,7 +141,11 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     // STATIONS-A: the stations' needs, holders and open posts first, so a post goes to the
     // best-suited free colonist before any of them takes other work.
     crate::stations::upkeep(f, state, seats);
-    let out = pass(f, state, routes, seats, &mut why);
+    let mut out = pass(f, state, routes, seats, &mut why);
+    out.free = why.searched;
+    out.declined = why.refused.iter().chain(why.each.keys()).copied().collect();
+    out.declined.sort_unstable();
+    out.declined.dedup();
     why.write(f, state, seats);
     out
 }

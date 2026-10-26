@@ -86,6 +86,66 @@ pub enum ColonyEdit {
     Summon {},
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
+    /// **BEACONS: place a beacon** (`crate::beacons`): ongoing `kind` work round cell `at`
+    /// within `radius` horizontal cells (x wrapped, z on a torus), keeping `crew` of its orders
+    /// open or taken (none: `fauna.settlement.beacons.crew`), until `until` (none: until
+    /// removed), its orders at `priority` dots (normal when absent). A drone flies it out like a
+    /// painted order; `instant` (dev/test) opens it at once. Removed by `cancel` with its id.
+    Beacon {
+        kind: BrushKind,
+        at: [i64; 3],
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crew: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<crate::beacons::Until>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
+    },
+    /// BEACONS: set beacon `id`'s radius, crew, until (`"never"` clears it) or priority dots;
+    /// what is absent stays.
+    BeaconSet {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crew: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<UntilSet>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+    },
+    /// BEACONS: move beacon `id` to cell `at` (a drone flies it there; `instant` at once); its
+    /// open untaken orders close, taken ones run to their end.
+    BeaconMove {
+        id: u64,
+        at: [i64; 3],
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instant: bool,
+    },
+}
+
+/// **BEACONS: a beacon's until as `beacon_set` takes it**: a stop condition, or `"never"` to
+/// clear it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum UntilSet {
+    Never,
+    Stored { item: Item, items: f64 },
+    Done(u32),
+}
+
+impl UntilSet {
+    /// The beacon's until it sets (none for `never`).
+    pub fn until(self) -> Option<crate::beacons::Until> {
+        match self {
+            UntilSet::Never => None,
+            UntilSet::Stored { item, items } => Some(crate::beacons::Until::Stored { item, items }),
+            UntilSet::Done(n) => Some(crate::beacons::Until::Done(n)),
+        }
+    }
 }
 
 /// What a designate tool orders.
@@ -287,6 +347,9 @@ pub struct DesignationRow {
     pub interrupted: Option<InterruptRow>,
     /// ORDERS-SIM-A **refused**: who declined it, why, when; by colonist id.
     pub refused: Vec<RefusalRow>,
+    /// BEACONS: the beacon that opened it (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beacon: Option<u64>,
 }
 
 /// ORDERS-SIM-A: an order not yet delivered: `reason` is `en_route` (its drone flying, arriving
@@ -325,17 +388,23 @@ pub struct RefusalRow {
 
 /// ORDERS-SIM-A: designation `d`'s **not delivered** row at `tick`, when it is not.
 pub fn not_delivered(d: &crate::Designation, tick: u64) -> Option<NotDeliveredRow> {
-    match d.delivery {
+    not_delivered_of(d.delivery, d.delivery_from, d.since, tick)
+}
+
+/// The **not delivered** row at `tick` of a `delivery` launched from `from` at tick `since`
+/// (an order's, a beacon's), when it is not delivered.
+pub fn not_delivered_of(delivery: crate::Delivery, from: Option<[f64; 3]>, since: u64, tick: u64) -> Option<NotDeliveredRow> {
+    match delivery {
         crate::Delivery::Instant => None,
         crate::Delivery::Drone { eta } if tick >= eta => None,
         crate::Delivery::Drone { eta } => Some(NotDeliveredRow {
             reason: "en_route".into(),
-            from: d.delivery_from,
-            launched_tick: d.since,
+            from,
+            launched_tick: since,
             eta_tick: Some(eta),
             eta_s: Some((eta - tick) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ)),
         }),
-        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None, from: d.delivery_from, launched_tick: d.since }),
+        crate::Delivery::Failed(why) => Some(NotDeliveredRow { reason: why.name().into(), eta_tick: None, eta_s: None, from, launched_tick: since }),
     }
 }
 
@@ -440,6 +509,80 @@ pub struct ColonyReply {
     /// STATIONS-A: the stations (none: an older reply).
     #[serde(default)]
     pub stations: Vec<StationRow>,
+    /// BEACONS: the beacons (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beacons: Vec<BeaconRow>,
+}
+
+/// **BEACONS: one beacon in `query("colony")`** (`crate::beacons`): its terms, its state in the
+/// orders' vocabulary (`not_delivered`, `working`, `waiting` with `why` — `nothing_in_reach`,
+/// `crew_full`, `all_refused` — or `done`), its done count, its orders open and taken, and the
+/// ticks it was placed (or moved), arrived and finished (its until met).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BeaconRow {
+    pub id: u64,
+    /// `fell`, `gather` or `hunt`.
+    pub kind: String,
+    /// Its centre, metres, and its cell.
+    pub at: [f64; 3],
+    pub cell: [u32; 3],
+    pub radius: f64,
+    pub crew: u32,
+    pub until: Option<crate::beacons::Until>,
+    pub priority: u8,
+    pub state: String,
+    pub why: Option<String>,
+    /// Its drone en route (with its arrival) or failed.
+    pub not_delivered: Option<NotDeliveredRow>,
+    pub done: u32,
+    /// Its orders withdrawn for nobody taking them.
+    pub withdrawn: u32,
+    pub open: Vec<u64>,
+    pub taken: Vec<u64>,
+    pub placed_tick: u64,
+    pub arrived_tick: Option<u64>,
+    pub finished_tick: Option<u64>,
+}
+
+/// **BEACONS: the beacons' rows** from `state` at `tick`, with the voxel edge `voxel_m`.
+pub fn beacon_rows(state: &crate::ColonyState, tick: u64, voxel_m: f64) -> Vec<BeaconRow> {
+    state
+        .beacons
+        .0
+        .iter()
+        .map(|b| {
+            let (open, taken) = crate::beacons::orders_of(state, b);
+            let st = crate::beacons::state_of(state, b, tick);
+            BeaconRow {
+                id: b.id,
+                kind: match b.kind {
+                    BrushKind::Fell => "fell",
+                    BrushKind::Gather => "gather",
+                    BrushKind::Hunt => "hunt",
+                }
+                .into(),
+                at: b.centre(voxel_m),
+                cell: b.at,
+                radius: b.radius,
+                crew: b.crew,
+                until: b.until,
+                priority: b.priority,
+                state: st.name().into(),
+                why: match st {
+                    crate::beacons::BeaconState::Waiting(w) => Some(w.name().into()),
+                    _ => None,
+                },
+                not_delivered: not_delivered_of(b.delivery, b.delivery_from, b.since, tick),
+                done: b.done,
+                withdrawn: b.withdrawn,
+                open,
+                taken,
+                placed_tick: b.since,
+                arrived_tick: b.arrived,
+                finished_tick: b.finished,
+            }
+        })
+        .collect()
 }
 
 /// **STATIONS-A: the stations' rows** from `state`, with `colonists` standing, a world day of

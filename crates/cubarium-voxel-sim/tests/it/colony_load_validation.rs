@@ -116,6 +116,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         haul_blocked: Default::default(),
         shunned: Vec::new(),
         stations: Default::default(),
+        beacons: Default::default(),
     }
 }
 
