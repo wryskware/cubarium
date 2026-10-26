@@ -224,15 +224,10 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     var prevF = 0.0;         // B: the field at the last sample, and where
     var prevT = -1.0;
     let tauSkin = -log(max(1.0 - skinAlpha, 1e-3));
-    // CORE-3070 (2026-10-26): the step count and the view depth of the sample being shaded are
-    // kept in locals and stored in RC_WSTEPS and RC_DEPTH once, after the loop (the loop's
-    // haze reads the local; nothing else it calls reads them). See `rcFirst`.
-    var wsteps = 0u;
-    var viewDepth = RC_DEPTH;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || offZ(c.z)) { break; }
-        wsteps += 1u;
+        RC_WSTEPS += 1u;
         if (SKIP) {
             // Bricks with neither water nor terrain are skipped (terrain ends the walk).
             let b1 = rcB1(c);
@@ -281,7 +276,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
             let b = select(fieldTo, tOut, fall);
             let n = clamp(i32(ceil((b - a) * 4.0)), 1, 8);
             let ds = (b - a) / f32(n);
-            let hz = rcHazeAt(f32(c.z) + 0.5, viewDepth);
+            let hz = rcHaze(f32(c.z) + 0.5);
             let Ts = exp(-tauSkin * ds);
             for (var j = 0; j < n; j++) {
                 let tm = a + (f32(j) + 0.5) * ds;
@@ -310,7 +305,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                         else { en = vec3(0, 0, i32(sign(smoothN.z))); }
                         mode = WM_SMOOTH;
                     }
-                    viewDepth = tm * dot(d, cam.fwd.xyz);
+                    RC_DEPTH = tm * dot(d, cam.fwd.xyz);
                     let cb = mix(u.waterSurfaceC.rgb, u.waterDeepC.rgb, 1.0 - exp(-u.waterL.x * (thick + 0.5 * ds)));
                     thick += ds;
                     scatter += trans * (1.0 - Ts) * (1.0 - hz) * cb;
@@ -336,8 +331,8 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                 }
             }
             if (b > a) {
-                viewDepth = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
-                let hz = rcHazeAt(f32(c.z) + 0.5, viewDepth);
+                RC_DEPTH = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
+                let hz = rcHaze(f32(c.z) + 0.5);
                 if (res.t < 0.0) {
                     res.t = a;
                     ec = c;
@@ -380,8 +375,8 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
             }
             if (b > a) {
                 let film = rcThin(c).x;
-                viewDepth = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
-                let hz = rcHazeAt(f32(c.z) + 0.5, viewDepth);
+                RC_DEPTH = 0.5 * (a + b) * dot(d, cam.fwd.xyz);
+                let hz = rcHaze(f32(c.z) + 0.5);
                 var first = false;
                 if (res.t < 0.0) {
                     first = true;
@@ -447,8 +442,6 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
             cur.axis = 2; cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
         }
     }
-    RC_WSTEPS += wsteps;
-    RC_DEPTH = viewDepth;
     res.ec = ec;
     res.en = en;
     res.mode = mode;

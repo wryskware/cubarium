@@ -872,12 +872,13 @@ fn waterShade(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
         let i = wid.y * MW_TILE_ROW + wid.x;
         wgTileAt = select(0xFFFFFFFFu, mwTiles.tile[min(i, arrayLength(&mwTiles.tile) - 1u)], i < atomicLoad(&mwTiles.count));
     }
-    let tile = workgroupUniformLoad(&wgTileAt);
-    if (tile == 0xFFFFFFFFu) { return; }
-    // The shade of pixel `gid` (`li` its index in its tile's workgroup). CORE-3070
-    // (2026-10-26): in the entry's own body, no longer a called function (`mwShade`), as it
-    // stores RC_SEEN inside a loop (see `rcFirst`).
-    let gid = vec3((tile & 0xFFFFu) * 16u + lid.x, (tile >> 16u) * 8u + lid.y, 0u);
+    let t = workgroupUniformLoad(&wgTileAt);
+    if (t == 0xFFFFFFFFu) { return; }
+    mwShade(vec3((t & 0xFFFFu) * 16u + lid.x, (t >> 16u) * 8u + lid.y, 0u), li);
+}
+
+// The shade of pixel `gid` (`li` its index in its tile's workgroup).
+fn mwShade(gid: vec3<u32>, li: u32) {
     rcSetup();
     let size = rcSize();
     let inside = gid.x < size.x && gid.y < size.y;
