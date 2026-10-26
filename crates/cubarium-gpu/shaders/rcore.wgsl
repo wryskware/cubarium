@@ -284,7 +284,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             h.t = cur.t;
             h.v = v;
             h.found = true;
-            return h;
+            break;
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.axis = 0; cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -320,8 +320,8 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { return through; }
-        if (c.y < 0) { return 0.0; }
+        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
+        if (c.y < 0) { through = 0.0; break; }
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
@@ -339,12 +339,12 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v)) { return 0.0; }
+        if (solidV(v)) { through = 0.0; break; }
         let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { return 0.0; }
+        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
         if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
             through *= 1.0 - plantSize(c.x, c.y, c.z);
-            if (through <= 0.0) { return 0.0; }
+            if (through <= 0.0) { through = 0.0; break; }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -476,9 +476,10 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
     let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
     let rcp = rcRcp(d);
     var k = 1;
+    var res = 1;
     for (var i = 0; i < MAX_STEPS; i++) {
         let q = p + d * (0.25 * f32(k));
-        if (q.y >= f32(H) || (!WRAP_Z && (q.z < 0.0 || q.z >= f32(D)))) { return 0; }
+        if (q.y >= f32(H) || (!WRAP_Z && (q.z < 0.0 || q.z >= f32(D)))) { res = 0; break; }
         let c = vec3<i32>(floor(q));
         var B = 0;
         if (SKIP) {
@@ -490,10 +491,10 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
             k = max(k + 1, i32(ceil(out.t * 4.0)));
             continue;
         }
-        if (solidV(at(c.x, c.y, c.z))) { return select(1, 2, c.y >= TOP); }
+        if (solidV(at(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
         k++;
     }
-    return 1;
+    return res;
 }
 
 // What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
@@ -882,7 +883,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
             pr.v = h.v;
             pr.t = h.t;
             pr.f = f;
-            return pr;
+            break;
         }
         // A hole in the glyph: on from the next cell.
         let tm = rcBounds(o, d, rcp, st, h.c);

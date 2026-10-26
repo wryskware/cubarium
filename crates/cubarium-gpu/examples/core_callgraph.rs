@@ -2,7 +2,7 @@
 //! language features those functions use that the compiling entry points' functions do not.
 //! CPU only: each source specialised (`core_modules::entry_module`, nothing inlined) per entry.
 //!
-//!   cargo run -p cubarium-gpu --example core_callgraph -- [spec bits] [--features] [--stores]
+//!   cargo run -p cubarium-gpu --example core_callgraph -- [spec bits] [--features] [--stores] [--loop-returns]
 //!
 //! Prints, per entry, the reachable functions; then the crash-only set (reached by a crashing
 //! entry, by no compiling one, matched by name) with each function's features, and a
@@ -350,6 +350,7 @@ fn main() -> Result<()> {
     let bits = args.iter().find(|a| a.chars().all(|c| c == '0' || c == '1') && a.len() == 12).cloned().unwrap_or("111011000001".into());
     let json = args.iter().any(|a| a == "--json");
     let stores = args.iter().any(|a| a == "--stores");
+    let loop_returns = args.iter().any(|a| a == "--loop-returns");
     let mut spec = [false; 12];
     for (i, c) in bits.chars().enumerate() {
         spec[i] = c == '1';
@@ -395,6 +396,26 @@ fn main() -> Result<()> {
         println!("spec {bits}: private globals stored inside a loop");
         for (name, (globals, by)) in &sites {
             println!("  {name}: {} [{}]", globals.join(" "), by.join(", "));
+        }
+        return Ok(());
+    }
+    if loop_returns {
+        // Round 6: every reached function (and entry body) that returns from inside a loop,
+        // whether it returns a struct, and which entries reach it (crash or pass).
+        let mut sites: BTreeMap<String, (Feat, Vec<String>)> = BTreeMap::new();
+        for e in crash.iter().chain(&pass) {
+            let crashing = crash.iter().any(|c| c.label == e.label);
+            for (name, f) in e.reached.iter().map(|(n, f)| (n.clone(), f)).chain([(format!("{} (entry)", e.label), &e.body)]) {
+                if f.return_in_loop > 0 {
+                    let row = sites.entry(name).or_insert_with(|| (f.clone(), Vec::new()));
+                    row.1.push(format!("{}{}", if crashing { "CRASH " } else { "pass " }, e.label));
+                }
+            }
+        }
+        println!("spec {bits}: functions returning from inside a loop");
+        for (name, (f, by)) in &sites {
+            let ret = f.ret.clone().unwrap_or_else(|| "scalar/vector/none".into());
+            println!("  {name}: return-in-loop {}, returns {ret} [{}]", f.return_in_loop, by.join(", "));
         }
         return Ok(());
     }

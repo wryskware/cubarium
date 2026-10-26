@@ -565,13 +565,14 @@ fn cellEntry(x: i32, y: i32, z: i32) -> i32 {
     if (cap == 0u) { return -1; }
     let key = u32((wrapZ(z) * H + y) * W + wrapX(x)) + 1u;
     var h = ((key * 0x9E3779B1u) >> u32(32 - min(i32(firstTrailingBit(cap)), 31))) & (cap - 1u);
+    var res = -1;
     for (var i = 0; i < 32; i++) {
         let c = emitCells[u.view.z + i32(h)];
-        if (c.x == key) { return u.view.z + i32(h); }
-        if (c.x == 0u) { return -1; }
+        if (c.x == key) { res = u.view.z + i32(h); break; }
+        if (c.x == 0u) { break; }
         h = (h + 1u) & (cap - 1u);
     }
-    return -1;
+    return res;
 }
 
 // GLOW-EASE: the colour and on share the host gave voxel (x, y, z)'s emitting texels this

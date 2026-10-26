@@ -592,12 +592,13 @@ fn mwFloorCode(p: vec2<i32>, isize: vec2<i32>, s: i32) -> u32 {
     if ((v.w & 1u) == 0u) { return MW_FLOOR_SKY; }
     let want = mwFloorKey(v);
     if (mwKeyIs(msKeys[p.y * isize.x + p.x], want)) { return 4u; }
+    var res = MW_FLOOR_NONE;
     for (var i = 0; i < 9; i++) {
         if (i == 4) { continue; }
         let q = clamp(p + vec2(i % 3 - 1, i / 3 - 1), vec2(0), isize - 1);
-        if (mwKeyIs(msKeys[q.y * isize.x + q.x], want)) { return u32(i); }
+        if (mwKeyIs(msKeys[q.y * isize.x + q.x], want)) { res = u32(i); break; }
     }
-    return MW_FLOOR_NONE;
+    return res;
 }
 
 // The most common terrain texel among pixel `p`'s `n` samples, as the extra pass picks the one
@@ -731,19 +732,24 @@ fn tbAsk(base: u32, key: vec2<u32>, who: u32) -> u32 {
     let h2 = tbHash(key, 0x165667B1u);
     var i = h % MW_TABLE;
     var tries = 0u;
+    var full = false;
     loop {
-        if (tries >= 2u * MW_TABLE) { return MW_TABLE; }
+        if (tries >= 2u * MW_TABLE) { full = true; break; }
         tries++;
         let r = atomicCompareExchangeWeak(&tbTag[base + i], 0u, h);
         if (r.exchanged || r.old_value == h) { break; }
         // A weak exchange may fail with the entry still empty: try it again.
         if (r.old_value != 0u) { i = (i + 1u) % MW_TABLE; }
     }
-    let e = base + i;
-    atomicMax(&tbOwner[e], ~who);
-    atomicMax(&tbLo[e], ~h2);
-    atomicMax(&tbHi[e], h2);
-    return i;
+    var res = MW_TABLE;
+    if (!full) {
+        let e = base + i;
+        atomicMax(&tbOwner[e], ~who);
+        atomicMax(&tbLo[e], ~h2);
+        atomicMax(&tbHi[e], h2);
+        res = i;
+    }
+    return res;
 }
 
 // After the asks: whether entry `i` of table `base` holds one key alone, and its owner.

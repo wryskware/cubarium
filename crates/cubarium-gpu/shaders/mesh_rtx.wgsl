@@ -77,8 +77,8 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
     var through = 1.0;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { return through; }
-        if (c.y < 0) { return 0.0; }
+        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
+        if (c.y < 0) { through = 0.0; break; }
         let b1 = rcB1(c);
         if (any(b1 != known)) {
             if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SUN) == 0u) {
@@ -95,10 +95,10 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
         }
         let v = at(c.x, c.y, c.z);
         let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { return 0.0; }
+        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
         if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
             through *= 1.0 - plantSize(c.x, c.y, c.z);
-            if (through <= 0.0) { return 0.0; }
+            if (through <= 0.0) { through = 0.0; break; }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -149,7 +149,7 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
         if (!mrStopClass(v)) { break; }
         if (mrStops(v, c)) {
             through *= mrLets(v, c);
-            if (through <= 0.0) { return 0.0; }
+            if (through <= 0.0) { through = 0.0; break; }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             t = tMax.x; c.x += st.x; tMax.x += tDelta.x;

@@ -758,12 +758,13 @@ fn surfaceNear(x: i32, y: i32, z: i32) -> f32 {
     if (ga > 0) { return f32(y + 1) + freeOfQ(ga); }
     let g = freeQ(x, y, z);
     if (g > 0) { return f32(y) + freeOfQ(g); }
+    var res = f32(max(y - 2, 0));
     for (var yy = y - 1; yy >= max(y - 2, 0); yy--) {
-        if (solidAt(x, yy, z)) { return f32(yy + 1); }
+        if (solidAt(x, yy, z)) { res = f32(yy + 1); break; }
         let gg = freeQ(x, yy, z);
-        if (gg > 0) { return f32(yy) + freeOfQ(gg); }
+        if (gg > 0) { res = f32(yy) + freeOfQ(gg); break; }
     }
-    return f32(max(y - 2, 0));
+    return res;
 }
 
 // The surface's slope along one axis from its two neighbours: central where both are

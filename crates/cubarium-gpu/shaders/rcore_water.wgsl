@@ -601,13 +601,14 @@ fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, mirror: bool, base: RcTerms
 // wet open cell of y - 1 ..= y + 1 there, its top at its fill; `own` where none is.
 fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
     if (offZ(z)) { return own; }
+    var res = own;
     for (var k = 1; k >= -1; k--) {
         let yy = y + k;
         if (yy < 0 || yy >= TOP) { continue; }
         let v = at(x, yy, z);
-        if (!solidV(v) && v.g != 0u) { return f32(yy) + f32(fillPxQ(i32(v.g))) / f32(S); }
+        if (!solidV(v) && v.g != 0u) { res = f32(yy) + f32(fillPxQ(i32(v.g))) / f32(S); break; }
     }
-    return own;
+    return res;
 }
 
 // RC-STREAM B: the smooth entry's terms. The ladder's light at the entry with the sun on the
