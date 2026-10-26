@@ -5,6 +5,7 @@
 [ext_resource type="Material" path="res://ui/neon/neon_scrim.tres" id="3_scrim"]
 [ext_resource type="Script" path="res://ui/neon/neon_dot_progress.gd" id="4_progress"]
 [ext_resource type="Script" path="res://ui/loading_screen.gd" id="5_screen"]
+[ext_resource type="FontVariation" path="res://ui/neon/fonts/text.tres" id="6_digits"]
 
 [node name="LoadingScreen" type="Control"]
 layout_mode = 3
@@ -80,6 +81,7 @@ layout_mode = 2
 mouse_filter = 2
 script = ExtResource("4_progress")
 show_percent = true
+font = ExtResource("6_digits")
 indeterminate = true
 
 [node name="Part" type="Label" parent="Center/Panel/Margin/Stack"]

@@ -252,11 +252,19 @@ func run() -> void:
 	check(cfg.load(main.settings_path) == OK and cfg.get_value("load_s", "64x32x16", {}) is Dictionary,
 		"shell.cfg has a [load_s] entry for the size")
 
+	# A loaded world whose home is not on disk yet asks for its own autosave ("attach"); the
+	# shell is busy until it lands, so let it land before the next load.
+	check(fake.held_save, "the loaded world asks for its own autosave")
+	fake.release_save()
+	await frames(2)
+	check(main.busy() == "", "its autosave landed: the shell is free (%s)" % main.busy())
+
 	# --- Stored times set the next load's shares. -------------------------------------------
 	main.record_load_s("64x32x16", {"read": 1.0, "rebuild": 1.0, "view": 98.0})
 	fake.live = false  # no running world: no save first
 	main.load_slot("World 2")
 	await frames(2)
+	check(not fake.held_load.is_empty(), "with no running world, the load goes straight to the session")
 	check(main.load_bar.parts == ["read", "rebuild", "view"], "with no running world, three parts: %s" % [main.load_bar.parts])
 	check(absf(main.load_bar.shares["view"] - 0.98) < 1e-6 and absf(main.load_bar.shares["read"] - 0.01) < 1e-6,
 		"stored times set the shares: %s" % [main.load_bar.shares])
@@ -265,12 +273,18 @@ func run() -> void:
 	view.frame_generation += 1
 	await frames(2)
 	check(not main.loading.visible, "the second load clears")
+	# World 2's autosave dir now exists, so no attach save; release one if the shell asked.
+	if fake.held_save:
+		fake.release_save()
+		await frames(2)
 
 	# A size with no history: the defaults.
 	trace.clear()
+	fake.live = false  # again no running world (finish_load made one): three parts
 	main.load_slot("World 3")
 	await frames(2)
 	var dsum3: float = d["read"] + d["rebuild"] + d["view"]
+	check(not fake.held_load.is_empty(), "the third load goes to the session")
 	check(absf(main.load_bar.shares["view"] - d["view"] / dsum3) < 1e-6, "another size's load uses the defaults: %s" % [main.load_bar.shares])
 	fake.finish_load(0.1, 0.1, [96, 48, 16])
 	await frames(2)

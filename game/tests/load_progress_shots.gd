@@ -5,7 +5,9 @@ extends SceneTree
 ##   LIBGL_ALWAYS_SOFTWARE=1 scripts/hidden.sh godot --path game --display-driver x11 \
 ##       --rendering-method gl_compatibility --resolution 1920x1080 \
 ##       --script res://tests/load_progress_shots.gd -- --out DIR
-## Writes DIR/load-save.png, load-read.png, load-rebuild.png, load-view.png; then
+## Writes DIR/load-save.png, load-read.png, load-rebuild.png, load-view.png, and
+## load-digits.png (the read's screen with "0123456789%" drawn under the bar in the bar's own
+## percentage font, size and colour, so every digit the label can show is seen); then
 ## `python3 game/tests/load_progress_sheet.py DIR` makes DIR/load-progress-sheet.png.
 
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
@@ -51,8 +53,37 @@ func run() -> void:
 		await shot("load-" + p[0])
 		c.queue_free()
 		await frames(2)
+	await digits_shot()
 	print("LOAD PROGRESS SHOTS done: ", out)
 	quit(0)
+
+
+## Every character the percentage label can draw, in its font, size and colour.
+func digits_shot() -> void:
+	var c := Control.new()
+	root.add_child(c)
+	var screen = LoadingScreen.instantiate()
+	c.add_child(screen)
+	await frames(2)
+	WindowFit.apply(c, Vector2(root.size))
+	screen.open("Opening \"World 2\"…", true)
+	screen.show_progress(0.22, "Reading the save…")
+	screen.shown = 0.22
+	screen.progress.value = 0.22
+	var bar = screen.progress
+	var l := Label.new()
+	l.text = "0123456789%"
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	l.add_theme_font_override("font", bar.font)
+	l.add_theme_font_size_override("font_size", bar.font_size)
+	l.add_theme_color_override("font_color", bar.percent_color)
+	bar.get_parent().add_child(l)
+	bar.get_parent().move_child(l, bar.get_index() + 1)
+	await frames(4)
+	print("DIGITS font ", bar.font.resource_path, " size ", bar.font_size)
+	await shot("load-digits")
+	c.queue_free()
+	await frames(2)
 
 
 func shot(name: String) -> void:
