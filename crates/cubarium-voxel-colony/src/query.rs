@@ -82,8 +82,13 @@ pub enum ColonyEdit {
     },
     /// SUMMON-READY: land the landing party (`fauna.settlement.landing.party`), with its store
     /// and provisions, at the site the readiness check (`crate::readiness`) judged best;
-    /// refused, with the check's words, while the world is not ready.
-    Summon {},
+    /// refused, with the check's words, while the world is not ready. `ages` (SUMMON-AGES):
+    /// the party's ages, `"young"` (young adults, every one a full life) or `"mixed"` (a
+    /// steady population's ages); absent: young.
+    Summon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ages: Option<cubarium_voxel_fauna::ArrivalAge>,
+    },
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
     /// **BEACONS: place a beacon** (`crate::beacons`): ongoing `kind` work round cell `at`

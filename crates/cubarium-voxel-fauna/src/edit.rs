@@ -95,6 +95,28 @@ pub enum Group {
     Join(u64),
 }
 
+/// **How old a placed adult arrives** (SUMMON-AGES, Wrysk 2026-10-25: "on an easy start
+/// theyre all young adults, but on a different start youd have a mix for some more
+/// challenge"). Only a grown body (at least its lineage's `birth_body`) reads it: a
+/// youngster or an egg already draws a newborn's whole life.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivalAge {
+    /// A steady population's age ([`crate::draw_lifespan_ticks`] arriving): some arrive old,
+    /// a few die of old age early. Every placement's age unless told otherwise.
+    #[default]
+    Mixed,
+    /// At the start of its adult life ([`crate::draw_young_lifespan_ticks`]): a newborn's
+    /// whole lifespan, already `life.arriving_age_min` medians of it lived.
+    Young,
+}
+
+impl ArrivalAge {
+    pub fn is_mixed(&self) -> bool {
+        *self == ArrivalAge::Mixed
+    }
+}
+
 /// How a placed body arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodySpec {
@@ -109,11 +131,14 @@ pub struct BodySpec {
     pub stomach: Option<f64>,
     pub group: Group,
     pub heading_rad: f64,
+    /// A grown body's age on arrival ([`ArrivalAge`]); a youngster or an egg ignores it.
+    #[serde(default, skip_serializing_if = "ArrivalAge::is_mixed")]
+    pub age: ArrivalAge,
 }
 
 impl Default for BodySpec {
     fn default() -> BodySpec {
-        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0 }
+        BodySpec { stage: BodyStage::Adult, fullness: None, stomach: None, group: Group::Auto, heading_rad: 0.0, age: ArrivalAge::Mixed }
     }
 }
 
@@ -448,8 +473,16 @@ impl crate::live::Cx<'_> {
         let id = self.ledger.births - 1;
         self.set_arrival_stomach(id, spec.stomach.or(full).unwrap_or(self.config.founding.arrival_stomach));
         let host_pose = host.and_then(|h| self.index_of(h)).map(|i| (self.animals[i].site, self.animals[i].pose));
+        // SUMMON-AGES: a young adult's life replaces the arrival's steady-population draw
+        // (the same grown-body rule the arrival uses: a youngster keeps its newborn's life).
+        let young = (spec.age == ArrivalAge::Young && body >= phys.core.birth_body).then(|| {
+            crate::draw_young_lifespan_ticks(&self.config.life, phys.core.lifespan_median_s, id, crate::lifespan_salt(stance.site, self.tick))
+        });
         let i = self.index_of(id).expect("just placed");
         let a = &mut self.animals[i];
+        if let Some(lifespan) = young {
+            a.lifespan_ticks = lifespan;
+        }
         a.pose = stance.pose;
         a.mobility.mode = stance.mode;
         a.mobility.perch = stance.perch;
@@ -516,7 +549,7 @@ impl crate::live::Cx<'_> {
             Some(p) => Group::Join(p.pack),
             None => Group::Auto,
         };
-        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad };
+        let spec = BodySpec { stage: BodyStage::Juvenile, fullness, stomach: None, group, heading_rad: m.pose.heading_rad, age: ArrivalAge::Mixed };
         let Placed::Body { id, .. } = self.place_body(world, flora, founder, spot, spec)? else {
             unreachable!("a juvenile is a body");
         };

@@ -254,3 +254,29 @@ fn a_newborn_gets_its_own_lifespan() {
         "each drew its own"
     );
 }
+
+/// SUMMON-AGES: a young adult's remaining life is the newborn draw of the same `(id, salt)`
+/// less its age at maturity (`arriving_age_min` medians), within a tick of rounding; never
+/// under `lifespan_draw_min − arriving_age_min` medians (nor one tick); deterministic.
+#[test]
+fn a_young_adult_lives_a_newborns_draw_less_its_age_at_maturity() {
+    use cubarium_voxel_fauna::draw_young_lifespan_ticks;
+    let life = LifeConfig { lifespan_draw_min: 0.5, lifespan_draw_max: 1.5, arriving_age_min: 0.1, ..LifeConfig::default() };
+    let median_s = 3600.0;
+    let tick_s = 1.0 / f64::from(cubarium_voxel::TICK_HZ);
+    let floor = ((life.lifespan_draw_min - life.arriving_age_min) * median_s / tick_s).floor() as u64;
+    let roof = ((life.lifespan_draw_max - life.arriving_age_min) * median_s / tick_s).ceil() as u64;
+    let m_ticks = life.arriving_age_min * median_s / tick_s;
+    for id in 0..400u64 {
+        let salt = id.wrapping_mul(7919) ^ 0xABCD;
+        let young = draw_young_lifespan_ticks(&life, median_s, id, salt);
+        assert_eq!(young, draw_young_lifespan_ticks(&life, median_s, id, salt), "deterministic");
+        assert!((floor..=roof).contains(&young), "id {id}: {young} outside {floor}..={roof}");
+        let newborn = draw_lifespan_ticks(&life, median_s, id, salt, false) as f64;
+        assert!((young as f64 - (newborn - m_ticks)).abs() <= 1.0, "id {id}: young {young}, newborn {newborn}");
+    }
+    // Its age at maturity past the shortest newborn life: one tick, never zero.
+    let old = LifeConfig { arriving_age_min: 5.0, ..life };
+    assert_eq!(draw_young_lifespan_ticks(&old, median_s, 3, 4), 1);
+    assert_eq!(draw_young_lifespan_ticks(&life, 0.0, 3, 4), 0, "no median, no lifespan");
+}

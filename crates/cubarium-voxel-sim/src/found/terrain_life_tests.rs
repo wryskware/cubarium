@@ -38,7 +38,7 @@ fn a_raised_column_hits_its_plant_and_not_the_plant_under_a_raised_overhang() {
         e.place_plant(Species::Bloomcrown, At::Column { x: 30, z: 6 }, PlantStage::Mature).unwrap();
         e.place_plant(Species::Bloomcrown, At::Face { x: 11, y: 2, z: 11 }, PlantStage::Seedling).unwrap();
         e.place_plant(Species::Bloomcrown, At::Column { x: 40, z: 18 }, PlantStage::Mature).unwrap();
-        let adult = BodySpec { stage: BodyStage::Adult, fullness: Some(0.8), stomach: None, group: Group::Auto, heading_rad: 0.0 };
+        let adult = BodySpec { stage: BodyStage::Adult, fullness: Some(0.8), stomach: None, group: Group::Auto, heading_rad: 0.0, ..BodySpec::default() };
         e.place_animal(Founder::Browser, At::Column { x: 20, z: 18 }, adult).unwrap();
     }
     let stands: Vec<(u64, Site)> = flora.view().stands.iter().map(|s| (s.id, s.site)).collect();

@@ -2783,8 +2783,11 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         // provisions (`Sim::land`). Dev: kept for tests and the dev menu.
         ColonyEdit::Spawn { at, n } => sim.land(at, n).map(|(first, count)| (first, count, Vec::new())),
         // SUMMON-READY: the landing party at the site the readiness check judged, refused with
-        // the check's words while the world is not ready (`Sim::summon`).
-        ColonyEdit::Summon {} => sim.summon().map(|(_, first, count)| (first, count, Vec::new())),
+        // the check's words while the world is not ready (`Sim::summon`). SUMMON-AGES: the
+        // party's ages, young adults unless told otherwise.
+        ColonyEdit::Summon { ages } => sim
+            .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
+            .map(|(_, first, count)| (first, count, Vec::new())),
         ColonyEdit::Blueprint { kind, at, face, wall } => {
             colony_face(face)?;
             let c = sim.world().config();
