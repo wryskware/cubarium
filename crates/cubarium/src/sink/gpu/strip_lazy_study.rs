@@ -40,7 +40,8 @@ fn strip_lazy_capture_study() -> Result<()> {
     })?;
     // Compile before staging so both arms begin with the same free-camera pipeline state.
     warm::compile_now(&host.shared.cfg, size)?;
-    let (mut sink, proj) = host.shared.open(saved.world.config(), None)?;
+    let ticket = host.shared.warm_progress.begin();
+    let (mut sink, proj) = host.shared.open(saved.world.config(), None, ticket)?;
     let deadline = Instant::now() + Duration::from_secs(240);
     while !(sink.stage_world(&saved.world, &saved.flora, &saved.fauna) && !sink.light_pending()) {
         assert!(Instant::now() < deadline, "world never staged");
@@ -50,7 +51,7 @@ fn strip_lazy_capture_study() -> Result<()> {
     // Not ready for the presenter: the study records the frames under the same sink lock,
     // with an exact camera/clock rather than wall-time camera easing. install owns the real
     // hosted strip readback in the baseline and on rings.
-    host.shared.install(sink, proj, false)?;
+    host.shared.install(sink, proj, false, ticket)?;
     {
         let mut guard = host.shared.sink.lock().unwrap();
         let st = guard.as_mut().unwrap();

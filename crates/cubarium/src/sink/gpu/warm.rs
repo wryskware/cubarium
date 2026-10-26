@@ -341,6 +341,16 @@ pub fn wait(key: &str, want: Pipelines, give_up: impl Fn() -> bool) -> Duration 
     wait_in(&WARM, key, want, give_up)
 }
 fn wait_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool) -> Duration {
+    wait_observed_in(warm, key, want, give_up, |_, _| {})
+}
+
+/// Report completed warm-up tiers to a worker waiting for its renderer.
+/// The observer must not block or take renderer locks.
+pub(crate) fn wait_observed(key: &str, want: Pipelines, give_up: impl Fn() -> bool, observed: impl FnMut(bool, bool)) -> Duration {
+    wait_observed_in(&WARM, key, want, give_up, observed)
+}
+
+fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool, mut observed: impl FnMut(bool, bool)) -> Duration {
     let started = Instant::now();
     let mut s = warm.state.lock().unwrap_or_else(|e| e.into_inner());
     if s.key.as_deref() != Some(key) {
@@ -350,6 +360,7 @@ fn wait_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool) 
         Pipelines::Still => s.still == Phase::Running,
         Pipelines::All => s.all == Phase::Running,
     };
+    observed(s.still == Phase::Done, s.all == Phase::Done);
     if !pending(&s) {
         return Duration::ZERO;
     }
@@ -357,6 +368,7 @@ fn wait_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool) 
     timing(format_args!("waiting for the warm-up's {want:?} pipelines ({:.0} ms into it)", since.as_secs_f64() * 1e3));
     while pending(&s) && !give_up() {
         s = warm.moved.wait_timeout(s, WAIT_SLICE).unwrap_or_else(|e| e.into_inner()).0;
+        observed(s.still == Phase::Done, s.all == Phase::Done);
     }
     let waited = started.elapsed();
     timing(format_args!("waited {:.0} ms for the warm-up's {want:?} pipelines", waited.as_secs_f64() * 1e3));

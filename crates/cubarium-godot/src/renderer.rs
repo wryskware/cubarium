@@ -133,6 +133,18 @@ impl WorldRenderer {
         }
     }
 
+    /// Progress toward the current world's first frame; safe to poll every frame.
+    #[func]
+    fn warm_progress(&self) -> VarDictionary {
+        let p = self.hosted.as_ref().map(|h| h.warm_progress()).unwrap_or_default();
+        let mut d = VarDictionary::new();
+        d.set("done", i64::from(p.done));
+        d.set("total", i64::from(p.total));
+        d.set("phase", &GString::from(p.phase).to_variant());
+        d.set("ready", p.ready);
+        d
+    }
+
     /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): let the free camera trace its sun in
     /// hardware where the GPU has ray queries (`true`, the app's default setting) or keep it
     /// marched (`false`); the picture is the same. Process-wide: the device the first renderer
