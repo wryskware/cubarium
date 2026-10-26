@@ -212,9 +212,8 @@ fn with_nowhere_to_go_it_goes_where_it_stands() {
     closes(&sim, "after going where it stood");
 }
 
-/// **At least once a game day**: with a threshold it never reaches, holding anything for
-/// `max_hold_days` days makes it go. It went no sooner than that hold, and within the hold plus
-/// the time going takes.
+/// **At least once a game day**: with a threshold it never reaches, it goes by the
+/// `max_hold_days` game-day deadline. Its daily stages allow time to arrive and use the latrine.
 #[test]
 fn holding_anything_for_a_day_it_goes_however_little_it_holds() {
     let day_s = 30.0;
@@ -233,10 +232,8 @@ fn holding_anything_for_a_day_it_goes_however_little_it_holds() {
     let first = first.expect("fixture: its bowel began to hold");
     let went = until_it_goes(&mut sim, me, 4000);
     let day = (day_s * 20.0) as u64;
-    assert!(went.tick >= first + day, "went at {} after first holding at {first}: before a day ({day} ticks)", went.tick);
-    // Due at a day; the walk (2 columns), `use_s` and the receipt are the rest.
-    let slack = ((USE_S + 30.0) * 20.0) as u64;
-    assert!(went.tick <= first + day + slack, "went at {}, more than {slack} ticks past the day from {first}", went.tick);
+    // The daily stages run before the deadline; allow one game tick for the receipt.
+    assert!(went.tick <= first + day + 1, "went at {}, past the daily deadline from {first}", went.tick);
     let threshold = sim.fauna().config().founder(Founder::Colonist).bowel.threshold(&body(&sim, me));
     assert!(went.held.organic < threshold, "it held less than its threshold");
     assert_eq!(went.how, ReliefKind::Latrine);
@@ -367,4 +364,49 @@ fn a_save_from_before_the_bowel_loads_with_empty_bowels() {
     assert_eq!(b.bowel, cubarium_voxel_flora::Taken::default(), "an older save's bowel is empty");
     assert_eq!(colony::urge(&back, me), Some(Urge::default()));
     assert!(back.config().founder(Founder::Colonist).bowel.holds, "the colonist's lineage holds its waste on today's table");
+}
+
+/// A short game day cannot be extended by the time spent using a latrine.
+#[test]
+fn daily_deadline_interrupts_latrine_use() {
+    let day_s = USE_S / 2.0;
+    let mut sim = sim_with(&Setup { day_s, threshold_body: 1e3, ..Setup::default() });
+    let me = colonist(&mut sim, 8, 1.0);
+    colony::place_building(sim.fauna_mut(), BuildingKind::Latrine, [8, TOP, Z], Vec::new(), 0.0).unwrap();
+    for _ in 0..40 {
+        sim.step();
+        if body(&sim, me).bowel.organic > 0.0 {
+            let first = sim.world().tick();
+            let went = until_it_goes(&mut sim, me, 20);
+            assert!(went.tick <= first + (day_s * 20.0) as u64 + 1);
+            assert_eq!(went.how, ReliefKind::Accident);
+            return;
+        }
+    }
+    panic!("fixture: no held waste");
+}
+
+/// Daily due is counted backward from the deadline, including a clamped start.
+#[test]
+fn daily_due_backs_up_from_the_deadline() {
+    let mut sim = sim_with(&Setup { threshold_body: 1e3, ..Setup::default() });
+    let me = colonist(&mut sim, 8, 0.0);
+    let mut a = body(&sim, me);
+    a.bowel.mineral = 0.01;
+    a.bowel_since = 1000;
+    let mut config = *sim.fauna().config();
+    config.settlement.latrine.urgent_after_s = 2.0; // game seconds
+    config.settlement.latrine.hold_s = 3.0; // game seconds
+    let day_s = 10.0; // game seconds
+    let due = SettlementConfig::ticks(day_s - 2.0 - 3.0, cubarium_voxel_fauna::TICK_HZ);
+    for elapsed in [0, due - 1, due, due + 1] {
+        a.age_ticks = a.bowel_since + elapsed;
+        let u = colony::needs::urge(&a, &config, day_s, 2000 + elapsed, false, Urge::default());
+        assert_eq!(u.due_since.is_some(), elapsed >= due);
+    }
+    config.settlement.latrine.urgent_after_s = day_s * 2.0;
+    a.age_ticks = a.bowel_since;
+    assert!(colony::needs::urge(&a, &config, day_s, 2000, false, Urge::default()).due_since.is_some());
+    a.bowel = Default::default();
+    assert!(colony::needs::urge(&a, &config, day_s, 2000, false, Urge::default()).due_since.is_none());
 }

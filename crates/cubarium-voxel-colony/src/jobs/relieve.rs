@@ -5,15 +5,16 @@
 //! A colonist's body holds its waste in its bowel (`cubarium_voxel_fauna::bowel`); the colony
 //! reads the urge each boundary ([`crate::needs::urge`], [`crate::Urge`]) and answers it here,
 //! a body need like hunger and tiredness:
-//! - **due** (its bowel at its own threshold, or anything held for `latrine.max_hold_days`): an
-//!   idle colonist takes the job between jobs ([`need`], from the assignment pass), and a gather
+//! - **due** (its bowel at its own threshold, or the daily deadline minus urgency and hold
+//!   intervals): an idle colonist takes the job between jobs ([`need`], from the assignment pass), and a gather
 //!   lets its order go between loads;
 //! - **urgent** (`latrine.urgent_after_s` after it became due): it drops its work to go
 //!   ([`interrupts`], an `Interrupt::Relieved` on the order), as a body's flight does. A post's
 //!   holder keeps its post meanwhile (a short errand, not a meal or a sleep);
 //! - **an accident**: urgent and still not there `latrine.hold_s` later, it goes where it
 //!   stands; and a bowel past its capacity voids where the body stands whatever the colony says
-//!   (the animal layer's own rule; the colony sees it as an accident).
+//!   (the animal layer's own rule; the colony sees it as an accident). The daily path instead
+//!   becomes urgent `hold_s` before its deadline and voids at the deadline, whatever its job.
 //!
 //! **Where it goes**, in order ([`need`]): the nearest latrine it can reach with room
 //! (`latrine.users` at once); else **off away from camp**: the nearest dry ground on its route
@@ -47,9 +48,29 @@ pub fn due(u: &Urge) -> bool {
     u.due_since.is_some()
 }
 
-/// Whether it is urgent: due for `latrine.urgent_after_s`.
-pub(crate) fn urgent(f: &Ctx<'_>, u: &Urge) -> bool {
+/// Whether either the threshold grace or the daily urgency stage has elapsed.
+pub(crate) fn urgent(f: &Ctx<'_>, u: &Urge, body: &Animal) -> bool {
     u.due_since.is_some_and(|d| f.tick.saturating_sub(d) >= SettlementConfig::ticks(f.knobs.latrine.urgent_after_s, TICK_HZ))
+        || (u.held && crate::needs::daily_stage(body, f.knobs, f.day_s, SettlementConfig::ticks(f.knobs.latrine.hold_s, TICK_HZ)))
+}
+
+/// The daily deadline applies during every job, including work, sleep and flight.
+pub(crate) fn daily_accident(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) -> bool {
+    if !body.founder.is_some_and(|founder| f.config.founder(founder).bowel.holds)
+        || !crate::needs::daily_stage(body, f.knobs, f.day_s, 0)
+    {
+        return false;
+    }
+    if let Some(op) = me.job.op {
+        out.push(Out::Cancel(op));
+        out.push(Out::Consume(op));
+    }
+    out.push(Out::Interrupted(crate::designate::Interrupt::Relieved));
+    out.push(Out::Done);
+    out.push(Out::BeginAccident);
+    out.push(Out::Hold(Actions::REST));
+    out.push(Out::Request(request(Some(Dest::InPlace { accident: true }))));
+    true
 }
 
 /// Whether an urgent colonist has run out of time to reach its place (`hold_s` more).
@@ -75,7 +96,7 @@ fn face_point(c: Cell, voxel_m: f64) -> [f64; 3] {
 
 /// An away spot's goal.
 fn away_goal(f: &Ctx<'_>, c: Cell) -> Goal {
-    Goal { key: GoalKey::Site(Site { x: c[0], y: c[1], z: c[2] }), at: face_point(c, f.voxel_m), reach_m: f.knobs.reach_m }
+    Goal { key: GoalKey::Site(Site { x: c[0], y: c[1], z: c[2] }), at: face_point(c, f.voxel_m), reach_m: 0.0 }
 }
 
 /// Colonists other than `but` whose job is going at latrine `b`.
@@ -231,7 +252,19 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                     return;
                 }
             };
-            match crate::jobs::arrive(f, body, &goal, f.knobs.reach_m, crate::jobs::Spot::Point(goal.at)) {
+            let travel = match job.dest {
+                Some(Dest::Away(c)) => {
+                    // Job reach can stop inside camp clearance. An away visit must stand on
+                    // the selected face, since void_bowel deposits at the body's own face.
+                    if [body.site.x, body.site.y, body.site.z] == c {
+                        Travel::Arrived
+                    } else {
+                        f.travel(body, &goal, 0.0)
+                    }
+                }
+                _ => crate::jobs::arrive(f, body, &goal, f.knobs.reach_m, crate::jobs::Spot::Point(goal.at)),
+            };
+            match travel {
                 Travel::Arrived => {
                     out.push(Out::Hold(Actions::REST));
                     out.push(Out::Job(Job { progress: 0.0, ..job.at(Phase::Work, f.tick) }));
@@ -249,6 +282,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         }
         Phase::Work => {
             out.push(Out::Hold(Actions::REST));
+            if let Some(Dest::Away(c)) = job.dest
+                && [body.site.x, body.site.y, body.site.z] != c
+            {
+                // A displaced or resumed visit must return to its cleared face before going.
+                out.push(Out::Job(Job { progress: 0.0, ..job.at(Phase::Travel, f.tick) }));
+                return;
+            }
             if matches!(job.dest, Some(Dest::Latrine(_))) && latrine(f, me).is_none() {
                 out.push(Out::Done);
                 return;
@@ -288,7 +328,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 /// on any job but going itself, idling, a station's kit errand or a hunt party's muster (short
 /// errands its post keeps).
 pub(crate) fn interrupts(f: &Frozen<'_>, me: &Seat) -> bool {
-    !matches!(me.job.kind, JobKind::Idle | JobKind::Relieve | JobKind::Kit | JobKind::Muster) && urgent(f, &me.urge)
+    !matches!(me.job.kind, JobKind::Idle | JobKind::Relieve | JobKind::Kit | JobKind::Muster) && urgent(f, &me.urge, &me.body)
 }
 
 /// **The `Relieve` commit**: colonist `op.colonist`'s whole bowel into the soil at latrine

@@ -66,6 +66,8 @@ pub(crate) enum Out {
     Job(Job),
     /// Its job is done: idle, its claims and reservations released.
     Done,
+    /// Start immediate in-place relief after `Done` released the previous job.
+    BeginAccident,
     /// Close a missing target and release the job.
     TargetGone,
     /// Why its job stopped.
@@ -568,6 +570,15 @@ impl ColonyParam<'_, '_> {
                                 d.status = crate::designate::Status::Open;
                             }
                             *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                        }
+                        Out::BeginAccident => {
+                            *job = Job {
+                                kind: jobs::JobKind::Relieve,
+                                phase: jobs::Phase::Await,
+                                dest: Some(jobs::Dest::InPlace { accident: true }),
+                                since: tick,
+                                ..*job
+                            };
                         }
                         Out::Block(why) => {
                             job.blocked = Some(why);

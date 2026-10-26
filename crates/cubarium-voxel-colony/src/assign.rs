@@ -287,7 +287,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         // Hands already holding stock go home before needs or fresh work. This also
         // recovers a load whose previous job was dropped or lost its resume claim.
         // LATRINE: an urgent need to go comes first (the load goes along, and home after).
-        if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge)) {
+        if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge, &seat.body)) {
             let (items, measure) = (load.stock.qty(), load.stock.measure());
             let stores = state.stores.0.iter()
                 .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)

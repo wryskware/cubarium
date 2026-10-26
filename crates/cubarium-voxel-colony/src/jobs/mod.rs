@@ -368,6 +368,9 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
 /// **The plan dispatch**: what colonist `me`'s job does this tick, from the frozen view alone.
 /// A fleeing body yields (the job keeps its phase); a body-driven phase holds nothing.
 pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    if relieve::daily_accident(f, me, body, out) {
+        return;
+    }
     if f.view.fleeing(me.id) {
         if me.job.kind != JobKind::Idle {
             out.push(Out::Yield);

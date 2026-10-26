@@ -142,7 +142,7 @@ pub struct Urge {
     /// longest hold (`latrine.max_hold_days`) it has held it, whichever is more; 1 when due.
     #[serde(default)]
     pub level: f64,
-    /// The tick its need became due, while it is (urgent `latrine.urgent_after_s` after).
+    /// The tick its need became due; urgency follows its grace or the earlier daily stage.
     #[serde(default)]
     pub due_since: Option<u64>,
     /// Whether its bowel held anything at the last boundary (how an accident the body had on
