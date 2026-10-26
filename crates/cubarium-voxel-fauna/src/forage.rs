@@ -60,6 +60,14 @@
 //! long before the stock nears `bite_half_stock`. Its `foliage_handling` (how slowly it picks)
 //! slows its bite but is not in the offer: the offer weighs the stand, and a slow mouth makes
 //! no stand poorer than the ones it remembers.
+//!
+//! **CAPGNAWER-STAGE: a stand that defends itself offers less** (2026-10-25). A stand's induced
+//! grazing defence `d` takes `(1 − d)` of every bite, and each bite raises it, so a mouth biting
+//! several times a second holds a stand near its ceiling (capgnawer young at a cap: `d` about
+//! 0.93 while the other glowcaps stood at 0). The offer at a stand's bite is scaled by
+//! `1 − teachers.give_up_defence_weight · d` (`step::act::founder_feed`), so the rule moves a
+//! body off a self-defending stand as it does off a bare one. A cap bite on the fungus's own
+//! face tops its shortfall up from the undefended mycelium, and there the defence is not counted.
 
 use crate::controller::Actions;
 use crate::{FaunaCore, Food, Founder, FounderPhysiology};

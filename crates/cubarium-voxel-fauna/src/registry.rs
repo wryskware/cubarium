@@ -1118,6 +1118,7 @@ fn knob_rows() -> Vec<Row> {
         t("give_up_zone_bl", "body lengths", nonneg, "a stay continues, and a given-up patch is avoided, within this of where the stay began").search(0.5, 6.0),
         t("give_up_leave_s", "s", nonneg, "after giving a patch up, any feeding answer of the heuristic becomes a walk straight on for this long").search(0.5, 15.0).log(),
         t("give_up_memory_s", "s", pos, "LS-ROAM: time constant of a body's remembered intake while foraging, travel included, that a lineage with give_up_vs_memory weighs a patch against").search(60.0, 3600.0).log(),
+        t("give_up_defence_weight", "fraction of the stand's induced defence", fraction, "CAPGNAWER-STAGE: the giving-up offer of a bite at a stand is scaled by 1 - weight x the stand's induced defence, so a self-defending stand is left as a bare one is (0: stock only)").search(0.0, 1.0),
         t("search_patience_s", "s", nonneg, "this long after its last taste of food, a hungry heuristic forager's own no-signal search gives way to legs away from ground it has covered (HUNGRY-SEARCH)").search(5.0, 300.0).log(),
         t("search_leg_bl", "body lengths", nonneg, "one hungry-search leg: the net way it holds a heading for (0 turns the search off)").search(3.0, 40.0).log(),
         t("search_cell_bl", "body lengths", pos, "the hungry search's visited-ground memory cell").search(0.5, 6.0),
