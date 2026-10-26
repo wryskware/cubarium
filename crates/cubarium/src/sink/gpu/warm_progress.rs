@@ -21,16 +21,17 @@ pub(super) enum Stage {
     Frame,
 }
 
-// Coarse relative costs: the cold core is the longest single stage. The core
-// reservation is discharged immediately for a fixed view. Still worlds likewise
-// skip All. Neither hardware sun nor LIVE is required: they have first-frame fallbacks.
+// Relative costs from a cold 512 torus on the 5090 (runs/warm-progress-2026-10-25, seconds):
+// terrain 4, plants 13, world 1, core 61, first frame 14. The core reservation is discharged
+// immediately for a fixed view. Still worlds likewise skip All. Neither hardware sun nor LIVE
+// is required: they have first-frame fallbacks.
 const STAGES: &[(Stage, u32, &str)] = &[
     (Stage::Models, 1, "animals"),
-    (Stage::Terrain, 3, "terrain"),
-    (Stage::Plants, 3, "plants"),
-    (Stage::World, 2, "world"),
-    (Stage::Core, 5, "water"),
-    (Stage::Frame, 1, "view"),
+    (Stage::Terrain, 4, "terrain"),
+    (Stage::Plants, 13, "plants"),
+    (Stage::World, 1, "world"),
+    (Stage::Core, 61, "view"),
+    (Stage::Frame, 14, "first frame"),
 ];
 const COMPLETE: u64 = (1 << STAGES.len()) - 1;
 const ACTIVE: u64 = 1 << STAGES.len();
