@@ -3454,3 +3454,35 @@ mod tests {
     }
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pad-1s/fixed_study.rs"));
 }
+
+/// APP-LOCKED-ORTHO, the independent pass: a locked side looks down at the fixed view's own
+/// elevation. The fixed view lifts the image `rise` px per voxel of depth at `s` px a voxel,
+/// so its ray falls `rise / s` voxels per voxel of depth (hand-worked: 1/2 is 26.565°, 1/1 is
+/// 45°, 1/3 is 18.435°); the oracle is also that ray as the core's oblique view draws it.
+#[cfg(test)]
+mod locked_elevation_indep {
+    use super::free_cam::{FreeRig, FOV_Y_DEG};
+    use super::Projection;
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreView};
+
+    #[test]
+    fn a_locked_side_looks_down_the_fixed_views_own_ray() {
+        for (s, rise, deg) in [(2u32, 1u32, 26.565_05f32), (4, 4, 45.0), (3, 1, 18.434_95), (8, 3, 20.556_05)] {
+            let ov = Projection { s, rise, width: 64, height: 32, depth: 16, raster_w: (64 * s) as u16,
+                raster_h: (32 * s + 16 * rise) as u16, base: (32 * s + 16 * rise) as i32, cropped: false };
+            let elevation = super::today_elevation(&ov);
+            assert!((elevation - deg).abs() < 1e-3, "s {s} rise {rise}: {elevation}, hand-worked {deg}");
+            // A free camera turned and tilted elsewhere, locked at that elevation and settled.
+            let mut rig = FreeRig::new(CoreCamera::perspective([32.0, 8.0, 8.0], 20.0, 60.0, FOV_Y_DEG, 80.0));
+            rig.ease_s = 0.0;
+            rig.lock(elevation);
+            rig.advance(0.0, 64);
+            let size = (640, 360);
+            let locked = rig.camera().view(size).forward;
+            let fixed = CoreView::oblique(ov.s, ov.rise, ov.base, 0.0, 0.0, 1.0, size).forward;
+            for i in 0..3 {
+                assert!((locked[i] - fixed[i]).abs() < 1e-4, "s {s} rise {rise}: locked {locked:?}, fixed {fixed:?}");
+            }
+        }
+    }
+}
