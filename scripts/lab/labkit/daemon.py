@@ -29,7 +29,7 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting,
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
@@ -214,10 +214,12 @@ class Daemon:
                   f'a=$({busy}); sleep {self.PROBE_CPU_S}; b=$({busy}); '
                   f'echo "busy $((b - a)) $(getconf CLK_TCK) {self.PROBE_CPU_S}"; '
                   'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
+        sampled_at = time.time()
         done = transport.run(script, timeout=20)
         if done.returncode:
             return dict(up=False, error=done.stderr.strip()[-300:])
         info = parse_probe(done.stdout)
+        info["sampled_at"] = sampled_at
         if host.launcher == "auto":
             works, detail = systemd_user_works(transport)
             info["launcher"] = "systemd" if works else "setsid"
@@ -236,6 +238,8 @@ class Daemon:
             mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
                                             host.name), self.clock())
             host.external_threads = outside_threads(info, mine)
+            host.cpu_busy = info.get("busy", info.get("load"))
+            host.cpu_sample_at = info.get("sampled_at", self.clock())
             if "launcher" in info:
                 launcher = self.launchers[host.name]
                 if launcher.name != info["launcher"]:
@@ -269,14 +273,22 @@ class Daemon:
 
     def local_load(self):
         for host in self.inv.hosts.values():
-            if host.kind == "local" and host.external_load:
+            if host.kind == "local" and (host.external_load or host.idle_overcommit):
+                self._cpu_busy = None
                 external = self.external_cpu()
                 if external is None:
                     # No CPU sample yet (or no cgroups): loadavg minus labd's declared threads
                     # (a frozen unit uses no CPU, so the cgroup measure above needs no correction).
                     mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
                                                     host.name), self.clock())
-                    external = max(0.0, os.getloadavg()[0] - mine)
+                    load = os.getloadavg()[0]
+                    external = max(0.0, load - mine)
+                else:
+                    load = None
+                host.cpu_busy = self._cpu_busy if self._cpu_busy is not None else load
+                host.cpu_sample_at = (self.clock() - self._cpu_busy_window if self._cpu_busy is not None else self.clock())
+                if host.idle_overcommit:
+                    self.store.kv_set(f"idle-cpu:{host.name}", dict(busy=host.cpu_busy, sampled_at=host.cpu_sample_at))
                 host.external_threads = external
 
     def external_cpu(self):
@@ -302,6 +314,8 @@ class Daemon:
             return getattr(self, "_cpu_external", None)
         dt = now - prev[0]
         busy_cores = (busy - prev[1]) / os.sysconf("SC_CLK_TCK") / dt
+        self._cpu_busy = max(0.0, busy_cores)
+        self._cpu_busy_window = dt
         # A unit first seen in this interval counts its whole usage; one that ended drops out.
         lab_usec = sum(u - prev[2].get(p, 0) for p, u in units.items() if u >= prev[2].get(p, 0))
         sample = max(0.0, busy_cores - lab_usec / 1e6 / dt)
@@ -1282,6 +1296,18 @@ class Daemon:
                 usage[stage.host].add(stage.task, stage.group)
         return usage
 
+    def idle_unmeasured(self, host):
+        """Debit every new launch since the CPU sample began, plus uploads not yet running.
+        Include finished/paused launches conservatively until the next sample; restart-safe.
+        """
+        if not host.idle_overcommit or host.cpu_sample_at is None:
+            return 0
+        rows = self.store.q("SELECT spec FROM tasks WHERE host=? AND (started>=? OR "
+                            "(state='pending' AND reason LIKE 'start uncertain:%'))",
+                            host.name, host.cpu_sample_at)
+        return (sum(json.loads(row["spec"])["threads"] for row in rows)
+                + sum(stage.task.threads for stage in self.staging.values() if stage.host == host.name))
+
     def schedule(self):
         self.local_load()
         usage = self.usage()
@@ -1309,6 +1335,8 @@ class Daemon:
         reservations = {}
         exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
         now = self.clock()
+        idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
+        idle_factor = float(self.inv.get("idle_overcommit_timeout_factor", 1.5))
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
         for row, task in rows:
@@ -1351,6 +1379,7 @@ class Daemon:
                 self.store.update("tasks", key, reason=f"{phase}: waiting for admission on {built['host']}")
             closed = []
             guard_reasons = {}
+            idle_reasons = {}
             if task.gpu:
                 for h in candidates:
                     if could_ever_fit(task, h):
@@ -1380,8 +1409,21 @@ class Daemon:
                 # A preempting task may use threads of tasks already frozen below its priority.
                 view = self.preempt.view(usage[host.name], host, priority) if refusal is None else usage[host.name]
                 group = fits(task, host, view, live_mem if host.kind == "local" else None)
+                idle_reason = None
                 if group is None:
-                    continue
+                    # This path sees full charges, never the preemptor's discounted view.
+                    group, idle_reason = idle_overcommit_fit(
+                        task, host, usage[host.name], live_mem if host.kind == "local" else None,
+                        max_threads=int(self.inv.get("gpu_lane_max_threads", 8)),
+                        max_h=float(self.inv.get("idle_overcommit_max_h", 1)),
+                        margin=float(self.inv.get("idle_overcommit_margin_threads", 1)),
+                        now=now, max_age=float(self.inv.get("probe_s", 300)),
+                        unmeasured=idle_spent[host.name])
+                    if idle_reason:
+                        idle_reasons[host.name] = idle_reason
+                    if group is None:
+                        continue
+                    view = usage[host.name]
                 if host.kind != "local" and self.stage_busy(host.name):
                     # One upload at a time per remote host; the task keeps its choice of host.
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
@@ -1389,15 +1431,26 @@ class Daemon:
                 # A quick task never waits behind a reservation (its own pool is above usable).
                 # Other backfill, including equal priority, must finish by every reserved start;
                 # a small GPU task may pass CPU-only reservations it cannot delay (the GPU lane).
-                if host.name in reservations and not task.quick:
+                if host.name in reservations and (idle_reason or not task.quick):
+                    # An idle-overcommit task may run to its capped timeout, so it must end by then.
+                    span_h = task.est_h * (idle_factor if idle_reason else 1.0) if task.est_h else task.est_h
                     blockers = [other for _, deadline, other in reservations[host.name]
-                                if deadline is None or task.est_h is None
-                                or task.est_h <= 0 or now + task.est_h * 3600 > deadline]
-                    if blockers and not gpu_lane_ok(task, host, group, usage[host.name], blockers,
-                                                    int(self.inv.get("gpu_lane_max_threads", 8))):
+                                if deadline is None or span_h is None
+                                or span_h <= 0 or now + span_h * 3600 > deadline]
+                    if blockers and (idle_reason or not gpu_lane_ok(
+                            task, host, group, usage[host.name], blockers,
+                            int(self.inv.get("gpu_lane_max_threads", 8)))):
+                        if idle_reason:
+                            idle_reasons[host.name] = "idle overcommit: would overlap a reserved start"
                         continue
+                if idle_reason:
+                    task.meta["idle_overcommit"] = idle_reason
+                    task.timeout_h = min(task.timeout_h or task.est_h * idle_factor, task.est_h * idle_factor)
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
+                    idle_spent[host.name] += task.threads
+                    if idle_reason:
+                        self.store.update("tasks", key, spec=json.dumps(task.to_dict()))
                     if slot and host.kind == "local":
                         slot_commits.add(slot)
                     if host.kind == "local":
@@ -1407,9 +1460,15 @@ class Daemon:
                 break
             else:
                 note = refusal or None
+                if idle_reasons:
+                    note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
+                    if refusal:
+                        note += f"; {refusal}"
                 if refusal is None:
-                    placed, note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
+                    placed, preempt_note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
+                    note = "; ".join(n for n in (note, preempt_note) if n) or None
                     if placed:
+                        idle_spent[placed[0].name] += task.threads
                         usage[placed[0].name].add(task, placed[1])
                         if placed[0].kind == "local":
                             live_mem -= task.mem_gb
