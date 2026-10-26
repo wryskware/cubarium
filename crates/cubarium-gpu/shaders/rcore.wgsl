@@ -818,13 +818,18 @@ fn rcProbe(q: vec2<f32>) -> Probe {
 }
 
 // A probe whose walk starts `tStart` along the ray (where nothing nearer can be met). Should
-// it start inside something, it walks again from the camera.
+// it start inside something, it walks again from the camera. It and rcProbeAt keep one
+// `return` each: the RTX 3070's driver crashes compiling a struct-returning callee that
+// returns early (CORE-3070).
 fn rcProbeFrom(q: vec2<f32>, tStart: f32) -> Probe {
+    var pr: Probe;
+    var have = false;
     if (tStart > 0.0) {
-        let pr = rcProbeAt(q, tStart);
-        if (pr.kind == KIND_SKY || pr.t > tStart + 1e-3) { return pr; }
+        pr = rcProbeAt(q, tStart);
+        have = pr.kind == KIND_SKY || pr.t > tStart + 1e-3;
     }
-    return rcProbeAt(q, 0.0);
+    if (!have) { pr = rcProbeAt(q, 0.0); }
+    return pr;
 }
 
 fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
@@ -837,6 +842,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     pr.t = SKY_DEPTH;
     pr.c = vec3(0);
     RC_SEEN = select(0u, 0xFFFFFFFFu, !SKIP);
+    var live = true;
     // The world is a slab in y (cut at the slicer) and z and a ring in x (on a torus a slab
     // in y alone: the ray runs on in z as it does in x, to its reach).
     var t0 = tStart;
@@ -844,7 +850,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, rcGroundExit(o, d, rcEye(), cam.haze.w)); }
     var axis = 1;
     if (abs(d.y) < 1e-7) {
-        if (o.y < 0.0 || o.y > f32(TOP)) { return pr; }
+        if (o.y < 0.0 || o.y > f32(TOP)) { live = false; }
     } else {
         let a = (0.0 - o.y) / d.y;
         let b = (f32(TOP) - o.y) / d.y;
@@ -853,7 +859,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     }
     if (!WRAP_Z) {
         if (abs(d.z) < 1e-7) {
-            if (o.z < 0.0 || o.z > f32(D)) { return pr; }
+            if (o.z < 0.0 || o.z > f32(D)) { live = false; }
         } else {
             let a = (0.0 - o.z) / d.z;
             let b = (f32(D) - o.z) / d.z;
@@ -861,36 +867,37 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
             t1 = min(t1, max(a, b));
         }
     }
-    if (t0 >= t1) { return pr; }
-    let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
-    let rcp = rcRcp(d);
-    var cur: Cursor;
-    cur.c = vec3<i32>(floor(o + d * (t0 + 1e-4)));
-    cur.c.y = clamp(cur.c.y, 0, TOP - 1);
-    if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
-    cur.t = t0;
-    cur.axis = axis;
-    let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
-    for (var resume = 0; resume < 8; resume++) {
-        let h = rcFirst(o, d, rcp, st, cur, t1, mask);
-        if (!h.found) { break; }
-        let n = rcNormal(h.axis, st);
-        let f = rcFrame(h.c, n, o + d * h.t);
-        if (solidV(h.v) || rcGlyphOpaque(h.c, n, h.v, f)) {
-            pr.kind = select(KIND_STAMPED, KIND_TERRAIN, solidV(h.v));
-            pr.c = h.c;
-            pr.n = n;
-            pr.v = h.v;
-            pr.t = h.t;
-            pr.f = f;
-            break;
+    if (live && t0 < t1) {
+        let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
+        let rcp = rcRcp(d);
+        var cur: Cursor;
+        cur.c = vec3<i32>(floor(o + d * (t0 + 1e-4)));
+        cur.c.y = clamp(cur.c.y, 0, TOP - 1);
+        if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
+        cur.t = t0;
+        cur.axis = axis;
+        let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
+        for (var resume = 0; resume < 8; resume++) {
+            let h = rcFirst(o, d, rcp, st, cur, t1, mask);
+            if (!h.found) { break; }
+            let n = rcNormal(h.axis, st);
+            let f = rcFrame(h.c, n, o + d * h.t);
+            if (solidV(h.v) || rcGlyphOpaque(h.c, n, h.v, f)) {
+                pr.kind = select(KIND_STAMPED, KIND_TERRAIN, solidV(h.v));
+                pr.c = h.c;
+                pr.n = n;
+                pr.v = h.v;
+                pr.t = h.t;
+                pr.f = f;
+                break;
+            }
+            // A hole in the glyph: on from the next cell.
+            let tm = rcBounds(o, d, rcp, st, h.c);
+            cur.c = h.c;
+            if (tm.x < tm.y && tm.x < tm.z) { cur.axis = 0; cur.t = tm.x; cur.c.x += st.x; }
+            else if (tm.y < tm.z) { cur.axis = 1; cur.t = tm.y; cur.c.y += st.y; }
+            else { cur.axis = 2; cur.t = tm.z; cur.c.z += st.z; }
         }
-        // A hole in the glyph: on from the next cell.
-        let tm = rcBounds(o, d, rcp, st, h.c);
-        cur.c = h.c;
-        if (tm.x < tm.y && tm.x < tm.z) { cur.axis = 0; cur.t = tm.x; cur.c.x += st.x; }
-        else if (tm.y < tm.z) { cur.axis = 1; cur.t = tm.y; cur.c.y += st.y; }
-        else { cur.axis = 2; cur.t = tm.z; cur.c.z += st.z; }
     }
     return pr;
 }
