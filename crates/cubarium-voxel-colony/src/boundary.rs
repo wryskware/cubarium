@@ -652,12 +652,18 @@ impl ColonyParam<'_, '_> {
                         }
                         Out::Practice(trade) => {
                             practice.grow(trade);
-                            // A kill on a hunt its station made is in that station's books.
+                            // A kill on a hunt its station made is in that station's books,
+                            // once (HUNT-PARTY: each member of a party hands the one kill on).
                             if trade == Trade::Hunt
-                                && let Some(st) = job.designation.and_then(|d| state.designations.get(d)).and_then(|d| d.station)
+                                && let Some((st, prey)) = job.designation.and_then(|d| state.designations.get(d)).and_then(|d| match d.kind {
+                                    crate::designate::DesignationKind::Hunt { animal } => d.station.map(|s| (s, animal)),
+                                    _ => None,
+                                })
                                 && let Some(st) = state.stations.get_mut(st)
+                                && st.tally.last_kill != Some(prey)
                             {
                                 st.tally.kills += 1;
+                                st.tally.last_kill = Some(prey);
                             }
                         }
                     }

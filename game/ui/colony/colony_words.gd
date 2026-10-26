@@ -45,6 +45,12 @@ const LINES := {
 	# DIRT-PILE: the covered dirt pile spare dug soil goes to.
 	"pile_made": "I set out a covered dirt pile for the spare dirt.",
 	"pile_full": "The dirt pile is full.",
+	# HUNT-PARTY: a hunt party the rack's holder musters (it won't go alone).
+	"party_mustering": "{who} won't hunt alone and is calling a party of {count} at the {kind}.",
+	"party_joined": "{who} joined the hunt party at the {kind}.",
+	"party_set_off": "The {kind}'s hunt party of {count} set off together.",
+	"party_gave_up": "Too few came to the {kind}'s hunt party. {who} let that hunt go.",
+	"party_broke": "The {kind}'s hunt party broke up.",
 }
 
 ## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).

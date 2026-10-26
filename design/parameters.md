@@ -2016,7 +2016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6026 rows)
+**`fauna.*`** (6028 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7767,6 +7767,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
 | `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
+| `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
+| `fauna.settlement.stations.muster_s` | 120.0 | s | [0, inf) |  | N | placeholder | HUNT-PARTY: game seconds a mustering hunt party waits at the rack for its seats to fill; then the order closes, its joiners go free, and the holder sets the quarry aside until its next hunt |
 | `fauna.settlement.beacons.crew` | 2 | orders | (0, inf) |  | N | placeholder | BEACONS: the crew a new beacon gets unless set: how many of its own orders it keeps open or taken at once |
 | `fauna.settlement.beacons.scan_s` | 2.0 | s | [0, inf) |  | N | placeholder | BEACONS: how often a beacon looks for new targets nearest its centre within its radius (0: every boundary) |
 | `fauna.settlement.beacons.stale_s` | 30.0 | s | [0, inf) |  | N | placeholder | BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target |
@@ -7891,7 +7893,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.lifespan_shape` | 6.0 | Weibull k | (0, inf) | 3–12 | C | placeholder | shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %) |
 | `fauna.life.lifespan_draw_min` | 0.5 | x median | [0, 1] | 0.3–0.9 | C | placeholder | shortest lifespan a draw takes (at most 1 median) |
 | `fauna.life.lifespan_draw_max` | 1.4 | x median | (0, inf) | 1.1–2 | C | placeholder | longest lifespan a draw takes (at least 1 median) |
-| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it |
+| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this |
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
 | `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |

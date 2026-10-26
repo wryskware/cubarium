@@ -243,7 +243,7 @@ pub use body::{
 mod den;
 pub use den::{DenQuality, den_quality};
 mod edit;
-pub use edit::{BodySpec, BodyStage, Group, Lifted, Placed, Spot};
+pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 
 pub use controller::{
     Actions, BlindForager, BrowserForager, Controller, ControllerFactory, FounderControllers,
@@ -3232,6 +3232,9 @@ pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 ///   from its first minute instead of arriving as a wave. The return is that remaining span
 ///   (the body's `age_ticks` starts at 0).
 ///
+/// A **young adult** arrival (a summon's **Young adults**, SUMMON-AGES) is drawn by
+/// [`draw_young_lifespan_ticks`] instead.
+///
 /// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
     life: &LifeConfig,
@@ -3243,13 +3246,7 @@ pub fn draw_lifespan_ticks(
     if !(median_s.is_finite() && median_s > 0.0) {
         return 0;
     }
-    let unit = |k: u64| {
-        let z = id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ salt.rotate_left(29)
-            ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03)
-            ^ 0x11FE_5BA2_A6ED_0001;
-        cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
-    };
+    let unit = |k: u64| lifespan_unit(id, salt, k);
     let mut multiple = lifespan_multiple(life, unit(1));
     if arriving {
         let m = life.arriving_age_min.max(0.0);
@@ -3268,6 +3265,33 @@ pub fn draw_lifespan_ticks(
         multiple = (multiple - m).max(0.0) * unit(2);
     }
     cubarium_voxel::ticks_at_least_one(median_s * multiple)
+}
+
+/// **A young adult's remaining lifespan** in ticks (SUMMON-AGES, Wrysk 2026-10-25: "on an
+/// easy start theyre all young adults"): an arriving adult at the start of its adult life.
+/// Its whole lifespan `L` is the newborn draw ([`lifespan_multiple`] at the same quantile
+/// [`draw_lifespan_ticks`] gives a newborn of this `(id, salt)`, not the length-biased
+/// draw) and its age is exactly `m = life.arriving_age_min` medians (its age at maturity),
+/// so the return is the remaining span `(L − m) · median`, at least one tick (the body's
+/// `age_ticks` starts at 0).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
+pub fn draw_young_lifespan_ticks(life: &LifeConfig, median_s: f64, id: u64, salt: u64) -> u64 {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return 0;
+    }
+    let m = life.arriving_age_min.max(0.0);
+    let l = lifespan_multiple(life, lifespan_unit(id, salt, 1));
+    cubarium_voxel::ticks_at_least_one(median_s * (l - m).max(0.0))
+}
+
+/// The lifespan draws' `k`th uniform for body `id` under `salt`, in `[0, 1)`.
+fn lifespan_unit(id: u64, salt: u64, k: u64) -> f64 {
+    let z = id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ salt.rotate_left(29)
+        ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03)
+        ^ 0x11FE_5BA2_A6ED_0001;
+    cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
 }
 
 /// The newborn draw's bounds, in medians: `lifespan_draw_min` (at most 1) and

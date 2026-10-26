@@ -867,6 +867,8 @@ fn knob_rows() -> Vec<Row> {
         s("landing.provisions_days", "world days", nonneg, "LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep"),
         s("stations.rack_keep_days", "world days per colonist", nonneg, "STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist"),
         s("stations.posts_per_level", "posts", pos, "STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many)"),
+        s("stations.party_max", "colonists", pos, "HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come"),
+        s("stations.muster_s", "s", nonneg, "HUNT-PARTY: game seconds a mustering hunt party waits at the rack for its seats to fill; then the order closes, its joiners go free, and the holder sets the quarry aside until its next hunt"),
         s("beacons.crew", "orders", pos, "BEACONS: the crew a new beacon gets unless set: how many of its own orders it keeps open or taken at once"),
         s("beacons.scan_s", "s", nonneg, "BEACONS: how often a beacon looks for new targets nearest its centre within its radius (0: every boundary)"),
         s("beacons.stale_s", "s", nonneg, "BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target"),
@@ -1020,7 +1022,7 @@ fn knob_rows() -> Vec<Row> {
         l("lifespan_shape", "Weibull k", pos, "shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %)").search(3.0, 12.0).grade("C"),
         l("lifespan_draw_min", "x median", fraction, "shortest lifespan a draw takes (at most 1 median)").search(0.3, 0.9).grade("C"),
         l("lifespan_draw_max", "x median", pos, "longest lifespan a draw takes (at least 1 median)").search(1.1, 2.0).grade("C"),
-        l("arriving_age_min", "x median", fraction, "an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it").search(0.0, 0.4).grade("C"),
+        l("arriving_age_min", "x median", fraction, "an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this").search(0.0, 0.4).grade("C"),
         l("wall_friction", "fraction", fraction, "share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops)").search(0.0, 1.0),
         l("shallows_search_m", "m", nonneg, "a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense)"),
         l("ecological_day_s", "s", pos, "the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock")

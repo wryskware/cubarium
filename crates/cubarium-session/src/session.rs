@@ -2783,8 +2783,11 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         // provisions (`Sim::land`). Dev: kept for tests and the dev menu.
         ColonyEdit::Spawn { at, n } => sim.land(at, n).map(|(first, count)| (first, count, Vec::new())),
         // SUMMON-READY: the landing party at the site the readiness check judged, refused with
-        // the check's words while the world is not ready (`Sim::summon`).
-        ColonyEdit::Summon {} => sim.summon().map(|(_, first, count)| (first, count, Vec::new())),
+        // the check's words while the world is not ready (`Sim::summon`). SUMMON-AGES: the
+        // party's ages, young adults unless told otherwise.
+        ColonyEdit::Summon { ages } => sim
+            .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
+            .map(|(_, first, count)| (first, count, Vec::new())),
         ColonyEdit::Blueprint { kind, at, face, wall } => {
             colony_face(face)?;
             let c = sim.world().config();
@@ -3028,6 +3031,7 @@ fn colony_worker(
             Target::Item(id) => format!("item {id}"),
             Target::Designation(id) => format!("designation {id}"),
             Target::Site(c) => format!("site {},{},{}", c[0], c[1], c[2]),
+            Target::Seat { party, seat } => format!("party {party} seat {seat}"),
         }),
         dest: job.dest.map(|d| match d {
             Dest::Store(id) => format!("store {id}"),
@@ -3071,7 +3075,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         .filter_map(|(id, _)| colony_worker(fauna, &state, id, sim.world().config().wrap()).ok().map(|r| r.colonist))
         .collect();
     // STATIONS-A: the stations, their dials counted for the colonists standing.
-    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m);
+    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m, sim.world().tick());
     let designations = state
         .designations
         .list

@@ -422,6 +422,10 @@ impl ColonySave {
                 Target::Designation(id) if self.designations.binary_search_by_key(&id, |d| d.id).is_err() => {
                     return Err(format!("designation {id} is claimed but is not one"));
                 }
+                // HUNT-PARTY: a seat is of a party still mustering.
+                Target::Seat { party, .. } if !self.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some_and(|m| m.id == party))) => {
+                    return Err(format!("a seat of party {party} is claimed but no party musters"));
+                }
                 _ => {}
             }
         }
