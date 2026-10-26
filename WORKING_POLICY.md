@@ -94,7 +94,7 @@ SCHED_IDLE, niceness 19 and the idle IO class) and the x86_64 target `runner =
 ~/.local/bin/run-gentle` (run/test binaries likewise). Since 2026-10-23 his own terminal builds run at
 normal priority ("id prefer i guess if it only appied to agents and labd"): his interactive fish sets
 `WRYSK_CARGO_FOREGROUND=1`, and the hooks honour it only when no agent or lab marker is present
-(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
+(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. Since 2026-10-26 Wrysk's terminal builds also use every core ("-j 4 isnt needed for an AUR build"; low priority itself is fine): that fish file exports `CARGO_BUILD_JOBS=$(nproc)`, and the agent and lab environments pin it back to 4 (`~/.claude/settings.json` `env`, `~/.codex/config.toml` `[shell_environment_policy]`, `scripts/lab/labkit/taskwrap.py`). labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
 `background-build.slice` is retired: builds write to `/build`, so its IO caps on the system drive
 guarded nothing.
 
