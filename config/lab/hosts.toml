@@ -19,6 +19,10 @@ freezer_poll_s = 10         # how often labd reads its local units' FreezerState
                             # outside (systemctl --user freeze) counts as paused and frees its threads
 gpu_lane_max_threads = 8    # GPU lane: a gpu = true task this small passes CPU-only reservations it
                             # cannot delay (labkit/hosts.py, gpu_lane_ok)
+# Opt-in hosts can borrow measured idle CPU for small GPU tasks. Reservations still win:
+# the estimate must finish before every reserved start; no preemption, memory/VRAM unchanged.
+idle_overcommit_max_h = 1   # positive wall estimate ceiling; admitted tasks get an estimate-sized timeout
+idle_overcommit_margin_threads = 1 # measured idle threads left after admission
 # Transfers run in worker threads, never on the daemon loop (design/lab-daemon.md, Execution).
 upload_floor_mb_s = 0.5     # an upload may take upload_base_s + its bytes at this floor rate. Note:
                             # Wrysk's upload is under ~2.2 MB/s (2026-10-12); a fixed 600 s cut every
@@ -49,6 +53,7 @@ keep_trees = 3        # only with slots = 0: per-commit trees kept (newest first
 seed_targets = ["target"]
 
 [hosts.desktop]
+idle_overcommit = true
 # 9950X3D, 16 cores / 32 threads, two L3 groups (scripts/run-study.py --list, 2026-10-10):
 #   group 0: CPUs 0-7,16-23 (V-cache CCD), group 1: CPUs 8-15,24-31.
 # The live sysfs topology is used at start; this list documents it.
@@ -79,6 +84,7 @@ launcher = "systemd"  # each task: systemd-run --user --collect transient unit
 speed = 1.0
 
 [hosts.eidolon]
+idle_overcommit = true
 # 24 threads, 62 GB. Probed 2026-10-10: L3 groups 0-5,12-17 and 6-11,18-23; Python 3.14;
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
