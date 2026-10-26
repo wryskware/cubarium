@@ -44,6 +44,7 @@ use anyhow::{Context, Result, ensure};
 use super::Gpu;
 use super::render_core::{CoreLook, CoreView, EdgeRules, Mat4, TileBox};
 use super::shader::Specialization;
+use super::render_core::core_modules::CoreShader;
 use super::voxel::VoxelRenderer;
 use mesher::{CHUNK, ChunkMesh, Solid};
 use super::render_core::skycut::SkyCut;
@@ -958,9 +959,21 @@ fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     ])
 }
 
+/// The shade module's source (the core's, this pass's and the water layer's kernels), for a
+/// one-sample visibility image and a multisampled one.
+fn shade_sources_from(core: &str) -> [String; 2] {
+    let ms = format!("{core}\n{SHADE}\n{}", water::WATER);
+    [one_sample(&ms), ms]
+}
+
+/// CORE-3070: [`shade_sources_from`] the core's source.
+pub(crate) fn shade_sources() -> Result<[String; 2]> {
+    Ok(shade_sources_from(&super::render_core::source()?))
+}
+
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
-fn one_sample(ms_source: &str) -> String {
+pub(crate) fn one_sample(ms_source: &str) -> String {
     ms_source
         .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
         .replace("i32(textureNumSamples(visTex))", "1")
@@ -983,8 +996,8 @@ pub struct MeshPipelines {
     /// groups in group 3, `fsGlyph`), its group 3 and pipeline layout (the world in group 0).
     glyph_layout: wgpu::BindGroupLayout,
     glyph_raster_layout: wgpu::PipelineLayout,
-    glyph_module: wgpu::ShaderModule,
-    shade_modules: [wgpu::ShaderModule; 2],
+    glyph_module: CoreShader,
+    shade_modules: [CoreShader; 2],
     constants: Vec<(String, f64)>,
     /// The effect switches these were built with (FAR-512: the hardware plant shade's).
     #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
@@ -1006,7 +1019,7 @@ pub struct MeshPipelines {
 
 /// The stamped cells' raster source: the core's library, then the raster with its two groups
 /// moved to group 3 (the world is group 0 there).
-fn glyph_raster_source(core: &str) -> String {
+pub(crate) fn glyph_raster_source(core: &str) -> String {
     let raster = RASTER
         .replace("@group(0) @binding(0) var<uniform> rc:", "@group(3) @binding(0) var<uniform> rc:")
         .replace("@group(1) @binding(0) var<uniform> lapU:", "@group(3) @binding(1) var<uniform> lapU:");
@@ -1065,24 +1078,15 @@ impl MeshPipelines {
             bind_group_layouts: &[Some(world_layout), None, None, Some(&glyph_layout)],
             immediate_size: 0,
         });
-        let glyph_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh glyph raster"),
-            source: wgpu::ShaderSource::Wgsl(glyph_raster_source(&core).into()),
-        });
+        let glyph_module = CoreShader::new(gpu, "mesh glyph raster", glyph_raster_source(&core));
         // The shade pass: the core's source with this pass appended (and the water layer's
         // kernels, WATER-RASTER), once multisampled and once not (a one-sample visibility image
         // is a plain texture).
-        let ms_source = format!("{core}\n{SHADE}\n{}", water::WATER);
-        let one_source = one_sample(&ms_source);
+        let [one_source, ms_source] = shade_sources_from(&core);
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
         let constants = super::shader::constants_for(&module, Specialization(spec), wrap_z);
-        let shade_modules = [one_source, ms_source.clone()].map(|s| {
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("mesh shade"),
-                source: wgpu::ShaderSource::Wgsl(s.into()),
-            })
-        });
+        let shade_modules = [one_source, ms_source.clone()].map(|s| CoreShader::new(gpu, "mesh shade", s));
         let storage_rw = || wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
@@ -1129,13 +1133,14 @@ impl MeshPipelines {
                 immediate_size: 0,
             });
             let constants: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let (module, constants) = shade_modules[0].for_pipeline(gpu, &["motion"], &constants);
             Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("mesh motion"),
                 layout: Some(&pl),
-                module: &shade_modules[0],
+                module: &module,
                 entry_point: Some("motion"),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
+                    constants,
                     ..Default::default()
                 },
                 cache: gpu.disk_pipeline_cache(),
@@ -1211,10 +1216,16 @@ impl MeshPipelines {
             constants.push((super::shader::WRAP_Z, 1.0));
         }
         let (module, layout, label, fs) = if glyph {
-            (&self.glyph_module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
+            let (module, built) = self.glyph_module.for_pipeline(gpu, &["vs", "fsGlyph"], &constants);
+            let inlined = built.is_empty();
+            if inlined {
+                constants.clear();
+            }
+            (module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
         } else {
-            (&self.raster_module, &self.raster_layout, "mesh raster", "fs")
+            (self.raster_module.clone(), &self.raster_layout, "mesh raster", "fs")
         };
+        let module = &module;
         gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -1295,13 +1306,14 @@ impl MeshPipelines {
             .iter()
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
             .collect();
+        let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
         gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(if extra { "mesh extra" } else { "mesh shade" }),
             layout: Some(&layout),
-            module: &self.shade_modules[usize::from(ms)],
+            module: &module,
             entry_point: Some(SHADE_ENTRIES[kind]),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &constants,
+                constants,
                 ..Default::default()
             },
             cache: gpu.disk_pipeline_cache(),

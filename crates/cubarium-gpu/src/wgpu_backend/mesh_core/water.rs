@@ -42,6 +42,7 @@ use anyhow::Result;
 
 use super::super::Gpu;
 use super::super::render_core::CoreView;
+use super::super::render_core::core_modules::CoreShader;
 use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
 
 /// The water layer's kernels, composed after the mesh shade's source; WATER-V2's screen water
@@ -85,7 +86,7 @@ pub(crate) fn direct(gpu: &Gpu) -> bool {
 }
 
 /// The shade's source with the copies' reads swapped for direct ones.
-fn direct_source(ms_source: &str) -> Result<String> {
+pub(crate) fn direct_source(ms_source: &str) -> Result<String> {
     let (a, b) = ("// <water copies>", "// </water copies>");
     let start = ms_source.find(a).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies marker"))?;
     let end = ms_source.find(b).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies end marker"))? + b.len();
@@ -147,7 +148,7 @@ pub(crate) struct WaterPipelines {
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The shade's own modules (one sample, multisampled) where it reads the core's images
     /// directly; the mesh shade's otherwise.
-    modules: Option<[wgpu::ShaderModule; 2]>,
+    modules: Option<[CoreShader; 2]>,
 }
 
 impl WaterPipelines {
@@ -226,12 +227,7 @@ impl WaterPipelines {
         let modules = if direct {
             let ms = direct_source(ms_source)?;
             let one = super::one_sample(&ms);
-            Some([one, ms].map(|s| {
-                gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("water shade"),
-                    source: wgpu::ShaderSource::Wgsl(s.into()),
-                })
-            }))
+            Some([one, ms].map(|s| CoreShader::new(gpu, "water shade", s)))
         } else {
             None
         };
@@ -261,13 +257,15 @@ impl MeshPipelines {
             immediate_size: 0,
         });
         let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let shader = self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]);
+        let (module, constants) = shader.for_pipeline(gpu, &[entry_point], &constants);
         gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
-            module: self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]),
+            module: &module,
             entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &constants,
+                constants,
                 ..Default::default()
             },
             cache: gpu.disk_pipeline_cache(),

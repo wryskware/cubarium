@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
 pub mod life;
@@ -993,7 +994,7 @@ struct Shared {
     constants: Vec<(String, f64)>,
     spec_bits: [bool; 12],
     wrap_z: bool,
-    core_module: wgpu::ShaderModule,
+    core_module: core_modules::CoreShader,
     post_module: wgpu::ShaderModule,
     bricks_module: wgpu::ShaderModule,
     cam_layout: wgpu::BindGroupLayout,
@@ -1023,10 +1024,7 @@ impl Shared {
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
         let constants = super::shader::constants_for(&module, Specialization(spec_bits), wrap_z);
-        let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("render core"),
-            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-        });
+        let core_module = core_modules::CoreShader::new(gpu, "render core", source.clone());
         let post_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render core post"),
             source: wgpu::ShaderSource::Wgsl(POST.into()),
@@ -1096,16 +1094,20 @@ impl Shared {
     }
 
     fn primary(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline> {
+        let constants = self.constants();
+        let (module, constants) = self.core_module.for_pipeline(gpu, &["primary"], &constants);
         gpu.validated("core primary", || {
-            Ok(compute(gpu, "core primary", &self.core_module, "primary",
-                &[Some(world_layout), Some(&self.cam_layout), Some(&self.primary_layout)], &self.constants()))
+            Ok(compute(gpu, "core primary", &module, "primary",
+                &[Some(world_layout), Some(&self.cam_layout), Some(&self.primary_layout)], constants))
         })
     }
 
     fn refine(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline> {
+        let constants = self.constants();
+        let (module, constants) = self.core_module.for_pipeline(gpu, &["refine"], &constants);
         gpu.validated("core refine", || {
-            Ok(compute(gpu, "core refine", &self.core_module, "refine",
-                &[Some(world_layout), Some(&self.cam_layout), Some(&self.refine_layout)], &self.constants()))
+            Ok(compute(gpu, "core refine", &module, "refine",
+                &[Some(world_layout), Some(&self.cam_layout), Some(&self.refine_layout)], constants))
         })
     }
 
@@ -1121,7 +1123,7 @@ impl Shared {
     fn rest(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, constants: &[(&str, f64)]) -> Result<Rest> {
         use wgpu::TextureFormat as F;
         let flag = compute(gpu, "core flag", &self.post_module, "flag", &[Some(&self.flag_layout)], &[]);
-        let sky = sky::SkyPipelines::build(gpu, &self.core_module, world_layout, &self.cam_layout, constants);
+        let sky = sky::SkyPipelines::build(gpu, self.core_module.wgsl(), world_layout, &self.cam_layout, constants);
         let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, constants))?;
         let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &self.source, constants))?;
         let level1 = compute(gpu, "core bricks 1", &self.bricks_module, "level1",

@@ -8,6 +8,7 @@
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --roundtrip <in.spv> <out.spv>
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --dump <dir> <spec bits> <shader>...
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --core <dir> <spec bits> [wrap]
+//!   cargo run -p cubarium-gpu --example walk_spirv -- --core-entry <out.spv> <core|shade|shade1> <entry,...> <inline[:KEEP]> <spec bits> [wrap]
 //!
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --inline <keep> <out.spv> <spec bits> <shader>
 //!   cargo run -p cubarium-gpu --example walk_spirv -- --stats <a.spv>...
@@ -25,6 +26,7 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, anyhow};
+use cubarium_gpu::wgpu_backend::render_core::core_modules;
 use cubarium_gpu::wgpu_backend::shader::{self, Shader, Specialization};
 use naga::back::spv;
 use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy};
@@ -69,6 +71,31 @@ fn main() -> Result<()> {
             std::fs::write(dir.join(format!("{name}.spv")), bytes)?;
             println!("{name}: {} words", words.len());
         }
+        return Ok(());
+    }
+    if args.peek().map(String::as_str) == Some("--core-entry") {
+        // CORE-3070: entry points of a core source as `CUBARIUM_CORE_MODULES=inline[:KEEP]`
+        // builds them (`render_core::core_modules`).
+        args.next();
+        let output = args.next().context("output .spv")?;
+        let source = args.next().context("source")?;
+        let entries = args.next().context("entries")?;
+        let how = core_modules::CoreModule::parse(&args.next().context("module setting")?)?;
+        let core_modules::CoreModule::Inlined(keep) = how else { anyhow::bail!("wgsl: use --core") };
+        let bits = args.next().context("spec bits")?;
+        let wrap = args.next().as_deref() == Some("wrap");
+        let mut spec = [false; 12];
+        for (i, c) in bits.chars().enumerate().take(12) {
+            spec[i] = c == '1';
+        }
+        let source = core_modules::probe_source(&source)?;
+        let constants = core_modules::spec_constants(&source, spec, wrap)?;
+        let entries: Vec<&str> = entries.split(',').collect();
+        let start = std::time::Instant::now();
+        let words = core_modules::entry_spirv(&source, &constants, &entries, &keep)?;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(&output, bytes)?;
+        println!("{output}: {} words in {} ms", words.len(), start.elapsed().as_millis());
         return Ok(());
     }
     if args.peek().map(String::as_str) == Some("--dump") {
