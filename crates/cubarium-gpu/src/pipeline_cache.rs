@@ -311,7 +311,7 @@ impl Resident {
             return Ok(pipeline.clone());
         }
         let pipeline = validated(device, d.label.unwrap_or("render pipeline"), || {
-            Ok(compile_turn(|| device.create_render_pipeline(d)))
+            Ok(compile_turn(|| render_pipeline(device, d)))
         })?;
         // Count the descriptor actually submitted to creation, including its
         // exact cache handle. Resident hits do not submit any descriptor.
@@ -332,6 +332,61 @@ impl Resident {
             misses: self.misses.load(Ordering::Relaxed),
         }
     }
+}
+
+/// `CUBARIUM_PIPELINE_TRACE=1` (CORE-3070): a stderr line naming each pipeline just before the
+/// driver compiles it, flushed, so a crash inside creation leaves that name last; and a second
+/// with its creation time once it returns. Off by default.
+fn trace_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CUBARIUM_PIPELINE_TRACE").is_ok_and(|v| v == "1"))
+}
+fn trace(line: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "pipeline-trace: {line}");
+    let _ = err.flush();
+}
+fn traced<R>(what: &str, create: impl FnOnce() -> R) -> R {
+    trace(format_args!("create {what}"));
+    let start = std::time::Instant::now();
+    let r = create();
+    trace(format_args!("ok {what} {} ms", start.elapsed().as_millis()));
+    r
+}
+/// Every compute pipeline the crate creates goes through here (traced).
+pub fn compute_pipeline(
+    device: &wgpu::Device,
+    d: &wgpu::ComputePipelineDescriptor<'_>,
+) -> wgpu::ComputePipeline {
+    if !trace_on() {
+        return device.create_compute_pipeline(d);
+    }
+    let what = format!(
+        "compute {:?} entry {:?} constants {}",
+        d.label.unwrap_or(""),
+        d.entry_point.unwrap_or(""),
+        d.compilation_options.constants.len()
+    );
+    traced(&what, || device.create_compute_pipeline(d))
+}
+/// Every render pipeline the crate creates goes through here (traced).
+pub fn render_pipeline(
+    device: &wgpu::Device,
+    d: &wgpu::RenderPipelineDescriptor<'_>,
+) -> wgpu::RenderPipeline {
+    if !trace_on() {
+        return device.create_render_pipeline(d);
+    }
+    let what = format!(
+        "render {:?} vertex {:?} fragment {:?} constants {}",
+        d.label.unwrap_or(""),
+        d.vertex.entry_point.unwrap_or(""),
+        d.fragment.as_ref().map_or("", |f| f.entry_point.unwrap_or("")),
+        d.vertex.compilation_options.constants.len()
+            + d.fragment.as_ref().map_or(0, |f| f.compilation_options.constants.len())
+    );
+    traced(&what, || device.create_render_pipeline(d))
 }
 
 /// NVIDIA's first cache miss must load its shader compiler on one thread.
@@ -357,6 +412,28 @@ pub(crate) fn compile_turn<R>(create: impl FnOnce() -> R) -> R {
         FREE.store(true, Ordering::Release);
     }
     result
+}
+
+/// CORE-3070: whether the render core's pipelines compile one at a time on the calling
+/// thread instead of side by side ([`spawn_compile`]). `CUBARIUM_SERIAL_COMPILES=1` sets it
+/// for the process (read once); unset or anything else, they compile side by side as before.
+/// For separating a driver compiler crash (eidolon's RTX 3070 on 615.78.08) from a race.
+pub(crate) fn serial_compiles() -> bool {
+    static SERIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SERIAL.get_or_init(|| std::env::var("CUBARIUM_SERIAL_COMPILES").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes")))
+}
+
+/// A named compile thread in `scope`, or an error when [`serial_compiles`] (or the OS) says
+/// no: every caller's fallback then compiles the same pipelines on its own thread.
+pub(crate) fn spawn_compile<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    name: &str,
+    create: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>> {
+    if serial_compiles() {
+        return Err(std::io::Error::other("serial pipeline compiles"));
+    }
+    std::thread::Builder::new().name(name.into()).spawn_scoped(scope, create)
 }
 
 /// Construction scopes are thread-local in wgpu, including warm workers.

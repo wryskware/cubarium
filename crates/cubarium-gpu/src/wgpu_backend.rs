@@ -19,6 +19,8 @@ mod inline_gpu_tests;
 #[cfg(test)]
 mod inline_spirv_tests;
 pub mod shader;
+#[cfg(test)]
+mod single_exit_tests;
 pub mod sky_bake;
 pub mod sunvis;
 pub mod timing;

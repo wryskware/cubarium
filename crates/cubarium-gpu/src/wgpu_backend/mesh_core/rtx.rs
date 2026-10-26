@@ -270,7 +270,7 @@ impl RtxPipelines {
                 _ => 1.0,
             }));
             gpu.validated("mesh rtx shade", || {
-                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
                     layout: Some(&pl),
                     module: &modules[usize::from(ms)],
@@ -737,7 +737,7 @@ impl MeshRtx {
             });
             let mut c: Vec<(&str, f64)> = self.pipes.mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_PROBE", f64::from(u8::from(hardware))));
-            let p = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let p = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("mesh rtx probe"),
                 layout: Some(&pl),
                 module: &self.pipes.modules[0],

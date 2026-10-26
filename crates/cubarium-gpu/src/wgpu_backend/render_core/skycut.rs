@@ -50,7 +50,7 @@ use anyhow::ensure;
 
 use super::super::Gpu;
 
-pub(super) const SKYCUT: &str = include_str!("../../../shaders/rcore_skycut.wgsl");
+pub(crate) const SKYCUT: &str = include_str!("../../../shaders/rcore_skycut.wgsl");
 
 /// The binding `rcore.wgsl` reads the cells at, in every pass's group 1.
 pub const BINDING: u32 = 9;

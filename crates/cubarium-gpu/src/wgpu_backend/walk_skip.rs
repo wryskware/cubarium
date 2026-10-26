@@ -223,7 +223,7 @@ impl WalkSkip {
             bind_group_layouts: &[Some(&compute_layout)],
             immediate_size: 0,
         });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some("walk skip pass"),
             layout: Some(&pipeline_layout),
             module: &module,

@@ -51,7 +51,7 @@ use cubarium::voxel::{LayerConfig, Seeds, VoxelConfig, found as found_habitat, p
 use cubarium_gpu::wgpu_backend::mesh_core::ShadeCap;
 use cubarium_gpu::wgpu_backend::mesh_core::rtx::RtxPipelines;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, RenderCore, SkyLook};
-use cubarium_voxel_sim::{Sim, SimConfig};
+use cubarium_voxel_sim::Sim;
 
 #[path = "support/tlas_capture.rs"]
 mod tlas_capture;
@@ -105,6 +105,10 @@ fn compare(a: &[u8], b: &[u8]) -> (f64, u8, u8) {
 
 /// The world as saved in `dir`, or founded from `cfg` and saved there.
 fn load_or_found(cfg: &VoxelConfig, dir: &Path) -> Result<Sim> {
+    let threads = std::env::var("FWC_THREADS").ok().map(|s| s.parse::<usize>()).transpose()?.unwrap_or(8);
+    ensure!(threads > 0, "FWC_THREADS must be positive");
+    let mut sim_config = cfg.sim.sim_config();
+    sim_config.threads = threads;
     if !(dir.join("world.bin").exists() || dir.join("world.voxel").exists()) {
         let seed = std::env::var("FWC_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5u64);
         let ticks = std::env::var("FWC_FOUND_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(1200u64);
@@ -113,7 +117,7 @@ fn load_or_found(cfg: &VoxelConfig, dir: &Path) -> Result<Sim> {
         let (world, flora, fauna) = (founded.world, founded.flora, founded.fauna);
         let mut senses = cubarium_voxel_fauna::Senses::with_cue(fauna.config().cue);
         senses.settle(&world.view(), &flora.view());
-        let mut sim = Sim::new(world, flora, fauna, cfg.sim.sim_config(), Some(senses));
+        let mut sim = Sim::new(world, flora, fauna, sim_config.clone(), Some(senses));
         for _ in 0..ticks {
             sim.step();
         }
@@ -123,7 +127,7 @@ fn load_or_found(cfg: &VoxelConfig, dir: &Path) -> Result<Sim> {
         eprintln!("founded seed {seed}, {ticks} ticks, saved to {}", dir.display());
     }
     let s = cubarium_voxel_sim::saved::load(dir, &[]).map_err(anyhow::Error::msg)?;
-    Ok(Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None))
+    Ok(Sim::new(s.world, s.flora, s.fauna, sim_config, None))
 }
 
 fn times(t: &CoreTimes) -> String {
@@ -189,7 +193,12 @@ fn main() -> Result<()> {
     };
     let text = std::fs::read_to_string(&a[1]).with_context(|| a[1].clone())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
-    cfg.figures.plants = cubarium::voxel::figure::PlantDraw::Models;
+    // Measurement-only modes keep the ambient config's plant choice intact.
+    let wide = std::env::var("FWC_WIDE_MODE").ok();
+    ensure!(wide.as_deref().is_none_or(|m| matches!(m, "fixed" | "core")), "FWC_WIDE_MODE must be fixed or core");
+    if wide.is_none() {
+        cfg.figures.plants = cubarium::voxel::figure::PlantDraw::Models;
+    }
     std::fs::create_dir_all(out.join("frames"))?;
     let mut log = String::new();
     let mut note = |s: String| {
@@ -211,13 +220,75 @@ fn main() -> Result<()> {
         models: cubarium::voxel::load_models(&cfg),
         ..VoxelGpuSinkOptions::default()
     })?;
+    if wide.is_some() {
+        sink.set_headless_size(size)?;
+    }
     stage(&mut sink, &sim, 0.0)?;
     stage(&mut sink, &sim, 0.0)?;
+    if wide.as_deref() == Some("fixed") {
+        let p = sink.params();
+        note(format!("fixed world {}x{}x{}, raster {}x{}, output {}x{}, device {}", p.width, p.height, p.depth, p.raster_w, p.raster_h, size.0, size.1, sink.renderer_parts().0.name));
+        let mut samples = Vec::new();
+        for i in 0..7 {
+            // Advance only the presentation clock so cached re-presents cannot masquerade
+            // as redraw timings. Both renderers load precisely the same saved sim state.
+            sink.set_clock(sim.world().tick() + i + 1, 0.0);
+            let start = Instant::now();
+            sink.render()?;
+            let wall = start.elapsed().as_secs_f64() * 1000.0;
+            let (gpu, renderer) = sink.renderer_parts();
+            ensure!(cubarium_gpu::FrameSource::redrew_last(renderer), "fixed timing must draw a fresh frame");
+            let split = renderer.gpu_split(gpu).context("fixed GPU timestamps unavailable")?;
+            let stage = renderer.stage_gpu_ms(gpu).context("fixed stage timestamps unavailable")?;
+            let (walk, plants) = renderer.walk_plant_gpu_ms(gpu).context("fixed walk timestamps unavailable")?;
+            if i >= 2 {
+                samples.push([split.iter().sum(), walk, plants, stage[0], stage[1], stage[2], split[2], renderer.weather_gpu_ms(gpu).unwrap_or(0.0), wall]);
+            }
+        }
+        let m = |i| median(samples.iter().map(|r| r[i]).collect());
+        note(format!("time ambient-fixed: frame {:.3} ms: walk {:.3}, plants {:.3}, sky {:.3}, figures {:.3}, bloom {:.3}, present {:.3}, weather {:.3}; render wall {:.3} ms", m(0), m(1), m(2), m(3), m(4), m(5), m(6), m(7), m(8)));
+        std::fs::write(out.join("times.txt"), &log)?;
+        std::fs::write(out.join("DONE"), "ambient fixed timing written\n")?;
+        return Ok(());
+    }
     let p = sink.params();
     let look = cubarium::sink::gpu::voxel::hosted::free_cam::app_look();
     // WATER-V2: the waters to draw (today's alone, under the old names, unless asked).
     let arms = water_motion::arms("FWC_WATERS")?;
     let named = std::env::var_os("FWC_WATERS").is_some();
+    // CORE-3070: `FWC_CORE_PROBE=serial:refine` or `concurrent:refine,primary` (parts as
+    // `CorePipelines::probe` takes them) compiles only those parts of the core's pipelines
+    // for this world, writes `probe.txt` and stops; `spirv` alone compiles nothing.
+    // `FWC_CORE_SPIRV=DIR` first writes the core's entry points' SPIR-V there.
+    if let Ok(probe) = std::env::var("FWC_CORE_PROBE") {
+        use cubarium_gpu::wgpu_backend::render_core::{CorePipelines, core_spirv};
+        let (gpu, renderer) = sink.renderer_parts();
+        let rp = renderer.params();
+        let spec = CorePipelines::spec_of(&rp);
+        let bits: String = spec.iter().map(|&b| if b { '1' } else { '0' }).collect();
+        note(format!("core probe {probe}: device {}, spec {bits}, wrap_z {}, plant models {}", gpu.name, rp.wrap_z, CorePipelines::plant_models_of(&rp)));
+        if let Some(dir) = std::env::var_os("FWC_CORE_SPIRV") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            for (name, words) in core_spirv(spec, rp.wrap_z)? {
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                std::fs::write(dir.join(format!("{name}.spv")), bytes)?;
+                note(format!("spirv {name}: {} words", words.len()));
+            }
+        }
+        if probe != "spirv" {
+            let (order, parts) = probe.split_once(':').context("FWC_CORE_PROBE is ORDER:PARTS")?;
+            ensure!(matches!(order, "serial" | "concurrent"), "FWC_CORE_PROBE order must be serial or concurrent");
+            let parts: Vec<&str> = parts.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            note(format!("compiling {parts:?} {order}"));
+            for (part, ms) in CorePipelines::probe(gpu, renderer.world_layout(), &rp, &parts, order == "concurrent")? {
+                note(format!("compiled {part} in {ms:.0} ms"));
+            }
+        }
+        std::fs::write(out.join("probe.txt"), &log)?;
+        std::fs::write(out.join("DONE"), "core probe done\n")?;
+        return Ok(());
+    }
     let mut core = {
         let (gpu, renderer) = sink.renderer_parts();
         note(format!("world {}x{}x{} (s={}), picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, p.s, size.0, size.1, gpu.name, gpu.ray_queries()));
@@ -263,6 +334,16 @@ fn main() -> Result<()> {
         ("lake", cam(lk, 25.0, 25.0, 48.0)),
         ("low", cam([lk[0], lk[1] + 1.5, lk[2]], 200.0, 10.0, 36.0)),
     ];
+    let views = if wide.as_deref() == Some("core") {
+        let camera = CoreCamera::orthographic(
+            [p.width as f32 * 0.5, p.height as f32 * 0.5, p.depth as f32 * 0.5],
+            0.0, cfg.tilt_degrees as f32, p.width as f32 * size.1 as f32 / size.0 as f32,
+        );
+        note(format!("ambient-core locked orthographic side-on: focus {:?}, yaw {}, pitch {}, height {}; unchanged ambient look", camera.focus, camera.yaw_deg, camera.pitch_deg, camera.zoom));
+        vec![("ambient-core", camera)]
+    } else {
+        views.to_vec()
+    };
     ensure!(sink.renderer_parts().0.ray_queries() || std::env::var_os("FWC_MARCH").is_some(), "no ray queries on this adapter (FWC_MARCH=1 draws the march)");
 
     // The pictures: each view at two clock phases, three frames each, the last kept.

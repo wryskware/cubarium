@@ -284,7 +284,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             h.t = cur.t;
             h.v = v;
             h.found = true;
-            return h;
+            break;
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.axis = 0; cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -320,8 +320,8 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
-        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { return through; }
-        if (c.y < 0) { return 0.0; }
+        if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
+        if (c.y < 0) { through = 0.0; break; }
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
@@ -339,12 +339,12 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v)) { return 0.0; }
+        if (solidV(v)) { through = 0.0; break; }
         let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { return 0.0; }
+        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
         if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
             through *= 1.0 - plantSize(c.x, c.y, c.z);
-            if (through <= 0.0) { return 0.0; }
+            if (through <= 0.0) { through = 0.0; break; }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -476,9 +476,10 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
     let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
     let rcp = rcRcp(d);
     var k = 1;
+    var res = 1;
     for (var i = 0; i < MAX_STEPS; i++) {
         let q = p + d * (0.25 * f32(k));
-        if (q.y >= f32(H) || (!WRAP_Z && (q.z < 0.0 || q.z >= f32(D)))) { return 0; }
+        if (q.y >= f32(H) || (!WRAP_Z && (q.z < 0.0 || q.z >= f32(D)))) { res = 0; break; }
         let c = vec3<i32>(floor(q));
         var B = 0;
         if (SKIP) {
@@ -490,10 +491,10 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
             k = max(k + 1, i32(ceil(out.t * 4.0)));
             continue;
         }
-        if (solidV(at(c.x, c.y, c.z))) { return select(1, 2, c.y >= TOP); }
+        if (solidV(at(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
         k++;
     }
-    return 1;
+    return res;
 }
 
 // What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
@@ -591,12 +592,10 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
     }
     let zq = rcHazeZ(f, n);
+    // One `return` (CORE-3070: see rcProbeFrom).
     if (EDGE_MODE == 0u || n.y < 0) {
         s.rgb = hazed(own, rcHaze(zq));
-        return s;
-    }
-
-    if (side) {
+    } else if (side) {
         var wSide = 0.0;
         if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
         if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
@@ -608,40 +607,37 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
             let slope = mix(lit, own, u.shadeB.z * t);
             s.bands |= 4u;
             s.rgb = hazed(mix(slope, slope * u.shadeB.x, wSide), rcHaze(zq + f32(n.z) * t));
-            return s;
-        }
-        if (f.dv == 0 && openUp) {
+        } else if (f.dv == 0 && openUp) {
             let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
             let rim = mix(own, lit, u.shadeA.w);
             s.bands |= 1u;
             s.rgb = hazed(mix(rim, lit, wSide), rcHaze(zq));   // the rim, then the chamfer
-            return s;
+        } else {
+            s.rgb = hazed(mix(own, own * u.shadeB.x, wSide), rcHaze(zq));
         }
-        s.rgb = hazed(mix(own, own * u.shadeB.x, wSide), rcHaze(zq));
-        return s;
+    } else {
+        // A top face.
+        let dark = select(body, own / u.shadeA.x, LIT);
+        var kc = 0.0;
+        var kd = 0.0;
+        for (var e = 0; e < 4; e++) {
+            var t = vec3(0, 0, 0);
+            var inBand = false;
+            if (e == 0) { t = -f.U; inBand = f.du == 0; }
+            else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
+            else if (e == 2) { t = f.V; inBand = f.dv == 0; }
+            else { t = -f.V; inBand = f.dv == S - 1; }
+            if (!inBand) { continue; }
+            let nb = c + t;
+            if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }   // the ground goes on level
+            if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
+            if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
+        }
+        if (kc > 0.0) { s.bands |= 8u; }
+        if (kd > 0.0) { s.bands |= 16u; }
+        let plane = mix(own, mix(own, dark, u.shadeA.z), kc);
+        s.rgb = hazed(mix(plane, mix(plane, dark, u.shadeB.y), kd), rcHaze(zq));
     }
-
-    // A top face.
-    let dark = select(body, own / u.shadeA.x, LIT);
-    var kc = 0.0;
-    var kd = 0.0;
-    for (var e = 0; e < 4; e++) {
-        var t = vec3(0, 0, 0);
-        var inBand = false;
-        if (e == 0) { t = -f.U; inBand = f.du == 0; }
-        else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
-        else if (e == 2) { t = f.V; inBand = f.dv == 0; }
-        else { t = -f.V; inBand = f.dv == S - 1; }
-        if (!inBand) { continue; }
-        let nb = c + t;
-        if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }   // the ground goes on level
-        if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
-        if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
-    }
-    if (kc > 0.0) { s.bands |= 8u; }
-    if (kd > 0.0) { s.bands |= 16u; }
-    let plane = mix(own, mix(own, dark, u.shadeA.z), kc);
-    s.rgb = hazed(mix(plane, mix(plane, dark, u.shadeB.y), kd), rcHaze(zq));
     return s;
 }
 
@@ -817,13 +813,18 @@ fn rcProbe(q: vec2<f32>) -> Probe {
 }
 
 // A probe whose walk starts `tStart` along the ray (where nothing nearer can be met). Should
-// it start inside something, it walks again from the camera.
+// it start inside something, it walks again from the camera. It and rcProbeAt keep one
+// `return` each: the RTX 3070's driver crashes compiling a struct-returning callee that
+// returns early (CORE-3070).
 fn rcProbeFrom(q: vec2<f32>, tStart: f32) -> Probe {
+    var pr: Probe;
+    var have = false;
     if (tStart > 0.0) {
-        let pr = rcProbeAt(q, tStart);
-        if (pr.kind == KIND_SKY || pr.t > tStart + 1e-3) { return pr; }
+        pr = rcProbeAt(q, tStart);
+        have = pr.kind == KIND_SKY || pr.t > tStart + 1e-3;
     }
-    return rcProbeAt(q, 0.0);
+    if (!have) { pr = rcProbeAt(q, 0.0); }
+    return pr;
 }
 
 fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
@@ -836,6 +837,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     pr.t = SKY_DEPTH;
     pr.c = vec3(0);
     RC_SEEN = select(0u, 0xFFFFFFFFu, !SKIP);
+    var live = true;
     // The world is a slab in y (cut at the slicer) and z and a ring in x (on a torus a slab
     // in y alone: the ray runs on in z as it does in x, to its reach).
     var t0 = tStart;
@@ -843,7 +845,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     if (WRAP_Z && cam.haze.w > 0.0) { t1 = min(t1, rcGroundExit(o, d, rcEye(), cam.haze.w)); }
     var axis = 1;
     if (abs(d.y) < 1e-7) {
-        if (o.y < 0.0 || o.y > f32(TOP)) { return pr; }
+        if (o.y < 0.0 || o.y > f32(TOP)) { live = false; }
     } else {
         let a = (0.0 - o.y) / d.y;
         let b = (f32(TOP) - o.y) / d.y;
@@ -852,7 +854,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     }
     if (!WRAP_Z) {
         if (abs(d.z) < 1e-7) {
-            if (o.z < 0.0 || o.z > f32(D)) { return pr; }
+            if (o.z < 0.0 || o.z > f32(D)) { live = false; }
         } else {
             let a = (0.0 - o.z) / d.z;
             let b = (f32(D) - o.z) / d.z;
@@ -860,36 +862,37 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
             t1 = min(t1, max(a, b));
         }
     }
-    if (t0 >= t1) { return pr; }
-    let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
-    let rcp = rcRcp(d);
-    var cur: Cursor;
-    cur.c = vec3<i32>(floor(o + d * (t0 + 1e-4)));
-    cur.c.y = clamp(cur.c.y, 0, TOP - 1);
-    if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
-    cur.t = t0;
-    cur.axis = axis;
-    let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
-    for (var resume = 0; resume < 8; resume++) {
-        let h = rcFirst(o, d, rcp, st, cur, t1, mask);
-        if (!h.found) { break; }
-        let n = rcNormal(h.axis, st);
-        let f = rcFrame(h.c, n, o + d * h.t);
-        if (solidV(h.v) || rcGlyphOpaque(h.c, n, h.v, f)) {
-            pr.kind = select(KIND_STAMPED, KIND_TERRAIN, solidV(h.v));
-            pr.c = h.c;
-            pr.n = n;
-            pr.v = h.v;
-            pr.t = h.t;
-            pr.f = f;
-            return pr;
+    if (live && !(t0 >= t1)) {
+        let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
+        let rcp = rcRcp(d);
+        var cur: Cursor;
+        cur.c = vec3<i32>(floor(o + d * (t0 + 1e-4)));
+        cur.c.y = clamp(cur.c.y, 0, TOP - 1);
+        if (!WRAP_Z) { cur.c.z = clamp(cur.c.z, 0, D - 1); }
+        cur.t = t0;
+        cur.axis = axis;
+        let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
+        for (var resume = 0; resume < 8; resume++) {
+            let h = rcFirst(o, d, rcp, st, cur, t1, mask);
+            if (!h.found) { break; }
+            let n = rcNormal(h.axis, st);
+            let f = rcFrame(h.c, n, o + d * h.t);
+            if (solidV(h.v) || rcGlyphOpaque(h.c, n, h.v, f)) {
+                pr.kind = select(KIND_STAMPED, KIND_TERRAIN, solidV(h.v));
+                pr.c = h.c;
+                pr.n = n;
+                pr.v = h.v;
+                pr.t = h.t;
+                pr.f = f;
+                break;
+            }
+            // A hole in the glyph: on from the next cell.
+            let tm = rcBounds(o, d, rcp, st, h.c);
+            cur.c = h.c;
+            if (tm.x < tm.y && tm.x < tm.z) { cur.axis = 0; cur.t = tm.x; cur.c.x += st.x; }
+            else if (tm.y < tm.z) { cur.axis = 1; cur.t = tm.y; cur.c.y += st.y; }
+            else { cur.axis = 2; cur.t = tm.z; cur.c.z += st.z; }
         }
-        // A hole in the glyph: on from the next cell.
-        let tm = rcBounds(o, d, rcp, st, h.c);
-        cur.c = h.c;
-        if (tm.x < tm.y && tm.x < tm.z) { cur.axis = 0; cur.t = tm.x; cur.c.x += st.x; }
-        else if (tm.y < tm.z) { cur.axis = 1; cur.t = tm.y; cur.c.y += st.y; }
-        else { cur.axis = 2; cur.t = tm.z; cur.c.z += st.z; }
     }
     return pr;
 }

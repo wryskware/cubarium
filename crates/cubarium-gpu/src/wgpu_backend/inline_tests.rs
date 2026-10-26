@@ -594,10 +594,10 @@ fn a_module_without_calls_comes_back_valid_and_the_unused_functions_go() {
 
 #[test]
 fn an_unsupported_statement_is_refused() {
+    // (Atomics were refused until CORE-3070; a subgroup operation still is.)
     let source = "
-var<workgroup> w: atomic<u32>;
-fn bump() -> u32 { return atomicAdd(&w, 1u); }
-@compute @workgroup_size(1) fn main() { let x = bump(); }";
+fn sum(x: u32) -> u32 { return subgroupAdd(x); }
+@compute @workgroup_size(1) fn main() { let x = sum(1u); }";
     let module = naga::front::wgsl::parse_str(source).unwrap();
     assert!(inline_calls(&module, &[]).is_err());
 }
