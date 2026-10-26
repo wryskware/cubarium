@@ -1285,6 +1285,11 @@ func request_quit() -> void:
 	session.pause()
 	quit_after_save = true
 	quit_save_done = false
+	# The menu goes away while the world saves (Wrysk 10-25, of loading: "it should make the
+	# menu go away too"), so the busy panel's "Saving the world before quitting…" shows; it
+	# sat under the menu before. A failed save opens the menu again with its question.
+	if has_world():
+		close_all()
 
 
 func _notification(what: int) -> void:
