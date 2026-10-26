@@ -293,7 +293,13 @@ pub fn builtin_probe_source(name: &str) -> Result<String> {
         "water" => direct_source(&shade_sources()?[1])?,
         "water1" => super::super::mesh_core::one_sample(&direct_source(&shade_sources()?[1])?),
         "glyph" => glyph_raster_source(&super::source()?),
-        other => bail!("no core source {other:?} (core, shade, shade1, water, water1, glyph)"),
+        // The ray-query modules the app builds after the frame starts (RtxPipelines), as the
+        // 3070 builds them: multisampled, the water's copies read directly.
+        #[cfg(feature = "rtx")]
+        "water-rtx" => super::super::mesh_core::water::rtx_source(true, true)?,
+        #[cfg(feature = "rtx")]
+        "mesh-rtx" => super::super::mesh_core::rtx::source(true)?,
+        other => bail!("no core source {other:?} (core, shade, shade1, water, water1, glyph; with rtx water-rtx, mesh-rtx)"),
     })
 }
 
