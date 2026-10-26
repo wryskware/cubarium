@@ -229,7 +229,7 @@ fn mrMarchHit(o: vec3<f32>, d: vec3<f32>, start: vec3<i32>, len: f32) -> bool {
     cur.c = start;
     cur.t = 0.0;
     cur.axis = 1;
-    return rcFirst(o, d, rcRcp(d), st, cur, len, BIT_SOLID).found;
+    return rcFirst(o, d, rcRcp(d), st, cur, len, BIT_SOLID).found != 0u;
 }
 
 // `mr.rays.x` AO rays of `mr.info.z` voxels round the normal of the face texel each pixel's

@@ -46,7 +46,7 @@ fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     let tEnd = select(span.y, tT + 1e-3, tT >= 0.0);
     for (var resume = 0; resume < 4; resume++) {
         let h = rcFirst(p, r, rcp, st, cur, tEnd, BIT_DRAWN);
-        if (!h.found) { break; }
+        if (h.found == 0u) { break; }
         let n = rcNormal(h.axis, st);
         let f = rcFrame(h.c, n, p + r * h.t);
         if (rcReflectStops(h.c, n, h.v, f)) {

@@ -235,12 +235,16 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
 fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
 fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
 
+// `found` is 1u when a cell was met, 0u when not: a u32, not a bool. CORE-3070 (2026-10-26):
+// this was the shaders' only struct with a bool member, and `rcFirst`, which returns it, the
+// only function every core pass that crashes eidolon's RTX 3070 compiler (615.78.08) reaches
+// and no pass that compiles there does.
 struct Hit {
     c: vec3<i32>,
     axis: i32,
     t: f32,
     v: vec4<u32>,
-    found: bool,
+    found: u32,
 }
 
 // The first cell from `start` on whose bricks hold `mask` and which is terrain, or a stamped
@@ -251,7 +255,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
     let tDelta = abs(rcp);
     var known = vec3(-1);
     var h: Hit;
-    h.found = false;
+    h.found = 0u;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || offZ(c.z)) { break; }
@@ -283,7 +287,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             h.axis = cur.axis;
             h.t = cur.t;
             h.v = v;
-            h.found = true;
+            h.found = 1u;
             return h;
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
@@ -872,7 +876,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
     let mask = select(BIT_SOLID, BIT_SOLID | BIT_DRAWN, STAMPED);
     for (var resume = 0; resume < 8; resume++) {
         let h = rcFirst(o, d, rcp, st, cur, t1, mask);
-        if (!h.found) { break; }
+        if (h.found == 0u) { break; }
         let n = rcNormal(h.axis, st);
         let f = rcFrame(h.c, n, o + d * h.t);
         if (solidV(h.v) || rcGlyphOpaque(h.c, n, h.v, f)) {
