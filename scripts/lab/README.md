@@ -14,6 +14,43 @@ terminals show jobs beside the inspector; narrower terminals stack the panes or
 show the focused pane. Colors follow the terminal background; `NO_COLOR` disables
 color.
 
+The top area totals queued **CPU thread-hours** (requested threads × estimated wall
+hours) and **GPU task-hours by device**. For example, an 8-thread, 2-hour task adds
+16 CPU thread-hours; if it uses the 5090, it also adds 2 GPU task-hours there.
+These totals cover planned pending tasks across all jobs, regardless of the current
+filter. Missing estimates and jobs not yet planned are shown separately. Spooled
+submissions and future stages that have not been created are not included.
+GPU hours can overlap when tasks share a device, so the totals are work estimates,
+not a prediction of when the queue will finish.
+
+The **Queue outlook** adds a wall-time projection for running and pending planned
+tasks. It uses permitted hosts, configured speed and CPU reserves, L3 placement,
+memory, dependencies, and exclusive/shared GPU slots. Running simulations use
+their progress-derived remaining time when available; other tasks use their
+submitted wall estimates minus active elapsed time. An overrun becomes unknown,
+rather than repeatedly promising another minute. Unknown running tasks retain
+their resources in the projection; paused tasks retain memory and GPU slots.
+The full finish stays unknown when tasks are untimed, paused, blocked or unplanned.
+
+**Queued CPU minimum** is an optimistic lower bound using eligible host capacity
+and the longest task. For example, 32 thread-hours need at least 2 hours on 16
+usable threads, but a single 4-hour task still takes at least 4 hours. Host-specific
+work cannot borrow capacity from a host it cannot use. The capacity labels count
+logical threads, with configured reserves deducted, rather than physical cores.
+
+Wide terminals put the outlook, CPU capacity, and GPU lanes side by side. CPU bars
+show current allocations; CPU and GPU sparklines show projected allocations from
+now to a shared, labelled future horizon. They are not measured utilization.
+GPU plots show occupied exclusive/shared slots. The forecast is an approximate
+priority/FIFO placement of known tasks: future stages, transfers, build-slot waits,
+preemption, outside load and live VRAM admission can change it. Unknown pending
+work is excluded from the known-work timeline and identified in the summary.
+
+GPU lane summaries show fault holds, exclusive/shared allocations, declared VRAM
+budgets and paused/frozen holders. VRAM budgets are not measured usage. The task
+inspector includes the requested GPU, sharing mode and timing cap. All of this also
+appears in `lab top --once`, including status lines omitted in a small terminal.
+
 | Key | Action |
 | --- | --- |
 | Up/Down or j/k | Select a job, or scroll the focused inspector |

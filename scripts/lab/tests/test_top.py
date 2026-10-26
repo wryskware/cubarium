@@ -11,7 +11,7 @@ from unittest.mock import patch
 from labkit.cli import main
 from labkit.core import Task
 from labkit.store import Paths, Store
-from labkit.top import Dashboard, Progress
+from labkit.top import Dashboard, Progress, queued_workload
 
 
 class TopTests(unittest.TestCase):
@@ -108,6 +108,56 @@ class TopTests(unittest.TestCase):
         self.assertIn('~50%', result.label())
         self.assertIn('~30m', result.label())
         self.assertIsNone(self.dashboard.job(job, [row, estimated], 1900).fraction)
+
+    def test_queued_work_counts_requested_capacity_and_unknowns(self):
+        job = self.job('command', {'argv': ['true']})
+        self.task(job, name='prebuild', state='pending', threads=8, est_h=2)
+        self.task(job, name='shared', state='pending', threads=2, est_h=3,
+                  gpu=True, gpu_share=True, vram_gb=4)
+        self.task(job, name='display', state='pending', threads=1, est_h=.5,
+                  gpu='5080', vram_gb=1)
+        self.task(job, name='unknown', state='pending', gpu='3070', vram_gb=1)
+        self.task(job, name='running', threads=100, est_h=100)
+        self.task(job, name='done', state='done', threads=100, est_h=100)
+        finished = self.job('command', {'argv': ['true']}, state='cancelled', name='cancelled')
+        self.task(finished, state='pending', threads=100, est_h=100)
+        self.job('command', {'argv': ['true']}, name='unplanned')
+        jobs = self.store.q('SELECT * FROM jobs')
+        tasks = self.store.q('SELECT * FROM tasks')
+        lines = queued_workload(jobs, tasks, 160)
+        self.assertIn('QUEUED CPU thread-h: ~22.5 + 1 unestimated · 4 tasks', lines)
+        self.assertIn('GPU task-h: 3070 ? (1 unestimated) · 5080 ~0.5 · 5090 ~3', lines)
+        self.assertIn('+ 1 jobs not yet planned (work unknown)', lines)
+        self.assertTrue(all(len(s) <= 46 for s in queued_workload(jobs, tasks, 46)))
+
+    def test_invalid_or_missing_estimates_are_not_zero_work(self):
+        job = self.job('command', {'argv': ['true']})
+        rows = [dict(job=job['id'], state='pending', spec=json.dumps(dict(est_h=value)))
+                for value in (None, 0, -1, 'NaN', 'inf')]
+        lines = queued_workload([job], rows)
+        self.assertIn('QUEUED CPU thread-h: ? (5 unestimated) · 5 tasks', lines)
+        self.assertEqual(queued_workload([], []), ['QUEUED CPU thread-h: 0 · 0 tasks', 'GPU task-h: 0.0'])
+
+    def test_gpu_summary_retains_paused_claims_and_shows_fault_holds(self):
+        host = self.dashboard.inventory.hosts['desktop']
+        host.gpu_lanes, host.gpu_share_max = ['5090', '5080'], 4
+        self.dashboard.inventory.hosts['eidolon'].gpu_lanes = ['3070']
+        job = self.job('command', {'argv': ['true']})
+        self.task(job, name='shared', gpu=True, gpu_share=True, vram_gb=3)
+        self.task(job, name='paused', gpu='5090', gpu_share=True, vram_gb=5)
+        self.store.x('UPDATE tasks SET live=? WHERE name=?',
+                     json.dumps(dict(frozen=dict(at=100, paused=dict(at=100, by='lab pause')))), 'paused')
+        self.store.kv_set('gpu-hold', {'desktop-5080': dict(source='kernel', line='test Xid')})
+        self.store.kv_set('gpu-watch', dict(state='watching'))
+        self.store.kv_set('gpu-watch:eidolon', dict(state='unavailable', error='ssh offline'))
+        rows = self.store.q('SELECT * FROM tasks')
+        text = '\n'.join(self.dashboard.gpus(rows))
+        self.assertIn('GPU desktop-5090 shared 2/4 · VRAM budget 8 GiB · 1 paused/frozen', text)
+        self.assertIn('GPU desktop-5080 HELD', text)
+        self.assertIn('Hold: kernel · test Xid', text)
+        self.assertIn('GPU eidolon-3070 OPEN', text)
+        self.assertIn('fault watch: unavailable · ssh offline', text)
+        self.assertNotIn('desktop-5090 fault watch:', text)
 
     def test_once_contains_hosts_jobs_and_done_reason_readonly(self):
         job = self.job()
