@@ -26,6 +26,9 @@ pub enum BuildingKind {
     Shelter,
     /// STATIONS-A: the hunter's rack, a station (`crate::stations`).
     HuntersRack,
+    /// PLAN-LAYER: one plan piece's fills (`crate::plan`): free-form cells the AI's plan wants
+    /// solid, built by the Build job like any blueprint's. Its cells come and go with the plan.
+    Plan,
 }
 
 impl BuildingKind {
@@ -35,6 +38,7 @@ impl BuildingKind {
             BuildingKind::Workbench => "workbench",
             BuildingKind::Shelter => "shelter",
             BuildingKind::HuntersRack => "hunters_rack",
+            BuildingKind::Plan => "plan",
         }
     }
 }

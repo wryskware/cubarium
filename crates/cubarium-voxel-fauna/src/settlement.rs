@@ -98,6 +98,36 @@ pub struct SettlementConfig {
     pub stations: StationKnobs,
     /// BEACONS (ORDERS-SIM-B1): ongoing work in an area ([`BeaconKnobs`]).
     pub beacons: BeaconKnobs,
+    /// PLAN-LAYER (ORDERS-SIM-B2): the AI's plan of the world, its diff worked as dig and build
+    /// ([`PlanKnobs`]).
+    pub plan: PlanKnobs,
+}
+
+/// **The plan layer** (PLAN-LAYER, ORDERS-SIM-B2; Wrysk, 2026-10-22: the plan layer is
+/// "definitely how building and digging should work"): the AI sculpts a target material per
+/// cell, and the difference between the plan and the world is worked as dig and build orders,
+/// in pieces several colonists can work at once. Engineering values: Wrysk tunes them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlanKnobs {
+    /// **A piece's edge, columns**: the plan's cells are grouped into square tiles this many
+    /// columns across (x wrapped, z on a torus); each tile's diff is one Dig order and one plan
+    /// building with its Build orders, so a plan over several tiles is worked by several
+    /// colonists at once. 8 (one metre at the 0.125 m voxel, about a colonist's own reach round
+    /// it).
+    pub piece_cols: u32,
+    /// Build orders each piece's plan building keeps open or taken while it has cells to build
+    /// (one colonist works each). 1: pieces are small; more colonists work more pieces.
+    pub crews: u32,
+    /// The most cells one plan edit may set, clear or re-dot (a box over this is refused). 65536
+    /// (a 32 x 32 x 64 sculpt).
+    pub edit_max_cells: u32,
+}
+
+impl Default for PlanKnobs {
+    fn default() -> PlanKnobs {
+        PlanKnobs { piece_cols: 8, crews: 1, edit_max_cells: 65_536 }
+    }
 }
 
 /// **Beacons** (BEACONS, ORDERS-SIM-B1; Wrysk, 2026-10-22, `design/colony-orders-brainstorm-2026-10-22.md`
@@ -301,6 +331,7 @@ impl Default for SettlementConfig {
             landing: LandingKnobs::default(),
             stations: StationKnobs::default(),
             beacons: BeaconKnobs::default(),
+            plan: PlanKnobs::default(),
         }
     }
 }

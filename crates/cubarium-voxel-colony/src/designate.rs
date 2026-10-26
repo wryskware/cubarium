@@ -316,6 +316,11 @@ pub struct Designation {
     /// any other making. A save without it: none.
     #[serde(default)]
     pub beacon: Option<u64>,
+    /// PLAN-LAYER: the plan piece whose diff opened it ([`crate::plan`]), none for an order of
+    /// any other making. Such an order is the plan's: the plan's sync rewrites, closes and
+    /// reopens it as the world and the plan change. A save without it: none.
+    #[serde(default)]
+    pub plan: Option<u64>,
 }
 
 impl Designation {
@@ -337,6 +342,7 @@ impl Designation {
             refusals: Vec::new(),
             station: None,
             beacon: None,
+            plan: None,
         }
     }
 
@@ -465,6 +471,18 @@ impl Designations {
         debug_assert!(self.list.last().is_none_or(|l| l.id < d.id));
         self.list.push(d);
         self.indexed = false;
+    }
+
+    /// **Set Dig or Dump designation `id`'s cells** (PLAN-LAYER: a plan piece's diff moves);
+    /// the index follows (its anchor may move). Whether it was one.
+    pub fn set_cells(&mut self, id: u64, new: Vec<Cell>) -> bool {
+        let Some(d) = self.get_mut(id) else { return false };
+        match &mut d.kind {
+            DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => *cells = new,
+            _ => return false,
+        }
+        self.indexed = false;
+        true
     }
 
     /// Remove designation `id`.

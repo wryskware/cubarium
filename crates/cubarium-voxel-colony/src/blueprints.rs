@@ -70,6 +70,19 @@ pub fn wall_cost(k: &DigBuildConfig, wall: WallMaterial, voxel_m: f64) -> f64 {
     }
 }
 
+/// **The need of the `n`-th wall cell of `wall` in a run** (0-based; PLAN-LAYER: a plan piece's
+/// cells of one wall material count as one run): its cost as [`WallCosts`] would give it — a
+/// cells stock in whole cells summing to the run's rounded total, wood unrounded. None when it
+/// costs nothing.
+pub fn nth_wall_need(k: &DigBuildConfig, wall: WallMaterial, voxel_m: f64, n: u32) -> Option<(LotKey, f64)> {
+    let per_cell = wall_cost(k, wall, voxel_m);
+    let qty = match wall.stock() {
+        BuildStock::Wood => per_cell,
+        BuildStock::Stone | BuildStock::Spoil => (f64::from(n + 1) * per_cell).round() - (f64::from(n) * per_cell).round(),
+    };
+    need(BuildCost { stock: wall.stock(), qty })
+}
+
 /// **A run of wall cells' costs** (WALL-MATERIALS): the `n`-th cell of a cells stock costs
 /// the whole cells that bring the run's total to `round(n · per_cell)` (so a 1.36-cell cost
 /// is 1, 1, 2, 1, 2, … and any run of cells sums to its rounded total); wood is not rounded.
@@ -128,6 +141,8 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
     match kind {
         BuildingKind::Store => at = footprint(k.store_x.max(1), k.store_z.max(1)),
         BuildingKind::Workbench => at = footprint(k.bench_x.max(1), k.bench_z.max(1)),
+        // PLAN-LAYER: a plan building is no template; the plan's sync gives it its cells.
+        BuildingKind::Plan => at = footprint(1, 1),
         BuildingKind::HuntersRack => {
             at = footprint(1, 1);
             let timber = WallMaterial::Timber;

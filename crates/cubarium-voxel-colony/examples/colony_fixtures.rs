@@ -187,8 +187,9 @@ fn main() -> anyhow::Result<()> {
                 interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
                 refused: Vec::new(),
                 beacon: None,
+                plan: None,
             },
-            DesignationRow { id: 58, at: Some([19.375, 8.375, 10.375]), kind: "fell".into(), status: "open".into(), by: None, cells: 1, blocked: Some("no_colonist_free".into()), priority: 3, not_delivered: None, interrupted: None, refused: Vec::new(), beacon: None },
+            DesignationRow { id: 58, at: Some([19.375, 8.375, 10.375]), kind: "fell".into(), status: "open".into(), by: None, cells: 1, blocked: Some("no_colonist_free".into()), priority: 3, not_delivered: None, interrupted: None, refused: Vec::new(), beacon: None, plan: None },
             DesignationRow {
                 id: 59,
                 at: Some([17.5, 5.25, 12.0]),
@@ -202,6 +203,7 @@ fn main() -> anyhow::Result<()> {
                 interrupted: None,
                 refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
                 beacon: None,
+                plan: None,
             },
             DesignationRow {
                 id: 60,
@@ -216,6 +218,7 @@ fn main() -> anyhow::Result<()> {
                 interrupted: None,
                 refused: Vec::new(),
                 beacon: None,
+                plan: None,
             },
         ],
         stores: vec![StoreRow {
@@ -229,6 +232,7 @@ fn main() -> anyhow::Result<()> {
         backlog: Backlog { ops: 3, next_flush_tick: 72_020 },
         stations: Vec::new(),
         beacons: Vec::new(),
+        plan: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;
