@@ -258,8 +258,8 @@ fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f3
     return rcGlyphFace(p, n, v, f, rgb);
 }
 
-// FAR-512: the plant shade split in three (`Life::set_split_shade`): `rcPlantPlan` lists every
-// pixel's texels as jobs, `rcPlantJob` lights each on a thread of its own (a warp lights one
+// FAR-512: `rcPlantPlan` lists every pixel's texels as jobs, `rcPlantArgs` finalizes the
+// dispatch, `rcPlantJob` lights each on a thread of its own (a warp lights one
 // texel a thread, coherent sun rays through the canopy, instead of waiting on its slowest
 // pixel's loop), and `rcPlantShade` takes their colours. The same computation's colours: the
 // picture does not change. A pixel whose jobs find no room (base 0) lights them itself.
@@ -294,8 +294,6 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = u32(g.m);
     if (k > 0u) {
         let b = atomicAdd(&plantJobs.head.count, k);
-        let grow = (b + k + 63u) / 64u - (b + 63u) / 64u;
-        if (grow > 0u) { atomicAdd(&plantJobs.head.groups, grow); }
         if (b + k <= arrayLength(&plantJobs.job)) {
             for (var e = 0; e < g.m; e++) {
                 plantJobs.job[b + u32(e)].a = vec4(g.keys[e].x, g.texel[e], bitcast<u32>(g.depths[e]), 0u);
@@ -306,14 +304,32 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     plantJobBase[gid.y * size.x + gid.x] = base;
 }
 
+// Finalize after every planner invocation has finished. Indirect dispatches over the
+// device's 65535-group dimension limit are discarded; 4K can need more than one row.
+// Only stored jobs need threads: pixels that ran out of room shade themselves.
+@compute @workgroup_size(1)
+fn rcPlantArgs() {
+    let count = min(atomicLoad(&plantJobs.head.count), arrayLength(&plantJobs.job));
+    let groups = (count + 63u) / 64u;
+    let rows = max(1u, (groups + 65534u) / 65535u);
+    atomicStore(&plantJobs.head.groups, (groups + rows - 1u) / rows);
+    plantJobs.head.y = rows;
+    plantJobs.head.z = 1u;
+}
+
+fn plantJobIndex(gid: vec3<u32>, groups: vec3<u32>) -> u32 {
+    return gid.x + gid.y * groups.x * 64u;
+}
+
 @compute @workgroup_size(64)
-fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     rcSetup();
-    if (gid.x >= min(atomicLoad(&plantJobs.head.count), arrayLength(&plantJobs.job))) { return; }
-    let a = plantJobs.job[gid.x].a;
+    let index = plantJobIndex(gid, groups);
+    if (index >= min(atomicLoad(&plantJobs.head.count), arrayLength(&plantJobs.job))) { return; }
+    let a = plantJobs.job[index].a;
     var rgb = vec3(0.0);
     let drawn = plantTexelShade(a.x, a.y, bitcast<f32>(a.z), &rgb);
-    plantJobs.job[gid.x] = PlantJob(vec4(bitcast<vec3<u32>>(rgb), select(0u, 1u, drawn)), vec4(bitcast<vec3<u32>>(RC_EMIT), 0u));
+    plantJobs.job[index] = PlantJob(vec4(bitcast<vec3<u32>>(rgb), select(0u, 1u, drawn)), vec4(bitcast<vec3<u32>>(RC_EMIT), 0u));
     if (plantCount.on != 0u) { plantTally(PL_N_SUNS, RC_SUNS); }
 }
 

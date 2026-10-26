@@ -19,6 +19,8 @@ use crate::voxel::{
 };
 use crate::wgpu_backend::Gpu;
 
+mod plant_dispatch;
+
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
 fn add(a: Vec3, b: Vec3) -> Vec3 {
