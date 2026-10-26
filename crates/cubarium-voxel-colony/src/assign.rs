@@ -595,6 +595,17 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         if !des.delivery.delivered(f.tick) || !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
             continue;
         }
+        // PLAN-LAYER: a plan piece's Build order is taken only while it has a fill to work
+        // with stock to hand (`jobs::build::plan_gate`); else it waits, saying why.
+        if let DesignationKind::Build { blueprint } = des.kind
+            && let Some(b) = state.buildings.get(blueprint)
+        {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            if let Some(why_not) = crate::jobs::build::plan_gate(&frozen, seat.carry.load.as_ref().map(|h| h.stock.key()), &seat.body, b) {
+                why.found(id, why_not);
+                continue;
+            }
+        }
         // A dig is worked from its next cell's standing face in the colonist's own walking
         // component (`jobs::dig::next_cell`), not from its first cell's approach face: the
         // reach this pass tests is the one the job will travel.

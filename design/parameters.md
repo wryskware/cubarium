@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6016 rows)
+**`fauna.*`** (6019 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7768,6 +7768,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.beacons.stale_s` | 30.0 | s | [0, inf) |  | N | placeholder | BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target |
 | `fauna.settlement.beacons.skip_s` | 300.0 | s | [0, inf) |  | N | placeholder | BEACONS: a withdrawn target (stale or cancelled) is skipped by its beacon's scans this long |
 | `fauna.settlement.beacons.gather_sites` | 8 | sites | (0, inf) |  | N | placeholder | BEACONS: the nearest stocked sites one gather order of a beacon names (a trip takes from them nearest first) |
+| `fauna.settlement.plan.piece_cols` | 8 | columns | (0, inf) |  | N | placeholder | PLAN-LAYER: a plan piece's edge; each square tile's diff is one Dig order and one plan building, so several colonists work one plan at once |
+| `fauna.settlement.plan.crews` | 1 | orders | (0, inf) |  | N | placeholder | PLAN-LAYER: Build orders each piece's plan building keeps while it has cells to build (one colonist works each) |
+| `fauna.settlement.plan.edit_max_cells` | 65536 | cells | (0, inf) |  | N | placeholder | PLAN-LAYER: the most cells one plan edit may set, clear or re-dot |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 3.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |

@@ -92,6 +92,23 @@ func run() -> void:
 	var until_ms := Time.get_ticks_msec() + int(run_s * 1000.0)
 	await until(func(): return Time.get_ticks_msec() >= until_ms, run_s + 1.0)
 	print("QUIT TEST: quitting a running world (tick %s)" % main.session.status().get("tick"))
+	if via == "menu":
+		# Quit from the open menu: the menu goes away and the saving panel shows alone.
+		main.open_menu()
+		await frames(2)
+		main._on_menu("quit")
+		if main.menu.visible:
+			print("FAIL the menu goes away when quitting saves the world")
+			quit(3)
+			return
+		print("PASS the menu goes away when quitting saves the world")
+		await frames(1)
+		if main.busy_panel.visible and main.busy_label.text.contains("before quitting"):
+			print("PASS the saving panel shows alone: " + main.busy_label.text)
+		elif not main.quit_save_done:
+			print("FAIL the saving panel shows while the quit save runs (visible %s, \"%s\")" % [main.busy_panel.visible, main.busy_label.text])
+			quit(3)
+		return
 	_quit()
 
 

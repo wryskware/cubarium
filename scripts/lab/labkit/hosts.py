@@ -38,6 +38,12 @@ CPU-only waiting tasks, provided each of them would fit beside the host's GPU ta
 included) once labd's other work there has ended (`gpu_lane_ok`). GPU work therefore never
 starves a reserved CPU task: it starts at the latest once the CPU work ahead of it has run,
 outside load aside. A reservation held by a waiting GPU task blocks the lane as before.
+
+Idle overcommit is a separate, per-host opt-in for short GPU tasks when charged CPU
+capacity is full. It borrows cpus minus measured busy cores (loadavg fallback), less
+new launches and a configured margin. Memory, GPU guards and L3 placement stay in
+force. The scheduler requires completion before every existing reservation, and caps
+runtime at the estimate; it never freezes another task to make this lane fit.
 """
 
 from collections import Counter
@@ -64,6 +70,9 @@ class Host:
     reserve_mem_gb: float = 0
     idle: bool = True
     external_load: bool = False
+    idle_overcommit: bool = False   # small GPU tasks may borrow measured idle cycles
+    cpu_busy: float | None = None   # same whole-host sample used for external_load
+    cpu_sample_at: float | None = None
     launcher: str = "systemd"        # systemd | setsid | auto
     address: str | None = None
     root: str | None = None          # remote working root (tasks, artifacts, tools)
@@ -126,10 +135,10 @@ class Host:
         return total <= self.usable + overflow
 
     def thread_label(self, used, build=None, quick=0):
-        """used/usable, then threads above usable by pool. Without a split, overflow is build's."""
+        """used/usable, then threads above usable by pool; unpooled borrowing is `over`."""
         build = used - quick if build is None else build
         extra = max(0, used - self.usable)
-        build_extra = min(extra, build, self.pool("build")) if quick else extra
+        build_extra = min(extra, build, self.pool("build"))
         quick_extra = min(extra - build_extra, quick)
         other = extra - build_extra - quick_extra
         label = f"{min(used, self.usable):g}/{self.usable}"
@@ -404,6 +413,37 @@ def gpu_lane_ok(task, host, group, usage, blockers, max_threads):
     beside.add(task, group)
     bare = replace(host, external_load=False)
     return all(fits(other, bare, beside) is not None for other in blockers)
+
+
+def idle_overcommit_fit(task, host, usage, live_mem, *, max_threads, max_h, margin,
+                        now, max_age, unmeasured=0):
+    """Borrow measured idle CPU, never memory, GPU slots or L3 room. The caller keeps
+    reservations and debits tasks launched/staged since the sample began. A whole-host
+    sample cannot establish idle room inside a particular L3 group.
+    Returns (placement, admission/wait reason); None reason means not in this lane.
+    """
+    if (not host.idle_overcommit or not task.gpu or task.threads > max_threads
+            or not task.est_h or not math.isfinite(task.est_h) or not 0 < task.est_h <= max_h):
+        return None, None
+    prefix = "idle overcommit"
+    if (host.cpu_busy is None or not math.isfinite(host.cpu_busy) or host.cpu_busy < 0
+            or host.cpu_sample_at is None or not 0 <= now - host.cpu_sample_at <= max_age):
+        return None, f"{prefix}: waiting for a fresh CPU sample"
+    room = host.cpus - host.cpu_busy - unmeasured
+    margin = max(0.0, margin)
+    if room < task.threads + margin:
+        return None, f"{prefix}: {room:.1f} idle threads; need {task.threads:g} + {margin:g} margin"
+    # Reuse all static, live-memory and GPU occupancy checks, with CPU charges removed.
+    empty_cpu = Usage(mem=usage.mem, gpu=usage.gpu, gpu_tasks=usage.gpu_tasks)
+    group = fits(task, replace(host, external_load=False), empty_cpu, live_mem)
+    if group is None:
+        return None, f"{prefix}: memory, GPU slot or host constraint"
+    if task.l3:
+        external = math.floor(host.external_threads) if host.external_load else 0
+        group = place_l3(task, host, usage, external)
+        if group is None:
+            return None, f"{prefix}: waiting for L3 group room"
+    return group, f"{prefix}: {room:.1f} idle threads, {task.threads:g} borrowed, {margin:g} margin"
 
 
 def could_ever_fit(task, host):

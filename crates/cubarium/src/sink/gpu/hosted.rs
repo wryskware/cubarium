@@ -69,6 +69,11 @@ use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
 #[path = "free_cam.rs"]
 pub mod free_cam;
 use free_cam::{Collide, FreeFlight, FreeRig, SurfaceHit};
+
+#[path = "warm_progress.rs"]
+mod warm_progress;
+pub use warm_progress::WarmProgress;
+use warm_progress::{Progress, Stage, Ticket};
 /// RCG-TESTS: the free camera's independent checks (no GPU).
 #[cfg(test)]
 #[path = "hosted_free_tests.rs"]
@@ -921,6 +926,7 @@ struct FreeMeta {
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
 /// is dropped first: it waits for its frames, then the sink frees the device.
 struct SinkState {
+    warm_ticket: Ticket,
     ring: Option<ReadbackRing>,
     sink: VoxelGpuSink<Offscreen>,
     generation: u64,
@@ -984,6 +990,7 @@ fn timing(what: std::fmt::Arguments<'_>) {
 // under the state mutex.
 
 struct Shared {
+    warm_progress: Progress,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -1051,7 +1058,7 @@ impl Shared {
 
     /// The renderer for a world of `world`'s shape: a live world's, or a still world's
     /// lit as `still` says.
-    fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
+    fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
         let mut cfg = self.cfg.clone();
         cfg.sim.world = world.clone();
@@ -1061,6 +1068,7 @@ impl Shared {
         let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, world)?;
         super::check(proj)?;
         let models = load_models(&cfg);
+        self.warm_progress.complete(ticket, Stage::Models);
         let model_time = started.elapsed();
         let fade = cfg.light.sky_fade_s;
         let options = match still {
@@ -1075,14 +1083,20 @@ impl Shared {
         // Opened while the background warm-up compiles: wait for the phase this renderer
         // needs rather than compile a second copy beside it (`super::warm`).
         let key = super::warm::key_of(&self.options.config, &self.options.root);
-        super::warm::wait(&key, options.pipelines, || self.quit.load(Ordering::SeqCst));
+        super::warm::wait_observed(&key, options.pipelines, || self.quit.load(Ordering::SeqCst), |terrain, all| {
+            if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
+            if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
+        });
         let sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        // A missing/failed background warm-up compiled on this worker instead.
+        self.warm_progress.complete(ticket, Stage::Terrain);
+        self.warm_progress.complete(ticket, Stage::Plants);
         timing(format_args!("opened: models {:.0} ms, sink {:.0} ms", model_time.as_secs_f64() * 1e3, (started.elapsed() - model_time).as_secs_f64() * 1e3));
         Ok((sink, proj))
     }
 
     /// Install a renderer for a world just staged into it. Returns its generation.
-    fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool) -> Result<u64> {
+    fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool, ticket: Ticket) -> Result<u64> {
         // The fixed view's read-back ring, for a world that has one: not a torus, nor any world
         // of a renderer drawing through the render core only (made lazily if it is asked).
         let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) {
@@ -1094,7 +1108,9 @@ impl Shared {
         self.baseline_s.store(proj.s, Ordering::SeqCst);
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
         timing(format_args!("r{trace} installed ({}x{} raster, lighting pending {})", proj.raster_w, proj.raster_h, sink.light_pending()));
+        self.warm_progress.complete(ticket, Stage::World);
         let state = SinkState {
+            warm_ticket: ticket,
             trace,
             traced: (false, false),
             gave_up: false,
@@ -1323,6 +1339,9 @@ impl Shared {
             }
         }
         let core_usable = matches!(core, None | Some(CoreWarm::Ready(_) | CoreWarm::Failed));
+        if !free_asked || core_usable {
+            self.warm_progress.complete(st.warm_ticket, Stage::Core);
+        }
         if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
@@ -1343,9 +1362,12 @@ impl Shared {
                 self.present_free(st, &mut frames)?;
             }
             let busy = st.free_flight.in_flight() > 0;
+            let ticket = st.warm_ticket;
             drop(guard);
             for f in frames {
-                if let Some(old) = self.mailbox.post(f)
+                let old = self.mailbox.post(f);
+                self.warm_progress.finish(ticket);
+                if let Some(old) = old
                     && let Ok(mut s) = self.spare.lock()
                     && s.len() < 4
                 {
@@ -1479,6 +1501,7 @@ impl Shared {
             }
         }
         let busy = st.ring.as_ref().is_some_and(|ring| ring.in_flight() > 0);
+        let ticket = st.warm_ticket;
         drop(guard);
         if let Ok(mut s) = self.stats.lock() {
             s.copy_ms += copy_ms;
@@ -1496,7 +1519,9 @@ impl Shared {
             s.frames += out.len() as u64;
         }
         for f in out {
-            if let Some(old) = self.mailbox.post(f)
+            let old = self.mailbox.post(f);
+            self.warm_progress.finish(ticket);
+            if let Some(old) = old
                 && let Ok(mut s) = self.spare.lock()
                 && s.len() < 4
             {
@@ -1995,6 +2020,7 @@ impl Hosted {
         }
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let shared = Arc::new(Shared {
+            warm_progress: Progress::default(),
             options,
             cfg,
             pins,
@@ -2066,13 +2092,14 @@ impl Hosted {
 
     /// [`Hosted::show_static`] of the world `get` hands over (a test's own).
     fn show_still(&self, get: impl FnOnce() -> Option<Arc<Prepared>> + Send + 'static, index: usize, queued: bool) {
+        let ticket = self.shared.warm_progress.begin();
         let asked = self.shared.still_asked.fetch_add(1, Ordering::SeqCst) + 1;
         let lighting = match self.shared.still_lighting.load(Ordering::SeqCst) {
             0 => StillLighting::Fast,
             _ => StillLighting::Refined,
         };
         self.spawn("cubarium-hosted-static", move |shared| {
-            if let Err(e) = stage_static(shared, get, index, queued, asked, lighting) {
+            if let Err(e) = stage_static(shared, get, index, queued, asked, lighting, ticket) {
                 shared.fail(e);
             }
         });
@@ -2101,6 +2128,11 @@ impl Hosted {
     pub fn warm_pipelines(&self) -> bool {
         let key = super::warm::key_of(&self.shared.options.config, &self.shared.options.root);
         super::warm::start(key, &self.shared.cfg, self.shared.options.screen)
+    }
+
+    /// First-frame work for the current world. One atomic read; no renderer locks.
+    pub fn warm_progress(&self) -> WarmProgress {
+        self.shared.warm_progress.snapshot()
     }
 
     /// The newest frame not yet taken.
@@ -2606,6 +2638,7 @@ fn stage_static(
     queued: bool,
     asked: u64,
     lighting: StillLighting,
+    ticket: Ticket,
 ) -> Result<()> {
     let quit = || shared.quit.load(Ordering::SeqCst);
     let overtaken = || shared.still_asked.load(Ordering::SeqCst) != asked;
@@ -2617,7 +2650,7 @@ fn stage_static(
     timing(format_args!("candidate {index} has its turn"));
     let p = get().context("the candidate is not ready")?;
     let (world, flora, fauna) = (&p.world, &p.flora, &p.fauna);
-    let (mut sink, proj) = shared.open(world.config(), Some(lighting))?;
+    let (mut sink, proj) = shared.open(world.config(), Some(lighting), ticket)?;
     sink.set_clock(world.tick(), 0.0);
     let packed = Instant::now();
     sink.stage_world(world, flora, fauna);
@@ -2633,7 +2666,7 @@ fn stage_static(
     if let Ok(mut c) = shared.clock.lock() {
         *c = Clock::still(tick);
     }
-    let generation = shared.install(sink, proj, true)?;
+    let generation = shared.install(sink, proj, true, ticket)?;
     // The first picture is up: the next preview may open its renderer.
     drop(turn);
     let light_wait = *shared.light_wait.lock().unwrap_or_else(|e| e.into_inner());
@@ -2719,12 +2752,13 @@ impl LoopHook for LiveHook {
         if self.shared.quit.load(Ordering::SeqCst) {
             return;
         }
+        let ticket = self.shared.warm_progress.begin();
         self.copier.reset();
         if let Ok(mut c) = self.shared.clock.lock() {
             *c = Clock::still(clock.tick);
         }
         self.clock(clock);
-        match self.shared.open(world.config(), None) {
+        match self.shared.open(world.config(), None, ticket) {
             Ok((mut sink, proj)) => {
                 sink.set_clock(world.tick(), 0.0);
                 let staged = sink.stage_world(world, flora, fauna);
@@ -2733,7 +2767,7 @@ impl LoopHook for LiveHook {
                 self.proj = Some(proj);
                 let solid = Arc::new(PickMap::solid_bits(world));
                 self.shared.publish_pick(&sink, &proj, solid);
-                match self.shared.install(sink, proj, ready) {
+                match self.shared.install(sink, proj, ready, ticket) {
                     Ok(g) => self.generation = g,
                     Err(e) => self.shared.fail(e),
                 }

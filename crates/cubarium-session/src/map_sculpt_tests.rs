@@ -282,18 +282,32 @@ fn a_hose_stroke_undoes_by_its_net_within_short() {
     assert!(err.starts_with("map_nothing_to_undo"), "Add water is not in the history: {err}");
 }
 
+/// The heightmap at the editor's current revision: the command point rebuilds it after it
+/// answers a message (`map_sculpt_poll`), so a reply can arrive first; `map_heightmap` never
+/// waits, so this does, bounded by the test ticket's 60 s.
+fn heights_now(s: &Session) -> super::Heightmap {
+    let want = s.map_state()["revisions"]["t"].as_u64().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(h) = s.map_heightmap().filter(|h| h.t == want) {
+            return h;
+        }
+        assert!(std::time::Instant::now() < until, "no heightmap at revision {want} within 60 s");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn the_heightmap_follows_each_step() {
     let s = session();
     installed(&s, Topology::Torus, (16, 16), &[]);
-    // A message after the install: the command point has run since.
     edit(&s, json!({"op": "brush_water", "mode": "live"})).unwrap();
-    let h = s.map_heightmap().expect("a heightmap");
+    let h = heights_now(&s);
     assert_eq!((h.width, h.depth, h.top.len()), (16, 16, 16 * 16 * 2));
     let top = |h: &super::Heightmap, x: usize, z: usize| u16::from_le_bytes([h.top[2 * (z * 16 + x)], h.top[2 * (z * 16 + x) + 1]]);
     assert_eq!(top(&h, 3, 2), 3);
     edit(&s, raise(1, json!([[3, 5, 2]]), 0, true)).unwrap();
-    let h2 = s.map_heightmap().unwrap();
+    let h2 = heights_now(&s);
     assert_eq!(top(&h2, 3, 2), 4);
     assert_eq!(h2.t, s.map_state()["revisions"]["t"].as_u64().unwrap());
     assert_eq!(s.map_state()["heights_t"], h2.t);

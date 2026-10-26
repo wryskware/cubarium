@@ -416,6 +416,9 @@ impl ColonyParam<'_, '_> {
         // designations), then the assignment pass.
         // BEACONS: each beacon's orders booked and, on its scan tick, its crew filled from the
         // targets nearest its centre (`crate::beacons`), before anyone is assigned.
+        // PLAN-LAYER: the plan's pieces re-derived where the world or the plan changed
+        // (`crate::plan`), so the assignment pass sees the diff as it is.
+        crate::plan::upkeep(&cx.world, cx.knobs, tick, &mut self.state);
         crate::beacons::upkeep(&cx, &mut self.state);
         let people = seats.iter().find_map(|s| s.body.founder);
         crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);
@@ -673,6 +676,9 @@ impl ColonyParam<'_, '_> {
                 job.watch = watch.filter(|w| job.kind == seat.job.kind && job.generation == seat.job.generation && job.target == w.target && job.dest == w.dest);
             }
         });
+        // A cleared plan's held order may have ended in this pass. Close it and its empty
+        // piece now, so an idle colonist does not leave cleared work open for another tick.
+        crate::plan::sync_marked(&mut self.state, &world.view(), &config.settlement, tick);
     }
 }
 

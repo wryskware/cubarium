@@ -178,7 +178,8 @@ fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Si
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
     stand_for(f, body, c.cell, Stand::Fill, &|s| {
-        b.cell([s.x, s.y, s.z]).is_some()
+        // PLAN-LAYER: a plan building's built cell is ground, a face to build the next course from.
+        b.cell([s.x, s.y, s.z]).is_some_and(|x| b.kind != crate::buildings::BuildingKind::Plan || !x.built)
             || (door && inside(b, wrap, s))
             || f.state.buildings.0.iter().filter(|o| !o.complete).any(|o| in_the_way(f, o, on_face(s, f.voxel_m), r + slack, h))
     })
@@ -211,7 +212,7 @@ pub(crate) fn step_off(f: &Frozen<'_>, body: &Animal, graph: &cubarium_voxel_fau
 }
 
 /// **The cell this crew builds next** and its standing face (module note).
-pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &Building) -> Option<(Cell, Site)> {
+pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, held: Option<LotKey>, body: &Animal, job: &Job, b: &Building) -> Option<(Cell, Site)> {
     let (k, _) = crew(f, job, b.id);
     let open = |c: &&SiteCell| {
         !c.built
@@ -232,13 +233,44 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &B
     {
         return Some((c.cell, s));
     }
-    // Supplied cells first (a surplus waits in them for the next), then the short ones.
+    // Supplied cells first (a surplus waits in them for the next), then the short ones whose
+    // lot it holds or a store holds (PLAN-LAYER: a plan piece mixes costs; a soil fill waiting
+    // for spoil never stops a stone one), then the rest (`MissingMaterials`).
     let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(&f.world, c).is_none());
+    let fetchable = |c: &&SiteCell| {
+        short(&f.world, c).is_some_and(|(key, _)| held == Some(key) || store_with(f, body, key).is_some())
+    };
+    let (can, cannot): (Vec<&SiteCell>, Vec<&SiteCell>) = short_ones.into_iter().partition(fetchable);
     let pick = |list: &[&SiteCell]| {
         let n = list.len();
         (0..n).map(|i| list[(k + i) % n]).find_map(|c| stand(f, body, b, c).map(|s| (c.cell, s)))
     };
-    pick(&ready).or_else(|| pick(&short_ones))
+    pick(&ready).or_else(|| pick(&can)).or_else(|| pick(&cannot))
+}
+
+/// **PLAN-LAYER: why a plan building's Build order is not worth taking now** (`None`: it is): a
+/// plan piece's fills are worked only while one of them is open (unbuilt, no op pending, air or
+/// its own soil in place, a solid cell under or beside it) and either supplied or short of a lot
+/// the colonist holds or a store holds — else `MissingMaterials` (a soil fill waits for the
+/// plan's spoil, dumped into it) or, with none open, `OutOfReach` (the build job's own reason).
+/// A blueprint's order is never gated: its builder shows its own reason.
+pub(crate) fn plan_gate(f: &Frozen<'_>, held: Option<LotKey>, body: &Animal, b: &Building) -> Option<Blocked> {
+    if b.kind != crate::buildings::BuildingKind::Plan {
+        return None;
+    }
+    let mut open = false;
+    for c in b.cells.iter().filter(|c| !c.built && !f.state.pending.by_cell.contains_key(&c.cell)) {
+        if !open_in(&f.world, c) || !crate::blueprints::supported(&f.world, c.cell) {
+            continue;
+        }
+        open = true;
+        match short(&f.world, c) {
+            None => return None,
+            Some((key, _)) if held == Some(key) || store_with(f, body, key).is_some() => return None,
+            Some(_) => {}
+        }
+    }
+    Some(if open { Blocked::MissingMaterials } else { Blocked::OutOfReach })
 }
 
 /// **Whether `c` is a worn cell whose own stock still fills it** in `view` (module note: a worn
@@ -342,7 +374,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
         out.push(Out::Done);
         return;
     }
-    let Some((cell, _)) = next_cell(f, me.id, body, &job, b) else {
+    let Some((cell, _)) = next_cell(f, me.id, me.carry.load.as_ref().map(|h| h.stock.key()), body, &job, b) else {
         if b.cells.iter().any(|c| f.state.pending.by_cell.contains_key(&c.cell)) {
             out.push(Out::Hold(Actions::REST));
             out.push(Out::Block(Blocked::WaitingToCommit));
