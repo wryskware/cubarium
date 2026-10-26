@@ -101,8 +101,49 @@ pub struct SettlementConfig {
     /// PLAN-LAYER (ORDERS-SIM-B2): the AI's plan of the world, its diff worked as dig and build
     /// ([`PlanKnobs`]).
     pub plan: PlanKnobs,
+    /// DIRT-PILE: the covered dirt piles the colony keeps spare dug soil on and takes it back
+    /// from ([`PileKnobs`]).
+    pub pile: PileKnobs,
     /// LATRINE: when a colonist needs to go, and where ([`LatrineKnobs`]).
     pub latrine: LatrineKnobs,
+}
+
+/// **Covered dirt piles** (DIRT-PILE; Wrysk, 2026-10-25: "gonna need a dirt or stone pile ...
+/// the idea is that its easy to take from. but also it can just be a pile ... a dump is
+/// uncovered and a dirt pile they cover so that stuff wont grow and it doesnt get soggy"). Spare
+/// dug soil with no plan fill or dump to go to is heaped on a pile beside the colony's first
+/// store, bottom up at a natural slope; a fill short of soil takes from it first. Placeholder
+/// values: Wrysk tunes them (`cubarium_voxel_colony::pile`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PileKnobs {
+    /// **A pile's footprint edge, metres**: a square this wide (whole cells, at least one) on
+    /// flat dry ground. 1.5 (12 cells at the 0.125 m voxel: a heap about a colonist and a half
+    /// across).
+    pub footprint_m: f64,
+    /// **Its slope, rise per run**: a cell `k` levels up stands only where it is at least
+    /// `k / rise` cells in from the footprint's edge, so the heap rises as a stepped cone. 0.7
+    /// (tan 35°, loose soil's angle of repose).
+    pub rise: f64,
+    /// **Seconds of work to take one cell off a pile's top** (shovelling loose dirt, much
+    /// quicker than digging the same cell out of the ground, `dig.dig_soil_s`). 0.5.
+    pub take_s: f64,
+    /// The most piles the colony keeps: a full pile gets another beside it until this many. 2.
+    pub max_piles: u32,
+    /// How far from its first store, metres, the colony looks for a pile's footprint (the
+    /// nearest clear flat one first). 6.
+    pub search_m: f64,
+    /// The clear walkway, metres, kept round a footprint: no building, store, plan cell, order
+    /// cell or other pile within it. 0.25 (two cells at the 0.125 m voxel).
+    pub gap_m: f64,
+    /// After a placement found no footprint, seconds before it looks again. 30.
+    pub retry_s: f64,
+}
+
+impl Default for PileKnobs {
+    fn default() -> PileKnobs {
+        PileKnobs { footprint_m: 1.5, rise: 0.7, take_s: 0.5, max_piles: 2, search_m: 6.0, gap_m: 0.25, retry_s: 30.0 }
+    }
 }
 
 /// **Latrines** (LATRINE; Wrysk, 2026-10-26: "colonists have to poop obviously, so we need to set
@@ -379,6 +420,7 @@ impl Default for SettlementConfig {
             stations: StationKnobs::default(),
             beacons: BeaconKnobs::default(),
             plan: PlanKnobs::default(),
+            pile: PileKnobs::default(),
             latrine: LatrineKnobs::default(),
         }
     }

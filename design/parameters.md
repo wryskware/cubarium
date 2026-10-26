@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (781 rows)
+**`world.*`** (785 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -167,6 +167,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.earth_wall.permeability_per_s` | 0.02 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.earth_wall.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores the built cell holds against gravity |
 | `world.materials.earth_wall.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.dirt_pile.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of a built cell that holds pore water |
+| `world.materials.dirt_pile.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.dirt_pile.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores the built cell holds against gravity |
+| `world.materials.dirt_pile.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
@@ -2012,7 +2016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6072 rows)
+**`fauna.*`** (6079 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7817,6 +7821,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.plan.piece_cols` | 8 | columns | (0, inf) |  | N | placeholder | PLAN-LAYER: a plan piece's edge; each square tile's diff is one Dig order and one plan building, so several colonists work one plan at once |
 | `fauna.settlement.plan.crews` | 1 | orders | (0, inf) |  | N | placeholder | PLAN-LAYER: Build orders each piece's plan building keeps while it has cells to build (one colonist works each) |
 | `fauna.settlement.plan.edit_max_cells` | 65536 | cells | (0, inf) |  | N | placeholder | PLAN-LAYER: the most cells one plan edit may set, clear or re-dot |
+| `fauna.settlement.pile.footprint_m` | 1.5 | m | (0, inf) |  | N | placeholder | DIRT-PILE: a covered dirt pile's square footprint edge on flat dry ground (whole cells, at least one) |
+| `fauna.settlement.pile.rise` | 0.7 | rise per run | [0, inf) |  | N | placeholder | DIRT-PILE: the heap's slope: a cell k levels up only k / rise cells or more in from the footprint's edge (tan 35 deg, loose soil's angle of repose) |
+| `fauna.settlement.pile.take_s` | 0.5 | s | [0, inf) |  | N | placeholder | DIRT-PILE: work seconds to take one cell off a pile's top (much shorter than dig.dig_soil_s) |
+| `fauna.settlement.pile.max_piles` | 2 | piles | [0, inf) |  | N | placeholder | DIRT-PILE: the most piles the colony keeps; a full pile gets another beside it until this many |
+| `fauna.settlement.pile.search_m` | 6.0 | m | [0, inf) |  | N | placeholder | DIRT-PILE: how far from the first store the colony looks for a pile's footprint, nearest first |
+| `fauna.settlement.pile.gap_m` | 0.25 | m | [0, inf) |  | N | placeholder | DIRT-PILE: the clear walkway kept round a pile's footprint (no building, plan cell, order cell or other pile) |
+| `fauna.settlement.pile.retry_s` | 30.0 | s | [0, inf) |  | N | placeholder | DIRT-PILE: after a placement found no footprint, seconds before it looks again |
 | `fauna.settlement.latrine.max_hold_days` | 1.0 | world days | (0, inf) |  | N | placeholder | LATRINE: a colonist holding anything this long needs to go however little it holds (Wrysk: at least once a game day) |
 | `fauna.settlement.latrine.urgent_after_s` | 600.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
 | `fauna.settlement.latrine.hold_s` | 300.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |

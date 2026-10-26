@@ -28,7 +28,8 @@
 //! **Mass.** A built fill's stock is the plan building's embodied stock (from stores, or spoil
 //! dumped into it); a dug cell's stock goes where a dig's goes: stone to stores, **spoil to the
 //! plan's soil fills first** (`jobs::dig::dump_from` offers them before any dump), then dumps,
-//! then set down loose. A dug fill returns its embodied stock. A fill removed by an external
+//! then a covered dirt pile with room (DIRT-PILE, `crate::pile`), then set down loose; a soil
+//! fill short of spoil takes from a pile first. A dug fill returns its embodied stock. A fill removed by an external
 //! world edit is reconciled as dismantled: its embodied stock is recovered loose at the cell,
 //! and its built material is booked out of the world. Nothing is made or lost.
 //!
@@ -707,7 +708,7 @@ pub fn clear(fauna: &mut Fauna, world: &VoxelView<'_>, cells: &[Cell]) -> Result
 /// a colonist, or a builder holding the cell); `blocked` with why — `holds_support` (a held dig),
 /// `no_support` (a fill with nothing solid under or beside it yet), `bedrock`,
 /// `missing_materials` (a fill short of its stock with none in any store, nor spoil coming from
-/// the plan's own digs for a soil fill), a working colonist's stopped job's reason, or its open
+/// the plan's own digs or a stocked dirt pile for a soil fill), a working colonist's stopped job's reason, or its open
 /// order's (`Blocked::name`).
 ///
 /// `spoil` is [`spoil_coming`]'s answer, read once for a whole query.
@@ -754,8 +755,11 @@ pub fn cell_state(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc:
             });
             if let Some(key) = lacking {
                 let stored = state.stores.0.iter().any(|s| s.lot(key).is_some_and(|h| h.stock.qty() > 0.0));
-                let spoil = spoil && key == LotKey::Cells(Material::Soil as u8);
-                if !stored && !spoil {
+                let soil = key == LotKey::Cells(Material::Soil as u8);
+                let spoil = spoil && soil;
+                // DIRT-PILE: a stocked pile is soil to hand (`crate::pile`).
+                let piled = soil && crate::pile::stocked(state, world);
+                if !stored && !spoil && !piled {
                     return ("blocked", Some("missing_materials"));
                 }
             }

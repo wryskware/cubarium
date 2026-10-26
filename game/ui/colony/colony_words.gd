@@ -42,6 +42,9 @@ const LINES := {
 	"post_taken": "{who} took the {kind} post: {why}.",
 	"post_left": "{who} left the {kind} post: {why}.",
 	"post_closed": "The {kind} has meat enough. I closed its post.",
+	# DIRT-PILE: the covered dirt pile spare dug soil goes to.
+	"pile_made": "I set out a covered dirt pile for the spare dirt.",
+	"pile_full": "The dirt pile is full.",
 	# HUNT-PARTY: a hunt party the rack's holder musters (it won't go alone).
 	"party_mustering": "{who} won't hunt alone and is calling a party of {count} at the {kind}.",
 	"party_joined": "{who} joined the hunt party at the {kind}.",
@@ -154,6 +157,13 @@ const VERBS_ING := {
 	"build": "building",
 	"haul": "hauling",
 	"butcher": "butchering",
+}
+
+## DIRT-PILE: what a colonist is doing at a dirt pile (its row's `doing`), in place of its phase
+## on the colonist bar.
+const DOING := {
+	"piling": "piling dirt",
+	"taking": "taking from the pile",
 }
 
 ## The order card and the colonist bar.

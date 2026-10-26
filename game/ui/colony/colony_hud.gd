@@ -1145,8 +1145,12 @@ func _make_chip(id: int) -> BaseButton:
 
 func _fill_chip(chip: BaseButton, c: Dictionary) -> void:
 	var row := Kit.content(chip)
+	# DIRT-PILE: at a pile, what it does there stands for its phase.
+	var phase := str(c.get("phase", "")).replace("_", " ")
+	if c.get("doing") != null:
+		phase = Words.DOING.get(str(c["doing"]), str(c["doing"]))
 	(row.get_node("Job") as Label).text = Words.BAR["job"].format({"job": str(c.get("job", "")).replace("_", " "),
-		"phase": str(c.get("phase", "")).replace("_", " ")})
+		"phase": phase})
 	for need in ["hunger", "rest", "fear"]:
 		row.get_node("Need_" + need).set("value", clampf(float(c.get(need, 0.0)), 0.0, 1.0))
 	(row.get_node("Mark") as Label).text = Look.GLYPHS.get(Log.colonist_state(c), "")

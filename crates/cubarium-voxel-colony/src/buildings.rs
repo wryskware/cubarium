@@ -29,6 +29,9 @@ pub enum BuildingKind {
     /// PLAN-LAYER: one plan piece's fills (`crate::plan`): free-form cells the AI's plan wants
     /// solid, built by the Build job like any blueprint's. Its cells come and go with the plan.
     Plan,
+    /// DIRT-PILE: a covered dirt pile (`crate::pile`): its cells are the piled ones, each
+    /// built with its spoil embodied. Never a blueprint: the colony places it.
+    DirtPile,
     /// LATRINE: a latrine (`crate::jobs::relieve`): a colonist that needs to go stands on its
     /// origin face, and its waste goes into the soil at that face (its pit).
     Latrine,
@@ -42,6 +45,7 @@ impl BuildingKind {
             BuildingKind::Shelter => "shelter",
             BuildingKind::HuntersRack => "hunters_rack",
             BuildingKind::Plan => "plan",
+            BuildingKind::DirtPile => "dirt_pile",
             BuildingKind::Latrine => "latrine",
         }
     }

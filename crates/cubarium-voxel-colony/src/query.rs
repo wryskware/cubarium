@@ -160,6 +160,10 @@ pub enum ColonyEdit {
         cells: Vec<[i64; 3]>,
         dots: u8,
     },
+    /// **DIRT-PILE: place a covered dirt pile** (`crate::pile::place_at`) with its footprint
+    /// centred on the column of cell `at` (`y` ignored: it sits on the column's surface); refused
+    /// unless the footprint is clear, flat and dry. Its id.
+    Pile { at: [i64; 3] },
 }
 
 /// **PLAN-LAYER: the cells a plan edit names**: every cell of `bounds` (its columns, x wrapped,
@@ -394,6 +398,10 @@ pub struct ColonistRow {
     pub interrupted: Option<InterruptRow>,
     /// ORDERS-SIM-A **refused**: the open orders it weighed and declined, by order id.
     pub refused: Vec<RefusalRow>,
+    /// DIRT-PILE: what its job is doing at a pile, when it is (`crate::pile::doing`):
+    /// `"piling"` (carrying spoil to a pile cell) or `"taking"` (taking a cell off a pile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
     /// LATRINE: its urge to go in `[0, 1]` (1 due; `crate::Urge::level`).
     #[serde(default)]
     pub relieve: f64,
@@ -634,6 +642,9 @@ pub struct ColonyReply {
     /// come from `query("plan")`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanPieceRow>,
+    /// DIRT-PILE: the covered dirt piles (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub piles: Vec<crate::pile::PileRow>,
 }
 
 /// **PLAN-LAYER: one plan piece in `query("colony")` and `query("plan")`** (`crate::plan`): its

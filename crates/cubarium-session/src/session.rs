@@ -2809,6 +2809,10 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             if kind == colony::BuildingKind::Plan {
                 return Err("a plan building comes from the plan (the `plan` edit)".into());
             }
+            // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
+            if kind == colony::BuildingKind::DirtPile {
+                return Err("a dirt pile is placed with the `pile` edit".into());
+            }
             let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
             if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
                 return Err("a blueprint needs solid ground under it".into());
@@ -2848,6 +2852,16 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
             let change = sim.with_layers_mut(|world, _, fauna| colony::plan::clear(fauna, &world.view(), &cells))?;
             Ok((None, change.cells, change.opened))
+        }
+        // DIRT-PILE: a covered dirt pile centred on the column at `at` (`colony::pile::place_at`).
+        ColonyEdit::Pile { at } => {
+            let c = sim.world().config();
+            if at[0] < 0 || at[0] >= i64::from(c.width) || at[2] < 0 || at[2] >= i64::from(c.depth) {
+                return Err("pile column is outside the world".into());
+            }
+            let (x, z) = (at[0] as u32, at[2] as u32);
+            let id = sim.with_layers_mut(|world, _, fauna| colony::pile::place_at(fauna, &world.view(), x, z))?;
+            Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::PlanPriority { bounds, cells, dots } => {
             let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
@@ -2914,6 +2928,10 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     if designation.is_none() && building.is_none() && beacon.is_none() {
         return Err(format!("no designation, blueprint or beacon {id}"));
     }
+    // DIRT-PILE: a pile is the colony's store of dirt, not a blueprint: nothing to cancel.
+    if building.and_then(|b| state.buildings.get(b)).is_some_and(|b| b.kind == colony::BuildingKind::DirtPile) {
+        return Err(format!("building {id} is a dirt pile, not a blueprint"));
+    }
     let ids: Vec<_> = state
         .designations
         .list
@@ -2978,6 +2996,7 @@ fn colony_worker(
     fauna: &Fauna,
     state: &colony::ColonyState,
     id: u64,
+    wrap: cubarium_voxel::Wrap,
 ) -> Result<colony::query::ColonistReply, String> {
     use colony::{Dest, Target};
     let (interrupted, refused) = colony::query::colonist_offers(state, id);
@@ -3004,6 +3023,7 @@ fn colony_worker(
             at: [body.pose.x, body.pose.y_m, body.pose.z],
             interrupted,
             refused,
+            doing: colony::pile::doing(state, &job, wrap).map(str::to_owned),
             relieve: urge.map_or(0.0, |u| u.level),
             relieved: urge.and_then(|u| u.last).map(colony::query::ReliefRow::of),
         },
@@ -3025,6 +3045,7 @@ fn colony_worker(
             Dest::Dump(c) => format!("dump {},{},{}", c[0], c[1], c[2]),
             Dest::Column { x, z } => format!("column {x},{z}"),
             Dest::Station(s) => format!("station {s}"),
+            Dest::Pile(c) => format!("pile {},{},{}", c[0], c[1], c[2]),
             Dest::Latrine(b) => format!("latrine {b}"),
             Dest::Away(c) => format!("away {},{},{}", c[0], c[1], c[2]),
             Dest::InPlace { accident } => if accident { "in place (accident)".into() } else { "in place".into() },
@@ -3051,13 +3072,13 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     let fauna = sim.fauna();
     let state = colony::state(fauna);
     if let Some(id) = id {
-        return colony_worker(fauna, &state, id).map(|r| to(&r));
+        return colony_worker(fauna, &state, id, sim.world().config().wrap()).map(|r| to(&r));
     }
     let tick = sim.world().tick();
     let units = &fauna.config().settlement.units;
     let colonists: Vec<_> = colony::colonists(fauna)
         .into_iter()
-        .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
+        .filter_map(|(id, _)| colony_worker(fauna, &state, id, sim.world().config().wrap()).ok().map(|r| r.colonist))
         .collect();
     // STATIONS-A: the stations, their dials counted for the colonists standing.
     let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m, sim.world().tick());
@@ -3132,6 +3153,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         beacons: colony::query::beacon_rows(&state, tick, sim.world().config().voxel_m),
         // PLAN-LAYER: each plan piece's counts (its cells: `query("plan")`).
         plan: colony_plan(sim, &state, false, None).pieces,
+        // DIRT-PILE: each pile's footprint and how full it is.
+        piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
     }))
 }
 

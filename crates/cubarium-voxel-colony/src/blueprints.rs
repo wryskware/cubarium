@@ -146,7 +146,8 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
         BuildingKind::Store => at = footprint(k.store_x.max(1), k.store_z.max(1)),
         BuildingKind::Workbench => at = footprint(k.bench_x.max(1), k.bench_z.max(1)),
         // PLAN-LAYER: a plan building is no template; the plan's sync gives it its cells.
-        BuildingKind::Plan => at = footprint(1, 1),
+        // DIRT-PILE: nor is a pile's; its cells are piled (`crate::pile`).
+        BuildingKind::Plan | BuildingKind::DirtPile => at = footprint(1, 1),
         BuildingKind::HuntersRack | BuildingKind::Latrine => {
             at = footprint(1, 1);
             let timber = WallMaterial::Timber;

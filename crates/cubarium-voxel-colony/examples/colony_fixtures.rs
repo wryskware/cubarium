@@ -156,6 +156,7 @@ fn main() -> anyhow::Result<()> {
         at: [17.5, 5.25, 12.0],
         interrupted: None,
         refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
+        doing: None,
         relieve: 0.25,
         relieved: Some(ReliefRow { how: "latrine".into(), tick: 71_000 }),
     };
@@ -171,6 +172,7 @@ fn main() -> anyhow::Result<()> {
         at: [63.875, 9.0, 0.125],
         interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
         refused: Vec::new(),
+        doing: None,
         relieve: 1.0,
         relieved: None,
     };
@@ -237,6 +239,7 @@ fn main() -> anyhow::Result<()> {
         stations: Vec::new(),
         beacons: Vec::new(),
         plan: Vec::new(),
+        piles: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;

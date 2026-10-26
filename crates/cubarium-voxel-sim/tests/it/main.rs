@@ -13,6 +13,8 @@ mod colony_c5_tests;
 mod colony_c_tests;
 mod colony_contract;
 mod colony_dig_build;
+mod colony_dirt_pile;
+mod colony_dirt_pile_indep;
 mod colony_dig_build_indep;
 mod colony_dig_close_indep;
 mod colony_dig_shelter;

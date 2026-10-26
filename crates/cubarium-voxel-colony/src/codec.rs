@@ -88,6 +88,9 @@ pub struct ColonySave {
     /// PLAN-LAYER: the plan's pieces (a save without them: none).
     #[serde(default)]
     pub plan: Vec<crate::plan::Piece>,
+    /// DIRT-PILE: the covered dirt piles (a save without them: none).
+    #[serde(default)]
+    pub piles: Vec<crate::pile::Pile>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -153,6 +156,7 @@ impl ColonySave {
             stations: state.stations.clone(),
             beacons: state.beacons.clone(),
             plan: state.plan.pieces.clone(),
+            piles: state.piles.list.clone(),
             bodies,
         }
     }
@@ -286,6 +290,27 @@ impl ColonySave {
         planned.sort_unstable();
         if planned.windows(2).any(|w| w[0] == w[1]) {
             return Err("a cell is planned in two plan pieces".into());
+        }
+        // DIRT-PILE: the piles each once in id order, each on its own pile building (every cell
+        // of it piled: built, of the pile's material), its footprint at least a cell, its slope
+        // finite and not negative.
+        if !rising(self.piles.iter().map(|p| p.id)) {
+            return Err("its piles are not each once in id order".into());
+        }
+        for p in &self.piles {
+            record.push((p.id, format!("pile {}", p.id)));
+            let Some(b) = self.buildings.get(p.building).filter(|b| b.kind == BuildingKind::DirtPile) else {
+                return Err(format!("pile {} names building {}, which is not a dirt pile building", p.id, p.building));
+            };
+            if self.piles.iter().filter(|q| q.building == p.building).count() > 1 {
+                return Err(format!("building {} is the building of two piles", p.building));
+            }
+            if p.cols == 0 || !qty_ok(p.rise) {
+                return Err(format!("pile {} has a footprint of {} cells and a rise of {}", p.id, p.cols, p.rise));
+            }
+            if b.cells.iter().any(|c| !c.built || c.material != cubarium_voxel::Material::DirtPile) {
+                return Err(format!("pile {}'s building lists a cell that is not piled", p.id));
+            }
         }
         // Stores and their lots.
         if !rising(self.stores.0.iter().map(|s| s.id)) {
@@ -455,6 +480,7 @@ impl ColonySave {
             stations: self.stations,
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
+            piles: crate::pile::Piles { list: self.piles, next_try: 0 },
         };
         (state, self.bodies)
     }

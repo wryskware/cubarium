@@ -103,6 +103,7 @@ struct VoxelScene {
     doorC: vec4<f32>,         // the door's base colour; w: its pattern (0 boards, 1 neon panel, 2 hide curtain)
     timberC: vec4<f32>,       // the timber wall's, likewise
     earthC: vec4<f32>,        // the packed-earth wall's, likewise
+    pileC: vec4<f32>,         // DIRT-PILE: a covered dirt pile's cover colour; w 3: flat, no pattern
 
 }
 
@@ -416,17 +417,18 @@ fn vineTexel(v: vec4<u32>, x: i32, y: i32, z: i32, dx: i32, dy: i32) -> vec4<f32
 
 // --- colour ---------------------------------------------------------------------------
 
-// MAT-BUILT, WALL-MATERIALS: a built stone wall (1), door (2), timber wall (3) or earth wall
-// (4) packs as rock's material code with no part, its kind in the style byte
-// (`VoxelTexel::pack_built`); 0 for every other texel.
+// MAT-BUILT, WALL-MATERIALS, DIRT-PILE: a built stone wall (1), door (2), timber wall (3),
+// earth wall (4) or covered dirt pile cell (5) packs as rock's material code with no part, its
+// kind in the style byte (`VoxelTexel::pack_built`); 0 for every other texel.
 fn builtOf(v: vec4<u32>) -> i32 {
-    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 4u);
+    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 5u);
 }
 
 // A built wall kind's uniform row: its base colour and its pattern.
 fn wallRow(b: i32) -> vec4<f32> {
     if (b == 3) { return u.timberC; }
     if (b == 4) { return u.earthC; }
+    if (b == 5) { return u.pileC; }
     return u.wallC;
 }
 
@@ -450,6 +452,8 @@ fn builtTexel(b: i32, x: i32, y: i32, z: i32, salt: i32, dx: i32, dy: i32) -> ve
     if (b != 2) {
         let base = wallRow(b).rgb;
         let look = i32(wallRow(b).w + 0.5);
+        // DIRT-PILE placeholder: the cover's one flat colour.
+        if (look == 3) { return base; }
         if (look == 0) {
             // Timber: plank courses a voxel high, butt joints staggered every 8 voxels (a
             // metre), a dark seam under each course, each plank its own tone.
