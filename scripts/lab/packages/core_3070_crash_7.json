@@ -1,0 +1,54 @@
+{
+ "name": "core-3070-crash-7",
+ "kind": "command",
+ "hosts": [
+  "eidolon"
+ ],
+ "gpu": "3070",
+ "gpu_share": true,
+ "vram_gb": 2.0,
+ "threads": 8,
+ "mem_gb": 10,
+ "l3": false,
+ "est_h": 1.3,
+ "timeout_h": 1.75,
+ "out": "/home/wrysk/wryskware/cubarium/runs/core-3070-crash-7-2026-10-26",
+ "done_marker": "DONE",
+ "cwd": "{job}/inputs/tree",
+ "env": {
+  "MESA_VK_DEVICE_SELECT": "10de:2484!"
+ },
+ "files": {
+  "/home/wrysk/wryskware/cubarium/.claude/worktrees/core-3070-crash/scripts/run-study.py": "{job}/inputs/tree/scripts/run-study.py",
+  "/home/wrysk/wryskware/cubarium/.claude/worktrees/core-3070-crash/config/desktop/terrarium-wide.toml": "{job}/inputs/tree/config/desktop/terrarium-wide.toml",
+  "/home/wrysk/wryskware/cubarium/runs/free-water-2026-10-23/fw-config.toml": "{job}/inputs/tree/inputs/fw-config.toml",
+  "/home/wrysk/wryskware/cubarium/runs/free-water-2026-10-23/world": "{job}/inputs/tree/inputs/free-water-world",
+  "/home/wrysk/wryskware/cubarium/assets": "{job}/inputs/tree/assets",
+  "/home/wrysk/wryskware/cubarium/art/gen/runs/fine-voxel-2026-10-23/models": "{job}/inputs/tree/art/gen/runs/fine-voxel-2026-10-23/models",
+  "/home/wrysk/wryskware/cubarium/art/gen/runs/frondgrazer-rig-2026-10-24/rig": "{job}/inputs/tree/art/gen/runs/frondgrazer-rig-2026-10-24/rig",
+  "/home/wrysk/wryskware/cubarium/.claude/worktrees/core-3070-crash/scripts/lab/packages/core_3070_crash_4.py": "{job}/inputs/core_3070_crash_4.py",
+  "/home/wrysk/wryskware/cubarium/.claude/worktrees/core-3070-crash/scripts/lab/packages/core_3070_crash_5.py": "{job}/inputs/core_3070_crash_5.py",
+  "/home/wrysk/wryskware/cubarium/.claude/worktrees/core-3070-crash/scripts/lab/packages/core_3070_crash_7.py": "{job}/inputs/core_3070_crash_7.py",
+  "/build/targets/cubarium/core-3070-crash/stage-r7/core_compile_probe": "{job}/inputs/bin/core_compile_probe",
+  "/build/targets/cubarium/core-3070-crash/stage-r7/free_water_capture": "{job}/inputs/bin/free_water_capture"
+ },
+ "argv": [
+  "python3",
+  "{job}/inputs/core_3070_crash_7.py",
+  "--probe",
+  "{job}/inputs/bin/core_compile_probe",
+  "--fwc",
+  "{job}/inputs/bin/free_water_capture",
+  "--tree",
+  "{job}/inputs/tree",
+  "--out",
+  "{out}",
+  "--commit",
+  "6ef2975c",
+  "--threads",
+  "8",
+  "--sha256",
+  "31b917825b21a4218e411877597df8f9b810c2b229b00c997793f669e5d77684",
+  "32fc8db43a06a75aba0188b9ab5db10a74a4cb58fa60368e543701bd99efb236"
+ ]
+}
