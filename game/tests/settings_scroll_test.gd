@@ -109,16 +109,24 @@ func run() -> void:
 	else:
 		print("NOTE the page's own fields fit at this size; the spacer case below checks the scroll")
 
-	# The same with a spacer fixture at the top, so the fields always overflow.
+	# The same with a spacer fixture below the first field, so the fields always overflow
+	# (below it, not above: the first field must stay at the top, where opening focuses it).
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(0, 1400)
 	var form: Control = settings.get_node("%Form")
 	form.add_child(spacer)
-	form.move_child(spacer, 0)
+	form.move_child(spacer, 1)
 	scroll.scroll_vertical = 0
 	await frames(4)
 	check(bar.max_value - bar.page > 0.0, "with the spacer the fields overflow")
 	await scroll_checks(settings, scroll, last, last_note, "with a spacer")
+
+	# Reopened after being left scrolled to the end, the page opens at the top.
+	scroll.scroll_vertical = int(bar.max_value)
+	await frames(2)
+	page.show_tab("settings")
+	await frames(3)
+	check(scroll.scroll_vertical == 0, "reopened after scrolling to the end, it opens at the top (%d)" % scroll.scroll_vertical)
 	spacer.queue_free()
 	await frames(2)
 

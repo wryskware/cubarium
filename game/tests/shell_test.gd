@@ -201,6 +201,11 @@ func run() -> void:
 	check(not main.session.status()["paused"], "the new world runs unpaused")
 	# UI-LOAD: the loading screen takes every input until the new world is drawn.
 	check(await until(func(): return not main.loading.visible, 60.0), "the loading screen clears once the new world is drawn")
+	# A new world saves itself once as it starts (main.gd on_founded, "initial"): its autosave
+	# slot is there before any slot is saved by name, and stays beside them.
+	var own_autosave: String = main.running_autosave()
+	check(own_autosave != "" and main.saves.exists(own_autosave) and main.notices.said.has("A new world. Autosave ready."),
+		"the new world's initial autosave is written: \"%s\"" % own_autosave)
 
 	# Esc pauses with the menu, Esc again resumes.
 	esc()
@@ -296,7 +301,10 @@ func run() -> void:
 	await frames(1)
 	check(not main.saves.exists("Beta"), "deleted Beta")
 	names = main.saves.list(main.session).map(func(s): return s["name"])
-	check(names == ["Gamma"], "the list is now %s" % [names])
+	names.sort()
+	var want := ["Gamma", own_autosave]
+	want.sort()
+	check(names == want, "the list is now %s (the renamed slot and the world's own autosave)" % [names])
 
 	# A save from another version: listed, refused, deletable.
 	_copy_tree(main.saves.path_of("Gamma"), main.saves.path_of("Old"))
