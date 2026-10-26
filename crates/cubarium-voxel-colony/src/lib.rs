@@ -23,6 +23,7 @@
 //! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
 //! - [`beacons`]: ongoing work in an area (BEACONS), growing outward from its centre;
 //! - [`plan`]: the AI's plan of the world (PLAN-LAYER); its diff with the world is dig and build;
+//! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -50,6 +51,7 @@ pub mod ledger;
 pub mod marks;
 pub mod needs;
 pub mod offer;
+pub mod pile;
 pub mod plan;
 pub mod quarry;
 pub mod ops;
@@ -269,6 +271,9 @@ pub struct ColonyState {
     /// **PLAN-LAYER: the AI's plan** (`crate::plan`), its pieces by id.
     #[serde(default)]
     pub plan: plan::Plan,
+    /// **DIRT-PILE: the covered dirt piles** (`crate::pile`), by id.
+    #[serde(default)]
+    pub piles: pile::Piles,
 }
 
 impl ColonyState {

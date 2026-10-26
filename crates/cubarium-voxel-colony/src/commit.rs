@@ -664,14 +664,20 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
     // The debits and credits, and one receipt each.
     for (((a, parcel), cover), (was, now)) in accepted.into_iter().zip(parcels).zip(covered).zip(before.into_iter().zip(after)) {
         let Accepted { mut op, shape } = a;
-        if let Some((_, p)) = cover {
-            // The covered face's life, onto the new top face.
-            hand_back(cx, &mut op, site(shape.cell), p);
-        }
+        // The covered face's life, onto the new top face; DIRT-PILE: under a pile's cover it
+        // rides dormant in the pile cell's embodied stock (`jobs::dig::commit_pile`).
+        let covered = match cover {
+            Some((_, p)) if shape.to == Material::DirtPile => Some(p),
+            Some((_, p)) => {
+                hand_back(cx, &mut op, site(shape.cell), p);
+                None
+            }
+            None => None,
+        };
         let written = Written { cell: shape.cell, was, now, parcel };
         let amounts = match op.request {
             Request::Dig { .. } => jobs::dig::commit_dig(cx, &mut op, &written),
-            Request::Dump { .. } => jobs::dig::commit_dump(cx, &mut op, &written),
+            Request::Dump { .. } => jobs::dig::commit_dump(cx, &mut op, &written, covered),
             Request::Build { .. } => jobs::build::commit_build(cx, &mut op, &written),
             _ => credit_cell(cx, &mut op, &written),
         };

@@ -419,6 +419,8 @@ impl ColonyParam<'_, '_> {
         // PLAN-LAYER: the plan's pieces re-derived where the world or the plan changed
         // (`crate::plan`), so the assignment pass sees the diff as it is.
         crate::plan::upkeep(&cx.world, cx.knobs, tick, &mut self.state);
+        // DIRT-PILE: pile cells the world lost reconciled; a pile placed when spare dirt needs one.
+        crate::pile::upkeep(&cx, &seats, &mut self.state);
         crate::beacons::upkeep(&cx, &mut self.state);
         let people = seats.iter().find_map(|s| s.body.founder);
         crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);

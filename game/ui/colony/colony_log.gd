@@ -132,6 +132,7 @@ static func diff(prev: Dictionary, curr: Dictionary, cancelled := {}) -> Array:
 		elif str(p.get("status", "")) != "done":
 			out.append(_entry("done", p))
 	_stations(prev, curr, out)
+	_piles(prev, curr, out)
 	for e in out:
 		if e["colonist"] >= 0 and where.has(e["colonist"]) and e["key"] in ["taken", INTERRUPTED, REFUSED]:
 			e["colonist_at"] = where[e["colonist"]]
@@ -265,6 +266,28 @@ static func _stations(prev: Dictionary, curr: Dictionary, out: Array) -> void:
 				out.append(_station_entry("post_taken", s, int(h), str(q[0].get("taken_why", ""))))
 		if was_open and not is_open:
 			out.append(_station_entry("post_closed", s, -1, ""))
+
+
+## DIRT-PILE: a pile set out since the last reply, and a pile that filled up. Pile order.
+static func _piles(prev: Dictionary, curr: Dictionary, out: Array) -> void:
+	var before := _by_id(prev.get("piles", []))
+	var now := _by_id(curr.get("piles", []))
+	var ids := now.keys()
+	ids.sort()
+	for id in ids:
+		var p: Dictionary = now[id]
+		var e := {"key": "", "reason": "", "kind": "dirt_pile", "designation": -1, "colonist": -1,
+			"count": int(p.get("piled", 0)), "place": p.get("at"), "eta_s": 0.0}
+		var was: Dictionary = before.get(id, {})
+		if was.is_empty():
+			e["key"] = "pile_made"
+			out.append(e)
+		var full := int(p.get("piled", 0)) >= int(p.get("capacity", 0))
+		var was_full := not was.is_empty() and int(was.get("piled", 0)) >= int(was.get("capacity", 0))
+		if full and not was_full:
+			var f := e.duplicate()
+			f["key"] = "pile_full"
+			out.append(f)
 
 
 static func _station_entry(key: String, s: Dictionary, colonist: int, reason: String) -> Dictionary:

@@ -177,6 +177,8 @@ pub enum Dest {
     Column { x: u32, z: u32 },
     /// STATIONS-A: a station (its kit's errand).
     Station(u64),
+    /// DIRT-PILE: a pile's top cell, taken from (`crate::pile`, the build job's take).
+    Pile(Cell),
 }
 
 /// A fleeing colonist's yield (§2.5.2): since when, and whether its reservations went.
