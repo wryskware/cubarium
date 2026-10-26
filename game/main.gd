@@ -42,6 +42,7 @@ const Notices := preload("res://ui/notices.tscn")
 const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
+const LoadBar := preload("res://ui/load_bar.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## How often the shell looks for colonists in the running world (the populations snapshot).
@@ -105,6 +106,8 @@ var busy_label: Label
 ## was installed; -1 before).
 var loading: Control
 var _loading := {}
+## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
+var load_bar = LoadBar.new()
 var paused_label: Control
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
@@ -375,6 +378,27 @@ func founding_estimate_s(key: String) -> float:
 
 func record_founding_s(key: String, seconds: float) -> void:
 	settings.set_value("founding_s", key, seconds)
+	settings.save(settings_path)
+
+
+## LOAD-PROGRESS: the seconds each part of a load took the last time a world of size `key`
+## ("WxHxD") loaded here: shell.cfg's `[load_s]`, one Dictionary per size ({save, read,
+## rebuild, view}); {} when none has.
+func load_estimate_s(key: String) -> Dictionary:
+	if key == "":
+		return {}
+	var d = settings.get_value("load_s", key, {})
+	return d if d is Dictionary else {}
+
+
+## Keep the parts `seconds` measured (others keep their last time).
+func record_load_s(key: String, seconds: Dictionary) -> void:
+	if key == "" or seconds.is_empty():
+		return
+	var d := load_estimate_s(key).duplicate()
+	for p in seconds:
+		d[p] = snappedf(float(seconds[p]), 0.001)
+	settings.set_value("load_s", key, d)
 	settings.save(settings_path)
 
 
@@ -922,7 +946,7 @@ func load_slot(name: String) -> void:
 	# world as it is now over it, and then load that.
 	if has_world() and name != running_autosave():
 		queued_load = name
-		_open_loading(name, "Saving this world, then opening \"%s\"…" % name)
+		_open_loading(name, "Saving this world, then opening \"%s\"…" % name, ["save", "read", "rebuild", "view"])
 		_request_autosave("load")
 		return
 	_load_now(name)
@@ -949,7 +973,8 @@ func _load_now(name: String) -> void:
 	thumbnail_handoff = {"session": session.status()["generation"], "frame": world_view.get("frame_generation")}
 	pending_load = name
 	busy_label.text = "Opening \"%s\"…" % name
-	_open_loading(name, "Opening \"%s\"…" % name)
+	_open_loading(name, "Opening \"%s\"…" % name, ["read", "rebuild", "view"])
+	load_bar.enter("read", Time.get_ticks_msec())
 	if slots.visible:
 		slots.say("Loading \"%s\"…" % name)
 	session.load_with_home(saves.path_of(name), saves.path_of(saves.home_of(name)))
@@ -959,15 +984,19 @@ func _load_now(name: String) -> void:
 
 ## Cover the shell with the loading screen, saying `what`; the screen the load was asked
 ## from is hidden under it (and shown again if the load fails). Opened again while it is up,
-## it only says the new words.
-func _open_loading(name: String, what: String) -> void:
+## it only says the new words. `parts`: the load's parts for its bar (ui/load_bar.gd), taken
+## when it opens.
+func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	if not loading.visible:
 		var from := ""
 		if slots.visible:
 			from = "slots"
 		elif menu.visible:
 			from = "menu"
-		_loading = {"name": name, "from": from, "frame": world_view.get("frame_generation"), "installed_ms": -1}
+		var key := _load_key(name)
+		_loading = {"name": name, "from": from, "frame": world_view.get("frame_generation"), "installed_ms": -1,
+			"key": key, "loads": int(_load_status().get("loads", 0))}
+		load_bar.begin(parts, load_estimate_s(key), Time.get_ticks_msec())
 		dialog.cancel()
 		slots.visible = false
 		menu.visible = false
@@ -981,8 +1010,96 @@ func _open_loading(name: String, what: String) -> void:
 ## The world is installed: the screen stays until the view draws it.
 func _loading_installed() -> void:
 	if loading.visible:
-		_loading["installed_ms"] = Time.get_ticks_msec()
+		var now := Time.get_ticks_msec()
+		_loading["installed_ms"] = now
+		# The session's own times for the read and the rebuild, when this load finished there.
+		var l := _load_status()
+		if int(l.get("loads", 0)) > int(_loading.get("loads", 0)):
+			load_bar.measure("read", float(l.get("read_s", -1.0)))
+			load_bar.measure("rebuild", float(l.get("rebuild_s", -1.0)))
+		if _loading.get("key", "") == "":
+			_loading["key"] = _size_key(l.get("size", []))
+			load_bar.expect(load_estimate_s(_loading["key"]))
+		load_bar.enter("view", now)
 		_follow_loading()
+
+
+## LOAD-PROGRESS: the session's report of the load under way (`Status.load`), {} from a
+## session without one.
+func _load_status() -> Dictionary:
+	var l = session.status().get("load", {}) if session != null else {}
+	return l if l is Dictionary else {}
+
+
+## "WxHxD" of a size [w, h, d], or "" when it isn't known.
+static func _size_key(size) -> String:
+	if not (size is Array) or size.size() != 3 or int(size[0]) <= 0:
+		return ""
+	return "%dx%dx%d" % [int(size[0]), int(size[1]), int(size[2])]
+
+
+## The world size of save slot `name` from its meta.json, or "" (a founded world: the
+## session says it once installed).
+func _load_key(name: String) -> String:
+	if saves == null or saves.name_problem(name) != "":
+		return ""
+	var path: String = saves.path_of(name).path_join("meta.json")
+	var text := FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else ""
+	var meta = JSON.parse_string(text) if text != "" else null
+	return _size_key(meta.get("size", [])) if meta is Dictionary else ""
+
+
+## LOAD-PROGRESS: move the bar by the part under way, and name it under the bar.
+func _drive_load_bar() -> void:
+	if not loading.visible:
+		return
+	var now := Time.get_ticks_msec()
+	var line := ""
+	match load_bar.part:
+		"save":
+			load_bar.timed(now)
+			line = "Saving this world…"
+		"read", "rebuild":
+			var l := _load_status()
+			if l.is_empty():
+				load_bar.timed(now)
+			else:
+				if l.get("part", "") == "rebuild":
+					load_bar.enter("rebuild", now)
+				var total := int(l.get("total", 0))
+				if l.get("part", "") == load_bar.part and total > 0:
+					load_bar.counted(float(l.get("done", 0)) / total)
+			if load_bar.part == "read":
+				line = "Reading the save…"
+			else:
+				var k := mini(int(l.get("done", 0)) + 1, int(l.get("total", 0)))
+				line = "Rebuilding the world… (%d of %d: %s)" % [k, int(l.get("total", 0)), l.get("step", "")] \
+					if int(l.get("total", 0)) > 0 and l.get("part", "") == "rebuild" else "Rebuilding the world…"
+		"view":
+			line = "Preparing the view…"
+			var warm := _warm_progress()
+			if not warm.is_empty() and not warm.get("ready", false) and int(warm.get("total", 0)) > 0:
+				_loading["warm_seen"] = true
+			if _loading.get("warm_seen", false) and int(warm.get("total", 0)) > 0:
+				load_bar.counted(float(warm.get("done", 0)) / int(warm["total"]))
+				if str(warm.get("phase", "")) != "":
+					line = "Preparing the view… (%s)" % warm["phase"]
+			else:
+				load_bar.timed(now)
+		"done":
+			return
+	loading.show_progress(load_bar.value, line)
+
+
+## The render thread's warm-up counter (`WorldRenderer.warm_progress()`: done, total, phase,
+## ready), or {} while the renderer has none. A reading counts only once it has said "not
+## ready" for this load: before that it may still be the last world's.
+func _warm_progress() -> Dictionary:
+	var r = world_view.get("renderer") if world_view != null else null
+	if r == null or not (r is Object) or not r.has_method("warm_progress"):
+		return {}
+	var w = r.warm_progress()
+	return w if w is Dictionary else {}
 
 
 ## Whether the view has drawn the new world: a frame of another generation than when the
@@ -996,10 +1113,20 @@ func _loading_drawn() -> bool:
 
 
 func _follow_loading() -> void:
+	_drive_load_bar()
 	if not loading.visible or int(_loading.get("installed_ms", -1)) < 0:
 		return
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
-	if _loading_drawn() or waited >= LOADING_DRAW_WAIT_S:
+	var drawn := _loading_drawn()
+	if drawn or waited >= LOADING_DRAW_WAIT_S:
+		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
+		# of this size (the view's only when it was drawn, not given up on).
+		load_bar.finish(Time.get_ticks_msec())
+		loading.show_progress(1.0, loading.part_says())
+		var seconds: Dictionary = load_bar.measured.duplicate()
+		if not drawn:
+			seconds.erase("view")
+		record_load_s(_loading.get("key", ""), seconds)
 		_close_loading(false)
 	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false):
 		_loading["noted"] = true
@@ -1242,7 +1369,7 @@ func on_founded(_founding: Dictionary) -> void:
 	# UI-LOAD: the picker showed the founding's own progress; from here until the new world
 	# is drawn, the loading screen.
 	var home := String(session.home()).get_file()
-	_open_loading(home, "Opening the new world \"%s\"…" % home)
+	_open_loading(home, "Opening the new world \"%s\"…" % home, ["view"])
 	_loading["frame"] = _found_frame
 	_colony_new_world()
 	inspect.close()

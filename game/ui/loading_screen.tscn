@@ -79,5 +79,13 @@ custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 mouse_filter = 2
 script = ExtResource("4_progress")
-show_percent = false
+show_percent = true
 indeterminate = true
+
+[node name="Part" type="Label" parent="Center/Panel/Margin/Stack"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = "Reading the save…"
+autowrap_mode = 3

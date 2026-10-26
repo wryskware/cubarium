@@ -12,17 +12,30 @@ extends Control
 ## The look is loading_screen.tscn, from the kit's pieces only (all interim, Wrysk's to
 ## change): the title's stand-in world picture when no world is running, the neon scrim, the
 ## busy panel's MainPanel frame and margins, a Kicker "Loading", the save's name in BodyText,
-## and the round 4 dot-row progress sweeping (indeterminate, no percentage). The sweep moves
-## on Godot's main thread (`_process`): it stops if that thread stalls; Godot draws nothing
-## then (its renderer runs on the main thread), so no animation can move through a stall.
-## Without a shell (the editor, or a picture of the scene) it shows its sample.
+## the round 4 dot-row progress, and under it a SmallText line naming the part under way.
+##
+## LOAD-PROGRESS: the shell drives the row as a determinate bar (`show_progress`, from
+## ui/load_bar.gd's weighted parts) with its percentage; until the first reading it sweeps as
+## before. The row eases toward each reading on the frame clock (`_process`, EASE_RATE) and
+## never moves backwards. Both move on Godot's main thread: they stop if that thread stalls;
+## Godot draws nothing then (its renderer runs on the main thread), so no animation can move
+## through a stall. Without a shell (the editor, or a picture of the scene) it shows its
+## sample.
+
+## How fast the bar closes on a reading: the share of the gap closed in a second is
+## 1 - exp(-EASE_RATE) (interim).
+const EASE_RATE := 5.0
 
 ## The shell (main.gd); null in the editor or a picture, which keeps the sample.
 var shell: Node
+## The latest reading (0 to 1) and where the bar is drawn now; both only rise while open.
+var target := 0.0
+var shown := 0.0
 
 @onready var _world: Control = $World
 @onready var _text: Label = %Text
 @onready var progress: Control = %Progress
+@onready var _part: Label = %Part
 
 
 func _ready() -> void:
@@ -39,6 +52,7 @@ func _ready() -> void:
 		return
 	visible = false
 	progress.set_process(false)
+	set_process(false)
 
 
 ## Show `what` (what is loading). `backdrop`: the stand-in world picture behind the scrim
@@ -47,9 +61,36 @@ func open(what: String, backdrop: bool) -> void:
 	_text.text = what
 	if not visible:
 		_world.visible = backdrop
+		target = 0.0
+		shown = 0.0
+		_part.text = ""
+		progress.indeterminate = true
 	visible = true
-	progress.set_process(true)
+	progress.set_process(progress.indeterminate)
+	set_process(true)
 	grab_focus()
+
+
+## The bar's reading `value` (0 to 1; a lower one than before is ignored) and the line under
+## it naming the part under way.
+func show_progress(value: float, line: String) -> void:
+	if progress.indeterminate:
+		progress.indeterminate = false
+		progress.value = shown
+	target = maxf(target, clampf(value, 0.0, 1.0))
+	_part.text = line
+
+
+## The line under the bar.
+func part_says() -> String:
+	return _part.text
+
+
+func _process(delta: float) -> void:
+	if progress.indeterminate:
+		return
+	shown = minf(target, shown + (target - shown) * (1.0 - exp(-delta * EASE_RATE)) + 1e-4)
+	progress.value = shown
 
 
 func said() -> String:
@@ -61,6 +102,7 @@ func close() -> void:
 		release_focus()
 	visible = false
 	progress.set_process(false)
+	set_process(false)
 
 
 func _gui_input(_event: InputEvent) -> void:
