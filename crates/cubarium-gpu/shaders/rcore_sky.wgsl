@@ -245,7 +245,7 @@ fn skFogSpan(o: vec3<f32>, d: vec3<f32>, ta: f32, tb: f32, top: f32) -> FogSpan 
     s.band = 0.0;
     s.above = 0.0;
     // One `return` (CORE-3070: see rcProbeFrom).
-    if (tb > ta) {
+    if (!(tb <= ta)) {
         let fw = max(u.fogK.w, 1e-3);
         if (abs(d.y) < 1e-5) {
             let y = o.y + d.y * ta;

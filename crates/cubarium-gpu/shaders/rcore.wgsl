@@ -862,7 +862,7 @@ fn rcProbeAt(q: vec2<f32>, tStart: f32) -> Probe {
             t1 = min(t1, max(a, b));
         }
     }
-    if (live && t0 < t1) {
+    if (live && !(t0 >= t1)) {
         let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
         let rcp = rcRcp(d);
         var cur: Cursor;

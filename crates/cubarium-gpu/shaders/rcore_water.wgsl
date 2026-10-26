@@ -193,7 +193,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
     res.t = -1.0;
     if (WATER_ON && (RC_SEEN & BIT_WATER) != 0u) {
         let span = rcSpan(o, d, tFrom, min(tEnd, cam.originY.w));
-        if (span.x < span.y) {
+        if (!(span.x >= span.y)) {
             let t1 = span.y;
             let st = vec3<i32>(select(-1, 1, d.x >= 0.0), select(-1, 1, d.y >= 0.0), select(-1, 1, d.z >= 0.0));
             let rcp = rcRcp(d);

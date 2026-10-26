@@ -379,10 +379,12 @@ pub fn render_pipeline(
         return device.create_render_pipeline(d);
     }
     let what = format!(
-        "render {:?} vertex {:?} fragment {:?}",
+        "render {:?} vertex {:?} fragment {:?} constants {}",
         d.label.unwrap_or(""),
         d.vertex.entry_point.unwrap_or(""),
-        d.fragment.as_ref().map_or("", |f| f.entry_point.unwrap_or(""))
+        d.fragment.as_ref().map_or("", |f| f.entry_point.unwrap_or("")),
+        d.vertex.compilation_options.constants.len()
+            + d.fragment.as_ref().map_or(0, |f| f.compilation_options.constants.len())
     );
     traced(&what, || device.create_render_pipeline(d))
 }
