@@ -18,6 +18,8 @@ use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::Flora;
 use serde::{Deserialize, Serialize};
 
+use crate::load_meter::{LoadMeter, RebuildStep};
+
 /// The metadata file beside a save.
 pub const META_FILE: &str = "meta.json";
 /// [`SaveMeta::format`]: the metadata file's own layout.
@@ -346,10 +348,18 @@ fn newest_world(dir: &Path) -> Option<(u64, PathBuf)> {
 /// A grown-world cache entry ([`is_grown_cache`]) loads too, through the colony quicks' own
 /// reader; it is only ever read.
 pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
+    load_save_metered(dir, &LoadMeter::default())
+}
+
+/// [`load_save`], telling `meter` how far it has got (LOAD-PROGRESS): the save's files are
+/// read first, in chunks, counting bytes of their total; then the terrain, the plants and
+/// the animals are decoded, each a [`RebuildStep`].
+pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<LoadedSave, LoadError> {
     if !dir.is_dir() {
         return Err(LoadError::Missing(format!("{} is not a save directory", dir.display())));
     }
     if loads_as_grown(dir) {
+        meter.rebuild(RebuildStep::Terrain);
         return load_grown(dir);
     }
     let now = Schemas::current();
@@ -366,9 +376,14 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
     }
     let (tick, world_file) = newest_world(dir)
         .ok_or_else(|| LoadError::Missing(format!("no world-N.voxel in {}", dir.display())))?;
+    let (flora_file, fauna_file) = layer_files(dir, tick);
+    let layers = flora_file.is_file() && fauna_file.is_file();
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    meter.read_total(size(&world_file) + if layers { size(&flora_file) + size(&fauna_file) } else { 0 });
+    let raw_world = read_metered(&world_file, meter)?;
+    let raw_layers = if layers { Some((read_metered(&flora_file, meter)?, read_metered(&fauna_file, meter)?)) } else { None };
     // Normalize before inspecting entity schema tags; broken frames are damaged saves.
-    let read = |p: &Path| -> std::result::Result<Vec<u8>, LoadError> {
-        let bytes = std::fs::read(p).map_err(|e| LoadError::Damaged(format!("{}: {e}", p.display())))?;
+    let expand = |p: &Path, bytes: Vec<u8>| -> std::result::Result<Vec<u8>, LoadError> {
         match cubarium_voxel::savefile::decompress(&bytes)
             .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", p.display())))?
         {
@@ -376,7 +391,8 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
             std::borrow::Cow::Owned(expanded) => Ok(expanded),
         }
     };
-    let bytes = read(&world_file)?;
+    meter.rebuild(RebuildStep::Terrain);
+    let bytes = expand(&world_file, raw_world)?;
     let world = match World::load(&bytes) {
         Ok(w) => w,
         Err(e) => {
@@ -386,26 +402,61 @@ pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
             });
         }
     };
-    let (flora_file, fauna_file) = layer_files(dir, tick);
-    if !flora_file.is_file() || !fauna_file.is_file() {
+    drop(bytes);
+    let c = world.config();
+    meter.set_size([c.width, c.height, c.depth]);
+    let Some((raw_flora, raw_fauna)) = raw_layers else {
         return Err(LoadError::Damaged(format!(
             "the plants and animals of tick {tick} are missing from {}",
             dir.display()
         )));
-    }
-    let flora_bytes = read(&flora_file)?;
+    };
+    meter.rebuild(RebuildStep::Plants);
+    let flora_bytes = expand(&flora_file, raw_flora)?;
     if let Some(t) = schema_tag(&flora_bytes).filter(|t| *t != now.flora) {
         return Err(LoadError::OtherVersion { layer: "flora", found: t, expected: now.flora });
     }
-    let fauna_bytes = read(&fauna_file)?;
+    let fauna_bytes = expand(&fauna_file, raw_fauna)?;
     if let Some(t) = schema_tag(&fauna_bytes).filter(|t| *t != now.fauna) {
         return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
     }
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", flora_file.display())))?;
+    meter.rebuild(RebuildStep::Animals);
     let fauna = cubarium_voxel_sim::saved::decode_fauna(&fauna_bytes)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", fauna_file.display())))?;
     Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file })
+}
+
+/// The bytes read per [`LoadMeter::read`]: small enough that a big save's bar moves often,
+/// big enough that counting costs nothing.
+pub(crate) const READ_CHUNK: usize = 4 << 20;
+
+/// `p`'s bytes, read in [`READ_CHUNK`]s, each counted on `meter`.
+pub(crate) fn read_metered(p: &Path, meter: &LoadMeter) -> std::result::Result<Vec<u8>, LoadError> {
+    use std::io::Read;
+    let damaged = |e: std::io::Error| LoadError::Damaged(format!("{}: {e}", p.display()));
+    let mut file = std::fs::File::open(p).map_err(damaged)?;
+    let len = file.metadata().map_err(damaged)?.len() as usize;
+    let mut buf = vec![0u8; len];
+    let mut at = 0;
+    while at < len {
+        let end = (at + READ_CHUNK).min(len);
+        let n = match file.read(&mut buf[at..end]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(damaged(e)),
+        };
+        if n == 0 {
+            break;
+        }
+        at += n;
+        meter.read(n as u64);
+    }
+    buf.truncate(at);
+    // A file that grew since its length was read: the rest, uncounted.
+    file.read_to_end(&mut buf).map_err(damaged)?;
+    Ok(buf)
 }
 
 /// The grown world's file in a grown-world cache entry (`world.bin`, or an older entry's
