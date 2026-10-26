@@ -12,7 +12,12 @@ extends Control
 ## same control as Movement, stored by the shell under [view] (`particles_changed`); the
 ## renderer eases a change in and out. Fine models a NeonCheckbox and Fine detail a two-stop
 ## NeonDotSlider (Normal / Fine: a fine voxel's pixels at 1080 rows), and Animal style a two-stop
-## NeonDotSlider (Skin / Live: how rigged fine animals draw), all stored under [view]. This script only wires them. It is the tabbed page's Settings tab
+## NeonDotSlider (Skin / Live: how rigged fine animals draw), all stored under [view]. The
+## fields scroll under the fixed heading when they are taller than the panel (UI-LOAD, Wrysk
+## 2026-10-25: "the settings panel is overflowing.. it needs to scroll.."): FormScroll is the
+## kit's fading scroll (NeonFadeMask, as the field guide's lists) with its bar shown, the
+## wheel and the bar scroll it, and focus moving to a field scrolls it into view. This
+## script only wires them. It is the tabbed page's Settings tab
 ## (ui/tabbed_page/), which holds the frame, tabs and hints around it. Without a shell
 ## (the editor, or a picture of the scene) it keeps the scene's sample values; under the
 ## shell it starts hidden and the tabbed page shows it.
@@ -49,6 +54,8 @@ var fine_draw := "skin"
 @onready var _particles: NeonDotSlider = %Particles
 @onready var _fine_detail: NeonDotSlider = %FineDetail
 @onready var _fine_draw: NeonDotSlider = %FineDraw
+## The fields' scroll (tests and pictures read and set it).
+@onready var scroll: ScrollContainer = %FormScroll
 
 
 func _ready() -> void:
@@ -145,6 +152,8 @@ func open(p_movement: String, p_subpixel: bool) -> void:
 		fine_draw = _fine_draw_of(shell)
 	set_values(p_movement, p_subpixel)
 	visible = true
+	# It opens at the top, whatever was scrolled when it last closed.
+	scroll.scroll_vertical = 0
 	focus_first()
 
 

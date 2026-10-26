@@ -37,6 +37,7 @@ use crate::create::{self, Populate, Scene, StartLayers, StartSpec};
 use crate::feed::{ChunkData, FeedConfig, Frame, Tracker, View};
 use crate::founding::{Busy, FoundingInfo, Job, Outcome, TERRAIN_TRIES, found_picked, shower_typical, terrain_candidate};
 use crate::hook::{HookClock, LoopHook};
+use crate::load_meter::{LoadMeter, LoadProgress, RebuildStep};
 use crate::founders::founder_recipes;
 use crate::params::{SimParams, VitalsConfig, WorldSpec};
 use crate::replies::{Lost, Reply, Source, Tickets};
@@ -157,6 +158,10 @@ pub struct Status {
     pub vitals_ms: f64,
     /// The recorder's slowest tick over this world, milliseconds (a minute's rows).
     pub vitals_peak_ms: f64,
+    /// How far the load under way has got, and how long the latest one's parts took
+    /// (LOAD-PROGRESS, [`crate::load_meter`]).
+    #[serde(default)]
+    pub load: LoadProgress,
 }
 
 /// What a candidate is doing. A candidate is a **bare terrain**: nothing on it is founded
@@ -326,6 +331,8 @@ struct Shared {
     stepped: AtomicU64,
     generation: AtomicU64,
     loading: AtomicBool,
+    /// The load under way, part by part ([`Status::load`]).
+    load: LoadMeter,
     saving: AtomicBool,
     step_ns: AtomicU64,
     steps: AtomicU64,
@@ -362,6 +369,7 @@ impl Shared {
             feed_updates: feeds,
             vitals_ms: self.vitals_ns.load(Ordering::Relaxed) as f64 / steps as f64 / 1e6,
             vitals_peak_ms: self.vitals_peak_ns.load(Ordering::Relaxed) as f64 / 1e6,
+            load: self.load.progress(),
         }
     }
 
@@ -541,6 +549,7 @@ impl Session {
             stepped: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             loading: AtomicBool::new(false),
+            load: LoadMeter::default(),
             saving: AtomicBool::new(false),
             step_ns: AtomicU64::new(0),
             steps: AtomicU64::new(0),
@@ -972,6 +981,7 @@ impl Session {
     /// Load a snapshot while attaching its world's persistent home in the same install.
     pub fn load_with_home(&self, dir: &Path, home: &Path) {
         self.drop_tickets(Lost::Replaced);
+        self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None));
     }
@@ -980,6 +990,7 @@ impl Session {
     pub fn load_blocking(&self, dir: &Path, timeout: Duration) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.drop_tickets(Lost::Replaced);
+        self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the load did not finish in time".to_string())?
@@ -1472,7 +1483,14 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
 
 /// A save read back, seeded with its own layers and its drivers put back.
 pub fn prepare_loaded(exec: &SimParams, dir: &Path) -> Result<Prepared, String> {
-    let loaded = store::load_save(dir).map_err(|e| e.to_string())?;
+    prepare_loaded_metered(exec, dir, &LoadMeter::default())
+}
+
+/// [`prepare_loaded`], telling `meter` how far it has got ([`store::load_save_metered`], then
+/// [`RebuildStep::LivingWorld`]).
+pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -> Result<Prepared, String> {
+    let loaded = store::load_save_metered(dir, meter).map_err(|e| e.to_string())?;
+    meter.rebuild(RebuildStep::LivingWorld);
     let p = exec.resolve_sets(&[]).map_err(|e| format!("{e:#}"))?;
     let recipes = founder_recipes(&[], &[]).map_err(|e| format!("{e:#}"))?;
     let (world, flora, fauna) = create::populate(
@@ -1929,15 +1947,18 @@ impl Loop {
             ToSim::Load(dir, home, reply) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
                 let home = home.filter(|h| !store::loads_as_grown(h));
-                let made = prepare_loaded(&self.options.exec, &dir);
+                self.shared.load.begin(store::read_meta(&dir).ok().map(|m| m.size));
+                let made = prepare_loaded_metered(&self.options.exec, &dir, &self.shared.load);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
                     Ok(p) => {
                         self.install_at(p, 1, home);
+                        self.shared.load.finish();
                         self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("loaded", "loaded") });
                         Ok(())
                     }
                     Err(e) => {
+                        self.shared.load.fail();
                         let _ = self.out.send(ToReader::Error(Some(e.clone())));
                         self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("load_failed", e.clone()) });
                         Err(e)
@@ -2099,10 +2120,13 @@ impl Loop {
         let c = p.world.config();
         let dims = (c.width, c.height, c.depth);
         let voxel_m = c.voxel_m;
+        self.shared.load.set_size([dims.0, dims.1, dims.2]);
+        self.shared.load.rebuild(RebuildStep::Simulation);
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
         if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
+        self.shared.load.rebuild(RebuildStep::FirstView);
         let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
         // The first feed travels with the reset, so no reader can take the new world's
