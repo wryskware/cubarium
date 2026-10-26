@@ -1482,7 +1482,7 @@ class Daemon:
         return cap, commits
 
     def reservation_start(self, task, host, live_mem, now):
-        """Earliest estimated fit; unestimated/overdue tasks and external load stay charged."""
+        """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
         running = []
         paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
         for row in self.store.q("SELECT spec, grp, started, live FROM tasks WHERE state='running' AND host=?",
@@ -1495,7 +1495,9 @@ class Daemon:
             # A frozen task's end is unknown (it holds its threads for everyone but a preemptor).
             end = (row["started"] + other.est_h * 3600 + frozen_seconds(row, now)
                    if row["started"] is not None and other.est_h and not frozen_info(row) else None)
-            running.append((other, row["grp"], end if end is not None and end > now else None))
+            if end is not None and end <= now:
+                end = now + float(self.inv.get("overdue_grace_min", 30)) * 60
+            running.append((other, row["grp"], end))
         for end in sorted({end for _, _, end in running if end is not None}):
             remaining = paused.copy()
             freed_mem = 0

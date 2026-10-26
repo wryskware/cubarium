@@ -208,8 +208,8 @@ class FairTests(unittest.TestCase):
             self.d.schedule()
         self.assertEqual(self.launched, [("first", "run", "desktop")])
 
-    def test_unknown_or_overdue_running_estimate_blocks_backfill(self):
-        for estimate in (None, .1):
+    def test_unknown_running_estimate_blocks_backfill(self):
+        for estimate in (None, 0):
             with self.subTest(estimate=estimate):
                 self.d.store.x("DELETE FROM tasks")
                 self.launched.clear()
