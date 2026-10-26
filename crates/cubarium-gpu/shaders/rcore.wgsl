@@ -142,9 +142,11 @@ fn rcCell(c: vec3<i32>) -> vec4<u32> {
 }
 // Today's haze by world z, or (RC-SKY, a study choice) by view depth: today's colour and
 // amount per voxel, starting `cam.haze.x` along the view axis (the focus less half the strip).
-fn rcHaze(z: f32) -> f32 {
+fn rcHaze(z: f32) -> f32 { return rcHazeAt(z, RC_DEPTH); }
+// `rcHaze` with the view depth given (CORE-3070: `rcWaterWalk` keeps it in a local).
+fn rcHazeAt(z: f32, depth: f32) -> f32 {
     if (WRAP_Z || !HAZE_ON) { return 0.0; }
-    if (cam.haze.y > 0.5) { return hazeAt(RC_DEPTH - cam.haze.x); }
+    if (cam.haze.y > 0.5) { return hazeAt(depth - cam.haze.x); }
     return hazeAt(z);
 }
 // Torus-only fade to the sky, exactly clear through the configured start.
@@ -245,6 +247,11 @@ struct Hit {
 
 // The first cell from `start` on whose bricks hold `mask` and which is terrain, or a stamped
 // plant or animal cell when those are drawn.
+//
+// CORE-3070 (2026-10-26): the step count and the water seen are kept in locals and stored in
+// RC_STEPS and RC_SEEN once, after the loop (nothing the loop calls reads them). A called
+// function storing a private global inside a loop is what every core pass that crashes
+// eidolon's RTX 3070 compiler (615.78.08) has and no pass that compiles there does.
 fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cursor, t1: f32, mask: u32) -> Hit {
     var cur = start;
     var tMax = rcBounds(o, d, rcp, st, cur.c);
@@ -252,10 +259,12 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
     var known = vec3(-1);
     var h: Hit;
     h.found = false;
+    var steps = 0u;
+    var seen = 0u;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (cur.t > t1 || c.y < 0 || c.y >= TOP || offZ(c.z)) { break; }
-        RC_STEPS += 1u;
+        steps += 1u;
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
@@ -268,7 +277,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
                     continue;
                 }
                 let k1 = textureLoad(brick1, b1, 0).r;
-                RC_SEEN |= k1;
+                seen |= k1;
                 if ((k1 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
@@ -284,7 +293,7 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             h.t = cur.t;
             h.v = v;
             h.found = true;
-            return h;
+            break;
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.axis = 0; cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
@@ -294,6 +303,8 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             cur.axis = 2; cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
         }
     }
+    RC_STEPS += steps;
+    RC_SEEN |= seen;
     return h;
 }
 
