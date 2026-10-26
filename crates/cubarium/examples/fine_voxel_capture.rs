@@ -2265,13 +2265,23 @@ fn app_allocations<T: SinkTarget>(sink: &VoxelGpuSink<T>, out: &Path, phase: &st
 fn app_vram<T: SinkTarget>(run: &mut Run, sink: &mut VoxelGpuSink<T>, herd: &mut AppHerd, arm: &str) -> Result<()> {
     let size = run.size;
     app_allocations(sink, &run.out, "bounded-warm", arm, (160, 90))?;
-    let view = app_camera(herd.scene.hero, size).view(size);
+    let camera = if std::env::var_os("LAYER_A_FAR").is_some() {
+        CoreCamera::framing(herd.scene.hero, YAW, PITCH, free_cam::FOV_Y_DEG, 320.0, size)
+    } else { app_camera(herd.scene.hero, size) };
+    let view = camera.view(size);
     let clock = Instant::now();
     let mut last = None;
     // Match the old table's script and warm-up, without comparing arms or sizes in this
     // process, collecting timings, or writing films. Frames are read back as in the app probe.
-    for f in 0..159 {
-        app_frame(sink, herd, &mut last, clock, f64::from(f) / f64::from(FPS), &view, size)?;
+    let frames = if std::env::var_os("LAYER_A_SETTLE").is_some() { 481 } else { 159 };
+    for f in 0..frames {
+        // Freeze after the original script's last frame while the rect's quiet windows elapse.
+        let fr = app_frame(sink, herd, &mut last, clock, f64::from(f.min(158)) / f64::from(FPS), &view, size)?;
+        if std::env::var_os("LAYER_A_SETTLE").is_some() && matches!(f, 158 | 480) {
+            let phase = if f == 158 { "before-quiet" } else { "after-quiet" };
+            app_allocations(sink, &run.out, phase, arm, size)?;
+            cubarium_gpu::target::write_png(&run.out.join(format!("{phase}.png")), size.0, size.1, &fr.rgba)?;
+        }
     }
     let fine = sink.fine_stats();
     match arm {
@@ -2348,6 +2358,11 @@ fn app_main(argv: &[String]) -> Result<()> {
     let walk_mps = f64::from(rig.clip("walk").and_then(|c| c.speed_mps).unwrap_or(rig.length_m));
     run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), cfg.render.fine.rig_dir.display(), rig.bones.len(), cfg.render.fine));
     let mut herd = app_herd(&cfg, walk_mps, f64::from(rig.length_m), &mut run)?;
+    if std::env::var_os("LAYER_A_FAR").is_some() {
+        // The normal app fixture also keeps every non-herd species from the founded world.
+        // This arm measures the named herd alone, rather than their screen-spanning union.
+        herd.scene.animals.retain(|a| herd.ids.contains(&a.id));
+    }
     let day = herd.scene.world.view().weather;
     run.note(format!(
         "day: phase {:.3} (0.5 noon), daylight {:.2}, sun elevation {:.1} deg",

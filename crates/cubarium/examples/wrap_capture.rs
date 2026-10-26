@@ -40,6 +40,8 @@ mod tlas_capture;
 #[allow(dead_code)]
 #[path = "support/water_motion.rs"]
 mod water_motion;
+#[path = "support/layer_a_study.rs"]
+mod layer_a_study;
 
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     loop {
@@ -66,7 +68,7 @@ fn steady(core: &mut RenderCore, sink: &VoxelGpuSink, camera: &CoreCamera, look:
     let view = camera.view(size);
     let mut all = Vec::new();
     let mut last = Vec::new();
-    for i in 0..7 {
+    for i in 0..layer_a_study::frames(7) {
         core.reset_history();
         let (rgba, t) = core.render(gpu, renderer, &view, look, size)?;
         if let (true, Some(t)) = (i >= 2, t) {
@@ -258,6 +260,7 @@ fn main() -> Result<()> {
                 log.push_str(&line);
                 log.push('\n');
                 let name = if named { format!("{vname}-{}-{arm}", s.name) } else { format!("{vname}-{}", s.name) };
+                layer_a_study::report(gpu, &out, &name)?;
                 labels.push_str(&format!("{name}\t{vname}, {} {arm}: {:.2} ms GPU at {}x{}\n", s.name, t.frame(), size.0, size.1));
                 cubarium_gpu::target::write_png(&out.join("panels").join(format!("{name}.png")), size.0, size.1, &rgba)?;
                 std::fs::write(out.join("wrap.txt"), &log)?;
