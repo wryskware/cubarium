@@ -252,7 +252,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -286,7 +286,8 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         };
         // Hands already holding stock go home before needs or fresh work. This also
         // recovers a load whose previous job was dropped or lost its resume claim.
-        if let Some(load) = &seat.carry.load {
+        // LATRINE: an urgent need to go comes first (the load goes along, and home after).
+        if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge)) {
             let (items, measure) = (load.stock.qty(), load.stock.measure());
             let stores = state.stores.0.iter()
                 .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)
@@ -344,6 +345,15 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         if let Some((x, z)) = off {
             let generation = seats[k].job.generation.wrapping_add(1);
             seats[k].job = Job { generation, since: f.tick, ..Job::walk_to(x, z) };
+            out.jobs += 1;
+            continue;
+        }
+        // LATRINE: a need to go that is due first (a latrine, away from camp, or where it
+        // stands): a short errand between jobs.
+        if let Some(job) = crate::jobs::relieve::need(f, state, routes, founder, &epoch.graph, &field, seats, k) {
+            why.tending.insert(k);
+            let generation = seats[k].job.generation.wrapping_add(1);
+            seats[k].job = Job { generation, since: f.tick, ..job };
             out.jobs += 1;
             continue;
         }

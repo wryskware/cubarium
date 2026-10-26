@@ -394,6 +394,25 @@ pub struct ColonistRow {
     pub interrupted: Option<InterruptRow>,
     /// ORDERS-SIM-A **refused**: the open orders it weighed and declined, by order id.
     pub refused: Vec<RefusalRow>,
+    /// LATRINE: its urge to go in `[0, 1]` (1 due; `crate::Urge::level`).
+    #[serde(default)]
+    pub relieve: f64,
+    /// LATRINE: the last time it went: `how` (`latrine`, `away`, `here`, `accident`) and the tick.
+    #[serde(default)]
+    pub relieved: Option<ReliefRow>,
+}
+
+/// LATRINE: one time a colonist went ([`crate::Relief`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReliefRow {
+    pub how: String,
+    pub tick: u64,
+}
+
+impl ReliefRow {
+    pub fn of(r: crate::Relief) -> ReliefRow {
+        ReliefRow { how: r.how.name().into(), tick: r.tick }
+    }
 }
 
 /// One designation in `query("colony")`.

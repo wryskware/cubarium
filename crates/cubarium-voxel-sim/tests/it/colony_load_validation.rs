@@ -81,6 +81,7 @@ fn rec(id: u64, stock: u64) -> BodyRecord {
         at: pose(id),
         wary: Default::default(),
         practice: Default::default(),
+        urge: Default::default(),
     }
 }
 

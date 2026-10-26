@@ -153,7 +153,8 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
             BuildingKind::Store => stores.push(mark),
             BuildingKind::Workbench => workbenches.push(mark),
             // STATIONS-A: the rack's look is Wrysk's; its built block is its stand-in.
-            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan => {}
+            // LATRINE: its look is Wrysk's too; its built screen is its stand-in.
+            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan | BuildingKind::Latrine => {}
         }
     }
     let pending = state

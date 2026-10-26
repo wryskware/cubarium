@@ -801,6 +801,8 @@ mod tests {
             lifespan_ticks: 0,
             gut: cubarium_voxel_flora::Taken::default(),
             n_pool: 0.0,
+            bowel: cubarium_voxel_flora::Taken::default(),
+            bowel_since: 0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,
