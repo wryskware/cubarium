@@ -28,7 +28,9 @@
 //! **Mass.** A built fill's stock is the plan building's embodied stock (from stores, or spoil
 //! dumped into it); a dug cell's stock goes where a dig's goes: stone to stores, **spoil to the
 //! plan's soil fills first** (`jobs::dig::dump_from` offers them before any dump), then dumps,
-//! then set down loose. A dug fill returns its embodied stock. Nothing is made or lost.
+//! then set down loose. A dug fill returns its embodied stock. A fill removed by an external
+//! world edit is reconciled as dismantled: its embodied stock is recovered loose at the cell,
+//! and its built material is booked out of the world. Nothing is made or lost.
 //!
 //! **No drone**: the plan is the AI's own model, so its diff opens at once (an edit syncs its
 //! pieces before it returns). **Re-derived only where something changed**: a plan edit marks its
@@ -357,6 +359,31 @@ fn sync(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig
     let voxel_m = world.config.voxel_m;
     let Some(piece) = state.plan.piece(id).cloned() else { return false };
     let building = piece.building.filter(|b| state.buildings.get(*b).is_some());
+    // External world edits do not run commit_dig. Reconcile before deriving the diff so a
+    // missing fill is unbuilt again, even when the world now holds another solid material.
+    if let Some(bid) = building {
+        let mut loose = Vec::new();
+        let b = state.buildings.get_mut(bid).expect("held above");
+        for sc in &mut b.cells {
+            if sc.built && material(world, sc.cell) != sc.material {
+                sc.built = false;
+                sc.worn = false;
+                sc.wear = 0.0;
+                b.complete = false;
+                // Recover the embodied stock, as a colony dig does, without inventing stock
+                // of the replacement material. Include this observed removal in both books.
+                state.ledger.cells_unbuilt[sc.material as usize] += 1;
+                state.ledger.world_delta[sc.material as usize] -= 1;
+                if let Some(h) = sc.stock.take() {
+                    let [x, y, z] = sc.cell;
+                    loose.push((h, [(f64::from(x) + 0.5) * voxel_m, (f64::from(y) + 1.0) * voxel_m, (f64::from(z) + 0.5) * voxel_m]));
+                }
+            }
+        }
+        for (h, at) in loose {
+            state.put_loose(h, at);
+        }
+    }
     let mut digs: Vec<Cell> = Vec::new();
     let mut fills: Vec<PlanCell> = Vec::new();
     {
@@ -372,6 +399,13 @@ fn sync(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig
     let dots = |cells: &mut dyn Iterator<Item = Cell>| cells.filter_map(|c| piece.cell(c).map(|p| p.priority)).max();
     let (dig_live, build_live) = orders(state, id, building);
     let mut again = false;
+    // Even a claimed order kept by close must reflect an empty diff: the dig job's listed
+    // check stops further work on cleared cells once its current op resolves.
+    for &d in &dig_live {
+        if state.designations.get(d).is_some_and(|x| !matches!(&x.kind, DesignationKind::Dig { cells } if *cells == digs)) {
+            state.designations.set_cells(d, digs.clone());
+        }
+    }
     // The Dig order.
     if digs.is_empty() {
         again |= close(state, id, building, &dig_live);
@@ -379,9 +413,6 @@ fn sync(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig
         let p = dots(&mut digs.iter().copied()).unwrap_or(knobs.orders.normal_dots());
         match dig_live.first() {
             Some(&d) => {
-                if state.designations.get(d).is_some_and(|x| !matches!(&x.kind, DesignationKind::Dig { cells } if *cells == digs)) {
-                    state.designations.set_cells(d, digs.clone());
-                }
                 if let Some(x) = state.designations.get_mut(d) {
                     x.priority = p;
                 }
@@ -476,8 +507,9 @@ fn sync(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig
     again
 }
 
-/// Re-derive every piece marked (module note); the orders opened.
-fn sync_marked(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig, tick: u64) -> Vec<u64> {
+/// Re-derive every piece marked (module note); the orders opened. Also run after jobs have
+/// released their orders, so cleared pieces disappear at the boundary their last holder ends.
+pub(crate) fn sync_marked(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig, tick: u64) -> Vec<u64> {
     let mut opened = Vec::new();
     let marked = std::mem::take(&mut state.plan.rt.dirty);
     let mut again = BTreeSet::new();

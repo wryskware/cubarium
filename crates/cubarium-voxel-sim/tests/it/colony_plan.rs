@@ -352,3 +352,87 @@ fn a_clear_removes_open_work() {
     assert!(!state.designations.list.iter().any(|d| d.plan.is_some() && d.status != colony::Status::Done), "no plan order left: {:?}", state.designations.list);
     assert!(state.buildings.0.iter().filter(|b| b.kind == colony::BuildingKind::Plan).all(|b| b.cells.iter().all(|c| c.built)), "no unbuilt plan cell");
 }
+
+/// External removal recovers embodied stock once, with closed books, whether the new world
+/// cell is air (ready to rebuild) or rock (must be dug before rebuilding).
+#[test]
+fn an_external_edit_recovers_a_plan_fills_stock_once() {
+    for replacement in [Material::Air, Material::Rock] {
+        let mut sim = sim();
+        let cell = [20, FLOOR + 1, 10];
+        set(&mut sim, &[cell], PlanTarget::Stone);
+        // A completed one-cell building with one granted rock embodied in it.
+        {
+            let mut s = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
+            let stock_id = s.ids.take();
+            let b = s.buildings.0.iter_mut().find(|b| b.kind == colony::BuildingKind::Plan).unwrap();
+            b.complete = true;
+            let sc = b.cell_mut(cell).unwrap();
+            sc.built = true;
+            sc.stock = Some(colony::Held { id: stock_id, stock: Stock::cells(Material::Rock, 1) });
+            s.ledger.cells_granted_in[Material::Rock as usize] += 1;
+            s.ledger.cells_built[Material::StoneWall as usize] += 1;
+            s.ledger.world_delta[Material::StoneWall as usize] += 1;
+        }
+        sim.with_layers_mut(|world, _, _| world.apply(WorldCommand::SetMaterial {
+            x: i64::from(cell[0]), y: cell[1], z: cell[2], material: Material::StoneWall,
+        }));
+        closes(&sim);
+        sim.with_layers_mut(|world, _, _| world.apply(WorldCommand::SetMaterial {
+            x: i64::from(cell[0]), y: cell[1], z: cell[2], material: replacement,
+        }));
+        set(&mut sim, &[cell], PlanTarget::Stone);
+        let books = colony::ledger(sim.fauna());
+        assert_eq!(books.cells_unbuilt[Material::StoneWall as usize], 1);
+        assert_eq!(books.world_delta[Material::StoneWall as usize], 0);
+        {
+            let s = colony::state(sim.fauna());
+            assert_eq!(s.items.0.len(), 1, "embodied stock recovered loose");
+            assert_eq!(s.items.0[0].stock.stock.cell_count(), Some((Material::Rock, 1)));
+            assert!(s.buildings.0.iter().all(|b| b.cells.iter().all(|sc| !sc.built && sc.stock.is_none())));
+            assert!(s.designations.list.iter().any(|d| match &d.kind {
+                DesignationKind::Build { .. } => replacement == Material::Air,
+                DesignationKind::Dig { cells } => replacement == Material::Rock && cells.contains(&cell),
+                _ => false,
+            }));
+        }
+        closes(&sim);
+        set(&mut sim, &[cell], PlanTarget::Stone);
+        assert_eq!(colony::ledger(sim.fauna()), books, "reconciliation is not repeated");
+        assert_eq!(colony::state(sim.fauna()).items.0.len(), 1);
+        closes(&sim);
+    }
+}
+
+/// A claimed Build order kept until its builder lets go must lose every cancelled fill.
+#[test]
+fn clearing_a_claimed_build_empties_its_building() {
+    let mut sim = sim();
+    let cell = [20, FLOOR + 1, 10];
+    let change = set(&mut sim, &[cell], PlanTarget::Stone);
+    let order = change.opened[0];
+    {
+        let mut s = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
+        s.designations.get_mut(order).unwrap().status = colony::Status::Claimed(123);
+    }
+    sim.with_layers_mut(|world, _, fauna| plan::clear(fauna, &world.view(), &[cell])).unwrap();
+    let s = colony::state(sim.fauna());
+    assert!(s.designations.get(order).is_some(), "held until its builder releases it");
+    assert!(s.buildings.0.iter().all(|b| b.cells.is_empty() && b.complete));
+    closes(&sim);
+}
+
+#[test]
+fn clearing_a_claimed_dig_empties_its_cells() {
+    let mut sim = sim();
+    let cell = [20, FLOOR, 10];
+    let change = set(&mut sim, &[cell], PlanTarget::Air);
+    let order = change.opened[0];
+    {
+        let mut s = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
+        s.designations.get_mut(order).unwrap().status = colony::Status::Claimed(123);
+    }
+    sim.with_layers_mut(|world, _, fauna| plan::clear(fauna, &world.view(), &[cell])).unwrap();
+    let s = colony::state(sim.fauna());
+    assert!(matches!(&s.designations.get(order).unwrap().kind, DesignationKind::Dig { cells } if cells.is_empty()));
+}

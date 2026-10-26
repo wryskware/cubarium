@@ -676,6 +676,9 @@ impl ColonyParam<'_, '_> {
                 job.watch = watch.filter(|w| job.kind == seat.job.kind && job.generation == seat.job.generation && job.target == w.target && job.dest == w.dest);
             }
         });
+        // A cleared plan's held order may have ended in this pass. Close it and its empty
+        // piece now, so an idle colonist does not leave cleared work open for another tick.
+        crate::plan::sync_marked(&mut self.state, &world.view(), &config.settlement, tick);
     }
 }
 

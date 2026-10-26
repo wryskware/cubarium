@@ -59,7 +59,8 @@ pub struct ColonyLedger {
     /// **What the world showed** at the colony's committed writes: each written cell's material
     /// before, `-1`, and after, `+1`, read off the world around the batch. The cross-check of
     /// the four flows above (an out-of-range cell the batch skipped, a material that was not
-    /// the expected one).
+    /// the expected one). Also includes a plan fill's observed external removal when its
+    /// embodied stock is recovered as dismantled (`plan::sync`).
     pub world_delta: PerMaterial<i64>,
     pub water_granted_in_m3: f64,
     pub water_from_world_m3: f64,
