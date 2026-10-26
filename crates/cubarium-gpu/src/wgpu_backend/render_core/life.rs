@@ -31,6 +31,11 @@ pub const BIAS: f32 = figures::DEPTH_BIAS;
 /// The block: the view's (`life_block`, 128 bytes), then RC-LOD's row (`LifeCam::lod`).
 const LIFE_BYTES: u64 = 64 + 5 * 16;
 
+// The visibility key reserves 13 low bits for the original texel word, leaving
+// room for every capped cell index + the zero sentinel, including S up to 64.
+const _: () = assert!(plants::MAX_PLANT_CELLS < (1 << (32 - 13)));
+const _: () = assert!(plants::MAX_PX_PER_VOXEL <= 64);
+
 pub(super) const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
@@ -524,6 +529,8 @@ struct Targets {
     /// The core targets' generation the groups bind ([`CoreTargets::generation`]).
     generation: u64,
     a: Layer,
+    a_plan: super::layer_b::Plan,
+    a_origin: (u32, u32),
     /// LAYER-B-RECT ([`super::layer_b`]): layer B at its plan's size, and the screen pixel its
     /// texel (0, 0) stands for this frame.
     b: Layer,
@@ -597,6 +604,8 @@ pub(super) struct Life {
     /// LAYER-B-RECT: draw any cross-fade into the full-screen layer B (today's), not its rect
     /// (a test and debug switch).
     pub(super) full_layer_b: bool,
+    /// VRAM-LAYER-A: full-screen reference for tests and diagnostics.
+    pub(super) full_layer_a: bool,
 }
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
@@ -775,7 +784,7 @@ impl LifePipelines {
                     64,
                     (&module, "rcPlantVert", &constants),
                     (&module, "rcPlantVis", &constants),
-                    &[plain(F::Rgba32Uint)],
+                    &[plain(F::Rg32Uint)],
                     true,
                     1,
                 );
@@ -979,6 +988,7 @@ impl Life {
             fine: None,
             layer_b_study: LayerBStudy::from_env(),
             full_layer_b: false,
+            full_layer_a: false,
         })
     }
 
@@ -1014,13 +1024,14 @@ impl Life {
             return;
         }
         use wgpu::TextureFormat as F;
-        // LAYER-B-RECT: B starts as its plan's placeholder; `fit_b` sizes it to each frame's fades.
+        // Both animal layers start as placeholders and fit this frame's visible tiles.
+        let a_plan = super::layer_b::Plan::new();
         let b_plan = super::layer_b::Plan::new();
-        let (a, b) = (layer(gpu, "A", size), layer(gpu, "B", b_plan.alloc));
+        let (a, b) = (layer(gpu, "A", a_plan.alloc), layer(gpu, "B", b_plan.alloc));
         self.serial += 1;
         let aa = self.plant_aa;
         let psize = if self.plant.is_some() { (size.0 * aa, size.1 * aa) } else { (1, 1) };
-        let plant_ids = image(gpu, "core plant ids", psize, F::Rgba32Uint, 1);
+        let plant_ids = image(gpu, "core plant ids", psize, F::Rg32Uint, 1);
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
         let occluder = image(gpu, "core occluder", size, F::R32Float, 1);
         let tv = wgpu::BindingResource::TextureView;
@@ -1041,6 +1052,8 @@ impl Life {
             size,
             generation: core.generation,
             a,
+            a_plan,
+            a_origin: (0, 0),
             b,
             b_plan,
             b_origin: (0, 0),
@@ -1071,25 +1084,33 @@ impl Life {
         ])
     }
 
-    /// LAYER-B-RECT: size layer B for this frame's `need` ([`super::layer_b::Plan::step`]),
-    /// remaking it and the composite's group when its size changes.
-    fn fit_b(&mut self, gpu: &Gpu, need: super::layer_b::Need, surface: &wgpu::TextureView) {
+    /// Fit both animal layers with the shared rect planner. Rebind the composite only
+    /// when an allocation changes; moving the rect alone needs no new texture or group.
+    fn fit_layers(&mut self, gpu: &Gpu, needs: [super::layer_b::Need; 2], surface: &wgpu::TextureView) {
         let t = self.targets.as_mut().unwrap();
-        let (made, origin) = t.b_plan.step(t.size, need);
+        let (a, origin) = t.a_plan.step(t.size, needs[0]);
+        t.a_origin = origin;
+        let (b, origin) = t.b_plan.step(t.size, needs[1]);
         t.b_origin = origin;
-        if let Some(size) = made {
-            let b = layer(gpu, "B", size);
-            let comp = self.comp_group(gpu, &self.targets.as_ref().unwrap().a, &b, surface);
-            let t = self.targets.as_mut().unwrap();
-            t.b = b;
-            t.comp_images = comp;
+        if std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() && (a.is_some() || b.is_some()) {
+            eprintln!("layer A: screen={:?} need={:?} allocation={:?} origin={:?}", t.size, needs[0], t.a_plan.alloc, t.a_origin);
+        }
+        if let Some(size) = a {
+            t.a = layer(gpu, "A", size);
+        }
+        if let Some(size) = b {
+            t.b = layer(gpu, "B", size);
+        }
+        if a.is_some() || b.is_some() {
+            let t = self.targets.as_ref().unwrap();
+            let comp = self.comp_group(gpu, &t.a, &t.b, surface);
+            self.targets.as_mut().unwrap().comp_images = comp;
         }
     }
 
-    /// LAYER-B-RECT: what layer B covers this frame ([`super::layer_b`]): every B tile's
-    /// spheres on each lap it is drawn on (the draw loop's own lap cull), and each fine
-    /// instance's B spheres; the whole screen for a tile without a reach.
-    fn b_need(
+    /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
+    /// fine replacements. Recomputed every frame so poses, movement and fades stay inside.
+    fn layer_needs(
         &self,
         view: &CoreView,
         size: (u32, u32),
@@ -1097,17 +1118,20 @@ impl Life {
         packed: &figures::Packed,
         fine: Option<&super::fine::FineFrame>,
         laps: &[(i32, i32)],
-    ) -> super::layer_b::Need {
-        let mut cover = super::layer_b::Cover::new(size);
-        if self.full_layer_b {
-            cover.full();
+    ) -> [super::layer_b::Need; 2] {
+        let mut covers = [super::layer_b::Cover::new(size), super::layer_b::Cover::new(size)];
+        for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
+            if full {
+                cover.full();
+            }
         }
         for (tile, _, count, fig, is_b) in packed.core_draws() {
             let index = packed.core_frame_index(fig);
-            if !is_b || count == 0 || fine.is_some_and(|f| f.hides(index)) {
+            if count == 0 || fine.is_some_and(|f| f.hides(index)) {
                 continue;
             }
-            let Some(t) = frame.figures.get(index).and_then(|f| f.b) else {
+            let cover = &mut covers[usize::from(is_b)];
+            let Some(t) = frame.figures.get(index).and_then(|f| if is_b { f.b } else { Some(f.a) }) else {
                 cover.full();
                 continue;
             };
@@ -1116,11 +1140,13 @@ impl Life {
             }
         }
         if let Some(f) = fine {
-            for &(c, r) in f.b_spheres() {
-                cover.sphere(view, c, r + FIGURE_CULL_MARGIN);
+            for (cover, b) in covers.iter_mut().zip([false, true]) {
+                for &(c, r) in f.spheres(b) {
+                    cover.sphere(view, c, r + if b { FIGURE_CULL_MARGIN } else { 0.0 });
+                }
             }
         }
-        cover.need()
+        covers.map(|c| c.need())
     }
 
     /// The laps a tile is drawn on (FAR-512: those its anchor `pos`, out to its `reach` and
@@ -1153,6 +1179,11 @@ impl Life {
         })
     }
 
+    /// VRAM-LAYER-A: layer A's screen origin, size and bytes (with targets).
+    pub(super) fn layer_a(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.targets.as_ref().map(|t| (t.a_origin, t.a_plan.alloc, t.a.bytes()))
+    }
+
     /// LAYER-B-RECT: layer B's screen origin, size and bytes (with targets).
     pub(super) fn layer_b(&self) -> Option<((u32, u32), (u32, u32), u64)> {
         self.targets.as_ref().map(|t| (t.b_origin, t.b_plan.alloc, t.b.bytes()))
@@ -1173,7 +1204,7 @@ impl Life {
                     64,
                     (&pl.module, "rcPlantVert", &constants),
                     (&pl.module, "rcPlantVisCount", &constants),
-                    &[plain(wgpu::TextureFormat::Rgba32Uint)],
+                    &[plain(wgpu::TextureFormat::Rg32Uint)],
                     true,
                     1,
                 ));
@@ -1237,21 +1268,14 @@ impl Life {
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let (frame, _, plant_pass) = renderer.life_inputs();
         let fine = self.fine.take().filter(|f| f.draws_any());
-        // The animals' frame (drawn after the plants), and LAYER-B-RECT's layer B sized for
-        // the screen rect its cross-fades can reach this frame.
         let packed = figures::pack_core(frame, self.s);
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
         let fig_laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
-        let need = if has_b {
-            self.b_need(view, size, frame, &packed, fine.as_ref(), &fig_laps)
-        } else {
-            super::layer_b::Need::None
-        };
-        self.fit_b(gpu, need, core.surface);
-        // No B fragment can reach the screen otherwise: the composite then reads no B, as it
-        // reads none from a cleared layer.
-        let draw_b = need != super::layer_b::Need::None;
+        let needs = self.layer_needs(view, size, frame, &packed, fine.as_ref(), &fig_laps);
+        self.fit_layers(gpu, needs, core.surface);
+        // An unused layer can retain old contents: the composite must not read it.
+        let [draw_a, draw_b] = needs.map(|n| n != super::layer_b::Need::None);
         let t = self.targets.as_ref().unwrap();
         self.counts.begin(gpu);
         let mut drew = LifeDraws::default();
@@ -1443,8 +1467,8 @@ impl Life {
                 gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
             }
             let (ox, oy) = t.b_origin;
-            for (layer, b) in [(&t.a, false), (&t.b, true)] {
-                if b && !draw_b {
+            for (layer, b, origin, draw) in [(&t.a, false, t.a_origin, draw_a), (&t.b, true, t.b_origin, draw_b)] {
+                if !draw {
                     continue;
                 }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1457,12 +1481,9 @@ impl Life {
                     depth_stencil_attachment: Some(depth_attachment(&layer.depth.view)),
                     ..Default::default()
                 });
-                // LAYER-B-RECT: B's texel (0, 0) is screen pixel (ox, oy): the screen's
-                // viewport shifted by it, and the fragments read the occluder `atlas.xy` on.
-                let origin = if b { (ox, oy) } else { (0, 0) };
-                if b {
-                    pass.set_viewport(-(ox as f32), -(oy as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                }
+                // The screen viewport shifted to the layer's origin; fragments add the
+                // same offset when reading the full-screen occluder.
+                pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
                 pass.set_pipeline(&self.fig_layer);
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.fig_data, &[]);
@@ -1501,8 +1522,8 @@ impl Life {
             pass.set_bind_group(2, &self.cam_group, &[]);
             pass.set_bind_group(3, &t.comp_images, &[]);
             let push = FigurePush {
-                k: [i32::from(draw_b), ox as i32, oy as i32, 0],
-                atlas: [0.0; 4],
+                k: [i32::from(draw_b), ox as i32, oy as i32, i32::from(draw_a)],
+                atlas: [t.a_origin.0 as f32, t.a_origin.1 as f32, 0.0, 0.0],
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             pass.draw(0..3, 0..1);

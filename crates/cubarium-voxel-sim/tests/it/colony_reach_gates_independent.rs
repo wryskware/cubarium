@@ -284,7 +284,7 @@ fn a_butcher_with_its_only_store_across_the_wall_waits_for_one_on_its_ground() {
 }
 
 /// The gate asks for room for one whole load: a store on the fell's side with room just under
-/// one wood load (in item units) doesn't open it; a second store there with room for exactly
+/// one wood load (in organic units) doesn't open it; a second store there with room for exactly
 /// one load does. Rejects a gate that checks the component but not the room, or that wants
 /// more than one load.
 #[test]
@@ -299,9 +299,9 @@ fn a_fell_needs_a_store_with_room_for_one_whole_load_on_its_ground() {
     let id = stand(&mut sim, site);
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, 0.0).expect("a colonist");
     // FOOD-STAPLE-3: one haul's load is the stump's lots up to the colonist's carried load (at
-    // least one whole lot), never more than the stand's wood.
+    // least one whole lot), never more than the fell's harvested wood.
     let wood = sim.flora().view().stand_at(site).expect("standing").wood;
-    let one = meat_load(&sim, colonist).max(lot).min(wood);
+    let one = meat_load(&sim, colonist).max(lot).min(wood * sim.flora().config().fell_wood_fraction);
     assert!(one > 0.0);
     place_store(sim.fauna_mut(), ground(3, 6), V, one * (1.0 - 1e-6)).expect("a store just short of one load");
     let d = jobs::fell::designate(sim.fauna_mut(), id, site).expect("a fell designation");

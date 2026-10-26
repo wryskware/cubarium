@@ -194,7 +194,8 @@ pub struct LifeConfig {
     /// An **arriving** body (an introduced founder) arrives at a steady population's age,
     /// but at least this old, in medians of its kind: the stand-in for its age at
     /// maturity (maturity itself is reached by mass), so a founder is never a youngster
-    /// by age ([`crate::draw_lifespan_ticks`]).
+    /// by age ([`crate::draw_lifespan_ticks`]). A **young adult** arrival (a summon's Young
+    /// adults) is exactly this old ([`crate::draw_young_lifespan_ticks`]).
     pub arriving_age_min: f64,
     /// **Wall slide** (crag fix 4, 2026-10-02): the share of a walking request's
     /// along-wall component a wall takes away, `[0, 1]`. 0 slides the disc along the wall

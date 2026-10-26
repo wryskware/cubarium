@@ -132,6 +132,8 @@ static func diff(prev: Dictionary, curr: Dictionary, cancelled := {}) -> Array:
 		elif str(p.get("status", "")) != "done":
 			out.append(_entry("done", p))
 	_stations(prev, curr, out)
+	_piles(prev, curr, out)
+	_reliefs(prev, curr, out)
 	for e in out:
 		if e["colonist"] >= 0 and where.has(e["colonist"]) and e["key"] in ["taken", INTERRUPTED, REFUSED]:
 			e["colonist_at"] = where[e["colonist"]]
@@ -265,6 +267,75 @@ static func _stations(prev: Dictionary, curr: Dictionary, out: Array) -> void:
 				out.append(_station_entry("post_taken", s, int(h), str(q[0].get("taken_why", ""))))
 		if was_open and not is_open:
 			out.append(_station_entry("post_closed", s, -1, ""))
+		for q in pairs:
+			_party(s, q[0], q[1], out)
+
+
+## HUNT-PARTY: a post's party lines between replies: a muster called, each colonist that joined
+## it, and how it ended (set off, gave up, broke up).
+static func _party(s: Dictionary, post: Dictionary, had: Dictionary, out: Array) -> void:
+	var m = post.get("muster")
+	var pm = had.get("muster")
+	var was: Array = []
+	if m is Dictionary:
+		var same: bool = pm is Dictionary and int(pm.get("id", -1)) == int(m.get("id", -2))
+		if same:
+			was = pm.get("members", [])
+		else:
+			var e := _station_entry("party_mustering", s, int(m.get("leader", -1)), "")
+			e["count"] = int(m.get("seats", 0))
+			out.append(e)
+		for c in m.get("members", []):
+			if int(c) != int(m.get("leader", -1)) and not was.has(c):
+				out.append(_station_entry("party_joined", s, int(c), ""))
+	var p = post.get("party")
+	var pp = had.get("party")
+	if p is Dictionary and not (pp is Dictionary and int(pp.get("id", -1)) == int(p.get("id", -2))):
+		var members: Array = p.get("members", [])
+		var e := _station_entry("party_" + str(p.get("end", "")), s, int(members[0]) if members.size() > 0 else -1, "")
+		e["count"] = int(p.get("seats", 0))
+		out.append(e)
+
+
+## DIRT-PILE: a pile set out since the last reply, and a pile that filled up. Pile order.
+static func _piles(prev: Dictionary, curr: Dictionary, out: Array) -> void:
+	var before := _by_id(prev.get("piles", []))
+	var now := _by_id(curr.get("piles", []))
+	var ids := now.keys()
+	ids.sort()
+	for id in ids:
+		var p: Dictionary = now[id]
+		var e := {"key": "", "reason": "", "kind": "dirt_pile", "designation": -1, "colonist": -1,
+			"count": int(p.get("piled", 0)), "place": p.get("at"), "eta_s": 0.0}
+		var was: Dictionary = before.get(id, {})
+		if was.is_empty():
+			e["key"] = "pile_made"
+			out.append(e)
+		var full := int(p.get("piled", 0)) >= int(p.get("capacity", 0))
+		var was_full := not was.is_empty() and int(was.get("piled", 0)) >= int(was.get("capacity", 0))
+		if full and not was_full:
+			var f := e.duplicate()
+			f["key"] = "pile_full"
+			out.append(f)
+
+
+## LATRINE: each colonist in both replies that went since `prev` (its `relieved` newer), in id
+## order: where it went (`relieved_latrine`, `relieved_away`, `relieved_here`,
+## `relieved_accident`). A colonist new in `curr` is its own baseline and says nothing.
+static func _reliefs(prev: Dictionary, curr: Dictionary, out: Array) -> void:
+	var before := _by_id(prev.get("colonists", []))
+	var now := _by_id(curr.get("colonists", []))
+	var ids := now.keys()
+	ids.sort()
+	for id in ids:
+		var r = now[id].get("relieved")
+		if not (r is Dictionary) or not before.has(id):
+			continue
+		var p = before[id].get("relieved")
+		if p is Dictionary and int(p.get("tick", -1)) == int(r.get("tick", -2)):
+			continue
+		out.append({"key": "relieved_" + str(r.get("how", "")), "reason": "", "kind": "", "designation": -1,
+			"colonist": int(id), "count": 0, "place": now[id].get("at"), "eta_s": 0.0})
 
 
 static func _station_entry(key: String, s: Dictionary, colonist: int, reason: String) -> Dictionary:

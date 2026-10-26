@@ -26,7 +26,12 @@
         "since": 71900,
         "last": 72010
       }
-    ]
+    ],
+    "relieve": 0.25,
+    "relieved": {
+      "how": "latrine",
+      "tick": 71000
+    }
   },
   "designation": null,
   "target": "item 61",

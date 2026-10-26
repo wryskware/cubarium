@@ -16,7 +16,7 @@ from .hosts import group_label
 from .preempt import frozen_info, paused_info
 from .store import TERMINAL, spool
 from .stops import rule_labels
-from .top import Progress, duration
+from .top import Progress, duration, gpu_label, queued_workload
 
 
 FILTERS = ('Active', 'All', 'Finished', 'Failed')
@@ -74,6 +74,8 @@ class Workspace:
     def __init__(self, dashboard):
         self.dashboard = dashboard
         self.jobs, self.tasks, self.hosts, self.incoming = [], {}, [], []
+        self.gpus = []
+        self.outlook = None
         self.progress = {}
         self.filter = 0
         self.query = ''
@@ -98,9 +100,13 @@ class Workspace:
                                   if j['state'] in TERMINAL else self.dashboard.job(j, grouped[j['id']], now))
                         for j in jobs}
             hosts = self.dashboard.hosts(tasks, self.dashboard.cpu())[1:]
+            outlook = self.dashboard.outlook(jobs, tasks, now)
+            gpus = self.dashboard.gpus(tasks, outlook)
             incoming = [p.stem for p in sorted((self.dashboard.paths.state / 'incoming').glob('*.json'))]
             self.jobs, self.tasks, self.progress = jobs, grouped, progress
             self.hosts, self.incoming, self.now = hosts, incoming, now
+            self.gpus = gpus
+            self.outlook = outlook
             self.error = ''
             self.reconcile()
         except (OSError, ValueError, sqlite3.Error) as error:
@@ -199,6 +205,8 @@ class Workspace:
                       (f"  {location} · {task.get('threads', 1)} threads · {task.get('mem_gb', 1):g} GB · {task.get('lane') or ('quick' if task.get('quick') else 'normal')}", 'muted'),
                       ('  ' + self.dashboard.task(job, row, self.now).label(), 'text'),
                       ('  $ ' + shlex.join(task.get('argv', [])), 'muted')]
+            if task.get('gpu'):
+                lines.append(('  ' + gpu_label(task), 'accent'))
             if row['reason']:
                 lines.append(('  ' + row['reason'], 'warn'))
         return lines
@@ -232,6 +240,17 @@ HELP = [
     ('', 'text'),
     ('~ marks time-based estimates. ? means progress or ETA is unknown.', 'muted'),
     ('Memory and threads are labd allocations. Remote host load is cached.', 'muted'),
+    ('Queued CPU thread-hours = threads × estimated wall hours for pending tasks.', 'muted'),
+    ('GPU task-hours are per device; shared tasks overlap. These are not finish ETAs.', 'muted'),
+    ('Queue totals ignore job filters; unestimated and unplanned work is shown separately.', 'muted'),
+    ('GPU VRAM is a declared budget, not measured usage; paused tasks retain it.', 'muted'),
+    ('Outlook schedules planned tasks on allowed hosts with CPU, L3, RAM and GPU slot limits.', 'muted'),
+    ('CPU minimum is an optimistic floor: work / eligible capacity, and the longest task.', 'muted'),
+    ('Logical threads are scheduling units, not physical cores; configured reserves are deducted.', 'muted'),
+    ('Forecast bars run left to right from now to the same horizon on every host and GPU.', 'muted'),
+    ('Unknown/overdue running work keeps its resources. Blocked tasks have no forecast start.', 'muted'),
+    ('Known plan excludes untimed pending work. Future stages, transfers, preemption and live VRAM', 'muted'),
+    ('admission can change the result. Forecast plots show allocations, not measured utilization.', 'muted'),
     ('Logs and events use bounded local tails; no remote probes are launched.', 'muted'),
 ]
 
@@ -351,10 +370,44 @@ class TerminalUI:
         self.put(0, 1, f'LAB / control room     {active} active · {running} running · {waiting} waiting', width - 2, 'title')
         clock = time.strftime('%H:%M:%S', time.localtime(model.now)) if model.now else '--:--:--'
         self.put(1, 1, f"{'PAUSED' if self.paused else 'REFRESH 2s'} · snapshot {clock} · ~ estimate · ? help", width - 2, 'muted')
-        host_count = min(3, len(model.hosts)) if height >= 22 else 0
-        for i, line in enumerate(model.hosts[:host_count]):
-            self.put(3 + i, 2, line, width - 4, 'accent' if ' up ' in line else 'warn')
-        toolbar = 3 + host_count
+        summary_lines = model.outlook.summary() if model.outlook else queued_workload(model.jobs, tasks, width - 4)
+        summary = [(s, 'title' if i == 0 else 'muted') for i, s in enumerate(summary_lines)]
+        gpus = [(s, 'warn' if 'HELD' in s or 'fault watch:' in s or 'Hold:' in s else 'accent')
+                for s in model.gpus]
+        hosts = ([(s, 'accent') for s in model.outlook.cpu_lines()] if model.outlook else
+                 [(s, 'accent' if ' up ' in s else 'warn') for s in model.hosts])
+        # Wide terminals use the horizontal room rather than stacking every metric.
+        if width >= 180:
+            column_width = (width - 10) // 3
+            blocks = [[('QUEUE OUTLOOK', 'muted'), *summary],
+                      [('CPU CAPACITY / FORECAST', 'muted'), *hosts], [('GPU LANES / FORECAST', 'muted'), *gpus]]
+            prefix = []
+        elif width >= 110:
+            column_width = (width - 7) // 2
+            blocks = [[('CPU CAPACITY / FORECAST', 'muted'), *hosts], [('GPU LANES / FORECAST', 'muted'), *gpus]]
+            prefix = summary[:2] + [(' · '.join(s for s, _ in summary[2:]), 'muted')]
+        else:
+            column_width = width - 4
+            blocks = [summary + gpus + (hosts if height >= 22 else [])]
+            prefix = []
+        header = [[(2, part, width - 4, style)] for text, style in prefix
+                  for part in textwrap.wrap(clean(text), width - 4)]
+        prefix_rows = len(header)
+        for column, block in enumerate(blocks):
+            row = prefix_rows
+            for text, style in block:
+                for part in textwrap.wrap(clean(text), column_width) or ['']:
+                    if row == len(header):
+                        header.append([])
+                    header[row].append((2 + column * (column_width + 3), part, column_width, style))
+                    row += 1
+        limit = height - 12  # Leave five pane rows for a full job entry, even at 50 × 16.
+        if len(header) > limit:
+            header = header[:limit - 1] + [[(2, f'+ {len(header) - limit + 1} status rows · lab top --once', width - 4, 'muted')]]
+        for i, cells in enumerate(header):
+            for x, line, room, style in cells:
+                self.put(3 + i, x, line, room, style)
+        toolbar = 3 + len(header)
         tabs = '  '.join(f'[{name}]' if i == model.filter else name for i, name in enumerate(FILTERS))
         self.put(toolbar, 1, tabs + (f'   / {model.query}' if model.query else '   / search'), width - 2, 'title')
         y, available = toolbar + 1, height - toolbar - 4

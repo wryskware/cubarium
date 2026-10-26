@@ -81,6 +81,7 @@ fn rec(id: u64, stock: u64) -> BodyRecord {
         at: pose(id),
         wary: Default::default(),
         practice: Default::default(),
+        urge: Default::default(),
     }
 }
 
@@ -116,6 +117,9 @@ fn valid(ids: &[u64]) -> ColonySave {
         haul_blocked: Default::default(),
         shunned: Vec::new(),
         stations: Default::default(),
+        beacons: Default::default(),
+        plan: Default::default(),
+        piles: Default::default(),
     }
 }
 

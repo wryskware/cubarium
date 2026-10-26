@@ -94,7 +94,7 @@ SCHED_IDLE, niceness 19 and the idle IO class) and the x86_64 target `runner =
 ~/.local/bin/run-gentle` (run/test binaries likewise). Since 2026-10-23 his own terminal builds run at
 normal priority ("id prefer i guess if it only appied to agents and labd"): his interactive fish sets
 `WRYSK_CARGO_FOREGROUND=1`, and the hooks honour it only when no agent or lab marker is present
-(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
+(`CLAUDECODE`, `CODEX_*`, `LABD_TASK`), so agents and labd tasks stay gentle even when started from his shell. Since 2026-10-26 Wrysk's terminal builds also use every core ("-j 4 isnt needed for an AUR build"; low priority itself is fine): that fish file exports `CARGO_BUILD_JOBS=$(nproc)`, and the agent and lab environments pin it back to 4 (`~/.claude/settings.json` `env`, `~/.codex/config.toml` `[shell_environment_policy]`, `scripts/lab/labkit/taskwrap.py`). labd's `[build] threads` is 8. Don't pass a larger `-j`. The old
 `background-build.slice` is retired: builds write to `/build`, so its IO caps on the system drive
 guarded nothing.
 
@@ -252,12 +252,12 @@ and compare `lab status` before and after.
 Wrysk: tokens are getting tighter; cut the parallel overhead of agents getting
 up to context. "If things are slow, I'll ask for more agents explicitly."
 
-- **Persistent workers, resumed by message.** One worker per area (the flora
-  crate and its harness; the fauna crate and the host; the renderer) keeps its
-  context and takes the next package by message. A fresh spawn is the
-  exception and needs a reason (a genuinely independent area, or an
-  independent test pass on a model-rule change). Parallel workers on the same
-  crate only when Wrysk asks.
+- **Fresh workers from a handoff, never resumed** (superseded 2026-10-26; the
+  2026-09-17 rule was persistent workers resumed by message). Wrysk: "we dont
+  want to waste cold cache reads resuming long context workers. almost no reason
+  to every do that instead of a proper handoff". A finished worker's handback is
+  the compaction; the next package goes to a fresh worker briefed from it.
+  Parallel workers on the same crate only when Wrysk asks.
 - **Briefs by pointer.** A brief names the review item or design section and
   states the decisions made; it does not restate them.
 - **Returns capped at about 40 lines**: commits, the numbers that changed a
@@ -289,7 +289,7 @@ production art on their own.
 ## Lean delegation and Tachyon builds — correction, 2026-09-21
 
 Wrysk requests that the main thread stay lean: delegate bounded implementation
-and verification to appropriately tiered persistent workers, then integrate
+and verification to appropriately tiered workers, then integrate
 concise results. Tachyon deployment must stop `cubarium.service` before native
 compilation to free board resources.
 
@@ -305,14 +305,17 @@ edit", so future workers must not start with them. The audit
 - **Check t = 0 first.** If the founding state already decides the question, don't
   run: for example, a species with no root water or zero growth rate, or stay-or-go
   numbers out of band.
-- **The default check for an ecological edit is 8 seeds × 2 h, in parallel.**
-  - Judge the spread across seeds.
-  - Stop a seed's run early once its verdict is settled.
-  - Until the census package lands, `voxel_census` still defaults to 6 h, so pass
-    the hours explicitly.
-- **No single-seed 4–8 h census per edit.** A run longer than 2 h needs a stated
-  reason: a clock slower than 2 h that the edit actually touches (lifespan, seed
-  banks, dead wood).
+- **Seed count and run length are the agent's call per test** (2026-10-26; this
+  replaces the 8 seeds × 2 h default). Wrysk: "really depends whats being tested
+  so its up to the agent how long it thinks. i dont think we need a standing rule
+  with either seeds or time".
+  - Run as short as answers the question; stop a seed early once its verdict is
+    settled.
+  - Use several seeds when the verdict rests on a spread; single-seed end numbers
+    are noise.
+  - `voxel_census` may still default to 6 h, so pass the hours explicitly.
+- **A long run needs a stated reason**: a slow clock the edit actually touches
+  (lifespan, seed banks, dead wood).
 - **Edits to slow clocks branch from a saved world.** Use
   `voxel_census save=`/`load=`, then run 1–2 h beside the baseline continuing from
   the same save. Don't found fresh and wait out the founders' lives.

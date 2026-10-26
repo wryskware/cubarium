@@ -20,6 +20,10 @@
 //!   timber wall cell's wood. Its look is Wrysk's: the block is an interim stand-in. With no
 //!   cell to build (the knob 0, or the cells already solid) it is complete at once.
 //!
+//! - **The latrine** (LATRINE, `crate::jobs::relieve`): the colonist stands on its origin face
+//!   and its waste goes into the soil there (its pit); `latrine.screen_cells` timber cells stack
+//!   one cell behind it (high z) as the rack's do, its interim screen. Its look is Wrysk's.
+//!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
 
@@ -68,6 +72,19 @@ pub fn wall_cost(k: &DigBuildConfig, wall: WallMaterial, voxel_m: f64) -> f64 {
         BuildStock::Wood => per_m3 * voxel_m * voxel_m * voxel_m,
         BuildStock::Stone | BuildStock::Spoil => per_m3,
     }
+}
+
+/// **The need of the `n`-th wall cell of `wall` in a run** (0-based; PLAN-LAYER: a plan piece's
+/// cells of one wall material count as one run): its cost as [`WallCosts`] would give it — a
+/// cells stock in whole cells summing to the run's rounded total, wood unrounded. None when it
+/// costs nothing.
+pub fn nth_wall_need(k: &DigBuildConfig, wall: WallMaterial, voxel_m: f64, n: u32) -> Option<(LotKey, f64)> {
+    let per_cell = wall_cost(k, wall, voxel_m);
+    let qty = match wall.stock() {
+        BuildStock::Wood => per_cell,
+        BuildStock::Stone | BuildStock::Spoil => (f64::from(n + 1) * per_cell).round() - (f64::from(n) * per_cell).round(),
+    };
+    need(BuildCost { stock: wall.stock(), qty })
 }
 
 /// **A run of wall cells' costs** (WALL-MATERIALS): the `n`-th cell of a cells stock costs
@@ -128,12 +145,17 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
     match kind {
         BuildingKind::Store => at = footprint(k.store_x.max(1), k.store_z.max(1)),
         BuildingKind::Workbench => at = footprint(k.bench_x.max(1), k.bench_z.max(1)),
-        BuildingKind::HuntersRack => {
+        // PLAN-LAYER: a plan building is no template; the plan's sync gives it its cells.
+        // DIRT-PILE: nor is a pile's; its cells are piled (`crate::pile`).
+        BuildingKind::Plan | BuildingKind::DirtPile => at = footprint(1, 1),
+        BuildingKind::HuntersRack | BuildingKind::Latrine => {
             at = footprint(1, 1);
             let timber = WallMaterial::Timber;
             let mut costs = WallCosts { stock: timber.stock(), per_cell: wall_cost(&k, timber, v), sum: 0.0 };
+            // LATRINE: its screen stacks behind its pit face as the rack's block does.
+            let n = if kind == BuildingKind::Latrine { config.settlement.latrine.screen_cells } else { config.settlement.stations.rack_cells };
             if let Some(z) = topo.z(i64::from(origin[2]) + 1) {
-                for dy in 1..=config.settlement.stations.rack_cells {
+                for dy in 1..=n {
                     let y = origin[1] + dy;
                     if y >= wc.height || view.material_at(i64::from(origin[0]), y, z).is_solid() {
                         continue;

@@ -37,6 +37,7 @@ use crate::create::{self, Populate, Scene, StartLayers, StartSpec};
 use crate::feed::{ChunkData, FeedConfig, Frame, Tracker, View};
 use crate::founding::{Busy, FoundingInfo, Job, Outcome, TERRAIN_TRIES, found_picked, shower_typical, terrain_candidate};
 use crate::hook::{HookClock, LoopHook};
+use crate::load_meter::{LoadMeter, LoadProgress, RebuildStep};
 use crate::founders::founder_recipes;
 use crate::params::{SimParams, VitalsConfig, WorldSpec};
 use crate::replies::{Lost, Reply, Source, Tickets};
@@ -157,6 +158,10 @@ pub struct Status {
     pub vitals_ms: f64,
     /// The recorder's slowest tick over this world, milliseconds (a minute's rows).
     pub vitals_peak_ms: f64,
+    /// How far the load under way has got, and how long the latest one's parts took
+    /// (LOAD-PROGRESS, [`crate::load_meter`]).
+    #[serde(default)]
+    pub load: LoadProgress,
 }
 
 /// What a candidate is doing. A candidate is a **bare terrain**: nothing on it is founded
@@ -223,6 +228,8 @@ enum ToSim {
     /// as an `edit` notice when there is none.
     Edit(Value, Option<Sender<Value>>),
     ColonyQuery(Option<u64>, Sender<Result<Value, String>>),
+    /// PLAN-LAYER: `query("plan")`, its chunks filter (none: every chunk).
+    PlanQuery(Option<Vec<u32>>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
     /// SUMMON-READY: the running world's readiness report (`Sim::readiness`).
     Readiness(Sender<Result<Value, String>>),
@@ -324,6 +331,8 @@ struct Shared {
     stepped: AtomicU64,
     generation: AtomicU64,
     loading: AtomicBool,
+    /// The load under way, part by part ([`Status::load`]).
+    load: LoadMeter,
     saving: AtomicBool,
     step_ns: AtomicU64,
     steps: AtomicU64,
@@ -360,6 +369,7 @@ impl Shared {
             feed_updates: feeds,
             vitals_ms: self.vitals_ns.load(Ordering::Relaxed) as f64 / steps as f64 / 1e6,
             vitals_peak_ms: self.vitals_peak_ns.load(Ordering::Relaxed) as f64 / 1e6,
+            load: self.load.progress(),
         }
     }
 
@@ -539,6 +549,7 @@ impl Session {
             stepped: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             loading: AtomicBool::new(false),
+            load: LoadMeter::default(),
             saving: AtomicBool::new(false),
             step_ns: AtomicU64::new(0),
             steps: AtomicU64::new(0),
@@ -970,6 +981,7 @@ impl Session {
     /// Load a snapshot while attaching its world's persistent home in the same install.
     pub fn load_with_home(&self, dir: &Path, home: &Path) {
         self.drop_tickets(Lost::Replaced);
+        self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(home.to_path_buf()), None));
     }
@@ -978,6 +990,7 @@ impl Session {
     pub fn load_blocking(&self, dir: &Path, timeout: Duration) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.drop_tickets(Lost::Replaced);
+        self.shared.load.queue();
         self.shared.loading.store(true, Ordering::SeqCst);
         self.send(ToSim::Load(dir.to_path_buf(), Some(dir.to_path_buf()), Some(tx)));
         rx.recv_timeout(timeout).map_err(|_| "the load did not finish in time".to_string())?
@@ -1151,6 +1164,14 @@ impl Session {
                 self.send(ToSim::JobsAt(JobsAtArgs { cell, animal, stand, face }, tx));
             }
             "readiness" => self.send(ToSim::Readiness(tx)),
+            // PLAN-LAYER: `{chunks: [n…]}` optional.
+            "plan" => {
+                let chunks = match args.get("chunks") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(serde_json::from_value::<Vec<u32>>(v.clone()).map_err(|e| format!("invalid plan chunks: {e}"))?),
+                };
+                self.send(ToSim::PlanQuery(chunks, tx));
+            }
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1265,16 +1286,19 @@ impl Session {
     /// `change_1h` is null until a comparison row exists.
     /// `colony` and `colonist` (`{id}`) read CONTRACT’s reply types at the next command
     /// point, including edits while paused; they wait up to five seconds without a hub lock.
+    /// `plan` (PLAN-LAYER, `{chunks: [n…]}` optional) is read the same way: the plan's pieces
+    /// and its cells, sparse, by index chunk (`colony::query::PlanReply`).
     /// `readiness` (SUMMON-READY) is read the same way: the running world's readiness report
     /// for the landing party (`cubarium_voxel_colony::readiness::Readiness`) plus `why`, its
     /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" | "readiness" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
                 let what = match name {
                     "jobs_at" => "jobs_at",
                     "readiness" => "readiness",
+                    "plan" => "plan",
                     _ => "colony",
                 };
                 return rx
@@ -1459,7 +1483,14 @@ pub fn prepare_new(params: &SimParams, spec: &WorldSpec) -> anyhow::Result<Prepa
 
 /// A save read back, seeded with its own layers and its drivers put back.
 pub fn prepare_loaded(exec: &SimParams, dir: &Path) -> Result<Prepared, String> {
-    let loaded = store::load_save(dir).map_err(|e| e.to_string())?;
+    prepare_loaded_metered(exec, dir, &LoadMeter::default())
+}
+
+/// [`prepare_loaded`], telling `meter` how far it has got ([`store::load_save_metered`], then
+/// [`RebuildStep::LivingWorld`]).
+pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -> Result<Prepared, String> {
+    let loaded = store::load_save_metered(dir, meter).map_err(|e| e.to_string())?;
+    meter.rebuild(RebuildStep::LivingWorld);
     let p = exec.resolve_sets(&[]).map_err(|e| format!("{e:#}"))?;
     let recipes = founder_recipes(&[], &[]).map_err(|e| format!("{e:#}"))?;
     let (world, flora, fauna) = create::populate(
@@ -1614,6 +1645,7 @@ impl ToSim {
             ToSim::Hook(..) => "a hook change",
             ToSim::Edit(..) => "an edit",
             ToSim::ColonyQuery(..) => "a colony read",
+            ToSim::PlanQuery(..) => "a plan read",
             ToSim::JobsAt(..) => "a jobs_at read",
             ToSim::Readiness(..) => "a readiness read",
             ToSim::EditorSnapshot(..) => "an editor snapshot",
@@ -1915,15 +1947,18 @@ impl Loop {
             ToSim::Load(dir, home, reply) => {
                 // A grown-world cache is never a home: an autosave never writes into it.
                 let home = home.filter(|h| !store::loads_as_grown(h));
-                let made = prepare_loaded(&self.options.exec, &dir);
+                self.shared.load.begin(store::read_meta(&dir).ok().map(|m| m.size));
+                let made = prepare_loaded_metered(&self.options.exec, &dir, &self.shared.load);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
                     Ok(p) => {
                         self.install_at(p, 1, home);
+                        self.shared.load.finish();
                         self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("loaded", "loaded") });
                         Ok(())
                     }
                     Err(e) => {
+                        self.shared.load.fail();
                         let _ = self.out.send(ToReader::Error(Some(e.clone())));
                         self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("load_failed", e.clone()) });
                         Err(e)
@@ -1961,6 +1996,13 @@ impl Loop {
                     .as_ref()
                     .ok_or_else(|| "no world is running".to_string())
                     .and_then(|r| colony_query(&r.sim, id));
+                let _ = reply.send(out);
+            }
+            ToSim::PlanQuery(chunks, reply) => {
+                let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).map(|r| {
+                    let state = colony::state(r.sim.fauna());
+                    to(&colony_plan(&r.sim, &state, true, chunks.as_deref()))
+                });
                 let _ = reply.send(out);
             }
             ToSim::JobsAt(args, reply) => {
@@ -2078,10 +2120,13 @@ impl Loop {
         let c = p.world.config();
         let dims = (c.width, c.height, c.depth);
         let voxel_m = c.voxel_m;
+        self.shared.load.set_size([dims.0, dims.1, dims.2]);
+        self.shared.load.rebuild(RebuildStep::Simulation);
         let mut sim = create::ready_sim(p.world, p.flora, p.fauna, p.exec.sim_config_with_reserve(self.options.worker_reserve));
         create::set_water_every(&mut sim, p.exec.water_every);
         if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
+        self.shared.load.rebuild(RebuildStep::FirstView);
         let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
         // The first feed travels with the reset, so no reader can take the new world's
@@ -2462,8 +2507,10 @@ fn colony_brush_columns(
     Ok(columns.into_iter().collect())
 }
 
+/// The brush's hunt target (`colony::brush::hunt`, shared with the beacons): a live body, no
+/// colonist.
 fn colony_hunt_target(fauna: &Fauna, id: u64) -> Option<&cubarium_voxel_fauna::Animal> {
-    colony::jobs::hunt::target(fauna, id).filter(|a| a.founder != Some(Founder::Colonist))
+    colony::jobs::hunt::target(fauna, id).filter(|a| colony::brush::hunt(a))
 }
 
 fn colony_paint(
@@ -2502,7 +2549,7 @@ fn colony_paint(
                 .iter()
                 .filter(|s| sites.binary_search(&s.site).is_ok() || picked_stands.contains(&s.id))
                 .map(|s| (s.id, s.site))
-                .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                .filter(|&(stand, site)| colony::brush::fell(sim.flora(), stand, site))
                 .collect();
             stands.sort_unstable_by_key(|s| s.0);
             orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
@@ -2518,7 +2565,7 @@ fn colony_paint(
             sites.dedup();
             let sites: Vec<_> = sites
                 .into_iter()
-                .filter(|&s| colony::jobs::gather::available(sim.flora(), s))
+                .filter(|&s| colony::brush::gather(sim.flora(), s))
                 .collect();
             if !sites.is_empty() {
                 orders.push(K::Gather { sites });
@@ -2639,16 +2686,16 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
         reply.target = T::Stand;
         reply.species = Some(shown_species(st.species.name()));
         // BRUSH-TARGET: target-only, as `paint` filters it.
-        if colony::jobs::fell::target(sim.flora(), id, site) {
+        if colony::brush::fell(sim.flora(), id, site) {
             reply.jobs.push(J::Fell);
         }
-        if colony::jobs::gather::available(sim.flora(), site) {
+        if colony::brush::gather(sim.flora(), site) {
             reply.jobs.push(J::Gather);
         }
     } else if let Some(wall) = colony_vine_site(sim.world(), sim.flora(), cell, face) {
         reply.target = T::Vine;
         reply.species = Some(shown_species(crate::guide::LATTICEVINE));
-        if colony::jobs::gather::available(sim.flora(), wall) {
+        if colony::brush::gather(sim.flora(), wall) {
             reply.jobs.push(J::Gather);
         }
     } else if sim
@@ -2695,7 +2742,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                         .iter()
                         .filter(|s| sites.binary_search(&s.site).is_ok())
                         .map(|s| (s.id, s.site))
-                        .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                        .filter(|&(stand, site)| colony::brush::fell(sim.flora(), stand, site))
                         .collect();
                     stands.sort_unstable_by_key(|s| s.0);
                     orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
@@ -2707,8 +2754,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                             .animals
                             .iter()
                             .filter(|a| {
-                                a.founder != Some(Founder::Colonist)
-                                    && sites.binary_search(&a.site).is_ok()
+                                colony::brush::hunt(a) && sites.binary_search(&a.site).is_ok()
                             })
                             .map(|a| K::Hunt { animal: a.id }),
                     );
@@ -2737,8 +2783,11 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         // provisions (`Sim::land`). Dev: kept for tests and the dev menu.
         ColonyEdit::Spawn { at, n } => sim.land(at, n).map(|(first, count)| (first, count, Vec::new())),
         // SUMMON-READY: the landing party at the site the readiness check judged, refused with
-        // the check's words while the world is not ready (`Sim::summon`).
-        ColonyEdit::Summon {} => sim.summon().map(|(_, first, count)| (first, count, Vec::new())),
+        // the check's words while the world is not ready (`Sim::summon`). SUMMON-AGES: the
+        // party's ages, young adults unless told otherwise.
+        ColonyEdit::Summon { ages } => sim
+            .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
+            .map(|(_, first, count)| (first, count, Vec::new())),
         ColonyEdit::Blueprint { kind, at, face, wall } => {
             colony_face(face)?;
             let c = sim.world().config();
@@ -2756,6 +2805,14 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             if face != [0, 1, 0] {
                 return Err("a blueprint goes on the top of the ground".into());
             }
+            // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
+            if kind == colony::BuildingKind::Plan {
+                return Err("a plan building comes from the plan (the `plan` edit)".into());
+            }
+            // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
+            if kind == colony::BuildingKind::DirtPile {
+                return Err("a dirt pile is placed with the `pile` edit".into());
+            }
             let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
             if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
                 return Err("a blueprint needs solid ground under it".into());
@@ -2768,6 +2825,48 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         }
         ColonyEdit::Unlock { what: _ } => {
             Err("unlock state is not available in the colony contract yet".into())
+        }
+        // BEACONS: ongoing work in an area, flown out like a painted order (`colony::beacons`).
+        ColonyEdit::Beacon { kind, at, radius, crew, until, priority, instant } => {
+            let at = colony_beacon_cell(sim.world(), at)?;
+            let terms = colony::beacons::Terms { kind, at, radius, crew, until, dots: priority };
+            let id = colony::beacons::place(sim.fauna_mut(), terms, instant)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::BeaconSet { id, radius, crew, until, priority } => {
+            colony::beacons::set(sim.fauna_mut(), id, radius, crew, until.map(|u| u.until()), priority)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::BeaconMove { id, at, instant } => {
+            let at = colony_beacon_cell(sim.world(), at)?;
+            colony::beacons::move_to(sim.fauna_mut(), id, at, instant)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        // PLAN-LAYER: the AI's plan (`colony::plan`); no drone, its diff opens at once.
+        ColonyEdit::Plan { bounds, cells, target, priority } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::set(fauna, &world.view(), &cells, target, priority))?;
+            Ok((None, change.cells, change.opened))
+        }
+        ColonyEdit::PlanClear { bounds, cells } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::clear(fauna, &world.view(), &cells))?;
+            Ok((None, change.cells, change.opened))
+        }
+        // DIRT-PILE: a covered dirt pile centred on the column at `at` (`colony::pile::place_at`).
+        ColonyEdit::Pile { at } => {
+            let c = sim.world().config();
+            if at[0] < 0 || at[0] >= i64::from(c.width) || at[2] < 0 || at[2] >= i64::from(c.depth) {
+                return Err("pile column is outside the world".into());
+            }
+            let (x, z) = (at[0] as u32, at[2] as u32);
+            let id = sim.with_layers_mut(|world, _, fauna| colony::pile::place_at(fauna, &world.view(), x, z))?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::PlanPriority { bounds, cells, dots } => {
+            let cells = colony_plan_cells(sim, bounds.as_ref(), &cells)?;
+            let change = sim.with_layers_mut(|world, _, fauna| colony::plan::set_dots(fauna, &world.view(), &cells, dots))?;
+            Ok((None, change.cells, change.opened))
         }
     };
     if result.is_ok() {
@@ -2787,9 +2886,35 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
     result
 }
 
+/// PLAN-LAYER: a plan edit's cells (its box's every row and its listed cells), at most the
+/// running world's `plan.edit_max_cells`.
+fn colony_plan_cells(sim: &Sim, bounds: Option<&colony::query::BoxSel>, cells: &[[i64; 3]]) -> Result<Vec<colony::Cell>, String> {
+    let c = sim.world().config();
+    let max = sim.fauna().config().settlement.plan.edit_max_cells;
+    colony::query::plan_cells(bounds, cells, c.wrap(), c.height, max)
+}
+
+/// A beacon's cell from an edit's `at`: inside the world (x and z as given, not wrapped).
+fn colony_beacon_cell(world: &World, at: [i64; 3]) -> Result<colony::Cell, String> {
+    let c = world.config();
+    if at[0] < 0
+        || at[0] >= i64::from(c.width)
+        || at[1] < 0
+        || at[1] >= i64::from(c.height)
+        || at[2] < 0
+        || at[2] >= i64::from(c.depth)
+    {
+        return Err("beacon cell is outside the world".into());
+    }
+    Ok([at[0] as u32, at[1] as u32, at[2] as u32])
+}
+
 fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     use colony::{ColonyState, DesignationKind as K};
     let state = colony::state(sim.fauna());
+    // BEACONS: a beacon's removal cancels its orders not done the way `cancel` does any order
+    // (their workers idle, their ops cancelled), then the beacon goes.
+    let beacon = colony::beacons::live_orders(&state, id);
     let designation = state.designations.get(id);
     let building =
         state
@@ -2800,15 +2925,21 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
                 Some(K::Build { blueprint }) => Some(*blueprint),
                 _ => None,
             });
-    if designation.is_none() && building.is_none() {
-        return Err(format!("no designation or blueprint {id}"));
+    if designation.is_none() && building.is_none() && beacon.is_none() {
+        return Err(format!("no designation, blueprint or beacon {id}"));
+    }
+    // DIRT-PILE: a pile is the colony's store of dirt, not a blueprint: nothing to cancel.
+    if building.and_then(|b| state.buildings.get(b)).is_some_and(|b| b.kind == colony::BuildingKind::DirtPile) {
+        return Err(format!("building {id} is a dirt pile, not a blueprint"));
     }
     let ids: Vec<_> = state
         .designations
         .list
         .iter()
         .filter(|d| {
-            d.id == id || matches!(d.kind, K::Build { blueprint } if Some(blueprint) == building)
+            d.id == id
+                || matches!(d.kind, K::Build { blueprint } if Some(blueprint) == building)
+                || beacon.as_ref().is_some_and(|b| b.contains(&d.id))
         })
         .map(|d| d.id)
         .collect();
@@ -2831,6 +2962,9 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
         let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
         for id in ids {
             state.designations.remove(id);
+        }
+        if beacon.is_some() {
+            colony::beacons::remove(&mut state, id);
         }
         if let Some(id) = building {
             let b = state.buildings.get_mut(id).ok_or("blueprint disappeared")?;
@@ -2862,11 +2996,13 @@ fn colony_worker(
     fauna: &Fauna,
     state: &colony::ColonyState,
     id: u64,
+    wrap: cubarium_voxel::Wrap,
 ) -> Result<colony::query::ColonistReply, String> {
     use colony::{Dest, Target};
     let (interrupted, refused) = colony::query::colonist_offers(state, id);
     let (_, job, carry, needs) =
         colony::colonist(fauna, id).ok_or_else(|| format!("no colonist {id}"))?;
+    let urge = colony::urge(fauna, id);
     let view = fauna.view();
     let body = view
         .animals
@@ -2887,6 +3023,9 @@ fn colony_worker(
             at: [body.pose.x, body.pose.y_m, body.pose.z],
             interrupted,
             refused,
+            doing: colony::pile::doing(state, &job, wrap).map(str::to_owned),
+            relieve: urge.map_or(0.0, |u| u.level),
+            relieved: urge.and_then(|u| u.last).map(colony::query::ReliefRow::of),
         },
         designation: job.designation,
         target: job.target.map(|t| match t {
@@ -2895,6 +3034,7 @@ fn colony_worker(
             Target::Item(id) => format!("item {id}"),
             Target::Designation(id) => format!("designation {id}"),
             Target::Site(c) => format!("site {},{},{}", c[0], c[1], c[2]),
+            Target::Seat { party, seat } => format!("party {party} seat {seat}"),
         }),
         dest: job.dest.map(|d| match d {
             Dest::Store(id) => format!("store {id}"),
@@ -2905,6 +3045,10 @@ fn colony_worker(
             Dest::Dump(c) => format!("dump {},{},{}", c[0], c[1], c[2]),
             Dest::Column { x, z } => format!("column {x},{z}"),
             Dest::Station(s) => format!("station {s}"),
+            Dest::Pile(c) => format!("pile {},{},{}", c[0], c[1], c[2]),
+            Dest::Latrine(b) => format!("latrine {b}"),
+            Dest::Away(c) => format!("away {},{},{}", c[0], c[1], c[2]),
+            Dest::InPlace { accident } => if accident { "in place (accident)".into() } else { "in place".into() },
         }),
         op: job.op,
         progress: job.progress,
@@ -2928,16 +3072,16 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     let fauna = sim.fauna();
     let state = colony::state(fauna);
     if let Some(id) = id {
-        return colony_worker(fauna, &state, id).map(|r| to(&r));
+        return colony_worker(fauna, &state, id, sim.world().config().wrap()).map(|r| to(&r));
     }
     let tick = sim.world().tick();
     let units = &fauna.config().settlement.units;
     let colonists: Vec<_> = colony::colonists(fauna)
         .into_iter()
-        .filter_map(|(id, _)| colony_worker(fauna, &state, id).ok().map(|r| r.colonist))
+        .filter_map(|(id, _)| colony_worker(fauna, &state, id, sim.world().config().wrap()).ok().map(|r| r.colonist))
         .collect();
     // STATIONS-A: the stations, their dials counted for the colonists standing.
-    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m);
+    let stations = colony::query::station_rows(&state, fauna.config(), colonists.len(), sim.world().config().day.day_s(), sim.world().config().voxel_m, sim.world().tick());
     let designations = state
         .designations
         .list
@@ -2972,6 +3116,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
                 not_delivered: colony::query::not_delivered(d, tick),
                 interrupted: colony::query::interrupted(d),
                 refused: colony::query::refused(d),
+                beacon: d.beacon,
+                plan: d.plan,
             }
         })
         .collect();
@@ -3003,7 +3149,20 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
             next_flush_tick: state.pending.next_flush_tick,
         },
         stations,
+        // BEACONS: each beacon's terms and state.
+        beacons: colony::query::beacon_rows(&state, tick, sim.world().config().voxel_m),
+        // PLAN-LAYER: each plan piece's counts (its cells: `query("plan")`).
+        plan: colony_plan(sim, &state, false, None).pieces,
+        // DIRT-PILE: each pile's footprint and how full it is.
+        piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
     }))
+}
+
+/// PLAN-LAYER: the plan's rows against the running world (`colony::query::plan_rows`).
+fn colony_plan(sim: &Sim, state: &colony::ColonyState, cells: bool, only: Option<&[u32]>) -> colony::query::PlanReply {
+    let fauna = sim.fauna();
+    let blocked = |c: u64| colony::colonist(fauna, c).and_then(|(_, j, _, _)| j.blocked);
+    colony::query::plan_rows(state, &sim.world().view(), &blocked, cells, only)
 }
 
 #[cfg(test)]

@@ -42,6 +42,20 @@ const LINES := {
 	"post_taken": "{who} took the {kind} post: {why}.",
 	"post_left": "{who} left the {kind} post: {why}.",
 	"post_closed": "The {kind} has meat enough. I closed its post.",
+	# DIRT-PILE: the covered dirt pile spare dug soil goes to.
+	"pile_made": "I set out a covered dirt pile for the spare dirt.",
+	"pile_full": "The dirt pile is full.",
+	# HUNT-PARTY: a hunt party the rack's holder musters (it won't go alone).
+	"party_mustering": "{who} won't hunt alone and is calling a party of {count} at the {kind}.",
+	"party_joined": "{who} joined the hunt party at the {kind}.",
+	"party_set_off": "The {kind}'s hunt party of {count} set off together.",
+	"party_gave_up": "Too few came to the {kind}'s hunt party. {who} let that hunt go.",
+	"party_broke": "The {kind}'s hunt party broke up.",
+	# LATRINE: where a colonist went to relieve themselves (the sim's relief kinds).
+	"relieved_latrine": "{who} used the latrine.",
+	"relieved_away": "{who} went off away from camp to relieve themselves.",
+	"relieved_here": "{who} had nowhere to go and relieved themselves where they stood.",
+	"relieved_accident": "{who} couldn't hold it and went where they stood.",
 }
 
 ## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).
@@ -66,6 +80,7 @@ const REASONS := {
 		"fled": "ran from danger",
 		"ate": "went to eat",
 		"slept": "went to sleep",
+		"relieved": "went to relieve themselves",
 	},
 	"refused": {
 		"danger": "it's too dangerous for them",
@@ -102,6 +117,7 @@ const REASONS := {
 ## How a line names a station's kind (STATIONS-A); other kinds read as they are.
 const KINDS := {
 	"hunters_rack": "hunter's rack",
+	"latrine": "latrine",
 }
 
 ## Short hints at the cursor.
@@ -143,6 +159,13 @@ const VERBS_ING := {
 	"butcher": "butchering",
 }
 
+## DIRT-PILE: what a colonist is doing at a dirt pile (its row's `doing`), in place of its phase
+## on the colonist bar.
+const DOING := {
+	"piling": "piling dirt",
+	"taking": "taking from the pile",
+}
+
 ## The order card and the colonist bar.
 const CARD := {
 	"title": "{kind} order {id}",
@@ -169,6 +192,7 @@ const HUD := {
 	"dev_spawn": "Spawn 6 colonists here",
 	"dev_instant": "Instant delivery",
 	"rack": "Hunter's rack",
+	"latrine": "Latrine",
 }
 
 

@@ -31,7 +31,12 @@
           "since": 71900,
           "last": 72010
         }
-      ]
+      ],
+      "relieve": 0.25,
+      "relieved": {
+        "how": "latrine",
+        "tick": 71000
+      }
     },
     {
       "id": 9002,
@@ -53,7 +58,9 @@
         "cause": "fled",
         "since": 71990
       },
-      "refused": []
+      "refused": [],
+      "relieve": 1.0,
+      "relieved": null
     }
   ],
   "designations": [

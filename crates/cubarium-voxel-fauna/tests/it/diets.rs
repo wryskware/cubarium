@@ -312,6 +312,75 @@ fn a_shredder_standing_on_carrion_eats_it_and_the_pool_conserves() {
     ledgers_close(&fauna, &flora, flora_organic_before);
 }
 
+/// The same hungry, stationary colonist and carcass, with only the ground-food switch
+/// changed. There is no colony manager or store in this fauna-only fixture.
+fn colonist_at_carrion(scavenge: bool) -> (Fauna, Flora, f64) {
+    let world = flat_world();
+    let mut flora = Flora::new(FloraConfig::default());
+    let s = site(2, 2);
+    assert!(flora.deposit(s, Deposit {
+        kind: DepositKind::Carrion,
+        organic: 1.0,
+        mineral: 0.05,
+        energy: 2.0,
+    }));
+    let mut config = FaunaConfig::default();
+    let phys = &mut config.founders[Founder::Colonist.index()];
+    phys.diet = Diet::of(&[Food::Fruit, Food::Carrion]);
+    phys.hunter = None;
+    phys.opportunist = false;
+    phys.gut = cubarium_voxel_fauna::Gut::of(1.0, 10.0);
+    phys.core.bite_half_stock = 0.001;
+    phys.scavenge_carrion = scavenge;
+    let mut fauna = Fauna::new(config);
+    let id = feeding(&mut fauna, &world, Founder::Colonist, 2, 2);
+    fauna.body_mut(id).eating = true;
+    let before = pool(&flora, s, DepositKind::Carrion).0;
+    for _ in 0..40 {
+        fauna.step(&world, &mut flora);
+    }
+    assert!(fauna.view().animal(id).is_some(), "fixture: the hungry colonist survives");
+    let taken = before - pool(&flora, s, DepositKind::Carrion).0;
+    (fauna, flora, taken)
+}
+
+#[test]
+fn a_hungry_colonist_with_ground_carrion_off_takes_no_carcass_bite() {
+    let (control, _, control_taken) = colonist_at_carrion(true);
+    assert!(control_taken > 0.0 && control.view().ledger.bites_by_food[Food::Carrion.index()] > 0,
+        "fixture: enabling ground carrion produces a bite in the same forty ticks");
+    let (fauna, _, taken) = colonist_at_carrion(false);
+    assert_eq!(fauna.view().ledger.bites_by_food[Food::Carrion.index()], 0,
+        "a hungry colonist with the switch off never bites ground carrion");
+    assert_eq!(taken, 0.0, "the carcass pool is untouched");
+}
+
+#[test]
+fn enabling_ground_carrion_keeps_the_colonists_old_bite() {
+    let (fauna, _, taken) = colonist_at_carrion(true);
+    assert!(taken > 0.0, "the enabled mouth takes carrion off the ground");
+    assert!((fauna.view().ledger.eaten_by_food[Food::Carrion.index()] - taken).abs() < 1e-12,
+        "the bite is booked as carrion");
+}
+
+#[test]
+fn ground_carrion_switch_reads_old_configs_and_preserves_the_guts_meat_diet() {
+    let mut phys = cubarium_voxel_fauna::FounderPhysiology::placeholder(Founder::Colonist);
+    phys.diet = Diet::of(&[Food::Fruit, Food::Carrion]);
+    phys.opportunist = false;
+    phys.scavenge_carrion = false;
+    let mut doc = serde_json::to_value(phys).expect("physiology serializes");
+    let off: cubarium_voxel_fauna::FounderPhysiology = serde_json::from_value(doc.clone()).expect("explicit switch reads");
+    assert!(!off.scavenge_carrion);
+    assert!(off.diet.eats(Food::Carrion), "stored meat remains a gut food");
+    assert!(!off.eating_diet().eats(Food::Carrion), "the ground mouth excludes it");
+    assert!(off.eating_diet().eats(Food::Fruit), "the other food remains available");
+    doc.as_object_mut().unwrap().remove("scavenge_carrion");
+    let old: cubarium_voxel_fauna::FounderPhysiology = serde_json::from_value(doc).expect("pre-switch config reads");
+    assert!(old.scavenge_carrion, "a missing switch preserves earlier config behaviour");
+    assert!(old.eating_diet().eats(Food::Carrion));
+}
+
 /// (3) **A browser does not bite a glowcap, and does bite a bloomcrown rosette.** The
 /// same mouth, the same band, the same face: the only difference is whose tissue it is.
 #[test]

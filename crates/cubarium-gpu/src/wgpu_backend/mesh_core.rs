@@ -265,9 +265,14 @@ fn floor_limit(gpu: &Gpu, room_cap: u64) -> u64 {
     if room_cap == 0 { device } else { device.min(room_cap) }
 }
 
-fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64) -> ExtraJobs {
+fn floor_storage_bytes(px: u64, samples: u32, limit: u64, traced_water: bool) -> (u64, u64) {
+    if traced_water { (floor_bytes(px, samples, limit), 4 * px.max(1)) } else { (32, 4) }
+}
+
+fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_water: bool) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
     let room = (px * 3).div_ceil(2).max(64);
+    let (floors, floor_at) = floor_storage_bytes(px, samples, floor_limit(gpu, room_cap), traced_water);
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -279,8 +284,8 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64) -> Extra
     ExtraJobs {
         jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
-        floors: buffer("mesh floors under water", floor_bytes(px, samples, floor_limit(gpu, room_cap)), wgpu::BufferUsages::COPY_DST),
-        floor_at: buffer("mesh floor entries", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
+        floors: buffer("mesh floors under water", floors, wgpu::BufferUsages::COPY_DST),
+        floor_at: buffer("mesh floor entries", floor_at, wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra job arguments"),
             size: 16,
@@ -487,6 +492,8 @@ pub struct MeshCore {
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
+    /// Only the traced water consumes the extra pass's lent floors.
+    traced_water: bool,
     /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
     counts: super::work_count::WorkCounter,
     /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
@@ -1549,6 +1556,7 @@ impl MeshCore {
             cap: None,
             shade_cap: ShadeCap::OFF,
             floor_room_cap: 0,
+            traced_water: false,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
             split_extra: true,
@@ -2002,6 +2010,16 @@ impl MeshCore {
         }
     }
 
+    /// Select before recording: changing the consumer rebuilds the bindings and floor room
+    /// together, so the very first traced frame has full room. Screen water keeps one entry.
+    pub(crate) fn set_traced_water(&mut self, on: bool) {
+        if on != self.traced_water {
+            self.traced_water = on;
+            self.targets = None;
+            self.attached = None;
+        }
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -2047,7 +2065,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -2549,7 +2567,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),
@@ -2723,6 +2741,17 @@ pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floor_storage_follows_the_traced_consumer() {
+        for (px, samples, limit) in [(96 * 64, 4, 1 << 30), (3840 * 2160, 8, 1 << 28)] {
+            assert_eq!(floor_storage_bytes(px, samples, limit, false), (32, 4));
+            let (floors, entries) = floor_storage_bytes(px, samples, limit, true);
+            assert_eq!(floors, floor_bytes(px, samples, limit));
+            assert_eq!(entries, 4 * px);
+            assert!(floors <= limit);
+        }
+    }
 
     #[test]
     fn tile_spans_wrap_or_clip_at_the_axis_seam() {

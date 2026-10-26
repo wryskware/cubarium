@@ -5,6 +5,10 @@ extends Node
 ## flow between screens and the one reader of the session's notices.
 ##
 ## Start-up opens the title menu. Continue opens the latest attached autosave; --new opens the picker.
+## A load (Continue, a slot's Load, a founded new world) shows the loading screen
+## (ui/loading_screen.tscn, UI-LOAD) over everything from the moment it is asked for until the
+## new world's first frame is drawn; it takes every input meanwhile, and a failed load clears
+## it, back to the screen it was asked from, with the reason in a notice.
 ## Esc: closes a dialog, then the open screen, then the inspect panel, then toggles the
 ## pause menu. Esc never quits; only the menu's Quit does. Gamepad: Start toggles the
 ## menu, B goes back, Select (or P) pauses the world without a menu. F3 opens the dev
@@ -34,9 +38,12 @@ const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
 const Dialog := preload("res://ui/dialog.tscn")
+const SummonPage := preload("res://ui/summon_page.tscn")
 const Notices := preload("res://ui/notices.tscn")
 const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
+const LoadingScreen := preload("res://ui/loading_screen.tscn")
+const LoadBar := preload("res://ui/load_bar.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## How often the shell looks for colonists in the running world (the populations snapshot).
@@ -46,6 +53,14 @@ const SETTINGS := "user://shell.cfg"
 ## The Fine models checkbox before a viewer has ticked or cleared it (FINE-ON).
 const FINE_DEFAULT := true
 const THUMB := Vector2i(320, 160)
+## UI-LOAD: how long the loading screen waits, after the world is installed, for its first
+## frame before it gives up and shows whatever the view has (a renderer that draws nothing).
+## A cold render core warms up in 45–75 s on a new build or world shape (render thread,
+## 10-25), so the cap sits well past that.
+const LOADING_DRAW_WAIT_S := 180.0
+## UI-LOAD: past this wait for the first frame, the screen adds that the view is still being
+## prepared, so a cold warm-up doesn't look stuck.
+const LOADING_NOTE_S := 20.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
@@ -65,6 +80,8 @@ var species := {}  # lineage code name -> label
 
 var ui: Control
 var menu
+## SUMMON-AGES: the summon page (the party's ages), in place of the menu while it is up.
+var summon_page
 var slots
 var picker
 var map_editor
@@ -85,6 +102,15 @@ var tooltip: PanelContainer
 var tooltip_label: Label
 var busy_panel: PanelContainer
 var busy_label: Label
+## UI-LOAD: the loading screen over the whole shell while a world loads, and what it waits
+## for: `name`, `from` (the screen the load was asked from, hidden under it and shown again
+## if the load fails: "menu", "slots" or ""), `frame` (the view's frame generation when the
+## load began: a different one is the new world drawn) and `installed_ms` (when the world
+## was installed; -1 before).
+var loading: Control
+var _loading := {}
+## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
+var load_bar = LoadBar.new()
 var paused_label: Control
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
@@ -95,6 +121,8 @@ var _colony_check := COLONY_CHECK_S
 ## SUMMON-READY: the readiness read and the summon edit in flight (tickets; -1 none).
 var _ready_ticket := -1
 var _summon_ticket := -1
+## SUMMON-AGES: the last summon edit sent ({} none yet), for the tests.
+var summon_sent := {}
 var _free_before := false
 
 ## The player paused the world (Select or P) outside any menu.
@@ -107,6 +135,8 @@ var pending_thumbnail := {}
 var thumbnail_handoff := {}
 var quit_after_save := false
 var quit_save_done := false
+## The view's frame generation when the picked world's founding began (UI-LOAD).
+var _found_frame = null
 var _hovered := -1
 
 
@@ -234,6 +264,12 @@ func _build_ui() -> void:
 	menu.chosen.connect(_on_menu)
 	ui.add_child(menu)
 
+	summon_page = SummonPage.instantiate()
+	summon_page.shell = self
+	summon_page.summon.connect(summon_colonists)
+	summon_page.back.connect(close_summon_page)
+	ui.add_child(summon_page)
+
 	slots = SaveSlots.instantiate()
 	slots.shell = self
 	slots.back.connect(func(): close_screen(slots))
@@ -272,6 +308,12 @@ func _build_ui() -> void:
 	dialog = Dialog.instantiate()
 	dialog.shell = self
 	ui.add_child(dialog)
+
+	# Over every screen and dialog, under the tooltip and the notices (a failed load's
+	# reason shows over it as it clears).
+	loading = LoadingScreen.instantiate()
+	loading.shell = self
+	ui.add_child(loading)
 
 	# On top of everything: the hover tooltip and the notices.
 	tooltip = PanelContainer.new()
@@ -314,9 +356,10 @@ func busy() -> String:
 	return ""
 
 
-## Whether anything covers the world: the menu, a screen or a dialog.
+## Whether anything covers the world: the menu, a screen, a dialog or the loading screen.
 func overlay_open() -> bool:
-	return menu.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open()
+	return menu.visible or summon_page.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
+		or loading.visible
 
 
 func species_label(name: String) -> String:
@@ -349,6 +392,27 @@ func record_founding_s(key: String, seconds: float) -> void:
 	settings.save(settings_path)
 
 
+## LOAD-PROGRESS: the seconds each part of a load took the last time a world of size `key`
+## ("WxHxD") loaded here: shell.cfg's `[load_s]`, one Dictionary per size ({save, read,
+## rebuild, view}); {} when none has.
+func load_estimate_s(key: String) -> Dictionary:
+	if key == "":
+		return {}
+	var d = settings.get_value("load_s", key, {})
+	return d if d is Dictionary else {}
+
+
+## Keep the parts `seconds` measured (others keep their last time).
+func record_load_s(key: String, seconds: Dictionary) -> void:
+	if key == "" or seconds.is_empty():
+		return
+	var d := load_estimate_s(key).duplicate()
+	for p in seconds:
+		d[p] = snappedf(float(seconds[p]), 0.001)
+	settings.set_value("load_s", key, d)
+	settings.save(settings_path)
+
+
 func _remember_slot(name: String) -> void:
 	settings.set_value("shell", "last_slot", name)
 	settings.save(settings_path)
@@ -357,6 +421,11 @@ func _remember_slot(name: String) -> void:
 # --- Input --------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
+	# or the mouse.
+	if loading.visible:
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_echo():
 		return
 	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
@@ -375,7 +444,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		if metrics.visible:
 			close_metrics()
-		elif has_world() and not dialog.is_open() and not slots.visible and not picker.visible and not tabbed.visible:
+		elif has_world() and not dialog.is_open() and not summon_page.visible and not slots.visible and not picker.visible and not tabbed.visible:
 			open_metrics()
 	elif event.is_action_pressed("shell_guide") and not _typing():
 		if guide.visible:
@@ -390,7 +459,7 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			if not dialog.is_open():
 				tabbed.show_tab("guide")
-		elif has_world() and not dialog.is_open() and not slots.visible and not picker.visible and not metrics.visible:
+		elif has_world() and not dialog.is_open() and not summon_page.visible and not slots.visible and not picker.visible and not metrics.visible:
 			get_viewport().set_input_as_handled()
 			open_guide()
 	elif (event.is_action_pressed("shell_tab_prev") or event.is_action_pressed("shell_tab_next")) and tabbed.visible:
@@ -434,6 +503,9 @@ func back_one(start := false) -> bool:
 		close_map_editor()
 		return true
 	if not overlay_open() and colony.escape():
+		return true
+	if summon_page.visible:
+		close_summon_page()
 		return true
 	if picker.visible:
 		if not picker.back_one():
@@ -487,7 +559,7 @@ func close_menu() -> void:
 func _on_menu(item: String) -> void:
 	match item:
 		"summon":
-			summon_colonists()
+			open_summon_page()
 		"resume":
 			if has_world():
 				close_menu()
@@ -555,6 +627,7 @@ func close_all() -> void:
 	dialog.cancel()
 	picker.leave()
 	picker.visible = false
+	summon_page.visible = false
 	slots.visible = false
 	metrics.visible = false
 	tabbed.close()
@@ -579,7 +652,10 @@ func _process(delta: float) -> void:
 	# Interim (cubarium-b7): in colony mode the badge moves clear of the HUD's tools column,
 	# which also sits at (40, 40); elsewhere it keeps its own place.
 	paused_label.position = colony.badge_at(paused_label.size) if colony.active else Vector2(40, 40)
-	busy_panel.visible = (pending_load != "" or pending_autosave in ["initial", "attach", "quit"]) and not slots.visible
+	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
+	# menu, so Continue showed nothing).
+	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
+	_follow_loading()
 	if tooltip.visible:
 		var at := ui.get_local_mouse_position() + Vector2(18, 18)
 		at.x = clampf(at.x, 8.0, maxf(8.0, ui.size.x - tooltip.size.x - 8))
@@ -643,12 +719,32 @@ func _ask_readiness() -> void:
 		_ready_ticket = session.query_send("readiness", null)
 
 
-## Summon the landing party where the readiness check judged; colony mode follows once they
-## stand in the world. Refused (the sim's words, as a notice) while the world is not ready.
-func summon_colonists() -> void:
+## SUMMON-AGES: the menu's Summon colonists opens the summon page (the party's ages) in place
+## of the menu; the world stays paused under it.
+func open_summon_page() -> void:
 	if not has_world() or _summon_ticket >= 0:
 		return
-	_summon_ticket = session.edit_send({"colony": {"op": "summon"}})
+	menu.visible = false
+	_hover_off()
+	summon_page.open()
+
+
+## Back from the summon page to the menu, summoning nobody.
+func close_summon_page() -> void:
+	if _summon_ticket >= 0:
+		return
+	summon_page.visible = false
+	open_menu()
+
+
+## Summon the landing party where the readiness check judged, at `ages` ("young": young
+## adults, "mixed": mixed ages; SUMMON-AGES); colony mode follows once they stand in the
+## world. Refused (the sim's words, as a notice) while the world is not ready.
+func summon_colonists(ages := "young") -> void:
+	if not has_world() or _summon_ticket >= 0:
+		return
+	summon_sent = {"colony": {"op": "summon", "ages": ages}}
+	_summon_ticket = session.edit_send(summon_sent)
 
 
 func _take_summon_replies() -> void:
@@ -673,12 +769,18 @@ func _take_summon_replies() -> void:
 				# The next populations check comes a full interval on, after the snapshot shows them.
 				_colony_check = 0.0
 				_sync_colony_mode()
-				if menu.visible:
+				# The page (or the menu) goes and the world resumes.
+				if summon_page.visible or menu.visible:
+					summon_page.visible = false
 					close_menu()
 			else:
 				var why: String = str(r.get("error", "")) if r is Dictionary else ""
 				notices.add(why if why != "" else "Couldn't summon colonists.", true)
-				_ask_readiness()
+				if summon_page.visible:
+					summon_page.visible = false
+					open_menu()
+				else:
+					_ask_readiness()
 
 
 # --- Dev metrics --------------------------------------------------------------------
@@ -885,6 +987,7 @@ func load_slot(name: String) -> void:
 	# world as it is now over it, and then load that.
 	if has_world() and name != running_autosave():
 		queued_load = name
+		_open_loading(name, "Saving this world, then opening \"%s\"…" % name, ["save", "read", "rebuild", "view"])
 		_request_autosave("load")
 		return
 	_load_now(name)
@@ -905,14 +1008,192 @@ func running_autosave() -> String:
 func _load_now(name: String) -> void:
 	# Never an empty or invalid name: its path would be the saves root itself.
 	if saves.name_problem(name) != "":
+		_close_loading(true)
 		notices.add("Couldn't load: no save was chosen.", true)
 		return
 	thumbnail_handoff = {"session": session.status()["generation"], "frame": world_view.get("frame_generation")}
 	pending_load = name
 	busy_label.text = "Opening \"%s\"…" % name
+	_open_loading(name, "Opening \"%s\"…" % name, ["read", "rebuild", "view"])
+	load_bar.enter("read", Time.get_ticks_msec())
 	if slots.visible:
 		slots.say("Loading \"%s\"…" % name)
 	session.load_with_home(saves.path_of(name), saves.path_of(saves.home_of(name)))
+
+
+# --- The loading screen (UI-LOAD) ---------------------------------------------------
+
+## Cover the shell with the loading screen, saying `what`; the screen the load was asked
+## from is hidden under it (and shown again if the load fails). Opened again while it is up,
+## it only says the new words. `parts`: the load's parts for its bar (ui/load_bar.gd), taken
+## when it opens.
+func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
+	if not loading.visible:
+		var from := ""
+		if slots.visible:
+			from = "slots"
+		elif menu.visible:
+			from = "menu"
+		var key := _load_key(name)
+		_loading = {"name": name, "from": from, "frame": world_view.get("frame_generation"), "installed_ms": -1,
+			"key": key, "loads": int(_load_status().get("loads", 0))}
+		load_bar.begin(parts, load_estimate_s(key), Time.get_ticks_msec())
+		dialog.cancel()
+		slots.visible = false
+		menu.visible = false
+		_hover_off()
+	_loading["name"] = name
+	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
+	var drawn = world_view.get("frame_generation")
+	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0))
+
+
+## The world is installed: the screen stays until the view draws it.
+func _loading_installed() -> void:
+	if loading.visible:
+		var now := Time.get_ticks_msec()
+		_loading["installed_ms"] = now
+		# The session's own times for the read and the rebuild, when this load finished there.
+		var l := _load_status()
+		if int(l.get("loads", 0)) > int(_loading.get("loads", 0)):
+			load_bar.measure("read", float(l.get("read_s", -1.0)))
+			load_bar.measure("rebuild", float(l.get("rebuild_s", -1.0)))
+		if _loading.get("key", "") == "":
+			_loading["key"] = _size_key(l.get("size", []))
+			load_bar.expect(load_estimate_s(_loading["key"]))
+		load_bar.enter("view", now)
+		_follow_loading()
+
+
+## LOAD-PROGRESS: the session's report of the load under way (`Status.load`), {} from a
+## session without one.
+func _load_status() -> Dictionary:
+	var l = session.status().get("load", {}) if session != null else {}
+	return l if l is Dictionary else {}
+
+
+## "WxHxD" of a size [w, h, d], or "" when it isn't known.
+static func _size_key(size) -> String:
+	if not (size is Array) or size.size() != 3 or int(size[0]) <= 0:
+		return ""
+	return "%dx%dx%d" % [int(size[0]), int(size[1]), int(size[2])]
+
+
+## The world size of save slot `name` from its meta.json, or "" (a founded world: the
+## session says it once installed).
+func _load_key(name: String) -> String:
+	if saves == null or saves.name_problem(name) != "":
+		return ""
+	var path: String = saves.path_of(name).path_join("meta.json")
+	var text := FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else ""
+	var meta = JSON.parse_string(text) if text != "" else null
+	return _size_key(meta.get("size", [])) if meta is Dictionary else ""
+
+
+## LOAD-PROGRESS: move the bar by the part under way, and name it under the bar.
+func _drive_load_bar() -> void:
+	if not loading.visible:
+		return
+	var now := Time.get_ticks_msec()
+	var line := ""
+	match load_bar.part:
+		"save":
+			load_bar.timed(now)
+			line = "Saving this world…"
+		"read", "rebuild":
+			var l := _load_status()
+			if l.is_empty():
+				load_bar.timed(now)
+			else:
+				if l.get("part", "") == "rebuild":
+					load_bar.enter("rebuild", now)
+				var total := int(l.get("total", 0))
+				if l.get("part", "") == load_bar.part and total > 0:
+					load_bar.counted(float(l.get("done", 0)) / total)
+			if load_bar.part == "read":
+				line = "Reading the save…"
+			else:
+				var k := mini(int(l.get("done", 0)) + 1, int(l.get("total", 0)))
+				line = "Rebuilding the world… (%d of %d: %s)" % [k, int(l.get("total", 0)), l.get("step", "")] \
+					if int(l.get("total", 0)) > 0 and l.get("part", "") == "rebuild" else "Rebuilding the world…"
+		"view":
+			line = "Preparing the view…"
+			var warm := _warm_progress()
+			if not warm.is_empty() and not warm.get("ready", false) and int(warm.get("total", 0)) > 0:
+				_loading["warm_seen"] = true
+			if _loading.get("warm_seen", false) and int(warm.get("total", 0)) > 0:
+				load_bar.counted(float(warm.get("done", 0)) / int(warm["total"]))
+				if str(warm.get("phase", "")) != "":
+					line = "Preparing the view… (%s)" % warm["phase"]
+			else:
+				load_bar.timed(now)
+		"done":
+			return
+	loading.show_progress(load_bar.value, line)
+
+
+## The render thread's warm-up counter (`WorldRenderer.warm_progress()`: done, total, phase,
+## ready), or {} while the renderer has none. A reading counts only once it has said "not
+## ready" for this load: before that it may still be the last world's.
+func _warm_progress() -> Dictionary:
+	var r = world_view.get("renderer") if world_view != null else null
+	if r == null or not (r is Object) or not r.has_method("warm_progress"):
+		return {}
+	var w = r.warm_progress()
+	return w if w is Dictionary else {}
+
+
+## Whether the view has drawn the new world: a frame of another generation than when the
+## load began. A view that reports no frames (the stub) counts as drawn at once.
+func _loading_drawn() -> bool:
+	var now = world_view.get("frame_generation")
+	if now == null:
+		return true
+	var before = _loading.get("frame")
+	return before == null or int(now) != int(before)
+
+
+func _follow_loading() -> void:
+	_drive_load_bar()
+	if not loading.visible or int(_loading.get("installed_ms", -1)) < 0:
+		return
+	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
+	var drawn := _loading_drawn()
+	if drawn or waited >= LOADING_DRAW_WAIT_S:
+		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
+		# of this size (the view's only when it was drawn, not given up on).
+		load_bar.finish(Time.get_ticks_msec())
+		loading.show_progress(1.0, loading.part_says())
+		var seconds: Dictionary = load_bar.measured.duplicate()
+		if not drawn:
+			seconds.erase("view")
+		record_load_s(_loading.get("key", ""), seconds)
+		_close_loading(false)
+	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false):
+		_loading["noted"] = true
+		loading.open(loading.said() + "\nPreparing the view for the first time on this build can take a minute.", false)
+
+
+## Clear the loading screen. `failed`: the load didn't happen; the screen it was asked from
+## comes back (the caller says why, in a notice and on the slots' status line).
+func _close_loading(failed: bool) -> void:
+	if not loading.visible:
+		return
+	var from: String = _loading.get("from", "")
+	_loading = {}
+	loading.close()
+	if not failed:
+		return
+	if from == "slots":
+		slots.visible = true
+		slots.refresh()
+	elif from == "menu" or not has_world():
+		open_menu()
+
+
+## What the loading screen says, or "" while it is down (tests and pictures).
+func loading_says() -> String:
+	return loading.said() if loading.visible else ""
 
 
 func renamed_slot(from: String, to: String) -> void:
@@ -980,6 +1261,7 @@ func _autosave_failed(reason: String, text: String) -> void:
 	match reason:
 		"load":
 			queued_load = ""
+			_close_loading(true)
 		"quit":
 			quit_after_save = false
 			quit_save_done = false
@@ -1044,6 +1326,11 @@ func request_quit() -> void:
 	session.pause()
 	quit_after_save = true
 	quit_save_done = false
+	# The menu goes away while the world saves (Wrysk 10-25, of loading: "it should make the
+	# menu go away too"), so the busy panel's "Saving the world before quitting…" shows; it
+	# sat under the menu before. A failed save opens the menu again with its question.
+	if has_world():
+		close_all()
 
 
 func _notification(what: int) -> void:
@@ -1090,11 +1377,13 @@ func _on_notice(n: Dictionary) -> void:
 			close_all()
 			world_view.reset_framing()
 			set_player_paused(false)
+			_loading_installed()
 			if not DirAccess.dir_exists_absolute(String(session.home())):
 				_request_autosave("attach")
 		"load_failed":
 			var name := pending_load
 			pending_load = ""
+			_close_loading(true)
 			var text := "Couldn't load \"%s\": %s" % [name, n.get("text", "")]
 			notices.add(text, true)
 			if slots.visible:
@@ -1117,11 +1406,17 @@ func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
 		else session.found_map_into(map_dir, map_spec, home))
 	if problem == "":
 		thumbnail_handoff = before
+		_found_frame = before["frame"]
 	return problem
 
 
 ## The picked world is founded and installed: close everything over it and run it.
 func on_founded(_founding: Dictionary) -> void:
+	# UI-LOAD: the picker showed the founding's own progress; from here until the new world
+	# is drawn, the loading screen.
+	var home := String(session.home()).get_file()
+	_open_loading(home, "Opening the new world \"%s\"…" % home, ["view"])
+	_loading["frame"] = _found_frame
 	_colony_new_world()
 	inspect.close()
 	close_all()
@@ -1129,6 +1424,7 @@ func on_founded(_founding: Dictionary) -> void:
 	set_player_paused(false)
 	_remember_slot(String(session.home()).get_file())
 	_request_autosave("initial")
+	_loading_installed()
 
 
 ## A new world is installed: colony mode follows its colonists again, with a fresh log.

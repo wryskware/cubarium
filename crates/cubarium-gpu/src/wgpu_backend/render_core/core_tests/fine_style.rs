@@ -191,3 +191,43 @@ fn the_style_changes_nothing_but_the_rigs_instances() {
     assert!(st.entries > 0, "the unrigged instance has no entry beside a LIVE one: {st:?}");
     rig.no_errors();
 }
+
+/// Both fine styles use a shifted A rect; LIVE reads the full-screen occluder at that
+/// origin too. A style fade can draw a different style into each independently sized layer.
+#[test]
+fn layer_a_rect_matches_full_screen_for_skin_live_and_their_style_fade() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty().floor());
+    let mut rect = rig.core();
+    let mut full = rig.core();
+    full.set_full_layer_a(true);
+    full.set_full_layer_b(true);
+    for core in [&mut rect, &mut full] {
+        core.set_fine(&rig.gpu, &rig.r, Some(rig_scene(vec![]))).unwrap();
+        core.set_fine_poses(vec![IDENTITY; 2]);
+        core.set_fine_instances(vec![posed(1)], at_once(), Some(0));
+    }
+    let v = CoreCamera::orthographic([20.0, 10.0, 12.0], 0.0, 90.0, 24.0).view(PIC);
+    for (style, clock) in [(FineStyle::Skin, 0.0), (FineStyle::Live, 1.0)] {
+        rect.set_fine_style(style);
+        full.set_fine_style(style);
+        let (a, st) = shot_at(&rig, &mut rect, &v, clock);
+        let (b, _) = shot_at(&rig, &mut full, &v, clock);
+        assert_eq!(st.instances, 1);
+        assert_eq!(st.live, u32::from(style == FineStyle::Live));
+        assert_eq!(a, b, "{style:?} on a shifted layer A");
+        let (origin, size, _) = rect.layer_a().unwrap();
+        assert_ne!(origin, (0, 0));
+        assert!(size.0 * size.1 < PIC.0 * PIC.1, "{style:?}: {size:?}");
+    }
+    for core in [&mut rect, &mut full] {
+        core.set_fine_instances(vec![posed(1)], fading(1.0), Some(0));
+        core.set_fine_style(FineStyle::Skin);
+    }
+    for clock in [2.0, 2.5, 3.1] {
+        let (a, _) = shot_at(&rig, &mut rect, &v, clock);
+        let (b, _) = shot_at(&rig, &mut full, &v, clock);
+        assert_eq!(a, b, "shifted A during style fade at {clock}");
+    }
+    rig.no_errors();
+}

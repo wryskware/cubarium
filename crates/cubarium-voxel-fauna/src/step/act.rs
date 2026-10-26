@@ -2050,9 +2050,9 @@ pub(super) fn corpse_contents(a: &Animal) -> Taken {
     let seeds = a.gut_seeds.total();
     let fed = a.stomach.total();
     Taken {
-        organic: a.organic() + a.gut.organic + seeds.organic + fed.organic,
-        mineral: a.mineral + a.n_pool + a.gut.mineral + seeds.mineral + fed.mineral,
-        energy: a.energy + a.fuel_energy + a.gut.energy + seeds.energy + fed.energy,
+        organic: a.organic() + a.gut.organic + a.bowel.organic + seeds.organic + fed.organic,
+        mineral: a.mineral + a.n_pool + a.gut.mineral + a.bowel.mineral + seeds.mineral + fed.mineral,
+        energy: a.energy + a.fuel_energy + a.gut.energy + a.bowel.energy + seeds.energy + fed.energy,
     }
 }
 

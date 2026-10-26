@@ -18,7 +18,9 @@
 //! One `rack:` line a sim minute (the stores' meat, the dial, open, the post's holder and kit, the
 //! rack's books: hunts, kills, quarries refused by burden, searches with no quarry; colonists
 //! standing and their jobs), a `post:` line whenever the post's holder changes (who took it and
-//! why, who left and why), and an end summary. With `out=DIR`, `DIR/report.txt`, and
+//! why, who left and why), and an end summary. HUNT-ODDS: the summary also gives the rack's hunts
+//! by quarry lineage, its refusals by lineage and burden (distinct quarries), the colonists'
+//! kills by lineage and the colonists killed, by killer. With `out=DIR`, `DIR/report.txt`, and
 //! `DIR/DONE` (or `DIR/FAILED`) at the end.
 use std::io::Write as _;
 use std::time::Instant;
@@ -31,6 +33,20 @@ use cubarium_voxel_sim::found::{found, LayerConfig, Seeds};
 use cubarium_voxel_sim::grown;
 use cubarium_voxel_sim::params::{Layers, Params};
 use cubarium_voxel_sim::{Sim, SimConfig};
+
+/// A lineage's name in the report (the pack predator by its name, not its code identifier).
+fn label(f: cubarium_voxel_fauna::Founder) -> &'static str {
+    match f {
+        cubarium_voxel_fauna::Founder::Chorister => "veilhound",
+        f => f.name(),
+    }
+}
+
+/// `{name: n}` for the non-zero counts of `per` (indexed by lineage).
+fn by_lineage(per: impl Fn(cubarium_voxel_fauna::Founder) -> u64) -> String {
+    let parts: Vec<String> = cubarium_voxel_fauna::Founder::ALL.iter().filter_map(|&f| Some(per(f)).filter(|&n| n > 0).map(|n| format!("{}: {n}", label(f)))).collect();
+    format!("{{{}}}", parts.join(", "))
+}
 
 struct Out {
     file: Option<std::fs::File>,
@@ -176,9 +192,41 @@ fn run(out: &mut Out, file: &str, p: &Params, seed: u64, threads: usize, args: &
     let mut meat_min = f64::INFINITY;
     let mut meat_max: f64 = 0.0;
     let mut painted = 0usize;
+    // HUNT-ODDS: the rack's hunts by quarry lineage (each station hunt once), and its refusals
+    // (each distinct quarry and burden once).
+    let mut hunt_seen: std::collections::BTreeSet<u64> = Default::default();
+    let mut hunts_by = [0u64; cubarium_voxel_fauna::Founder::COUNT];
+    let mut refusal_seen: std::collections::BTreeSet<(u64, u8)> = Default::default();
+    let mut refused_by = [[0u64; 3]; cubarium_voxel_fauna::Founder::COUNT];
     for tick in 1..=minutes * per_min {
         sim.step();
         let st = colony::state(sim.fauna());
+        {
+            let lineage = |id: u64| {
+                let animals = sim.fauna().view().animals;
+                animals.binary_search_by_key(&id, |a| a.id).ok().and_then(|i| animals[i].founder)
+            };
+            for d in &st.designations.list {
+                if let (Some(_), colony::DesignationKind::Hunt { animal }) = (d.station, &d.kind)
+                    && hunt_seen.insert(d.id)
+                    && let Some(f) = lineage(*animal)
+                {
+                    hunts_by[f.index()] += 1;
+                }
+            }
+            for r in st.stations.0.iter().flat_map(|s| s.posts.iter()).flat_map(|p| p.refused.iter()) {
+                let why = match r.1 {
+                    colony::Refuse::Danger => 0u8,
+                    colony::Refuse::Hunger => 1,
+                    colony::Refuse::Tired => 2,
+                };
+                if refusal_seen.insert((r.0, why))
+                    && let Some(f) = lineage(r.0)
+                {
+                    refused_by[f.index()][usize::from(why)] += 1;
+                }
+            }
+        }
         let Some(rack) = st.stations.0.first() else { return Err("the rack is gone".into()) };
         let post = &rack.posts[0];
         if let Some(h) = post.holder {
@@ -246,6 +294,17 @@ fn run(out: &mut Out, file: &str, p: &Params, seed: u64, threads: usize, args: &
         t.taken,
         t.left,
         t0.elapsed().as_secs_f64()
+    ));
+    let ledger = sim.fauna().view().ledger;
+    let colonist = cubarium_voxel_fauna::Founder::Colonist;
+    out.line(&format!(
+        "hunt-odds: hunts by quarry {}; refused danger {} hunger {} tired {}; colonist kills {}; colonists killed by {}",
+        by_lineage(|f| hunts_by[f.index()]),
+        by_lineage(|f| refused_by[f.index()][0]),
+        by_lineage(|f| refused_by[f.index()][1]),
+        by_lineage(|f| refused_by[f.index()][2]),
+        by_lineage(|f| ledger.funnel[colonist.index()][f.index()][cubarium_voxel_fauna::perception::KILLED]),
+        by_lineage(|f| ledger.deaths_by_founder_cause[colonist.index()][cubarium_voxel_fauna::Departure::Killed { by: f }.index()]),
     ));
     Ok(())
 }

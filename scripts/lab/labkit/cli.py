@@ -116,7 +116,8 @@ def cmd_status(args, paths):
         print("\nrunning tasks:")
         now = time.time()
         for row in running:
-            est = json.loads(row["spec"]).get("est_h")
+            spec = json.loads(row["spec"])
+            est = spec.get("est_h")
             elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
             eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
             frozen = frozen_info(row)
@@ -127,6 +128,8 @@ def cmd_status(args, paths):
             elif frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
+            if spec.get("meta", {}).get("idle_overcommit"):
+                note += "  " + spec["meta"]["idle_overcommit"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
@@ -234,6 +237,15 @@ def print_hosts(store, paths, brief=False):
             notes += f"; load {probe['load']}"
         if host.kind == "local":
             notes += f"; load {os.getloadavg()[0]:.1f}"
+        if host.idle_overcommit:
+            sample = store.kv_get(f"idle-cpu:{name}", {}) if host.kind == "local" else probe
+            busy = sample.get("busy", sample.get("load"))
+            at = sample.get("sampled_at", sample.get("checked"))
+            fresh = at is not None and 0 <= time.time() - at <= float(inventory.get("probe_s", 300))
+            idle = f"{max(0, host.cpus - busy):.1f} idle threads measured" if busy is not None and fresh else "awaiting fresh CPU sample"
+            borrowed = sum(json.loads(r["spec"])["threads"] for r in mine
+                           if json.loads(r["spec"]).get("meta", {}).get("idle_overcommit"))
+            notes += f"; idle overcommit: {idle}, {borrowed:g} borrowed threads"
         if not host.enabled:
             notes += "; disabled"
         state = "up" if up else "down"

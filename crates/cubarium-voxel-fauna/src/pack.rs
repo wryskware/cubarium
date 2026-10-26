@@ -1991,8 +1991,7 @@ pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fo
     let xz = (a.pose.x, a.pose.z);
     // PUP-HOME: a pup keeps to the water its litter wades (the graph is the grown body's).
     let pup = a.pack.is_some_and(|m| m.pup);
-    let wade = if pup { pack_pup_wade_m(fauna, own, fauna.config.founder(founder)) } else { None };
-    let Some(wade) = wade else {
+    if !pup {
         if from == to || graph.walk_line_to(from, xz, goal, to) {
             return (goal, true);
         }
@@ -2001,12 +2000,8 @@ pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fo
             Some(point) => (point, true),
             None => (goal, false),
         };
-    };
-    if from == to || (graph.walk_line_to(from, xz, goal, to) && line_wades(view, &graph, from, xz, goal, wade)) {
-        return (goal, true);
     }
-    let (graph, field) = fauna.pup_den_path(view, founder, own, to, wade);
-    match pup_route_point(fauna, view, founder, &graph, &field, from, a, wade) {
+    match pup_way_to(fauna, view, founder, a, den) {
         Some(point) => (point, true),
         // No wading way home: it stands where it is, facing as it faces (a point a hair
         // ahead, walked at the route's pace: no step, no turn), never into the water.
@@ -2015,6 +2010,29 @@ pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fo
             ((xz.0 + STAND_AHEAD_M * fx, xz.1 + STAND_AHEAD_M * fz), true)
         }
     }
+}
+
+/// A pup's way to a den or feast, over the litter's shared wading field. No point
+/// means it cannot walk there; a feast then yields to its ordinary den behaviour.
+fn pup_way_to(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, goal: Site) -> Option<(f64, f64)> {
+    let own = a.pack?.pack;
+    let phys = fauna.config.founder(founder);
+    let wade = pack_pup_wade_m(fauna, own, phys)?;
+    let (own_r, _) = node_radii(&phys.body_at(a.body), &phys.active_hunter()?, view.config.voxel_m);
+    let graph = fauna.pack_routes(view, founder);
+    let to = graph.face(goal)?;
+    // The field admits its goal unconditionally, so check the destination itself too.
+    if !face_wades(view, &graph, to, wade) {
+        return None;
+    }
+    let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
+    let goal = centre(goal, view.config.voxel_m);
+    let xz = (a.pose.x, a.pose.z);
+    if from == to || (graph.walk_line_to(from, xz, goal, to) && line_wades(view, &graph, from, xz, goal, wade)) {
+        return Some(goal);
+    }
+    let (graph, field) = fauna.pup_den_path(view, founder, own, to, wade);
+    pup_route_point(fauna, view, founder, &graph, &field, from, a, wade)
 }
 
 /// PUP-HOME: how far ahead of a pup with no wading way home the point it is sent to lies,
@@ -2107,11 +2125,14 @@ fn tactic(
                 (dx, dz, (dx * dx + dz * dz).sqrt())
             };
             if from_den <= t.den_radius_m && feast_left(fs) && a.eating {
-                hint(fauna, a.id, "feed");
                 if at_feast(fs) {
+                    hint(fauna, a.id, "feed");
                     return Some(eat);
                 }
-                return Some(go_to(&a, fx, fz, ring, 0.0, 1.0));
+                if let Some(to) = pup_way_to(fauna, view, founder, &a, fs) {
+                    hint(fauna, a.id, "feed");
+                    return Some(route_go(fauna, view, &a, founder, to, ring, 1.0));
+                }
             }
         }
         if d_den > 0.5 * t.den_radius_m {

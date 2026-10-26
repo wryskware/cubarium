@@ -587,6 +587,7 @@ impl Config {
             ("door", &self.materials.door),
             ("timber_wall", &self.materials.timber_wall),
             ("earth_wall", &self.materials.earth_wall),
+            ("dirt_pile", &self.materials.dirt_pile),
         ] {
             ensure!(
                 m.wilting_point <= m.field_capacity,

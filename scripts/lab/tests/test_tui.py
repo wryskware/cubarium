@@ -98,10 +98,15 @@ def test_cancel_requires_confirmation_and_rechecks_state(workspace):
     assert 'already finished' in ui.message
 
 
-@pytest.mark.parametrize('height,width', [(8, 30), (16, 50), (24, 80), (40, 80), (30, 140)])
+@pytest.mark.parametrize('height,width', [(8, 30), (16, 50), (24, 80), (40, 80),
+                                         (16, 140), (30, 140), (24, 180), (24, 200)])
 def test_render_and_navigation_fit_terminal(workspace, height, width):
     model, _ = workspace
+    model.gpus = ['GPU desktop-5090 shared 1/3 · VRAM budget 4 GiB',
+                  'GPU desktop-5080 HELD', '  Hold: kernel · test Xid',
+                  'GPU eidolon-3070 OPEN · idle']
     drawn = []
+    positions = []
 
     class Screen:
         def getmaxyx(self):
@@ -109,12 +114,14 @@ def test_render_and_navigation_fit_terminal(workspace, height, width):
 
         def erase(self):
             drawn.clear()
+            positions.clear()
 
         def addstr(self, y, x, line, attr=0):
             assert 0 <= y < height and 0 <= x < width
             assert x + len(line) < width
             assert '\x1b' not in line
             drawn.append(line)
+            positions.append((y, x, line))
 
         def refresh(self):
             pass
@@ -126,6 +133,29 @@ def test_render_and_navigation_fit_terminal(workspace, height, width):
         ui.detail_lines = model.details()
         ui.draw()
         assert drawn
+        if height >= 16 and width >= 50:
+            assert any('Finish unknown' in line for line in drawn)
+            assert any('Queued CPU minimum' in line for line in drawn)
+        if width >= 200:
+            queue_row = next(y for y, x, line in positions if line.startswith('Finish unknown'))
+            assert any(y == queue_row and x > width // 4 and line.startswith('desktop ')
+                       for y, x, line in positions)
+            assert any(y == queue_row and x > width // 2 and line.startswith('GPU desktop-5090')
+                       for y, x, line in positions)
+
+
+def test_task_inspector_gpu_mode_vram_and_timing(workspace):
+    model, store = workspace
+    spec = dict(argv=['true'], gpu='5090', gpu_share=False, vram_gb=4,
+                meta=dict(timing_for='run'), timeout_h=.25)
+    store.x('UPDATE tasks SET spec=? WHERE job=?', json.dumps(spec), 'beta')
+    model.refresh()
+    text = '\n'.join(line for line, _ in model.details())
+    assert 'GPU 5090 exclusive · VRAM budget 4 GiB · timing phase; 15 min cap' in text
+    model.query, model.filter = 'old', 2
+    model.reconcile()
+    # The global resource snapshot does not depend on job selection or filtering.
+    assert any('desktop-5090 exclusive' in line for line in model.gpus)
 
 
 def test_clip_wide_text_and_control_characters():

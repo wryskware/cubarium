@@ -1,16 +1,20 @@
 """Read-only dashboard data and progress estimates; interactive UI lives in tui."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import os
 from pathlib import Path
 import shutil
 import sys
+import textwrap
 import time
 
-from .hosts import Host, Inventory, group_label, lane
-from .preempt import frozen_info, paused_info
+from .core import Task, gpu_lane
+from .gpuguard import HOLD_KEY, WATCH_KEY
+from .hosts import Host, Inventory, group_label, lane, local_groups
+from .outlook import Work, hours_label, project
+from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import Store, TERMINAL
 from .stops import rule_labels
 
@@ -35,6 +39,54 @@ def duration(seconds):
         return '?'
     minutes = max(0, math.ceil(seconds / 60))
     return f'{minutes // 60}h{minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'
+
+
+def gpu_label(spec):
+    device = gpu_lane(spec.get('gpu'))
+    if not device:
+        return ''
+    label = f"GPU {device} {'shared' if spec.get('gpu_share') else 'exclusive'}"
+    if spec.get('vram_gb') is not None:
+        label += f" · VRAM budget {spec['vram_gb']:g} GiB"
+    if spec.get('meta', {}).get('timing_for'):
+        label += f" · timing phase; {spec['timeout_h'] * 60:g} min cap"
+    return label
+
+
+def queued_workload(jobs, tasks, width=80):
+    """Requested capacity × estimated wall time, for planned pending work only.
+
+    GPU task-hours overlap under sharing and include the same tasks' CPU costs.
+    Neither measure is a queue-drain ETA or measured utilization.
+    """
+    active = {j['id'] for j in jobs if j['state'] not in TERMINAL}
+    planned = {t['job'] for t in tasks}
+    pending = [json.loads(t['spec']) for t in tasks
+               if t['job'] in active and t['state'] == 'pending']
+    cpu, gpu = [], {}
+    for spec in pending:
+        hours = number(spec.get('est_h'))
+        hours = hours if hours is not None and hours > 0 else None
+        cpu.append(hours * spec.get('threads', 1) if hours is not None else None)
+        device = gpu_lane(spec.get('gpu'))
+        if device:
+            gpu.setdefault(device, []).append(hours)
+
+    def total(values):
+        known = [v for v in values if v is not None]
+        unknown = len(values) - len(known)
+        if not known and unknown:
+            return f'? ({unknown} unestimated)'
+        label = f'~{sum(known):.3g}' if known else '0'
+        return label + (f' + {unknown} unestimated' if unknown else '')
+
+    lines = [f'QUEUED CPU thread-h: {total(cpu)} · {len(pending)} tasks',
+             'GPU task-h: ' + (' · '.join(f'{d} {total(v)}' for d, v in sorted(gpu.items())) or '0.0')]
+    unplanned = len(active - planned)
+    if unplanned:
+        lines.append(f'+ {unplanned} jobs not yet planned (work unknown)')
+    return [part for line in lines for part in textwrap.wrap(line, max(1, width),
+                                                            break_long_words=False, break_on_hyphens=False)]
 
 
 @dataclass
@@ -70,6 +122,13 @@ class Dashboard:
         self.inventory = Inventory.load(paths.hosts)   # no topology subprocess or remote probes
         self.samples = {}
         self.cpu_sample = None
+        self.local_topology = None
+        if any(h.kind == 'local' and self.inventory.data['hosts'][h.name].get('groups') in ('auto', 'live')
+               for h in self.inventory.hosts.values()):
+            try:
+                self.local_topology = local_groups(paths.repo / 'scripts/run-study.py')
+            except (OSError, RuntimeError, ValueError):
+                pass
 
     def close(self):
         self.store.db.close()
@@ -218,12 +277,113 @@ class Dashboard:
             lines.append(f"{name} {'up' if up else 'down'} {metric} thr {host.thread_label(used, build, quick)} mem {mem:g}/{host.max_mem_gb:g} load {load_label}")
         return lines
 
+    def outlook(self, jobs, tasks, now):
+        hosts = {}
+        for name, original in self.inventory.hosts.items():
+            probe = self.store.kv_get(f'host:{name}', {})
+            hosts[name] = replace(original,
+                up=bool(original.enabled and (original.kind == 'local' or probe.get('up'))),
+                cpus=probe.get('nproc') or original.cpus,
+                groups=(self.local_topology if original.kind == 'local' else probe.get('groups')) or original.groups)
+        ec2 = self.store.kv_get('ec2', {})
+        if ec2.get('state') == 'up':
+            info, cfg = self.inventory.instance_type(ec2.get('type')), self.inventory.ec2
+            probe = self.store.kv_get('host:ec2', {})
+            hosts['ec2'] = Host(name='ec2', kind='ec2', arch=info.get('arch', 'aarch64'),
+                cpus=probe.get('nproc') or info.get('cpus', 64), groups=probe.get('groups'),
+                max_mem_gb=cfg.get('max_mem_gb', info.get('mem_gb', 64) - cfg.get('reserve_mem_gb', 4)),
+                max_cpu_fraction=cfg.get('max_cpu_fraction', 1), reserve_cpus=cfg.get('reserve_cpus', 0),
+                speed=info.get('speed', 1))
+        active_jobs = {j['id']: dict(j) for j in jobs if j['state'] not in TERMINAL}
+        work, completed = [], {}
+        for raw in tasks:
+            row = dict(raw)
+            key = row['job'], row['name']
+            if row['state'] == 'done':
+                completed[key] = row['host']
+            if row['job'] not in active_jobs or row['state'] not in ('pending', 'running'):
+                continue
+            job = active_jobs[row['job']]
+            spec = json.loads(row['spec'])
+            spec.setdefault('name', row['name'])
+            task = Task.from_dict(spec)
+            task.meta.setdefault('kind', job['kind'])
+            js = json.loads(job['spec'])
+            task.quick = bool(task.quick or js.get('quick'))
+            hours = number(task.est_h)
+            hours = hours if hours is not None and hours > 0 else None
+            problem, suspended = '', bool(frozen_info(row))
+            if suspended or js.get('paused'):
+                problem = 'paused/frozen'
+            elif row['state'] == 'running':
+                progress = self.task(job, row, now)
+                if not progress.estimate and progress.eta is not None and progress.eta > 0:
+                    hours = progress.eta / 3600
+                elif hours is not None and row['started'] is not None:
+                    speed = hosts[row['host']].speed if row['host'] in hosts else 1
+                    hours = hours / speed - max(0, now - row['started'] - frozen_seconds(row, now)) / 3600
+                    if hours <= 0:
+                        hours, problem = None, 'over estimate'
+                else:
+                    hours = None
+            if hours is None and not problem:
+                problem = 'unestimated'
+            work.append(Work(key, task, row['state'], hours, row['host'], row['grp'],
+                             job['priority'] + task.priority, job['submitted'], row['seq'], problem, suspended))
+        holds = self.store.kv_get(HOLD_KEY, {})
+        closed = {(h.name, device) for h in hosts.values() for device in h.gpu_names
+                  if (h.name if device == '5090' else f'{h.name}-{device}') in holds}
+        result = project(work, hosts, completed, closed)
+        unplanned = len(set(active_jobs) - {t['job'] for t in tasks})
+        if unplanned:
+            result.issues['unplanned jobs'] = unplanned
+        spooled = sum(1 for _ in (self.paths.state / 'incoming').glob('*.json'))
+        if spooled:
+            result.issues['spooled jobs'] = spooled
+        return result
+
+    def gpus(self, tasks, outlook=None):
+        """Read cached lane holds and allocations; never probe a device or remote host."""
+        holds = self.store.kv_get(HOLD_KEY, {})
+        running = [(t, json.loads(t['spec'])) for t in tasks if t['state'] == 'running']
+        lines = []
+        for host in self.inventory.hosts.values():
+            for device in host.gpu_names:
+                key = host.name if device == '5090' else f'{host.name}-{device}'
+                hold = holds.get(key)
+                mine = [(t, s) for t, s in running
+                        if t['host'] == host.name and gpu_lane(s.get('gpu')) == device]
+                shared = sum(bool(s.get('gpu_share')) for _, s in mine)
+                budget = sum(s.get('vram_gb') or 0 for _, s in mine)
+                status = 'HELD' if hold else ('shared ' + f'{shared}/{host.gpu_share_max}' if shared
+                                               else 'exclusive' if mine else 'OPEN · idle')
+                line = f'GPU {host.name}-{device} {status}'
+                if mine:
+                    line += f' · VRAM budget {budget:g} GiB' if all(s.get('vram_gb') for _, s in mine) else ' · VRAM budget ?'
+                    suspended = sum(bool(frozen_info(t)) for t, _ in mine)
+                    if suspended:
+                        line += f' · {suspended} paused/frozen'
+                lines.append(line)
+                if outlook and host.name in outlook.hosts:
+                    lines.append(f'  {outlook.trace(host.name, device)} +{hours_label(outlook.horizon_h)}')
+                if hold:
+                    lines.append(f"  Hold: {hold.get('source', '?')} · {hold.get('line', '?')}")
+                watch_key = WATCH_KEY if host.kind == 'local' else f'{WATCH_KEY}:{host.name}'
+                watch = self.store.kv_get(watch_key, {})
+                if watch.get('state') != 'watching':
+                    lines.append(f"  {host.name}-{device} fault watch: {watch.get('state', '?')}"
+                                 + (f" · {watch['error']}" if watch.get('error') else ''))
+        return lines
+
     def frame(self, width=80, now=None):
         now = time.time() if now is None else now
         cpu = self.cpu()
         jobs = self.store.q('SELECT * FROM jobs ORDER BY submitted DESC')
         tasks = self.store.q('SELECT * FROM tasks ORDER BY seq, name')
-        lines = ['lab top | q quit | arrows scroll | refresh 2s | ~ estimate', *self.hosts(tasks, cpu),
+        outlook = self.outlook(jobs, tasks, now)
+        lines = ['lab top | q quit | arrows scroll | refresh 2s | ~ estimate',
+                 *outlook.summary(), *queued_workload(jobs, tasks, width),
+                 *outlook.cpu_lines(), *self.hosts(tasks, cpu), *self.gpus(tasks, outlook),
                  'JOBS id kind state run/pend/done/bad age progress ETA']
         for job in jobs:
             if job['state'] in TERMINAL:
@@ -248,6 +408,8 @@ class Dashboard:
                                                                " FROZEN" if frozen_info(row) else "")
                     lines.append(f'{prefix[:max(10, width - len(label) - 1)]} {label}')
                 spec = json.loads(row['spec'])
+                if row['state'] in ('pending', 'running') and spec.get('gpu'):
+                    lines.append(f"    {row['name']}: {gpu_label(spec)}")
                 if spec.get('meta', {}).get('timing_for') and row['state'] in ('pending', 'running'):
                     lines.append(f"    timing phase {row['state']}; exclusive; {spec['timeout_h'] * 60:g} min cap"
                                  + (f"; {row['reason']}" if row['reason'] else ''))

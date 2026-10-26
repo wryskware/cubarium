@@ -24,6 +24,9 @@ use cubarium_gpu::figures::FigureFrame;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, RenderCore, SunPath};
 use cubarium_voxel_sim::{Sim, SimConfig};
 
+#[path = "support/layer_a_study.rs"]
+mod layer_a_study;
+
 fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
     loop {
         if !sink.stage_world(sim.world(), sim.flora(), sim.fauna()) {
@@ -83,7 +86,7 @@ fn main() -> Result<()> {
         f.b = None;
         f.weight_b = 0.0;
     }
-    let depth = p.depth as f32;
+    let (depth, width) = (p.depth as f32, p.width as f32);
     let Some(focus) = still
         .figures
         .iter()
@@ -133,11 +136,43 @@ fn main() -> Result<()> {
     steps.push(("close-steady".into(), &close, still.clone()));
     steps.push(("close-fade".into(), &close, fading(0.5, 0.0)));
     steps.push(("close-after".into(), &close, still.clone()));
+    // A compact twelve-animal herd, using the save's models and poses, far enough away
+    // that its projected union is small. Keep the prior full allocation to exercise shrink.
+    // At most 320 voxels tall, and short enough that the herd's copies a lap round the ring
+    // (`width` along x, `width cos 25°` across the picture) lie well off screen: on the
+    // 288-wide ring a 320-tall view shows three copies, whose union spans the screen.
+    let far_h = 320f32.min((width * 25f32.to_radians().cos() - 48.0) * size.1 as f32 / size.0 as f32);
+    let far = CoreCamera::orthographic([home.pos[0], home.pos[1] + 2.0, home.pos[2]], 25.0, 60.0, far_h).view(size);
+    if std::env::var_os("LAYER_A_SETTLE").is_some() {
+        let mut herd = still.clone();
+        herd.figures = (0..12).map(|i| {
+            let mut f = still.figures[i % still.figures.len()].clone();
+            f.id = i as u64 + 1;
+            f.a.pos = [home.pos[0] + (i % 4) as f32 * 4.0, home.pos[1], home.pos[2] + (i / 4) as f32 * 4.0];
+            f
+        }).collect();
+        steps.push(("far-herd".into(), &far, herd));
+        let mut empty = still.clone();
+        empty.figures.clear();
+        steps.push(("empty".into(), &far, empty));
+        core.set_presentation_seconds(Some(0.0));
+    }
     let mut tsv = String::from("frame\tstep\tallocated\tlayer_a\tlayer_b\n");
     for (i, (step, view, frame)) in steps.into_iter().enumerate() {
         sink.renderer_mut().set_figures(frame);
         let (gpu, renderer) = sink.renderer_parts();
-        let (rgba, _) = core.render(gpu, renderer, view, look, size)?;
+        let mut rgba = Vec::new();
+        for _ in 0..layer_a_study::frames(1) {
+            rgba = core.render(gpu, renderer, view, look, size)?.0;
+        }
+        layer_a_study::report(gpu, &out, &step)?;
+        if step == "far-herd" {
+            let visible = core.read_surface(gpu)?.iter().filter(|s| (s[1] >> 11) & 3 == 3).count();
+            std::fs::write(out.join("far-herd-visible-pixels.txt"), format!("{visible}\n"))?;
+            if visible == 0 {
+                bail!("the far herd is not visible");
+            }
+        }
         cubarium_gpu::target::write_png(&out.join("frames").join(format!("{i:02}-{step}.png")), size.0, size.1, &rgba)?;
         let (allocated, la, lb) = match gpu.memory_report() {
             Some(r) => {

@@ -6,8 +6,8 @@ extends SceneTree
 ## SAVE is a slot directory (e.g. from `cubarium-world found`). Writes DIR/menu-*.png: the
 ## paused badge, the inspect panel on a live animal, the pause menu, the save and load
 ## slots (three slots, one from another version, one focused), the dialog as a
-## confirmation and as the name prompt with a problem, the notices, the busy panel while
-## a slot opens, and the field guide with Animals collapsed.
+## confirmation and as the name prompt with a problem, the notices, the loading screen
+## while a slot opens, and the field guide with Animals collapsed.
 
 var main
 var out := ""

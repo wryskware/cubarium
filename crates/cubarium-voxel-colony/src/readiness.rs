@@ -10,11 +10,14 @@
 //!   colonist's awake upkeep over `DayClock::day_s`, at its meat yield, the same sizing as the
 //!   landing's provisions) × the party × `days`;
 //! - **prey**: `prey_take` of the organic matter ([`Animal::organic`], what a kill pools as
-//!   carrion) of every body in reach a colonist can hunt ([`huntable`]): any other lineage's
-//!   but one whose lineage hunts the colonist's (the offer rule's HUNT-DANGER relation:
-//!   unarmed, a colonist does not take that work), not a flyer, and with a body of at least
-//!   `prey_min_body_share` of the colonist's adult body. The Hunt job has no feasibility test
-//!   of its own (it designates any live animal and asks the strike machine each tick), so
+//!   carrion) of every body in reach a colonist can hunt ([`huntable`]): one it can hunt at all
+//!   ([`crate::quarry::can_hunt`]: any other lineage's, not a flyer, and with a body of at least
+//!   `prey_min_body_share` of the colonist's adult body), not one whose lineage hunts the
+//!   colonist's (its pack would answer too), and one a newcomer would take on alone
+//!   ([`crate::quarry::newcomer_takes`]: the offer rule's fight estimate for one unarmed,
+//!   unhurt colonist at normal dots and middling temperament, within its danger allowance), so
+//!   the meat counted is meat the colonists would go and get. The Hunt job has no feasibility
+//!   test of its own (it designates any live animal and asks the strike machine each tick), so
 //!   the rule is the body's (SUMMON-2). Carcasses lying about never count (meat from hunting,
 //!   10-24);
 //! - **fruit**: what hangs in reach now plus what the plants there are expected to set within
@@ -150,14 +153,14 @@ impl Readiness {
     }
 }
 
-/// Whether body `a` is one a colonist can hunt (module note): not a colonist, not of a lineage
-/// that hunts colonists, not a flyer, and its body at least `prey_min_body_share` of the
-/// colonist's adult body.
+/// Whether body `a` is one a colonist can hunt (module note): one it can hunt at all
+/// ([`crate::quarry::can_hunt`]: not a colonist, not a flyer, its body at least
+/// `prey_min_body_share` of the colonist's adult body), not of a lineage that hunts colonists,
+/// and one a newcomer would take on alone ([`crate::quarry::newcomer_takes`]).
 pub fn huntable(config: &FaunaConfig, a: &Animal) -> bool {
-    let Some(f) = a.founder else { return false };
-    let phys = config.founder(f);
-    let least = config.settlement.landing.ready.prey_min_body_share.max(0.0) * config.founder(Founder::Colonist).core.body_max;
-    f != Founder::Colonist && !phys.active_hunter().is_some_and(|h| h.hunts(Founder::Colonist)) && phys.flight.is_none() && a.body >= least
+    crate::quarry::can_hunt(config, a)
+        && !a.founder.is_some_and(|f| config.founder(f).active_hunter().is_some_and(|h| h.hunts(Founder::Colonist)))
+        && crate::quarry::newcomer_takes(config, a)
 }
 
 /// **The fruit stand `s` hangs now plus what it is expected to set within `horizon_s`** (module

@@ -21,10 +21,14 @@
 //! other work, and the order stays open for others. Danger is there because a colonist is a real
 //! animal that a Veilhound eats; hunger and tiredness because its body, not the AI, decides when
 //! it must eat and rest; temperament because the bold take the far hunt and the shy gather near
-//! home. A hunt whose target's lineage hunts the colonist's (the flight's own relation) puts
-//! that threat on the work, danger 1, asleep or awake and sensed or not (HUNT-DANGER): a
-//! predator as the quarry is the most dangerous work there is. Nothing here scores or rewards
-//! an action: the rule reads the body's state as it is.
+//! home. **A hunt weighs its own fight** (HUNT-ODDS, [`crate::quarry`], replacing HUNT-DANGER's
+//! fixed danger 1 for a quarry that hunts colonists): its danger is at least the colonist's
+//! estimate of the risk it runs per kill, from the strike machine's own quantities — its weapon
+//! and body and those of the colonists already on the same fight, against the quarry's and the
+//! striking kin it senses beside it. The quarry and those kin then leave the sensed-threat
+//! nearness to the estimate (they are the fight, not threats near the work); other threats and
+//! fled places count as ever. Nothing here scores or rewards an action: the rule reads the
+//! body's state as it is.
 //!
 //! **Danger that remembers a flight** (FLEE-SITE; Wrysk's "Teo won't cross the ridge. Veilhound
 //! scent this morning, and he's shy", `design/colony-orders-brainstorm-2026-10-22.md`). A threat
@@ -56,20 +60,23 @@ pub struct Burdens {
 }
 
 /// What seat `seat` carries before any work (its fear, hunger and tiredness), the threats its
-/// senses hold, `(x, z)` metres, and the places it fled from, `(x, z, freshness 0..1)`.
+/// senses hold, `(id, x, z)` metres, the places it fled from, `(x, z, freshness 0..1)`, and
+/// everything it senses (HUNT-ODDS: what it weighs a hunt's fight from).
 pub(crate) struct Weigher {
     fear: f64,
     hunger: f64,
     tired: f64,
-    threats: Vec<(f64, f64)>,
+    threats: Vec<(u64, f64, f64)>,
     fled: Vec<(f64, f64, f64)>,
+    pub(crate) sensed: Vec<cubarium_voxel_fauna::perception::Track>,
 }
 
 impl Weigher {
     /// Seat `seat`'s state as the pass finds it.
     pub(crate) fn of(f: &Ctx<'_>, seat: &Seat) -> Weigher {
         let needs = crate::needs::of(&seat.body, f.config, seat.fleeing);
-        let threats = f.view.threats(f.config, seat.id, f.tick, f.wrap, f.voxel_m).into_iter().map(|(_, x, z)| (x, z)).collect();
+        let threats = f.view.threats(f.config, seat.id, f.tick, f.wrap, f.voxel_m);
+        let sensed = f.view.sensed(f.config, seat.id, f.tick);
         let tired = if crate::jobs::sleep::wants(f, &seat.body) { 1.0 } else { 0.0 };
         let memory = f.knobs.orders.fled_memory_s * f64::from(cubarium_voxel_fauna::TICK_HZ);
         let fled = if memory > 0.0 {
@@ -77,34 +84,39 @@ impl Weigher {
         } else {
             Vec::new()
         };
-        Weigher { fear: needs.fear, hunger: needs.hunger, tired, threats, fled }
+        Weigher { fear: needs.fear, hunger: needs.hunger, tired, threats, fled, sensed }
     }
 
     /// Its burdens for work at `at` (metres), with threats counted within `radius_m` of it the
-    /// short way round the world `wrap`; `quarry` when the work's own target is a threat ([`quarry`]).
-    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, wrap: cubarium_voxel::WrapM, quarry: bool) -> Burdens {
+    /// short way round the world `wrap`; `hunt` when the work is a hunt weighed by its fight
+    /// ([`quarry`]): the fight's bodies leave the sensed threats, its danger joins.
+    pub(crate) fn at(&self, at: [f64; 3], radius_m: f64, wrap: cubarium_voxel::WrapM, hunt: Option<&crate::quarry::Hunt>) -> Burdens {
         let nearness = |x: f64, z: f64| {
             let (dx, dz) = crate::route::wrapped(at[0], at[2], x, z, wrap);
             (1.0 - dx.hypot(dz) / radius_m).clamp(0.0, 1.0)
         };
-        let near = if quarry {
-            1.0
-        } else if radius_m > 0.0 {
-            let sensed = self.threats.iter().map(|&(x, z)| nearness(x, z)).fold(0.0, f64::max);
+        let fight = |id: u64| hunt.is_some_and(|h| h.bodies.binary_search(&id).is_ok());
+        let near = if radius_m > 0.0 {
+            let sensed = self.threats.iter().filter(|t| !fight(t.0)).map(|&(_, x, z)| nearness(x, z)).fold(0.0, f64::max);
             // FLEE-SITE: a place it fled from, as near, faded by the memory's freshness.
             self.fled.iter().map(|&(x, z, fresh)| fresh * nearness(x, z)).fold(sensed, f64::max)
         } else {
             0.0
         };
-        Burdens { danger: self.fear.max(near), hunger: self.hunger, tired: self.tired }
+        let odds = hunt.map_or(0.0, |h| h.odds.danger);
+        Burdens { danger: self.fear.max(near).max(odds), hunger: self.hunger, tired: self.tired }
     }
 }
 
-/// **HUNT-DANGER**: whether order `kind` hunts a body that is a threat to `body` (its lineage
-/// hunts the colonist's: [`cubarium_voxel_fauna::perception::threat_to`]), whatever its state.
-pub(crate) fn quarry(f: &Ctx<'_>, body: &Animal, kind: &DesignationKind) -> bool {
-    let DesignationKind::Hunt { animal } = *kind else { return false };
-    f.view.body(animal).is_some_and(|t| cubarium_voxel_fauna::perception::threat_to(f.config, body, t))
+/// **HUNT-ODDS**: order `kind` for seat `seat`, with work at `at`, weighed by its fight when it
+/// is a hunt ([`crate::quarry::hunt`], from what `w`'s senses hold); `None` for other work.
+pub(crate) fn quarry(f: &Ctx<'_>, state: &crate::ColonyState, seat: &Seat, kind: &DesignationKind, w: &Weigher, at: [f64; 3]) -> Option<crate::quarry::Hunt> {
+    crate::quarry::hunt(f, state, seat, kind, &w.sensed, at)
+}
+
+/// [`quarry`] with `mates` in the party too (HUNT-PARTY: a mustering party's other seats).
+pub(crate) fn quarry_with(f: &Ctx<'_>, state: &crate::ColonyState, seat: &Seat, kind: &DesignationKind, w: &Weigher, at: [f64; 3], mates: &[crate::quarry::Hunter]) -> Option<crate::quarry::Hunt> {
+    crate::quarry::hunt_with(f, state, seat, kind, &w.sensed, at, mates)
 }
 
 /// **FLEE-SITE: a flight's end weighs the order again** (module note): for colonist `me`, whose
@@ -119,7 +131,9 @@ pub(crate) fn reweigh(f: &crate::boundary::Frozen<'_>, me: &Seat) -> Option<Refu
     let d = f.state.designations.get(me.job.designation?)?;
     let goal = crate::assign::designation_goal(f.cx, f.state, &d.kind)?;
     let orders = f.knobs.orders;
-    let mut b = Weigher::of(f.cx, me).at(goal.at, orders.danger_radius_m, f.wrap, quarry(f.cx, &me.body, &d.kind));
+    let w = Weigher::of(f.cx, me);
+    let hunt = quarry(f.cx, f.state, me, &d.kind, &w, goal.at);
+    let mut b = w.at(goal.at, orders.danger_radius_m, f.wrap, hunt.as_ref());
     // LANDING-PROVISIONS: hunger never refuses food work.
     if crate::assign::feeds(f.cx, f.state, f.routes, &d.kind, me) {
         b.hunger = 0.0;

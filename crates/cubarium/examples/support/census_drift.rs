@@ -120,8 +120,9 @@ impl Recorder {
             let departures: Vec<_> = Departure::ALL.into_iter().map(|c| (c, end.ledger.departed_founder(f, c) - opening.ledger.departed_founder(f, c))).collect();
             let deaths: u64 = departures.iter().filter(|(c, _)| c.is_death()).map(|(_, n)| n).sum();
             let removed = departures[Departure::Removed.index()].1;
+            let dispersed = departures[Departure::Dispersed.index()].1;
             let introduced = readout.introduced[i];
-            let residual = end.n[i] as i128 - opening.n[i] as i128 - births as i128 + deaths as i128 - introduced as i128 + removed as i128;
+            let residual = end.n[i] as i128 - opening.n[i] as i128 - births as i128 + deaths as i128 - introduced as i128 + removed as i128 + dispersed as i128;
             assert_eq!(residual, 0, "drift bookkeeping for {}", f.name());
             let assimilated = end.ledger.assimilated_by_founder[i] - opening.ledger.assimilated_by_founder[i];
             let upkeep = end.ledger.upkeep_by_founder[i] - opening.ledger.upkeep_by_founder[i];
@@ -135,7 +136,7 @@ impl Recorder {
                 "live_births":births - hatchings, "hatchings":hatchings,
                 "eggs_laid":end.ledger.eggs_laid_by_founder[i] - opening.ledger.eggs_laid_by_founder[i],
                 "independent":readout.independent[i], "adult":end.ledger.matured_by_founder[i] - opening.ledger.matured_by_founder[i],
-                "deaths":causes, "introduced":introduced, "removed":removed, "bookkeeping_residual":residual as i64,
+                "deaths":causes, "introduced":introduced, "removed":removed, "dispersed":dispersed, "bookkeeping_residual":residual as i64,
                 "assimilated":assimilated, "upkeep":upkeep, "motor":motor, "organic_given":readout.organic_given[i],
                 "rho":ratio(births as f64 - deaths as f64, body_hours), "rho_E":ratio(assimilated - upkeep - motor, body_hours),
                 "fullness_p10":quantile(&fullness, 0.1), "fullness_p50":quantile(&fullness, 0.5), "fullness_p90":quantile(&fullness, 0.9)})

@@ -588,6 +588,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
 // room `floor_bytes` wants), no pixel lends this frame, so which pixels lend never follows
 // the list's order (the threads' atomicAdd order: a still view would shimmer).
 fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
+    // Screen water has a one-entry placeholder and never borrows these colours.
+    if (arrayLength(&msFloorAt) < u32(size.x) * u32(size.y)) { return; }
     let px = u32(p.y) * u32(size.x) + u32(p.x);
     var wet = false;
     for (var i = 0; i < g.known; i++) {
