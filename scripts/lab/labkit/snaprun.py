@@ -4,6 +4,7 @@
     snaprun.py --repo R --commit SHA --slots DIR --slot-count N [--slot-wait-s S] [--seed TARGET ...]
                [--profile release] [--artifact NAME=REL ...] --out OUT -- cargo build ...
     snaprun.py [--repo R] --commit SHA --trees DIR [--source-tar TAR] ...   (per-commit trees)
+    snaprun.py --trees DIR --lease-tree SHA [--lease-tree SHA ...] -- COMMAND ...
 
 Builds never run in a live, shared checkout. With --slots (labd's local builds and tests) the
 build leases one of a fixed pool of persistent worktrees, <slots>/<k> (lease_slot), resets it to
@@ -20,9 +21,15 @@ once per tree under the tree's lock, into a temporary name renamed into place (s
 deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
 under /tmp (tmpfs).
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
+Jobs that read source trees after building must wrap their entire command with --lease-tree
+for each commit. Shared lease locks outlive builds; the job inherits them so killing just the
+wrapper cannot unprotect its surviving child. Process exit releases the locks automatically.
+The janitor takes an exclusive lease before pruning. Lease and build lock files stay in place
+to prevent waiters and new callers from locking different inodes.
 """
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -240,6 +247,18 @@ def tree_lock(trees, name, mode=fcntl.LOCK_EX):
         stream.close()
         return None
     return stream
+
+
+def run_with_tree_leases(trees, commits, command):
+    """Keep every named tree available until the job command exits (including its builds)."""
+    with ExitStack() as leases:
+        inherited = []
+        for commit in sorted(set(commits)):
+            if not commit or any(c not in "0123456789abcdefABCDEF" for c in commit):
+                raise ValueError("--lease-tree requires a hexadecimal commit")
+            stream = leases.enter_context(tree_lock(trees, commit[:16] + ".lease", fcntl.LOCK_SH))
+            inherited.append(stream.fileno())
+        return subprocess.call(command, pass_fds=tuple(inherited))
 
 
 def seed_candidates(args, tree):
@@ -633,7 +652,8 @@ def build_and_collect(args, command, tree, out, seeded, lease=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo")
-    parser.add_argument("--commit", required=True)
+    parser.add_argument("--commit")
+    parser.add_argument("--lease-tree", action="append", default=[])
     parser.add_argument("--trees")
     parser.add_argument("--slots")
     parser.add_argument("--slot-count", type=int, default=4)
@@ -643,10 +663,20 @@ def main():
     parser.add_argument("--source-tar")
     parser.add_argument("--target-dir")
     parser.add_argument("--artifact", action="append", default=[])
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--out")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.lease_tree:
+        if not args.trees or args.slots or not command:
+            parser.error("--lease-tree requires --trees and a command, without --slots")
+        trees = Path(args.trees).expanduser()
+        if on_tmpfs(trees):
+            parser.error(f"refusing tmpfs path {trees}")
+        trees.mkdir(parents=True, exist_ok=True)
+        return run_with_tree_leases(trees, args.lease_tree, command)
+    if not args.commit or not args.out:
+        parser.error("building requires --commit and --out")
     use_slots = bool(args.slots and args.repo and not args.source_tar)
     if not use_slots and not args.trees:
         parser.error("give --slots with --repo, or --trees")
@@ -666,10 +696,10 @@ def main():
     with tree_lock(trees, args.commit[:16]):
         snapshot(args, tree)
         seeded = seed(args, tree, log)
-    log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
-    log.flush()
-    os.utime(tree)
-    return build_and_collect(args, command, tree, out, seeded)
+        log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
+        log.flush()
+        os.utime(tree)
+        return build_and_collect(args, command, tree, out, seeded)
 
 
 if __name__ == "__main__":
