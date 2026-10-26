@@ -56,8 +56,9 @@ extends Control
 ## live world (`attach`) is drawn through the render core only (`WorldRenderer.set_core_only`;
 ## the fixed view stays for the LED cube, the panel and the CLI), strip and torus alike, and
 ## its first picture is the core's. The camera starts locked (`camera_locked`): orthographic,
-## from one of four cardinal sides at the fixed view's elevation, or straight down. Locked, Q/E
-## snap a quarter turn (eased), T looks straight down and back, pans and the wheel's zoom work
+## from a cardinal side at the fixed view's elevation (a torus has four; a ring its two long
+## sides, APP-LOCKED-ORTHO-2), or straight down. Locked, Q/E snap to the next side (eased), T
+## looks straight down and back, pans and the wheel's zoom work
 ## as in the free camera, and orbit drags do nothing; V frees the camera where it looks (the
 ## free camera's controls above) and locks it again. The keys are placeholders (Wrysk's).
 ##

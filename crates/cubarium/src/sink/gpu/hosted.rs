@@ -1646,6 +1646,7 @@ impl Shared {
         let framing = fresh.then(|| self.today_camera(st, today));
         let ground = self.pick.lock().ok().and_then(|p| p.clone());
         let elevation = today_elevation(&st.overview);
+        let params = st.sink.renderer.params();
         let fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(()) };
             let Some(fs) = c.free.as_mut() else { return Ok(()) };
@@ -1655,10 +1656,14 @@ impl Shared {
                     CoreCamera::framing([0.0; 3], 0.0, elevation, free_cam::FOV_Y_DEG, 100.0, fs.size)
                 }));
                 rig.set_perspective(fs.perspective);
+                rig.set_two_sided(!params.wrap_z);
                 // APP-LOCKED-ORTHO: framed afresh locked, it is today's side and elevation
-                // (yaw 0, the tilt of today's framing), so nothing moves.
+                // (yaw 0, the tilt of today's framing). APP-LOCKED-ORTHO-2: at the locked
+                // view's own default picture, at once (a ring's whole width, sitting on the
+                // picture's bottom edge; a torus well under one world).
                 if fs.locked {
                     rig.lock(elevation);
+                    rig.frame_locked(free_cam::LockedWorld::of(&params), fs.size);
                 }
                 fs.rig = Some(rig);
             }
@@ -1666,13 +1671,15 @@ impl Shared {
             fs.last = Some(now);
             let collide = fs.collide;
             let rig = fs.rig.as_mut().unwrap();
+            // APP-LOCKED-ORTHO-2: a ring's locked view has its two long sides only.
+            rig.set_two_sided(!params.wrap_z);
             match followed {
                 Some(Some(p)) => rig.look_at(p, wraps),
                 Some(None) => fs.follow = None,
                 None => {}
             }
             rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
-                fs.size, &st.sink.renderer.params());
+                fs.size, &params);
             *fs
         };
         let cam = fs.rig.unwrap().camera();

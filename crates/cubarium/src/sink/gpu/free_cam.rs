@@ -133,6 +133,89 @@ impl Locked {
         use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, PITCH_MIN};
         if self.top { PITCH_MAX } else { self.elevation_deg.clamp(PITCH_MIN, PITCH_MAX) }
     }
+
+    /// [`Self::nearest`] of the two long sides only (0 and 2), for a ring
+    /// ([`FreeRig::two_sided`]); a tie rounds away from yaw 0 (90 takes side 2, 270 side 0).
+    pub fn nearest_long(yaw_deg: f32, elevation_deg: f32) -> Locked {
+        let half = (yaw_deg / 180.0).round() as i32;
+        Locked { side: (half * 2).rem_euclid(4) as u8, top: false, elevation_deg }
+    }
+
+    /// **APP-LOCKED-ORTHO-2**: the tallest picture (orthographic height, voxels) this view may
+    /// frame of `world` on a `size` picture: never more than one world across (no lap repeated
+    /// side by side), and on a torus, or looking down, never more than one world up the
+    /// picture (the ground's run up the picture is the height over `sin(pitch)`). Looking
+    /// down at a ring that is the strip's depth: its top fills the picture.
+    pub fn zoom_max(self, world: LockedWorld, size: (u32, u32)) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{ZOOM_MAX, ZOOM_MIN};
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let (across, along) = if self.side % 2 == 0 { (world.width, world.depth) } else { (world.depth, world.width) };
+        let mut cap = across / aspect;
+        if world.torus || self.top {
+            cap = cap.min(along * self.pitch_deg().to_radians().sin().max(0.05));
+        }
+        cap.clamp(ZOOM_MIN, ZOOM_MAX)
+    }
+
+    /// The picture a view framed afresh opens at: on a ring its whole width (the fixed view's
+    /// scale: the strip's width is the picture's); on a torus [`LOCKED_TORUS_SHARE`] of
+    /// [`Self::zoom_max`], well under one world.
+    pub fn default_zoom(self, world: LockedWorld, size: (u32, u32)) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+        let cap = self.zoom_max(world, size);
+        if world.torus { (cap * LOCKED_TORUS_SHARE).max(ZOOM_MIN) } else { cap }
+    }
+}
+
+/// APP-LOCKED-ORTHO-2 (a study choice): the share of the most a locked torus view may frame
+/// ([`Locked::zoom_max`]) that it opens at, so the default view is well under one world wide
+/// and deep (a 512 torus at 1920x1080: about 213 voxels tall, 5 px a voxel).
+pub const LOCKED_TORUS_SHARE: f32 = 0.75;
+
+/// The world a locked view frames, voxels (APP-LOCKED-ORTHO-2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockedWorld {
+    pub width: f32,
+    pub height: f32,
+    pub depth: f32,
+    /// Wraps in z too; a ring's z has walls.
+    pub torus: bool,
+}
+
+impl LockedWorld {
+    pub fn of(p: &cubarium_gpu::voxel::VoxelParams) -> Self {
+        Self { width: p.width as f32, height: p.height as f32, depth: p.depth as f32, torus: p.wrap_z }
+    }
+}
+
+/// **APP-LOCKED-ORTHO-2**: hold an asked locked camera `cam` (looking as `l` says) inside what
+/// the locked view may frame of `world`: its picture no taller than [`Locked::zoom_max`];
+/// and on a ring, whose z has walls, the picture kept on the strip up and down the screen.
+/// While the strip's box (floor to the top of its air, near edge to far) is taller on the
+/// picture than the picture, the picture stays inside it; while it is shorter, the strip's
+/// near floor edge sits on the picture's bottom edge, so nothing under the world is framed.
+/// The focus moves across the view (along the picture's up), so nothing else shifts.
+pub fn clamp_locked(cam: &mut CoreCamera, l: Locked, world: LockedWorld, size: (u32, u32)) {
+    cam.zoom = cam.zoom.min(l.zoom_max(world, size));
+    if world.torus {
+        return;
+    }
+    let (_, _, up) = cubarium_gpu::wgpu_backend::render_core::camera::basis(l.yaw_deg(), l.pitch_deg());
+    // Only facing along the ring's depth (sides 0 and 2, or down): x wraps and has no edge.
+    if up[0].abs() > 1e-3 {
+        return;
+    }
+    let f = cam.focus;
+    let v = |y: f32, z: f32| (y - f[1]) * up[1] + (z - f[2]) * up[2];
+    let corners = [v(0.0, 0.0), v(0.0, world.depth), v(world.height, 0.0), v(world.height, world.depth)];
+    let lo = corners.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let half = cam.zoom * 0.5;
+    // How far up the picture to move everything drawn.
+    let shift = if hi - lo >= 2.0 * half { 0.0f32.max(half - hi).min(-half - lo) } else { -half - lo };
+    for i in 0..3 {
+        cam.focus[i] -= shift * up[i];
+    }
 }
 
 /// The camera the app steers (`target`) and the one drawn (`current`), easing toward it.
@@ -145,11 +228,43 @@ pub struct FreeRig {
     /// The locked view ([`Locked`]), or `None` for the free camera (orbit and tilt free, in
     /// perspective unless asked otherwise).
     pub lock: Option<Locked>,
+    /// APP-LOCKED-ORTHO-2: a ring's locked view has its two long sides only (0 and 2; looking
+    /// along a ring shows its end, a thin slice); a torus has all four
+    /// ([`Self::set_two_sided`]).
+    pub two_sided: bool,
+    /// The side's picture height while looking down, put back on the way back up.
+    side_zoom: Option<f32>,
 }
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S, lock: None }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None }
+    }
+
+    /// A ring's locked view turns between its two long sides only (`true`), a torus's
+    /// between all four. Locked on a short side when it becomes two-sided, it turns to the
+    /// nearer long one.
+    pub fn set_two_sided(&mut self, two: bool) {
+        if self.two_sided == two {
+            return;
+        }
+        self.two_sided = two;
+        let yaw = self.target.yaw_deg;
+        if two && let Some(l) = &mut self.lock && l.side % 2 == 1 {
+            l.side = Locked::nearest_long(yaw, l.elevation_deg).side;
+        }
+        self.aim_lock();
+    }
+
+    /// Frame a locked view afresh (APP-LOCKED-ORTHO-2): its default picture
+    /// ([`Locked::default_zoom`]), held to the world ([`clamp_locked`]), drawn at once.
+    pub fn frame_locked(&mut self, world: LockedWorld, size: (u32, u32)) {
+        if let Some(l) = self.lock {
+            self.target.zoom = l.default_zoom(world, size);
+            clamp_locked(&mut self.target, l, world, size);
+            self.current = self.target;
+            self.side_zoom = None;
+        }
     }
 
     /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range).
@@ -168,7 +283,9 @@ impl FreeRig {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
                 self.set_perspective(false);
-                self.lock = Some(Locked::nearest(self.target.yaw_deg, elevation_deg));
+                let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
+                self.lock = Some(near(self.target.yaw_deg, elevation_deg));
+                self.side_zoom = None;
             }
         }
         self.aim_lock();
@@ -178,23 +295,35 @@ impl FreeRig {
     /// `perspective` (the picture's height at the focus kept).
     pub fn unlock(&mut self, perspective: bool) {
         if self.lock.take().is_some() {
+            self.side_zoom = None;
             self.set_perspective(perspective);
         }
     }
 
     /// Locked: turn to the side `steps` quarter turns on (positive toward +x), easing the
-    /// short way. Free: nothing.
+    /// short way; [`Self::two_sided`], `steps` half turns (the other long side). Free: nothing.
     pub fn turn_side(&mut self, steps: i32) {
+        let per = if self.two_sided { 2 } else { 1 };
         if let Some(l) = &mut self.lock {
-            l.side = (i32::from(l.side) + steps).rem_euclid(4) as u8;
+            l.side = (i32::from(l.side) + steps * per).rem_euclid(4) as u8;
         }
         self.aim_lock();
     }
 
     /// Locked: look straight down (`true`) or from the side at the fixed view's elevation.
-    /// Free: nothing.
+    /// The side's picture height is kept while looking down and put back on the way up (the
+    /// view from above may be held smaller: [`Locked::zoom_max`]). Free: nothing.
     pub fn set_top(&mut self, top: bool) {
         if let Some(l) = &mut self.lock {
+            match (l.top, top) {
+                (false, true) => self.side_zoom = Some(self.target.zoom),
+                (true, false) => {
+                    if let Some(z) = self.side_zoom.take() {
+                        self.target.zoom = z;
+                    }
+                }
+                _ => {}
+            }
             l.top = top;
         }
         self.aim_lock();
@@ -258,11 +387,12 @@ impl FreeRig {
         self.advance_over_with_limit(dt, wraps.into(), collide, ground, None)
     }
 
-    /// App framing with the configured torus zoom ceiling. Pitch and zoom both ease
-    /// toward the limited goal; a pitch input never clamps the drawn zoom at once.
+    /// App framing with the configured torus zoom ceiling, and a locked view held to the
+    /// world ([`clamp_locked`], APP-LOCKED-ORTHO-2). Pitch and zoom both ease toward the
+    /// limited goal; a pitch input never clamps the drawn zoom at once.
     pub fn advance_over_torus(&mut self, dt: f32, wraps: Wraps, collide: Collide,
         ground: impl Fn(i32, i32) -> Option<f32>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
-        self.advance_over_with_limit(dt, wraps, collide, ground, p.wrap_z.then_some((size, p)))
+        self.advance_over_with_limit(dt, wraps, collide, ground, Some((size, p)))
     }
 
     fn advance_over_with_limit(&mut self, dt: f32, wraps: Wraps, collide: Collide,
@@ -272,9 +402,16 @@ impl FreeRig {
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
         if let Some((size, p)) = limit {
-            goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
-                p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
-            self.target.zoom = goal.zoom;
+            if p.wrap_z {
+                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                    p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
+                self.target.zoom = goal.zoom;
+            }
+            if let Some(l) = self.lock {
+                clamp_locked(&mut goal, l, LockedWorld::of(p), size);
+                self.target.zoom = goal.zoom;
+                self.target.focus = goal.focus;
+            }
         }
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
@@ -291,7 +428,7 @@ impl FreeRig {
         }
         c.projection = t.projection;
         c.slice = t.slice;
-        if let Some((size, p)) = limit {
+        if let Some((size, p)) = limit.filter(|(_, p)| p.wrap_z) {
             let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
                 p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
                 p.torus_zoom_haze_fraction);
@@ -1574,6 +1711,162 @@ mod tests {
         r.zoom_by(0.5);
         assert!((r.target.zoom - z * 0.5).abs() < 1e-3, "the wheel's zoom works locked");
     }
+
+    // --- APP-LOCKED-ORTHO-2: framing, the zoom-out cap, a ring's two sides ---------------
+
+    /// Params of a `width x height x depth` world, a torus when `torus`.
+    fn world_params(width: u32, height: u32, depth: u32, torus: bool) -> cubarium_gpu::voxel::VoxelParams {
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width, height, depth,
+            raster_w: width as u16, raster_h: (height + depth) as u16, base: (height + depth) as i32, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = torus;
+        p
+    }
+
+    /// A locked rig framed afresh on `p` at `size` as the app frames one.
+    fn framed(p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32), focus: [f32; 3]) -> FreeRig {
+        let mut r = FreeRig::new(CoreCamera::orthographic(focus, 0.0, 33.7, 400.0));
+        r.set_two_sided(!p.wrap_z);
+        r.lock(33.7);
+        r.frame_locked(LockedWorld::of(p), size);
+        r
+    }
+
+    fn step(r: &mut FreeRig, p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32), frames: usize) {
+        let wraps = Wraps::of(p.width, p.depth, p.wrap_z);
+        for _ in 0..frames {
+            r.advance_over_torus(1.0 / 60.0, wraps, Collide::Off, |_, _| None, size, p);
+        }
+    }
+
+    /// The picture rows (y down) of the strip's box corners, drawn by the asked camera.
+    fn box_rows(r: &FreeRig, p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32)) -> (f32, f32) {
+        let view = r.target.view(size);
+        let x = r.target.focus[0];
+        let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+        for y in [0.0, p.height as f32] {
+            for z in [0.0, p.depth as f32] {
+                let s = view.project([x, y, z], size).expect("in front");
+                top = top.min(s[1]);
+                bottom = bottom.max(s[1]);
+            }
+        }
+        (top, bottom)
+    }
+
+    #[test]
+    fn a_ring_turns_between_its_two_long_sides_and_a_torus_between_four() {
+        let size = (1920, 1080);
+        let ring = world_params(640, 128, 96, false);
+        let mut r = framed(&ring, size, [320.0, 50.0, 48.0]);
+        let mut seen = vec![r.lock.unwrap().side];
+        for steps in [1, 1, -1, 3] {
+            r.turn_side(steps);
+            seen.push(r.lock.unwrap().side);
+        }
+        assert_eq!(seen, vec![0, 2, 0, 2, 0], "Q/E flip between the long sides");
+        // Re-locked from a free camera looking along the ring, it takes a long side.
+        for (yaw, side) in [(80.0, 0), (100.0, 2), (260.0, 2), (280.0, 0)] {
+            r.unlock(true);
+            r.orbit(yaw - r.target.yaw_deg, 0.0);
+            r.lock(33.7);
+            assert_eq!(r.lock.unwrap().side, side, "re-locked from yaw {yaw}");
+        }
+        // A view locked on a short side that comes onto a ring turns to a long one.
+        let mut four = framed(&world_params(512, 128, 512, true), size, [256.0, 50.0, 256.0]);
+        four.turn_side(1);
+        assert_eq!(four.lock.unwrap().side, 1, "a torus has all four sides");
+        four.set_two_sided(true);
+        assert_eq!(four.lock.unwrap().side % 2, 0);
+        assert_eq!(four.target.yaw_deg, four.lock.unwrap().yaw_deg());
+    }
+
+    #[test]
+    fn a_locked_torus_opens_and_stays_under_one_world() {
+        for size in [(1920, 1080), (3840, 2160), (1080, 1920)] {
+            let aspect = size.0 as f32 / size.1 as f32;
+            let p = world_params(512, 128, 512, true);
+            let mut r = framed(&p, size, [256.0, 60.0, 256.0]);
+            for side in 0..4 {
+                for top in [false, true] {
+                    r.set_top(top);
+                    step(&mut r, &p, size, 120);
+                    let (h, s) = (r.target.zoom, r.target.pitch_deg.to_radians().sin());
+                    let open = h * aspect < 512.0 * 0.9 && h / s < 512.0 * 0.9;
+                    if side == 0 && !top {
+                        assert!(open, "{size:?}: opens well under one world: {h} tall at pitch {}", r.target.pitch_deg);
+                    }
+                    // Zoomed far out: held at most one world across and up the picture.
+                    r.zoom_by(50.0);
+                    step(&mut r, &p, size, 240);
+                    let h = r.current.zoom;
+                    assert!(h * aspect <= 512.0 + 0.5 && h / s <= 512.0 + 0.5,
+                        "{size:?} side {side} top {top}: {h} tall frames more than a world");
+                    assert!(h * aspect > 400.0 || h / s > 400.0, "{size:?}: the cap is not far under a world ({h})");
+                    r.zoom_by(0.2);
+                    step(&mut r, &p, size, 240);
+                }
+                r.turn_side(1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_ring_side_shows_its_whole_width_sitting_on_the_bottom_edge() {
+        let size = (1920, 1080);
+        let p = world_params(640, 128, 96, false);
+        for side in [0, 2] {
+            let mut r = framed(&p, size, [320.0, 57.0, 58.0]);
+            r.turn_side(side / 2);
+            step(&mut r, &p, size, 240);
+            assert!((r.target.zoom * 16.0 / 9.0 - 640.0).abs() < 0.5, "side {side}: the ring's width is the picture's");
+            let (top, bottom) = box_rows(&r, &p, size);
+            assert!((bottom - 1080.0).abs() < 0.5, "side {side}: the strip's floor sits on the bottom edge ({bottom})");
+            assert!(top > 0.0, "side {side}: the whole strip is in the picture ({top})");
+            // Panning down or up does not move it off the bottom edge while it is shorter than
+            // the picture.
+            for forward in [-0.5, 0.5] {
+                r.pan_views(0.0, forward);
+                step(&mut r, &p, size, 240);
+                let (_, bottom) = box_rows(&r, &p, size);
+                assert!((bottom - 1080.0).abs() < 0.5, "side {side}: panned {forward}: floor at {bottom}");
+            }
+            // Zoomed in, the picture pans within the strip, never past its floor or top.
+            r.zoom_by(0.25);
+            for forward in [-2.0, 2.0] {
+                r.pan_views(0.0, forward);
+                step(&mut r, &p, size, 240);
+                let (top, bottom) = box_rows(&r, &p, size);
+                assert!(bottom >= 1080.0 - 0.5 && top <= 0.5, "side {side}: zoomed in, the strip covers the picture ({top}, {bottom})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_ring_from_above_fills_the_picture_and_comes_back_to_its_side_framing() {
+        let size = (1920, 1080);
+        let p = world_params(640, 128, 96, false);
+        let mut r = framed(&p, size, [320.0, 57.0, 58.0]);
+        step(&mut r, &p, size, 240);
+        let side = r.target;
+        r.set_top(true);
+        step(&mut r, &p, size, 300);
+        assert!(r.current.zoom <= 96.0 + 0.01, "from above the strip's depth is the picture's height or less");
+        let (top, bottom) = box_rows(&r, &p, size);
+        assert!(top <= 0.5 && bottom >= 1080.0 - 0.5, "the strip's top covers the picture ({top}, {bottom})");
+        r.pan_views(0.0, 3.0);
+        step(&mut r, &p, size, 240);
+        let (top, bottom) = box_rows(&r, &p, size);
+        assert!(top <= 0.5 && bottom >= 1080.0 - 0.5, "a pan keeps it covered ({top}, {bottom})");
+        r.set_top(false);
+        step(&mut r, &p, size, 300);
+        assert!((r.target.zoom - side.zoom).abs() < 1e-3, "back from above, the side's picture height");
+        let (_, bottom) = box_rows(&r, &p, size);
+        assert!((bottom - 1080.0).abs() < 0.5, "and its floor on the bottom edge ({bottom})");
+    }
 }
 
 /// APP-LOCKED-ORTHO, the independent pass: the locked view checked against Wrysk's decision
@@ -1581,6 +1874,11 @@ mod tests {
 /// pan and zoom keep the orientation; V frees and re-locks to the nearest side), with the
 /// picture itself ([`CoreCamera::view`]'s projection) as the oracle where one is needed. The
 /// elevation and ease rate are explicit inputs; nothing tuned is pinned.
+///
+/// APP-LOCKED-ORTHO-2: four sides are a torus's (the rig's `two_sided` off, as the app sets it
+/// for a torus); a ring's view turns between its two long sides only, checked in
+/// `tests::a_ring_turns_between_its_two_long_sides_and_a_torus_between_four`. `RING` below is
+/// only the wide lap the ease keeps its focus on; the sides do not depend on it.
 #[cfg(test)]
 mod locked_indep {
     use super::*;
@@ -1595,6 +1893,7 @@ mod locked_indep {
 
     fn locked(side: i32) -> FreeRig {
         let mut r = free_rig();
+        r.set_two_sided(false); // a torus: four sides
         r.lock(ELEV);
         r.turn_side(side);
         settle(&mut r);

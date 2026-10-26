@@ -4,17 +4,20 @@ extends SceneTree
 ##
 ##   CUBARIUM_GODOT_GPU=1 scripts/hidden.sh scripts/run-game.sh --resolution 1920x1080 \
 ##       --script res://tests/locked_ortho_shots.gd -- --out DIR --saves DIR --cfg FILE \
-##       [--found-torus NAME | --load NAME] [--mp4] [--timing S]
+##       [--found-torus NAME | --load NAME] [--ring] [--mp4] [--timing S] [--fixed-ref]
 ##
 ## Opens the world (Continue the saves' latest; `--load` a slot; `--found-torus` founds a
 ## w512 torus from the picker and saves it as NAME), times its first render-core frame, then
-## takes stills of the five locked orientations (sides 0–3 by E, top by T), one after a pan
+## takes stills of the locked orientations (a torus's sides 0–3 by E; with `--ring`, a ring's
+## two long sides 0 and 2, APP-LOCKED-ORTHO-2; top by T), one after a pan
 ## (D held) and one after a wheel zoom, then V (free) and a pan. Each step checks the camera
 ## asked moved as asked and the picture changed (the FREE-STUCK bug: a free camera that never
 ## moved). `--mp4` keeps every frame of one E snap in memory, written as DIR/snap/*.png for
 ## ffmpeg. `--timing S` instead sits locked for S seconds with a snap every few seconds (the
 ## frame log, `CUBARIUM_FRAME_LOG`, is the measurement). Log: DIR/shots.log; exit 0 only if
 ## every check passed. The stills are evidence for Wrysk, never a look decision.
+## `--fixed-ref` ends with the old fixed view of the same world as it opens (reference only:
+## the renderer's core-only switch turned off, the fixed view's own framing), DIR/fixed-reference.png.
 
 var out := ""
 var saves := ""
@@ -23,6 +26,8 @@ var found := ""
 var load_name := ""
 var mp4 := false
 var timing_s := 0.0
+var ring := false
+var fixed_ref := false
 var main
 var view
 var failures := 0
@@ -53,6 +58,8 @@ func _initialize() -> void:
 			"--load": load_name = next
 			"--mp4": mp4 = true
 			"--timing": timing_s = float(next)
+			"--ring": ring = true
+			"--fixed-ref": fixed_ref = true
 	DirAccess.make_dir_recursive_absolute(out)
 	Engine.max_fps = 60
 	run.call_deferred()
@@ -170,6 +177,8 @@ func run() -> void:
 			await timing()
 		else:
 			await shots()
+			if fixed_ref:
+				await fixed_reference()
 	if found != "":
 		check(main.save_slot(found) == "", "saving the torus as %s" % found)
 		check(await until(func(): return main.pending_save.is_empty(), 300.0), "saved")
@@ -187,8 +196,9 @@ func shots() -> void:
 		"locked, side 0, orthographic (%s)" % c)
 	await still("locked-side0")
 	var h := picture_hash()
-	for side in [1, 2, 3]:
-		if mp4 and side == 1:
+	var sides: Array = [2] if ring else [1, 2, 3]
+	for side in sides:
+		if mp4 and side == sides[0]:
 			await record_snap()
 		else:
 			await tap(KEY_E)
@@ -202,7 +212,7 @@ func shots() -> void:
 		await still("locked-side%d" % side)
 	await tap(KEY_E)
 	await settle()
-	check(int(cam().get("side", -1)) == 0, "E from side 3 comes back to side 0")
+	check(int(cam().get("side", -1)) == 0, "E from side %d comes back to side 0" % sides[-1])
 	await tap(KEY_T)
 	await settle()
 	c = cam()
@@ -266,7 +276,7 @@ func shots() -> void:
 	check(bool(c.get("locked", false)) and int(c.get("yaw", -1)) % 90 == 0, "V locks it again on a side (%s)" % c)
 
 
-## Every frame of one E snap (side 0 -> 1), kept in memory then written for the MP4.
+## Every frame of one E snap (side 0 -> the next), kept in memory then written for the MP4.
 func record_snap() -> void:
 	var images: Array[Image] = []
 	var shown: int = view.frames_shown
@@ -299,3 +309,21 @@ func timing() -> void:
 		if n % 2 == 0:
 			await tap(KEY_E)
 	state("TIMING end")
+
+
+## The old fixed view of the same world, as it opens (APP-LOCKED-ORTHO-2's reference): the
+## renderer's core-only switch off, the free camera off, today's framing.
+func fixed_reference() -> void:
+	view.renderer.set_core_only(false)
+	view.set_free_camera(false)
+	view.reset_framing()
+	# The world runs while the fixed view warms (a paused world may hand over no new frame).
+	main.session.resume()
+	var shown: int = view.frames_shown
+	var got: bool = await until(func(): return not view.frame_free and view.frames_shown > shown + 30, 180.0)
+	main.session.pause()
+	check(got, "the fixed view drew the reference")
+	await settle()
+	state("FIXED")
+	if got:
+		await still("fixed-reference")
