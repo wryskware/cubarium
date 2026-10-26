@@ -132,6 +132,7 @@ static func diff(prev: Dictionary, curr: Dictionary, cancelled := {}) -> Array:
 		elif str(p.get("status", "")) != "done":
 			out.append(_entry("done", p))
 	_stations(prev, curr, out)
+	_reliefs(prev, curr, out)
 	for e in out:
 		if e["colonist"] >= 0 and where.has(e["colonist"]) and e["key"] in ["taken", INTERRUPTED, REFUSED]:
 			e["colonist_at"] = where[e["colonist"]]
@@ -293,6 +294,25 @@ static func _party(s: Dictionary, post: Dictionary, had: Dictionary, out: Array)
 		var e := _station_entry("party_" + str(p.get("end", "")), s, int(members[0]) if members.size() > 0 else -1, "")
 		e["count"] = int(p.get("seats", 0))
 		out.append(e)
+
+
+## LATRINE: each colonist in both replies that went since `prev` (its `relieved` newer), in id
+## order: where it went (`relieved_latrine`, `relieved_away`, `relieved_here`,
+## `relieved_accident`). A colonist new in `curr` is its own baseline and says nothing.
+static func _reliefs(prev: Dictionary, curr: Dictionary, out: Array) -> void:
+	var before := _by_id(prev.get("colonists", []))
+	var now := _by_id(curr.get("colonists", []))
+	var ids := now.keys()
+	ids.sort()
+	for id in ids:
+		var r = now[id].get("relieved")
+		if not (r is Dictionary) or not before.has(id):
+			continue
+		var p = before[id].get("relieved")
+		if p is Dictionary and int(p.get("tick", -1)) == int(r.get("tick", -2)):
+			continue
+		out.append({"key": "relieved_" + str(r.get("how", "")), "reason": "", "kind": "", "designation": -1,
+			"colonist": int(id), "count": 0, "place": now[id].get("at"), "eta_s": 0.0})
 
 
 static func _station_entry(key: String, s: Dictionary, colonist: int, reason: String) -> Dictionary:

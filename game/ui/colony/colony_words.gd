@@ -48,6 +48,11 @@ const LINES := {
 	"party_set_off": "The {kind}'s hunt party of {count} set off together.",
 	"party_gave_up": "Too few came to the {kind}'s hunt party. {who} let that hunt go.",
 	"party_broke": "The {kind}'s hunt party broke up.",
+	# LATRINE: where a colonist went to relieve themselves (the sim's relief kinds).
+	"relieved_latrine": "{who} used the latrine.",
+	"relieved_away": "{who} went off away from camp to relieve themselves.",
+	"relieved_here": "{who} had nowhere to go and relieved themselves where they stood.",
+	"relieved_accident": "{who} couldn't hold it and went where they stood.",
 }
 
 ## Reasons by event, by the sim's names (colony crate: Blocked, Interrupt, Refuse, Undelivered).
@@ -72,6 +77,7 @@ const REASONS := {
 		"fled": "ran from danger",
 		"ate": "went to eat",
 		"slept": "went to sleep",
+		"relieved": "went to relieve themselves",
 	},
 	"refused": {
 		"danger": "it's too dangerous for them",
@@ -108,6 +114,7 @@ const REASONS := {
 ## How a line names a station's kind (STATIONS-A); other kinds read as they are.
 const KINDS := {
 	"hunters_rack": "hunter's rack",
+	"latrine": "latrine",
 }
 
 ## Short hints at the cursor.
@@ -175,6 +182,7 @@ const HUD := {
 	"dev_spawn": "Spawn 6 colonists here",
 	"dev_instant": "Instant delivery",
 	"rack": "Hunter's rack",
+	"latrine": "Latrine",
 }
 
 
