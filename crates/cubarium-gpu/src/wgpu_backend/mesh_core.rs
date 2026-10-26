@@ -1028,7 +1028,7 @@ pub(crate) fn glyph_raster_source(core: &str) -> String {
 
 /// The terrain's raster source: [`RASTER`] up to the stamped cells' fragment, after the
 /// `WRAP_Z` override it reads (`world.wgsl` declares it in the stamped cells' module).
-fn terrain_raster_source() -> String {
+pub(crate) fn terrain_raster_source() -> String {
     format!("override WRAP_Z: bool = false;\n{}", RASTER.split(GLYPH_PASS).next().unwrap())
 }
 

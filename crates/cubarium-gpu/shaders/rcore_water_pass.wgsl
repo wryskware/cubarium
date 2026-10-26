@@ -417,9 +417,7 @@ fn mwMirror(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<
     if (pr.kind == KIND_SKY) {
         m.rgb = rcSkyDir(r);
         if (mwc.k.y > 0.5) { m.rgb = mwMirrorSky(RC_MIRROR_END.xyz, m.rgb); }
-        return m;
-    }
-    if (all(key == keys.xy)) {
+    } else if (all(key == keys.xy)) {
         m.rgb = c0;
     } else if (all(key == keys.zw)) {
         m.rgb = c1;
@@ -798,15 +796,21 @@ fn mwRecNormal(rec: vec4<u32>) -> vec3<i32> {
 // read from their slots), the others' slots with their own Fresnel and depth, or (WATER-FAR)
 // worked here (`own` bit g: `tr2`, `tr3`).
 fn mwTermsOf(g: i32, tr0: RcTerms, tr1: RcTerms, tr2: RcTerms, tr3: RcTerms, own: u32, tSlots: u32, li: u32) -> RcTerms {
-    if (g == 0) { return tr0; }
-    if (g == 1) { return tr1; }
-    if ((own & (1u << u32(g))) != 0u) {
-        if (g == 2) { return tr2; }
-        return tr3;
+    // One `return` (CORE-3070: see rcProbeFrom).
+    var tr: RcTerms;
+    if (g == 0) {
+        tr = tr0;
+    } else if (g == 1) {
+        tr = tr1;
+    } else if ((own & (1u << u32(g))) != 0u && g == 2) {
+        tr = tr2;
+    } else if ((own & (1u << u32(g))) != 0u) {
+        tr = tr3;
+    } else {
+        tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
+        tr.f = wgTF[li][g];
+        tr.mdepth = wgTD[li][g];
     }
-    var tr = wgTerms[(tSlots >> (8u * u32(g))) & 0xFFu];
-    tr.f = wgTF[li][g];
-    tr.mdepth = wgTD[li][g];
     return tr;
 }
 

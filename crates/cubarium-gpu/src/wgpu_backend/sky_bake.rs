@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::Gpu;
 
-const SOURCE: &str = include_str!("../../shaders/sky_bake.wgsl");
+pub(crate) const SOURCE: &str = include_str!("../../shaders/sky_bake.wgsl");
 
 /// `[light] sky_bake_cell_steps` by default: the kernel loop steps one dispatch may take at
 /// most ([`plan_dispatches`]). Sized for a few milliseconds a dispatch on a mid-range GPU: a

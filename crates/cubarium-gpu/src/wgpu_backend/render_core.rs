@@ -661,10 +661,10 @@ pub fn source() -> Result<String> {
         sky::SKY
     ))
 }
-const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
-const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
+pub(crate) const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
+pub(crate) const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
 
-fn strip_imports(s: &str) -> String {
+pub(crate) fn strip_imports(s: &str) -> String {
     s.lines()
         .filter(|l| !l.trim().starts_with("// #import"))
         .collect::<Vec<_>>()

@@ -85,12 +85,15 @@ fn msCell(c: vec3<i32>) -> u32 {
 
 // A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).
 fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
-    if (h.kind == KIND_TERRAIN) { return rcSolidFace(h.c, h.n, v, f, d); }
     var s: Shade;
-    s.bands = 0u;
-    var rgb = vec3(0.0);
-    rcGlyphFace(h.c, h.n, v, f, &rgb);
-    s.rgb = rgb;
+    if (h.kind == KIND_TERRAIN) {
+        s = rcSolidFace(h.c, h.n, v, f, d);
+    } else {
+        s.bands = 0u;
+        var rgb = vec3(0.0);
+        rcGlyphFace(h.c, h.n, v, f, &rgb);
+        s.rgb = rgb;
+    }
     return s;
 }
 

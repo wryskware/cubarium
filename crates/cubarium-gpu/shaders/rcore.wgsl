@@ -592,12 +592,10 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
     }
     let zq = rcHazeZ(f, n);
+    // One `return` (CORE-3070: see rcProbeFrom).
     if (EDGE_MODE == 0u || n.y < 0) {
         s.rgb = hazed(own, rcHaze(zq));
-        return s;
-    }
-
-    if (side) {
+    } else if (side) {
         var wSide = 0.0;
         if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
         if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
@@ -609,40 +607,37 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
             let slope = mix(lit, own, u.shadeB.z * t);
             s.bands |= 4u;
             s.rgb = hazed(mix(slope, slope * u.shadeB.x, wSide), rcHaze(zq + f32(n.z) * t));
-            return s;
-        }
-        if (f.dv == 0 && openUp) {
+        } else if (f.dv == 0 && openUp) {
             let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
             let rim = mix(own, lit, u.shadeA.w);
             s.bands |= 1u;
             s.rgb = hazed(mix(rim, lit, wSide), rcHaze(zq));   // the rim, then the chamfer
-            return s;
+        } else {
+            s.rgb = hazed(mix(own, own * u.shadeB.x, wSide), rcHaze(zq));
         }
-        s.rgb = hazed(mix(own, own * u.shadeB.x, wSide), rcHaze(zq));
-        return s;
+    } else {
+        // A top face.
+        let dark = select(body, own / u.shadeA.x, LIT);
+        var kc = 0.0;
+        var kd = 0.0;
+        for (var e = 0; e < 4; e++) {
+            var t = vec3(0, 0, 0);
+            var inBand = false;
+            if (e == 0) { t = -f.U; inBand = f.du == 0; }
+            else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
+            else if (e == 2) { t = f.V; inBand = f.dv == 0; }
+            else { t = -f.V; inBand = f.dv == S - 1; }
+            if (!inBand) { continue; }
+            let nb = c + t;
+            if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }   // the ground goes on level
+            if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
+            if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
+        }
+        if (kc > 0.0) { s.bands |= 8u; }
+        if (kd > 0.0) { s.bands |= 16u; }
+        let plane = mix(own, mix(own, dark, u.shadeA.z), kc);
+        s.rgb = hazed(mix(plane, mix(plane, dark, u.shadeB.y), kd), rcHaze(zq));
     }
-
-    // A top face.
-    let dark = select(body, own / u.shadeA.x, LIT);
-    var kc = 0.0;
-    var kd = 0.0;
-    for (var e = 0; e < 4; e++) {
-        var t = vec3(0, 0, 0);
-        var inBand = false;
-        if (e == 0) { t = -f.U; inBand = f.du == 0; }
-        else if (e == 1) { t = f.U; inBand = f.du == S - 1; }
-        else if (e == 2) { t = f.V; inBand = f.dv == 0; }
-        else { t = -f.V; inBand = f.dv == S - 1; }
-        if (!inBand) { continue; }
-        let nb = c + t;
-        if (rcSolid(nb) && !rcSolid(nb + up)) { continue; }   // the ground goes on level
-        if (RISE > 2) { kc = max(kc, rcHiddenW(t, d)); }
-        if (!rcSolid(nb) && !rcSolid(nb - up)) { kd = max(kd, rcEdgeW(t, d)); }
-    }
-    if (kc > 0.0) { s.bands |= 8u; }
-    if (kd > 0.0) { s.bands |= 16u; }
-    let plane = mix(own, mix(own, dark, u.shadeA.z), kc);
-    s.rgb = hazed(mix(plane, mix(plane, dark, u.shadeB.y), kd), rcHaze(zq));
     return s;
 }
 
