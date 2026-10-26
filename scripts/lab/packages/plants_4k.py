@@ -70,7 +70,7 @@ def worker_build(arm, out, tip, source):
         path = tree / 'crates/cubarium/src/sink/gpu' / name
         text = path.read_text()
         assert clock in text, path
-        path.write_text(text.replace(clock, 'core.set_presentation_seconds(Some(0.0));'))
+        path.write_text(text.replace(clock, 'let _ = now; core.set_presentation_seconds(Some(0.0));'))
     # Load the exact saved tick in the app as well as in the headless probe.
     path = tree / 'game/main.gd'
     path.write_text(path.read_text().replace('session.resume()', 'session.pause()')
