@@ -53,7 +53,12 @@ const FINE_DEFAULT := true
 const THUMB := Vector2i(320, 160)
 ## UI-LOAD: how long the loading screen waits, after the world is installed, for its first
 ## frame before it gives up and shows whatever the view has (a renderer that draws nothing).
-const LOADING_DRAW_WAIT_S := 60.0
+## A cold render core warms up in 45–75 s on a new build or world shape (render thread,
+## 10-25), so the cap sits well past that.
+const LOADING_DRAW_WAIT_S := 180.0
+## UI-LOAD: past this wait for the first frame, the screen adds that the view is still being
+## prepared, so a cold warm-up doesn't look stuck.
+const LOADING_NOTE_S := 20.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
@@ -996,6 +1001,9 @@ func _follow_loading() -> void:
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
 	if _loading_drawn() or waited >= LOADING_DRAW_WAIT_S:
 		_close_loading(false)
+	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false):
+		_loading["noted"] = true
+		loading.open(loading.said() + "\nPreparing the view for the first time on this build can take a minute.", false)
 
 
 ## Clear the loading screen. `failed`: the load didn't happen; the screen it was asked from
