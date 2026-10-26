@@ -286,15 +286,18 @@ fn store_for(f: &Frozen<'_>, me: &Seat, load: &Stock) -> Option<u64> {
 }
 
 /// Whether its body needs it elsewhere: food, or its hour to sleep with a shelter to go to.
-fn needs_break(f: &Frozen<'_>, body: &Animal) -> bool {
-    break_for(f, body).is_some()
+fn needs_break(f: &Frozen<'_>, me: &Seat, body: &Animal) -> bool {
+    break_for(f, me, body).is_some()
 }
 
 /// ORDERS-SIM-A: what its body needs it for, when anything: food first (ate), then its hour to
-/// sleep with a shelter to go to (slept).
-fn break_for(f: &Frozen<'_>, body: &Animal) -> Option<crate::designate::Interrupt> {
+/// sleep with a shelter to go to (slept). LATRINE: a body due to go (relieved) is read off its
+/// urge (between loads; an urgent one drops the job anyway, `crate::jobs::relieve::interrupts`).
+fn break_for(f: &Frozen<'_>, me: &Seat, body: &Animal) -> Option<crate::designate::Interrupt> {
     if crate::jobs::eat::hungry(body) {
         Some(crate::designate::Interrupt::Ate)
+    } else if crate::jobs::relieve::due(&me.urge) {
+        Some(crate::designate::Interrupt::Relieved)
     } else if crate::jobs::sleep::wants(f, body) && crate::jobs::sleep::shelters(f.state).next().is_some() {
         Some(crate::designate::Interrupt::Slept)
     } else {
@@ -428,13 +431,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         }
         Phase::Deliver => {
             let Some(load) = me.carry.load.as_ref() else {
-                if designated && !needs_break(f, body) {
+                if designated && !needs_break(f, me, body) {
                     let mut next = job.at(Phase::Travel, f.tick);
                     next.target = None;
                     out.push(Out::Job(next));
                 } else {
                     // ORDERS-SIM-A: an order let go for the body's needs is interrupted.
-                    if designated && let Some(cause) = break_for(f, body) {
+                    if designated && let Some(cause) = break_for(f, me, body) {
                         out.push(Out::Interrupted(cause));
                     }
                     out.push(Out::Done);
@@ -498,7 +501,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 return;
             };
             out.push(Out::Consume(op));
-            let more = designated && !needs_break(f, body);
+            let more = designated && !needs_break(f, me, body);
             match (job.count, r.outcome) {
                 (AWAIT_TAKE, _) => {
                     // Taken (all, part or none): on while its hands have room and a source is
@@ -521,7 +524,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         out.push(Out::Job(next));
                     } else {
                         // ORDERS-SIM-A: an order let go for the body's needs is interrupted.
-                        if designated && me.carry.load.is_none() && let Some(cause) = break_for(f, body) {
+                        if designated && me.carry.load.is_none() && let Some(cause) = break_for(f, me, body) {
                             out.push(Out::Interrupted(cause));
                         }
                         out.push(Out::Done);

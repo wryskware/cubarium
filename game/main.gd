@@ -38,6 +38,7 @@ const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
 const Dialog := preload("res://ui/dialog.tscn")
+const SummonPage := preload("res://ui/summon_page.tscn")
 const Notices := preload("res://ui/notices.tscn")
 const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
@@ -79,6 +80,8 @@ var species := {}  # lineage code name -> label
 
 var ui: Control
 var menu
+## SUMMON-AGES: the summon page (the party's ages), in place of the menu while it is up.
+var summon_page
 var slots
 var picker
 var map_editor
@@ -118,6 +121,8 @@ var _colony_check := COLONY_CHECK_S
 ## SUMMON-READY: the readiness read and the summon edit in flight (tickets; -1 none).
 var _ready_ticket := -1
 var _summon_ticket := -1
+## SUMMON-AGES: the last summon edit sent ({} none yet), for the tests.
+var summon_sent := {}
 var _free_before := false
 
 ## The player paused the world (Select or P) outside any menu.
@@ -259,6 +264,12 @@ func _build_ui() -> void:
 	menu.chosen.connect(_on_menu)
 	ui.add_child(menu)
 
+	summon_page = SummonPage.instantiate()
+	summon_page.shell = self
+	summon_page.summon.connect(summon_colonists)
+	summon_page.back.connect(close_summon_page)
+	ui.add_child(summon_page)
+
 	slots = SaveSlots.instantiate()
 	slots.shell = self
 	slots.back.connect(func(): close_screen(slots))
@@ -347,7 +358,7 @@ func busy() -> String:
 
 ## Whether anything covers the world: the menu, a screen, a dialog or the loading screen.
 func overlay_open() -> bool:
-	return menu.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
+	return menu.visible or summon_page.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
 		or loading.visible
 
 
@@ -433,7 +444,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		if metrics.visible:
 			close_metrics()
-		elif has_world() and not dialog.is_open() and not slots.visible and not picker.visible and not tabbed.visible:
+		elif has_world() and not dialog.is_open() and not summon_page.visible and not slots.visible and not picker.visible and not tabbed.visible:
 			open_metrics()
 	elif event.is_action_pressed("shell_guide") and not _typing():
 		if guide.visible:
@@ -448,7 +459,7 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			if not dialog.is_open():
 				tabbed.show_tab("guide")
-		elif has_world() and not dialog.is_open() and not slots.visible and not picker.visible and not metrics.visible:
+		elif has_world() and not dialog.is_open() and not summon_page.visible and not slots.visible and not picker.visible and not metrics.visible:
 			get_viewport().set_input_as_handled()
 			open_guide()
 	elif (event.is_action_pressed("shell_tab_prev") or event.is_action_pressed("shell_tab_next")) and tabbed.visible:
@@ -492,6 +503,9 @@ func back_one(start := false) -> bool:
 		close_map_editor()
 		return true
 	if not overlay_open() and colony.escape():
+		return true
+	if summon_page.visible:
+		close_summon_page()
 		return true
 	if picker.visible:
 		if not picker.back_one():
@@ -545,7 +559,7 @@ func close_menu() -> void:
 func _on_menu(item: String) -> void:
 	match item:
 		"summon":
-			summon_colonists()
+			open_summon_page()
 		"resume":
 			if has_world():
 				close_menu()
@@ -613,6 +627,7 @@ func close_all() -> void:
 	dialog.cancel()
 	picker.leave()
 	picker.visible = false
+	summon_page.visible = false
 	slots.visible = false
 	metrics.visible = false
 	tabbed.close()
@@ -704,12 +719,32 @@ func _ask_readiness() -> void:
 		_ready_ticket = session.query_send("readiness", null)
 
 
-## Summon the landing party where the readiness check judged; colony mode follows once they
-## stand in the world. Refused (the sim's words, as a notice) while the world is not ready.
-func summon_colonists() -> void:
+## SUMMON-AGES: the menu's Summon colonists opens the summon page (the party's ages) in place
+## of the menu; the world stays paused under it.
+func open_summon_page() -> void:
 	if not has_world() or _summon_ticket >= 0:
 		return
-	_summon_ticket = session.edit_send({"colony": {"op": "summon"}})
+	menu.visible = false
+	_hover_off()
+	summon_page.open()
+
+
+## Back from the summon page to the menu, summoning nobody.
+func close_summon_page() -> void:
+	if _summon_ticket >= 0:
+		return
+	summon_page.visible = false
+	open_menu()
+
+
+## Summon the landing party where the readiness check judged, at `ages` ("young": young
+## adults, "mixed": mixed ages; SUMMON-AGES); colony mode follows once they stand in the
+## world. Refused (the sim's words, as a notice) while the world is not ready.
+func summon_colonists(ages := "young") -> void:
+	if not has_world() or _summon_ticket >= 0:
+		return
+	summon_sent = {"colony": {"op": "summon", "ages": ages}}
+	_summon_ticket = session.edit_send(summon_sent)
 
 
 func _take_summon_replies() -> void:
@@ -734,12 +769,18 @@ func _take_summon_replies() -> void:
 				# The next populations check comes a full interval on, after the snapshot shows them.
 				_colony_check = 0.0
 				_sync_colony_mode()
-				if menu.visible:
+				# The page (or the menu) goes and the world resumes.
+				if summon_page.visible or menu.visible:
+					summon_page.visible = false
 					close_menu()
 			else:
 				var why: String = str(r.get("error", "")) if r is Dictionary else ""
 				notices.add(why if why != "" else "Couldn't summon colonists.", true)
-				_ask_readiness()
+				if summon_page.visible:
+					summon_page.visible = false
+					open_menu()
+				else:
+					_ask_readiness()
 
 
 # --- Dev metrics --------------------------------------------------------------------

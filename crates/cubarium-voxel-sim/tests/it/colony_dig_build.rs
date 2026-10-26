@@ -73,10 +73,13 @@ fn alive(sim: &Sim, id: u64) -> bool {
 
 /// **A dig designation becomes stone in a store**: two soil and two rock cells beside the
 /// colonist are dug (air after), the rock reaches the store as cells, the soil is set down or
-/// carried (no dump here), keeping the designation blocked, and every cell is accounted for.
+/// carried (no dump here, and no dirt pile: `pile.max_piles` 0, so the set-down fallback is what
+/// is seen), keeping the designation blocked, and every cell is accounted for.
 #[test]
 fn a_dig_becomes_stone_in_the_store() {
-    let mut sim = sim();
+    let mut cfg = config();
+    cfg.settlement.pile.max_piles = 0;
+    let mut sim = Sim::new(world(), Flora::new(FloraConfig::default()), Fauna::new(cfg), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).expect("a colonist");
     let store = place_store(sim.fauna_mut(), [(10.0 + 0.5) * V, f64::from(FLOOR + 1) * V, (6.0 + 0.5) * V], V, 100.0).unwrap();
     let cells = vec![[14, FLOOR, 10], [15, FLOOR, 10], [14, FLOOR - 1, 10], [15, FLOOR - 1, 10]];

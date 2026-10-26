@@ -553,6 +553,8 @@ pub(crate) fn newborn(
         ),
         gut: Taken::default(),
         n_pool: 0.0,
+        bowel: Taken::default(),
+        bowel_since: 0,
         state: State::Resting,
         mobility: crate::Mobility::default(),
         wound: 0.0,

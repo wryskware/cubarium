@@ -675,6 +675,7 @@ pub(super) fn place_entries_watched(e: &mut Edit<'_>, entries: &[Entry], packs: 
                 stomach: None,
                 group: Group::New,
                 heading_rad: breeder.heading_rad,
+                ..BodySpec::default()
             };
             let [x, y, z] = d.face;
             match e.place_animal(founder, At::Face { x, y, z }, spec) {
@@ -724,6 +725,7 @@ pub(super) fn place_entries_watched(e: &mut Edit<'_>, entries: &[Entry], packs: 
                 stomach: None,
                 group,
                 heading_rad: a.heading_rad,
+                ..BodySpec::default()
             };
             match e.place_animal(founder, spot(a.at), spec) {
                 Ok(FaunaPlaced::Body { id, .. }) => {

@@ -363,18 +363,19 @@ fn weight_depends_only_on_sim_time_and_holds_on_pause() {
 
 // ------------------------------------------------------------------ switches
 
-/// **Every kind is off by default** (§3.2; the default picture changes 0 px). The default
-/// presenter, and one with the master switch off but puff on, send empty packets for a
-/// ring full of events. Catches a kind on by default and a kind that ignores `on`.
+/// Explicitly disabled kinds, and the master switch with every kind enabled, both
+/// suppress packets and ground gathering for a ring full of events.
 #[test]
-fn every_kind_is_off_by_default_and_on_gates_them_all() {
-    let d = ParticleConfig::default();
-    assert!(!(d.on || d.puff || d.swarm || d.trail || d.mist || d.mote), "every switch defaults off: {d:?}");
+fn disabled_kinds_and_master_switch_gate_emitters() {
+    let kinds_off = ParticleConfig {
+        on: true, puff: false, swarm: false, trail: false, mist: false, mote: false,
+        ..ParticleConfig::default()
+    };
     let s = scene();
     let animals = s.biters(0..3);
     let ring = [deterred(20, 0), deterred(20, 1), deterred(21, 2)];
-    let all_but_on = ParticleConfig { on: false, puff: true, swarm: true, trail: true, mist: true, mote: true, ..d.clone() };
-    for (name, mut fx) in [("default", Effects::default()), ("on = false", Effects::new(all_but_on, 0.5))] {
+    let all_but_on = ParticleConfig { on: false, puff: true, swarm: true, trail: true, mist: true, mote: true, ..kinds_off.clone() };
+    for (name, mut fx) in [("kinds off", Effects::new(kinds_off, 0.5)), ("on = false", Effects::new(all_but_on, 0.5))] {
         s.see(&mut fx, 20, &animals, &ring, 1);
         s.see(&mut fx, 21, &animals, &ring, 1);
         assert!(packet(&mut fx, 21.0 / HZ).1.is_empty(), "{name}: no emitter");

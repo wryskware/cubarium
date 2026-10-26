@@ -82,8 +82,13 @@ pub enum ColonyEdit {
     },
     /// SUMMON-READY: land the landing party (`fauna.settlement.landing.party`), with its store
     /// and provisions, at the site the readiness check (`crate::readiness`) judged best;
-    /// refused, with the check's words, while the world is not ready.
-    Summon {},
+    /// refused, with the check's words, while the world is not ready. `ages` (SUMMON-AGES):
+    /// the party's ages, `"young"` (young adults, every one a full life) or `"mixed"` (a
+    /// steady population's ages); absent: young.
+    Summon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ages: Option<cubarium_voxel_fauna::ArrivalAge>,
+    },
     /// Dev: grant an unlock (no research in P1).
     Unlock { what: String },
     /// **BEACONS: place a beacon** (`crate::beacons`): ongoing `kind` work round cell `at`
@@ -155,6 +160,10 @@ pub enum ColonyEdit {
         cells: Vec<[i64; 3]>,
         dots: u8,
     },
+    /// **DIRT-PILE: place a covered dirt pile** (`crate::pile::place_at`) with its footprint
+    /// centred on the column of cell `at` (`y` ignored: it sits on the column's surface); refused
+    /// unless the footprint is clear, flat and dry. Its id.
+    Pile { at: [i64; 3] },
 }
 
 /// **PLAN-LAYER: the cells a plan edit names**: every cell of `bounds` (its columns, x wrapped,
@@ -389,6 +398,29 @@ pub struct ColonistRow {
     pub interrupted: Option<InterruptRow>,
     /// ORDERS-SIM-A **refused**: the open orders it weighed and declined, by order id.
     pub refused: Vec<RefusalRow>,
+    /// DIRT-PILE: what its job is doing at a pile, when it is (`crate::pile::doing`):
+    /// `"piling"` (carrying spoil to a pile cell) or `"taking"` (taking a cell off a pile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+    /// LATRINE: its urge to go in `[0, 1]` (1 due; `crate::Urge::level`).
+    #[serde(default)]
+    pub relieve: f64,
+    /// LATRINE: the last time it went: `how` (`latrine`, `away`, `here`, `accident`) and the tick.
+    #[serde(default)]
+    pub relieved: Option<ReliefRow>,
+}
+
+/// LATRINE: one time a colonist went ([`crate::Relief`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReliefRow {
+    pub how: String,
+    pub tick: u64,
+}
+
+impl ReliefRow {
+    pub fn of(r: crate::Relief) -> ReliefRow {
+        ReliefRow { how: r.how.name().into(), tick: r.tick }
+    }
 }
 
 /// One designation in `query("colony")`.
@@ -562,6 +594,34 @@ pub struct PostRow {
     /// Who last left it and why (`LeftWhy`'s name).
     pub left_by: Option<u64>,
     pub left_why: Option<String>,
+    /// HUNT-PARTY: the party mustering for its holder, if any.
+    #[serde(default)]
+    pub muster: Option<MusterRow>,
+    /// HUNT-PARTY: the latest party whose muster ended, and how (`PartyEnd`'s name).
+    #[serde(default)]
+    pub party: Option<PartyRow>,
+}
+
+/// **HUNT-PARTY: a mustering party's row**: its id, quarry, seats, leader and the colonists
+/// holding seats (the leader first, then by seat), and the game seconds it has mustered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MusterRow {
+    pub id: u64,
+    pub quarry: u64,
+    pub seats: u32,
+    pub leader: u64,
+    pub members: Vec<u64>,
+    pub mustered_s: f64,
+}
+
+/// **HUNT-PARTY: an ended party's row**: its id, quarry, seats, members and how it ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartyRow {
+    pub id: u64,
+    pub quarry: u64,
+    pub seats: u32,
+    pub members: Vec<u64>,
+    pub end: String,
 }
 
 /// **`query("colony")`'s reply.**
@@ -582,6 +642,9 @@ pub struct ColonyReply {
     /// come from `query("plan")`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanPieceRow>,
+    /// DIRT-PILE: the covered dirt piles (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub piles: Vec<crate::pile::PileRow>,
 }
 
 /// **PLAN-LAYER: one plan piece in `query("colony")` and `query("plan")`** (`crate::plan`): its
@@ -752,8 +815,8 @@ pub fn beacon_rows(state: &crate::ColonyState, tick: u64, voxel_m: f64) -> Vec<B
 }
 
 /// **STATIONS-A: the stations' rows** from `state`, with `colonists` standing, a world day of
-/// `day_s` seconds and the voxel edge `voxel_m`.
-pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64) -> Vec<StationRow> {
+/// `day_s` seconds and the voxel edge `voxel_m`, at tick `tick`.
+pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, colonists: usize, day_s: f64, voxel_m: f64, tick: u64) -> Vec<StationRow> {
     let meat = crate::stations::meat(state);
     state
         .stations
@@ -784,6 +847,15 @@ pub fn station_rows(state: &crate::ColonyState, config: &cubarium_voxel_fauna::F
                         taken_why: p.pick.map(|k| k.why.name().into()),
                         left_by: p.left.map(|l| l.by),
                         left_why: p.left.map(|l| l.why.name().into()),
+                        muster: p.muster.map(|m| MusterRow {
+                            id: m.id,
+                            quarry: m.quarry,
+                            seats: m.seats,
+                            leader: m.leader,
+                            members: crate::stations::members(state, m.id),
+                            mustered_s: tick.saturating_sub(m.since) as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ),
+                        }),
+                        party: p.party.as_ref().map(|q| PartyRow { id: q.id, quarry: q.quarry, seats: q.seats, members: q.members.clone(), end: q.end.name().into() }),
                     })
                     .collect(),
             }

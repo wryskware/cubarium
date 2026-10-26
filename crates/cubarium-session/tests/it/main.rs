@@ -19,4 +19,5 @@ mod plan;
 mod plan_indep;
 mod stand_zero;
 mod stand_zero_indep;
+mod summon_ages_indep;
 mod world_cli;

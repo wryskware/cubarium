@@ -435,6 +435,7 @@ impl BuiltConfig {
             walls: present::WALL_LOOK_SRGB.map(crate::present::srgb_linear),
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
+            pile: crate::present::srgb_linear(present::PILE_COVER_SRGB),
         }
     }
 }

@@ -182,6 +182,8 @@ fn dig_seconds(f: &Frozen<'_>, m: Material) -> f64 {
     let k = f.knobs.dig;
     match m {
         Material::Soil => k.dig_soil_s,
+        // DIRT-PILE: a pile's loose dirt is shovelled off, not dug.
+        Material::DirtPile => f.knobs.pile.take_s,
         m if m.is_built() => k.dig_built_s,
         _ => k.dig_rock_s,
     }
@@ -234,6 +236,10 @@ pub(crate) fn dump_cell(f: &Frozen<'_>, body: &Animal) -> Option<(Cell, Site)> {
 /// **PLAN-LAYER: the plan's soil fills first.** A plan building's unbuilt soil cell holding no
 /// supplied stock is a dump cell by the same rules (`crate::plan`: spoil goes to the plan's soil
 /// fills before any dump); only with none of them free is a Dump designation's cell chosen.
+///
+/// **DIRT-PILE: then a pile with room** (`crate::pile`): with no Dump cell free either, the next
+/// cells of the heap (lowest, most central), covered as they go in; with none, `None` (the
+/// caller sets the spoil down loose).
 pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(Cell, Site)> {
     let wc = f.world.config;
     f.routes.epoch(body.founder?)?;
@@ -268,7 +274,11 @@ pub(crate) fn dump_from(f: &Frozen<'_>, body: &Animal, source: Site) -> Option<(
         if d.status == Status::Done { continue; }
         targets.extend(cells.iter().filter_map(|&c| free(c)));
     }
-    f.routes.dump_choice(body.founder?, source, targets, f.knobs.route_fields_max as usize)
+    if let Some(choice) = f.routes.dump_choice(body.founder?, source, targets, f.knobs.route_fields_max as usize) {
+        return Some(choice);
+    }
+    let piled = crate::pile::fill_cells(f, body);
+    f.routes.dump_choice(body.founder?, source, piled, f.knobs.route_fields_max as usize)
 }
 
 /// The nearest reachable store with room, by route distance and then store id.
@@ -682,7 +692,22 @@ pub(crate) fn shape(cx: &CommitCx<'_>, op: &Op) -> Result<Shape, Reject> {
         }
         return Ok(Shape { cell, expect: m, to: Material::Air });
     }
-    match op.stock.as_ref().and_then(|h| h.stock.cell_count()) {
+    let stock = op.stock.as_ref().and_then(|h| h.stock.cell_count());
+    // DIRT-PILE: a pile's heap cell takes soil only, onto solid (`crate::pile`), and is covered.
+    let view = cx.world.view();
+    if let Some((p, b)) = crate::pile::pile_at(cx.state, &view, cell)
+        && b.cell(cell).is_none()
+        && p.slot(cell, wc.width, wc.depth, wc.wrap().wrap_z).is_some()
+    {
+        if !matches!(stock, Some((Material::Soil, n)) if n >= 1) {
+            return Err(Reject::WrongStock);
+        }
+        if cell[1] == 0 || !view.material_at(i64::from(cell[0]), cell[1] - 1, cell[2]).is_solid() {
+            return Err(Reject::MaterialChanged);
+        }
+        return Ok(Shape { cell, expect: Material::Air, to: Material::DirtPile });
+    }
+    match stock {
         Some((m, n)) if n >= 1 && m.is_solid() => Ok(Shape { cell, expect: Material::Air, to: m }),
         _ => Err(Reject::WrongStock),
     }
@@ -704,6 +729,11 @@ pub(crate) fn commit_dig(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amo
             sc.built = false;
             sc.wear = 0.0;
             let embodied = sc.stock.take();
+            // DIRT-PILE: a pile cell taken leaves its pile (which lists only piled cells).
+            if b.kind == crate::buildings::BuildingKind::DirtPile {
+                b.cells.retain(|x| x.cell != c);
+                b.complete = true;
+            }
             cx.state.ledger.cells_unbuilt[w.was as usize] += 1;
             let mut amounts = Amounts { cells: 1, ..Amounts::default() };
             if let Some(held) = embodied {
@@ -739,7 +769,13 @@ pub(crate) fn commit_dig(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amo
 /// **A Dump's credit side**: the generic fill (one cell of the carried stock, its parcels back to
 /// the plants on the new top face; the rest back to the hands). A Dump designation with every
 /// cell filled is done.
-pub(crate) fn commit_dump(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amounts {
+///
+/// **DIRT-PILE: a pile cell** ([`commit_pile`]) instead keeps its cell of spoil, and the
+/// `covered` face's life, as its embodied stock.
+pub(crate) fn commit_dump(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written, covered: Option<DugParcel>) -> Amounts {
+    if w.now == Material::DirtPile {
+        return commit_pile(cx, op, w, covered);
+    }
     let amounts = crate::commit::credit_cell(cx, op, w);
     let c = w.cell;
     let wv = cx.world.view();
@@ -752,6 +788,35 @@ pub(crate) fn commit_dump(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Am
             d.status = Status::Done;
         }
     }
+    amounts
+}
+
+/// **A pile cell's credit side** (DIRT-PILE, `crate::pile`): one cell of the carried spoil (with
+/// its parcels, and the `covered` face's life, dormant under the cover) becomes the cell's
+/// embodied stock in its pile's building, booked `cells_built`; the rest back to the hands.
+pub(crate) fn commit_pile(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written, covered: Option<DugParcel>) -> Amounts {
+    let c = w.cell;
+    let mut amounts = Amounts { cells: -1, ..Amounts::default() };
+    cx.state.ledger.cells_built[Material::DirtPile as usize] += 1;
+    let held = op.stock.as_mut().expect("checked: a pile cell has its spoil");
+    let mut one = held.stock.split(1.0).expect("checked: a cell of it");
+    if held.stock.is_empty() {
+        op.stock = None;
+    }
+    if let (Some(p), Stock::Cells { parcels, .. }) = (covered, &mut one)
+        && p != DugParcel::default()
+    {
+        parcels.push(p);
+    }
+    amounts.taken = one.taken(cx.flora.config());
+    let id = cx.state.ids.take();
+    amounts.stock = Some(id);
+    let view = cx.world.view();
+    let building = crate::pile::pile_at(cx.state, &view, c).map(|(p, _)| p.building).expect("checked: the cell is a pile's");
+    let b = cx.state.buildings.get_mut(building).expect("a pile's building");
+    let k = b.cells.binary_search_by_key(&c, |x| x.cell).unwrap_or_else(|k| k);
+    b.cells.insert(k, crate::pile::piled_cell(c, Held { id, stock: one }));
+    b.complete = true;
     amounts
 }
 

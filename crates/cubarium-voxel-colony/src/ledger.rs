@@ -23,11 +23,36 @@ use serde::{Deserialize, Serialize};
 pub use cubarium_voxel_flora::Taken;
 
 /// Material slots in the per-material cell counts: one per `Material as u8` code, with room
-/// for materials to come.
-pub const MATERIAL_SLOTS: usize = 8;
+/// for materials to come. DIRT-PILE: 16 (it was 8, every slot taken by WALL-MATERIALS; the
+/// pile's cell is code 8). A save written with fewer slots reads the rest as zero
+/// ([`slots`]).
+pub const MATERIAL_SLOTS: usize = 16;
 
 /// Per material, by `Material as u8`.
 pub type PerMaterial<T> = [T; MATERIAL_SLOTS];
+
+/// **A saved per-material row, tolerant of its length** (DIRT-PILE): written as the full row,
+/// read from any row up to [`MATERIAL_SLOTS`] long (a save from before the slots grew), the
+/// missing slots at zero; a longer row is refused.
+pub mod slots {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{PerMaterial, MATERIAL_SLOTS};
+
+    pub fn serialize<T: Serialize, S: Serializer>(row: &PerMaterial<T>, s: S) -> Result<S::Ok, S::Error> {
+        row.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de> + Default + Copy, D: Deserializer<'de>>(d: D) -> Result<PerMaterial<T>, D::Error> {
+        let v: Vec<T> = Vec::deserialize(d)?;
+        if v.len() > MATERIAL_SLOTS {
+            return Err(serde::de::Error::custom(format!("a per-material row of {} slots is over {MATERIAL_SLOTS}", v.len())));
+        }
+        let mut row = [T::default(); MATERIAL_SLOTS];
+        row[..v.len()].copy_from_slice(&v);
+        Ok(row)
+    }
+}
 
 fn add(a: &mut Taken, b: Taken) {
     a.organic += b.organic;
@@ -47,20 +72,27 @@ pub struct ColonyLedger {
     pub eaten_out: Taken,
     pub burned_out: Taken,
     /// Cells a dev grant made.
+    #[serde(with = "slots")]
     pub cells_granted_in: PerMaterial<u64>,
     /// Cells dug out of the world into colony stock.
+    #[serde(with = "slots")]
     pub cells_from_world: PerMaterial<u64>,
     /// Cells set from colony stock into the world (a fill, a dump).
+    #[serde(with = "slots")]
     pub cells_to_world: PerMaterial<u64>,
-    /// Cells built into the world from other stock (a wall of timber: its stock is embodied).
+    /// Cells built into the world from other stock (a wall of timber: its stock is embodied;
+    /// DIRT-PILE: a pile cell, its spoil parcel embodied).
+    #[serde(with = "slots")]
     pub cells_built: PerMaterial<u64>,
-    /// Built cells taken back out (their embodied stock returned).
+    /// Built cells taken back out (their embodied stock returned; a pile cell taken).
+    #[serde(with = "slots")]
     pub cells_unbuilt: PerMaterial<u64>,
     /// **What the world showed** at the colony's committed writes: each written cell's material
     /// before, `-1`, and after, `+1`, read off the world around the batch. The cross-check of
     /// the four flows above (an out-of-range cell the batch skipped, a material that was not
     /// the expected one). Also includes a plan fill's observed external removal when its
     /// embodied stock is recovered as dismantled (`plan::sync`).
+    #[serde(with = "slots")]
     pub world_delta: PerMaterial<i64>,
     pub water_granted_in_m3: f64,
     pub water_from_world_m3: f64,

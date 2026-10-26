@@ -23,6 +23,7 @@
 //! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
 //! - [`beacons`]: ongoing work in an area (BEACONS), growing outward from its centre;
 //! - [`plan`]: the AI's plan of the world (PLAN-LAYER); its diff with the world is dig and build;
+//! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -50,6 +51,7 @@ pub mod ledger;
 pub mod marks;
 pub mod needs;
 pub mod offer;
+pub mod pile;
 pub mod plan;
 pub mod quarry;
 pub mod ops;
@@ -127,9 +129,64 @@ pub const PLACEHOLDER_COLONY: u64 = 0;
 /// **This body is a colonist** of colony `colony`. Sparse: few bodies have one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
-#[require(Job, Carry, Needs, Wary, Practice)]
+#[require(Job, Carry, Needs, Wary, Practice, Urge)]
 pub struct Colonist {
     pub colony: u64,
+}
+
+/// **LATRINE: a colonist's urge to go** (`crate::needs::urge`, `crate::jobs::relieve`): the
+/// colony's reading of its bowel (`cubarium_voxel_fauna::Animal::bowel`), written each boundary,
+/// and when it last went. Saved with the colonist; a save without it loads as none.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[component(storage = "SparseSet")]
+pub struct Urge {
+    /// Its reading in `[0, 1]`: what its bowel holds over its threshold, or the share of the
+    /// longest hold (`latrine.max_hold_days`) it has held it, whichever is more; 1 when due.
+    #[serde(default)]
+    pub level: f64,
+    /// The tick its need became due; urgency follows its grace or the earlier daily stage.
+    #[serde(default)]
+    pub due_since: Option<u64>,
+    /// Whether its bowel held anything at the last boundary (how an accident the body had on
+    /// its own, its bowel past capacity, is seen).
+    #[serde(default)]
+    pub held: bool,
+    /// The last time it went: where, and the tick.
+    #[serde(default)]
+    pub last: Option<Relief>,
+}
+
+/// LATRINE: one time a colonist went ([`Urge::last`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relief {
+    pub how: ReliefKind,
+    pub tick: u64,
+}
+
+/// LATRINE: where a colonist went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliefKind {
+    /// At a latrine, into its pit.
+    Latrine,
+    /// Off away from camp (no latrine in reach).
+    Away,
+    /// Where it stood, with no place it could reach (not an accident).
+    Here,
+    /// Where it stood, unable to hold it: its place too far for the time it had, or its bowel
+    /// past capacity.
+    Accident,
+}
+
+impl ReliefKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReliefKind::Latrine => "latrine",
+            ReliefKind::Away => "away",
+            ReliefKind::Here => "here",
+            ReliefKind::Accident => "accident",
+        }
+    }
 }
 
 /// What a colonist carries: at most one stock (a merge of one kind).
@@ -269,6 +326,9 @@ pub struct ColonyState {
     /// **PLAN-LAYER: the AI's plan** (`crate::plan`), its pieces by id.
     #[serde(default)]
     pub plan: plan::Plan,
+    /// **DIRT-PILE: the covered dirt piles** (`crate::pile`), by id.
+    #[serde(default)]
+    pub piles: pile::Piles,
 }
 
 impl ColonyState {
@@ -356,6 +416,8 @@ pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, targe
         Target::Animal(id) => stands(id),
         Target::Designation(id) => state.designations.get(id).is_some(),
         Target::Plant(_) | Target::Site(_) => true,
+        // HUNT-PARTY: a seat of a party still mustering.
+        Target::Seat { party, .. } => state.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some_and(|m| m.id == party))),
     };
     there && state.claims.take(target, by)
 }
@@ -922,6 +984,13 @@ pub fn colonist(fauna: &Fauna, id: u64) -> Option<(Colonist, Job, Carry, Needs)>
     let entity = world.resource::<IdIndex>().get(id)?;
     let e = world.entity(entity);
     Some((*e.get::<Colonist>()?, *e.get::<Job>()?, e.get::<Carry>()?.clone(), *e.get::<Needs>()?))
+}
+
+/// LATRINE: colonist `id`'s urge to go (its last reading and relief), when it is a colonist.
+pub fn urge(fauna: &Fauna, id: u64) -> Option<Urge> {
+    let world = fauna.ecs();
+    let entity = world.resource::<IdIndex>().get(id)?;
+    world.entity(entity).get::<Urge>().copied()
 }
 
 /// The newest published marks (version 0: none yet).
