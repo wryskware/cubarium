@@ -1,0 +1,83 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Texture2D" path="res://ui/neon/art/world.png" id="2_world"]
+[ext_resource type="Material" path="res://ui/neon/neon_scrim.tres" id="3_scrim"]
+[ext_resource type="Script" path="res://ui/neon/neon_dot_progress.gd" id="4_progress"]
+[ext_resource type="Script" path="res://ui/loading_screen.gd" id="5_screen"]
+
+[node name="LoadingScreen" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+focus_mode = 2
+theme = ExtResource("1_theme")
+script = ExtResource("5_screen")
+
+[node name="World" type="TextureRect" parent="."]
+texture_filter = 1
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+texture = ExtResource("2_world")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Scrim" type="ColorRect" parent="."]
+material = ExtResource("3_scrim")
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Panel" type="PanelContainer" parent="Center"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"MainPanel"
+
+[node name="Margin" type="MarginContainer" parent="Center/Panel"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 44
+theme_override_constants/margin_top = 30
+theme_override_constants/margin_right = 44
+theme_override_constants/margin_bottom = 30
+
+[node name="Stack" type="VBoxContainer" parent="Center/Panel/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 18
+
+[node name="Kicker" type="Label" parent="Center/Panel/Margin/Stack"]
+layout_mode = 2
+theme_type_variation = &"Kicker"
+text = "Loading"
+uppercase = true
+
+[node name="Text" type="Label" parent="Center/Panel/Margin/Stack"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+theme_type_variation = &"BodyText"
+text = "Opening \"World 1\"…"
+vertical_alignment = 1
+autowrap_mode = 3
+
+[node name="Progress" type="Control" parent="Center/Panel/Margin/Stack"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("4_progress")
+show_percent = false
+indeterminate = true

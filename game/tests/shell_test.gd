@@ -199,6 +199,8 @@ func run() -> void:
 	check(main.session.candidates().size() == 0, "the other candidate is dropped")
 	await until(func(): return not main.session.status()["paused"], 5.0)
 	check(not main.session.status()["paused"], "the new world runs unpaused")
+	# UI-LOAD: the loading screen takes every input until the new world is drawn.
+	check(await until(func(): return not main.loading.visible, 60.0), "the loading screen clears once the new world is drawn")
 
 	# Esc pauses with the menu, Esc again resumes.
 	esc()

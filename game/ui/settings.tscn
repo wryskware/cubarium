@@ -5,6 +5,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_dot_slider.gd" id="5_slider"]
 [ext_resource type="Script" path="res://ui/neon/neon_checkbox.gd" id="6_check"]
 [ext_resource type="Script" path="res://ui/neon/neon_title.gd" id="nt_title"]
+[ext_resource type="Script" path="res://ui/neon/neon_fade_mask.gd" id="7_fade"]
 
 [node name="Settings" type="Control"]
 anchor_right = 1.0
@@ -53,26 +54,52 @@ script = ExtResource("nt_title")
 title = "View"
 
 [node name="HeadGap" type="Control" parent="Margin/Stack"]
-custom_minimum_size = Vector2(0, 34)
+custom_minimum_size = Vector2(0, 16)
 layout_mode = 2
 mouse_filter = 2
 
-[node name="Form" type="VBoxContainer" parent="Margin/Stack"]
+[node name="FormFade" type="Control" parent="Margin/Stack"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+script = ExtResource("7_fade")
+fade_top = 36
+follow_scroll = true
+
+[node name="FormScroll" type="ScrollContainer" parent="Margin/Stack/FormFade"]
+unique_name_in_owner = true
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+follow_focus = true
+horizontal_scroll_mode = 0
+
+[node name="FormPad" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/margin_left = 0
+theme_override_constants/margin_top = 18
+theme_override_constants/margin_right = 24
+theme_override_constants/margin_bottom = 18
+
+[node name="Form" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad"]
+unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 28
 
-[node name="MovementField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="MovementField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/MovementField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/MovementField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/MovementField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/MovementField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -80,7 +107,7 @@ text = "Movement"
 vertical_alignment = 1
 uppercase = true
 
-[node name="Movement" type="Control" parent="Margin/Stack/Form/MovementField/Row"]
+[node name="Movement" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/MovementField/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
@@ -90,7 +117,7 @@ script = ExtResource("5_slider")
 stops = PackedStringArray("Smooth", "Stepped")
 index = 0
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/MovementField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/MovementField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -98,7 +125,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="MovementNote" type="Label" parent="Margin/Stack/Form/MovementField/Note"]
+[node name="MovementNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/MovementField/Note"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
@@ -107,17 +134,17 @@ theme_type_variation = &"SmallTextLabel"
 text = "Smooth: they glide between ticks. Stepped: they hop a voxel at a time and turn in steps, like the old stamped animals."
 autowrap_mode = 3
 
-[node name="SubpixelField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="SubpixelField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/SubpixelField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SubpixelField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/SubpixelField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SubpixelField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -125,7 +152,7 @@ text = "Subpixel"
 vertical_alignment = 1
 uppercase = true
 
-[node name="Subpixel" type="BaseButton" parent="Margin/Stack/Form/SubpixelField/Row"]
+[node name="Subpixel" type="BaseButton" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SubpixelField/Row"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
@@ -135,7 +162,7 @@ toggle_mode = true
 button_pressed = true
 script = ExtResource("6_check")
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/SubpixelField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SubpixelField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -143,7 +170,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="SubpixelNote" type="Label" parent="Margin/Stack/Form/SubpixelField/Note"]
+[node name="SubpixelNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/SubpixelField/Note"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
@@ -153,17 +180,17 @@ text = "Smooth movement only. On, they glide between pixels; off, they land on w
 autowrap_mode = 3
 
 
-[node name="ScopeField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="ScopeField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/ScopeField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/ScopeField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -171,7 +198,7 @@ text = "Zoom scope"
 vertical_alignment = 1
 uppercase = true
 
-[node name="ZoomScope" type="BaseButton" parent="Margin/Stack/Form/ScopeField/Row"]
+[node name="ZoomScope" type="BaseButton" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField/Row"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
@@ -181,7 +208,7 @@ toggle_mode = true
 button_pressed = true
 script = ExtResource("6_check")
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/ScopeField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -189,7 +216,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="ScopeNote" type="Label" parent="Margin/Stack/Form/ScopeField/Note"]
+[node name="ScopeNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ScopeField/Note"]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -197,17 +224,17 @@ theme_type_variation = &"SmallTextLabel"
 text = "Soft violet edges and notched pink corners fade in as you zoom. Wheel to zoom, drag or WASD to pan, Home to reset."
 autowrap_mode = 3
 
-[node name="ParticlesField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="ParticlesField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/ParticlesField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ParticlesField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/ParticlesField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ParticlesField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -215,7 +242,7 @@ text = "Particle effects"
 vertical_alignment = 1
 uppercase = true
 
-[node name="Particles" type="Control" parent="Margin/Stack/Form/ParticlesField/Row"]
+[node name="Particles" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ParticlesField/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
@@ -226,7 +253,7 @@ script = ExtResource("5_slider")
 stops = PackedStringArray("Off", "Low", "Medium", "High")
 index = 0
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/ParticlesField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ParticlesField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -234,7 +261,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="ParticlesNote" type="Label" parent="Margin/Stack/Form/ParticlesField/Note"]
+[node name="ParticlesNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/ParticlesField/Note"]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -242,17 +269,17 @@ theme_type_variation = &"SmallTextLabel"
 text = "Low: short bursts and trails. Medium: swarms too. High: drifting mist and motes too. A change fades in and out."
 autowrap_mode = 3
 
-[node name="FineField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="FineField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/FineField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/FineField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -260,7 +287,7 @@ text = "Fine models"
 vertical_alignment = 1
 uppercase = true
 
-[node name="FineModels" type="BaseButton" parent="Margin/Stack/Form/FineField/Row"]
+[node name="FineModels" type="BaseButton" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField/Row"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
@@ -270,7 +297,7 @@ toggle_mode = true
 button_pressed = false
 script = ExtResource("6_check")
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/FineField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -278,7 +305,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="FineNote" type="Label" parent="Margin/Stack/Form/FineField/Note"]
+[node name="FineNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineField/Note"]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -286,17 +313,17 @@ theme_type_variation = &"SmallTextLabel"
 text = "Try finer frondgrazer and bloomcrown models in the free camera."
 autowrap_mode = 3
 
-[node name="FineDetailField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="FineDetailField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/FineDetailField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDetailField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/FineDetailField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDetailField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -304,7 +331,7 @@ text = "Fine detail"
 vertical_alignment = 1
 uppercase = true
 
-[node name="FineDetail" type="Control" parent="Margin/Stack/Form/FineDetailField/Row"]
+[node name="FineDetail" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDetailField/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
@@ -315,7 +342,7 @@ script = ExtResource("5_slider")
 stops = PackedStringArray("Normal", "Fine")
 index = 0
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/FineDetailField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDetailField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -323,7 +350,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="FineDetailNote" type="Label" parent="Margin/Stack/Form/FineDetailField/Note"]
+[node name="FineDetailNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDetailField/Note"]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -331,17 +358,17 @@ theme_type_variation = &"SmallTextLabel"
 text = "How big a fine model's voxels are, the same at any resolution. Normal: 4 pixels at 1080p. Fine: 2, and more work for the GPU."
 autowrap_mode = 3
 
-[node name="FineDrawField" type="VBoxContainer" parent="Margin/Stack/Form"]
+[node name="FineDrawField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 8
 
-[node name="Row" type="HBoxContainer" parent="Margin/Stack/Form/FineDrawField"]
+[node name="Row" type="HBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDrawField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 24
 
-[node name="Label" type="Label" parent="Margin/Stack/Form/FineDrawField/Row"]
+[node name="Label" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDrawField/Row"]
 custom_minimum_size = Vector2(200, 0)
 layout_mode = 2
 theme_type_variation = &"FactLabel"
@@ -349,7 +376,7 @@ text = "Animal style"
 vertical_alignment = 1
 uppercase = true
 
-[node name="FineDraw" type="Control" parent="Margin/Stack/Form/FineDrawField/Row"]
+[node name="FineDraw" type="Control" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDrawField/Row"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(420, 0)
 layout_mode = 2
@@ -359,7 +386,7 @@ script = ExtResource("5_slider")
 stops = PackedStringArray("Skin", "Live")
 index = 0
 
-[node name="Note" type="MarginContainer" parent="Margin/Stack/Form/FineDrawField"]
+[node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDrawField"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/margin_left = 224
@@ -367,7 +394,7 @@ theme_override_constants/margin_top = 0
 theme_override_constants/margin_right = 0
 theme_override_constants/margin_bottom = 0
 
-[node name="FineDrawNote" type="Label" parent="Margin/Stack/Form/FineDrawField/Note"]
+[node name="FineDrawNote" type="Label" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/FineDrawField/Note"]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
