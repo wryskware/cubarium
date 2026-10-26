@@ -349,7 +349,8 @@ impl ColonyParam<'_, '_> {
         self.routes.begin();
         let raw: Vec<(u64, Entity, Job, Carry, Wary, Practice)> = self.colonists.iter().map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice)).collect();
         pass.colonists = raw.len() as u32;
-        if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() {
+        // DIRT-PILE-TESTS defect: a pile cell the world lost is reconciled even with nobody left.
+        if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() && self.state.piles.list.is_empty() {
             return;
         }
         let config = *fauna.core().config();
