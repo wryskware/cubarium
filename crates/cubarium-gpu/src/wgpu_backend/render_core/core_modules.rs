@@ -323,7 +323,7 @@ pub fn probe_compile(gpu: &Gpu, source_name: &str, entry: &str, how: &CoreModule
     }
     let start = std::time::Instant::now();
     gpu.validated("probe pipeline", || {
-        Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some("core probe"),
             layout: None,
             module: &module,

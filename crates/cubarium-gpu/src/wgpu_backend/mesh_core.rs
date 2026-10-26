@@ -1134,7 +1134,7 @@ impl MeshPipelines {
             });
             let constants: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let (module, constants) = shade_modules[0].for_pipeline(gpu, &["motion"], &constants);
-            Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("mesh motion"),
                 layout: Some(&pl),
                 module: &module,
@@ -1226,7 +1226,7 @@ impl MeshPipelines {
             (self.raster_module.clone(), &self.raster_layout, "mesh raster", "fs")
         };
         let module = &module;
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -1307,7 +1307,7 @@ impl MeshPipelines {
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
             .collect();
         let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
-        gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some(if extra { "mesh extra" } else { "mesh shade" }),
             layout: Some(&layout),
             module: &module,
@@ -1495,7 +1495,7 @@ impl MeshCore {
             bind_group_layouts: &[Some(&resolve_layout)],
             immediate_size: 0,
         });
-        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("mesh resolve"),
             layout: Some(&resolve_pl),
             vertex: wgpu::VertexState {

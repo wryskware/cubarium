@@ -272,7 +272,7 @@ fn compute_pipeline(
         bind_group_layouts: layouts,
         immediate_size: 64,
     });
-    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
         module,
@@ -673,7 +673,7 @@ pub(super) fn render_pipeline(
         bind_group_layouts: layouts,
         immediate_size,
     });
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {

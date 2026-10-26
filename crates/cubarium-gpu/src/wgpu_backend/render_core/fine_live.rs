@@ -247,7 +247,7 @@ impl LiveComputePipes {
                     bind_group_layouts: &layouts,
                     immediate_size: 16,
                 });
-                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&layout),
                     module: &module,

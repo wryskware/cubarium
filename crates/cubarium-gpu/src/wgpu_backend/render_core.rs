@@ -759,8 +759,9 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
             bind_group_layouts: layouts,
             immediate_size: 0,
         });
-    gpu.device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    crate::pipeline_cache::compute_pipeline(
+        &gpu.device,
+        &wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
             module,
@@ -772,7 +773,8 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
             // The app's own driver cache too, so a second process finds the core compiled
             // even when the driver's cache was cleared.
             cache: gpu.disk_pipeline_cache(),
-        })
+        },
+    )
 }
 
 fn ceil_div(a: u32, b: u32) -> u32 {
@@ -1139,7 +1141,7 @@ impl Shared {
             bind_group_layouts: &[Some(&self.resolve_layout)],
             immediate_size: 0,
         });
-        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("core resolve"),
             layout: Some(&resolve_pipeline_layout),
             vertex: wgpu::VertexState {

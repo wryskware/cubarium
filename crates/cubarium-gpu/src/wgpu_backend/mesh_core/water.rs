@@ -259,7 +259,7 @@ impl MeshPipelines {
         let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         let shader = self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]);
         let (module, constants) = shader.for_pipeline(gpu, &[entry_point], &constants);
-        gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
             module: &module,
@@ -299,7 +299,7 @@ impl MeshPipelines {
                 immediate_size: 0,
             });
             gpu.validated("water rtx shade", || {
-                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
                     layout: Some(&layout),
                     module: &modules[usize::from(ms)],
@@ -350,7 +350,7 @@ impl MeshPipelines {
         if self.wrap_z {
             constants.push((super::super::shader::WRAP_Z, 1.0));
         }
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("water raster"),
             layout: Some(&w.raster_pl),
             vertex: wgpu::VertexState {

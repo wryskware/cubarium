@@ -221,7 +221,7 @@ impl GpuSkyBake {
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("sky bake"),
                 layout: Some(&pipeline_layout),
                 module: &module,
