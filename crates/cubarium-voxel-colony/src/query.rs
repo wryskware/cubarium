@@ -402,6 +402,25 @@ pub struct ColonistRow {
     /// `"piling"` (carrying spoil to a pile cell) or `"taking"` (taking a cell off a pile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
+    /// LATRINE: its urge to go in `[0, 1]` (1 due; `crate::Urge::level`).
+    #[serde(default)]
+    pub relieve: f64,
+    /// LATRINE: the last time it went: `how` (`latrine`, `away`, `here`, `accident`) and the tick.
+    #[serde(default)]
+    pub relieved: Option<ReliefRow>,
+}
+
+/// LATRINE: one time a colonist went ([`crate::Relief`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReliefRow {
+    pub how: String,
+    pub tick: u64,
+}
+
+impl ReliefRow {
+    pub fn of(r: crate::Relief) -> ReliefRow {
+        ReliefRow { how: r.how.name().into(), tick: r.tick }
+    }
 }
 
 /// One designation in `query("colony")`.

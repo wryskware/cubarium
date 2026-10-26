@@ -154,7 +154,8 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
             BuildingKind::Workbench => workbenches.push(mark),
             // STATIONS-A: the rack's look is Wrysk's; its built block is its stand-in.
             // DIRT-PILE: a pile's cells are in the world (its cover is the renderer's material).
-            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan | BuildingKind::DirtPile => {}
+            // LATRINE: its look is Wrysk's too; its built screen is its stand-in.
+            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Latrine => {}
         }
     }
     let pending = state

@@ -52,6 +52,8 @@ pub use perception::{Percept, Track};
 pub use vigil::{Hunker, Vigil, VigilLedger, VigilMode, Vigilance};
 pub mod herding;
 pub use herding::{HerdTally, Herding};
+pub mod bowel;
+pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
 pub mod nurse;
@@ -1254,6 +1256,17 @@ pub struct Animal {
     /// deaminated N as urea). Counted in the stored totals and the corpse.
     #[serde(default)]
     pub n_pool: f64,
+    /// **LATRINE: the bowel** ([`crate::bowel`]): waste a lineage that holds it
+    /// ([`Bowel::holds`], the colonist) moved out of its gut at each void instead of onto the
+    /// ground, until the colony sends it to go (a latrine's pit, away from camp, where it
+    /// stands) or the bowel passes its capacity. Counted in the stored totals and the corpse.
+    /// Empty for every other lineage, and in a save from before it.
+    #[serde(default)]
+    pub bowel: Taken,
+    /// LATRINE: its age (`age_ticks`) when its bowel last began to hold anything (the colony's
+    /// "at least once a game day" counts from here). Meaningless while the bowel is empty.
+    #[serde(default)]
+    pub bowel_since: u64,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -1798,6 +1811,7 @@ impl Animal {
     pub fn stored_organic(&self) -> f64 {
         self.organic()
             + self.gut.organic
+            + self.bowel.organic
             + self.reproduction.escrow.map_or(0.0, |e| e.organic)
             + self.gut_seeds.total().organic
             + self.stomach.organic()
@@ -1809,6 +1823,7 @@ impl Animal {
         self.mineral
             + self.n_pool
             + self.gut.mineral
+            + self.bowel.mineral
             + self.reproduction.escrow.map_or(0.0, |e| e.mineral)
             + self.gut_seeds.total().mineral
             + self.stomach.total().mineral
@@ -1820,6 +1835,7 @@ impl Animal {
         self.energy
             + self.fuel_energy
             + self.gut.energy
+            + self.bowel.energy
             + self.reproduction.escrow.map_or(0.0, |e| e.energy)
             + self.gut_seeds.total().energy
             + self.stomach.total().energy
@@ -3668,6 +3684,10 @@ pub struct FaunaLedger {
     pub eggs_lost: u64,
     /// Animals an [`Command::IntroduceFounder`] put into the world.
     pub introduced: u64,
+    /// LATRINE: voids of a bowel past its capacity ([`Bowel::capacity`]), where the body stood:
+    /// accidents. A count, not a flux (the matter is in `deposited_*_out` with every void).
+    #[serde(default)]
+    pub bowel_accidents: u64,
     /// Animals that died: starved below `body_min`, or drowned.
     pub deaths: u64,
     /// The **cause** each of those deaths was booked under, by [`Departure::index`]:
@@ -7866,6 +7886,8 @@ impl Fauna {
             energy: sc.energy_density * body,
             gut: Taken::default(),
             n_pool: 0.0,
+            bowel: Taken::default(),
+            bowel_since: 0,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -8001,7 +8023,7 @@ impl Fauna {
                 a.energy *= k;
                 // Brood is a label inside the reserve, not additional matter.
                 a.reproduction.brood *= k;
-                for t in std::iter::once(&mut a.gut).chain(a.stomach.pools.iter_mut()) {
+                for t in [&mut a.gut, &mut a.bowel].into_iter().chain(a.stomach.pools.iter_mut()) {
                     t.organic *= k;
                     t.mineral *= k;
                     t.energy *= k;
@@ -8735,6 +8757,8 @@ impl live::Apply<'_> {
             ),
             gut: Taken::default(),
             n_pool: 0.0,
+            bowel: Taken::default(),
+            bowel_since: 0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,

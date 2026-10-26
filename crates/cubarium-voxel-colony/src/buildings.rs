@@ -32,6 +32,9 @@ pub enum BuildingKind {
     /// DIRT-PILE: a covered dirt pile (`crate::pile`): its cells are the piled ones, each
     /// built with its spoil embodied. Never a blueprint: the colony places it.
     DirtPile,
+    /// LATRINE: a latrine (`crate::jobs::relieve`): a colonist that needs to go stands on its
+    /// origin face, and its waste goes into the soil at that face (its pit).
+    Latrine,
 }
 
 impl BuildingKind {
@@ -43,6 +46,7 @@ impl BuildingKind {
             BuildingKind::HuntersRack => "hunters_rack",
             BuildingKind::Plan => "plan",
             BuildingKind::DirtPile => "dirt_pile",
+            BuildingKind::Latrine => "latrine",
         }
     }
 }

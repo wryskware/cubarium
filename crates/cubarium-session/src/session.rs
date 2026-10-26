@@ -3002,6 +3002,7 @@ fn colony_worker(
     let (interrupted, refused) = colony::query::colonist_offers(state, id);
     let (_, job, carry, needs) =
         colony::colonist(fauna, id).ok_or_else(|| format!("no colonist {id}"))?;
+    let urge = colony::urge(fauna, id);
     let view = fauna.view();
     let body = view
         .animals
@@ -3023,6 +3024,8 @@ fn colony_worker(
             interrupted,
             refused,
             doing: colony::pile::doing(state, &job, wrap).map(str::to_owned),
+            relieve: urge.map_or(0.0, |u| u.level),
+            relieved: urge.and_then(|u| u.last).map(colony::query::ReliefRow::of),
         },
         designation: job.designation,
         target: job.target.map(|t| match t {
@@ -3043,6 +3046,9 @@ fn colony_worker(
             Dest::Column { x, z } => format!("column {x},{z}"),
             Dest::Station(s) => format!("station {s}"),
             Dest::Pile(c) => format!("pile {},{},{}", c[0], c[1], c[2]),
+            Dest::Latrine(b) => format!("latrine {b}"),
+            Dest::Away(c) => format!("away {},{},{}", c[0], c[1], c[2]),
+            Dest::InPlace { accident } => if accident { "in place (accident)".into() } else { "in place".into() },
         }),
         op: job.op,
         progress: job.progress,

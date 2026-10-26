@@ -493,6 +493,9 @@ mod generation_tests;
 #[path = "../dung_tests.rs"]
 mod dung_tests;
 #[cfg(test)]
+#[path = "../bowel_tests.rs"]
+mod bowel_tests;
+#[cfg(test)]
 #[path = "../n_pool_tests.rs"]
 mod n_pool_tests;
 #[cfg(test)]

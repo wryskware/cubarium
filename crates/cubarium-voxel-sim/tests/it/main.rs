@@ -32,6 +32,8 @@ mod colony_hunt_odds_indep;
 mod colony_hunt_party;
 mod colony_hunt_party_indep;
 mod colony_landing;
+mod colony_latrine;
+mod colony_latrine_indep;
 mod colony_landing_indep;
 mod colony_lifecycle;
 mod colony_plan;

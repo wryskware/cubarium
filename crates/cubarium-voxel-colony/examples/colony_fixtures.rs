@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use cubarium_voxel_colony::BuildingKind;
 use cubarium_voxel_colony::marks::{BuildingMark, ColonyMarks, DesignationMark, GhostMark, ItemMark, PendingMark};
 use cubarium_voxel_colony::query::{
-    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, StockRow,
+    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, ReliefRow, StockRow,
     StoreRow, BrushKind, BrushTarget, JobsAtReply, OrderLevels,
 };
 use cubarium_voxel::Wrap;
@@ -157,6 +157,8 @@ fn main() -> anyhow::Result<()> {
         interrupted: None,
         refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
         doing: None,
+        relieve: 0.25,
+        relieved: Some(ReliefRow { how: "latrine".into(), tick: 71_000 }),
     };
     let stuck = ColonistRow {
         id: 9002,
@@ -171,6 +173,8 @@ fn main() -> anyhow::Result<()> {
         interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
         refused: Vec::new(),
         doing: None,
+        relieve: 1.0,
+        relieved: None,
     };
     let colony = ColonyReply {
         orders: OrderLevels { levels: 5, normal: 3 },

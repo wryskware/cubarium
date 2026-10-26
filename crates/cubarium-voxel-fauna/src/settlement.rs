@@ -104,6 +104,8 @@ pub struct SettlementConfig {
     /// DIRT-PILE: the covered dirt piles the colony keeps spare dug soil on and takes it back
     /// from ([`PileKnobs`]).
     pub pile: PileKnobs,
+    /// LATRINE: when a colonist needs to go, and where ([`LatrineKnobs`]).
+    pub latrine: LatrineKnobs,
 }
 
 /// **Covered dirt piles** (DIRT-PILE; Wrysk, 2026-10-25: "gonna need a dirt or stone pile ...
@@ -141,6 +143,43 @@ pub struct PileKnobs {
 impl Default for PileKnobs {
     fn default() -> PileKnobs {
         PileKnobs { footprint_m: 1.5, rise: 0.7, take_s: 0.5, max_piles: 2, search_m: 6.0, gap_m: 0.25, retry_s: 30.0 }
+    }
+}
+
+/// **Latrines** (LATRINE; Wrysk, 2026-10-26: "colonists have to poop obviously, so we need to set
+/// up bathrooms so they arent just randomly pooping everywhere"; option A: hold it and go at a
+/// latrine, else off away from camp, else where it stands; "1/day is minimum tho"). The bowel's
+/// own numbers are the body's (`fauna.founders.<lineage>.bowel`, `crate::Bowel`); these are the
+/// colony's: when the need is due and urgent, and the places. Placeholders, untuned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LatrineKnobs {
+    /// **At least once a game day**: a colonist holding anything for this many world days
+    /// (`DayClock::day_s`) needs to go, however little it holds. 1 (Wrysk's minimum).
+    pub max_hold_days: f64,
+    /// Game seconds a due need may wait for the colonist's job to end; then it is urgent and the
+    /// colonist drops its work to go. 600 (ten game minutes).
+    pub urgent_after_s: f64,
+    /// Game seconds an urgent colonist has to reach its place; then it goes where it stands (an
+    /// accident). 300.
+    pub hold_s: f64,
+    /// Game seconds going takes, at a latrine, away from camp or where it stands (not an
+    /// accident, which is at once). 30.
+    pub use_s: f64,
+    /// **Away from camp**: with no latrine in reach, the spot it walks to is the nearest dry
+    /// ground it can reach at least this far (metres, horizontal) from every store and camp
+    /// building (shelters, stations, workbenches), off plan cells and blueprints. 10.
+    pub away_m: f64,
+    /// Colonists one latrine takes at once (more go to the next latrine, or away). 1.
+    pub users: u32,
+    /// Timber cells a latrine blueprint stacks behind its floor face (its interim screen, built
+    /// like wall cells; 0: complete at once). 2.
+    pub screen_cells: u32,
+}
+
+impl Default for LatrineKnobs {
+    fn default() -> LatrineKnobs {
+        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 600.0, hold_s: 300.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
     }
 }
 
@@ -382,6 +421,7 @@ impl Default for SettlementConfig {
             beacons: BeaconKnobs::default(),
             plan: PlanKnobs::default(),
             pile: PileKnobs::default(),
+            latrine: LatrineKnobs::default(),
         }
     }
 }
