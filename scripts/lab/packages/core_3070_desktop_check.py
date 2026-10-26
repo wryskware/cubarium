@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""CORE-3070 desktop check (5090): CUBARIUM_CORE_MODULES=inline-only:SET against unset (today's
-WGSL modules) on the render core's saved views. Run only through labd (spec
-`core_3070_desktop_check.json`): `run` shares the GPU, `timing` runs exclusive (15 min cap).
+"""CORE-3070 desktop check (5090): the tip against today's WGSL modules on the render core's
+saved views. Run only through labd (spec `core_3070_desktop_check.json`): `run` shares the
+GPU, `timing` runs exclusive (15 min cap).
 
-One binary (free_water_capture from the branch); the arms differ only in the environment:
-  base1, base2  CUBARIUM_CORE_MODULES unset   tip  CUBARIUM_CORE_MODULES=SET
+The tip is either an environment or a binary:
+  --set SET            one binary (--fwc); base1, base2 CUBARIUM_CORE_MODULES unset, tip
+                       CUBARIUM_CORE_MODULES=SET (round 5's inline-only)
+  --fwc-tip BIN        two binaries, no environment difference: base1, base2 run --fwc (main's
+                       shaders), tip runs BIN (round 7's strict single-exit WGSL)
 Cases, each at 1920x1080 and 3840x2160 on the CCD run-study's slot 0 picks (L3 group 0):
   water  the free-water save, core views whole/half/lake/low at two phases, FWC_WATERS=
          today,weather-calm (the traced water and the screen water: the rtx and direct passes)
@@ -77,7 +80,7 @@ def run_fwc(args, dest, arm, case, size, extra, caches, timeout=RUN_TIMEOUT):
     env = base_env(args.threads)
     env.update(overrides)
     kind = 'tip' if arm == 'tip' else 'base'
-    if arm == 'tip':
+    if arm == 'tip' and args.set:
         env['CUBARIUM_CORE_MODULES'] = args.set
     if caches == 'warm':
         cache = out / 'cache' / kind
@@ -87,7 +90,8 @@ def run_fwc(args, dest, arm, case, size, extra, caches, timeout=RUN_TIMEOUT):
         (dest / 'nv').mkdir()
         env.update(CUBARIUM_PIPELINE_CACHE='', __GL_SHADER_DISK_CACHE='0', __GL_SHADER_DISK_CACHE_PATH=str(dest / 'nv'))
     env.update(extra)
-    argv = ['python3', str(tree / 'scripts/run-study.py'), '--slot', '0', '--', str(args.fwc.resolve()), str(dest),
+    binary = args.fwc_tip if arm == 'tip' and args.fwc_tip else args.fwc
+    argv = ['python3', str(tree / 'scripts/run-study.py'), '--slot', '0', '--', str(binary.resolve()), str(dest),
             str(config), str(save), str(size[1]), str(size[2])]
     (dest / 'command.json').write_text(json.dumps(dict(argv=argv, env={k: v for k, v in env.items()
         if k.startswith(('FWC_', 'CUBARIUM_', '__GL_'))}), indent=1) + '\n')
@@ -104,6 +108,13 @@ def run_fwc(args, dest, arm, case, size, extra, caches, timeout=RUN_TIMEOUT):
 def check_binary(args):
     if hashlib.sha256(args.fwc.read_bytes()).hexdigest() != args.sha256:
         raise RuntimeError('staged free_water_capture differs from the compiled artifact')
+    if args.fwc_tip and hashlib.sha256(args.fwc_tip.read_bytes()).hexdigest() != args.sha256_tip:
+        raise RuntimeError('staged tip free_water_capture differs from the compiled artifact')
+
+
+def tip_text(args):
+    return (f'tip CUBARIUM_CORE_MODULES={args.set}; bases unset' if args.set
+            else f'tip binary {args.fwc_tip.name} of {args.commit_tip}; bases {args.fwc.name} of {args.commit}')
 
 
 def diff(a, b):
@@ -123,8 +134,8 @@ def do_run(args):
     check_binary(args)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    (out / 'set.txt').write_text(args.set + '\n')
-    rows = [f'CORE-3070 desktop check, pictures; {args.commit}; tip CUBARIUM_CORE_MODULES={args.set}; bases unset.']
+    (out / 'set.txt').write_text((args.set or f'binary {args.commit_tip}') + '\n')
+    rows = [f'CORE-3070 desktop check, pictures; {args.commit}; {tip_text(args)}.']
     failed = []
     for case in ('water', 'wide'):
         for size in SIZES:
@@ -169,7 +180,7 @@ def do_timing(args):
     check_binary(args)
     out = args.out.resolve()
     begun = time.monotonic()
-    rows = [f'CORE-3070 desktop check, exclusive timing; {args.commit}; tip CUBARIUM_CORE_MODULES={args.set}; bases unset.',
+    rows = [f'CORE-3070 desktop check, exclusive timing; {args.commit}; {tip_text(args)}.',
             'Order per row: base1, tip, base2. CPUs: run-study slot 0 (L3 group 0).']
     times = {}
 
@@ -225,10 +236,17 @@ def main():
     parser.add_argument('--tree', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--commit', required=True)
-    parser.add_argument('--set', required=True, help='inline-only:NAMES or @final-set.txt')
+    parser.add_argument('--set', help='inline-only:NAMES or @final-set.txt')
+    parser.add_argument('--fwc-tip', type=Path, help="the tip's free_water_capture (instead of --set)")
+    parser.add_argument('--sha256-tip')
+    parser.add_argument('--commit-tip')
     parser.add_argument('--threads', type=int, default=8)
     args = parser.parse_args()
-    args.set = read_set(args.set)
+    if bool(args.set) == bool(args.fwc_tip):
+        parser.error('give exactly one of --set and --fwc-tip')
+    if args.fwc_tip and not (args.sha256_tip and args.commit_tip):
+        parser.error('--fwc-tip needs --sha256-tip and --commit-tip')
+    args.set = read_set(args.set) if args.set else None
     return do_run(args) if args.mode == 'run' else do_timing(args)
 
 
