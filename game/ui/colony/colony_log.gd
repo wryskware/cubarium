@@ -265,6 +265,34 @@ static func _stations(prev: Dictionary, curr: Dictionary, out: Array) -> void:
 				out.append(_station_entry("post_taken", s, int(h), str(q[0].get("taken_why", ""))))
 		if was_open and not is_open:
 			out.append(_station_entry("post_closed", s, -1, ""))
+		for q in pairs:
+			_party(s, q[0], q[1], out)
+
+
+## HUNT-PARTY: a post's party lines between replies: a muster called, each colonist that joined
+## it, and how it ended (set off, gave up, broke up).
+static func _party(s: Dictionary, post: Dictionary, had: Dictionary, out: Array) -> void:
+	var m = post.get("muster")
+	var pm = had.get("muster")
+	var was: Array = []
+	if m is Dictionary:
+		var same: bool = pm is Dictionary and int(pm.get("id", -1)) == int(m.get("id", -2))
+		if same:
+			was = pm.get("members", [])
+		else:
+			var e := _station_entry("party_mustering", s, int(m.get("leader", -1)), "")
+			e["count"] = int(m.get("seats", 0))
+			out.append(e)
+		for c in m.get("members", []):
+			if int(c) != int(m.get("leader", -1)) and not was.has(c):
+				out.append(_station_entry("party_joined", s, int(c), ""))
+	var p = post.get("party")
+	var pp = had.get("party")
+	if p is Dictionary and not (pp is Dictionary and int(pp.get("id", -1)) == int(p.get("id", -2))):
+		var members: Array = p.get("members", [])
+		var e := _station_entry("party_" + str(p.get("end", "")), s, int(members[0]) if members.size() > 0 else -1, "")
+		e["count"] = int(p.get("seats", 0))
+		out.append(e)
 
 
 static func _station_entry(key: String, s: Dictionary, colonist: int, reason: String) -> Dictionary:

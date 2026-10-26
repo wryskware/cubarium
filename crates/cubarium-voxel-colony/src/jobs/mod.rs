@@ -26,6 +26,7 @@ pub mod gather;
 pub mod haul;
 pub mod hunt;
 pub mod kit;
+pub mod muster;
 pub mod sleep;
 
 use bevy_ecs::prelude::Component;
@@ -61,10 +62,13 @@ pub enum JobKind {
     Craft,
     /// STATIONS-A: take a station post's kit, or put it back (`crate::stations`).
     Kit,
+    /// HUNT-PARTY: hold a seat in a hunt party mustering at a station, walk there and wait for
+    /// the party to set off (`crate::stations`, [`muster`]).
+    Muster,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 13] = [
+    pub const ALL: [JobKind; 14] = [
         JobKind::Idle,
         JobKind::WalkTo,
         JobKind::Haul,
@@ -78,6 +82,7 @@ impl JobKind {
         JobKind::Butcher,
         JobKind::Craft,
         JobKind::Kit,
+        JobKind::Muster,
     ];
 
     pub fn name(self) -> &'static str {
@@ -95,6 +100,7 @@ impl JobKind {
             JobKind::Butcher => "butcher",
             JobKind::Craft => "craft",
             JobKind::Kit => "kit",
+            JobKind::Muster => "muster",
         }
     }
 
@@ -113,6 +119,7 @@ impl JobKind {
             JobKind::Butcher => butcher::READY,
             JobKind::Craft => craft::READY,
             JobKind::Kit => kit::READY,
+            JobKind::Muster => muster::READY,
         }
     }
 }
@@ -341,6 +348,7 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
         JobKind::Butcher => butcher::goal(f, me),
         JobKind::Craft => craft::goal(f, me),
         JobKind::Kit => kit::goal(f, me),
+        JobKind::Muster => muster::goal(f, me),
     }
 }
 
@@ -383,6 +391,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         JobKind::Butcher => butcher::plan(f, me, body, out),
         JobKind::Craft => craft::plan(f, me, body, out),
         JobKind::Kit => kit::plan(f, me, body, out),
+        JobKind::Muster => muster::plan(f, me, body, out),
     }
 }
 

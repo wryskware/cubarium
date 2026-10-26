@@ -183,11 +183,19 @@ pub struct StationKnobs {
     /// Timber cells a rack blueprint stacks on its floor face (its stand-in block, built by the
     /// Build job like any wall cell). 1.
     pub rack_cells: u32,
+    /// **HUNT-PARTY: the largest hunt party a rack's holder musters**, the holder included (Wrysk,
+    /// 2026-10-25, option A: "The rack offers a hunt, and colonists sign up for it"). It weighs
+    /// each quarry at parties of 1 up to this. 3 (the landing party); a placeholder.
+    pub party_max: u32,
+    /// **HUNT-PARTY: game seconds a mustering party waits** at the rack for its seats to fill
+    /// before the order closes, its joiners go free and the holder sets that quarry aside until
+    /// its next hunt. 120; a placeholder.
+    pub muster_s: f64,
 }
 
 impl Default for StationKnobs {
     fn default() -> StationKnobs {
-        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1 }
+        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
     }
 }
 
