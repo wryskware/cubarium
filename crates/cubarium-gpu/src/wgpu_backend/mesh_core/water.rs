@@ -431,9 +431,9 @@ impl MeshPipelines {
         let (shade, extra, build) = std::thread::scope(|s| {
             let p = &*self;
             let spawn = |name: &str, extra: bool| {
-                std::thread::Builder::new()
-                    .name(name.into())
-                    .spawn_scoped(s, move || gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra))))
+                crate::pipeline_cache::spawn_compile(s, name, move || {
+                    gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra)))
+                })
             };
             let (shade, extra) = (spawn("cubarium-water-shade", false), spawn("cubarium-water-extra", true));
             let build = gpu.validated("water build", || Ok(p.make_water_build(gpu)));

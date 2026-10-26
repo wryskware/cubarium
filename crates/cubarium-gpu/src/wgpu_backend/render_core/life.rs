@@ -864,9 +864,7 @@ impl LifePipelines {
         // Error scopes are per thread, so each side validates on its own.
         let (animals, plant) = std::thread::scope(|s| {
             let plant = plant_models.then(|| {
-                std::thread::Builder::new()
-                    .name("cubarium-core-plants".into())
-                    .spawn_scoped(s, plants)
+                crate::pipeline_cache::spawn_compile(s, "cubarium-core-plants", plants)
             });
             let animals = animals();
             let plant = match plant {

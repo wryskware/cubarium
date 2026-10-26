@@ -1172,9 +1172,9 @@ impl MeshPipelines {
                 let p = &pipes;
                 let threads: Vec<_> = (1..SHADE_ENTRIES.len())
                     .map(|kind| {
-                        std::thread::Builder::new()
-                            .name("cubarium-mesh-extra".into())
-                            .spawn_scoped(s, move || gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind))))
+                        crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
+                            gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
+                        })
                     })
                     .collect();
                 let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];

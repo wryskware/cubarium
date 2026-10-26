@@ -256,6 +256,39 @@ fn main() -> Result<()> {
     // WATER-V2: the waters to draw (today's alone, under the old names, unless asked).
     let arms = water_motion::arms("FWC_WATERS")?;
     let named = std::env::var_os("FWC_WATERS").is_some();
+    // CORE-3070: `FWC_CORE_PROBE=serial:refine` or `concurrent:refine,primary` (parts as
+    // `CorePipelines::probe` takes them) compiles only those parts of the core's pipelines
+    // for this world, writes `probe.txt` and stops; `spirv` alone compiles nothing.
+    // `FWC_CORE_SPIRV=DIR` first writes the core's entry points' SPIR-V there.
+    if let Ok(probe) = std::env::var("FWC_CORE_PROBE") {
+        use cubarium_gpu::wgpu_backend::render_core::{CorePipelines, core_spirv};
+        let (gpu, renderer) = sink.renderer_parts();
+        let rp = renderer.params();
+        let spec = CorePipelines::spec_of(&rp);
+        let bits: String = spec.iter().map(|&b| if b { '1' } else { '0' }).collect();
+        note(format!("core probe {probe}: device {}, spec {bits}, wrap_z {}, plant models {}", gpu.name, rp.wrap_z, CorePipelines::plant_models_of(&rp)));
+        if let Some(dir) = std::env::var_os("FWC_CORE_SPIRV") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            for (name, words) in core_spirv(spec, rp.wrap_z)? {
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                std::fs::write(dir.join(format!("{name}.spv")), bytes)?;
+                note(format!("spirv {name}: {} words", words.len()));
+            }
+        }
+        if probe != "spirv" {
+            let (order, parts) = probe.split_once(':').context("FWC_CORE_PROBE is ORDER:PARTS")?;
+            ensure!(matches!(order, "serial" | "concurrent"), "FWC_CORE_PROBE order must be serial or concurrent");
+            let parts: Vec<&str> = parts.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            note(format!("compiling {parts:?} {order}"));
+            for (part, ms) in CorePipelines::probe(gpu, renderer.world_layout(), &rp, &parts, order == "concurrent")? {
+                note(format!("compiled {part} in {ms:.0} ms"));
+            }
+        }
+        std::fs::write(out.join("probe.txt"), &log)?;
+        std::fs::write(out.join("DONE"), "core probe done\n")?;
+        return Ok(());
+    }
     let mut core = {
         let (gpu, renderer) = sink.renderer_parts();
         note(format!("world {}x{}x{} (s={}), picture {}x{}, device {} (ray queries {})", p.width, p.height, p.depth, p.s, size.0, size.1, gpu.name, gpu.ray_queries()));
