@@ -79,6 +79,9 @@ pub struct ColonySave {
     /// STATIONS-A: the stations (a save without them: none).
     #[serde(default)]
     pub stations: Stations,
+    /// BEACONS: the beacons (a save without them: none).
+    #[serde(default)]
+    pub beacons: crate::beacons::Beacons,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
@@ -142,6 +145,7 @@ impl ColonySave {
             haul_blocked: state.haul_blocked.clone(),
             shunned: state.shunned.iter().filter(|((by, _), _)| saved(by)).map(|(&k, &t)| (k, t)).collect(),
             stations: state.stations.clone(),
+            beacons: state.beacons.clone(),
             bodies,
         }
     }
@@ -233,6 +237,21 @@ impl ColonySave {
             }
             if s.level == 0 || !qty_ok(s.keep_days) {
                 return Err(format!("station {} is at level {} with a dial of {}", s.id, s.level, s.keep_days));
+            }
+        }
+        // BEACONS: each once in id order, its crew and dots at least one, its radius and until
+        // finite, its orders each once in id order (one cancelled since its last boundary may be
+        // gone: the beacon's next boundary books it).
+        if !rising(self.beacons.0.iter().map(|b| b.id)) {
+            return Err("its beacons are not each once in id order".into());
+        }
+        for b in &self.beacons.0 {
+            record.push((b.id, format!("beacon {}", b.id)));
+            if b.crew == 0 || b.priority == 0 || !qty_ok(b.radius) || b.until.is_some_and(|u| !u.valid()) {
+                return Err(format!("beacon {} has crew {}, dots {}, radius {}, until {:?}", b.id, b.crew, b.priority, b.radius, b.until));
+            }
+            if !rising(b.orders.iter().map(|o| o.id)) || b.orders.iter().any(|o| o.id >= next) {
+                return Err(format!("beacon {}'s orders are not each once in id order", b.id));
             }
         }
         // Stores and their lots.
@@ -397,6 +416,7 @@ impl ColonySave {
             haul_blocked: self.haul_blocked,
             shunned: self.shunned.into_iter().collect(),
             stations: self.stations,
+            beacons: self.beacons,
         };
         (state, self.bodies)
     }

@@ -1,5 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
+mod beacons;
+mod beacons_indep;
 mod brush_reason;
 mod brush_reason_indep;
 mod brush_target;

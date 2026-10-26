@@ -312,6 +312,10 @@ pub struct Designation {
     /// order. Such an order is its holder's alone: open again, it is removed.
     #[serde(default)]
     pub station: Option<u64>,
+    /// BEACONS: the beacon whose growth opened it ([`crate::beacons`]), none for an order of
+    /// any other making. A save without it: none.
+    #[serde(default)]
+    pub beacon: Option<u64>,
 }
 
 impl Designation {
@@ -332,6 +336,7 @@ impl Designation {
             interrupted: None,
             refusals: Vec::new(),
             station: None,
+            beacon: None,
         }
     }
 

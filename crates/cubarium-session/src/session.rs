@@ -2462,8 +2462,10 @@ fn colony_brush_columns(
     Ok(columns.into_iter().collect())
 }
 
+/// The brush's hunt target (`colony::brush::hunt`, shared with the beacons): a live body, no
+/// colonist.
 fn colony_hunt_target(fauna: &Fauna, id: u64) -> Option<&cubarium_voxel_fauna::Animal> {
-    colony::jobs::hunt::target(fauna, id).filter(|a| a.founder != Some(Founder::Colonist))
+    colony::jobs::hunt::target(fauna, id).filter(|a| colony::brush::hunt(a))
 }
 
 fn colony_paint(
@@ -2502,7 +2504,7 @@ fn colony_paint(
                 .iter()
                 .filter(|s| sites.binary_search(&s.site).is_ok() || picked_stands.contains(&s.id))
                 .map(|s| (s.id, s.site))
-                .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                .filter(|&(stand, site)| colony::brush::fell(sim.flora(), stand, site))
                 .collect();
             stands.sort_unstable_by_key(|s| s.0);
             orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
@@ -2518,7 +2520,7 @@ fn colony_paint(
             sites.dedup();
             let sites: Vec<_> = sites
                 .into_iter()
-                .filter(|&s| colony::jobs::gather::available(sim.flora(), s))
+                .filter(|&s| colony::brush::gather(sim.flora(), s))
                 .collect();
             if !sites.is_empty() {
                 orders.push(K::Gather { sites });
@@ -2639,16 +2641,16 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
         reply.target = T::Stand;
         reply.species = Some(shown_species(st.species.name()));
         // BRUSH-TARGET: target-only, as `paint` filters it.
-        if colony::jobs::fell::target(sim.flora(), id, site) {
+        if colony::brush::fell(sim.flora(), id, site) {
             reply.jobs.push(J::Fell);
         }
-        if colony::jobs::gather::available(sim.flora(), site) {
+        if colony::brush::gather(sim.flora(), site) {
             reply.jobs.push(J::Gather);
         }
     } else if let Some(wall) = colony_vine_site(sim.world(), sim.flora(), cell, face) {
         reply.target = T::Vine;
         reply.species = Some(shown_species(crate::guide::LATTICEVINE));
-        if colony::jobs::gather::available(sim.flora(), wall) {
+        if colony::brush::gather(sim.flora(), wall) {
             reply.jobs.push(J::Gather);
         }
     } else if sim
@@ -2695,7 +2697,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                         .iter()
                         .filter(|s| sites.binary_search(&s.site).is_ok())
                         .map(|s| (s.id, s.site))
-                        .filter(|&(stand, site)| colony::jobs::fell::target(sim.flora(), stand, site))
+                        .filter(|&(stand, site)| colony::brush::fell(sim.flora(), stand, site))
                         .collect();
                     stands.sort_unstable_by_key(|s| s.0);
                     orders.extend(stands.into_iter().map(|(stand, site)| K::Fell { stand, site }));
@@ -2707,8 +2709,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
                             .animals
                             .iter()
                             .filter(|a| {
-                                a.founder != Some(Founder::Colonist)
-                                    && sites.binary_search(&a.site).is_ok()
+                                colony::brush::hunt(a) && sites.binary_search(&a.site).is_ok()
                             })
                             .map(|a| K::Hunt { animal: a.id }),
                     );
@@ -2769,6 +2770,22 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         ColonyEdit::Unlock { what: _ } => {
             Err("unlock state is not available in the colony contract yet".into())
         }
+        // BEACONS: ongoing work in an area, flown out like a painted order (`colony::beacons`).
+        ColonyEdit::Beacon { kind, at, radius, crew, until, priority, instant } => {
+            let at = colony_beacon_cell(sim.world(), at)?;
+            let terms = colony::beacons::Terms { kind, at, radius, crew, until, dots: priority };
+            let id = colony::beacons::place(sim.fauna_mut(), terms, instant)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::BeaconSet { id, radius, crew, until, priority } => {
+            colony::beacons::set(sim.fauna_mut(), id, radius, crew, until.map(|u| u.until()), priority)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
+        ColonyEdit::BeaconMove { id, at, instant } => {
+            let at = colony_beacon_cell(sim.world(), at)?;
+            colony::beacons::move_to(sim.fauna_mut(), id, at, instant)?;
+            Ok((Some(id), 1, Vec::new()))
+        }
     };
     if result.is_ok() {
         // Publish commands while paused too, without advancing the simulation or committing jobs.
@@ -2787,9 +2804,27 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
     result
 }
 
+/// A beacon's cell from an edit's `at`: inside the world (x and z as given, not wrapped).
+fn colony_beacon_cell(world: &World, at: [i64; 3]) -> Result<colony::Cell, String> {
+    let c = world.config();
+    if at[0] < 0
+        || at[0] >= i64::from(c.width)
+        || at[1] < 0
+        || at[1] >= i64::from(c.height)
+        || at[2] < 0
+        || at[2] >= i64::from(c.depth)
+    {
+        return Err("beacon cell is outside the world".into());
+    }
+    Ok([at[0] as u32, at[1] as u32, at[2] as u32])
+}
+
 fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     use colony::{ColonyState, DesignationKind as K};
     let state = colony::state(sim.fauna());
+    // BEACONS: a beacon's removal cancels its orders not done the way `cancel` does any order
+    // (their workers idle, their ops cancelled), then the beacon goes.
+    let beacon = colony::beacons::live_orders(&state, id);
     let designation = state.designations.get(id);
     let building =
         state
@@ -2800,15 +2835,17 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
                 Some(K::Build { blueprint }) => Some(*blueprint),
                 _ => None,
             });
-    if designation.is_none() && building.is_none() {
-        return Err(format!("no designation or blueprint {id}"));
+    if designation.is_none() && building.is_none() && beacon.is_none() {
+        return Err(format!("no designation, blueprint or beacon {id}"));
     }
     let ids: Vec<_> = state
         .designations
         .list
         .iter()
         .filter(|d| {
-            d.id == id || matches!(d.kind, K::Build { blueprint } if Some(blueprint) == building)
+            d.id == id
+                || matches!(d.kind, K::Build { blueprint } if Some(blueprint) == building)
+                || beacon.as_ref().is_some_and(|b| b.contains(&d.id))
         })
         .map(|d| d.id)
         .collect();
@@ -2831,6 +2868,9 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
         let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
         for id in ids {
             state.designations.remove(id);
+        }
+        if beacon.is_some() {
+            colony::beacons::remove(&mut state, id);
         }
         if let Some(id) = building {
             let b = state.buildings.get_mut(id).ok_or("blueprint disappeared")?;
@@ -2972,6 +3012,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
                 not_delivered: colony::query::not_delivered(d, tick),
                 interrupted: colony::query::interrupted(d),
                 refused: colony::query::refused(d),
+                beacon: d.beacon,
             }
         })
         .collect();
@@ -3003,6 +3044,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
             next_flush_tick: state.pending.next_flush_tick,
         },
         stations,
+        // BEACONS: each beacon's terms and state.
+        beacons: colony::query::beacon_rows(&state, tick, sim.world().config().voxel_m),
     }))
 }
 

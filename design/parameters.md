@@ -2012,7 +2012,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6011 rows)
+**`fauna.*`** (6016 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7763,6 +7763,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
 | `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
+| `fauna.settlement.beacons.crew` | 2 | orders | (0, inf) |  | N | placeholder | BEACONS: the crew a new beacon gets unless set: how many of its own orders it keeps open or taken at once |
+| `fauna.settlement.beacons.scan_s` | 2.0 | s | [0, inf) |  | N | placeholder | BEACONS: how often a beacon looks for new targets nearest its centre within its radius (0: every boundary) |
+| `fauna.settlement.beacons.stale_s` | 30.0 | s | [0, inf) |  | N | placeholder | BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target |
+| `fauna.settlement.beacons.skip_s` | 300.0 | s | [0, inf) |  | N | placeholder | BEACONS: a withdrawn target (stale or cancelled) is skipped by its beacon's scans this long |
+| `fauna.settlement.beacons.gather_sites` | 8 | sites | (0, inf) |  | N | placeholder | BEACONS: the nearest stocked sites one gather order of a beacon names (a trip takes from them nearest first) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 3.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
@@ -8160,11 +8165,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time on the frame clock |
+| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time in presentation wall seconds |
 | `water.weather.rain_roughness` | 0.3499999940395355 | fraction | [0, inf) | extra slope at full rain-ring density |
 | `water.weather.ring_gain` | 1.0 | factor | [0, inf) | rain ring strength; density follows rainfall |
 | `water.weather.wind_calm` | 0.0 | dry peak | [0, inf) | calm anchor breeze strength |
-| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time on the frame clock |
-| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on actual plant breeze strength |
+| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time in presentation wall seconds |
+| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on sustained weather wind plus plant gusts |
 | `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
 | `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |

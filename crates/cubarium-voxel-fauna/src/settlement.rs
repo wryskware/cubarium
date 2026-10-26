@@ -96,6 +96,44 @@ pub struct SettlementConfig {
     pub landing: LandingKnobs,
     /// STATIONS-A: the hunter's rack and its posts ([`StationKnobs`]).
     pub stations: StationKnobs,
+    /// BEACONS (ORDERS-SIM-B1): ongoing work in an area ([`BeaconKnobs`]).
+    pub beacons: BeaconKnobs,
+}
+
+/// **Beacons** (BEACONS, ORDERS-SIM-B1; Wrysk, 2026-10-22, `design/colony-orders-brainstorm-2026-10-22.md`
+/// §3: a beacon is ongoing work in an area, "colonists work outward from the beacon, nearest
+/// first", with a job, a radius, an optional "until" and a crew size). A delivered beacon keeps
+/// up to its crew of its own orders open or taken, opening the next target nearest its centre.
+/// Engineering values: Wrysk tunes them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BeaconKnobs {
+    /// The crew a new beacon gets unless the AI sets one: how many of its orders it keeps open
+    /// or taken at once. 2.
+    pub crew: u32,
+    /// How often a beacon looks for new targets, seconds (its scan; every boundary with 0 or
+    /// below). 2: a scan is a bounded search of its own radius, and fruit ripening or prey
+    /// walking in is found within a couple of seconds.
+    pub scan_s: f64,
+    /// **No stall**: an order of a beacon left open this long while a free colonist searched
+    /// for work and did not take it (every free colonist refused it, could not reach it, or it
+    /// was not worth the walk) is withdrawn, so its crew slot goes to the next target. Seconds
+    /// of such searching, not of wall time. 30.
+    pub stale_s: f64,
+    /// A withdrawn target (stale, cancelled by the AI) is skipped by its beacon's scans this
+    /// long, seconds. 300 (FLEE-SITE's memory, `orders.fled_memory_s`): a refusal for danger
+    /// has faded by then.
+    pub skip_s: f64,
+    /// The sites one gather order of a beacon names, its nearest stocked sites not in another
+    /// order: a gatherer's trip takes from them nearest first until its load is full (one site
+    /// alone is rarely worth the walk). 8.
+    pub gather_sites: u32,
+}
+
+impl Default for BeaconKnobs {
+    fn default() -> BeaconKnobs {
+        BeaconKnobs { crew: 2, scan_s: 2.0, stale_s: 30.0, skip_s: 300.0, gather_sites: 8 }
+    }
 }
 
 /// **Stations** (STATIONS-A; Wrysk, 2026-10-23: "it could be done via stations - like a hunters
@@ -262,6 +300,7 @@ impl Default for SettlementConfig {
             orders: OrderKnobs::default(),
             landing: LandingKnobs::default(),
             stations: StationKnobs::default(),
+            beacons: BeaconKnobs::default(),
         }
     }
 }

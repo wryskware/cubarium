@@ -21,6 +21,7 @@
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
 //! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
+//! - [`beacons`]: ongoing work in an area (BEACONS), growing outward from its centre;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -35,8 +36,10 @@
 #![forbid(unsafe_code)]
 
 pub mod assign;
+pub mod beacons;
 pub mod blueprints;
 pub mod boundary;
+pub mod brush;
 pub mod buildings;
 pub mod codec;
 pub mod commit;
@@ -65,6 +68,7 @@ use cubarium_voxel_fauna::{Fauna, TICK_HZ};
 use serde::{Deserialize, Serialize};
 
 pub use assign::{Claims, Reservation, Reservations, Target};
+pub use beacons::{Beacon, Beacons, Until};
 pub use boundary::ColonyParam;
 pub use buildings::{Building, BuildingKind, Buildings, SiteCell, Store, Stores};
 pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designations, Interrupt, Interruption, Refusal, Refuse, Status, Undelivered};
@@ -107,6 +111,8 @@ pub const SAVE_NAME: &str = "colony";
 /// STATIONS-A (on 7): the stations, a colonist's practice and a designation's `station` are
 /// `#[serde(default)]` fields (none, none, a painted order); the rack is a new building kind, the
 /// kit's errand a new job kind and its station a new destination: not a bump.
+/// BEACONS (on 7): the beacons and a designation's `beacon` are `#[serde(default)]` fields (none,
+/// none): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -253,6 +259,9 @@ pub struct ColonyState {
     /// **STATIONS-A: the stations** and their posts (`crate::stations`), by id.
     #[serde(default)]
     pub stations: Stations,
+    /// **BEACONS: the beacons** (`crate::beacons`), by id.
+    #[serde(default)]
+    pub beacons: beacons::Beacons,
 }
 
 impl ColonyState {

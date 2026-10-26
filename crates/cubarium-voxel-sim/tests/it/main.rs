@@ -3,6 +3,8 @@
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
+mod colony_beacons;
+mod colony_beacons_indep;
 mod colony_bridge;
 mod colony_bridge_c6;
 mod colony_brush_reason;
