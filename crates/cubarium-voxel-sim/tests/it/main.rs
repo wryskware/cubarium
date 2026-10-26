@@ -49,6 +49,7 @@ mod colony_wall_materials_indep;
 mod colony_wood_meat_contract;
 mod colony_wood_meat_smoke;
 mod colony_wrap_app;
+mod summon_ages;
 mod summon_ready;
 mod summon_ready_indep;
 mod summon_ready_born_indep;

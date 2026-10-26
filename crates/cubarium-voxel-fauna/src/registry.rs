@@ -1013,7 +1013,7 @@ fn knob_rows() -> Vec<Row> {
         l("lifespan_shape", "Weibull k", pos, "shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %)").search(3.0, 12.0).grade("C"),
         l("lifespan_draw_min", "x median", fraction, "shortest lifespan a draw takes (at most 1 median)").search(0.3, 0.9).grade("C"),
         l("lifespan_draw_max", "x median", pos, "longest lifespan a draw takes (at least 1 median)").search(1.1, 2.0).grade("C"),
-        l("arriving_age_min", "x median", fraction, "an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it").search(0.0, 0.4).grade("C"),
+        l("arriving_age_min", "x median", fraction, "an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this").search(0.0, 0.4).grade("C"),
         l("wall_friction", "fraction", fraction, "share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops)").search(0.0, 1.0),
         l("shallows_search_m", "m", nonneg, "a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense)"),
         l("ecological_day_s", "s", pos, "the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock")

@@ -865,8 +865,15 @@ impl Sim {
     /// colonist when the colony has none (ORDERS-UI-LIVE: without one no drone can fly an order
     /// out); otherwise the meals go into the colony's first store, the drones' origin. The
     /// first colonist's id and how many landed (a valid request can exhaust suitable places:
-    /// the actual count). Between ticks only.
+    /// the actual count). The party arrives at mixed ages ([`Sim::land_with`]). Between ticks
+    /// only.
     pub fn land(&mut self, at: [f64; 3], n: Option<u32>) -> Result<(Option<u64>, u32), String> {
+        self.land_with(at, n, cubarium_voxel_fauna::ArrivalAge::Mixed)
+    }
+
+    /// **[`Sim::land`] with the party's ages** (SUMMON-AGES): every colonist of the landing
+    /// arrives as `ages` says ([`cubarium_voxel_fauna::ArrivalAge`]). Between ticks only.
+    pub fn land_with(&mut self, at: [f64; 3], n: Option<u32>, ages: cubarium_voxel_fauna::ArrivalAge) -> Result<(Option<u64>, u32), String> {
         let n = n.unwrap_or_else(|| self.landing_party());
         let c = self.world().config();
         if !at.iter().all(|v| v.is_finite())
@@ -884,7 +891,7 @@ impl Sim {
         let mut first = None;
         let mut count = 0;
         for _ in 0..n {
-            match self.spawn_colonist(crate::edit::At::Point { x_m: at[0], y_m: at[1], z_m: at[2], aloft: false }, 0.0) {
+            match self.spawn_colonist_aged(crate::edit::At::Point { x_m: at[0], y_m: at[1], z_m: at[2], aloft: false }, 0.0, 1.0, 1.0, ages) {
                 Ok(id) => {
                     first.get_or_insert(id);
                     count += 1;
@@ -916,8 +923,16 @@ impl Sim {
     /// ([`Sim::land`]), at the site the readiness check judged best. Refused with the check's
     /// words while the world is not ready, and refused once the world has colonists (one party a
     /// world, as the app's menu offers it; SUMMON-TESTS). The readiness it landed on and what
-    /// [`Sim::land`] said. Between ticks only.
+    /// [`Sim::land`] said. The party arrives as young adults ([`Sim::summon_with`]). Between
+    /// ticks only.
     pub fn summon(&mut self) -> Result<(cubarium_voxel_colony::readiness::Readiness, Option<u64>, u32), String> {
+        self.summon_with(cubarium_voxel_fauna::ArrivalAge::Young)
+    }
+
+    /// **[`Sim::summon`] with the party's ages** (SUMMON-AGES, Wrysk 2026-10-25): young adults
+    /// (an easy start: everyone a full life) or mixed ages (a steady population's: some old).
+    /// The same refusals and return. Between ticks only.
+    pub fn summon_with(&mut self, ages: cubarium_voxel_fauna::ArrivalAge) -> Result<(cubarium_voxel_colony::readiness::Readiness, Option<u64>, u32), String> {
         if !cubarium_voxel_colony::colonists(&self.fauna).is_empty() {
             return Err("colonists are already here".to_string());
         }
@@ -925,7 +940,7 @@ impl Sim {
         let Some(at) = r.site.filter(|_| r.ready) else {
             return Err(r.why());
         };
-        let (first, count) = self.land(at, Some(r.party))?;
+        let (first, count) = self.land_with(at, Some(r.party), ages)?;
         Ok((r, first, count))
     }
 
@@ -934,7 +949,19 @@ impl Sim {
     /// each `0..=1` (`1.0, 1.0` is `spawn_colonist`). A quick's fixture (a hungry arrival
     /// for an eat check), never the game's placement.
     pub fn spawn_colonist_arriving(&mut self, at: crate::edit::At, heading_rad: f64, reserve: f64, stomach: f64) -> Result<u64, String> {
-        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(reserve), stomach: Some(stomach), heading_rad, ..cubarium_voxel_fauna::BodySpec::default() };
+        self.spawn_colonist_aged(at, heading_rad, reserve, stomach, cubarium_voxel_fauna::ArrivalAge::Mixed)
+    }
+
+    /// [`Sim::spawn_colonist_arriving`] at `age` (SUMMON-AGES: a landing's ages).
+    fn spawn_colonist_aged(
+        &mut self,
+        at: crate::edit::At,
+        heading_rad: f64,
+        reserve: f64,
+        stomach: f64,
+        age: cubarium_voxel_fauna::ArrivalAge,
+    ) -> Result<u64, String> {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(reserve), stomach: Some(stomach), heading_rad, age, ..cubarium_voxel_fauna::BodySpec::default() };
         match self.edit(|e| e.place_animal(cubarium_voxel_fauna::Founder::Colonist, at, spec))? {
             cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
             other => Err(format!("a colonist placement made {other:?}")),

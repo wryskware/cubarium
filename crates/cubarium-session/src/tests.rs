@@ -1703,6 +1703,33 @@ fn a_summon_on_a_ready_world_lands_the_party_with_provisions() {
     assert!(stores[0]["lots"].as_array().unwrap().iter().any(|l| l.to_string().contains("meat")), "{stores:?}");
 }
 
+/// SUMMON-AGES: a summon takes the party's ages, `"young"` or `"mixed"`; an unknown value is
+/// refused in plain words naming it and lands nobody.
+#[test]
+fn a_summon_takes_the_partys_ages_and_refuses_an_unknown_one() {
+    let ready = || {
+        colony_session_with(|_, _, fauna| {
+            let k = &mut fauna.config_mut().settlement.landing;
+            k.party = 2;
+            k.provisions_days = 1.0;
+            k.ready.days = 0.0;
+            k.ready.born_share = 0.0;
+        })
+    };
+    let session = ready();
+    let refused = colony_edit(&session, json!({"colony": {"op": "summon", "ages": "old"}}));
+    assert!(!refused.ok && refused.count == 0, "{refused:?}");
+    let why = refused.error.unwrap_or_default();
+    assert!(why.contains("old") && why.contains("young") && why.contains("mixed"), "{why}");
+    let reply = session.query("colony", &Value::Null).unwrap();
+    assert!(reply["colonists"].as_array().unwrap().is_empty(), "nobody landed");
+    for ages in ["mixed", "young"] {
+        let session = ready();
+        let landed = colony_edit(&session, json!({"colony": {"op": "summon", "ages": ages}}));
+        assert!(landed.ok && landed.count == 2, "{ages}: {landed:?}");
+    }
+}
+
 /// WRAP-APP-2: on a torus, colonists land by the corner column and a dig box straddling both
 /// seams designates, each answered at the paused loop's next command point.
 #[test]

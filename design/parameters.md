@@ -7880,7 +7880,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.lifespan_shape` | 6.0 | Weibull k | (0, inf) | 3–12 | C | placeholder | shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %) |
 | `fauna.life.lifespan_draw_min` | 0.5 | x median | [0, 1] | 0.3–0.9 | C | placeholder | shortest lifespan a draw takes (at most 1 median) |
 | `fauna.life.lifespan_draw_max` | 1.4 | x median | (0, inf) | 1.1–2 | C | placeholder | longest lifespan a draw takes (at least 1 median) |
-| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it |
+| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this |
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
 | `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |
