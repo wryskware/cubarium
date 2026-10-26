@@ -268,6 +268,12 @@ ambient piece stays a mode.
   "A with C later. can be more than once a day or vary randomly or with age. also probably changes
   later if they get sick"; "1/day is minimum tho". Latrines, else a spot away from camp; the pit
   feeds the soil; composting later. Animals unchanged.
+- **Organic matter takes volume** (2026-10-26, "lets do B"): "theres a closed loop for nutrients and
+  the masses are preserved, but like, that mass isnt represented visually or in the terrain ... can
+  poop and carrion and compost start taking up real proportionate volume?" B: a face holding a
+  voxel's worth grows a real voxel of a decaying material (dung, compost, rot) that shrinks as it
+  decomposes; sub-voxel amounts show as thin layers. Carcasses become mounds; latrine pits fill.
+  Numbers first: `runs/muck-numbers-2026-10-26/report.md`. Look of the new materials is Wrysk's.
 
 ## Renderer and app look
 
