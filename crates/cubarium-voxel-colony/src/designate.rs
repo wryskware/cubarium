@@ -212,6 +212,8 @@ pub enum Interrupt {
     Ate,
     /// Its body slept, or its hour to rest with a shelter to go to let the job go.
     Slept,
+    /// LATRINE: it needed to go (`crate::jobs::relieve`): due between loads, or urgent.
+    Relieved,
 }
 
 impl Interrupt {
@@ -220,6 +222,7 @@ impl Interrupt {
             Interrupt::Fled => "fled",
             Interrupt::Ate => "ate",
             Interrupt::Slept => "slept",
+            Interrupt::Relieved => "relieved",
         }
     }
 }

@@ -36,7 +36,7 @@ use crate::jobs::Job;
 use crate::ledger::ColonyLedger;
 use crate::ops::{Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject};
 use crate::stock::Held;
-use crate::{COLONY_SCHEMA, Carry, Colonist, ColonyIds, ColonyPass, ColonyState, Items, LooseItem, Needs, Practice, SAVE_NAME, Stations, Wary};
+use crate::{COLONY_SCHEMA, Carry, Colonist, ColonyIds, ColonyPass, ColonyState, Items, LooseItem, Needs, Practice, SAVE_NAME, Stations, Urge, Wary};
 
 /// One colonist's components, by its animal id, and its body's pose (metres) when saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +53,9 @@ pub struct BodyRecord {
     /// STATIONS-A: its practice in each trade (a save without it: none).
     #[serde(default)]
     pub practice: Practice,
+    /// LATRINE: its urge to go (a save without it: none; the next boundary reads it again).
+    #[serde(default)]
+    pub urge: Urge,
 }
 
 /// **The save's layout**: every map as its entries in key order, so a key written twice or out
@@ -85,20 +88,23 @@ pub struct ColonySave {
     /// PLAN-LAYER: the plan's pieces (a save without them: none).
     #[serde(default)]
     pub plan: Vec<crate::plan::Piece>,
+    /// DIRT-PILE: the covered dirt piles (a save without them: none).
+    #[serde(default)]
+    pub piles: Vec<crate::pile::Pile>,
 }
 
 /// The colonists whose bodies are in the roster, in id order. (An entity whose body left the
 /// roster since the last barrier is not saved: its components go with it at the barrier.)
 pub fn body_records(world: &EcsWorld) -> Vec<BodyRecord> {
-    let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs, Option<&Wary>, Option<&Body>, Option<&Practice>)>() else { return Vec::new() };
+    let Some(mut q) = world.try_query::<(&AnimalId, &Colonist, &Job, &Carry, &Needs, Option<&Wary>, Option<&Body>, Option<&Practice>, Option<&Urge>)>() else { return Vec::new() };
     let Some(roster) = world.get_resource::<Roster>() else { return Vec::new() };
     let roster = roster.animals();
     let mut out: Vec<BodyRecord> = q
         .iter(world)
         .filter(|(id, ..)| roster.binary_search_by_key(&id.0, |a| a.id).is_ok())
-        .map(|(id, &colonist, &job, carry, &needs, wary, body, practice)| {
+        .map(|(id, &colonist, &job, carry, &needs, wary, body, practice, urge)| {
             let at = body.map_or([0.0; 3], |b| [b.0.pose.x, b.0.pose.y_m, b.0.pose.z]);
-            BodyRecord { id: id.0, colonist, job, carry: carry.clone(), needs, at, wary: wary.cloned().unwrap_or_default(), practice: practice.copied().unwrap_or_default() }
+            BodyRecord { id: id.0, colonist, job, carry: carry.clone(), needs, at, wary: wary.cloned().unwrap_or_default(), practice: practice.copied().unwrap_or_default(), urge: urge.copied().unwrap_or_default() }
         })
         .collect();
     out.sort_by_key(|r| r.id);
@@ -150,6 +156,7 @@ impl ColonySave {
             stations: state.stations.clone(),
             beacons: state.beacons.clone(),
             plan: state.plan.pieces.clone(),
+            piles: state.piles.list.clone(),
             bodies,
         }
     }
@@ -284,6 +291,27 @@ impl ColonySave {
         if planned.windows(2).any(|w| w[0] == w[1]) {
             return Err("a cell is planned in two plan pieces".into());
         }
+        // DIRT-PILE: the piles each once in id order, each on its own pile building (every cell
+        // of it piled: built, of the pile's material), its footprint at least a cell, its slope
+        // finite and not negative.
+        if !rising(self.piles.iter().map(|p| p.id)) {
+            return Err("its piles are not each once in id order".into());
+        }
+        for p in &self.piles {
+            record.push((p.id, format!("pile {}", p.id)));
+            let Some(b) = self.buildings.get(p.building).filter(|b| b.kind == BuildingKind::DirtPile) else {
+                return Err(format!("pile {} names building {}, which is not a dirt pile building", p.id, p.building));
+            };
+            if self.piles.iter().filter(|q| q.building == p.building).count() > 1 {
+                return Err(format!("building {} is the building of two piles", p.building));
+            }
+            if p.cols == 0 || !qty_ok(p.rise) {
+                return Err(format!("pile {} has a footprint of {} cells and a rise of {}", p.id, p.cols, p.rise));
+            }
+            if b.cells.iter().any(|c| !c.built || c.material != cubarium_voxel::Material::DirtPile) {
+                return Err(format!("pile {}'s building lists a cell that is not piled", p.id));
+            }
+        }
         // Stores and their lots.
         if !rising(self.stores.0.iter().map(|s| s.id)) {
             return Err("its stores are not each once in id order".into());
@@ -397,6 +425,10 @@ impl ColonySave {
                 Target::Designation(id) if self.designations.binary_search_by_key(&id, |d| d.id).is_err() => {
                     return Err(format!("designation {id} is claimed but is not one"));
                 }
+                // HUNT-PARTY: a seat is of a party still mustering.
+                Target::Seat { party, .. } if !self.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some_and(|m| m.id == party))) => {
+                    return Err(format!("a seat of party {party} is claimed but no party musters"));
+                }
                 _ => {}
             }
         }
@@ -448,6 +480,7 @@ impl ColonySave {
             stations: self.stations,
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
+            piles: crate::pile::Piles { list: self.piles, next_try: 0 },
         };
         (state, self.bodies)
     }
@@ -544,7 +577,7 @@ impl SaveExt for ColonyCodec {
         let stands = |id: u64| world.resource::<IdIndex>().get(id).is_some();
         state.claims.0.retain(|t, _| !matches!(*t, Target::Animal(a) if !stands(a)));
         for (r, e) in placed {
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice));
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice, r.urge));
         }
         {
             let mut pass = world.get_resource_or_insert_with(ColonyPass::default);
@@ -595,7 +628,7 @@ impl SaveExt for ColonyCodec {
             .filter_map(|&id| {
                 let e = world.entity(index.get(id)?);
                 let at = e.get::<Body>().map_or([0.0; 3], |b| [b.0.pose.x, b.0.pose.y_m, b.0.pose.z]);
-                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: e.get::<Carry>()?.clone(), needs: *e.get::<Needs>()?, at, wary: e.get::<Wary>().cloned().unwrap_or_default(), practice: e.get::<Practice>().copied().unwrap_or_default() })
+                Some(BodyRecord { id, colonist: *e.get::<Colonist>()?, job: *e.get::<Job>()?, carry: e.get::<Carry>()?.clone(), needs: *e.get::<Needs>()?, at, wary: e.get::<Wary>().cloned().unwrap_or_default(), practice: e.get::<Practice>().copied().unwrap_or_default(), urge: e.get::<Urge>().copied().unwrap_or_default() })
             })
             .collect();
         (!records.is_empty()).then(|| cubarium_voxel::statecodec::encode(&records))
@@ -607,7 +640,7 @@ impl SaveExt for ColonyCodec {
             cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("lifted colonist records do not read: {e}"))?;
         for r in records {
             let e = world.resource::<IdIndex>().get(r.id).ok_or_else(|| anyhow::anyhow!("lifted colonist {} has no entity", r.id))?;
-            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice));
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice, r.urge));
         }
         Ok(())
     }

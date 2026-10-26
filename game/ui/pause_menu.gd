@@ -4,7 +4,8 @@ extends Control
 ##
 ## Summon colonists (SUMMON-READY) shows on a running world with no colonists: unlocked while
 ## the world passes the readiness check, otherwise disabled with the check's words under it
-## (`set_summon`).
+## (`set_summon`). Choosing it opens the summon page (ui/summon_page.tscn, SUMMON-AGES: the
+## party's ages) in its place.
 ##
 ## The look is pause_menu.tscn, laid out in the editor from ui/neon/ (the field guide's
 ## frame, scrim and buttons): this script only wires it. Each item is the NeonButton under

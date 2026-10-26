@@ -461,6 +461,9 @@ mod colony_show_tests;
 #[path = "../capgnawer_tests.rs"]
 mod capgnawer_tests;
 #[cfg(test)]
+#[path = "../defended_stand_tests.rs"]
+mod defended_stand_tests;
+#[cfg(test)]
 #[path = "../taste_tests.rs"]
 mod taste_tests;
 #[cfg(test)]
@@ -492,6 +495,9 @@ mod generation_tests;
 #[cfg(test)]
 #[path = "../dung_tests.rs"]
 mod dung_tests;
+#[cfg(test)]
+#[path = "../bowel_tests.rs"]
+mod bowel_tests;
 #[cfg(test)]
 #[path = "../n_pool_tests.rs"]
 mod n_pool_tests;

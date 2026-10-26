@@ -6,7 +6,7 @@ extends SceneTree
 ## disabled with the check's words (prey) under it, and a summon sent anyway is refused and
 ## lands nobody. On the same bare world with the check asking for no days of food
 ## (`fauna.settlement.landing.ready.days=0`) the item is unlocked; pressing it lands the
-## landing party, closes the menu and turns colony mode on; with colonists in the world the
+## summon page, whose Summon lands the landing party, closes the menu and turns colony mode on; with colonists in the world the
 ## item is gone. Prints PASS/FAIL lines, exits 0 only if all passed.
 
 const TIMEOUT_S := 240.0
@@ -120,8 +120,11 @@ func run() -> void:
 	check(summon.visible and not summon.disabled, "on a ready world Summon colonists is unlocked")
 	check(not note.visible, "with nothing said under it")
 	summon.pressed.emit()
-	var landed := await until(func(): return main._summon_ticket < 0 and not main.menu.visible, 10.0)
-	check(landed, "pressing it closes the menu")
+	await frames(1)
+	check(main.summon_page.visible and not main.menu.visible, "pressing it opens the summon page in place of the menu (SUMMON-AGES)")
+	main.summon_page.summon_button.pressed.emit()
+	var landed := await until(func(): return main._summon_ticket < 0 and not main.menu.visible and not main.summon_page.visible, 10.0)
+	check(landed, "summoning from the page closes it and the menu")
 	check(main.colony.active, "colony mode turns on")
 	var arrived := await until(func(): return colonists() > 0, 10.0)
 	var party := int(main.session.query("colony", null).get("colonists", []).size())

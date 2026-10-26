@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use cubarium_voxel_colony::BuildingKind;
 use cubarium_voxel_colony::marks::{BuildingMark, ColonyMarks, DesignationMark, GhostMark, ItemMark, PendingMark};
 use cubarium_voxel_colony::query::{
-    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, StockRow,
+    Backlog, BoxSel, ColonistReply, ColonistRow, ColonyEdit, ColonyReply, DesignateKind, DesignationRow, EditEnvelope, EditReply, InterruptRow, Layer, NotDeliveredRow, RefusalRow, ReliefRow, StockRow,
     StoreRow, BrushKind, BrushTarget, JobsAtReply, OrderLevels,
 };
 use cubarium_voxel::Wrap;
@@ -125,7 +125,7 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_blueprint_side.json", &EditEnvelope { colony: ColonyEdit::Blueprint { kind: BuildingKind::Workbench, at: [511, 45, 12], face: [-1, 0, 0], wall: None } })?;
     write(&dir, "edit_cancel.json", &EditEnvelope { colony: ColonyEdit::Cancel { id: 42 } })?;
     write(&dir, "edit_spawn.json", &EditEnvelope { colony: ColonyEdit::Spawn { at: [17.5, 5.25, 12.0], n: Some(6) } })?;
-    write(&dir, "edit_summon.json", &EditEnvelope { colony: ColonyEdit::Summon {} })?;
+    write(&dir, "edit_summon.json", &EditEnvelope { colony: ColonyEdit::Summon { ages: None } })?;
     write(&dir, "edit_unlock.json", &EditEnvelope { colony: ColonyEdit::Unlock { what: "workbench".into() } })?;
     // ORDERS-SIM-A: a drag with dots set, and the wheel on an order.
     write(&dir, "edit_designate_dots.json", &EditEnvelope { colony: ColonyEdit::Designate { kind: DesignateKind::Gather, bounds: BoxSel { x: [77, 1], y: [33, 33], z: [41, 1] }, layer: Layer::Top, face: up, priority: Some(4), instant: false } })?;
@@ -156,6 +156,9 @@ fn main() -> anyhow::Result<()> {
         at: [17.5, 5.25, 12.0],
         interrupted: None,
         refused: vec![RefusalRow { designation: 59, by: 9001, why: "danger".into(), since: 71_900, last: 72_010 }],
+        doing: None,
+        relieve: 0.25,
+        relieved: Some(ReliefRow { how: "latrine".into(), tick: 71_000 }),
     };
     let stuck = ColonistRow {
         id: 9002,
@@ -169,6 +172,9 @@ fn main() -> anyhow::Result<()> {
         at: [63.875, 9.0, 0.125],
         interrupted: Some(InterruptRow { designation: 57, by: 9002, cause: "fled".into(), since: 71_990 }),
         refused: Vec::new(),
+        doing: None,
+        relieve: 1.0,
+        relieved: None,
     };
     let colony = ColonyReply {
         orders: OrderLevels { levels: 5, normal: 3 },
@@ -233,6 +239,7 @@ fn main() -> anyhow::Result<()> {
         stations: Vec::new(),
         beacons: Vec::new(),
         plan: Vec::new(),
+        piles: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;

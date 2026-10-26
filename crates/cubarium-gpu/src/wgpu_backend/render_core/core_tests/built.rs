@@ -17,7 +17,7 @@ use crate::voxel::{BuiltLook, PART_NONE};
 /// [`params`] with blue walls (all three materials) and a green door on its first pattern.
 fn built_params() -> VoxelParams {
     VoxelParams {
-        built: BuiltLook { walls: [[0.04, 0.04, 0.9]; 3], door: [0.04, 0.9, 0.04], door_look: 0 },
+        built: BuiltLook { walls: [[0.04, 0.04, 0.9]; 3], door: [0.04, 0.9, 0.04], door_look: 0, pile: [0.9, 0.04, 0.04] },
         ..params()
     }
 }
@@ -109,5 +109,32 @@ fn a_wall_and_a_door_draw_their_own_look_rows_not_rock() {
         assert!(green_lead(door) > green_lead(rock) + 40.0, "{at}: the door does not wear its own (green) row");
         assert!(green_lead(wall) < green_lead(door) - 40.0 && blue_lead(door) < blue_lead(wall) - 40.0, "{at}: the wall and door rows are crossed");
     }
+    rig.no_errors();
+}
+
+/// DIRT-PILE: **a covered dirt pile's cell wears its own cover row, never rock's or a wall's**.
+/// Given an extreme (red) cover colour, the pile block's faces lean red where rock's and the
+/// (blue) wall's do not, and it rides as rock's texel class like every built cell. Catches the
+/// pile's kind lost in packing (material 8 overflowing the texel's two material bits) and the
+/// shader's `builtOf` range or `wallRow` missing it.
+#[test]
+fn a_dirt_pile_draws_its_own_cover_row() {
+    let Some(mut rig) = built_rig() else { return };
+    let mut scene = Scene::empty().floor();
+    block(&mut scene, 10, 2);
+    block(&mut scene, 18, 4);
+    block(&mut scene, 26, 8);
+    rig.load(&scene);
+    let mut core = rig.core();
+    let view = CoreCamera::orthographic([19.5, 6.0, 12.5], 0.0, 90.0, 22.0).view(PIC);
+    let shot = rig.shot(&mut core, &view, plain());
+    let (rock, n_rock, _) = mean_over(&shot, 10..13);
+    let (wall, n_wall, _) = mean_over(&shot, 18..21);
+    let (pile, n_pile, pile_mats) = mean_over(&shot, 26..29);
+    let at = format!("rock {rock:?} ({n_rock} px), wall {wall:?} ({n_wall} px), pile {pile:?} ({n_pile} px)");
+    assert!(n_rock >= 20 && n_wall >= 20 && n_pile >= 20, "fixture: each block fills some pixels; {at}");
+    assert_eq!(pile_mats, [2].into(), "{at}: a pile cell rides as rock's texel class");
+    let red_lead = |c: [f64; 3]| c[0] - c[1].max(c[2]);
+    assert!(red_lead(pile) > red_lead(rock) + 40.0 && red_lead(pile) > red_lead(wall) + 40.0, "{at}: the pile does not wear its own (red) cover row");
     rig.no_errors();
 }

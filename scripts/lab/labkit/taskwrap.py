@@ -193,6 +193,8 @@ def main():
     env["WAYLAND_DISPLAY"] = "labd-no-display"
     env["CLAUDECODE"] = "1"        # cubarium refuses windows unless hidden.sh launched it
     env["LABD_TASK"] = "1"
+    # Lab cargo builds stay at 4 jobs even if labd inherited a shell that exports more (a spec's env may still set it).
+    env["CARGO_BUILD_JOBS"] = "4"
     # Default to the compute RTX 5090. labd supplies a validated, explicit selector for
     # named GPU tasks, including admitted 5080 work; its launch env overrides this fallback.
     if compute_gpu_present(LAB_GPU_DEVICE):

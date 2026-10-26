@@ -39,6 +39,30 @@
 //! hunt hands its kill to the butcher-and-haul chain as a painted hunt does. A colonist with a
 //! kit and no post takes it back to the rack first. Nothing here scores or rewards an action:
 //! the rules read the bodies' state and the stores.
+//!
+//! **Hunt parties** (HUNT-PARTY; Wrysk, 2026-10-25, option A: "The rack offers a hunt, and
+//! colonists sign up for it. It starts once the party is big enough that each member, weighing
+//! their own odds, is willing, and then they set off together"; `design/hunt-odds-2026-10-25.md`):
+//! - **The leader** is the post's holder. When it accepts no quarry alone (today's weighing,
+//!   unchanged), it weighs them all again at parties of 2, then 3, up to `stations.party_max`,
+//!   never more seats than it has free colonists to fill (the post's own free test, [`free`]),
+//!   nearest first at each size: the first quarry it accepts at the smallest party wins. A seat
+//!   nobody holds yet is weighed as a colonist like itself. A lone hunt it accepts anywhere always
+//!   comes first, so with one accepted the rack does exactly what it did before parties.
+//! - **Mustering**: the post opens a [`Muster`] of that many seats, the leader in seat 0, and the
+//!   leader walks to the rack and waits (`jobs::muster`). Each serial step ([`muster`]) offers the
+//!   empty seats to the free colonists, best-suited first (the post's own ranking): each weighs
+//!   the hunt by the offer rule with the party as it would be (itself, the leader and the members
+//!   as they are, a colonist like itself in each seat still empty), its own bold, fear and
+//!   tiredness, hunger not counted (a hunt is food work; a hungry colonist with food in a store is
+//!   not free). One that accepts claims the seat ([`crate::assign::Target::Seat`]) and walks to
+//!   the rack. When every seat is held and every member waits at the rack, the party sets off:
+//!   each member gets an ordinary hunt order of the quarry, made by the station and claimed by it.
+//!   From then on each hunt counts the others in its fight (`crate::quarry`), so the party's kill
+//!   is one carcass, one butcher order, and every member's hunt practice.
+//! - **Give-up**: a muster not full and gathered `stations.muster_s` game seconds after it opened
+//!   closes; its joiners go free, and the leader sets the quarry aside (refused) until its next
+//!   hunt. It breaks up at once when the leader leaves its post or its seat, or the quarry is gone.
 
 use bevy_ecs::prelude::Component;
 use cubarium_voxel_fauna::SettlementConfig;
@@ -214,6 +238,56 @@ pub struct Left {
     pub tick: u64,
 }
 
+/// **HUNT-PARTY: a hunt party mustering at a post** (module note). Who holds each seat is in the
+/// claims ([`crate::assign::Target::Seat`]), seat 0 the leader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Muster {
+    /// Its id (the colony's id counter): what its seats' claims name.
+    pub id: u64,
+    /// The quarry it musters for.
+    pub quarry: u64,
+    /// Its seats, the leader's included.
+    pub seats: u32,
+    /// The post's holder that called it.
+    pub leader: u64,
+    /// The tick it opened.
+    pub since: u64,
+}
+
+/// How a hunt party's muster ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartyEnd {
+    /// Every seat held and gathered: the party set off together.
+    SetOff,
+    /// Not full and gathered within `stations.muster_s`: the order closed.
+    GaveUp,
+    /// The leader left its post or its seat, or the quarry was gone.
+    Broke,
+}
+
+impl PartyEnd {
+    pub fn name(self) -> &'static str {
+        match self {
+            PartyEnd::SetOff => "set_off",
+            PartyEnd::GaveUp => "gave_up",
+            PartyEnd::Broke => "broke",
+        }
+    }
+}
+
+/// **The latest hunt party a post mustered**, once its muster ended: its members (the leader
+/// first, then by seat) and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Party {
+    pub id: u64,
+    pub quarry: u64,
+    pub seats: u32,
+    pub members: Vec<u64>,
+    pub end: PartyEnd,
+    pub tick: u64,
+}
+
 /// **One post of a station** (module note).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Post {
@@ -230,6 +304,15 @@ pub struct Post {
     /// (each counted once in the tally).
     #[serde(default)]
     pub refused: Vec<(u64, Refuse)>,
+    /// HUNT-PARTY: the party mustering for its holder, if any (a save without it: none).
+    #[serde(default)]
+    pub muster: Option<Muster>,
+    /// HUNT-PARTY: the quarries whose muster gave up, set aside until its holder's next hunt.
+    #[serde(default)]
+    pub gave_up: Vec<u64>,
+    /// HUNT-PARTY: the latest party whose muster ended.
+    #[serde(default)]
+    pub party: Option<Party>,
 }
 
 /// **A station's books** (diagnostics: no rule reads them).
@@ -256,6 +339,17 @@ pub struct Tally {
     pub taken: u64,
     #[serde(default)]
     pub left: u64,
+    /// HUNT-PARTY: musters opened; of them, parties that set off, and musters that gave up.
+    #[serde(default)]
+    pub musters: u64,
+    #[serde(default)]
+    pub parties: u64,
+    #[serde(default)]
+    pub musters_gave_up: u64,
+    /// The quarry of the latest kill booked (a party's members each hand the one kill on; it is
+    /// booked once).
+    #[serde(default)]
+    pub last_kill: Option<u64>,
 }
 
 /// **A station** (module note).
@@ -400,6 +494,7 @@ pub(crate) fn upkeep(f: &Ctx<'_>, state: &mut ColonyState, seats: &[Seat]) {
                 p.holder = None;
                 p.left = Some(Left { by: h, why, tick });
                 p.refused.clear();
+                p.gave_up.clear();
                 s.tally.left += 1;
                 taken.retain(|&t| t != h);
             }
@@ -411,7 +506,7 @@ pub(crate) fn upkeep(f: &Ctx<'_>, state: &mut ColonyState, seats: &[Seat]) {
 }
 
 /// Whether any store holds food a gut takes.
-fn state_stores_edible(stores: &crate::Stores) -> bool {
+pub(crate) fn stores_edible(stores: &crate::Stores) -> bool {
     stores.0.iter().any(|s| crate::jobs::eat::edible(s).is_some())
 }
 
@@ -433,7 +528,7 @@ fn free(f: &Ctx<'_>, store_food: bool, c: &Seat, at: [f64; 3]) -> bool {
 /// Fill station `k`'s open posts (module note): each with no holder goes to the best-suited free
 /// colonist not in `taken`, or to the colonist holding its kit.
 fn fill(f: &Ctx<'_>, state: &mut ColonyState, k: usize, seats: &[Seat], taken: &mut Vec<u64>, at: [f64; 3], tick: u64) {
-    let store_food = state_stores_edible(&state.stores);
+    let store_food = stores_edible(&state.stores);
     let s = &mut state.stations.0[k];
     let trade = s.kind.trade();
     for p in s.posts.iter_mut() {
@@ -449,20 +544,27 @@ fn fill(f: &Ctx<'_>, state: &mut ColonyState, k: usize, seats: &[Seat], taken: &
             p.holder = Some(by);
             p.pick = Some(Pick { by, why, tick });
             p.refused.clear();
+            p.gave_up.clear();
             s.tally.taken += 1;
             taken.push(by);
         }
     }
 }
 
-/// **The best-suited of `free`** for `trade` (module note) and what set it above the next.
-fn best<'a>(free: impl Iterator<Item = &'a Seat>, trade: Trade) -> Option<(u64, PickWhy)> {
-    let mut ranked: Vec<&Seat> = free.collect();
+/// `seats` ranked best-suited first for `trade` (module note): practice, then fighting (body),
+/// then bold, then the lower id.
+fn rank<'a>(seats: &mut [&'a Seat], trade: Trade) {
     let key = |s: &Seat| (std::cmp::Reverse(s.practice.of(trade)), s.body.body, s.body.temperament.bold, s.id);
-    ranked.sort_by(|a, b| {
+    seats.sort_by(|a, b| {
         let (ka, kb) = (key(a), key(b));
         ka.0.cmp(&kb.0).then(kb.1.total_cmp(&ka.1)).then(kb.2.total_cmp(&ka.2)).then(ka.3.cmp(&kb.3))
     });
+}
+
+/// **The best-suited of `free`** for `trade` (module note) and what set it above the next.
+fn best<'a>(free: impl Iterator<Item = &'a Seat>, trade: Trade) -> Option<(u64, PickWhy)> {
+    let mut ranked: Vec<&Seat> = free.collect();
+    rank(&mut ranked, trade);
     let first = *ranked.first()?;
     let why = match ranked.get(1) {
         None => PickWhy::Only,
@@ -495,9 +597,12 @@ pub(crate) fn move_kit(state: &mut ColonyState, station: u64, post: usize, by: u
 /// **The post's own work** for its holder `me` (seat `seat`, with its lineage's graph and its
 /// route field from where it stands): the kit's errand while the kit is on the rack; with the kit
 /// in hand, a hunt of the nearest quarry on its field the offer rule accepts (module note) — a
-/// hunt order the station makes, claimed by `me`. `None`: nothing to do now (the kit is with
-/// another, no store has room for the meat, no quarry it takes).
-pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, graph: &cubarium_voxel_fauna::RouteGraph, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, station: u64, post: usize) -> Option<Job> {
+/// hunt order the station makes, claimed by `me` — or, when it accepts none alone, a hunt party
+/// mustered for the first quarry it accepts at the smallest party (HUNT-PARTY: seats filled from
+/// `seats`' free colonists). `None`: nothing to do now (the kit is with another, no store has
+/// room for the meat, no quarry it takes).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, graph: &cubarium_voxel_fauna::RouteGraph, field: &rustc_hash::FxHashMap<usize, u32>, seat: &Seat, station: u64, post: usize, seats: &[Seat]) -> Option<Job> {
     let kit = state.stations.get(station)?.posts.get(post)?.kit;
     match kit {
         Kit::Rack => return Some(kit_job(station, post, true)),
@@ -506,15 +611,15 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
     }
     let founder = seat.body.founder?;
     // REACH-GATES-2, as a painted hunt: a store with room for one meat load on its component.
+    let rack = goal(f, state, station)?;
     {
         let probe = DesignationKind::Hunt { animal: 0 };
-        let goal = goal(f, state, station)?;
         let frozen = crate::boundary::Frozen { cx: f, state, routes };
-        if !crate::assign::output_open(&frozen, &probe, seat, &goal) {
+        if !crate::assign::output_open(&frozen, &probe, seat, &rack) {
             return None;
         }
     }
-    let hunted: std::collections::BTreeSet<u64> = state
+    let mut hunted: std::collections::BTreeSet<u64> = state
         .designations
         .list
         .iter()
@@ -524,6 +629,10 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
             _ => None,
         })
         .collect();
+    // HUNT-PARTY: a quarry a party musters for is taken, and one whose muster gave up is set
+    // aside until this post's next hunt.
+    hunted.extend(state.stations.0.iter().flat_map(|s| s.posts.iter().filter_map(|p| p.muster.map(|m| m.quarry))));
+    hunted.extend(state.stations.get(station)?.posts.get(post)?.gave_up.iter().copied());
     let mut ranked: Vec<(u32, u64, [f64; 3])> = Vec::new();
     for a in f.view.bodies() {
         // HUNT-ODDS: only what a colonist can hunt ([`crate::quarry::can_hunt`]).
@@ -541,20 +650,43 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
     let orders = f.knobs.orders;
     let dots = orders.normal_dots();
     let weigher = crate::offer::Weigher::of(f, seat);
-    let mut chosen = None;
-    let mut refused: Vec<(u64, Refuse)> = Vec::new();
-    for &(_, animal, at) in &ranked {
+    // The hunt of `animal` at `at` weighed with `mates` beside it: accepted or why not.
+    let weigh = |state: &ColonyState, animal: u64, at: [f64; 3], mates: &[crate::quarry::Hunter]| {
         let kind = DesignationKind::Hunt { animal };
-        let hunt = crate::offer::quarry(f, state, seat, &kind, &weigher, at);
+        let hunt = crate::offer::quarry_with(f, state, seat, &kind, &weigher, at, mates);
         let mut b = weigher.at(at, orders.danger_radius_m, f.wrap, hunt.as_ref());
         // LANDING-PROVISIONS: a hunt is food work; hunger never refuses it.
         b.hunger = 0.0;
-        match crate::offer::weigh(&orders, f.config, &seat.body, dots, b) {
+        crate::offer::weigh(&orders, f.config, &seat.body, dots, b)
+    };
+    let mut chosen = None;
+    let mut refused: Vec<(u64, Refuse)> = Vec::new();
+    for &(_, animal, at) in &ranked {
+        match weigh(state, animal, at, &[]) {
             None => {
                 chosen = Some(animal);
                 break;
             }
             Some(why) => refused.push((animal, why)),
+        }
+    }
+    // HUNT-PARTY: none alone; the smallest party it would go with, nearest first at each size,
+    // never more seats than free colonists to fill them.
+    let mut party = None;
+    if chosen.is_none() && !ranked.is_empty() && f.knobs.stations.party_max > 1 {
+        let store_food = stores_edible(&state.stores);
+        let holders: Vec<u64> = state.stations.0.iter().flat_map(|s| s.posts.iter().filter_map(|p| p.holder)).collect();
+        let free_n = seats.iter().filter(|c| c.id != seat.id && !holders.contains(&c.id) && free(f, store_food, c, rack.at)).count();
+        let most = (f.knobs.stations.party_max as usize).min(1 + free_n);
+        let like_me = crate::quarry::hunter_of(f.config, &seat.body);
+        'sizes: for n in 2..=most {
+            let mates = vec![like_me; n - 1];
+            for &(_, animal, at) in &ranked {
+                if weigh(state, animal, at, &mates).is_none() {
+                    party = Some((animal, n as u32));
+                    break 'sizes;
+                }
+            }
         }
     }
     let s = state.stations.get_mut(station)?;
@@ -572,8 +704,21 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
             }
         }
     }
+    if chosen.is_none()
+        && let Some((quarry, seats)) = party
+    {
+        let id = state.ids.take();
+        let s = state.stations.get_mut(station)?;
+        s.posts[post].muster = Some(Muster { id, quarry, seats, leader: seat.id, since: f.tick });
+        s.tally.musters += 1;
+        let target = Target::Seat { party: id, seat: 0 };
+        state.claims.take(target, seat.id);
+        return Some(muster_job(station, post, target));
+    }
     let animal = chosen?;
+    let s = state.stations.get_mut(station)?;
     s.posts[post].refused.clear();
+    s.posts[post].gave_up.clear();
     s.tally.hunts += 1;
     let id = state.ids.take();
     let mut d = Designation::new(id, DesignationKind::Hunt { animal }, f.tick, dots, Delivery::Instant);
@@ -582,6 +727,166 @@ pub(crate) fn work(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache
     state.designations.push(d);
     state.claims.take(Target::Designation(id), seat.id);
     Some(Job { kind: JobKind::Hunt, phase: Phase::Travel, designation: Some(id), ..Job::default() })
+}
+
+/// HUNT-PARTY: the job of a colonist holding seat `seat` of a party mustering at station
+/// `station`'s post `post` (`jobs::muster`): to the station, then wait.
+fn muster_job(station: u64, post: usize, seat: Target) -> Job {
+    Job { kind: JobKind::Muster, phase: Phase::Travel, dest: Some(Dest::Station(station)), target: Some(seat), count: post as u32, ..Job::default() }
+}
+
+/// The seats of party `party` held, `(seat, colonist)` in seat order.
+fn seats_of(state: &ColonyState, party: u64) -> Vec<(u32, u64)> {
+    state
+        .claims
+        .0
+        .range(Target::Seat { party, seat: 0 }..=Target::Seat { party, seat: u32::MAX })
+        .filter_map(|(t, &by)| match *t {
+            Target::Seat { seat, .. } => Some((seat, by)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// **The colonists holding party `party`'s seats** (the leader first, then by seat).
+pub fn members(state: &ColonyState, party: u64) -> Vec<u64> {
+    seats_of(state, party).into_iter().map(|s| s.1).collect()
+}
+
+/// **HUNT-PARTY: the musters' serial step** (module note), after [`upkeep`]: each mustering
+/// party kept, broken up, given up, filled from the free colonists, or set off. The jobs it
+/// gives or ends are written into `seats` (id order), as the assignment pass writes its own.
+pub(crate) fn muster(f: &Ctx<'_>, state: &mut ColonyState, seats: &mut [Seat]) {
+    if !state.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some())) {
+        return;
+    }
+    let tick = f.tick;
+    let limit = cubarium_voxel_fauna::SettlementConfig::ticks(f.knobs.stations.muster_s, cubarium_voxel_fauna::TICK_HZ);
+    let store_food = stores_edible(&state.stores);
+    let orders = f.knobs.orders;
+    let dots = orders.normal_dots();
+    let ix = |seats: &[Seat], id: u64| seats.binary_search_by_key(&id, |s| s.id).ok();
+    let on = |s: &Seat, target: Target| s.job.kind == JobKind::Muster && s.job.target == Some(target);
+    for k in 0..state.stations.0.len() {
+        let (station, trade) = (state.stations.0[k].id, state.stations.0[k].kind.trade());
+        for post in 0..state.stations.0[k].posts.len() {
+            let Some(m) = state.stations.0[k].posts[post].muster else { continue };
+            // Its seats, less any whose colonist no longer works it (its claim goes).
+            let mut held = seats_of(state, m.id);
+            held.retain(|&(seat, by)| {
+                let target = Target::Seat { party: m.id, seat };
+                let keep = ix(seats, by).is_some_and(|i| on(&seats[i], target));
+                if !keep {
+                    state.claims.0.remove(&target);
+                }
+                keep
+            });
+            let p = &state.stations.0[k].posts[post];
+            let leads = p.holder == Some(m.leader) && p.kit == Kit::Held(m.leader) && held.first() == Some(&(0, m.leader));
+            let quarry = f.view.bodies().binary_search_by_key(&m.quarry, |a| a.id).ok().map(|i| &f.view.bodies()[i]);
+            let end = if !leads || quarry.is_none() {
+                Some(PartyEnd::Broke)
+            } else if held.len() as u32 >= m.seats && held.iter().all(|&(_, by)| ix(seats, by).is_some_and(|i| seats[i].job.phase == Phase::Await)) {
+                Some(PartyEnd::SetOff)
+            } else if tick.saturating_sub(m.since) > limit {
+                Some(PartyEnd::GaveUp)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                close(state, seats, k, post, m, &held, end, tick, dots);
+                continue;
+            }
+            if held.len() as u32 >= m.seats {
+                continue;
+            }
+            // The empty seats offered to the free colonists, best-suited first.
+            let Some(quarry) = quarry else { continue };
+            let at = [quarry.pose.x, quarry.pose.y_m, quarry.pose.z];
+            let Some(rack) = goal(f, state, station) else { continue };
+            let holders: Vec<u64> = state.stations.0.iter().flat_map(|s| s.posts.iter().filter_map(|p| p.holder)).collect();
+            let mut free_now: Vec<&Seat> = seats.iter().filter(|c| !holders.contains(&c.id) && free(f, store_food, c, rack.at)).collect();
+            rank(&mut free_now, trade);
+            let order: Vec<u64> = free_now.iter().map(|c| c.id).collect();
+            let kind = DesignationKind::Hunt { animal: m.quarry };
+            for by in order {
+                if held.len() as u32 >= m.seats {
+                    break;
+                }
+                let Some(i) = ix(seats, by) else { continue };
+                let c = &seats[i];
+                // The party as it would be: the members as they are, a colonist like itself in
+                // each seat still empty.
+                let mut mates: Vec<crate::quarry::Hunter> = held.iter().filter_map(|&(_, member)| f.view.body(member)).map(|b| crate::quarry::hunter_of(f.config, b)).collect();
+                let like_me = crate::quarry::hunter_of(f.config, &c.body);
+                mates.resize(m.seats as usize - 1, like_me);
+                let w = crate::offer::Weigher::of(f, c);
+                let hunt = crate::offer::quarry_with(f, state, c, &kind, &w, at, &mates);
+                let mut b = w.at(at, orders.danger_radius_m, f.wrap, hunt.as_ref());
+                // LANDING-PROVISIONS: a hunt is food work; hunger never refuses it.
+                b.hunger = 0.0;
+                if crate::offer::weigh(&orders, f.config, &c.body, dots, b).is_some() {
+                    continue;
+                }
+                let seat = (0..).find(|s| !held.iter().any(|h| h.0 == *s)).expect("a free seat");
+                let target = Target::Seat { party: m.id, seat };
+                if !state.claims.take(target, by) {
+                    continue;
+                }
+                held.push((seat, by));
+                held.sort_unstable();
+                let generation = seats[i].job.generation.wrapping_add(1);
+                seats[i].job = Job { generation, since: tick, ..muster_job(station, post, target) };
+            }
+        }
+    }
+}
+
+/// **A muster ended** (`end`): its seats' claims released; on setting off each member gets an
+/// ordinary hunt order of the quarry the station makes and the member claims; else its members
+/// go free, and a give-up sets the quarry aside until the post's next hunt.
+#[allow(clippy::too_many_arguments)]
+fn close(state: &mut ColonyState, seats: &mut [Seat], k: usize, post: usize, m: Muster, held: &[(u32, u64)], end: PartyEnd, tick: u64, dots: u8) {
+    let station = state.stations.0[k].id;
+    for &(seat, by) in held {
+        state.claims.0.remove(&Target::Seat { party: m.id, seat });
+        let Some(i) = seats.binary_search_by_key(&by, |s| s.id).ok() else { continue };
+        let generation = seats[i].job.generation.wrapping_add(1);
+        seats[i].job = if end == PartyEnd::SetOff {
+            let id = state.ids.take();
+            let mut d = Designation::new(id, DesignationKind::Hunt { animal: m.quarry }, tick, dots, Delivery::Instant);
+            d.station = Some(station);
+            d.status = Status::Claimed(by);
+            state.designations.push(d);
+            state.claims.take(Target::Designation(id), by);
+            Job { kind: JobKind::Hunt, phase: Phase::Travel, designation: Some(id), generation, since: tick, ..Job::default() }
+        } else {
+            Job { generation, since: tick, ..Job::idle() }
+        };
+    }
+    let s = &mut state.stations.0[k];
+    let p = &mut s.posts[post];
+    p.muster = None;
+    p.party = Some(Party { id: m.id, quarry: m.quarry, seats: m.seats, members: held.iter().map(|h| h.1).collect(), end, tick });
+    match end {
+        PartyEnd::SetOff => {
+            p.refused.clear();
+            p.gave_up.clear();
+            s.tally.hunts += 1;
+            s.tally.parties += 1;
+        }
+        PartyEnd::GaveUp => {
+            if !p.gave_up.contains(&m.quarry) {
+                p.gave_up.push(m.quarry);
+            }
+            if !p.refused.iter().any(|r| r.0 == m.quarry) {
+                p.refused.push((m.quarry, Refuse::Danger));
+                s.tally.refused_danger += 1;
+            }
+            s.tally.musters_gave_up += 1;
+        }
+        PartyEnd::Broke => {}
+    }
 }
 
 /// **Whether a candidate is the chain a holder's trade hands on to**: a butcher order, a painted

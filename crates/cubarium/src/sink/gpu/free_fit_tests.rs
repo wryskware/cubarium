@@ -142,7 +142,7 @@ fn a_failed_plant_allocation_falls_back_to_unsupersampled_plants_and_keeps_drawi
     assert_eq!(sink.free_plant_supersample(), 2, "the fixture supersamples its plants");
     put_away(&mut sink);
     let px = u64::from(SIZE.0) * u64::from(SIZE.1);
-    let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 16 * px);
+    let _hook = Hook::set(&sink, move |_, label, bytes| label == "core plant ids" && bytes > 8 * px);
     let mut flight = FreeFlight::<(u32, u32)>::default();
     let (step, sub, frame) = pass(&mut sink, &mut flight, SIZE);
     assert_eq!(step, Some(FitStep { size: SIZE, plant_cap: None }));
@@ -242,9 +242,14 @@ fn resizes_free_the_old_images_first_leak_nothing_and_put_away_frees_them() {
     }
     let alive_at_make = Arc::new(Mutex::new(Vec::<u32>::new()));
     let seen = alive_at_make.clone();
-    let _hook = Hook::set(&sink, move |gpu, label, _| {
+    let plant_sizes = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let seen_plants = plant_sizes.clone();
+    let _hook = Hook::set(&sink, move |gpu, label, bytes| {
         if label == "core colour" {
             seen.lock().unwrap().push(gpu.memory_report().map_or(0, |r| r.count_of("core colour")));
+        }
+        if label == "core plant ids" {
+            seen_plants.lock().unwrap().push(bytes);
         }
         false
     });
@@ -256,6 +261,10 @@ fn resizes_free_the_old_images_first_leak_nothing_and_put_away_frees_them() {
         assert!(sub.submitted && frame.is_some(), "draw {i} at {size:?}");
         let r = sink.gpu.memory_report().unwrap();
         assert_eq!(r.count_of("core colour"), 1, "draw {i}: one core colour image alive");
+        let aa = u64::from(sink.free_plant_supersample());
+        let plant_bytes = u64::from(size.0) * u64::from(size.1) * aa * aa * 8;
+        // Check the requested footprint; driver allocations can have extra padding.
+        assert_eq!(plant_sizes.lock().unwrap().last(), Some(&plant_bytes), "draw {i}: the two-word visibility image follows its size");
         if size == SIZE {
             at_size.push(r.allocated);
         }

@@ -101,6 +101,86 @@ pub struct SettlementConfig {
     /// PLAN-LAYER (ORDERS-SIM-B2): the AI's plan of the world, its diff worked as dig and build
     /// ([`PlanKnobs`]).
     pub plan: PlanKnobs,
+    /// DIRT-PILE: the covered dirt piles the colony keeps spare dug soil on and takes it back
+    /// from ([`PileKnobs`]).
+    pub pile: PileKnobs,
+    /// LATRINE: when a colonist needs to go, and where ([`LatrineKnobs`]).
+    pub latrine: LatrineKnobs,
+}
+
+/// **Covered dirt piles** (DIRT-PILE; Wrysk, 2026-10-25: "gonna need a dirt or stone pile ...
+/// the idea is that its easy to take from. but also it can just be a pile ... a dump is
+/// uncovered and a dirt pile they cover so that stuff wont grow and it doesnt get soggy"). Spare
+/// dug soil with no plan fill or dump to go to is heaped on a pile beside the colony's first
+/// store, bottom up at a natural slope; a fill short of soil takes from it first. Placeholder
+/// values: Wrysk tunes them (`cubarium_voxel_colony::pile`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PileKnobs {
+    /// **A pile's footprint edge, metres**: a square this wide (whole cells, at least one) on
+    /// flat dry ground. 1.5 (12 cells at the 0.125 m voxel: a heap about a colonist and a half
+    /// across).
+    pub footprint_m: f64,
+    /// **Its slope, rise per run**: a cell `k` levels up stands only where it is at least
+    /// `k / rise` cells in from the footprint's edge, so the heap rises as a stepped cone. 0.7
+    /// (tan 35°, loose soil's angle of repose).
+    pub rise: f64,
+    /// **Seconds of work to take one cell off a pile's top** (shovelling loose dirt, much
+    /// quicker than digging the same cell out of the ground, `dig.dig_soil_s`). 0.5.
+    pub take_s: f64,
+    /// The most piles the colony keeps: a full pile gets another beside it until this many. 2.
+    pub max_piles: u32,
+    /// How far from its first store, metres, the colony looks for a pile's footprint (the
+    /// nearest clear flat one first). 6.
+    pub search_m: f64,
+    /// The clear walkway, metres, kept round a footprint: no building, store, plan cell, order
+    /// cell or other pile within it. 0.25 (two cells at the 0.125 m voxel).
+    pub gap_m: f64,
+    /// After a placement found no footprint, seconds before it looks again. 30.
+    pub retry_s: f64,
+}
+
+impl Default for PileKnobs {
+    fn default() -> PileKnobs {
+        PileKnobs { footprint_m: 1.5, rise: 0.7, take_s: 0.5, max_piles: 2, search_m: 6.0, gap_m: 0.25, retry_s: 30.0 }
+    }
+}
+
+/// **Latrines** (LATRINE; Wrysk, 2026-10-26: "colonists have to poop obviously, so we need to set
+/// up bathrooms so they arent just randomly pooping everywhere"; option A: hold it and go at a
+/// latrine, else off away from camp, else where it stands; "1/day is minimum tho"). The bowel's
+/// own numbers are the body's (`fauna.founders.<lineage>.bowel`, `crate::Bowel`); these are the
+/// colony's: when the need is due and urgent, and the places. Placeholders, untuned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LatrineKnobs {
+    /// **At least once a game day**: a colonist holding anything for this many world days
+    /// (`DayClock::day_s`) needs to go, however little it holds. 1 (Wrysk's minimum).
+    pub max_hold_days: f64,
+    /// Game seconds a due need may wait for the colonist's job to end; then it is urgent and the
+    /// colonist drops its work to go. 600 (ten game minutes).
+    pub urgent_after_s: f64,
+    /// Game seconds an urgent colonist has to reach its place; then it goes where it stands (an
+    /// accident). 300.
+    pub hold_s: f64,
+    /// Game seconds going takes, at a latrine, away from camp or where it stands (not an
+    /// accident, which is at once). 30.
+    pub use_s: f64,
+    /// **Away from camp**: with no latrine in reach, the spot it walks to is the nearest dry
+    /// ground it can reach at least this far (metres, horizontal) from every store and camp
+    /// building (shelters, stations, workbenches), off plan cells and blueprints. 10.
+    pub away_m: f64,
+    /// Colonists one latrine takes at once (more go to the next latrine, or away). 1.
+    pub users: u32,
+    /// Timber cells a latrine blueprint stacks behind its floor face (its interim screen, built
+    /// like wall cells; 0: complete at once). 2.
+    pub screen_cells: u32,
+}
+
+impl Default for LatrineKnobs {
+    fn default() -> LatrineKnobs {
+        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 600.0, hold_s: 300.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
+    }
 }
 
 /// **The plan layer** (PLAN-LAYER, ORDERS-SIM-B2; Wrysk, 2026-10-22: the plan layer is
@@ -183,11 +263,19 @@ pub struct StationKnobs {
     /// Timber cells a rack blueprint stacks on its floor face (its stand-in block, built by the
     /// Build job like any wall cell). 1.
     pub rack_cells: u32,
+    /// **HUNT-PARTY: the largest hunt party a rack's holder musters**, the holder included (Wrysk,
+    /// 2026-10-25, option A: "The rack offers a hunt, and colonists sign up for it"). It weighs
+    /// each quarry at parties of 1 up to this. 3 (the landing party); a placeholder.
+    pub party_max: u32,
+    /// **HUNT-PARTY: game seconds a mustering party waits** at the rack for its seats to fill
+    /// before the order closes, its joiners go free and the holder sets that quarry aside until
+    /// its next hunt. 120; a placeholder.
+    pub muster_s: f64,
 }
 
 impl Default for StationKnobs {
     fn default() -> StationKnobs {
-        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1 }
+        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
     }
 }
 
@@ -332,6 +420,8 @@ impl Default for SettlementConfig {
             stations: StationKnobs::default(),
             beacons: BeaconKnobs::default(),
             plan: PlanKnobs::default(),
+            pile: PileKnobs::default(),
+            latrine: LatrineKnobs::default(),
         }
     }
 }

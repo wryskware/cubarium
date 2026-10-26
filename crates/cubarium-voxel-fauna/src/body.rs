@@ -761,6 +761,11 @@ pub struct FounderPhysiology {
     /// it knows (a herd, a troop, a calf's family). Off for the lineages that do not herd.
     #[serde(default)]
     pub herding: crate::Herding,
+    /// **Its bowel** (LATRINE, [`crate::Bowel`]): whether it holds its waste for the colony to
+    /// send somewhere, and the numbers of its urge. Off (voids where it stands every
+    /// `gut_void_s`) for every lineage but the colonist.
+    #[serde(default)]
+    pub bowel: crate::Bowel,
     /// **Its nursing** (SP-NURSE, [`crate::Nursing`]): a live-bearing mother passes reserve to
     /// her dependent young near her, and they follow her. Off for every lineage but the
     /// seedporter.
@@ -2338,6 +2343,7 @@ impl FounderPhysiology {
         p.sprint = crate::gait::sprint_of(founder);
         p.hunker = crate::vigil::hunker_of(founder);
         p.herding = crate::herding::herding_of(founder);
+        p.bowel = crate::bowel::bowel_of(founder);
         p.nursing = crate::nurse::nursing_of(founder);
         p.grooming = crate::groom::grooming_of(founder);
         p.intent = crate::intent::intent_of(founder);
@@ -2493,6 +2499,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),
@@ -2606,6 +2613,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),
@@ -2768,6 +2776,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),

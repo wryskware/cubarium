@@ -6,6 +6,8 @@
 //! - [`FreeRig`]: the camera the app steers (orbit, tilt, zoom, pan, the max visible level)
 //!   and the one drawn, which eases toward it on the frame clock.
 //! - [`today_framing`]: the free camera that starts where today's view is looking.
+//! - [`Locked`]: the app's default camera (APP-LOCKED-ORTHO): orthographic, from one of four
+//!   cardinal sides at the fixed view's elevation or straight down; pan and zoom stay free.
 //! - [`VoxelGpuSink::free_frame`]: one free-camera frame, the volume kept current by an
 //!   upload-only walk frame ([`cubarium_gpu::voxel::VoxelRenderer::set_upload_only`]).
 //! - [`SurfaceHit`]: the render core's surface texel under the cursor, decoded (picking).
@@ -98,6 +100,124 @@ pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i3
     hi
 }
 
+/// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25: "fixed camera would be fine on square worlds tbh
+/// just have to choose one of four cardinals to view from (or above)", "the point isnt just
+/// that its fixed, its that its orthographic too"): the app's default camera. Orthographic,
+/// turned to one of four cardinal sides at the fixed view's elevation, or looking straight
+/// down; a side or top change eases on the frame clock like any other camera move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Locked {
+    /// The side looked from: 0 is today's (yaw 0, looking toward +z); each step a quarter
+    /// turn toward +x (yaw `90 * side`).
+    pub side: u8,
+    /// Straight down ([`PITCH_MAX`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MAX))
+    /// instead of at `elevation_deg`.
+    pub top: bool,
+    /// The fixed view's elevation, degrees below the horizon (its ray falls `rise` px for each
+    /// `s` px of depth: `atan2(rise, s)`).
+    pub elevation_deg: f32,
+}
+
+impl Locked {
+    /// The side nearest `yaw_deg`, at `elevation_deg`, not from the top.
+    pub fn nearest(yaw_deg: f32, elevation_deg: f32) -> Locked {
+        let side = (yaw_deg / 90.0).round() as i32;
+        Locked { side: side.rem_euclid(4) as u8, top: false, elevation_deg }
+    }
+
+    pub fn yaw_deg(self) -> f32 {
+        f32::from(self.side) * 90.0
+    }
+
+    pub fn pitch_deg(self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, PITCH_MIN};
+        if self.top { PITCH_MAX } else { self.elevation_deg.clamp(PITCH_MIN, PITCH_MAX) }
+    }
+
+    /// [`Self::nearest`] of the two long sides only (0 and 2), for a ring
+    /// ([`FreeRig::two_sided`]); a tie rounds away from yaw 0 (90 takes side 2, 270 side 0).
+    pub fn nearest_long(yaw_deg: f32, elevation_deg: f32) -> Locked {
+        let half = (yaw_deg / 180.0).round() as i32;
+        Locked { side: (half * 2).rem_euclid(4) as u8, top: false, elevation_deg }
+    }
+
+    /// **APP-LOCKED-ORTHO-2**: the tallest picture (orthographic height, voxels) this view may
+    /// frame of `world` on a `size` picture: never more than one world across (no lap repeated
+    /// side by side), and on a torus, or looking down, never more than one world up the
+    /// picture (the ground's run up the picture is the height over `sin(pitch)`). Looking
+    /// down at a ring that is the strip's depth: its top fills the picture.
+    pub fn zoom_max(self, world: LockedWorld, size: (u32, u32)) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{ZOOM_MAX, ZOOM_MIN};
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let (across, along) = if self.side % 2 == 0 { (world.width, world.depth) } else { (world.depth, world.width) };
+        let mut cap = across / aspect;
+        if world.torus || self.top {
+            cap = cap.min(along * self.pitch_deg().to_radians().sin().max(0.05));
+        }
+        cap.clamp(ZOOM_MIN, ZOOM_MAX)
+    }
+
+    /// The picture a view framed afresh opens at: on a ring its whole width (the fixed view's
+    /// scale: the strip's width is the picture's); on a torus [`LOCKED_TORUS_SHARE`] of
+    /// [`Self::zoom_max`], well under one world.
+    pub fn default_zoom(self, world: LockedWorld, size: (u32, u32)) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+        let cap = self.zoom_max(world, size);
+        if world.torus { (cap * LOCKED_TORUS_SHARE).max(ZOOM_MIN) } else { cap }
+    }
+}
+
+/// APP-LOCKED-ORTHO-2 (a study choice): the share of the most a locked torus view may frame
+/// ([`Locked::zoom_max`]) that it opens at, so the default view is well under one world wide
+/// and deep (a 512 torus at 1920x1080: about 213 voxels tall, 5 px a voxel).
+pub const LOCKED_TORUS_SHARE: f32 = 0.75;
+
+/// The world a locked view frames, voxels (APP-LOCKED-ORTHO-2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockedWorld {
+    pub width: f32,
+    pub height: f32,
+    pub depth: f32,
+    /// Wraps in z too; a ring's z has walls.
+    pub torus: bool,
+}
+
+impl LockedWorld {
+    pub fn of(p: &cubarium_gpu::voxel::VoxelParams) -> Self {
+        Self { width: p.width as f32, height: p.height as f32, depth: p.depth as f32, torus: p.wrap_z }
+    }
+}
+
+/// **APP-LOCKED-ORTHO-2**: hold an asked locked camera `cam` (looking as `l` says) inside what
+/// the locked view may frame of `world`: its picture no taller than [`Locked::zoom_max`];
+/// and on a ring, whose z has walls, the picture kept on the strip up and down the screen.
+/// While the strip's box (floor to the top of its air, near edge to far) is taller on the
+/// picture than the picture, the picture stays inside it; while it is shorter, the strip's
+/// near floor edge sits on the picture's bottom edge, so nothing under the world is framed.
+/// The focus moves across the view (along the picture's up), so nothing else shifts.
+pub fn clamp_locked(cam: &mut CoreCamera, l: Locked, world: LockedWorld, size: (u32, u32)) {
+    cam.zoom = cam.zoom.min(l.zoom_max(world, size));
+    if world.torus {
+        return;
+    }
+    let (_, _, up) = cubarium_gpu::wgpu_backend::render_core::camera::basis(l.yaw_deg(), l.pitch_deg());
+    // Only facing along the ring's depth (sides 0 and 2, or down): x wraps and has no edge.
+    if up[0].abs() > 1e-3 {
+        return;
+    }
+    let f = cam.focus;
+    let v = |y: f32, z: f32| (y - f[1]) * up[1] + (z - f[2]) * up[2];
+    let corners = [v(0.0, 0.0), v(0.0, world.depth), v(world.height, 0.0), v(world.height, world.depth)];
+    let lo = corners.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let half = cam.zoom * 0.5;
+    // How far up the picture to move everything drawn.
+    let shift = if hi - lo >= 2.0 * half { 0.0f32.max(half - hi).min(-half - lo) } else { -half - lo };
+    for i in 0..3 {
+        cam.focus[i] -= shift * up[i];
+    }
+}
+
 /// The camera the app steers (`target`) and the one drawn (`current`), easing toward it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FreeRig {
@@ -105,16 +225,117 @@ pub struct FreeRig {
     pub current: CoreCamera,
     /// Seconds to close `1 - 1/e` of the way; 0 snaps.
     pub ease_s: f32,
+    /// The locked view ([`Locked`]), or `None` for the free camera (orbit and tilt free, in
+    /// perspective unless asked otherwise).
+    pub lock: Option<Locked>,
+    /// APP-LOCKED-ORTHO-2: a ring's locked view has its two long sides only (0 and 2; looking
+    /// along a ring shows its end, a thin slice); a torus has all four
+    /// ([`Self::set_two_sided`]).
+    pub two_sided: bool,
+    /// The side's picture height while looking down, put back on the way back up.
+    side_zoom: Option<f32>,
 }
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None }
+    }
+
+    /// A ring's locked view turns between its two long sides only (`true`), a torus's
+    /// between all four. Locked on a short side when it becomes two-sided, it turns to the
+    /// nearer long one.
+    pub fn set_two_sided(&mut self, two: bool) {
+        if self.two_sided == two {
+            return;
+        }
+        self.two_sided = two;
+        let yaw = self.target.yaw_deg;
+        if two && let Some(l) = &mut self.lock && l.side % 2 == 1 {
+            l.side = Locked::nearest_long(yaw, l.elevation_deg).side;
+        }
+        self.aim_lock();
+    }
+
+    /// Frame a locked view afresh (APP-LOCKED-ORTHO-2): its default picture
+    /// ([`Locked::default_zoom`]), held to the world ([`clamp_locked`]), drawn at once.
+    pub fn frame_locked(&mut self, world: LockedWorld, size: (u32, u32)) {
+        if let Some(l) = self.lock {
+            self.target.zoom = l.default_zoom(world, size);
+            clamp_locked(&mut self.target, l, world, size);
+            self.current = self.target;
+            self.side_zoom = None;
+        }
     }
 
     /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range).
+    /// Locked, the camera keeps its side and tilt ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
-        self.target.orbit(dyaw, dpitch);
+        if self.lock.is_none() {
+            self.target.orbit(dyaw, dpitch);
+        }
+    }
+
+    /// Lock the view (APP-LOCKED-ORTHO): orthographic at once (the picture's height at the
+    /// focus kept), then easing to the cardinal side nearest the asked turn, at
+    /// `elevation_deg`. Already locked, only the elevation is taken.
+    pub fn lock(&mut self, elevation_deg: f32) {
+        match &mut self.lock {
+            Some(l) => l.elevation_deg = elevation_deg,
+            None => {
+                self.set_perspective(false);
+                let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
+                self.lock = Some(near(self.target.yaw_deg, elevation_deg));
+                self.side_zoom = None;
+            }
+        }
+        self.aim_lock();
+    }
+
+    /// Free the camera where it is looking: orbit and tilt free again, in perspective when
+    /// `perspective` (the picture's height at the focus kept).
+    pub fn unlock(&mut self, perspective: bool) {
+        if self.lock.take().is_some() {
+            self.side_zoom = None;
+            self.set_perspective(perspective);
+        }
+    }
+
+    /// Locked: turn to the side `steps` quarter turns on (positive toward +x), easing the
+    /// short way; [`Self::two_sided`], `steps` half turns (the other long side). Free: nothing.
+    pub fn turn_side(&mut self, steps: i32) {
+        let per = if self.two_sided { 2 } else { 1 };
+        if let Some(l) = &mut self.lock {
+            l.side = (i32::from(l.side) + steps * per).rem_euclid(4) as u8;
+        }
+        self.aim_lock();
+    }
+
+    /// Locked: look straight down (`true`) or from the side at the fixed view's elevation.
+    /// The side's picture height is kept while looking down and put back on the way up (the
+    /// view from above may be held smaller: [`Locked::zoom_max`]). Free: nothing.
+    pub fn set_top(&mut self, top: bool) {
+        if let Some(l) = &mut self.lock {
+            match (l.top, top) {
+                (false, true) => self.side_zoom = Some(self.target.zoom),
+                (true, false) => {
+                    if let Some(z) = self.side_zoom.take() {
+                        self.target.zoom = z;
+                    }
+                }
+                _ => {}
+            }
+            l.top = top;
+        }
+        self.aim_lock();
+    }
+
+    /// Point the asked camera where the lock says (the drawn one eases there).
+    fn aim_lock(&mut self) {
+        if let Some(l) = self.lock {
+            self.target.yaw_deg = l.yaw_deg();
+            self.target.pitch_deg = l.pitch_deg();
+            self.target.projection = Projection::Orthographic;
+        }
     }
 
     /// Zoom by `factor` (under 1 moves in) toward the focus.
@@ -166,11 +387,12 @@ impl FreeRig {
         self.advance_over_with_limit(dt, wraps.into(), collide, ground, None)
     }
 
-    /// App framing with the configured torus zoom ceiling. Pitch and zoom both ease
-    /// toward the limited goal; a pitch input never clamps the drawn zoom at once.
+    /// App framing with the configured torus zoom ceiling, and a locked view held to the
+    /// world ([`clamp_locked`], APP-LOCKED-ORTHO-2). Pitch and zoom both ease toward the
+    /// limited goal; a pitch input never clamps the drawn zoom at once.
     pub fn advance_over_torus(&mut self, dt: f32, wraps: Wraps, collide: Collide,
         ground: impl Fn(i32, i32) -> Option<f32>, size: (u32, u32), p: &cubarium_gpu::voxel::VoxelParams) -> bool {
-        self.advance_over_with_limit(dt, wraps, collide, ground, p.wrap_z.then_some((size, p)))
+        self.advance_over_with_limit(dt, wraps, collide, ground, Some((size, p)))
     }
 
     fn advance_over_with_limit(&mut self, dt: f32, wraps: Wraps, collide: Collide,
@@ -180,9 +402,16 @@ impl FreeRig {
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
         if let Some((size, p)) = limit {
-            goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
-                p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
-            self.target.zoom = goal.zoom;
+            if p.wrap_z {
+                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                    p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
+                self.target.zoom = goal.zoom;
+            }
+            if let Some(l) = self.lock {
+                clamp_locked(&mut goal, l, LockedWorld::of(p), size);
+                self.target.zoom = goal.zoom;
+                self.target.focus = goal.focus;
+            }
         }
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
@@ -199,7 +428,7 @@ impl FreeRig {
         }
         c.projection = t.projection;
         c.slice = t.slice;
-        if let Some((size, p)) = limit {
+        if let Some((size, p)) = limit.filter(|(_, p)| p.wrap_z) {
             let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
                 p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
                 p.torus_zoom_haze_fraction);
@@ -1391,5 +1620,548 @@ mod tests {
             let hit = SurfaceHit::decode([index, 3 << 11, 2.5f32.to_bits(), 0]).expect("a figure texel is a hit");
             assert_eq!((hit.kind, hit.figure(), hit.depth), (3, Some(index as usize), 2.5));
         }
+    }
+
+    // --- APP-LOCKED-ORTHO: the locked view ---------------------------------------------
+
+    /// Ease `r` for `secs` seconds at 60 frames a second, on a ring 4096 wide.
+    fn run(r: &mut FreeRig, secs: f32) {
+        for _ in 0..(secs * 60.0).round() as usize {
+            r.advance(1.0 / 60.0, 4096);
+        }
+    }
+
+    #[test]
+    fn locking_goes_orthographic_from_the_nearest_side_at_the_elevation_keeping_the_picture() {
+        let mut r = rig();
+        r.orbit(100.0, 20.0);
+        run(&mut r, 2.0);
+        let tall = r.current.picture_height();
+        r.lock(26.5);
+        assert_eq!(r.lock.map(|l| (l.side, l.top)), Some((1, false)), "yaw 100 is nearest side 1");
+        assert_eq!(r.target.projection, Projection::Orthographic);
+        assert_eq!(r.current.projection, Projection::Orthographic, "the projection changes at once");
+        assert!((r.current.picture_height() - tall).abs() < 1e-3 * tall, "the picture's height is kept");
+        run(&mut r, 2.0);
+        assert!((r.current.yaw_deg - 90.0).abs() < 0.01 && (r.current.pitch_deg - 26.5).abs() < 0.01,
+            "it settles on the side at the elevation: {:?}", r.current);
+    }
+
+    #[test]
+    fn locked_orbit_does_nothing_and_a_side_snap_eases_the_short_way() {
+        let mut r = rig();
+        r.lock(30.0);
+        run(&mut r, 1.0);
+        let before = r.target;
+        r.orbit(45.0, 20.0);
+        assert_eq!(r.target, before, "orbit and tilt are ignored while locked");
+        r.turn_side(-1);
+        assert_eq!(r.target.yaw_deg, 270.0);
+        // Each frame moves the drawn camera part of the way, never past the goal, always
+        // through the quarter between 0 and 270 (the short way), never by 90 or 180.
+        let mut last = 0.0f32;
+        for _ in 0..90 {
+            r.advance(1.0 / 60.0, 4096);
+            let back = (360.0 - r.current.yaw_deg).rem_euclid(360.0);
+            assert!(back >= last - 1e-3 && back <= 90.0 + 1e-3, "short way, monotonic: {back} after {last}");
+            assert!(back - last < 45.0, "no frame jumps half the turn: {last} -> {back}");
+            last = back;
+        }
+        assert!((r.current.yaw_deg - 270.0).abs() < 0.01, "lands on the side");
+        r.turn_side(5);
+        assert_eq!(r.lock.map(|l| l.side), Some(0), "sides wrap round four");
+    }
+
+    #[test]
+    fn top_down_and_back_keep_the_side_and_unlocking_frees_the_camera() {
+        let mut r = rig();
+        r.lock(30.0);
+        r.turn_side(2);
+        r.set_top(true);
+        run(&mut r, 2.0);
+        assert!((r.current.pitch_deg - 90.0).abs() < 0.01 && (r.current.yaw_deg - 180.0).abs() < 0.01);
+        r.set_top(false);
+        run(&mut r, 2.0);
+        assert!((r.current.pitch_deg - 30.0).abs() < 0.01, "back at the elevation");
+        let tall = r.current.picture_height();
+        r.unlock(true);
+        assert!(r.lock.is_none() && matches!(r.current.projection, Projection::Perspective { .. }));
+        assert!((r.current.picture_height() - tall).abs() < 1e-3 * tall, "the picture's height is kept");
+        r.orbit(10.0, 5.0);
+        assert!((r.target.yaw_deg - 190.0).abs() < 1e-3 && (r.target.pitch_deg - 35.0).abs() < 1e-3, "free again");
+        // Free, the side keys do nothing.
+        let before = r.target;
+        r.turn_side(1);
+        r.set_top(true);
+        assert_eq!(r.target, before);
+    }
+
+    #[test]
+    fn a_locked_pan_moves_the_focus_across_the_side_looked_from() {
+        let mut r = rig();
+        r.lock(30.0);
+        r.turn_side(1);
+        let f = r.target.focus;
+        r.pan_views(1.0, 0.0);
+        let h = r.target.picture_height();
+        // Side 1 looks toward +x; its right is -z.
+        assert!((r.target.focus[2] - (f[2] - h)).abs() < 1e-3 && (r.target.focus[0] - f[0]).abs() < 1e-3,
+            "{:?} from {:?}", r.target.focus, f);
+        let z = r.target.zoom;
+        r.zoom_by(0.5);
+        assert!((r.target.zoom - z * 0.5).abs() < 1e-3, "the wheel's zoom works locked");
+    }
+
+    // --- APP-LOCKED-ORTHO-2: framing, the zoom-out cap, a ring's two sides ---------------
+
+    /// Params of a `width x height x depth` world, a torus when `torus`.
+    fn world_params(width: u32, height: u32, depth: u32, torus: bool) -> cubarium_gpu::voxel::VoxelParams {
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width, height, depth,
+            raster_w: width as u16, raster_h: (height + depth) as u16, base: (height + depth) as i32, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = torus;
+        p
+    }
+
+    /// A locked rig framed afresh on `p` at `size` as the app frames one.
+    fn framed(p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32), focus: [f32; 3]) -> FreeRig {
+        let mut r = FreeRig::new(CoreCamera::orthographic(focus, 0.0, 33.7, 400.0));
+        r.set_two_sided(!p.wrap_z);
+        r.lock(33.7);
+        r.frame_locked(LockedWorld::of(p), size);
+        r
+    }
+
+    fn step(r: &mut FreeRig, p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32), frames: usize) {
+        let wraps = Wraps::of(p.width, p.depth, p.wrap_z);
+        for _ in 0..frames {
+            r.advance_over_torus(1.0 / 60.0, wraps, Collide::Off, |_, _| None, size, p);
+        }
+    }
+
+    /// The picture rows (y down) of the strip's box corners, drawn by the asked camera.
+    fn box_rows(r: &FreeRig, p: &cubarium_gpu::voxel::VoxelParams, size: (u32, u32)) -> (f32, f32) {
+        let view = r.target.view(size);
+        let x = r.target.focus[0];
+        let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+        for y in [0.0, p.height as f32] {
+            for z in [0.0, p.depth as f32] {
+                let s = view.project([x, y, z], size).expect("in front");
+                top = top.min(s[1]);
+                bottom = bottom.max(s[1]);
+            }
+        }
+        (top, bottom)
+    }
+
+    #[test]
+    fn a_ring_turns_between_its_two_long_sides_and_a_torus_between_four() {
+        let size = (1920, 1080);
+        let ring = world_params(640, 128, 96, false);
+        let mut r = framed(&ring, size, [320.0, 50.0, 48.0]);
+        let mut seen = vec![r.lock.unwrap().side];
+        for steps in [1, 1, -1, 3] {
+            r.turn_side(steps);
+            seen.push(r.lock.unwrap().side);
+        }
+        assert_eq!(seen, vec![0, 2, 0, 2, 0], "Q/E flip between the long sides");
+        // Re-locked from a free camera looking along the ring, it takes a long side.
+        for (yaw, side) in [(80.0, 0), (100.0, 2), (260.0, 2), (280.0, 0)] {
+            r.unlock(true);
+            r.orbit(yaw - r.target.yaw_deg, 0.0);
+            r.lock(33.7);
+            assert_eq!(r.lock.unwrap().side, side, "re-locked from yaw {yaw}");
+        }
+        // A view locked on a short side that comes onto a ring turns to a long one.
+        let mut four = framed(&world_params(512, 128, 512, true), size, [256.0, 50.0, 256.0]);
+        four.turn_side(1);
+        assert_eq!(four.lock.unwrap().side, 1, "a torus has all four sides");
+        four.set_two_sided(true);
+        assert_eq!(four.lock.unwrap().side % 2, 0);
+        assert_eq!(four.target.yaw_deg, four.lock.unwrap().yaw_deg());
+    }
+
+    #[test]
+    fn a_locked_torus_opens_and_stays_under_one_world() {
+        for size in [(1920, 1080), (3840, 2160), (1080, 1920)] {
+            let aspect = size.0 as f32 / size.1 as f32;
+            let p = world_params(512, 128, 512, true);
+            let mut r = framed(&p, size, [256.0, 60.0, 256.0]);
+            for side in 0..4 {
+                for top in [false, true] {
+                    r.set_top(top);
+                    step(&mut r, &p, size, 120);
+                    let (h, s) = (r.target.zoom, r.target.pitch_deg.to_radians().sin());
+                    let open = h * aspect < 512.0 * 0.9 && h / s < 512.0 * 0.9;
+                    if side == 0 && !top {
+                        assert!(open, "{size:?}: opens well under one world: {h} tall at pitch {}", r.target.pitch_deg);
+                    }
+                    // Zoomed far out: held at most one world across and up the picture.
+                    r.zoom_by(50.0);
+                    step(&mut r, &p, size, 240);
+                    let h = r.current.zoom;
+                    assert!(h * aspect <= 512.0 + 0.5 && h / s <= 512.0 + 0.5,
+                        "{size:?} side {side} top {top}: {h} tall frames more than a world");
+                    assert!(h * aspect > 400.0 || h / s > 400.0, "{size:?}: the cap is not far under a world ({h})");
+                    r.zoom_by(0.2);
+                    step(&mut r, &p, size, 240);
+                }
+                r.turn_side(1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_ring_side_shows_its_whole_width_sitting_on_the_bottom_edge() {
+        let size = (1920, 1080);
+        let p = world_params(640, 128, 96, false);
+        for side in [0, 2] {
+            let mut r = framed(&p, size, [320.0, 57.0, 58.0]);
+            r.turn_side(side / 2);
+            step(&mut r, &p, size, 240);
+            assert!((r.target.zoom * 16.0 / 9.0 - 640.0).abs() < 0.5, "side {side}: the ring's width is the picture's");
+            let (top, bottom) = box_rows(&r, &p, size);
+            assert!((bottom - 1080.0).abs() < 0.5, "side {side}: the strip's floor sits on the bottom edge ({bottom})");
+            assert!(top > 0.0, "side {side}: the whole strip is in the picture ({top})");
+            // Panning down or up does not move it off the bottom edge while it is shorter than
+            // the picture.
+            for forward in [-0.5, 0.5] {
+                r.pan_views(0.0, forward);
+                step(&mut r, &p, size, 240);
+                let (_, bottom) = box_rows(&r, &p, size);
+                assert!((bottom - 1080.0).abs() < 0.5, "side {side}: panned {forward}: floor at {bottom}");
+            }
+            // Zoomed in, the picture pans within the strip, never past its floor or top.
+            r.zoom_by(0.25);
+            for forward in [-2.0, 2.0] {
+                r.pan_views(0.0, forward);
+                step(&mut r, &p, size, 240);
+                let (top, bottom) = box_rows(&r, &p, size);
+                assert!(bottom >= 1080.0 - 0.5 && top <= 0.5, "side {side}: zoomed in, the strip covers the picture ({top}, {bottom})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_ring_from_above_fills_the_picture_and_comes_back_to_its_side_framing() {
+        let size = (1920, 1080);
+        let p = world_params(640, 128, 96, false);
+        let mut r = framed(&p, size, [320.0, 57.0, 58.0]);
+        step(&mut r, &p, size, 240);
+        let side = r.target;
+        r.set_top(true);
+        step(&mut r, &p, size, 300);
+        assert!(r.current.zoom <= 96.0 + 0.01, "from above the strip's depth is the picture's height or less");
+        let (top, bottom) = box_rows(&r, &p, size);
+        assert!(top <= 0.5 && bottom >= 1080.0 - 0.5, "the strip's top covers the picture ({top}, {bottom})");
+        r.pan_views(0.0, 3.0);
+        step(&mut r, &p, size, 240);
+        let (top, bottom) = box_rows(&r, &p, size);
+        assert!(top <= 0.5 && bottom >= 1080.0 - 0.5, "a pan keeps it covered ({top}, {bottom})");
+        r.set_top(false);
+        step(&mut r, &p, size, 300);
+        assert!((r.target.zoom - side.zoom).abs() < 1e-3, "back from above, the side's picture height");
+        let (_, bottom) = box_rows(&r, &p, size);
+        assert!((bottom - 1080.0).abs() < 0.5, "and its floor on the bottom edge ({bottom})");
+    }
+}
+
+/// APP-LOCKED-ORTHO, the independent pass: the locked view checked against Wrysk's decision
+/// (four cardinal sides or straight down, orthographic; Q/E a quarter turn the short way;
+/// pan and zoom keep the orientation; V frees and re-locks to the nearest side), with the
+/// picture itself ([`CoreCamera::view`]'s projection) as the oracle where one is needed. The
+/// elevation and ease rate are explicit inputs; nothing tuned is pinned.
+///
+/// APP-LOCKED-ORTHO-2: four sides are a torus's (the rig's `two_sided` off, as the app sets it
+/// for a torus); a ring's view turns between its two long sides only, checked in
+/// `tests::a_ring_turns_between_its_two_long_sides_and_a_torus_between_four`. `RING` below is
+/// only the wide lap the ease keeps its focus on; the sides do not depend on it.
+#[cfg(test)]
+mod locked_indep {
+    use super::*;
+
+    const SIZE: (u32, u32) = (800, 600);
+    const ELEV: f32 = 30.0;
+    const RING: u32 = 1 << 14;
+
+    fn free_rig() -> FreeRig {
+        FreeRig::new(CoreCamera::perspective([500.0, 20.0, 300.0], 0.0, 40.0, FOV_Y_DEG, 120.0))
+    }
+
+    fn locked(side: i32) -> FreeRig {
+        let mut r = free_rig();
+        r.set_two_sided(false); // a torus: four sides
+        r.lock(ELEV);
+        r.turn_side(side);
+        settle(&mut r);
+        r
+    }
+
+    /// Ease until the drawn camera lands (bounded: 20 s of 60 Hz frames).
+    fn settle(r: &mut FreeRig) {
+        for _ in 0..1200 {
+            if !r.advance(1.0 / 60.0, RING) {
+                return;
+            }
+        }
+        panic!("the drawn camera never landed: {:?} -> {:?}", r.current, r.target);
+    }
+
+    /// Circular distance between two yaws, degrees in [0, 180].
+    fn yaw_gap(a: f32, b: f32) -> f32 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    fn assert_ortho(r: &FreeRig, when: &str) {
+        assert_eq!(r.target.projection, Projection::Orthographic, "asked camera {when}");
+        assert_eq!(r.current.projection, Projection::Orthographic, "drawn camera {when}");
+    }
+
+    #[test]
+    fn four_quarter_turns_come_back_and_a_turn_then_its_inverse_is_the_identity() {
+        for start in 0..4 {
+            let mut r = locked(start);
+            let (side, asked) = (r.lock.unwrap().side, r.target);
+            for _ in 0..4 {
+                r.turn_side(-1); // Q
+            }
+            assert_eq!((r.lock.unwrap().side, r.target), (side, asked), "four Q from side {side}");
+            for _ in 0..4 {
+                r.turn_side(1); // E
+            }
+            assert_eq!((r.lock.unwrap().side, r.target), (side, asked), "four E from side {side}");
+            r.turn_side(-1);
+            r.turn_side(1);
+            assert_eq!((r.lock.unwrap().side, r.target), (side, asked), "Q then E from side {side}");
+            assert!(!r.advance(1.0 / 60.0, RING), "Q then E before a frame moves nothing (side {side})");
+            // Q, a few frames of the ease, then E: back on the start side, never the long way.
+            r.turn_side(-1);
+            for _ in 0..3 {
+                r.advance(1.0 / 60.0, RING);
+            }
+            let away = yaw_gap(r.current.yaw_deg, asked.yaw_deg);
+            assert!(away > 0.0 && away < 90.0, "part way after 3 frames: {away}");
+            r.turn_side(1);
+            for _ in 0..600 {
+                r.advance(1.0 / 60.0, RING);
+                assert!(yaw_gap(r.current.yaw_deg, asked.yaw_deg) <= away + 1e-3, "E eases straight back");
+            }
+            assert!(yaw_gap(r.current.yaw_deg, asked.yaw_deg) < 0.01, "back on side {side}");
+        }
+    }
+
+    #[test]
+    fn every_quarter_turn_eases_the_short_way_including_across_north() {
+        // Each side, each way: the drawn yaw moves monotonically through the 90 degrees between
+        // the two sides (so across 0/360 from side 3 to 0 and from 0 to 3), part way per frame.
+        for start in 0..4 {
+            for step in [1, -1, 3, -3] {
+                let mut r = locked(start);
+                let from = r.current.yaw_deg;
+                r.turn_side(step);
+                let to = r.target.yaw_deg;
+                assert!((yaw_gap(from, to) - 90.0).abs() < 1e-3, "{start}{step:+}: a quarter turn apart");
+                // Signed progress along the short way, 0 at `from` and 90 at `to`.
+                let dir = ((to - from + 540.0).rem_euclid(360.0) - 180.0).signum();
+                let progress = |yaw: f32| ((yaw - from) * dir).rem_euclid(360.0);
+                r.advance(1.0 / 60.0, RING);
+                let first = progress(r.current.yaw_deg);
+                assert!(first > 0.0 && first < 90.0 - 1e-3, "{start}{step:+}: no pop, part way: {first}");
+                let mut last = first;
+                for _ in 0..600 {
+                    r.advance(1.0 / 60.0, RING);
+                    let p = progress(r.current.yaw_deg);
+                    let p = if p > 270.0 { p - 360.0 } else { p }; // landing exactly on `from`'s side of 0
+                    assert!(p >= last - 1e-3 && p <= 90.0 + 1e-3, "{start}{step:+}: short way, monotonic: {last} -> {p}");
+                    last = p;
+                }
+                assert!(yaw_gap(r.current.yaw_deg, to) < 0.01, "{start}{step:+}: lands on the side");
+            }
+        }
+    }
+
+    #[test]
+    fn the_locked_view_stays_orthographic_and_oriented_through_snaps_pans_zooms_and_top() {
+        let mut r = locked(0);
+        assert_ortho(&r, "after locking");
+        let inputs: [&dyn Fn(&mut FreeRig); 9] = [
+            &|r| r.turn_side(1),
+            &|r| r.pan_views(0.3, -0.2),
+            &|r| r.zoom_by(0.5),
+            &|r| r.pan_pixels(40.0, -25.0, SIZE),
+            &|r| r.set_top(true),
+            &|r| r.zoom_by(3.0),
+            &|r| r.orbit(30.0, -15.0),
+            &|r| r.set_top(false),
+            &|r| r.turn_side(-3),
+        ];
+        for (i, input) in inputs.iter().enumerate() {
+            let lock = r.lock.unwrap();
+            input(&mut r);
+            assert_ortho(&r, &format!("on input {i}"));
+            for _ in 0..30 {
+                r.advance(1.0 / 60.0, RING);
+                assert_ortho(&r, &format!("easing after input {i}"));
+            }
+            settle(&mut r);
+            let now = r.lock.unwrap();
+            // Pans, zooms and orbits keep the side and the tilt; only Q/E and T change them.
+            if !matches!(i, 0 | 4 | 7 | 8) {
+                assert_eq!(now, lock, "input {i} kept the lock");
+            }
+            assert!(yaw_gap(r.current.yaw_deg, now.yaw_deg()) < 0.01, "input {i}: drawn yaw on the side");
+            let pitch = if now.top { 90.0 } else { ELEV };
+            assert!((r.current.pitch_deg - pitch).abs() < 0.01, "input {i}: drawn pitch {}", r.current.pitch_deg);
+        }
+        assert_eq!(r.lock.map(|l| (l.side, l.top)), Some((2, false)), "+1 then -3 is two sides on");
+    }
+
+    #[test]
+    fn locking_an_already_locked_view_keeps_its_side_and_top() {
+        // The app asks for the lock again whenever the free camera is re-applied (colony mode,
+        // the map editor): that must not drop the side or the top-down view.
+        let mut r = locked(2);
+        r.set_top(true);
+        settle(&mut r);
+        r.lock(ELEV);
+        assert_eq!(r.lock.map(|l| (l.side, l.top)), Some((2, true)));
+        r.lock(40.0); // a new world's elevation
+        assert_eq!(r.lock.map(|l| (l.side, l.top)), Some((2, true)), "a new elevation keeps side and top");
+        r.set_top(false);
+        settle(&mut r);
+        assert!((r.current.pitch_deg - 40.0).abs() < 0.01 && yaw_gap(r.current.yaw_deg, 180.0) < 0.01);
+    }
+
+    #[test]
+    fn top_down_and_back_restores_each_side_and_its_elevation() {
+        for side in 0..4 {
+            let mut r = locked(side);
+            let (yaw, focus, zoom) = (r.current.yaw_deg, r.current.focus, r.current.zoom);
+            r.set_top(true);
+            settle(&mut r);
+            assert!((r.current.pitch_deg - 90.0).abs() < 0.01, "side {side}: straight down");
+            assert_ortho(&r, "from the top");
+            let f = r.camera().view(SIZE).forward;
+            assert!(f[0].abs() < 1e-4 && f[2].abs() < 1e-4 && f[1] < -0.9999, "side {side}: looking down {f:?}");
+            r.set_top(false);
+            settle(&mut r);
+            assert!(yaw_gap(r.current.yaw_deg, yaw) < 0.01, "side {side}: back on the same side");
+            assert!((r.current.pitch_deg - ELEV).abs() < 0.01, "side {side}: back at the elevation");
+            assert_eq!((r.current.focus, r.current.zoom), (focus, zoom), "side {side}: the framing kept");
+        }
+    }
+
+    #[test]
+    fn re_locking_takes_the_nearest_side_from_any_free_yaw_and_ties_break_one_way() {
+        // From a free camera at yaw y (tilted and zoomed freely), locking again turns at most
+        // 45 degrees, to a side whose yaw is a multiple of 90, back at the elevation.
+        // A sweep, plus each side of each tie by a quarter degree.
+        let mut yaws: Vec<f32> = (0..97).map(|i| i as f32 * 3.7).collect();
+        for k in 0..4 {
+            let tie = 45.0 + 90.0 * k as f32;
+            yaws.extend([tie - 0.25, tie + 0.25]);
+        }
+        for y in yaws {
+            let mut r = locked(0);
+            r.unlock(true);
+            r.orbit(y, 25.0);
+            r.zoom_by(0.7);
+            settle(&mut r);
+            let asked = r.target.yaw_deg;
+            r.lock(ELEV);
+            let l = r.lock.unwrap();
+            assert!(!l.top, "re-locks to a side");
+            let gap = yaw_gap(l.yaw_deg(), asked);
+            if (asked.rem_euclid(90.0) - 45.0).abs() > 1e-2 {
+                assert!(gap < 45.0, "yaw {asked}: side {} is {gap} away, not the nearest", l.side);
+            }
+            settle(&mut r);
+            assert_ortho(&r, "re-locked");
+            assert!(yaw_gap(r.current.yaw_deg, l.yaw_deg()) < 0.01 && (r.current.pitch_deg - ELEV).abs() < 0.01,
+                "yaw {asked}: drawn on side {} at the elevation: {:?}", l.side, r.current);
+        }
+        let mut ties = Vec::new();
+        // Exact ties, each of the four, all broken toward the same rotational neighbour.
+        for k in 0..4 {
+            let mut r = locked(0);
+            r.unlock(true);
+            r.orbit(45.0 + 90.0 * k as f32, 0.0);
+            let asked = r.target.yaw_deg;
+            r.lock(ELEV);
+            let l = r.lock.unwrap();
+            assert!((yaw_gap(l.yaw_deg(), asked) - 45.0).abs() < 1e-3, "tie {asked}: a neighbour, side {}", l.side);
+            ties.push((asked, ((l.yaw_deg() - asked).rem_euclid(360.0) - 45.0).abs() < 1e-3));
+        }
+        assert!(ties.iter().all(|t| t.1 == ties[0].1), "ties all break the same way round: {ties:?}");
+    }
+
+    /// Screen position of world point `p` drawn by `r`'s asked camera.
+    fn on_screen(r: &FreeRig, p: [f32; 3]) -> [f32; 2] {
+        let s = r.target.view(SIZE).project(p, SIZE).expect("in front");
+        [s[0], s[1]]
+    }
+
+    #[test]
+    fn a_locked_pan_moves_along_the_ground_as_the_picture_faces_on_every_side() {
+        // Side 0 is today's view (looking toward +z, screen right +x: CoreView::oblique). The
+        // sides are quarter turns of that camera, not mirror images, so screen right is always
+        // up x forward: forward +z -> +x, +x -> -z, -z -> -x, -x -> +z.
+        let mut forwards = Vec::new();
+        for side in 0..4 {
+            for top in [false, true] {
+                let mut r = locked(side);
+                r.set_top(top);
+                settle(&mut r);
+                let (f, _, _) = r.target.basis();
+                let fh = { let n = (f[0] * f[0] + f[2] * f[2]).sqrt(); [f[0] / n, f[2] / n] };
+                let fh = if top {
+                    // Straight down, the picture's up is the side's forward.
+                    let (_, _, u) = r.target.basis();
+                    let n = (u[0] * u[0] + u[2] * u[2]).sqrt();
+                    [u[0] / n, u[2] / n]
+                } else { fh };
+                assert!(fh[0].abs() < 1e-4 || fh[1].abs() < 1e-4, "side {side}: a cardinal direction {fh:?}");
+                if !top {
+                    forwards.push([fh[0].round() as i32, fh[1].round() as i32]);
+                }
+                let right = [fh[1], -fh[0]]; // (x, z) of up x forward
+                let h = r.target.picture_height();
+                let (y0, focus) = (r.target.yaw_deg, r.target.focus);
+                let centre = on_screen(&r, focus);
+                assert!((centre[0] - 400.0).abs() < 1e-2 && (centre[1] - 300.0).abs() < 1e-2);
+
+                // Screen right: the focus moves one picture height along `right`, level, and the
+                // point that was centred is now one picture height (600 px) left, same row.
+                r.pan_views(1.0, 0.0);
+                let d = [r.target.focus[0] - focus[0], r.target.focus[1] - focus[1], r.target.focus[2] - focus[2]];
+                assert!((d[0] - right[0] * h).abs() < 1e-2 && d[1].abs() < 1e-6 && (d[2] - right[1] * h).abs() < 1e-2,
+                    "side {side} top {top}: pan right moved the focus {d:?}, expected {right:?} x {h}");
+                let was = on_screen(&r, focus);
+                assert!((was[0] - (400.0 - 600.0)).abs() < 0.5 && (was[1] - 300.0).abs() < 0.5,
+                    "side {side} top {top}: the old centre is at {was:?}");
+
+                // Screen up (W): the old centre slides straight down the picture.
+                let at = r.target.focus;
+                r.pan_views(0.0, 0.5);
+                let was = on_screen(&r, at);
+                assert!((was[0] - 400.0).abs() < 0.5 && was[1] > 300.0 + 1.0, "side {side} top {top}: W gives {was:?}");
+
+                // A drag: the ground at the focus follows the cursor, pixel for pixel.
+                let at = r.target.focus;
+                r.pan_pixels(37.0, -21.0, SIZE);
+                let was = on_screen(&r, at);
+                assert!((was[0] - 437.0).abs() < 0.05 && (was[1] - 279.0).abs() < 0.05,
+                    "side {side} top {top}: dragged ground at {was:?}");
+
+                assert_eq!(r.target.yaw_deg, y0, "pans keep the orientation");
+                assert_ortho(&r, "after pans");
+            }
+        }
+        forwards.sort();
+        assert_eq!(forwards, vec![[-1, 0], [0, -1], [0, 1], [1, 0]], "the four sides face the four cardinals");
     }
 }

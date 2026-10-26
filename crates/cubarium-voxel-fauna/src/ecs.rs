@@ -821,7 +821,7 @@ impl ExtLane<'_, '_> {
 
 /// **The colony's handle on the bodies at its Commit** (colony P1 CONTRACT, [`colony_lane`]):
 /// after the barrier, between the tick's phases and its clock. It writes only what its methods
-/// name: food into a stomach.
+/// name: food into a stomach, a bowel into the soil (LATRINE).
 pub struct ColonyLane<'c, 'a> {
     cx: &'c mut Cx<'a>,
 }
@@ -840,6 +840,19 @@ impl ColonyLane<'_, '_> {
     pub fn feed(&mut self, id: u64, food: crate::Food, amount: crate::Taken) -> crate::Taken {
         let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
         crate::step::swallow_bounded(self.cx, i, food, amount)
+    }
+
+    /// **LATRINE: body `id` goes** ([`crate::bowel`]): its whole bowel into the soil at `site` (a
+    /// latrine's pit), or at its own face with `None` (away from camp, where it stands), as
+    /// litter through the deposit path dung takes (booked `deposited_*_out`; a deposit the plants
+    /// refuse is booked `removed_*_out`, as every deposit is). Returns what it held (zero for a
+    /// body that is not listed, or an empty bowel).
+    pub fn void_bowel(&mut self, id: u64, flora: &mut Flora, site: Option<cubarium_voxel_flora::Site>) -> crate::Taken {
+        let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
+        let held = std::mem::take(&mut self.cx.animals[i].bowel);
+        let at = site.unwrap_or(self.cx.animals[i].site);
+        self.cx.ledger_mut().book_deposit(flora, at, cubarium_voxel_flora::DepositKind::Litter, held);
+        held
     }
 }
 

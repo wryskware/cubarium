@@ -801,6 +801,13 @@ impl Clock {
 #[derive(Clone, Copy)]
 struct Camera { zoom: f32, center: [f32; 2], screen: (u32, u32) }
 
+/// The fixed view's elevation, degrees below the horizon: its view ray falls `rise` px for
+/// every `s` px across a voxel of depth. The free camera's first tilt, and the locked sides'
+/// (APP-LOCKED-ORTHO).
+fn today_elevation(ov: &Projection) -> f32 {
+    (ov.rise as f32).atan2(ov.s.max(1) as f32).to_degrees()
+}
+
 // Preserve the original overview, including cover/auto sizing. Detail multiplies
 // both projection axes by the same integer; 64 is a detail ceiling, not an overview cap.
 fn detail_factor(base_s: u32, zoom: f32) -> u32 {
@@ -878,6 +885,12 @@ struct FreeState {
     /// FREE-CAM-OOM: the picture's size as last drawn (`size`, or smaller while the free
     /// camera's fit draws it smaller): what the app's picture pixels are.
     drawn: (u32, u32),
+    /// APP-LOCKED-ORTHO: the view is asked locked ([`free_cam::Locked`]); a rig framed afresh
+    /// starts locked then.
+    locked: bool,
+    /// The fixed view's elevation, degrees (`atan2(rise, s)` of the world drawn), which the
+    /// locked sides look down at; set by the presenter.
+    elevation_deg: f32,
 }
 
 impl FreeState {
@@ -897,6 +910,8 @@ impl FreeState {
             collide: free_cam::COLLIDE,
             sync: false,
             drawn: size,
+            locked: false,
+            elevation_deg: 30.0,
         }
     }
 }
@@ -1000,6 +1015,10 @@ struct Shared {
     /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
     /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
     torus: AtomicBool,
+    /// APP-LOCKED-ORTHO (Wrysk 2026-10-25: "the two render modes were the same for everything
+    /// but the camera"): every world this renderer draws goes through the render core, as a
+    /// torus does; the fixed view (the slab walk) is never drawn ([`Hosted::set_core_only`]).
+    core_only: AtomicBool,
     /// [`StillLighting`] as a number (0 fast, 1 refined), read when a still world stages.
     still_lighting: std::sync::atomic::AtomicU8,
     /// The newest still world asked for: an older stager still opening its renderer
@@ -1078,7 +1097,9 @@ impl Shared {
 
     /// Install a renderer for a world just staged into it. Returns its generation.
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool, ticket: Ticket) -> Result<u64> {
-        let ring = if sink.renderer.params().wrap_z {
+        // The fixed view's read-back ring, for a world that has one: not a torus, nor any world
+        // of a renderer drawing through the render core only (made lazily if it is asked).
+        let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) {
             None
         } else {
             Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
@@ -1292,7 +1313,9 @@ impl Shared {
         // view is never asked for it (`set_free(false)` is refused while it is staged).
         let torus = st.ready && st.sink.renderer.params().wrap_z;
         self.torus.store(torus, Ordering::SeqCst);
-        if torus
+        // APP-LOCKED-ORTHO: so is every world of a renderer drawing through the core only.
+        let core_only = torus || (st.ready && self.core_only.load(Ordering::SeqCst));
+        if core_only
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
         {
@@ -1353,8 +1376,10 @@ impl Shared {
             }
             return Ok(busy);
         }
-        // There is no fixed picture to show while the torus core is warming.
-        if torus {
+        // There is no fixed picture to show while the core is warming (a torus, or a renderer
+        // drawing through the core only): no frame of this world is handed over before the
+        // core's first, so the app's loading screen waits for that one.
+        if core_only {
             return Ok(false);
         }
         if st.free_held {
@@ -1620,27 +1645,41 @@ impl Shared {
         let fresh = self.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_none()));
         let framing = fresh.then(|| self.today_camera(st, today));
         let ground = self.pick.lock().ok().and_then(|p| p.clone());
+        let elevation = today_elevation(&st.overview);
+        let params = st.sink.renderer.params();
         let fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(()) };
             let Some(fs) = c.free.as_mut() else { return Ok(()) };
+            fs.elevation_deg = elevation;
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
-                    CoreCamera::framing([0.0; 3], 0.0, 30.0, free_cam::FOV_Y_DEG, 100.0, fs.size)
+                    CoreCamera::framing([0.0; 3], 0.0, elevation, free_cam::FOV_Y_DEG, 100.0, fs.size)
                 }));
                 rig.set_perspective(fs.perspective);
+                rig.set_two_sided(!params.wrap_z);
+                // APP-LOCKED-ORTHO: framed afresh locked, it is today's side and elevation
+                // (yaw 0, the tilt of today's framing). APP-LOCKED-ORTHO-2: at the locked
+                // view's own default picture, at once (a ring's whole width, sitting on the
+                // picture's bottom edge; a torus well under one world).
+                if fs.locked {
+                    rig.lock(elevation);
+                    rig.frame_locked(free_cam::LockedWorld::of(&params), fs.size);
+                }
                 fs.rig = Some(rig);
             }
             let dt = fs.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.25);
             fs.last = Some(now);
             let collide = fs.collide;
             let rig = fs.rig.as_mut().unwrap();
+            // APP-LOCKED-ORTHO-2: a ring's locked view has its two long sides only.
+            rig.set_two_sided(!params.wrap_z);
             match followed {
                 Some(Some(p)) => rig.look_at(p, wraps),
                 Some(None) => fs.follow = None,
                 None => {}
             }
             rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
-                fs.size, &st.sink.renderer.params());
+                fs.size, &params);
             *fs
         };
         let cam = fs.rig.unwrap().camera();
@@ -1776,8 +1815,7 @@ impl Shared {
             (z < f32::MAX).then_some(z)
         });
         let p = st.sink.renderer.params();
-        // Today's view ray: down `rise` px for every `s` px across a voxel of depth.
-        let tilt = (ov.rise as f32).atan2(ov.s.max(1) as f32).to_degrees();
+        let tilt = today_elevation(&ov);
         Some(free_cam::today_framing(ov.s, ov.rise, ov.base, cam.center, ground, p.depth, tilt, across, size))
     }
 
@@ -2007,6 +2045,7 @@ impl Hosted {
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
             torus: AtomicBool::new(false),
+            core_only: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
             light_wait: Mutex::new(STATIC_LIGHT_WAIT),
@@ -2156,8 +2195,9 @@ impl Hosted {
         if let Ok(mut c) = self.shared.controls.lock() {
             match (on, &mut c.free) {
                 (true, None) => c.free = Some(FreeState::fresh(self.shared.options.screen, self.shared.free_water())),
-                // A torus world has no fixed view (WRAP-APP): the free camera stays.
-                (false, Some(_)) if self.shared.torus.load(Ordering::SeqCst) => {}
+                // A torus world has no fixed view (WRAP-APP), nor any world of a renderer
+                // drawing through the core only (APP-LOCKED-ORTHO): the free camera stays.
+                (false, Some(_)) if self.free_only() => {}
                 (false, Some(_)) => c.free = None,
                 _ => {}
             }
@@ -2175,7 +2215,19 @@ impl Hosted {
     /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
     /// does nothing then.
     pub fn free_only(&self) -> bool {
-        self.shared.torus.load(Ordering::SeqCst)
+        self.shared.torus.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
+    }
+
+    /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25): draw every world through the render core, a
+    /// strip as a torus is drawn. On: it opens in the free camera, `set_free(false)` does
+    /// nothing, the fixed view's read-back ring is not made, and no frame of a world is handed
+    /// over before the core's first of it. The app's view sets it before its world; the LED
+    /// cube, the Tachyon panel and the CLI never do, and keep the fixed view.
+    pub fn set_core_only(&self, on: bool) {
+        self.shared.core_only.store(on, Ordering::SeqCst);
+        if on {
+            self.set_free(true);
+        }
     }
 
     fn with_free(&self, f: impl FnOnce(&mut FreeState)) {
@@ -2265,14 +2317,51 @@ impl Hosted {
         self.with_rig(|r, _| r.set_slice(level));
     }
 
-    /// Perspective (the default) or orthographic.
+    /// Perspective (the default) or orthographic, for the free camera; a locked view stays
+    /// orthographic and takes it when unlocked.
     pub fn free_set_perspective(&self, perspective: bool) {
         self.with_free(|fs| {
             fs.perspective = perspective;
-            if let Some(r) = fs.rig.as_mut() {
+            if let Some(r) = fs.rig.as_mut()
+                && r.lock.is_none()
+            {
                 r.set_perspective(perspective);
             }
         });
+    }
+
+    /// APP-LOCKED-ORTHO: lock the view (`true`: orthographic, from the cardinal side nearest
+    /// where it looks, at the fixed view's elevation; [`free_cam::Locked`]) or free it where it
+    /// looks (`false`: orbit and tilt free, in perspective unless asked otherwise). Kept for a
+    /// camera framed afresh (a new world, [`Self::free_reset`]).
+    pub fn free_set_locked(&self, locked: bool) {
+        self.with_free(|fs| {
+            fs.locked = locked;
+            let (elevation, perspective) = (fs.elevation_deg, fs.perspective);
+            if let Some(r) = fs.rig.as_mut() {
+                if locked { r.lock(elevation) } else { r.unlock(perspective) }
+            }
+        });
+    }
+
+    /// Locked: turn `steps` quarter turns to the next side (positive toward +x), easing.
+    pub fn free_turn_side(&self, steps: i32) {
+        self.with_rig(|r, _| r.turn_side(steps));
+    }
+
+    /// Locked: look straight down (`true`) or from the side again (`false`).
+    pub fn free_set_top(&self, top: bool) {
+        self.with_rig(|r, _| r.set_top(top));
+    }
+
+    /// The locked view (`None`: free, off, or not framed yet).
+    pub fn free_lock(&self) -> Option<free_cam::Locked> {
+        self.shared.controls.lock().ok()?.free?.rig?.lock
+    }
+
+    /// Whether the view is asked locked ([`Self::free_set_locked`]), framed yet or not.
+    pub fn free_locked(&self) -> bool {
+        self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.locked))
     }
 
     /// How the core draws (edge rules, antialiasing).
@@ -3405,4 +3494,36 @@ mod tests {
         report("polled");
     }
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pad-1s/fixed_study.rs"));
+}
+
+/// APP-LOCKED-ORTHO, the independent pass: a locked side looks down at the fixed view's own
+/// elevation. The fixed view lifts the image `rise` px per voxel of depth at `s` px a voxel,
+/// so its ray falls `rise / s` voxels per voxel of depth (hand-worked: 1/2 is 26.565°, 1/1 is
+/// 45°, 1/3 is 18.435°); the oracle is also that ray as the core's oblique view draws it.
+#[cfg(test)]
+mod locked_elevation_indep {
+    use super::free_cam::{FreeRig, FOV_Y_DEG};
+    use super::Projection;
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreView};
+
+    #[test]
+    fn a_locked_side_looks_down_the_fixed_views_own_ray() {
+        for (s, rise, deg) in [(2u32, 1u32, 26.565_05f32), (4, 4, 45.0), (3, 1, 18.434_95), (8, 3, 20.556_05)] {
+            let ov = Projection { s, rise, width: 64, height: 32, depth: 16, raster_w: (64 * s) as u16,
+                raster_h: (32 * s + 16 * rise) as u16, base: (32 * s + 16 * rise) as i32, cropped: false };
+            let elevation = super::today_elevation(&ov);
+            assert!((elevation - deg).abs() < 1e-3, "s {s} rise {rise}: {elevation}, hand-worked {deg}");
+            // A free camera turned and tilted elsewhere, locked at that elevation and settled.
+            let mut rig = FreeRig::new(CoreCamera::perspective([32.0, 8.0, 8.0], 20.0, 60.0, FOV_Y_DEG, 80.0));
+            rig.ease_s = 0.0;
+            rig.lock(elevation);
+            rig.advance(0.0, 64);
+            let size = (640, 360);
+            let locked = rig.camera().view(size).forward;
+            let fixed = CoreView::oblique(ov.s, ov.rise, ov.base, 0.0, 0.0, 1.0, size).forward;
+            for i in 0..3 {
+                assert!((locked[i] - fixed[i]).abs() < 1e-4, "s {s} rise {rise}: locked {locked:?}, fixed {fixed:?}");
+            }
+        }
+    }
 }
