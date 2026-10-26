@@ -879,7 +879,10 @@ impl FinePass {
         }).collect();
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty()).map(|(list, _)| {
             let cells: Vec<[u32; 4]> = list.cells.iter().copied()
-                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1)).collect();
+                // Keep the same cell budget as the normal plant draw. This path has
+                // its own buffer; it must also respect the visibility key's bound.
+                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1))
+                .take(crate::plants::MAX_PLANT_CELLS).collect();
             let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
             if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
             (buffer, cells.len() as u32)
