@@ -268,17 +268,22 @@ fn thresholds_vary_by_id_are_repeatable_and_fall_with_age() {
 
 #[test]
 fn daily_need_covers_many_ids_ages_and_nonorganic_waste() {
+    // The daily minimum is a deadline (LATRINE-FIX, decided 2026-10-26): its stages are scheduled back from
+    // the day mark, so the daily need is due `urgent_after_s + hold_s` before it.
+    let (urgent_s, hold_s) = (0.5, 0.25); // game seconds
     let mut s = scene(|c| {
         let b = &mut c.founders[Founder::Colonist.index()].bowel;
         b.threshold_body = 100.0;
         b.spread = 0.4;
         b.age_drop = 0.5;
+        c.settlement.latrine.urgent_after_s = urgent_s;
+        c.settlement.latrine.hold_s = hold_s;
     });
     let id = person(&mut s, 8);
     let mut a = body(&s, id);
     a.lifespan_ticks = 1_000_000;
     let day_s = 2.0; // game seconds
-    let day_ticks = (day_s * f64::from(TICK_HZ)) as u64;
+    let due_ticks = ((day_s - urgent_s - hold_s) * f64::from(TICK_HZ)).round() as u64;
     for id in 0..32 {
         for age in [100, 400_000, 800_000] {
             for held in [
@@ -295,7 +300,7 @@ fn daily_need_covers_many_ids_ages_and_nonorganic_waste() {
                 a.id = id;
                 a.bowel = held;
                 a.bowel_since = age;
-                a.age_ticks = age + day_ticks - 1;
+                a.age_ticks = age + due_ticks - 1;
                 assert!(
                     colony::needs::urge(&a, s.fauna().config(), day_s, 50, false, Urge::default())
                         .due_since
