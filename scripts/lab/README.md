@@ -47,7 +47,7 @@ Once a task would fit with labd's own work gone, it reserves capacity as usual t
 Ordinary backfill must have a positive `est_h` that finishes by every reserved start on its host.
 For an estimated running task at or past its finish estimate, labd uses `now + overdue_grace_min`
 minutes as its estimated end, recalculated each scheduling pass. Set `overdue_grace_min`
-under `[lab]` in the host inventory (default **15 minutes**). This sliding window lets short
+under `[lab]` in the host inventory (default **30 minutes**: the usual 0.4–0.5 h test job fits). This sliding window lets short
 backfills use spare capacity while an overdue task still runs. For example, a 30-minute
 grace admits a 0.4-hour backfill but blocks a 2-hour one.
 

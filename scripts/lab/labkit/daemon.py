@@ -1496,7 +1496,7 @@ class Daemon:
             end = (row["started"] + other.est_h * 3600 + frozen_seconds(row, now)
                    if row["started"] is not None and other.est_h and not frozen_info(row) else None)
             if end is not None and end <= now:
-                end = now + float(self.inv.get("overdue_grace_min", 15)) * 60
+                end = now + float(self.inv.get("overdue_grace_min", 30)) * 60
             running.append((other, row["grp"], end))
         for end in sorted({end for _, _, end in running if end is not None}):
             remaining = paused.copy()
