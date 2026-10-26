@@ -21,8 +21,9 @@ gpu_lane_max_threads = 8    # GPU lane: a gpu = true task this small passes CPU-
                             # cannot delay (labkit/hosts.py, gpu_lane_ok)
 # Opt-in hosts can borrow measured idle CPU for small GPU tasks. Reservations still win:
 # the estimate must finish before every reserved start; no preemption, memory/VRAM unchanged.
-idle_overcommit_max_h = 1   # positive wall estimate ceiling; admitted tasks get an estimate-sized timeout
+idle_overcommit_max_h = 1   # positive wall estimate ceiling for idle-overcommit admission
 idle_overcommit_margin_threads = 1 # measured idle threads left after admission
+idle_overcommit_timeout_factor = 1.5 # admitted tasks time out at est_h x this (and must end before any reserved start by then)
 # Transfers run in worker threads, never on the daemon loop (design/lab-daemon.md, Execution).
 upload_floor_mb_s = 0.5     # an upload may take upload_base_s + its bytes at this floor rate. Note:
                             # Wrysk's upload is under ~2.2 MB/s (2026-10-12); a fixed 600 s cut every

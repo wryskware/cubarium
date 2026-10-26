@@ -1336,6 +1336,7 @@ class Daemon:
         exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
         now = self.clock()
         idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
+        idle_factor = float(self.inv.get("idle_overcommit_timeout_factor", 1.5))
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
         for row, task in rows:
@@ -1431,9 +1432,11 @@ class Daemon:
                 # Other backfill, including equal priority, must finish by every reserved start;
                 # a small GPU task may pass CPU-only reservations it cannot delay (the GPU lane).
                 if host.name in reservations and (idle_reason or not task.quick):
+                    # An idle-overcommit task may run to its capped timeout, so it must end by then.
+                    span_h = task.est_h * (idle_factor if idle_reason else 1.0) if task.est_h else task.est_h
                     blockers = [other for _, deadline, other in reservations[host.name]
-                                if deadline is None or task.est_h is None
-                                or task.est_h <= 0 or now + task.est_h * 3600 > deadline]
+                                if deadline is None or span_h is None
+                                or span_h <= 0 or now + span_h * 3600 > deadline]
                     if blockers and (idle_reason or not gpu_lane_ok(
                             task, host, group, usage[host.name], blockers,
                             int(self.inv.get("gpu_lane_max_threads", 8)))):
@@ -1442,7 +1445,7 @@ class Daemon:
                         continue
                 if idle_reason:
                     task.meta["idle_overcommit"] = idle_reason
-                    task.timeout_h = min(task.timeout_h or task.est_h, task.est_h)
+                    task.timeout_h = min(task.timeout_h or task.est_h * idle_factor, task.est_h * idle_factor)
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
                     idle_spent[host.name] += task.threads

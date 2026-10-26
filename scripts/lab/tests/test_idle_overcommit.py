@@ -51,7 +51,7 @@ def test_idle_admission_caps_runtime_and_keeps_running_work(lab):
     c.d.schedule()
     assert state(c) == "running"
     admitted = json.loads(c.row("gpu", "t")["spec"])
-    assert admitted["timeout_h"] == task.est_h
+    assert admitted["timeout_h"] == pytest.approx(task.est_h * c.d.inv.lab.get("idle_overcommit_timeout_factor", 1.5))
     assert "idle overcommit" in admitted["meta"]["idle_overcommit"]
     assert c.d.usage()[c.host.name].threads == c.host.usable + task.threads
     assert state(c, "bulk") == "running"
