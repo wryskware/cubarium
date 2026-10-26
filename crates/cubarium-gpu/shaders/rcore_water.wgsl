@@ -762,7 +762,7 @@ fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     if (span.x < span.y) {
         for (var resume = 0; resume < 4; resume++) {
             let h = rcFirst(p, r, rcp, st, cur, span.y, mask);
-            if (h.found == 0u) { break; }
+            if (!h.found) { break; }
             let n = rcNormal(h.axis, st);
             let f = rcFrame(h.c, n, p + r * h.t);
             if (rcReflectStops(h.c, n, h.v, f)) {
