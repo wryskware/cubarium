@@ -187,13 +187,16 @@ class OrderedGuards(unittest.TestCase):
                 old = definition(main, "fn", name)
                 new = definition((ROOT / "shaders" / file).read_text(), "fn", name)
                 old_guard = re.search(rf"if \(({re.escape(a)}) (>=|<=|<|>) ({re.escape(b)})\)", old)
-                new_guard = re.search(rf"if \((?:live && )?({re.escape(a)}) (>=|<=|<|>) ({re.escape(b)})\)", new)
+                # The continuation is written either `a op b` or `!(a op b)`.
+                new_guard = re.search(rf"if \((?:live && )?(!\()?({re.escape(a)}) (>=|<=|<|>) ({re.escape(b)})\)?\)", new)
                 self.assertIsNotNone(old_guard)
                 self.assertIsNotNone(new_guard)
-                old_cmp, new_cmp = compare[old_guard[2]], compare[new_guard[2]]
+                negated = new_guard[1] is not None
+                old_cmp, new_op = compare[old_guard[2]], compare[new_guard[3]]
+                new_cmp = (lambda x, y: not new_op(x, y)) if negated else new_op
                 witnesses = [(x, y) for x in values for y in values if (not old_cmp(x, y)) != new_cmp(x, y)]
                 self.assertEqual(witnesses, [], f"{name}: old continuation !({a} {old_guard[2]} {b}), "
-                                 f"new continuation {a} {new_guard[2]} {b}; witnesses {witnesses}")
+                                 f"new continuation {'!' if negated else ''}({a} {new_guard[3]} {b}); witnesses {witnesses}")
 
 
 if __name__ == "__main__":
