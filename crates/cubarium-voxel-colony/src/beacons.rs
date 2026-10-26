@@ -591,8 +591,9 @@ pub fn place(fauna: &mut Fauna, terms: Terms, instant: bool) -> Result<u64, Stri
 }
 
 /// **Set beacon `id`'s terms**: any of its radius, crew, until (`Some(None)` clears it) and
-/// dots (held to the levels; its orders not done take them too). Its next scan is now, so a
-/// larger crew or radius is filled at the next boundary. Between ticks only.
+/// dots (held to the levels; its orders not done take them too). A new radius or crew closes its
+/// open untaken orders (taken ones run on). Its next scan is now, so the orders are refilled
+/// within the new terms at the next boundary. Between ticks only.
 pub fn set(fauna: &mut Fauna, id: u64, radius: Option<f64>, crew: Option<u32>, until: Option<Option<Until>>, dots: Option<u8>) -> Result<(), String> {
     check(radius, crew, until.as_ref().and_then(|u| u.as_ref()))?;
     let dots = dots.map(|d| fauna.config().settlement.orders.dots(d));
@@ -600,6 +601,16 @@ pub fn set(fauna: &mut Fauna, id: u64, radius: Option<f64>, crew: Option<u32>, u
     let mut state = crate::state_mut(fauna)?;
     let state = &mut *state;
     let b = state.beacons.get_mut(id).ok_or_else(|| format!("no beacon {id}"))?;
+    // A new radius or crew closes its open untaken orders (taken ones run to their end), so
+    // the scan below refills them, nearest first, within the new terms.
+    if radius.is_some_and(|r| r != b.radius) || crew.is_some_and(|c| c != b.crew) {
+        let open: Vec<u64> = b.orders.iter().filter(|o| state.designations.get(o.id).is_some_and(|d| d.status == Status::Open)).map(|o| o.id).collect();
+        for d in &open {
+            state.designations.remove(*d);
+            state.claims.0.remove(&Target::Designation(*d));
+        }
+        b.orders.retain(|o| !open.contains(&o.id));
+    }
     if let Some(r) = radius {
         b.radius = r;
     }

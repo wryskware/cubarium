@@ -279,6 +279,21 @@ fn lowering_the_crew_leaves_no_more_open_orders_than_the_new_crew() {
     assert!(l.len() <= 1, "crew 1 but {} of its orders still open: {l:?}", l.len());
 }
 
+/// **Shrinking the radius leaves no open order outside it.** Stands 0, 2 and 2.24 cells from the
+/// centre, crew 3: three open. Radius set to 1.5: only the stand on the centre is in reach, so at
+/// most one order stays open. Rejects a `set` that keeps orders the new radius excludes.
+#[test]
+fn shrinking_the_radius_leaves_no_open_order_outside_it() {
+    let mut sim = sim_on(flat_world(), &[(11, 6), (13, 6), (10, 8)], |_| {});
+    let id = fell_beacon(&mut sim, (11, 6), 4.0, 3, None, None, true);
+    steps(&mut sim, 2);
+    assert_eq!(live(&sim, id).len(), 3, "fixture: three open");
+    colony::beacons::set(sim.fauna_mut(), id, Some(1.5), None, None, None).unwrap();
+    steps(&mut sim, 3);
+    let l = live(&sim, id);
+    assert!(l.len() <= 1, "one stand within 1.5 but {} of its orders open: {l:?}", l.len());
+}
+
 // --------------------------------------------------------------------------------- dots
 
 /// **Its orders carry its dots, and a re-set reaches open, taken and later orders.** Placed at
