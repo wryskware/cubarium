@@ -128,6 +128,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
   mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
   growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.
+  2026-10-26, after the slow-rot test found the sun killing ~97% of new glowcaps on open litter: "maybe
+  mushrooms dont need that much shade? just enough dampness? or maybe theres kinds of fungi that dont
+  need shade. its a red dwarf, so the light spectrum is way red-shifted compared to earth, so this
+  probably affects what kind of light the fungi can tollerate"; "we could also model it more realistically,
+  with more of the fungi's body in the micelium than in the fruiting body" (leaning;
+  `runs/rot-eco-2026-10-26/why/report.md`).
 - **Latticevine** (dossier D15): rock-face ivy; takes the tallest walls, grows up walls and down
   from overhangs, spreads by runners, dormant in drought; must be easy to see ("i cant really tell
   where any latticevine is", 2026-10-02).
