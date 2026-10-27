@@ -1569,14 +1569,23 @@ pub(super) fn disperse(
 
 /// **Hunger**: how far the reserve is short of its cap `reserve_cap · body`, from 0 (full)
 /// to 1 (empty). A newborn's paid endowment above the cap reads as sated.
+///
+/// What a body holds back does not sate: the brood (D1b), and for a young body (under
+/// `birth_body`) the growth buffer, `growth_reserve_floor · cap`, which [`grow`] never
+/// spends (YOUNG-GROWTH, 2026-10-27). The two overlap as they do in [`grow`]. Without
+/// this, a young at its buffer read half sated: it slept through every off-phase hour
+/// and waited for an empty stomach before eating again, where the same young under the
+/// old rule (reserve spent to near zero) fed round the clock.
 pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
     let cap = sc.reserve_of(a.body);
     if !(cap > 0.0) {
         return 0.0;
     }
-    // The brood does not sate (D1b): a body saving for eggs is as hungry as the reserve
-    // above its brood says.
-    let fed = a.reserve - a.reproduction.brood_held(a.reserve);
+    let mut held = a.reproduction.brood_held(a.reserve);
+    if a.body < sc.birth_body && a.body < sc.body_max {
+        held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
+    }
+    let fed = a.reserve - held.min(a.reserve);
     (1.0 - fed / cap).clamp(0.0, 1.0)
 }
 

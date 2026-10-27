@@ -1,0 +1,30 @@
+# YOUNG-GROWTH (Wrysk 2026-10-27: "we really need to fix growth for those other species"):
+# juv-growth (407dc74a) against the young-growth tip, where a young body's growth buffer no
+# longer sates it (hunger counts growth_reserve_floor x cap as held, like the brood), so it
+# stays up and keeps eating instead of sleeping off phase and eating meals to an empty
+# stomach. Code only: no expanded config key differs, so `expect` is empty and the binaries
+# differ. Prediction: /home/wrysk/wryskware/cubarium/runs/young-growth-2026-10-27/prediction.md.
+# Read: young asleep share and peak size of young born before m180 (life.csv), capgnawer
+# young adult by m720, fullness_p50_juvenile (vitals.csv), numbers at m720.
+kind = "ab"
+name = "young-growth-12h"
+out = "/home/wrysk/wryskware/cubarium/runs/young-growth-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-3"
+hours = 12
+threads = 3
+segment_min = 20
+early_minute = 20
+# Wall hours per run: CAPGNAWER-STAGE's 12 h runs on this preset went at 1.44x (8.3 h).
+est_h = 9
+hosts = ["ec2", "eidolon", "desktop"]
+expect = []
+expect_metric = ["asleep_capgnawer", "asleep_ripple-snail", "body_capgnawer", "body_ripple-snail", "asleep_littershredder"]
+
+[arms.base]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/young-growth"
+commit = "407dc74a83362c0448310bc138b3fd0779628927"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/young-growth"
+commit = "young-growth"

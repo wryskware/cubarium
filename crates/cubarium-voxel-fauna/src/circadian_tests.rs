@@ -373,3 +373,41 @@ fn both_layers_sleep_without_sampling_and_gliders_sleep_only_perched() {
         }
     }
 }
+
+/// YOUNG-GROWTH: the growth buffer does not sate a young body. Off phase (a diurnal
+/// browser at midnight) with its reserve at exactly `growth_reserve_floor` of its cap, a
+/// young body (under `birth_body`) is in its hunger emergency and stays up; an adult at the
+/// same reserve fraction sleeps, and so does the young when the floor is zero (the buffer
+/// it holds is then ordinary reserve). Explicit knobs: the fixture's own numbers.
+#[test]
+fn a_young_at_its_growth_buffer_stays_up_off_phase_and_an_adult_sleeps() {
+    let world = at_hour(0.0);
+    for (floor, young, awake) in [(0.5, true, true), (0.5, false, false), (0.0, true, false)] {
+        let flora = Flora::new(FloraConfig::default());
+        let mut cfg = FaunaConfig::default();
+        let p = &mut cfg.founders[Founder::Browser.index()];
+        p.active = Activity::Diurnal;
+        p.core.reserve_cap = 0.5;
+        p.core.birth_body = p.core.body_max;
+        p.core.body_min = 0.1 * p.core.body_max;
+        p.core.growth_reserve_floor = floor;
+        let body = if young { 0.5 * p.core.body_max } else { p.core.body_max };
+        let reserve = 0.5 * p.core.reserve_cap * body;
+        let mut fauna = Fauna::new(cfg);
+        fauna.set_births_enabled(false);
+        let i = founder(&mut fauna, &world, Founder::Browser, 0.5);
+        let id = fauna.animals()[i].id;
+        {
+            let mut a = fauna.body_mut(id);
+            a.body = body;
+            a.reserve = reserve;
+            a.reproduction.brood = 0.0;
+            a.emergency = false;
+            a.state = State::Resting;
+        }
+        fauna.in_stage(|c, b| super::circadian(c, b, &world.view(), &flora.view(), true, 0.0, 1));
+        let a = &fauna.animals()[i];
+        assert_eq!(a.state != State::Asleep, awake, "floor {floor} young {young}: state {:?}", a.state);
+        assert_eq!(a.emergency, awake, "floor {floor} young {young}");
+    }
+}

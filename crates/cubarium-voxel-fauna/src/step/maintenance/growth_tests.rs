@@ -176,3 +176,30 @@ fn three_quarter_exponent_keeps_adult_intake_and_increases_half_size_intake_per_
 mod independent_juvenile {
     include!("independent_juvenile_tests.rs");
 }
+
+/// YOUNG-GROWTH: hunger reads the reserve above what a body holds back. A young body
+/// (the fixture's body 2 under its birth_body 10, cap 1) at its floor reads empty, at a
+/// full reserve half sated; the brood and the floor overlap (the larger holds); a body at
+/// its birth_body keeps the old reading, as does a floor of zero.
+#[test]
+fn the_growth_buffer_does_not_sate_a_young_body() {
+    use super::hunger;
+    for (floor, reserve, brood, adult, want) in [
+        (0.5, 0.5, 0.0, false, 1.0),
+        (0.5, 1.0, 0.0, false, 0.5),
+        (0.5, 0.75, 0.0, false, 0.75),
+        (0.5, 0.8, 0.7, false, 0.9),
+        (0.5, 0.8, 0.2, false, 0.7),
+        (0.0, 0.5, 0.0, false, 0.5),
+        (0.5, 0.5, 0.0, true, 0.5),
+        (0.5, 0.2, 0.0, false, 1.0),
+    ] {
+        let (fauna, id) = fixture(floor, reserve, brood, 0.1, 10.0);
+        let mut sc = fauna.config.founder(LINEAGE).core;
+        if adult {
+            sc.birth_body = 2.0;
+        }
+        let a = animal(&fauna, id);
+        close(hunger(&a, &sc), want);
+    }
+}
