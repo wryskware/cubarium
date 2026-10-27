@@ -75,6 +75,8 @@ mod glowcap_sun_tests;
 #[cfg(test)]
 mod glowcap3_tests;
 #[cfg(test)]
+mod glowcap3_independent_tests;
+#[cfg(test)]
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;

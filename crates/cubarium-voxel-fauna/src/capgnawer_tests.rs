@@ -570,3 +570,68 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
         }
     }
 }
+
+/// A bite of at most .05 takes all .01 caps, then uses its spare room on mycelium.
+#[test]
+fn glowcap3_independent_small_caps_leave_one_bite_for_mycelium() {
+    let world = clock_off(79);
+    let mut c = FaunaConfig::default();
+    let p = &mut c.founders[GNAWER.index()];
+    p.diet = crate::Diet::only(Food::CapTissue);
+    p.gut.s0 = 0.0;
+    p.gut.stomach_k = 1.0;
+    p.gut.mass_exponent = 1.0;
+    p.gut.bite_per_body_s = 0.05 / (p.core.body_max * GNAWER.manifest().controller_period_s);
+    p.core.bite_half_stock = 0.0;
+    p.bite_spill_fraction = 0.0;
+    let mut fc = FloraConfig::default();
+    let sc = &mut fc.glowcap;
+    sc.wood_max = 0.2;
+    sc.alpha = 0.05;
+    sc.reserve_cap = 0.5;
+    sc.alive_min = 0.001;
+    sc.graze_refuge = 0.0;
+    sc.mycelium_graze_fraction = 0.5;
+    sc.defence_per_bite = 0.0;
+    sc.energy_density = 4.0;
+    sc.n_tissue = 0.1;
+    sc.sun_mycelium_loss_per_s = 0.0;
+    sc.sun_cap_wet_shelter = 1.0;
+    sc.cap_flush_dry = 0.25;
+    sc.cap_flush_wet = 0.75;
+    sc.wood_max_per_substrate = 0.5;
+    sc.wood_max_ceiling = 1.0;
+    let mut flora = Flora::new(fc);
+    let mut fauna = Fauna::new(c);
+    let id = introduce(&mut fauna, &world, GNAWER, StartingStores { body: 1.0, reserve: 0.0 });
+    drive(&mut fauna, id, 0.0, true);
+    let site = animal(&fauna, id).site;
+    assert!(flora.apply(&world, FloraCommand::SeedOnFace {
+        site, species: Species::Glowcap, wood: 0.2,
+    }));
+    let before = *flora.view().fungus_at(site).unwrap();
+    assert!((before.foliage - 0.01).abs() < 1e-12);
+    for _ in 0..20 {
+        fauna.step_with(&world, &mut flora, 1);
+        if fauna.ledger.bites_by_food[Food::CapTissue.index()] > 0 { break; }
+    }
+    assert_eq!(fauna.ledger.bites_by_food[Food::CapTissue.index()], 1);
+    let after = flora.view().fungus_at(site).unwrap();
+    assert!(after.foliage.abs() < 1e-12, "the small caps must be eaten first");
+    // Upkeep can shrink the animal before its first bite; the configured .05
+    // is an upper bound. The actual withdrawal must still combine both foods.
+    let mycelium = before.wood - after.wood;
+    assert!(mycelium > 0.0 && mycelium <= 0.04 + 1e-12);
+    let eaten = fauna.ledger.eaten_by_food[Food::CapTissue.index()];
+    assert!((eaten - 0.01 - mycelium).abs() < 1e-12);
+    assert!((fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()] - mycelium).abs() < 1e-12);
+    assert!((flora.view().ledger.foliage_taken[Species::Glowcap.index()] - 0.01).abs() < 1e-12);
+    assert!((flora.view().ledger.mycelium_taken[Species::Glowcap.index()] - mycelium).abs() < 1e-12);
+    assert_closes(&fauna, "small caps and mycelium in one bite");
+    let v = flora.view();
+    for (held, expected) in [
+        (v.organic(), v.ledger.expected_organic()),
+        (v.mineral(), v.ledger.expected_mineral()),
+        (v.energy(), v.ledger.expected_energy()),
+    ] { assert!((held - expected).abs() < 1e-10); }
+}
