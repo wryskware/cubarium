@@ -4,7 +4,7 @@
 # Input commits and configs are frozen by labd at submit; juv-growth resolves to the committed tip.
 kind = "ab"
 name = "juv-growth-5h"
-out = "/home/wrysk/wryskware/cubarium/runs/juv-growth-2026-10-26/lab"
+out = "/home/wrysk/wryskware/cubarium/runs/juv-growth-2026-10-26/lab-ec2"
 config_path = "config/desktop/terrarium-wide.toml"
 seeds = "1-2"
 hours = 5
@@ -14,7 +14,7 @@ segment_min = 20
 early_minute = 20
 stall_min = 15
 est_h = 4.0
-hosts = ["desktop"]
+hosts = ["ec2"]
 expect = [
   "fauna.frondgrazer.growth_reserve_floor",
   "fauna.founders.littershredder.core.growth_reserve_floor",
