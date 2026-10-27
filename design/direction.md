@@ -176,6 +176,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   one litter a year" (2026-10-06). Wrysk wants some way of noticing when a hunt happens.
 - **Bellwings and snails** (2026-10-06/09): bellwings breed fast ("the point of having the
   population boom was so that they can be eaten"); ripple-snails are amphibious and lay on land.
+  2026-10-27: a boom should cost something ("having them explode doesnt really affect the ecosystem
+  (though it should)"). "sure do A": in a boom the larvae can strip their host plants, then starve
+  and crash (boom and bust); crops become a larva host once farming exists. Check whether booms
+  follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
+  because the veilhounds dissapeared").
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
