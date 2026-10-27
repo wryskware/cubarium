@@ -392,6 +392,8 @@ class Daemon:
                 command = json.loads(file.read_text())
                 if command["op"] == "cancel":
                     self.cancel(command["job"])
+                elif command["op"] == "revive":
+                    self.revive(command["job"])
                 elif command["op"] == "grant":
                     budget.grant(self.store, float(command["usd"]), command.get("note"),
                                  float(command.get("at") or self.clock()))
@@ -534,6 +536,31 @@ class Daemon:
         if row["state"] in TERMINAL:
             return
         self.abort(job_id, "cancelled", final="cancelled")
+
+    def revive(self, job_id):
+        """Run an aborted job again from where its runs stopped (2026-10-27: a spot loss marked
+        12 runs lost and aborted their jobs while their checkpoints sat in S3). Its lost and
+        skipped tasks requeue, a lost one on its resume path, so it starts from its newest
+        checkpoint at home or in S3 as a spot-loss requeue does; finished tasks stay finished."""
+        row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
+        if not row:
+            raise ValueError(f"no job {job_id}")
+        if row["state"] != "aborted":
+            raise ValueError(f"{job_id} is {row['state']}; only an aborted job revives")
+        rows = self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('lost', 'skipped')", job_id)
+        if not rows:
+            raise ValueError(f"{job_id} has no lost or skipped task to run again")
+        for task_row in rows:
+            task = Task.from_dict(json.loads(task_row["spec"]))
+            if task_row["state"] == "lost" and task.resume_argv:
+                task.argv = task.resume_argv
+            self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
+                              spec=json.dumps(task.to_dict()), reason="requeued: revived", attempts=0,
+                              finished=None, rc=None)
+            self.events.emit("requeued", job=job_id, task=task_row["name"], host=task_row["host"], reason="revived")
+        (Path(row["out"]) / "DONE").unlink(missing_ok=True)
+        self.store.update("jobs", dict(id=job_id), state="running", reason=None, finished=None, summary=None)
+        self.events.emit("revived", job=job_id, tasks=len(rows))
 
     def abort(self, job_id, reason, final="aborted"):
         self.store.update("jobs", dict(id=job_id), state="aborting", reason=reason,
