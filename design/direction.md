@@ -162,6 +162,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   visited; chain lanternjaw → bellwing → berries → seedporter → seed spread. 2026-10-22: bloomcrown
   nectar cut to a quarter, vine flowers in clusters, the bloomcrown's "swelling heart" fruit for
   seedporters and colonists.
+- **Glassfilm light under a red sun** (2026-10-27): on letting the film live deeper, "we could lift it a
+  bit at least. on the other hand, we're dealing with a much redder spectrum. doesnt IR get readily
+  absorbed by water?"; then "yeah B.": water takes the red dwarf's light fast (about 2 /m, against
+  0.8 for Earth-like red), and film growth levels off in bright light (half speed at about 15 % of
+  full light). So the film's lower edge is set by light, about 2 m in open water and shallower
+  under cover, not by a fixed depth; the deep middle of a lake stays bare.
 - **Other**: "drained soil should still hold water" (2026-09-23); glassfilm "should definitely die
   when it dries out" (2026-10-02).
 
