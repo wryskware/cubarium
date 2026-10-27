@@ -85,6 +85,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     Headroom: "we gotta leave room at the tallest map point so that plants and animals can still fit
     ... itd be okay if its just enough height for colonists and maybe some of their buildings".
     Letting life go above the grid locally: open.
+  - All six concepts wanted (2026-10-27): "i remember liking all of them; we just started with that
+    one". The stacked masses go in the New World picker and the Map Editor ("yeah we should add it").
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
   that changes how a founded world looks is still Wrysk's call.
