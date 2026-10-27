@@ -171,3 +171,8 @@ fn three_quarter_exponent_keeps_adult_intake_and_increases_half_size_intake_per_
     assert!(half_new.0 < adult_new.0);
     assert!(half_new.1 < adult_new.1);
 }
+
+// Independently authored checks; expectations come from the juvenile growth brief.
+mod independent_juvenile {
+    include!("independent_juvenile_tests.rs");
+}
