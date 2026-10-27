@@ -38,10 +38,13 @@ fn stage(sink: &mut VoxelGpuSink, sim: &Sim) -> Result<()> {
             // One finished frame before the render core reads the renderer's world (as torus_stills does).
             return sink.render();
         }
-        // Blocking worker notification with a deadline, not a sleep/poll loop; 120 s because
-        // a shared GPU (the 5090 lane) can hold a 32 m sky bake past 30 s.
-        if !sink.wait_sky(std::time::Duration::from_secs(120)) {
-            bail!("sky bake deadline");
+        // Larger maps may need a longer bounded sky bake than the 512-square stills.
+        let sky_wait_s = std::env::var("CUBARIUM_SKY_WAIT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(120);
+        if !sink.wait_sky(std::time::Duration::from_secs(sky_wait_s)) {
+            bail!("sky bake exceeded {sky_wait_s} s");
         }
         sink.land_shafts();
     }
