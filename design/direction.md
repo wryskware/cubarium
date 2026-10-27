@@ -96,6 +96,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   decides drawing only** ("yeah go with A"): ecology runs the same watched or not. Groundcover
   becomes a per-face carpet, trees and glowcaps stay stands; chunked HPA* pathfinding ("i like the
   suggestions"); vine as a rock-seep drinker later.
+- **Sim speed** (2026-10-27): "the biggest idea i think would be reducing the sim voxel size, and making
+  the finer details more cosmetic, or use some LoD system"; water "i want the local detail, but maybe its
+  possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
+  roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
+  same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
 
 ## Water and weather
 
