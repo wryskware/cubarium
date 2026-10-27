@@ -102,7 +102,6 @@ fn stack_infers_torus_over_an_inherited_ring() {
 }
 
 #[test]
-#[ignore = "DEFECT: an explicit ring is silently rewritten to a torus rather than refused"]
 fn explicit_ring_stack_must_be_refused_by_name() {
     let spec = WorldSpec {
         size: Some([512, 256, 512]),

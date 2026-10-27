@@ -370,6 +370,10 @@ impl WorldSpec {
             // The planned 512² maps are written for a torus (the stacked masses too: its
             // composition is framed round its lake, and a ring would cut it at the seam).
             if matches!(name.as_str(), "terrain-plan" | "terrain-stack") {
+                anyhow::ensure!(
+                    self.topology != Some(cubarium_voxel::Topology::Ring),
+                    "the world spec asks for a ring, but {name} is written for a torus"
+                );
                 world.insert("topology".into(), toml::Value::String("torus".into()));
             }
             let mut landform = toml::Table::new();
