@@ -1,6 +1,9 @@
 //! Independent mechanism tests: hand-built groups and a compressed breeding clock.
 //! None of the assertions depend on shipped ecological tuning.
 
+#[path = "vh_stay_tests.rs"]
+mod independent_vh_stay;
+
 use super::predation_fixture::*;
 use super::{disperse, grow};
 use crate::{
