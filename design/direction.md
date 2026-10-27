@@ -236,6 +236,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
   bigger packs will fix that without any changes. also, the young can come out and eat it too; they dont
   need to be confined to the den."
+- **Veilhounds drag kills home** (2026-10-26): "veilhounds should maybe bring their kills back within 10m
+  of the den too. unless its like a giant loftstrider they couldnt reasonably move."
 - **Juveniles keep a buffer and eat more for their size** (2026-10-26): growth only from the reserve above
   about half full, plus bigger young appetites: "yeah id do A and tbh B isnt really a bad thing to add
   either. i guess we can see how the numbers look."
