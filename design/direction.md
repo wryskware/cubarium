@@ -248,7 +248,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   about. i suspect this means adding more ecological niches. as things start to settle." Plan to make 1–2
   that "work and play out in a 24h-real world which we can time lapse and show eco stats for", as pitch
   deck slides: "the scope of this game might require some investment money ... lots of eco-training
-  means ++AWS credits" (figures later).
+  means ++AWS credits" (figures later). 2026-10-27: a failure scenario must reach the colonists: "the
+  failure mode has to affect the colonists though. like its a lose-game scenario." Look past the
+  current roster for it: "i wanna think out of the box on this like in case there are other animals or
+  niches we should add cuz im not sure our food web is really complete or robust right now."
 - **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
   "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
