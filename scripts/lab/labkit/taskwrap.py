@@ -185,6 +185,7 @@ def main():
     rc_path = lab / "rc.json"
     rc_path.unlink(missing_ok=True)
     (lab / "gpu-failure.json").unlink(missing_ok=True)
+    (lab / "released.json").unlink(missing_ok=True)   # hosts.RELEASE_FILE: a new attempt starts with none
     log = (lab / "wrap.log").open("a")
     env = os.environ.copy()
     for name in DISPLAY_VARS + tuple(spec.get("env_unset", [])):
@@ -207,6 +208,8 @@ def main():
     cpus = group_cpus(spec, instances)
     if instances:
         env["LABD_INSTANCE_CPUS"] = ";".join(cpu_text(group) for group in instances)
+        # The launcher lists instances it gives back here (hosts.py header: released instances).
+        env["LABD_RELEASE_FILE"] = str(lab / "released.json")
 
     def prepare():
         if cpus:

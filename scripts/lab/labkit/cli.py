@@ -16,7 +16,7 @@ from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
-from .hosts import Inventory, charges, group_label, lane
+from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, read_released
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -87,6 +87,34 @@ def fmt_h(hours):
     return f"{hours * 60:.0f}m" if hours < 1 else f"{hours:.1f}h"
 
 
+def local_hosts(paths):
+    """Names of local hosts (whose lab dirs this CLI can read); empty if the inventory is unreadable."""
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+    except (OSError, ValueError):
+        return set()
+    return {name for name, host in inventory.hosts.items() if host.kind == "local"}
+
+
+def running_task(store, row, local):
+    """A running task row's Task with its released instances (as labd reads them; hosts.py header)."""
+    task = Task.from_dict(json.loads(row["spec"]))
+    if task.instances > 1 and row["host"] in local:
+        job = store.one("SELECT out FROM jobs WHERE id=?", row["job"])
+        if job and job["out"]:
+            task.released = read_released(Path(job["out"], ".lab", row["name"], RELEASE_FILE), task.instances)
+    return task
+
+
+def released_note(task):
+    """'  3/8 instances released (9 threads freed)', or '' when none are."""
+    released = getattr(task, "released", None)
+    if not released:
+        return ""
+    freed = task.threads * len(released) / task.instances
+    return f"  {len(released)}/{task.instances} instances released ({freed:g} threads freed)"
+
+
 def cmd_status(args, paths):
     store = Store(paths, readonly=True)
     rows = store.q("SELECT * FROM jobs ORDER BY submitted DESC LIMIT ?", args.limit)
@@ -115,6 +143,7 @@ def cmd_status(args, paths):
     if running:
         print("\nrunning tasks:")
         now = time.time()
+        local = local_hosts(paths)
         for row in running:
             spec = json.loads(row["spec"])
             est = spec.get("est_h")
@@ -128,6 +157,7 @@ def cmd_status(args, paths):
             elif frozen:
                 by = frozen.get("by") or ["?", "?"]
                 note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
+            note += released_note(running_task(store, row, local))
             if spec.get("meta", {}).get("idle_overcommit"):
                 note += "  " + spec["meta"]["idle_overcommit"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
@@ -206,14 +236,19 @@ def print_hosts(store, paths, brief=False):
     except OSError as error:
         print(f"hosts: cannot read {paths.hosts}: {error}")
         return
-    every = store.q("SELECT host, grp, spec, live FROM tasks WHERE state='running'")
+    every = store.q("SELECT job, name, host, grp, spec, live FROM tasks WHERE state='running'")
     running = [r for r in every if not frozen_info(r)]   # a frozen task's threads are idle; its memory is not
+    local = {name for name, host in inventory.hosts.items() if host.kind == "local"}
+    tasks = {(r["job"], r["name"]): running_task(store, r, local) for r in running}
     print("\nhosts:" if brief else f"{'HOST':10} {'KIND':6} {'ARCH':8} {'STATE':6} {'THREADS':>12} {'MEM GB':>10}  GROUPS / NOTES")
     for name, host in inventory.hosts.items():
         probe = store.kv_get(f"host:{name}", {})
         up = host.kind == "local" or probe.get("up")
         mine = [r for r in running if r["host"] == name]
         threads = sum(json.loads(r["spec"])["threads"] for r in mine)
+        freed = sum(sum(charges(Task.from_dict(json.loads(r["spec"])), r["grp"]).values())
+                    - sum(charges(tasks[r["job"], r["name"]], r["grp"]).values()) for r in mine)
+        threads -= freed
         build, quick = (sum(json.loads(r["spec"])["threads"] for r in mine if lane(json.loads(r["spec"])) == which)
                         for which in ("build", "quick"))
         frozen = [r for r in every if r["host"] == name and frozen_info(r)]
@@ -221,7 +256,7 @@ def print_hosts(store, paths, brief=False):
         groups = probe.get("groups") or host.groups or []
         per = []
         for index, group in enumerate(groups):
-            used = sum(charges(Task.from_dict(json.loads(r["spec"])), r["grp"]).get(index, 0) for r in mine)
+            used = sum(charges(tasks[r["job"], r["name"]], r["grp"]).get(index, 0) for r in mine)
             cap = int(len(group) * host.usable / max(1, sum(map(len, groups))))
             per.append(f"g{index} {used:g}/{cap}")
         notes = " ".join(per) or "groups unknown (probe)"
@@ -231,6 +266,8 @@ def print_hosts(store, paths, brief=False):
             notes += f"; {len(held)} frozen ({sum(json.loads(r['spec'])['threads'] for r in held)} threads)"
         if paused:
             notes += f"; {len(paused)} paused ({sum(json.loads(r['spec'])['threads'] for r in paused)} threads freed)"
+        if freed:
+            notes += f"; {freed:g} threads freed by released instances"
         if probe.get("launcher"):
             notes += f"; launcher {probe['launcher']}"
         if probe.get("load") is not None:

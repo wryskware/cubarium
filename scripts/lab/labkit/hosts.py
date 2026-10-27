@@ -23,6 +23,14 @@ lane's overflow above usable is capped by its own pool (and by its own running t
 build never takes a quick task's extra threads or the reverse. Normal tasks get neither and
 still need every charged thread to fit inside usable. Memory and L3 limits apply to all.
 
+Released instances (Wrysk 2026-10-27: a batch's finished worlds left their threads idle): a
+multi-instance task's launcher may give an instance slot back once its world has exited and no
+queued world will take that slot. It lists the slot's index in LABD_RELEASE_FILE (taskwrap exports
+<lab_dir>/released.json; scripts/studies/batch.py writes it), and labd reads the file for its
+local running tasks (`read_released`, set as Task.released): each released instance's share
+(threads/instances) leaves its group's charge. Memory and GPU stay charged and the task's affinity
+is unchanged. A missing or garbled file releases nothing.
+
 Frozen tasks (labkit/preempt.py) stay charged in full, except that a preempting task of higher
 priority sees their threads as free (Usage.release); their memory is always charged. Paused tasks
 (`lab pause`, or a unit frozen from outside) give their threads back to everyone; their memory and
@@ -204,11 +212,14 @@ class Usage:
         self._threads(task, group, -1)
 
     def _threads(self, task, group, sign):
-        self.threads += sign * task.threads
+        charged = charges(task, group)
+        # task.threads less any released instances' shares
+        total = sum(charged.values()) if released_of(task, group) else task.threads
+        self.threads += sign * total
         which = lane(task)
         if which:
-            setattr(self, which, getattr(self, which) + sign * task.threads)
-        for index, threads in charges(task, group).items():
+            setattr(self, which, getattr(self, which) + sign * total)
+        for index, threads in charged.items():
             if index is None:
                 self.floating += sign * threads
             else:
@@ -242,16 +253,53 @@ def spread(group):
     return list(group) if isinstance(group, list) and group else None
 
 
+RELEASE_FILE = "released.json"
+
+
+def read_released(path, count):
+    """Instance indices a running task's launcher has given back (RELEASE_FILE: {"released":
+    [index, ...]}), kept to 0 <= index < count. A missing, unreadable or garbled file, or a
+    single-instance task, releases nothing."""
+    if count <= 1:
+        return frozenset()
+    try:
+        data = json.loads(Path(path).read_text())
+        items = data.get("released") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return frozenset()
+    if not isinstance(items, list):
+        return frozenset()
+    return frozenset(item for item in items
+                     if isinstance(item, int) and not isinstance(item, bool) and 0 <= item < count)
+
+
+def instance_count(task, group):
+    instances = spread(group)
+    return len(instances) if instances else max(1, task.instances)
+
+
+def released_of(task, group):
+    """The released instance indices that count for this placement (Task.released, set by labd
+    from RELEASE_FILE; empty when unset)."""
+    count = instance_count(task, group)
+    released = getattr(task, "released", None) or ()
+    return frozenset(index for index in released if 0 <= index < count) if count > 1 else frozenset()
+
+
 def charges(task, group):
-    """{group index or None (floating): threads} that a placement charges for the task."""
+    """{group index or None (floating): threads} that a placement charges for the task. Each
+    released instance (Task.released) drops its share, threads/instances, from its own group."""
+    released = released_of(task, group)
     instances = spread(group)
     if instances:
         per = task.threads / len(instances)
-        return {index: count * per for index, count in Counter(instances).items()}
+        kept = Counter(index for slot, index in enumerate(instances) if slot not in released)
+        return {index: count * per for index, count in kept.items()}
+    share = task.threads * (1 - len(released) / instance_count(task, group))
     group = decode_group(group)
     if group is None or isinstance(group, list) or group < 0:
-        return {None: task.threads}
-    return {group: task.threads}
+        return {None: share}
+    return {group: share}
 
 
 def group_label(group):

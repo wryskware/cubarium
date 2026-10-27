@@ -30,7 +30,8 @@ import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
+                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    RELEASE_FILE, read_released)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id
@@ -1282,12 +1283,22 @@ class Daemon:
         except Exception as error:  # noqa: BLE001
             self.log(f"remote cleanup {job.id}/{row['name']}: {error}")
 
+    def running_task(self, row):
+        """A running task row's Task, with the instances its launcher has released (Task.released,
+        read from RELEASE_FILE in its lab dir; hosts.py header). Only local tasks are read: a
+        remote task's lab dir is on its host, so it stays charged in full."""
+        task = Task.from_dict(json.loads(row["spec"]))
+        host = self.host(row["host"])
+        if task.instances > 1 and row["state"] == "running" and host and host.kind == "local":
+            task.released = read_released(Path(self.lab_dir(row), RELEASE_FILE), task.instances)
+        return task
+
     def usage(self):
         usage = {h.name: Usage() for h in self.hosts()}
-        for row in self.store.q("SELECT host, grp, spec, live FROM tasks WHERE state='running' OR "
+        for row in self.store.q("SELECT job, name, state, host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
             if row["host"] in usage:
-                task = Task.from_dict(json.loads(row["spec"]))
+                task = self.running_task(row)
                 usage[row["host"]].add(task, row["grp"])
                 if paused_info(row):   # paused: its threads are free for everyone; memory and GPU stay
                     usage[row["host"]].release(task, row["grp"])
@@ -1544,9 +1555,9 @@ class Daemon:
         """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
         running = []
         paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
-        for row in self.store.q("SELECT spec, grp, started, live FROM tasks WHERE state='running' AND host=?",
-                                host.name):
-            other = Task.from_dict(json.loads(row["spec"]))
+        for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live FROM tasks "
+                                "WHERE state='running' AND host=?", host.name):
+            other = self.running_task(row)
             if paused_info(row):
                 paused.add(other, row["grp"])
                 paused.release(other, row["grp"])
