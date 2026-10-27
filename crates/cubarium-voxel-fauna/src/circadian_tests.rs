@@ -411,3 +411,6 @@ fn a_young_at_its_growth_buffer_stays_up_off_phase_and_an_adult_sleeps() {
         assert_eq!(a.emergency, awake, "floor {floor} young {young}");
     }
 }
+
+#[path = "young_growth_independent_tests.rs"]
+mod young_growth_independent;
