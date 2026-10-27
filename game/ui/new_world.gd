@@ -31,7 +31,8 @@ const CARD_VIEW := Vector2(336, 168)
 var shell  # main.gd
 var catalog := {}
 var sizes := []
-var terrains := []
+var terrains := []  # the terrains offered with the chosen size, then Saved maps
+var _all_terrains := []  # every terrain the catalog and the session offer, before pairing
 var climates := []
 var maps_root := ProjectSettings.globalize_path("user://maps")
 var _showing_maps := false
@@ -105,7 +106,7 @@ func _ready() -> void:
 		c.queue_free()
 	_status.text = ""
 	_water.changed.connect(func(_i): _water_changed())
-	_size.changed.connect(func(_i): _notes(); _sync_water())
+	_size.changed.connect(func(_i): _fit_terrains(); _notes(); _sync_water())
 	for input in _dimension_inputs:
 		input.text_changed.connect(func(_text): _notes())
 	_terrain.changed.connect(func(_i): _source_changed())
@@ -152,13 +153,11 @@ func setup() -> void:
 	var listed = shell.session.query("presets", null)
 	if not (listed is Dictionary) or listed.has("error"):
 		listed = {"terrain": [], "climate": []}
-	terrains = _offered(catalog.get("terrain", []), listed.get("terrain", []))
-	terrains.append({"name": "saved_maps", "label": "Saved maps", "description": "Found a world on a saved map."})
+	_all_terrains = _offered(catalog.get("terrain", []), listed.get("terrain", []))
 	climates = _offered(catalog.get("climate", []), listed.get("climate", []))
 	_size.options = PackedStringArray(sizes.map(func(s): return s["label"]))
 	_size.index = 0
-	_terrain.options = PackedStringArray(terrains.map(func(t): return t["label"]))
-	_terrain.index = 0
+	_fit_terrains()
 	_climate.options = PackedStringArray(climates.map(func(c): return c["label"]))
 	_climate.index = 0
 	_notes()
@@ -175,6 +174,30 @@ static func _offered(entries: Array, listed: Array) -> Array:
 		if not n in known:
 			out.append({"name": n, "label": n, "description": ""})
 	return out
+
+
+## The terrains `size_id` is offered with: a catalog terrain that names its `sizes` comes
+## only on those (the stacked masses only on the square world, at its own 32 m height), so
+## ordinary picking never pairs a terrain with a world its recipe refuses.
+static func paired_terrains(all: Array, size_id: String) -> Array:
+	return all.filter(func(t): return not t.has("sizes") or size_id in t["sizes"])
+
+
+## Offer the chosen size's terrains (then Saved maps) and choose `want` if it is offered,
+## else the size's `default_terrain` (the square world's is the stacked masses), else the
+## terrain chosen before, else the first.
+func _fit_terrains(want := "") -> void:
+	var s = _selected_entry(sizes, _size)
+	var before = _selected_entry(terrains, _terrain)
+	terrains = paired_terrains(_all_terrains, s["id"] if s else "")
+	terrains.append({"name": "saved_maps", "label": "Saved maps", "description": "Found a world on a saved map."})
+	var names := terrains.map(func(t): return t["name"])
+	var pick := -1
+	for name in [want, s.get("default_terrain", "") if s else "", before["name"] if before else ""]:
+		if pick < 0 and name != "":
+			pick = names.find(name)
+	_terrain.options = PackedStringArray(terrains.map(func(t): return t["label"]))
+	_terrain.index = maxi(pick, 0)
 
 
 func open() -> void:
@@ -250,10 +273,15 @@ func square_wraps() -> bool:
 	return dims[0] == dims[2]
 
 
+## The chosen size's cells; a terrain with its own `size` (paired only with the sizes it
+## names) brings it, as the stacked masses bring the square world's 32 m height.
 func world_dimensions() -> Array:
 	var s = _selected_entry(sizes, _size)
 	if s.get("custom", false):
 		return _dimension_inputs.map(func(input): return int(input.text))
+	var t = _selected_entry(terrains, _terrain)
+	if t and t.has("size"):
+		return t["size"].map(func(v): return int(v))
 	return s["size"].map(func(v): return int(v))
 
 
@@ -280,9 +308,7 @@ func select(size_id: String, terrain := "", climate := "") -> void:
 	for i in sizes.size():
 		if sizes[i]["id"] == size_id:
 			_size.index = i
-	for i in terrains.size():
-		if terrains[i]["name"] == terrain:
-			_terrain.index = i
+	_fit_terrains(terrain)
 	for i in climates.size():
 		if climates[i]["name"] == climate:
 			_climate.index = i
@@ -524,7 +550,9 @@ func generate(count := 0) -> String:
 func _start_batch(count: int, says: String) -> void:
 	var s = _selected_entry(sizes, _size)
 	_clear_cards()
-	_batch_key = "terrain/%s/%s" % [s["id"], count]
+	var t = _selected_entry(terrains, _terrain)
+	var key: String = s["id"] + ("+" + t["name"] if t and t.has("size") else "")
+	_batch_key = "terrain/%s/%s" % [key, count]
 	_started_ms = Time.get_ticks_msec()
 	_generating = true
 	var dims := world_dimensions()

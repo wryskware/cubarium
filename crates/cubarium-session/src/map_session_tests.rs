@@ -443,3 +443,46 @@ fn map_compat_session_load_and_save_keep_water_and_population() {
     assert_eq!(s.map_state()["water"]["water_bin"], "loaded");
     assert_eq!(s.map_state()["life"]["mode"], "authored");
 }
+
+/// The stacked masses come only on the square world, at its 32 m height and on its torus
+/// (the recipe refuses a world under its 24.5 m summits); other sizes refuse them.
+#[test]
+fn stacked_masses_pair_only_with_the_square_world_at_its_own_height() {
+    let ws = world_spec("w512", Some("terrain-stack"), Some(1)).expect("the stacked square");
+    assert_eq!(ws.size, Some([512, 256, 512]));
+    assert_eq!(ws.terrain.as_deref(), Some("terrain-stack"));
+    let world = ws.sim_params().expect("the stacked square parses").world;
+    assert_eq!((world.width, world.height, world.depth), (512, 256, 512));
+    assert_eq!(world.topology, cubarium_voxel::Topology::Torus);
+    // The terrarium square keeps its own 16 m world.
+    let terrarium = world_spec("w512", Some("terrarium"), Some(1)).unwrap();
+    assert_eq!(terrarium.size, Some([512, 128, 512]));
+    for size in ["terrarium", "widescreen", "wide"] {
+        let refused = world_spec(size, Some("terrain-stack"), Some(1)).unwrap_err();
+        assert!(refused.contains("map_preset"), "{size}: {refused}");
+    }
+}
+
+/// The catalog's pairings agree with the session: a size's default terrain is offered on
+/// it, and a terrain's own extent is the one its preset is written for.
+#[test]
+fn catalog_pairings_name_listed_presets_at_their_written_size() {
+    let catalog = catalog();
+    let table = crate::params::preset_table();
+    let listed = table["terrain"].as_array().unwrap();
+    for t in catalog["terrain"].as_array().unwrap() {
+        if t["size"].is_null() {
+            continue;
+        }
+        let p = listed.iter().find(|p| p["name"] == t["name"]).expect("a paired terrain is listed");
+        assert_eq!(t["size"], p["written_for"]["size"], "{}", t["name"]);
+        for size in t["sizes"].as_array().expect("a terrain with its own size names its sizes") {
+            assert!(catalog["sizes"].as_array().unwrap().iter().any(|s| s["id"] == *size), "{size}");
+        }
+    }
+    for s in catalog["sizes"].as_array().unwrap() {
+        let Some(name) = s["default_terrain"].as_str() else { continue };
+        let t = catalog_terrain(&catalog, name).expect("a default terrain is in the catalog");
+        assert!(t["sizes"].as_array().is_none_or(|ids| ids.contains(&s["id"])), "{name} on {}", s["id"]);
+    }
+}

@@ -102,7 +102,8 @@ var maps_root := ""
 var tab := "Terrain"
 var stage := "Terrain"
 var sizes: Array = []
-var terrains: Array = []
+var terrains: Array = []  # the presets offered with the chosen size
+var _all_terrains: Array = []  # every preset the catalog and the session offer
 var ticket := -1
 var operation := ""
 var state := {}
@@ -250,12 +251,12 @@ func setup(p_session, p_view) -> void:
 	# The contract accepts catalog ids; Custom needs dimensions and is a later checkpoint.
 	sizes = catalog.get("sizes", []).filter(func(s): return not s.get("custom", false))
 	var listed = p_session.query("presets", null)
-	terrains = NewWorld._offered(catalog.get("terrain", []), listed.get("terrain", []) if listed is Dictionary else [])
+	_all_terrains = NewWorld._offered(catalog.get("terrain", []), listed.get("terrain", []) if listed is Dictionary else [])
 	size_choice.options = PackedStringArray(sizes.map(func(s): return s["label"]))
 	for i in sizes.size():
 		if sizes[i]["id"] == "w512":
 			size_choice.index = i
-	preset_choice.options = PackedStringArray(terrains.map(func(t): return t["label"]))
+	_fit_presets()
 	preview.visible = using_fake
 	preview_note.visible = using_fake
 	brush.session = session
@@ -1710,7 +1711,7 @@ func _build() -> void:
 func _build_terrain(parent: Control) -> void:
 	size_choice = Arrows.new()
 	_field(parent, "Size", size_choice)
-	size_choice.changed.connect(func(_index): _size_note())
+	size_choice.changed.connect(func(_index): _fit_presets(); _size_note())
 	size_note = Kit.label("")
 	size_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(size_note)
@@ -1719,6 +1720,7 @@ func _build_terrain(parent: Control) -> void:
 	_rule(parent)
 	preset_choice = Arrows.new()
 	_field(parent, "Terrain preset", preset_choice)
+	preset_choice.changed.connect(func(_index): _size_note())
 	seed = _text_field(parent, "Seed", "Random when empty")
 	generate_button = _button(parent, " Generate ", generate)
 	parent.add_child(Kit.label("Terrain only · water and life paused", &"SmallText"))
@@ -2021,11 +2023,33 @@ func _inline_field(parent: Node, placeholder: String, width: int) -> LineEdit:
 	return input
 
 
+## The presets the chosen size is offered with, as New World pairs them (the stacked masses
+## only on the square world, at its own 32 m height): the size's `default_terrain` when it
+## has one, else the preset chosen before, else the first.
+func _fit_presets() -> void:
+	if sizes.is_empty():
+		return
+	var s: Dictionary = sizes[size_choice.index]
+	var before: String = terrains[preset_choice.index]["name"] if preset_choice.index < terrains.size() else ""
+	terrains = NewWorld.paired_terrains(_all_terrains, s["id"])
+	var names := terrains.map(func(t): return t["name"])
+	var pick := names.find(s.get("default_terrain", ""))
+	if pick < 0:
+		pick = names.find(before)
+	preset_choice.options = PackedStringArray(terrains.map(func(t): return t["label"]))
+	preset_choice.index = maxi(pick, 0)
+
+
+## The chosen size's cells; Generate makes a preset with its own `size` at that extent
+## (Blank always at the size's own).
 func _size_note() -> void:
 	if sizes.is_empty():
 		return
 	var dims: Array = sizes[size_choice.index]["size"]
 	size_note.text = "%d × %d × %d cells" % dims
+	var t = terrains[preset_choice.index] if preset_choice.index < terrains.size() else null
+	if t and t.has("size") and t["size"] != dims:
+		size_note.text += "; %s: %d × %d × %d" % ([t["label"]] + t["size"])
 
 
 func _column(parent: Node, gap: int) -> VBoxContainer:

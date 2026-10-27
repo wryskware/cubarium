@@ -367,7 +367,9 @@ impl WorldSpec {
             world.insert("topology".into(), toml::Value::String(name.into()));
         }
         if let Some(name) = &self.terrain {
-            if name == "terrain-plan" {
+            // The planned 512² maps are written for a torus (the stacked masses too: its
+            // composition is framed round its lake, and a ring would cut it at the seam).
+            if matches!(name.as_str(), "terrain-plan" | "terrain-stack") {
                 world.insert("topology".into(), toml::Value::String("torus".into()));
             }
             let mut landform = toml::Table::new();
@@ -425,10 +427,18 @@ pub fn preset_table() -> serde_json::Value {
         .into_iter()
         .map(|c| json!({ "name": c.name() }))
         .collect();
-    let planned = std::iter::once(json!({
-        "name": "terrain-plan", "kind": "planned", "topology": "torus",
-        "written_for": { "size": [512, 128, 512], "voxel_m": 0.125 },
-    }));
+    // The stacked masses' landmark summits reach 24.5 m: the recipe needs the 32 m world
+    // of config/desktop/terrain-stack-512.toml and refuses one under its summits.
+    let planned = [
+        json!({
+            "name": "terrain-plan", "kind": "planned", "topology": "torus",
+            "written_for": { "size": [512, 128, 512], "voxel_m": 0.125 },
+        }),
+        json!({
+            "name": "terrain-stack", "kind": "planned", "topology": "torus",
+            "written_for": { "size": [512, 256, 512], "voxel_m": 0.125 },
+        }),
+    ];
     json!({ "terrain": terrariums.chain(staged).chain(planned).collect::<Vec<_>>(), "climate": climates })
 }
 
