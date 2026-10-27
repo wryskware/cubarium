@@ -386,6 +386,11 @@ ambient piece stays a mode.
 
 ## Ideas not decided
 
+- **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
+  bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
+  animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
+  bump and sway with the music, seedporters and maybe even some veilhounds. (basically the higher sentient,
+  social animals)".
 - **Eco stats in the game** (2026-10-26): "eco stats might even be an item that colonists can build at
   some point, or literally just that they place sensors in the wild which collect stats for them (more
   realistic and cooler imo)".
