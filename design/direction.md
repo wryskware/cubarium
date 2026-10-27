@@ -271,6 +271,10 @@ ambient piece stays a mode.
   scenario through the first dry season, "enough for a demo"; Timberborn's progression as model,
   default difficulty like Timberborn on hard; Frostpunk's societal layer later. Long game: the Core
   wears out until it breaks, rebuilding it the big goal.
+- **Animals' sentiment toward the colonists** (2026-10-26, a line to explore): "the animals' general
+  senitment towards the colonists, which i think is definitely something we do want to explore and whcih
+  can evolve over time based on your choices". It grew out of the party-mode idea (Ideas not decided),
+  where friendly social animals join in.
 - **Arrival and population** (2026-10-22/25): "i dont think colonists can come in on a fresh world
   with only founders"; summoning unlocks on a grown world passing a readiness check ("C was the
   plan"); landing party 3 ("id start with 3 tbh") with ~1.5 game days of food. Arrival age is a
