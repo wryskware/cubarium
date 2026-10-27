@@ -1747,3 +1747,7 @@ mod beacon_live_tests;
 
 crate::memory::owner!(Beacons { vectors [built, built_scent, sources, live, list, scent] maps [] fields [index] });
 crate::memory::owner!(BeaconNode { vectors [entries] maps [] fields [children] });
+
+#[cfg(test)]
+#[path = "reflex_light_tests.rs"]
+pub(crate) mod reflex_independent_tests;

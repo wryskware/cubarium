@@ -1897,3 +1897,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
     }
     best.map(|(_, _, _, face)| face)
 }
+
+#[cfg(test)]
+#[path = "reflex_independent_tests.rs"]
+mod reflex_independent_tests;
