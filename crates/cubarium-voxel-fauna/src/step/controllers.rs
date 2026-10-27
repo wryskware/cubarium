@@ -228,6 +228,7 @@ pub(super) fn observe_and_decide<'s>(
     // reached a rule or a cache that needs the live layer is decided again after, serially,
     // in body order.
     timed!(Warm, warm(fauna, bodies.roster(), view, &fv, &due));
+    let roam_film = std::sync::OnceLock::new();
     let stage = Stage {
         view,
         fv: &fv,
@@ -236,6 +237,7 @@ pub(super) fn observe_and_decide<'s>(
         sky,
         hunters_here,
         predation_occupancy,
+        roam_film: &roam_film,
     };
     // ECS-S3: each due body decides on its own `Body` component (`Own::over`), written in
     // place, reading the roster as the frozen copy of the others; a decision that bails puts
@@ -306,6 +308,7 @@ pub(super) struct Stage<'s, 'v> {
     sky: &'s Sky,
     hunters_here: bool,
     predation_occupancy: Option<crate::senses::Occ<'s>>,
+    roam_film: &'s std::sync::OnceLock<super::reflex_scan::RoamFilm>,
 }
 
 /// FAUNA-PAR: the shared caches a frozen decision reads warmed for this stage, so it finds
@@ -324,6 +327,12 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
     fauna.warm_routes(view, &walking);
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    if Founder::ALL.iter().any(|&f| {
+        let t = fauna.config.founder(f).senses;
+        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0)
+    }) {
+        fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
+    }
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -344,7 +353,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
 /// needs the live layer bails a frozen decision ([`crate::own`]).
 pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got: &Sensed) {
     use crate::own::side;
-    let Stage { view, fv, flora, senses, sky, hunters_here, predation_occupancy } = *stage;
+    let Stage { view, fv, flora, senses, sky, hunters_here, predation_occupancy, roam_film } = *stage;
     let i = fauna.i;
     let id = fauna.me.id;
     let founder = fauna.me.founder.expect("a due founder");
@@ -599,7 +608,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // that is not thirsty and not feeding where it stands walks out onto wet ground,
     // to land film where there is any.
     if driven && prey {
-        if let Some((go, key)) = timed!(RoamReflex, roam_reflex(fauna, i, view, &fv, sky, actions)) {
+        if let Some((go, key)) = timed!(RoamReflex, roam_reflex(fauna, i, view, &fv, sky, actions, roam_film)) {
             actions = go;
             lure = 0.0;
             lift = 0.0;
@@ -1636,6 +1645,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     fv: &cubarium_voxel_flora::FloraView<'_>,
     sky: &Sky,
     asked: Actions,
+    films: &std::sync::OnceLock<super::reflex_scan::RoamFilm>,
 ) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
@@ -1653,11 +1663,13 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
         return None;
     }
     let reach = am.roam_search_m;
-    let (mut film_faces, mut near) = roam_faces(view, fv, a, &am, phys.water_margin_m, true);
+    let water_margin = phys.water_margin_m;
+    let mut film_faces = films.get_or_init(|| super::reflex_scan::RoamFilm::new(view, fv))
+        .faces(view, a, &am, water_margin);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
-        let old = roam_faces(view, fv, a, &am, phys.water_margin_m, false);
-        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces, old == (film_faces.clone(), near.clone()));
+        let old = roam_faces(view, fv, a, &am, water_margin, false);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces, old.0 == film_faces);
     }
     // SNAIL-STUCK: to the first of them it can walk to (best first, ties in scan order); in
     // water with no land film it can walk to, to the nearest wet land it can.
@@ -1670,6 +1682,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     if ashore {
         return None;
     }
+    let (_, mut near) = roam_faces(view, fv, a, &am, water_margin, true);
     near.sort_by(|p, q| p.0.total_cmp(&q.0));
     let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
     walk_to_face(fauna, i, view, fv, &near, reach, 0.0)

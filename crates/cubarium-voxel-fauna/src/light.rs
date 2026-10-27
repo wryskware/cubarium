@@ -407,7 +407,7 @@ impl BuildKey {
 }
 
 /// Where a built beacon was read from.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
     /// Placed by hand (a test).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -815,6 +815,15 @@ impl Beacons {
         fv: &FloraView<'_>,
         nectar_full: f64,
     ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
+        Self::build_sourced_with_flowers(view, fv, nectar_full, fv.cover.flower_phase_in_slots())
+    }
+
+    fn build_sourced_with_flowers<'a>(
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        nectar_full: f64,
+        flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
+    ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
         let c = view.config;
         let v = c.voxel_m;
         let mut out = Vec::new();
@@ -857,11 +866,7 @@ impl Beacons {
         let mut members: Vec<(u32, cubarium_voxel_flora::Face)> = Vec::new();
         let mut blooms: Vec<(cubarium_voxel_flora::Face, Vec<(u32, cubarium_voxel_flora::Face, f64)>)> = Vec::new();
         let mut at: rustc_hash::FxHashMap<cubarium_voxel_flora::Face, usize> = rustc_hash::FxHashMap::default();
-        for slot in 0..fv.cover.face_count() {
-            let Some(f) = fv.cover.in_slot(slot) else { break };
-            if f.spur != cubarium_voxel_flora::SpurPhase::Flower {
-                continue;
-            }
+        for (slot, f) in flowers {
             let b = fv.cover.bloom_of(f.face);
             let k = *at.entry(b).or_insert_with(|| {
                 blooms.push((b, Vec::new()));
@@ -970,15 +975,17 @@ pub fn lure_point(config: &FaunaConfig, a: &Animal, voxel_m: f64) -> Option<(f64
 /// The lit lures now: every awake, free body with a lure lit ([`crate::FounderState::lure`]).
 pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<Beacon> {
     let fauna = &fauna.see();
+    lures_from(&fauna.config, fauna.animals.iter(), view)
+}
+
+fn lures_from<'a>(config: &FaunaConfig, animals: impl Iterator<Item = &'a Animal>, view: &VoxelView<'_>) -> Vec<Beacon> {
     let c = view.config;
     let v = c.voxel_m;
     let depth = f64::from(c.depth) * v;
-    fauna
-        .animals
-        .iter()
+    animals
         .filter(|a| a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0)
         .filter_map(|a| {
-            let (x, z, y) = lure_point(&fauna.config, a, v)?;
+            let (x, z, y) = lure_point(config, a, v)?;
             let z = if c.topology.wraps_z() { c.wrap_m().canon(x, z)?.1 } else { z.clamp(0.0, (depth - 1e-6).max(0.0)) };
             Some(Beacon {
                 kind: BeaconKind::Lure,
@@ -987,11 +994,67 @@ pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -
                 y_m: y,
                 sky: view.sky_visibility(i64::from(a.site.x), a.site.y, a.site.z),
                 power: a.founder_state.lure,
-                moving: crate::moved_recently(&fauna.config.predation, a),
+                moving: crate::moved_recently(&config.predation, a),
                 body: a.id,
             })
         })
         .collect()
+}
+
+/// Rebuilt from the roster before each frozen decision pass. Movement, growth,
+/// births and deaths are therefore visible at the next pass; live serial decisions
+/// do not read this snapshot. Buckets contain only free, recently moving bodies.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BodyLights {
+    cells: rustc_hash::FxHashMap<(u32, u32), Vec<(usize, crate::Body)>>,
+    lures: Vec<Beacon>,
+    stamp: Option<(u64, u64, usize)>,
+}
+
+impl BodyLights {
+    // A spatial bucket size in voxels, not an ecological distance.
+    const CELL: u32 = 8;
+
+    pub(crate) fn new(config: &FaunaConfig, animals: &[Animal], view: &VoxelView<'_>, tick: u64) -> Self {
+        let mut cells: rustc_hash::FxHashMap<_, Vec<_>> = rustc_hash::FxHashMap::default();
+        let c = view.config;
+        for (i, a) in animals.iter().enumerate() {
+            if a.attached.is_some() || !crate::moved_recently(&config.predation, a) { continue; }
+            let Some(g) = crate::body_of(config, a) else { continue };
+            let Some((x, z)) = c.wrap_m().canon(a.pose.x, a.pose.z) else { continue };
+            let key = (((x / c.voxel_m).floor() as u32).min(c.width - 1) / Self::CELL,
+                       ((z / c.voxel_m).floor() as u32).min(c.depth - 1) / Self::CELL);
+            cells.entry(key).or_default().push((i, g));
+        }
+        Self { cells, lures: lures_from(config, animals.iter(), view),
+            stamp: Some((tick, view.terrain_version, animals.len())) }
+    }
+
+    fn nearby(&self, view: &VoxelView<'_>, a: &Animal, radius: f64) -> Vec<(usize, crate::Body)> {
+        let c = view.config;
+        if !radius.is_finite() {
+            let mut all: Vec<_> = self.cells.values().flatten().copied().collect();
+            all.sort_unstable_by_key(|&(i, _)| i);
+            return all;
+        }
+        // One column of conservative padding also covers roundoff at a radius edge.
+        let lo = |p: f64| ((p - radius) / c.voxel_m).floor() as i64 - 1;
+        let hi = |p: f64| ((p + radius) / c.voxel_m).floor() as i64 + 1;
+        let Some(zs) = c.wrap().z_interval(lo(a.pose.z), hi(a.pose.z)) else { return Vec::new() };
+        let mut xs: Vec<_> = c.wrap().x_interval(lo(a.pose.x), hi(a.pose.x)).iter().map(|x| x / Self::CELL).collect();
+        let mut zs: Vec<_> = zs.iter().map(|z| z / Self::CELL).collect();
+        xs.sort_unstable(); xs.dedup();
+        zs.sort_unstable(); zs.dedup();
+        let mut out = Vec::new();
+        for x in xs {
+            for &z in &zs {
+                if let Some(cell) = self.cells.get(&(x, z)) { out.extend_from_slice(cell); }
+            }
+        }
+        // Equal-distance looms retain the first body in the original roster.
+        out.sort_unstable_by_key(|&(i, _)| i);
+        out
+    }
 }
 
 /// The bearing of `(dx, dz)` from `heading`, radians in `(−π, π]`, positive to the right.
@@ -1041,7 +1104,9 @@ pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &Flor
             }
         }
     }
-    if let Some(reading) = light_reading_of(fauna, fauna.percept(a.id), &a, view, daylight) {
+    let bodies = fauna.is_frozen().then_some(&fauna.light_bodies)
+        .filter(|b| b.stamp == Some((fauna.tick, view.terrain_version, fauna.see().animals.len())));
+    if let Some(reading) = light_reading_among(fauna, fauna.percept(a.id), &a, view, daylight, bodies) {
         side!(fauna, percepts).entry().light = reading;
     }
 }
@@ -1092,6 +1157,12 @@ pub(crate) fn light_reading(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
 /// [`light_reading`] with body `a`'s record `own` as it now stands (FAUNA-PAR: a decision's
 /// own record, [`crate::own`]).
 pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: Option<&crate::Percept>, a: &Animal, view: &VoxelView<'_>, daylight: f64) -> Option<LightReading> {
+    light_reading_among(fauna, own, a, view, daylight, None)
+}
+
+/// A frozen decision uses the stage's local body candidates; live readers rebuild
+/// from their current roster, including any earlier decision's writes.
+fn light_reading_among(fauna: &(impl crate::live::AsSee + ?Sized), own: Option<&crate::Percept>, a: &Animal, view: &VoxelView<'_>, daylight: f64, bodies: Option<&BodyLights>) -> Option<LightReading> {
     let fauna = &fauna.see();
     let founder = a.founder?;
     let table = fauna.config.founder(founder).senses;
@@ -1110,14 +1181,18 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
     let striking_me = |o: &Animal| masks && o.strike.is_some_and(|s| s.prey == a.id && s.lure);
     let mut loom: Option<(f64, f64)> = None;
     if table.loom_m > 0.0 {
-        for o in &fauna.animals {
+        let nearby = bodies.map(|b| b.nearby(view, a, table.loom_m)).unwrap_or_default();
+        let full = bodies.is_none().then(|| fauna.animals.iter().enumerate());
+        for (i, geometry) in nearby.into_iter().map(|(i, g)| (i, Some(g)))
+            .chain(full.into_iter().flatten().map(|(i, _)| (i, None))) {
+            let o = &fauna.animals[i];
             if o.id == a.id || o.founder == Some(founder) || o.attached.is_some() || !crate::moved_recently(&fauna.config.predation, o) {
                 continue;
             }
             if (lured && o.founder_state.lure > 0.0) || striking_me(o) {
                 continue;
             }
-            let Some(og) = crate::body_of(&fauna.config, o) else { continue };
+            let Some(og) = geometry.or_else(|| crate::body_of(&fauna.config, o)) else { continue };
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
             if dx.abs() > table.loom_m + og.length_m || dz.abs() > table.loom_m + og.length_m {
                 continue;
@@ -1147,7 +1222,11 @@ pub(crate) fn light_reading_of(fauna: &(impl crate::live::AsSee + ?Sized), own: 
     if due && table.light_m > 0.0 {
         let cfg = fauna.config.light;
         let record = own.copied().unwrap_or_default();
-        let lures = lures(fauna, view);
+        let live_lures;
+        let lures = if let Some(bodies) = bodies { &bodies.lures } else {
+            live_lures = lures(fauna, view);
+            &live_lures
+        };
         // S3b: a still beacon draws by level × its class's expectation; a class expected to
         // pay under `expect_min` is passed by. Moving lights repel by level.
         // BELLWING: the class and the level are the ones its eye sees (a lure is a flower to a

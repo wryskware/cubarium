@@ -5429,6 +5429,8 @@ pub struct FaunaCore {
     /// plant clock. Not saved.
     #[serde(skip)]
     pub(crate) beacons: light::Beacons,
+    #[serde(skip)]
+    pub(crate) light_bodies: light::BodyLights,
     /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
@@ -7112,6 +7114,7 @@ impl FaunaCore {
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
+            light_bodies: light::BodyLights::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
