@@ -3,7 +3,7 @@
 # Read with scripts/studies/vh-drag-read.py after DONE.
 kind = "ab"
 name = "vh-drag"
-out = "/home/wrysk/wryskware/cubarium/runs/vh-drag-2026-10-26/ec2"
+out = "/home/wrysk/wryskware/cubarium/runs/vh-drag-2026-10-26/ec2-2"
 config_path = "config/desktop/terrarium-wide.toml"
 seeds = "1-2"
 hours = 8
@@ -13,7 +13,7 @@ early_minute = 20
 # Drags start only with the first kills; identical early readouts can be correct.
 early_read = false
 est_h = 9
-hosts = ["ec2"]
+hosts = ["ec2", "eidolon", "desktop"]
 expect = ["fauna.founders.chorister.pack.drag_home_m", "fauna.founders.chorister.pack.drag_max_body_ratio", "fauna.founders.chorister.pack.drag_speed_fraction"]
 
 [arms.feed]
