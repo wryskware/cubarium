@@ -23,6 +23,8 @@ class ReaderTests(unittest.TestCase):
                 (root / "vitals").mkdir(parents=True)
                 data = [dict(sim_min=start + n, total_water_m3=10 + start + n,
                              lake_m2=5 + n, water_ledger_error_m3=-0.25, residual=0.5,
+                             tick_ms=90 if n == 1 else 7, table_head_m=3 + start + n,
+                             water_sky_error_m3=-0.125,
                              fauna_deaths=start + n, founders_test=2, stands_test=4)
                         for n in range(4)]
                 study.write_csv(root / "census.csv", data)
@@ -37,6 +39,9 @@ class ReaderTests(unittest.TestCase):
             study.summarize(out, ["early", "later"], {})
             result = json.loads((out / "summary.json").read_text())["per_seed"][0]
             self.assertEqual(result["water_ms_per_tick"], 2)
+            self.assertEqual(result["tick_ms_per_tick"], 7)
+            self.assertEqual(result["table_head_m_drift"], 6)
+            self.assertEqual(result["water_sky_error_m3_min"], -0.125)
             self.assertEqual(result["total_water_drift_m3"], 6)
             self.assertEqual(result["water_ledger_error_max_abs_m3"], 0.25)
             deaths = study.rows(out / "deaths-by-cause.csv")

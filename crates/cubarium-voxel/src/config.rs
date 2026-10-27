@@ -162,7 +162,7 @@ pub struct Config {
     pub free_transfer_cap: f64,
     /// **The free-water deadband** (SLEEPING-WATER-R2), cells of head: a horizontal offer
     /// and the virtual pipes' head drive require a head difference larger than this.
-    /// At 0.125 m cells the default is 12.5 micrometres of head. It makes level water an
+    /// The candidate 1e-4 is 12.5 micrometres at 0.125 m cells. It makes level water an
     /// exact fixed point (without it a lake relaxes forever, trading slivers of 1e-6 cells
     /// across every face), so settled water can sleep without changing anything; a lake
     /// stays level to within this per column. Zero is the old rule. Applied the same with
@@ -514,7 +514,7 @@ impl Default for Config {
             lake_drain_m2_per_s: 0.0,
             core: Core::default(),
             free_transfer_cap: 0.0,
-            free_flow_deadband: 1e-4,
+            free_flow_deadband: 1e-6,
             film_retention_rock_m: 0.002,
             film_retention_soil_m: 0.004,
             film_hold_m: 0.0005,
