@@ -135,6 +135,18 @@ taste_by_yield = true
 capgnawer_stay_worth = 0.25
 
 [fauna.founders.loftstrider]
+# LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/direction.md, "Loftstrider calves
+# nurse lightly"): about 1 real hour of nursing at about half the seedporter's milk rate, the calf
+# at its mother's side meanwhile ("not on the level or length that seedporters do").
+nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 real hour (the seedporter's 7200 s halved)
+nursing.nurse_rate_per_s = 0.0001 # LS-NURSE: half the seedporter's 2e-4 of her body per second
+nursing.nurse_efficiency = 0.8 # LS-NURSE: the seedporter's (milk synthesis ~80 %)
+nursing.nurse_reserve_floor = 0.25 # LS-NURSE: the seedporter's; a fraction of her own cap, so no body scaling
+nursing.nurse_radius_m = 2.2 # LS-NURSE: contact is one adult length (the seedporter's 0.5 m is its own length)
+nursing.follow_m = 1.8 # LS-NURSE: the seedporter's 0.4 m x 4.4 (adult length 2.2 / 0.5), inside the contact radius
+nursing.follow_pull = 0.8 # LS-NURSE: the seedporter's; a fraction of its turn, no scaling
+nursing.leash_m = 3.0 # LS-NURSE: young.follow_m, the comfort its roam starts from at weaning; "at its mother's side"
+nursing.mother_memory_s = 120.0 # LS-NURSE: the seedporter's; a time, not a length (herding memory_s is 60 for both)
 # LS-BROWSE (Wrysk 2026-10-14, "yes on loftstriders"): leaves are picked, not gulped, and a
 #  stand's bites shrink as it is stripped, so a family eats a few minutes at a tree and moves on.
 foliage_handling = 0.9

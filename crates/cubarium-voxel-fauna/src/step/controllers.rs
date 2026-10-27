@@ -556,8 +556,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // SP-FOLLOW (`crate::nurse::mother_goal`): a dependent young goes to its mother as to
     // food, over its own heuristic, the fruit walk, the herd and the roost (it roosts where
     // she does), and holds still beside her to nurse; flight wins, as do the reflexes
-    // below (deep water, thirst, a trapped body's way out), but not its catch.
-    if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
+    // below (deep water, thirst, a trapped body's way out), but not its catch. LS-NURSE: any
+    // nursing lineage, a ground one (the loftstrider calf) by the ground walk alone.
+    if driven && prey && !fled && fauna.config.founder(founder).nursing.on() {
         let go = timed!(Nurse, match crate::nurse::mother_goal_own(fauna, view) {
             Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
             Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
