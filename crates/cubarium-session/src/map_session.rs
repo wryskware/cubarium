@@ -255,8 +255,24 @@ fn world_spec(size: &str, preset: Option<&str>, seed: Option<u64>) -> Result<Wor
         .iter()
         .find(|s| s["id"] == size && s["custom"] != true)
         .ok_or_else(|| format!("map_size: unknown fixed catalog size `{size}`"))?;
-    let dims: [u32; 3] =
+    let mut dims: [u32; 3] =
         serde_json::from_value(entry["size"].clone()).map_err(|e| format!("map_size: {e}"))?;
+    if let Some(paired) = preset.and_then(|p| catalog_terrain(&catalog, p)) {
+        // A terrain that names its sizes comes only on them, at its own extent (the stacked
+        // masses: the square world, 32 m tall), exactly as New World pairs them.
+        if let Some(sizes) = paired["sizes"].as_array() {
+            if !sizes.iter().any(|s| *s == entry["id"]) {
+                return Err(format!(
+                    "map_preset: `{}` is made only on the sizes {}",
+                    paired["name"].as_str().unwrap_or_default(),
+                    paired["sizes"]
+                ));
+            }
+        }
+        if !paired["size"].is_null() {
+            dims = serde_json::from_value(paired["size"].clone()).map_err(|e| format!("map_size: {e}"))?;
+        }
+    }
     if let Some(preset) = preset {
         let table = crate::params::preset_table();
         if !table["terrain"]
@@ -278,15 +294,23 @@ fn world_spec(size: &str, preset: Option<&str>, seed: Option<u64>) -> Result<Wor
     })
 }
 
+/// The catalog's terrain entry called `name`, if it has one.
+fn catalog_terrain<'a>(catalog: &'a Value, name: &str) -> Option<&'a Value> {
+    catalog["terrain"].as_array()?.iter().find(|t| t["name"] == name)
+}
+
 fn size_of(meta: &MapMeta) -> String {
-    catalog()["sizes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["custom"] != true && s["size"] == json!([meta.width, meta.height, meta.depth]))
-        .and_then(|s| s["id"].as_str())
-        .unwrap_or("custom")
-        .to_owned()
+    let catalog = catalog();
+    let dims = json!([meta.width, meta.height, meta.depth]);
+    let fixed = catalog["sizes"].as_array().unwrap().iter().filter(|s| s["custom"] != true);
+    let own = fixed.clone().find(|s| s["size"] == dims).and_then(|s| s["id"].as_str());
+    // A terrain at its own extent (the stacked square) belongs to the size it is paired with.
+    let paired = || {
+        let t = catalog["terrain"].as_array()?.iter().find(|t| t["size"] == dims)?;
+        let sizes = t["sizes"].as_array()?;
+        fixed.clone().find(|s| sizes.contains(&s["id"])).and_then(|s| s["id"].as_str())
+    };
+    own.or_else(paired).unwrap_or("custom").to_owned()
 }
 
 #[derive(Deserialize)]
