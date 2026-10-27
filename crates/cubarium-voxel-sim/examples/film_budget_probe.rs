@@ -3,7 +3,8 @@
 //!
 //! - the sun (phase, daylight) and the flora film ledger (cumulative: difference successive
 //!   checkpoints for a budget);
-//! - the film by where it stands: under water (eligible), on land-wet ground, and dry split
+//! - the film by where it stands (and the edible film, above the grazing refuge, in water
+//!   and on land): under water (eligible), on land-wet ground, and dry split
 //!   into too deep (`> film_max_depth_m`), a residue (`0 < d < film_wet_min_depth_m`) and
 //!   no water at all;
 //! - over the wet-eligible film, film-weighted means of sky, canopy and depth transmission
@@ -36,6 +37,7 @@ fn main() {
         );
         // [under, land, deep, residue, none]: film, sites
         let mut by = [(0.0f64, 0usize); 5];
+        let mut edible = [0.0f64; 5];
         let (mut s_sky, mut s_can, mut s_dep, mut s_l, mut s_fill, mut s_f) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let (mut grow, mut grow_uncapped, mut upkeep, mut death) = (0.0, 0.0, 0.0, [0.0f64; 5]);
         let mut fills: Vec<f64> = Vec::new();
@@ -52,6 +54,7 @@ fn main() {
             };
             by[class].0 += f;
             by[class].1 += 1;
+            edible[class] += fv.edible_film(g);
             upkeep += c.film_maintenance_per_s * f;
             if class >= 2 {
                 death[class] += c.film_dry_death_per_s * f;
@@ -78,6 +81,7 @@ fn main() {
         let names = ["under", "land", "too-deep", "residue", "no-water"];
         let parts: Vec<String> = (0..5).map(|i| format!("{} {:.3}/{}", names[i], by[i].0, by[i].1)).collect();
         println!("  film by place (film/sites): {}", parts.join(", "));
+        println!("  edible film (above the grazing refuge): water {:.3} land {:.3}", edible[0], edible[1]);
         if s_f > 0.0 {
             println!(
                 "  under-water film-weighted: sky {:.3} canopy {:.3} depth {:.3} light {:.3}; fill mean {:.3} p10 {:.3} p50 {:.3} p90 {:.3} (site cap {cap:.5})",

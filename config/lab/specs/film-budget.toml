@@ -1,0 +1,31 @@
+# FILM-BUDGET (Wrysk 2026-10-27: "we really need to fix growth for those other species"; "id
+# prefer they grow faster if possible"): main ff36e45f against the film-budget tip 259181a1, where
+# glassfilm lives as deep as the light reaches (flora.film_max_depth_m 0.6 -> 6.0 m), so the
+# open lake bed (about 5,200 faces under 0.6-1.0 m, light 0.46) grows the ripple-snail's film.
+# Prediction: /home/wrysk/wryskware/cubarium/runs/film-budget-2026-10-27/prediction.md.
+# Read: edible water film at m180, m480, m780 (film_budget_probe on run/ckpt), film_organic and
+# film_sites (census), stomach_fill_mean for ripple-snail (vitals.csv), founders_ripple-snail at
+# m720, and the share of snail young born before m180 adult by m720 (life.csv); tick_ms.
+kind = "ab"
+name = "film-budget-12h"
+out = "/home/wrysk/wryskware/cubarium/runs/film-budget-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 12
+threads = 3
+segment_min = 20
+early_minute = 20
+# Wall hours per run: CAPGNAWER-STAGE's and YOUNG-GROWTH-2's 12 h runs on this preset went at
+# about 1.44x (8.3 h); the tip's extra film receivers add a little to the light sweep.
+est_h = 9
+hosts = ["ec2", "eidolon", "desktop"]
+expect = ["flora.film_max_depth_m"]
+expect_metric = ["film_organic", "film_sites"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/film-budget"
+commit = "ff36e45f1e4d1a199e75bbc122c4aaf8462f2039"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/film-budget"
+commit = "259181a1e0cec01a58de34315445f06ad1e4f2dc"
