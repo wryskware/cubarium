@@ -306,14 +306,12 @@ pub(crate) fn read(
         let before = crate::dry::before(fauna, bodies);
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
-        fauna.near_bodies.open();
         fauna.pool_threads = threads.max(1);
         controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
         // ECS-S8a: the frozen point the act reads (after the stage's applies), gathered here
         // so a split tick's caller reads the roster between the parts.
         bodies.to_frozen(fauna);
         fauna.nest.close();
-        fauna.near_bodies.close();
         if let Some(copy) = before {
             crate::dry::after(fauna, bodies, copy, &view, flora, &start.sky, threads);
         }

@@ -822,9 +822,8 @@ pub mod oracle {
         GrazeCrowd => "graze_crowd",
         BeaconFlowers => "beacon_flowers",
         FruitReach => "fruit_reach",
-        Loom => "loom",
-        GrazeMates => "graze_mates",
-        Lures => "lures",
+        // FAUNA-GROW-4: the roam reflex's scored faces, reach tested first (`roam_faces`).
+        RoamFaces => "roam_faces",
     }
 
     impl Check {

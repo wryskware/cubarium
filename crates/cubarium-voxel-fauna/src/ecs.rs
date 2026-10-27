@@ -182,9 +182,6 @@ impl Bodies<'_, '_> {
     /// `Sides` and the side projection when it closes (ECS-S8b, `crate::side`). The components
     /// are ahead after a lane that may have written a body.
     pub(crate) fn lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-        // This lane reads and writes live bodies, including between serial decisions.
-        // Only the preceding frozen passes may reuse the controller window's rows.
-        core.near_bodies.close();
         let aside: Vec<u64> = core.anchored_aside.iter().map(|a| a.id).collect();
         let mut over = Overlay::default();
         let (out, wrote) = {

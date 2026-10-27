@@ -5450,9 +5450,6 @@ pub struct FaunaCore {
     /// ([`nest_index::NestWindow`]). Not saved.
     #[serde(skip)]
     pub(crate) nest: nest_index::NestWindow,
-    /// Local body queries during the frozen controller window. Never saved.
-    #[serde(skip)]
-    pub(crate) near_bodies: near::BodyWindow,
     /// SHREDDER-NEST's readout per lineage ([`NestSeekTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) nest_seek_tally: [NestSeekTally; Founder::COUNT],
@@ -7084,7 +7081,6 @@ impl FaunaCore {
             pool_threads: 1,
             wade_outs: [0; Founder::COUNT],
             nest: nest_index::NestWindow::default(),
-            near_bodies: near::BodyWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_switch: HostSwitchTally::default(),
             forage_tally: [ForageTally::default(); Founder::COUNT],

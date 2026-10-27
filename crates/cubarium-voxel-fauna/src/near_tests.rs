@@ -575,82 +575,6 @@ fn the_crowd_equals_the_count_over_every_mate() {
 
 
 #[test]
-fn grow2_body_queries_match_scans_after_movement_birth_death_and_edit() {
-    #[cfg(feature = "profile")]
-    cubarium_voxel::profile::oracle::set(true);
-    let world = plain(61, 16, 12);
-    let mut config = FaunaConfig::default();
-    config.founders[Founder::Browser.index()].senses.light_m = 0.0;
-    config.founders[Founder::Browser.index()].senses.loom_m = 2.0;
-    config.light.loom_tau_s = 0.0;
-    let mut fauna = Fauna::new(config);
-    assert!(fauna.apply(&world, Command::IntroduceFounder { x: 3, z: 3, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let template = fauna.animals()[0];
-    for (i, (x, z)) in [(0.125, 0.125), (15.125, 0.125), (2.0, 2.0), (8.0, 1.5)].into_iter().enumerate() {
-        let mut a = template;
-        a.id = 100 + i as u64;
-        a.pose.x = x;
-        a.pose.z = z;
-        a.site.x = (x / V) as u32;
-        a.site.z = (z / V) as u32;
-        a.founder = Some(Founder::Lanternjaw);
-        a.speed_m_s = 1.0;
-        a.still_ticks = 0;
-        a.founder_state.lure = if i % 2 == 0 { 1.0 } else { 0.0 };
-        fauna.insert_body(a);
-    }
-    for edit in 0..4 {
-        // Movement and edits can happen in the same tick: closing the window, rather
-        // than a tick-only cache key, is what makes the next query current.
-        let observer = fauna.animals()[0];
-        let scan_light = crate::light::light_reading(&fauna, &observer, &world.view(), 1.0);
-        let scan_lures = crate::light::lures(&fauna, &world.view());
-        if edit == 0 { assert!(scan_light.unwrap().looming > 0.0, "fixture has a looming body"); }
-        fauna.near_bodies.open();
-        assert_eq!(crate::light::light_reading(&fauna, &observer, &world.view(), 1.0), scan_light);
-        assert_eq!(crate::light::lures(&fauna, &world.view()), scan_lures);
-        let grazer = fauna.animals()[1];
-        for reach in [0.5, 1.75, 20.0] {
-            let got = crate::near::graze_mates(&fauna, &world.view(), &grazer, reach);
-            let radius = (reach / V).ceil() * V + V;
-            let scan: Vec<_> = fauna.animals().iter().filter(|b| {
-                let (dx, dz) = crate::pose::wrapped_delta((f64::from(grazer.site.x) + 0.5) * V,
-                    (f64::from(grazer.site.z) + 0.5) * V, (f64::from(b.site.x) + 0.5) * V, (f64::from(b.site.z) + 0.5) * V, 61.0 * V);
-                b.id != grazer.id && b.founder == grazer.founder && dx.abs() <= radius && dz.abs() <= radius
-            }).map(|b| b.site).collect();
-            assert_eq!(got, scan);
-        }
-        for sites in [false, true] {
-            for (x, z, radius) in [(0.0, 0.125, 0.3), (15.0, 0.0, 1.0), (2.0, 2.0, 0.0), (3.0, 1.5, 30.0)] {
-                let inside = |a: &crate::Animal| {
-                    let (px, pz) = if sites { ((f64::from(a.site.x) + 0.5) * V, (f64::from(a.site.z) + 0.5) * V) } else { (a.pose.x, a.pose.z) };
-                    let (dx, dz) = crate::pose::wrapped_delta(x, z, px, pz, 61.0 * V);
-                    dx.abs() <= radius && dz.abs() <= radius
-                };
-                let rows = crate::near::body_candidates(&fauna, &world.view(), x, z, radius, sites);
-                let indexed: Vec<_> = rows.iter().copied().filter(|&i| inside(&fauna.animals()[i])).collect();
-                let scan: Vec<_> = fauna.animals().iter().enumerate().filter(|(_, a)| inside(a)).map(|(i, _)| i).collect();
-                assert_eq!(indexed, scan, "edit {edit}, site grid {sites}");
-                assert!(rows.windows(2).all(|r| r[0] < r[1]), "each row once, original tie order");
-            }
-        }
-        let lures = crate::near::lure_candidates(&fauna, &world.view());
-        let scan: Vec<_> = fauna.animals().iter().enumerate().filter(|(_, a)| a.state != crate::State::Asleep && a.attached.is_none() && a.founder_state.lure > 0.0).map(|(i, _)| i).collect();
-        assert_eq!(lures, scan);
-        fauna.near_bodies.close();
-        match edit {
-            0 => { let mut a = fauna.body_mut(100); a.pose.x = 7.0; a.site.x = 28; a.founder_state.lure = 0.0; }
-            1 => { fauna.lane(|cx| cx.animals.retain(|a| a.id != 101)); }
-            2 => { let mut a = template; a.id = 200; fauna.insert_body(a); }
-            _ => {}
-        }
-        assert_eq!(crate::near::body_candidates(&fauna, &world.view(), 0.0, 0.0, 0.0, false), (0..fauna.animals().len()).collect::<Vec<_>>(), "outside a frozen window always read current rows");
-    }
-    #[cfg(feature = "profile")]
-    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::Loom, cubarium_voxel::profile::oracle::Check::Lures, cubarium_voxel::profile::oracle::Check::GrazeMates]);
-}
-
-#[test]
 fn grow2_wall_and_flower_indices_follow_growth_withdrawal_removal_and_terrain_edit() {
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::oracle::set(true);
@@ -747,6 +671,73 @@ fn grow2_fruit_queries_equal_scan_after_crop_growth_and_removal() {
     grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::FruitReach]);
 }
 
+
+/// **FAUNA-GROW-4: the roam reflex's faces with the reach tested first are the old scan's.**
+/// A 12 × 4 m soil ring at 0.25 m, its face voxels at pore fill 0.6 except a dry band
+/// (`z >= 13`, no pore water), with standing water on a pond (columns 20..=23,
+/// rows 4..=7), film on the land faces of a strip across the seam (seeded on a flooded
+/// twin). A snail searching 1.6 m (a square of 15
+/// columns, wider than the disc) sits on the seam, mid-ring beside the pond, at the front
+/// edge and by the dry band. Each placement's two lists equal the old order's, entry for
+/// entry; every listed face is within the reach of the pose; and, hand-derived from the
+/// fixture, no pond column and no dry-band column is listed.
+#[test]
+fn grow4_roam_faces_reach_first_equal_the_old_scan() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    // Pore fill 0.6 in each wet face voxel (free water put into it as air, which turned
+    // back to soil keeps as pore water); the pond one cell deep; with `flooded`, a strip
+    // (columns 0..=3 and 44..=47, across the seam) under a cell of water as well.
+    let build = |flooded: bool| {
+        let mut world = plain(48, 8, 16);
+        let pore = world.config().materials.pore_capacity(Material::Soil) * world.config().voxel_volume();
+        let cell = world.config().voxel_volume();
+        for z in 0..13 {
+            for x in 0..48 {
+                world.apply(WorldCommand::SetMaterial { x, y: 2, z, material: Material::Air });
+                world.apply(WorldCommand::AddWater { x, y: 2, z, volume_m3: 0.6 * pore });
+                world.apply(WorldCommand::SetMaterial { x, y: 2, z, material: Material::Soil });
+                let pond = (20..=23).contains(&x) && (4..=7).contains(&z);
+                if pond || (flooded && !(4..=43).contains(&x)) {
+                    world.apply(WorldCommand::AddWater { x, y: 3, z, volume_m3: cell });
+                }
+            }
+        }
+        world
+    };
+    let world = build(false);
+    assert!(world.view().standing_depth_m(21, 2, 5) > 0.0, "fixture: the pond stands on its faces");
+    // Film seeded on the flooded twin's wet faces, then read over the world whose strip is
+    // land: film on land faces by the seam (the film reads only the ground records).
+    let fcfg = FloraConfig { film_seed_per_m2: FloraConfig::default().film_capacity_per_m2, ..FloraConfig::default() };
+    let mut flora = Flora::new(fcfg);
+    assert!(flora.seed_film(&build(true)) > 0, "fixture: film seeded");
+    let config = FaunaConfig::default();
+    let phys = config.founder(SNAIL);
+    let mut am = phys.amphibious.expect("the ripple-snail is amphibious");
+    am.roam_search_m = 1.6;
+    let (view, fv) = (world.view(), flora.view());
+    let mut films = 0;
+    for (x, z) in [(0, 6), (47, 2), (18, 5), (30, 0), (10, 12), (25, 15)] {
+        let a = snail_at(&world, x, z);
+        let got = crate::step::roam_faces(&view, &fv, &a, &am, phys.water_margin_m, true);
+        let old = crate::step::roam_faces(&view, &fv, &a, &am, phys.water_margin_m, false);
+        assert_eq!(got, old, "snail at ({x}, {z})");
+        films += got.0.len();
+        for &(d, s) in &got.1 {
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(s.x) + 0.5) * V, (f64::from(s.z) + 0.5) * V, 48.0 * V);
+            assert!(d > 0.0 && d <= am.roam_search_m && (dx.hypot(dz) - d).abs() < 1e-9, "({x}, {z}): {s:?} at {d}");
+            assert!(!(20..=23).contains(&s.x) || !(4..=7).contains(&s.z), "({x}, {z}): pond face {s:?} listed");
+            assert!(s.z < 13, "({x}, {z}): dry face {s:?} listed");
+        }
+        if z <= 12 {
+            assert!(!got.1.is_empty(), "fixture: wet land within reach of ({x}, {z})");
+        }
+    }
+    assert!(films > 0, "fixture: some listed face holds film");
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::RoamFaces]);
+}
 
 #[cfg(feature = "profile")]
 fn grow2_oracle_report(checks: &[cubarium_voxel::profile::oracle::Check]) {
