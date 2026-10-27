@@ -77,3 +77,5 @@ mod schedule;
 mod sim_tall_2_indep;
 mod sim_tall_3;
 mod water_split_indep;
+
+mod sim_tall_3_indep;
