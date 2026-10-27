@@ -1445,7 +1445,8 @@ pub(super) struct Grown {
 /// Only this tick's transition candidates can leave. A candidate leaves when its group's
 /// **established** members plus itself exceed `group_max`:
 /// - a pack's group is its record; established is every member past independence (not a
-///   pup), so pups at the den never count; the breeder never leaves;
+///   pup), so pups at the den never count; at `adult` only the grown ones among them (body at
+///   or past `birth_body`), so a young still growing holds no place; the breeder never leaves;
 /// - a herding lineage's group is its herd ([`crate::herd_labels`]: chains within
 ///   `herding.comfort_m`, x wrapping), whatever `herding.young_only`; established is every
 ///   adult.
@@ -1480,6 +1481,11 @@ pub(super) fn disperse(
             if pack.breeder == Some(id) {
                 continue;
             }
+            // VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack
+            // counts only its grown members, so an independent sibling still growing does not
+            // hold a place against one that matures first, and a grown young waits at the den
+            // for a death to open a place before it is judged.
+            let grown_only = at == crate::DispersalAt::Adult;
             fauna
                 .animals
                 .iter()
@@ -1487,6 +1493,7 @@ pub(super) fn disperse(
                     o.id != id
                         && !pending.contains(&o.id)
                         && o.pack.is_some_and(|p| p.pack == m.pack && !p.pup)
+                        && (!grown_only || o.body >= phys.core.birth_body)
                 })
                 .count()
         } else {
