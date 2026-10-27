@@ -15,7 +15,7 @@ names the calls that are his.
 of `runs/eco-health-2026-10-25/lab-24h/continuation/colony_{on,off}/s1–s4/run/ckpt/` (72 per
 world, 8 worlds). For every dormant lanternjaw egg it scored the gates that the egg bank tick
 (`crates/cubarium-voxel-fauna/src/step/births.rs:1842-1932`) applies at dusk, from the saved
-state. Output is in `data/`, and the analysis scripts are in `probe/` (run them from `data/`).
+state. Output is in `runs/lanternjaw-hatch-2026-10-27/data/` (main checkout, not committed), and the analysis scripts are in `probe/` (run them from `runs/lanternjaw-hatch-2026-10-27/data/` (main checkout, not committed)).
 The gates are read at the checkpoint 17 minutes before each dusk. Dusk is one tick per 2-hour
 world day; it falls between checkpoint minutes 43 and 63, mod 120. Calibration: 39–45 % of
 the egg-dusks that pass all gates at the checkpoint hatch at that dusk, against a 2/3 draw.
