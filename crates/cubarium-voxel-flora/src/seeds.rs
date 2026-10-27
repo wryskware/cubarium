@@ -2255,6 +2255,10 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
 mod seed_binomial_tests;
 
 #[cfg(test)]
+#[path = "seed_propagate_independent_tests.rs"]
+mod seed_propagate_independent_tests;
+
+#[cfg(test)]
 #[path = "seed_propagate_tests.rs"]
 mod seed_propagate_tests;
 
