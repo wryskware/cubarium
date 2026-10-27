@@ -34,6 +34,7 @@
 //! seed**, landed by the species' [`Dispersal`] mode ([`landing`]).
 
 use cubarium_voxel::{DT, VoxelView, World};
+use rustc_hash::FxHashSet;
 
 use crate::step::{
     DOMAIN_ATTRITION, DOMAIN_BURR, DOMAIN_BURR_HOLD, DOMAIN_CLONAL, DOMAIN_DISPERSAL, DOMAIN_GERMINATION,
@@ -1015,6 +1016,183 @@ pub(crate) fn propagule_fullness_factor(sc: &SpeciesConfig, stand: &Stand) -> f6
     1.0 - s + s * fullness
 }
 
+enum PropagationPlan {
+    Runner(Vec<(Site, Establish)>),
+    Seed(Landing),
+    /// Substrate readers must observe earlier litter deliveries in the serial sweep.
+    Serial,
+}
+
+/// Only packages that can leave need target work. Funding here is a read-only preview;
+/// the ordered sweep below still pays and books each donor exactly once.
+#[allow(clippy::too_many_arguments)]
+fn plan_propagation(
+    config: &FloraConfig,
+    view: &VoxelView<'_>,
+    ground: &[Ground],
+    stands: &[Stand],
+    sky: &[(Site, f64)],
+    tick: u64,
+    dt: f64,
+    daylight: f64,
+    threads: usize,
+) -> Vec<Vec<(usize, PropagationPlan)>> {
+    crate::step::for_chunks(
+        stands.len(),
+        threads,
+        &mut Vec::new(),
+        Vec::new,
+        |range, scratch| {
+            let mut plans = Vec::new();
+            for si in range {
+                let donor = &stands[si];
+                if donor.cured {
+                    continue;
+                }
+                let sc = config.species(donor.species);
+                let mut parcel = donor.parcel;
+                if donor.wood >= sc.donor_min {
+                    let ask =
+                        (sc.propagule_rate * dt * propagule_fullness_factor(sc, donor)).max(0.0);
+                    let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
+                    let take = (donor.reserve - floor)
+                        .max(0.0)
+                        .min(ask)
+                        .min(donor.reserve.max(0.0));
+                    if take > 0.0 {
+                        parcel += take / (1.0 + sc.build);
+                    }
+                }
+                let package = package_of(sc);
+                if package <= 0.0 || parcel < package {
+                    continue;
+                }
+                let home_index = view
+                    .config
+                    .index(donor.site.x as i64, donor.site.y, donor.site.z)
+                    as u64;
+                let runner = sc.clonal_share > 0.0
+                    && Rng::keyed(DOMAIN_CLONAL, view.config.seed, home_index, tick).unit()
+                        < sc.clonal_share;
+                let plan = if runner && sc.trophic == crate::Trophic::Photo {
+                    PropagationPlan::Runner(plan_runner(
+                        view, config, sky, scratch, ground, stands, donor, daylight,
+                    ))
+                } else if runner || sc.dispersal == Dispersal::Spores {
+                    PropagationPlan::Serial
+                } else {
+                    PropagationPlan::Seed(landing(
+                        view,
+                        ground,
+                        config,
+                        sc,
+                        donor.site,
+                        donor.wood,
+                        view.config.seed,
+                        tick,
+                    ))
+                };
+                plans.push((si, plan));
+            }
+            plans
+        },
+    )
+}
+
+/// Photosynthetic gates read water, light and mineral, unchanged during the donor
+/// sweep. Wood/foliage and occupancy also stay fixed until daughters are applied.
+/// Keep rejected candidates in traversal order: a claimed face must not increment
+/// canopy refusals, and wrapped duplicates count just as in the original search.
+#[allow(clippy::too_many_arguments)]
+fn plan_runner(
+    view: &VoxelView<'_>,
+    config: &FloraConfig,
+    sky: &[(Site, f64)],
+    scratch: &mut Vec<(Site, f64)>,
+    ground: &[Ground],
+    stands: &[Stand],
+    donor: &Stand,
+    daylight: f64,
+) -> Vec<(Site, Establish)> {
+    let mut candidates = Vec::new();
+    if daylight <= 0.0 {
+        return candidates;
+    }
+    let sc = config.species(donor.species);
+    let place = config.face_layer(donor.species);
+    let reach = i64::from(sc.runner_reach);
+    let home = donor.site;
+    for z in view.config.wrap().z_span(home.z, reach as u32).iter() {
+        for dx in -reach..=reach {
+            if dx == 0 && z == home.z {
+                continue;
+            }
+            let Some(site) = support_near(view, i64::from(home.x) + dx, z as u32, home.y) else {
+                continue;
+            };
+            let held = find_stand(config, stands, site, place)
+                .ok()
+                .map(|i| stands[i].species);
+            let full = place == FaceLayer::Plant
+                && find_stand(config, stands, site, FaceLayer::Under).is_ok();
+            if site == home
+                || full
+                || held.is_some_and(|cover| !runner_may_take(config, donor.species, cover))
+            {
+                continue;
+            }
+            // A worker reads the existing sky cache, with one private slot for a miss.
+            // No shared cache insertion or copy of the full cache is needed.
+            let visibility = sky
+                .binary_search_by_key(&site, |&(s, _)| s)
+                .ok()
+                .map_or_else(
+                    || view.sky_visibility(i64::from(site.x), site.y, site.z),
+                    |i| sky[i].1,
+                );
+            scratch.clear();
+            scratch.push((site, visibility));
+            let verdict = establishes(
+                view,
+                scratch,
+                ground,
+                stands,
+                config,
+                site,
+                donor.species,
+                daylight,
+            );
+            candidates.push((site, verdict));
+        }
+    }
+    candidates
+}
+
+fn pick_runner(
+    candidates: &[(Site, Establish)],
+    claimed: &FxHashSet<(Site, FaceLayer)>,
+    place: FaceLayer,
+    rng: &mut Rng,
+    refused: &mut u64,
+) -> Option<Site> {
+    let mut free = Vec::new();
+    for (site, verdict) in candidates {
+        if free.contains(site) || claimed.contains(&(*site, place)) {
+            continue;
+        }
+        match verdict {
+            Establish::Yes => free.push(*site),
+            Establish::Canopy => *refused += 1,
+            Establish::Gates => {}
+        }
+    }
+    if free.is_empty() {
+        None
+    } else {
+        Some(free[rng.below(free.len())])
+    }
+}
+
 /// §4.8: the donor's saving rule, and the two ways a package leaves.
 ///
 /// Every tick, a stand over `donor_min` asks for `propagule_rate · dt` (times its caps'
@@ -1033,7 +1211,7 @@ pub(crate) fn propagule_fullness_factor(sc: &SpeciesConfig, stand: &Stand) -> f6
 ///
 /// A mode that finds no site at all this tick (a void column under a wind seed) leaves
 /// the package in the parcel for the next tick.
-pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
+pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize) {
     ensure_wheel(flora);
     let Flora {
         config,
@@ -1053,8 +1231,14 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
     let period = check_period(config);
     let daylight = world.life_daylight();
     let mut daughters: Vec<Daughter> = Vec::new();
+    let mut claimed = FxHashSet::default();
+    let plans = plan_propagation(
+        config, &view, ground, stands, sky, tick, dt, daylight, threads,
+    );
+    let mut plans = plans.iter().flatten().peekable();
 
     for si in 0..stands.len() {
+        let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
         let donor = stands[si];
         let sc = config.species(donor.species);
         let e_v = sc.energy_density;
@@ -1103,16 +1287,37 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
             && Rng::keyed(DOMAIN_CLONAL, world_seed, home_index, tick).unit() < sc.clonal_share
         {
             let mut refused = 0u64;
-            let target = runner_target(
-                &view, config, sky, ground, stands, &daughters, home, donor.species, world_seed, tick, daylight,
-                &mut refused,
-            );
+            let target = if let Some(PropagationPlan::Runner(candidates)) = plan {
+                pick_runner(
+                    candidates,
+                    &claimed,
+                    config.face_layer(donor.species),
+                    &mut Rng::keyed(DOMAIN_RUNNER, world_seed, home_index, tick),
+                    &mut refused,
+                )
+            } else {
+                runner_target(
+                    &view,
+                    config,
+                    sky,
+                    ground,
+                    stands,
+                    &daughters,
+                    home,
+                    donor.species,
+                    world_seed,
+                    tick,
+                    daylight,
+                    &mut refused,
+                )
+            };
             ledger.runner_canopy_refused[slot] += refused;
             if let Some(site) = target {
                 let before = stands[si].material();
                 stands[si].parcel -= package;
                 let mineral = pull_mineral(&mut stands[si], before, package);
                 ledger.propagule_landed[slot] += package;
+                claimed.insert((site, config.face_layer(donor.species)));
                 daughters.push(Daughter {
                     site,
                     species: donor.species,
@@ -1130,7 +1335,14 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
         }
 
         // ---- one seed.
-        let (site, banked) = match landing(&view, ground, config, sc, home, donor.wood, world_seed, tick) {
+        let target = if let Some(PropagationPlan::Seed(target)) = plan {
+            *target
+        } else {
+            landing(
+                &view, ground, config, sc, home, donor.wood, world_seed, tick,
+            )
+        };
+        let (site, banked) = match target {
             Landing::Bank(site) => (site, true),
             Landing::Lost(site) => (site, false),
             Landing::Retry => continue,
@@ -1184,10 +1396,19 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
         let place = config.face_layer(d.species);
         if let Ok(si) = find_stand(config, stands, d.site, place)
             && runner_may_take(config, d.species, stands[si].species)
-            && (place != FaceLayer::Plant || find_stand(config, stands, d.site, FaceLayer::Under).is_err())
+            && (place != FaceLayer::Plant
+                || find_stand(config, stands, d.site, FaceLayer::Under).is_err())
         {
             let cover = stands.remove(si);
-            die(config, &view, &cover, ground, ledger, DeathCause::Displaced, death_log);
+            die(
+                config,
+                &view,
+                &cover,
+                ground,
+                ledger,
+                DeathCause::Displaced,
+                death_log,
+            );
             let c = cover.species.index();
             ledger.overtopped[c] += 1;
             ledger.overtop_pairs[c][slot] += 1;
@@ -1200,7 +1421,9 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64) {
             provisioned_slot(config, ground, d.site, ledger)
         };
         let taken = find_stand(config, stands, d.site, place).is_ok()
-            || born.iter().any(|b| b.site == d.site && config.face_layer(b.species) == place);
+            || born
+                .iter()
+                .any(|b| b.site == d.site && config.face_layer(b.species) == place);
         if taken {
             // Unreachable — `runner_target` skips occupied and claimed faces — and
             // harmless if that changes: the paid package is banked where it fell.
@@ -2030,6 +2253,10 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
 #[cfg(test)]
 #[path = "seed_binomial_tests.rs"]
 mod seed_binomial_tests;
+
+#[cfg(test)]
+#[path = "seed_propagate_tests.rs"]
+mod seed_propagate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3178,7 +3405,7 @@ mod torus_tests {
             flora.ledger.seeded_energy_in += stock * flora.config.bloomcrown.energy_density;
             for tick in 0..128 {
                 flora.tick = tick;
-                propagate(&mut flora, &world, 1.0);
+                propagate(&mut flora, &world, 1.0, 1);
                 let v = flora.view();
                 assert!((v.organic() - v.ledger.expected_organic()).abs() < 1e-9, "{mode:?} tick {tick}: organic");
                 assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9, "{mode:?} tick {tick}: mineral");

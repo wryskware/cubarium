@@ -471,7 +471,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         });
     }
     cubarium_voxel::voxel_phase!(SeedBank, { crate::seeds::seed_bank(flora, world, span) });
-    cubarium_voxel::voxel_phase!(Propagate, { crate::seeds::propagate(flora, world, dt) });
+    cubarium_voxel::voxel_phase!(Propagate, { crate::seeds::propagate(flora, world, dt, threads) });
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
     cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
@@ -525,7 +525,7 @@ fn chunk_count(n: usize, threads: usize) -> usize {
 /// one chunk. The results come back **in chunk order** whatever order the workers finished
 /// in, so a caller that folds them in that order gets exactly what one pass over `0..n`
 /// would have built.
-fn for_chunks<S: Send, T: Send + 'static>(
+pub(crate) fn for_chunks<S: Send, T: Send + 'static>(
     n: usize,
     threads: usize,
     states: &mut Vec<S>,
