@@ -146,6 +146,49 @@ fn comp(g: &RouteGraph, x: u32, y: u32, z: u32) -> Option<crate::ComponentId> {
     g.component_of(Site { x, y, z })
 }
 
+#[test]
+fn prepared_routes_match_cold_queries_after_water_and_terrain_changes() {
+    let mut world = ground(12, 5, 131, 3, |_, _| 2);
+    let c = config();
+    let who = [Founder::Blind, Founder::Browser];
+    let mut cold = Fauna::new(c.clone());
+    let mut ready = Fauna::new(c.clone());
+    for fauna in [&mut cold, &mut ready] {
+        for (i, &founder) in who.iter().enumerate() {
+            assert!(fauna.apply(&world, crate::Command::IntroduceFounder {
+                x: 3 + i as i64 * 4, z: 2, founder,
+                stores: crate::StartingStores::FULL, heading_rad: 0.0,
+            }));
+        }
+    }
+    let before = ready.save();
+    ready.prepare_routes(&world.view(), 1);
+    assert_eq!(ready.save(), before, "startup only builds unsaved session caches");
+    let builds = ready.route_stats().terrain_builds;
+    ready.prepare_routes(&world.view(), 1);
+    assert_eq!(ready.route_stats().terrain_builds, builds, "an existing graph is reused");
+    for stage in 0..3 {
+        match stage {
+            1 => { world.apply(WorldCommand::AddWater { x: 5, y: 3, z: 2, volume_m3: V.powi(3) }); }
+            2 => set(&mut world, 6, 3, 2, Material::Rock),
+            _ => (),
+        }
+        world.step_with(1);
+        cold.tick += 1;
+        ready.tick += 1;
+        for f in who {
+            let view = world.view();
+            let a = cold.routes(&view, f);
+            let b = ready.routes(&view, f);
+            assert_eq!(a.differs_from(&b), None, "stage {stage}: cold versus startup cache");
+            let oracle = RouteTerrain::oracle_for_walking(&view, c.founder(f), c.route_clearance_m, c.route_line_clearance_m);
+            let mut keep = Vec::new();
+            oracle.wadeable(&view, &mut keep);
+            assert_eq!(b.differs_from(&oracle.graph(&keep)), None, "stage {stage}: monolithic oracle");
+        }
+    }
+}
+
 /// A trench dug across the ring's depth in steps at two places: after the second is through,
 /// the ground between them is cut off from the rest for every lineage that does not climb
 /// (no step spans it), a split far larger than the dig's neighbourhood. Then one trench is

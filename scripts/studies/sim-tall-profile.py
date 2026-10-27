@@ -90,6 +90,7 @@ def measure(args, name, height, config, binary=None, commit=None, pad_height=Non
     }, indent=2) + "\n")
     samples, wall_s, sums, count, start = [], 0.0, {}, 0, None
     water_contents = {}
+    startup_s, opening_stalls = None, {}
     expected_tick = None
     with (dest / "err.log").open("w") as err, \
          (dest / "ticks.jsonl").open("w") as ticks, \
@@ -102,6 +103,8 @@ def measure(args, name, height, config, binary=None, commit=None, pad_height=Non
             for line in child.stdout:
                 row = json.loads(line)
                 if row["kind"] != "window":
+                    if row["kind"] == "startup":
+                        startup_s = row["startup_s"]
                     if "water_contents" in row:
                         water_contents[row["kind"]] = row["water_contents"]
                     emit(events, row)
@@ -109,6 +112,12 @@ def measure(args, name, height, config, binary=None, commit=None, pad_height=Non
                 if row["ticks"] != 1 or (expected_tick is not None and row["tick_start"] != expected_tick):
                     raise RuntimeError("profile skipped a tick")
                 expected_tick = row["tick_end"]
+                if row["tick_end"] in (41, 45):
+                    opening_stalls[str(row["tick_end"])] = {
+                        "tick_ms": row["ms_per_tick"],
+                        **{p["phase"]: p["ms_per_tick"] for p in row["phases"]
+                           if p["phase"] in ("FaunaReflex", "FaunaMaintenance")},
+                    }
                 if count == 0:
                     start = row
                 if not samples:
@@ -142,7 +151,8 @@ def measure(args, name, height, config, binary=None, commit=None, pad_height=Non
                     profiles.write(text + "\n")
                     print(name, text, flush=True)
                 profiles.flush()
-                (args.out / "progress").write_text(str(minute + args.progress_offset))
+                # labd's minute_file reads the literal `minute=N`, not a bare number.
+                (args.out / "progress").write_text(f"minute={minute + args.progress_offset}\n")
                 wall_s, sums, count = 0.0, {}, 0
         except BaseException:
             child.terminate()
@@ -154,7 +164,8 @@ def measure(args, name, height, config, binary=None, commit=None, pad_height=Non
     summary = {"world": name, "ticks": len(samples), "ms_per_tick": statistics.mean(samples),
                "p50_ms": statistics.median(samples), "p95_ms": ordered[int(len(samples) * .95)],
                "p99_ms": ordered[int(len(samples) * .99)], "max_ms": max(samples),
-               "water_contents": water_contents}
+               "water_contents": water_contents, "startup_s": startup_s,
+               "opening_stalls": opening_stalls}
     (dest / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
@@ -178,6 +189,13 @@ def paired_summary(args, names):
                          "empty_height_cost": height,
                          "stacked_contents_and_interactions": {p: gap[p] - height[p] for p in base},
                          "base_drift": {p: arm["base-2"][p] - arm["base-1"][p] for p in base}}
+        control = {p: (arm["terrarium-base-1"][p] + arm["terrarium-base-2"][p]) / 2 for p in base}
+        result[label].update({
+            "terrarium_base_mean": control,
+            "terrarium_tip_minus_base": {p: arm["terrarium"][p] - control[p] for p in base},
+            "terrarium_base_drift": {p: arm["terrarium-base-2"][p] - arm["terrarium-base-1"][p] for p in base},
+            "terrarium_tick_regression_fraction": arm["terrarium"]["tick_ms"] / control["tick_ms"] - 1,
+        })
     (args.out / "paired-deltas.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
@@ -219,7 +237,9 @@ def main():
         arms = [("base-1", 256, stack, args.base_binary, args.base_commit, None),
                 ("tip", 256, stack, args.binary, args.commit, None),
                 ("base-2", 256, stack, args.base_binary, args.base_commit, None),
+                ("terrarium-base-1", 128, source, args.base_binary, args.base_commit, None),
                 ("terrarium", 128, source, args.binary, args.commit, None),
+                ("terrarium-base-2", 128, source, args.base_binary, args.base_commit, None),
                 ("terrarium-padded", 128, source, args.binary, args.commit, 256)]
     else:
         arms = [("terrarium", 128, source, args.binary, args.commit, None),
@@ -232,7 +252,7 @@ def main():
     (args.out / "summary.json").write_text(json.dumps(summaries, indent=2) + "\n")
     if args.base_binary:
         paired_summary(args, [arm[0] for arm in arms])
-        (args.out / "DONE").write_text("done: stacked base/tip/base plus terrarium and padded-height control\n")
+        (args.out / "DONE").write_text("done: stacked and terrarium base/tip/base plus padded-height control\n")
         return
     windows = {name: [json.loads(line) for line in
                       (args.out / name / "windows.jsonl").read_text().splitlines()]

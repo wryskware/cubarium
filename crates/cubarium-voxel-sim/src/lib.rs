@@ -500,6 +500,7 @@ impl Sim {
         }
         // ECS-S1b: the animal layer's world is the Sim's world.
         let mut fauna = fauna;
+        fauna.prepare_routes(&world.view(), config.overlap_split().1);
         // ECS-S9: the colony layer's resources and save codec (reading a load's colony state).
         // A loaded layer comes through `saved::decode_fauna`, which installed it already and
         // refused bad colony bytes as an `Err` (ASTRA-FIX-1 D1); this panics only for a layer

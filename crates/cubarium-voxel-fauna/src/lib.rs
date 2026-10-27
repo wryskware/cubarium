@@ -5032,6 +5032,24 @@ impl Fauna {
         self.driven(true, |p| p.step_with(world, flora, threads));
     }
 
+    /// Prepare the present walkers' terrain graphs before installing a live schedule.
+    /// These session caches are absent after founding/loading; their first full-world
+    /// clearance tests belong to startup. Each tick still reads its own water, and
+    /// terrain edits still invalidate the graphs normally. No animal or clock advances.
+    pub fn prepare_routes(&mut self, view: &VoxelView<'_>, threads: usize) {
+        let mut seen = [false; Founder::COUNT];
+        for a in self.animals().iter().filter(|a| !anchored(a)) {
+            if let Some(f) = a.founder {
+                seen[f.index()] = true;
+            }
+        }
+        let walking: Vec<Founder> = Founder::ALL.into_iter()
+            .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
+            .collect();
+        self.set_pool_threads(threads);
+        self.warm_routes(view, &walking);
+    }
+
     /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
     /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
     /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
@@ -6407,7 +6425,11 @@ impl FaunaCore {
                 return graph;
             }
         }
+        #[cfg(feature = "profile")]
+        let shared_at = std::time::Instant::now();
         let mut terrain = self.walking_terrain_on_l0(view, founder, key);
+        #[cfg(feature = "profile")]
+        let shared_ms = shared_at.elapsed().as_secs_f64() * 1000.0;
         let t = std::time::Instant::now();
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
@@ -6456,6 +6478,11 @@ impl FaunaCore {
         stats.terrain_builds += 1;
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
+        #[cfg(feature = "profile")]
+        if std::env::var_os("CUBARIUM_ROUTE_BUILD_TRACE").is_some() {
+            eprintln!("route-build tick={} lineage_index={} nodes={} deep={} total_ms={:.3} terrain_ms={shared_ms:.3}",
+                self.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
