@@ -2016,7 +2016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6080 rows)
+**`fauna.*`** (6083 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -7911,7 +7911,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.predation.still_threat_near_m` | 0.5 | m | [0, inf) | 0.1–2 | - | decision | a still threat reads as a threat inside this distance |
 | `fauna.predation.tremor_radius_m` | 1.5 | m | [0, inf) | 0.5–4 | - | decision | tremor is summed over bodies within this radius |
 | `fauna.predation.footfall_radius_m` | 2.0 | m | [0, inf) | 0.5–5 | - | decision | an egg hears prey that pass within this radius |
-| `fauna.predation.hatch_suppress_m` | 4.0 | m | [0, inf) | 1–10 | - | decision | an adult of the egg's lineage this near suppresses its hatching |
+| `fauna.predation.hatch_suppress_m` | 4.0 | m | [0, inf) | 1–10 | - | decision | an adult of the egg's lineage this near suppresses its hatching (while hatch_suppress is on) |
+| `fauna.predation.hatch_suppress` | false | switch | [0, 1] |  | - | decision | LJ-QUEST: the adult-nearby hatch block on (false, the default: no adult blocks a hatch) |
+| `fauna.predation.hatch_suppress_max_adults` | 0 | adults | [0, inf) | 0–6 | - | placeholder | LJ-QUEST: with the block on, a hatch is blocked only while more than this many adults of the lineage are within hatch_suppress_m (0: any adult blocks) |
 | `fauna.predation.footfall_tremor_min` | 0.0005 | organic x m/s / m^2 | [0, inf) | 0.00001–0.01 log | - | placeholder | the tremor a footstep must make at an egg to be heard |
 | `fauna.predation.tremor_near_m` | 0.1 | m | (0, inf) |  | - | placeholder | distances below this are read as this in the tremor's 1/d^2 |
 | `fauna.predation.awareness_walking` | 1.0 | fraction | [0, 1] |  | - | decision | dodge table awareness, walking |
@@ -8090,13 +8092,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founding.reference_land_m2` | 0.0 | m2 | [0, inf) |  | - | decision | dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written) |
 | `fauna.hatch_chance_per_dusk` | 0.6666666666666666 | probability per dusk | [0, 1] |  | - | placeholder | a dormant egg past its footfall gate hatches at one dusk |
 | `fauna.parasite_attach_radius_m` | 0.75 | m | [0, inf) | 0.25–2 | N | placeholder | host search radius from a hatching egg |
-| `fauna.parasite_max_per_host` | 1 | count | [0, inf) | 0–4 | N | placeholder | riders one host carries (0: dormant eggs never hatch) |
+| `fauna.parasite_max_per_host` | 1 | count | [0, inf) | 0–4 | N | placeholder | riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch) |
 | `fauna.parasite_take_body_per_day` | 4.0 | rider's own body per ecological day | [0, inf) | 0.5–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take from its host, into its reserve; grows with the rider |
 | `fauna.parasite_host_bear_per_day` | 1.8 | host body per ecological day | [0, inf) | 0.1–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
 | `fauna.parasite_detach_body_fraction` | 0.28 | fraction of lineage body_max | (0, 1] | 0.15–0.5 | N | placeholder | a rider drops off at this size |
 | `fauna.parasite_switch` | true | switch | [0, 1] |  | N | decision | LJ-HOSTSWITCH: a rider that outgrew its host below drop-off size looks for one that bears it before going free (false: it goes free) |
 | `fauna.parasite_switch_radius_m` | 3.0 | m | [0, inf) | 1–8 | N | placeholder | LJ-HOSTSWITCH: how far an outgrown rider senses a host that bears it and walks to it |
 | `fauna.parasite_switch_give_up_s` | 600.0 | s | [0, inf) | 60–3600 log | N | placeholder | LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free |
+| `fauna.hatch_quest` | true | switch | [0, 1] |  | N | decision | LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank) |
 | `fauna.lineage_body_ceiling` | 2500 | bodies | [0, inf) |  | N | decision | COMPUTE GUARD, not ecology: living bodies a lineage may hold before breeding is refused and logged (0 off) |
 | `fauna.route_clearance_m` | 0.0 | m | [0, inf) |  | N | placeholder | ROUTE-WALK: slack added to the adult footprint radius where the live route graph judges a body stands and steps (0: the bare disc the motor walks with) |
 | `fauna.route_line_clearance_m` | 0.03 | m | [0, inf) |  | N | placeholder | ROUTE-WALK: slack added to the adult footprint radius at every node and edge a straight-line shortcut on the route graph crosses |

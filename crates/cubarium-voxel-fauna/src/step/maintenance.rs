@@ -320,7 +320,9 @@ pub(super) fn drop_off_grown(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
 /// takes the nearest host that bears it within `parasite_attach_radius_m` — the hatchlings'
 /// rule, [`bearing_host`] — onto its back as a hatchling does. One at or past its detach
 /// size needs none and stops looking; one past its give-up tick goes on free. The walk to a
-/// host farther off is its heuristic's ([`host_seek`]).
+/// host farther off is its heuristic's ([`host_seek`]). LJ-QUEST: a hostless hatchling
+/// (`side.hatch_quests`) looks by the same rule; its first host is booked as a hatchling's
+/// (`riders_attached`) and its quest in [`crate::HatchQuestTally`], not as a switch.
 pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     if fauna.side.host_quests.is_empty() {
         return;
@@ -332,23 +334,30 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
     let mut quests: Vec<(u64, u64)> = fauna.side.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
     quests.sort_unstable();
     for (id, until) in quests {
+        // LJ-QUEST: a hatchling's first quest, not an outgrown rider's.
+        let hatchling = fauna.side.hatch_quests.contains_key(&id);
+        let end = |fauna: &mut crate::live::Cx<'_>| end_quest(fauna, id);
         let Ok(r) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             // Gone (eaten, starved): nothing to tally.
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         };
         let a = fauna.animals[r];
         let Some(lineage) = a.founder else {
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         };
         if a.attached.is_some() {
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         }
         if a.body >= fraction * body::effective_config(&fauna.config, &a).body_max {
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.grew += 1;
+            end(fauna);
+            if hatchling {
+                fauna.hatch_quest_tally.grew += 1;
+            } else {
+                fauna.host_switch.grew += 1;
+            }
             continue;
         }
         let at = (a.pose.x, a.pose.z);
@@ -363,18 +372,36 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
             fauna.side.drop_plans.remove(&id);
             fauna.side.wading.remove(&id);
             fauna.side.trapped.remove(&id);
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.made += 1;
-            if let Some(f) = host.founder {
-                fauna.host_switch.by_host[f.index()] += 1;
+            end(fauna);
+            if hatchling {
+                fauna.ledger_mut().riders_attached += 1;
+                fauna.hatch_quest_tally.hosted += 1;
+                if let Some(f) = host.founder {
+                    fauna.hatch_quest_tally.by_host[f.index()] += 1;
+                }
+            } else {
+                fauna.host_switch.made += 1;
+                if let Some(f) = host.founder {
+                    fauna.host_switch.by_host[f.index()] += 1;
+                }
             }
             continue;
         }
         if tick >= until {
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.gave_up += 1;
+            end(fauna);
+            if hatchling {
+                fauna.hatch_quest_tally.gave_up += 1;
+            } else {
+                fauna.host_switch.gave_up += 1;
+            }
         }
     }
+}
+
+/// A quest's end: the body is no longer looking (and, LJ-QUEST, no longer a hatchling's).
+fn end_quest(fauna: &mut crate::live::Cx<'_>, id: u64) {
+    fauna.side.host_quests.remove(&id);
+    fauna.side.hatch_quests.remove(&id);
 }
 
 /// The write side's **host seek** (LJ-HOSTSWITCH): an outgrown rider looking for a new host,

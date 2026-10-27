@@ -539,8 +539,15 @@ yield_by_food.fruit = 0.6
 starter_litter_organic = 0.13232116851858008
 
 [fauna.predation]
-egg_upkeep_per_s = 0.000008198025186331102
-egg_viability_median_s = 26347.80878206443
+# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): a laid egg's early dusks fall
+# while its parent still sits on it, and by the time the parent has gone the egg was dying;
+# with the questing hatchling an older egg's dusk is worth reaching. The viability median
+# doubles, 7.3 h to 14.6 h (7.3-29 h at the spread of 2), and the upkeep falls from 8.2e-6 to
+# 3.5e-6, so it runs an egg (1.47 x body_min at lay) down to a hatchling only after
+# ln 1.47 / 3.5e-6, about 30 h, past its viability rather than at 13 h, inside it
+# (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
+egg_upkeep_per_s = 3.5e-6
+egg_viability_median_s = 52700.0
 wound_heal_per_s = 0.00045544584368506117
 
 

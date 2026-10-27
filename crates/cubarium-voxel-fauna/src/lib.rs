@@ -255,7 +255,7 @@ pub use controller::{
 };
 pub use predation::{
     BodyKind, Dormancy, Hit, Rest, Strike, StrikePhase, apply_hit, dodge_chance, dodge_chance_with, dodges,
-    egg_hatches, hatch_draw, is_prey_of, kind_of, moved_recently, tremor_of, window_size,
+    egg_hatches, hatch_blocked, hatch_draw, is_prey_of, kind_of, moved_recently, tremor_of, window_size,
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
@@ -2810,7 +2810,7 @@ pub struct FaunaConfig {
     /// The chance a dormant egg past its footfall gate hatches at one dusk
     /// ([`hatch_draw`]; default two thirds, LJ-GROW (Wrysk 2026-10-10, was a third): the
     /// bank still bet-hedges across nights, and an egg left unhatched mostly dies of its
-    /// viability (median ~7.3 h shipped) before a later dusk.
+    /// viability (median ~14.6 h shipped since LJ-QUEST, was ~7.3 h) before a later dusk.
     pub hatch_chance_per_dusk: f64,
     /// **Parasite hatchlings** (`design/handoffs/voxel-predation-parasite-2026-10-01.md`):
     /// metres from a hatching egg's column centre within which the nearest living
@@ -2865,6 +2865,16 @@ pub struct FaunaConfig {
     /// twelfth of a world day): a short quest, long enough for a herd to come within its
     /// sense range on most ground, short against the hours a free juvenile needs to grow.
     pub parasite_switch_give_up_s: f64,
+    /// **The questing hatchling** (LJ-QUEST; Wrysk 2026-10-27, "yes do A"): whether a dormant
+    /// egg that passes its gates and its hatch draw at dusk with no host in contact
+    /// (`parasite_attach_radius_m`) hatches anyway. The hatchling then looks for a host that
+    /// bears it by LJ-HOSTSWITCH's rule: it walks to the nearest within
+    /// [`FaunaConfig::parasite_switch_radius_m`] (the tremor range it heard footfall over, over
+    /// its own heuristic only) and takes it on contact; with none by
+    /// [`FaunaConfig::parasite_switch_give_up_s`] it goes on as a free juvenile, scavenging
+    /// carrion as a rider that dropped off does. Default on; false is the earlier rule (no
+    /// host in contact, the egg stays in the bank and tries a later dusk).
+    pub hatch_quest: bool,
     /// Predation, threat perception, wounds and the egg bank ([`PredationConfig`]).
     pub predation: PredationConfig,
     /// **The tree-guard colony's numbers** (`fauna.colony.*`, [`colony::ColonyTable`]). Read
@@ -2995,6 +3005,8 @@ impl Default for FaunaConfig {
             parasite_switch: true,
             parasite_switch_radius_m: 3.0,
             parasite_switch_give_up_s: 600.0,
+            // LJ-QUEST (Wrysk 2026-10-27): a hostless hatchling looks for a host, then lives free.
+            hatch_quest: true,
             predation: PredationConfig::default(),
             colony: colony::ColonyTable::default(),
             settlement: SettlementConfig::default(),
@@ -5456,6 +5468,9 @@ pub struct FaunaCore {
     /// LJ-HOSTSWITCH's readout ([`HostSwitchTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) host_switch: HostSwitchTally,
+    /// LJ-QUEST's readout ([`HatchQuestTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) hatch_quest_tally: HatchQuestTally,
 
     // ECS-S7b: the route fields keyed by pack id (not per body, so not side state; the
     // hunters' per-body ones are `side.hunt_paths`).
@@ -5496,6 +5511,22 @@ pub struct HostSwitchTally {
     /// The ones that grew to their drop-off size while looking, so needed no host.
     pub grew: u64,
     /// New hosts taken, by the host's lineage ([`Founder::index`]).
+    pub by_host: [u64; Founder::COUNT],
+}
+
+/// **LJ-QUEST's readout** ([`Fauna::hatch_quests`]), since construction or load: what came
+/// of the hatchlings that hatched with no host in contact. A diagnostic; no rule reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HatchQuestTally {
+    /// Hatchlings that hatched hostless and set out to find a host.
+    pub set_out: u64,
+    /// Of those, the ones that took a host.
+    pub hosted: u64,
+    /// The ones that found none within the give-up time and went on free.
+    pub gave_up: u64,
+    /// The ones that grew to their drop-off size while looking, so needed no host.
+    pub grew: u64,
+    /// Hosts taken, by the host's lineage ([`Founder::index`]).
     pub by_host: [u64; Founder::COUNT],
 }
 
@@ -7083,6 +7114,7 @@ impl FaunaCore {
             nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_switch: HostSwitchTally::default(),
+            hatch_quest_tally: HatchQuestTally::default(),
             forage_tally: [ForageTally::default(); Founder::COUNT],
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
@@ -7321,6 +7353,11 @@ impl FaunaCore {
     /// LJ-HOSTSWITCH's readout, this session ([`HostSwitchTally`]).
     pub fn host_switches(&self) -> HostSwitchTally {
         self.host_switch
+    }
+
+    /// LJ-QUEST's readout, this session ([`HatchQuestTally`]).
+    pub fn hatch_quests(&self) -> HatchQuestTally {
+        self.hatch_quest_tally
     }
 
 
@@ -8093,9 +8130,16 @@ impl Fauna {
         self.side().wading.get(&id).and_then(|w| w.since.map(|since| (since, w.way.as_ref().map(|way| (way.faces.len(), way.wade_m)))))
     }
 
-    /// LJ-HOSTSWITCH: the outgrown riders looking for a bigger host now.
+    /// LJ-HOSTSWITCH: the outgrown riders looking for a bigger host now, and (LJ-QUEST) the
+    /// hostless hatchlings looking for their first.
     pub fn host_seekers(&self) -> usize {
         self.side().host_quests.len()
+    }
+
+    /// LJ-QUEST: the hostless hatchlings looking for their first host now (a share of
+    /// [`Fauna::host_seekers`]).
+    pub fn hatch_seekers(&self) -> usize {
+        self.side().hatch_quests.len()
     }
 
     /// **A probe's placement** (DROP's `hunter_study drop`): the grounded body `id` stands on
