@@ -119,21 +119,58 @@ def verify_threads(pid, cpus):
             pass
 
 
-def labd_quota(groups, text=None):
-    """Worlds allowed per L3 group index when labd placed this batch: LABD_INSTANCE_CPUS has one
-    CPU list per instance (`;`-separated); each instance counts for the group it overlaps most.
+def labd_instances(groups, text=None):
+    """The L3 group index of each labd instance, in labd's instance order: LABD_INSTANCE_CPUS has
+    one CPU list per instance (`;`-separated); each instance belongs to the group it overlaps most.
     None outside labd."""
     text = os.environ.get("LABD_INSTANCE_CPUS") if text is None else text
     if not text:
         return None
-    quota = {}
+    instances = []
     for item in text.split(";"):
         cpus = {int(cpu) for cpu in item.split(",") if cpu}
         index = max(range(len(groups)), key=lambda i: len(cpus & set(groups[i])))
         if not cpus & set(groups[index]):
             raise RuntimeError(f"LABD_INSTANCE_CPUS group {item} is outside this batch's CPUs")
+        instances.append(index)
+    return instances
+
+
+def labd_quota(groups, text=None):
+    """Worlds allowed per L3 group index when labd placed this batch (see labd_instances).
+    None outside labd."""
+    instances = labd_instances(groups, text)
+    if instances is None:
+        return None
+    quota = {}
+    for index in instances:
         quota[index] = quota.get(index, 0) + 1
     return quota
+
+
+def released_instances(instances, running, pending, released=frozenset()):
+    """labd instance indices this batch gives back (labd's hosts.py header: released instances).
+    An instance is released once no queued world could still take it: nothing is pending (under
+    labd a queued world may take any group with a free place) and its group runs fewer worlds than
+    labd gave it. Released instances stay released. instances: group index per labd instance (in
+    labd's order); running: {group index: worlds running}."""
+    released = set(released)
+    if pending or instances is None:
+        return frozenset(released)
+    for group in set(instances):
+        slots = [slot for slot, index in enumerate(instances) if index == group]
+        idle = len(slots) - running.get(group, 0)
+        # Give back from the group's last slots, keeping earlier releases.
+        for slot in reversed(slots):
+            if sum(1 for s in slots if s in released) >= idle:
+                break
+            released.add(slot)
+    return frozenset(released)
+
+
+def write_released(path, released, count):
+    """Tell labd (LABD_RELEASE_FILE) which instances this batch gave back; atomic replace."""
+    atomic(Path(path), json.dumps(dict(released=sorted(released), instances=count)) + "\n")
 
 
 def choose_group(job, groups, running, threads, quota=None):
@@ -148,9 +185,12 @@ def choose_group(job, groups, running, threads, quota=None):
                  if running.get(index, 0) < quota.get(index, 0)), None)
 
 
-def execute(out, jobs, parallel, groups, threads, quota=None):
+def execute(out, jobs, parallel, groups, threads, quota=None, instances=None):
     active = {}
     pending = [job for job in jobs if job["state"] == "queued"]
+    # Under labd, finished worlds' instance slots are given back (labd stops charging them).
+    release_file = os.environ.get("LABD_RELEASE_FILE") if quota is not None and instances else None
+    released = frozenset()
     while active or pending:
         while len(active) < parallel and pending:
             # Unequal L3 groups must not be oversubscribed by the global budget.
@@ -183,6 +223,17 @@ def execute(out, jobs, parallel, groups, threads, quota=None):
                 job["state"] = "failed"
                 (root / "err.log").write_text(str(error) + "\n")
             write_state(out, jobs)
+        if release_file:
+            running = {}
+            for _, _, group in active.values():
+                running[group] = running.get(group, 0) + 1
+            now = released_instances(instances, running, pending, released)
+            if now != released:
+                released = now
+                try:
+                    write_released(release_file, released, len(instances))
+                except OSError as error:   # labd keeps charging them; the batch runs on
+                    print(f"batch: cannot write {release_file}: {error}", file=sys.stderr, flush=True)
         if active:
             # Blocking child notification, not a polling loop.
             pid, wait_status = os.waitpid(-1, 0)
@@ -211,7 +262,7 @@ def detach(out):
     return True
 
 
-def resume(out, binary, wrapper, parallel, groups, threads, quota=None):
+def resume(out, binary, wrapper, parallel, groups, threads, quota=None, instances=None):
     """Continue incomplete children; completed children and their telemetry stay intact."""
     manifest = json.loads((out / "batch.json").read_text())
     if sha256(binary) != manifest["binary_sha256"]:
@@ -270,7 +321,7 @@ def resume(out, binary, wrapper, parallel, groups, threads, quota=None):
     for marker in ("DONE", "PAUSED", "STOP"):
         (out / marker).unlink(missing_ok=True)
     write_state(out, jobs)
-    execute(out, jobs, parallel, groups, threads, quota=quota)
+    execute(out, jobs, parallel, groups, threads, quota=quota, instances=instances)
 
 
 def main(argv=None):
@@ -310,6 +361,7 @@ def main(argv=None):
             raise ValueError("--threads exceeds an assigned L3 group's CPU count")
         cpus = len(os.sched_getaffinity(0))
         ceiling = min(math.floor(cpus * 0.9), cpus - 1) // args.threads
+        instances = labd_instances(groups)
         quota = labd_quota(groups)
         if quota is not None:
             # labd already budgeted these worlds (its own host reserve); its count is the ceiling.
@@ -323,7 +375,8 @@ def main(argv=None):
             raise ValueError(f"--max-parallel must be between 1 and {ceiling} (CPU reserve)")
         print(f"parallel cap: {parallel} (CPU ceiling {ceiling})", flush=True)
         if args.resume:
-            resume(args.out.resolve(), binary, wrapper, parallel, groups, args.threads, quota=quota)
+            resume(args.out.resolve(), binary, wrapper, parallel, groups, args.threads, quota=quota,
+                   instances=instances)
             return
         starts = {}
         load_minutes = {}
@@ -422,7 +475,7 @@ def main(argv=None):
         if args.detach and not detach(out):
             print(f"detached batch: {out}")
             return
-        execute(out, jobs, parallel, groups, args.threads, quota=quota)
+        execute(out, jobs, parallel, groups, args.threads, quota=quota, instances=instances)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"batch: {error}\n")
 

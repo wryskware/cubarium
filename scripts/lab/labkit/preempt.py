@@ -160,7 +160,7 @@ class Preemption:
         self.frozen = {}
         for row in self.running():
             if frozen_info(row) and not paused_info(row):   # a paused task's threads are free already
-                task = Task.from_dict(json.loads(row["spec"]))
+                task = self.d.running_task(row)   # released instances are already free
                 self.frozen.setdefault(row["host"], []).append(
                     (self.priority(row, task), task, row["grp"], (row["job"], row["name"])))
 
@@ -465,7 +465,7 @@ class Preemption:
         real = usage_of()
         tasks = {}
         for row in rows:
-            task = Task.from_dict(json.loads(row["spec"]))
+            task = self.d.running_task(row)
             tasks[row["job"], row["name"]] = task
             if row["host"] in real:
                 real[row["host"]].release(task, row["grp"])

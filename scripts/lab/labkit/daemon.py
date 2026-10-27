@@ -30,7 +30,8 @@ import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h)
+                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    RELEASE_FILE, parse_released, read_released, released_indices)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id
@@ -775,8 +776,29 @@ class Daemon:
                     self.task_ended(row, rc)
                 elif not alive:
                     self.task_lost(row, "unit/process gone without rc.json")
-                elif host.kind != "local" and not frozen_info(row):
-                    self.fetch_async(row)  # off the loop; S3 checkpoint copies ride along
+                elif host.kind != "local":
+                    self.note_released(row, getattr(states, "released", {}).get(row["unit"]))
+                    if not frozen_info(row):
+                        self.fetch_async(row)  # off the loop; S3 checkpoint copies ride along
+
+    def note_released(self, row, text):
+        """Keep a remote multi-instance task's released instances (RELEASE_FILE text from the
+        status poll) in its live column, as the union of every set read: sets only grow, so a
+        missing, failed or garbled read keeps the last known set."""
+        if row["state"] != "running" or text is None:
+            return
+        count = Task.from_dict(json.loads(row["spec"])).instances
+        found = parse_released(text, count)
+        if not found:
+            return
+        key = dict(job=row["job"], name=row["name"])
+        current = self.store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
+        live = json.loads((current and current["live"]) or "{}")
+        known = released_indices(live.get("released"), count)
+        if found <= known:
+            return
+        live["released"] = sorted(known | found)
+        self.store.update("tasks", key, live=json.dumps(live))
 
     def task_ended(self, row, rc):
         job = self.job(row["job"])
@@ -1282,12 +1304,30 @@ class Daemon:
         except Exception as error:  # noqa: BLE001
             self.log(f"remote cleanup {job.id}/{row['name']}: {error}")
 
+    def running_task(self, row):
+        """A running task row's Task, with the instances its launcher has released (Task.released;
+        hosts.py header). A local task's RELEASE_FILE is read from its lab dir; a remote task's
+        comes from the last status polls, kept in its live column (note_released)."""
+        task = Task.from_dict(json.loads(row["spec"]))
+        host = self.host(row["host"])
+        if task.instances > 1 and row["state"] == "running" and host:
+            if host.kind == "local":
+                task.released = read_released(Path(self.lab_dir(row), RELEASE_FILE), task.instances)
+            else:
+                try:
+                    live = json.loads(row["live"] or "{}")
+                except ValueError:
+                    live = {}
+                task.released = released_indices(live.get("released") if isinstance(live, dict) else None,
+                                                 task.instances)
+        return task
+
     def usage(self):
         usage = {h.name: Usage() for h in self.hosts()}
-        for row in self.store.q("SELECT host, grp, spec, live FROM tasks WHERE state='running' OR "
+        for row in self.store.q("SELECT job, name, state, host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
             if row["host"] in usage:
-                task = Task.from_dict(json.loads(row["spec"]))
+                task = self.running_task(row)
                 usage[row["host"]].add(task, row["grp"])
                 if paused_info(row):   # paused: its threads are free for everyone; memory and GPU stay
                     usage[row["host"]].release(task, row["grp"])
@@ -1544,9 +1584,9 @@ class Daemon:
         """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
         running = []
         paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
-        for row in self.store.q("SELECT spec, grp, started, live FROM tasks WHERE state='running' AND host=?",
-                                host.name):
-            other = Task.from_dict(json.loads(row["spec"]))
+        for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live FROM tasks "
+                                "WHERE state='running' AND host=?", host.name):
+            other = self.running_task(row)
             if paused_info(row):
                 paused.add(other, row["grp"])
                 paused.release(other, row["grp"])
