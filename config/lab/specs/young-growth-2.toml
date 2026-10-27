@@ -1,0 +1,35 @@
+# YOUNG-GROWTH-2 (Wrysk 2026-10-27: "48h snails seems too long. id prefer they grow faster if
+# possible"): main 0b986afd against the young-growth tip 475dcdfb, where the capgnawer's and
+# ripple-snail's young keep a quarter growth buffer (core.growth_reserve_floor 0.25) and a
+# faster young gut (gut.mass_exponent 0.5), on top of 4f31ad64's hunger fix.
+# Prediction: /home/wrysk/wryskware/cubarium/runs/young-growth-2-2026-10-27/prediction.md.
+# Read: peak size at m720 of young born before m180 and the share adult by m720 (life.csv),
+# fullness_p50_juvenile and asleep_n / n (vitals.csv), young starvation deaths, numbers at m720.
+kind = "ab"
+name = "young-growth-2-12h"
+out = "/home/wrysk/wryskware/cubarium/runs/young-growth-2-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 12
+threads = 3
+segment_min = 20
+early_minute = 20
+# Wall hours per run: CAPGNAWER-STAGE's 12 h runs on this preset went at 1.44x (8.3 h).
+est_h = 9
+hosts = ["ec2", "eidolon", "desktop"]
+# main has no growth_reserve_floor at all; the tip sets it, and moves these two exponents.
+expect = [
+  "fauna.founders.capgnawer.core.growth_reserve_floor",
+  "fauna.founders.ripple-snail.core.growth_reserve_floor",
+  "fauna.founders.capgnawer.gut.mass_exponent",
+  "fauna.founders.ripple-snail.gut.mass_exponent",
+]
+expect_metric = ["body_capgnawer", "body_ripple-snail", "asleep_capgnawer", "asleep_ripple-snail"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/young-growth"
+commit = "0b986afd2859a0687cace6f831b90bb549075a9a"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/young-growth"
+commit = "475dcdfb8092de0d6f997f7dbec411b7ad51af25"
