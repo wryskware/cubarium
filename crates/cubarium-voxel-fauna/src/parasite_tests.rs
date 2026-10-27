@@ -1735,3 +1735,7 @@ fn hatch_quests_step_the_same_on_one_thread_and_four() {
     assert!(one.3.hosted >= 1 && one.3.gave_up >= 1, "fixture: a quest hosted and one given up: {:?}", one.3);
     assert_eq!(one, four);
 }
+
+// Independent requirement-derived LJ-QUEST examples, with their own fixtures.
+#[path = "lj_quest_independent_tests.rs"]
+mod lj_quest_independent_tests;
