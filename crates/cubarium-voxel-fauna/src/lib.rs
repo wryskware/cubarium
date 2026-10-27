@@ -43,6 +43,8 @@ pub(crate) mod observe_v3;
 mod pose;
 mod predation;
 mod pack;
+#[cfg(feature = "profile")]
+pub mod act_profile;
 pub mod perception;
 pub mod scent;
 pub mod light;

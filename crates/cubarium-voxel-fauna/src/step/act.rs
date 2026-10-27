@@ -18,6 +18,8 @@
 //!    outcomes stay [`Hit`] events applied after the act (`step::finish`).
 
 use super::*;
+#[cfg(feature = "profile")]
+use crate::act_profile::{self as ap, Stage};
 use crate::own::{Own, Claim, claim};
 
 /// What one body's act leaves for the serial pass, after its parallel motion.
@@ -66,6 +68,8 @@ pub(super) fn act(
     sky: &Sky,
     hits: &mut Vec<Hit>,
 ) {
+    #[cfg(feature = "profile")]
+    let prepare_timer = ap::wall(Stage::Prepare);
     let threads = fauna.pool_threads.max(1);
     // FLUSH: the bodies a flyer may sense coming at it, the hunters (indices into the roster
     // the motion pass reads: no body leaves during the act).
@@ -76,6 +80,10 @@ pub(super) fn act(
             o.attached.is_none() && o.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some())
         })
         .collect();
+    #[cfg(feature = "profile")]
+    drop(prepare_timer);
+    #[cfg(feature = "profile")]
+    let motion_timer = ap::wall(Stage::MotionWall);
     let acted = {
         let plants: &Flora = flora;
         let hunters = &hunters;
@@ -84,9 +92,15 @@ pub(super) fn act(
                 return;
             };
             let mut o = Own::frozen(*fz, i);
+            #[cfg(feature = "profile")]
+            let _context = ap::Context::enter(o.me.founder);
+            #[cfg(feature = "profile")]
+            let _motion = ap::start(Stage::Motion, o.me.founder);
             let before = o.me.pose;
             let mut flush = None;
             let tail = act_motion(&mut o, view, plants, sky, hunters, &mut flush);
+            #[cfg(feature = "profile")]
+            ap::body(&o.me, &o.config, matches!(tail, Tail::Still));
             *a = *o.me;
             out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), flush, before, tail });
         })
@@ -96,11 +110,17 @@ pub(super) fn act(
     // contact reads its pose, whichever of the two has the lower id. (It was the body's own
     // claim, applied at its turn, so a lower-id hunter read a higher-id flyer's old entry.)
     // ECS-S8a: the serial pass in a lane, on the components, in id order; then the riders.
+    #[cfg(feature = "profile")]
+    drop(motion_timer);
+    #[cfg(feature = "profile")]
+    let _serial = ap::wall(Stage::SerialWall);
     bodies.lane(fauna, |fauna| {
         let mut acted = acted;
         // Colony P1 (J-WOOD-MEAT): the tick's strike intents, drained here — the first a hunter
         // asked for, resolved at its turn in this id-order pass, so its strike starts, lands and
         // is dodged in serial order with the wildlife's.
+        #[cfg(feature = "profile")]
+        let flush_timer = ap::wall(Stage::Flush);
         let intents = colony_intents(fauna);
         for (id, acted) in &mut acted {
             let id = *id;
@@ -114,6 +134,8 @@ pub(super) fn act(
                 None => {}
             }
         }
+        #[cfg(feature = "profile")]
+        drop(flush_timer);
         for (id, acted) in acted {
             let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
                 continue;
@@ -122,9 +144,13 @@ pub(super) fn act(
             if let Some(&prey) = intents.get(&id)
                 && let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id)
             {
+                #[cfg(feature = "profile")]
+                let _strike = ap::start(Stage::ColonyStrike, fauna.animals[i].founder);
                 colony_strike(fauna, i, view, prey);
             }
         }
+        #[cfg(feature = "profile")]
+        let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
     });
 }
@@ -198,6 +224,12 @@ pub(super) fn act_serial(
     i: usize,
     acted: Acted,
 ) {
+    #[cfg(feature = "profile")]
+    let _context = ap::Context::enter(fauna.animals[i].founder);
+    #[cfg(feature = "profile")]
+    let _body = ap::nested(Stage::SerialBody);
+    #[cfg(feature = "profile")]
+    let claims_timer = ap::nested(Stage::Claims);
     let Acted { side, claims, flush: _, before, tail } = acted;
     if let (Some(s), kinds) = side {
         let id = fauna.animals[i].id;
@@ -206,10 +238,18 @@ pub(super) fn act_serial(
     for c in claims {
         c(fauna);
     }
+    #[cfg(feature = "profile")]
+    drop(claims_timer);
     let walker = fauna.animals[i].founder.is_none_or(|f| {
         let phys = fauna.config.founder(f);
         phys.flight.is_none() && phys.glider.is_none()
     });
+    #[cfg(feature = "profile")]
+    let tail_timer = match &tail {
+        Tail::Glider(_) => ap::nested(Stage::Glider),
+        Tail::Feed { .. } => ap::nested(Stage::FeedTail),
+        _ => None,
+    };
     match tail {
         Tail::Still => return,
         Tail::Done => {}
@@ -222,6 +262,10 @@ pub(super) fn act_serial(
         }
         t => founder_tail(fauna, i, view, flora, seed, tick, hits, t),
     }
+    #[cfg(feature = "profile")]
+    drop(tail_timer);
+    #[cfg(feature = "profile")]
+    let _post = ap::nested(Stage::Post);
     let v = view.config.voxel_m;
     if walker {
         // A walker's base is the top of its support face (F1).
@@ -411,6 +455,8 @@ pub(super) fn founder_tail(
 /// too ([`Tail::Strike`]). A founder with a zero held action set (no controller yet, or a
 /// controller at rest) pays no motor budget and eats nothing.
 pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
+    #[cfg(feature = "profile")]
+    let _act_part = ap::nested(Stage::WalkMotion);
     let (founder, mut held, due) = {
         let a = &o.me;
         let founder = a.founder.expect("a founder body");
@@ -629,6 +675,8 @@ pub(super) fn flyer_motion(
     hunters: &[usize],
     out: &mut Option<Option<crate::flush::Flush>>,
 ) -> Tail {
+    #[cfg(feature = "profile")]
+    let _act_part = ap::nested(Stage::FlyMotion);
     let start = o.table().flushes().get(&o.id).copied();
     let mut flush = start;
     let tail = flyer_motion_in(o, view, flora, sky, flight, hunters, &mut flush);
@@ -902,6 +950,8 @@ pub(super) fn flyer_sip(
     shape: crate::flight::Shape,
     effort: f64,
 ) -> bool {
+    #[cfg(feature = "profile")]
+    let _act_part = ap::nested(Stage::Sip);
     if !fauna.animals[i].eating {
         return false;
     }
@@ -1302,6 +1352,8 @@ pub(super) fn strike_tick(
     tick: u64,
     hits: &mut Vec<Hit>,
 ) {
+    #[cfg(feature = "profile")]
+    let _act_part = ap::nested(Stage::Strike);
     let founder = fauna.animals[i].founder.expect("a founder body");
     let mut s = fauna.animals[i].strike.expect("a strike in progress");
     fauna.animals[i].state = State::Resting;
@@ -2098,6 +2150,8 @@ pub(super) fn founder_feed(
     phys: &crate::FounderPhysiology,
     effort: f64,
 ) -> bool {
+    #[cfg(feature = "profile")]
+    let _act_part = ap::nested(Stage::Eat);
     // Only a body that wants food bites (the eating latch, repair 2 item 3).
     if !fauna.animals[i].eating || !(effort > 0.0) {
         return false;

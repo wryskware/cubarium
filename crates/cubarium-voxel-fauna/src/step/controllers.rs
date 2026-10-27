@@ -164,6 +164,11 @@ pub(super) fn observe_and_decide<'s>(
                         let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
                         prep = Some(crate::subjects::decision_prep(fauna, i, founder));
                     }
+                    #[cfg(feature = "profile")]
+                    let drive_timer = crate::act_profile::start(
+                        if brain { crate::act_profile::Stage::DriveBrain } else { crate::act_profile::Stage::DriveHeuristic },
+                        Some(founder),
+                    );
                     let response = match prep.as_ref() {
                         Some(p) if brain => {
                             let (r, d) = c.decide(seen, &p.input());
@@ -172,6 +177,8 @@ pub(super) fn observe_and_decide<'s>(
                         }
                         _ => c.drive(seen),
                     };
+                    #[cfg(feature = "profile")]
+                    drop(drive_timer);
                     {
                         let body_controlled = match response {
                             crate::Response::Body(_, _) => true,
