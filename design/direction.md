@@ -133,7 +133,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   need shade. its a red dwarf, so the light spectrum is way red-shifted compared to earth, so this
   probably affects what kind of light the fungi can tollerate"; "we could also model it more realistically,
   with more of the fungi's body in the micelium than in the fruiting body" (leaning;
-  `runs/rot-eco-2026-10-26/why/report.md`).
+  `runs/rot-eco-2026-10-26/why/report.md`). 2026-10-27, on the plan (mycelium in the litter and soil, hurt by
+  drying not light; caps a small share; mycelium grows with the food in reach): "mushroom plan sounds good. caps
+  can also pop up at night, since regular fungi can make their fruiting bodies pretty fast too like after a wet
+  spell i think".
+- **More fungi** (2026-10-27, to come back to): "the less UV light should mean theyre much more able to grow
+  abundantly on the planet. we can make like large fungal stands like primitive earth and make them either
+  partly edible (glowcaps should be edible by colonists too i thikh) or even dangerous depending on the route
+  we go".
 - **Latticevine** (dossier D15): rock-face ivy; takes the tallest walls, grows up walls and down
   from overhangs, spreads by runners, dormant in drought; must be easy to see ("i cant really tell
   where any latticevine is", 2026-10-02).
