@@ -28,8 +28,11 @@ multi-instance task's launcher may give an instance slot back once its world has
 queued world will take that slot. It lists the slot's index in LABD_RELEASE_FILE (taskwrap exports
 <lab_dir>/released.json; scripts/studies/batch.py writes it), and labd reads the file for its
 local running tasks (`read_released`, set as Task.released): each released instance's share
-(threads/instances) leaves its group's charge. Memory and GPU stay charged and the task's affinity
-is unchanged. A missing or garbled file releases nothing.
+(threads/instances) leaves its group's charge. A remote task's file is on its host: the remote
+status poll (Launcher.poll, every remote_poll_s) prints it, and labd keeps the union of every set it
+has read in the task's `live` column ("released"), so a failed or garbled read keeps the last known
+set. Memory and GPU stay charged and the task's affinity is unchanged. A missing or garbled file
+releases nothing.
 
 Frozen tasks (labkit/preempt.py) stay charged in full, except that a preempting task of higher
 priority sees their threads as free (Usage.release); their memory is always charged. Paused tasks
@@ -256,6 +259,24 @@ def spread(group):
 RELEASE_FILE = "released.json"
 
 
+def released_indices(items, count):
+    """The valid instance indices in a release list: ints with 0 <= index < count. Anything that
+    is not such a list, or a single-instance task, releases nothing."""
+    if count <= 1 or not isinstance(items, list):
+        return frozenset()
+    return frozenset(item for item in items
+                     if isinstance(item, int) and not isinstance(item, bool) and 0 <= item < count)
+
+
+def parse_released(text, count):
+    """RELEASE_FILE content ({"released": [index, ...]}) -> released_indices; garbage releases nothing."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return frozenset()
+    return released_indices(data.get("released") if isinstance(data, dict) else None, count)
+
+
 def read_released(path, count):
     """Instance indices a running task's launcher has given back (RELEASE_FILE: {"released":
     [index, ...]}), kept to 0 <= index < count. A missing, unreadable or garbled file, or a
@@ -263,14 +284,10 @@ def read_released(path, count):
     if count <= 1:
         return frozenset()
     try:
-        data = json.loads(Path(path).read_text())
-        items = data.get("released") if isinstance(data, dict) else None
-    except (OSError, ValueError):
+        text = Path(path).read_text()
+    except OSError:
         return frozenset()
-    if not isinstance(items, list):
-        return frozenset()
-    return frozenset(item for item in items
-                     if isinstance(item, int) and not isinstance(item, bool) and 0 <= item < count)
+    return parse_released(text, count)
 
 
 def instance_count(task, group):

@@ -3,8 +3,9 @@ slot of a finished world that no queued world will take, and labd stops charging
 
 Expectations are hand-worked from the rule, not copied from output:
   - a released instance drops threads/instances from the group that instance was placed in;
-  - memory and GPU stay charged; a missing or garbled file, out-of-range indices or a remote task
-    release nothing;
+  - memory and GPU stay charged; a missing or garbled file or out-of-range indices release nothing;
+  - a remote task's file arrives through the status poll; labd keeps the union of what it has read,
+    so a later failed, missing or garbled read keeps the last known set;
   - batch.py releases nothing while any world is queued, then gives back each group's idle places,
     and never takes a release back.
 """
@@ -19,6 +20,7 @@ from unittest.mock import patch
 import test_fair
 from labkit.core import Task
 from labkit.hosts import Host, Usage, charges, read_released
+from labkit.launch import LocalTransport, PollResult, SetsidLauncher
 
 import batch
 
@@ -103,10 +105,107 @@ class DaemonUsageTests(unittest.TestCase):
         path.unlink()
         self.assertEqual(self.d.usage()["local2"].threads, 8)
 
-    def test_remote_task_is_not_read(self):
+    def test_remote_task_ignores_a_local_file_of_the_same_path(self):
+        # A remote task's lab dir is on its host; a same-named local file is not its release.
         path = self.batch(host="far2")
         path.write_text(json.dumps(dict(released=[0, 1])))
         self.assertEqual(self.d.usage()["far2"].l3, {0: 4, 1: 4})
+
+
+class FakeLauncher:
+    """Answers the status poll with whatever the test sets: every unit alive, plus `released`."""
+    name = "fake"
+
+    def __init__(self):
+        self.released = {}
+        self.fail = False
+
+    def poll(self, entries):
+        if self.fail:
+            raise RuntimeError("ssh: connection timed out")
+        result = PollResult({unit: (None, True) for unit, _ in entries})
+        result.released.update(self.released)
+        return result
+
+
+class RemoteReleaseTests(unittest.TestCase):
+    """A remote batch (4 instances x 2 threads on groups [0, 0, 1, 1]) released through the poll."""
+    setUp = test_fair.FairTests.setUp
+    task = test_fair.FairTests.task
+    launch = test_fair.FairTests.launch
+
+    def batch(self):
+        self.d.inv.hosts["far2"] = Host(name="far2", kind="ssh", cpus=8, groups=[[0, 1, 2, 3], [4, 5, 6, 7]],
+                                        max_cpu_fraction=1, reserve_cpus=0, max_mem_gb=16, launcher="setsid")
+        self.task("b", "batch", state="running", host="far2", group=json.dumps([0, 0, 1, 1]),
+                  threads=8, instances=4, l3=True, mem_gb=4)
+        self.d.store.update("tasks", dict(job="b", name="batch"), unit="lab-b-batch")
+        self.launcher = FakeLauncher()
+        self.d.launchers["far2"] = self.launcher
+        self.d.fetch_async = lambda *args, **kwargs: None
+
+    def poll(self, text):
+        if text is None:
+            self.launcher.released.pop("lab-b-batch", None)
+        else:
+            self.launcher.released["lab-b-batch"] = text
+        self.d.poll_tasks(force=True)
+        return self.d.usage()["far2"]
+
+    def test_polled_release_lowers_the_remote_charge(self):
+        self.batch()
+        self.assertEqual(self.poll(None).l3, {0: 4, 1: 4})
+        usage = self.poll(json.dumps(dict(released=[3], instances=4)))
+        self.assertEqual((usage.threads, usage.l3, usage.mem), (6, {0: 4, 1: 2}, 4))
+        usage = self.poll(json.dumps(dict(released=[0, 3], instances=4)))
+        self.assertEqual((usage.threads, usage.l3), (4, {0: 2, 1: 2}))
+
+    def test_failed_missing_or_garbled_reads_keep_the_last_set(self):
+        self.batch()
+        self.poll(json.dumps(dict(released=[2, 3])))
+        expected = {0: 4}                                      # both g1 instances given back
+        self.assertEqual(self.poll('{"released": [2,').l3, expected)       # torn / garbled
+        self.assertEqual(self.poll(json.dumps(dict(released=[]))).l3, expected)   # sets only grow
+        self.assertEqual(self.poll(json.dumps(dict(released=[9, -1]))).l3, expected)  # out of range
+        self.assertEqual(self.poll(None).l3, expected)                      # file not seen
+        self.launcher.fail = True
+        self.assertEqual(self.poll(None).l3, expected)                      # ssh failed: no error
+        self.assertEqual(self.d.store.one("SELECT state FROM tasks WHERE job='b'")["state"], "running")
+
+    def test_release_survives_a_daemon_restart_through_the_live_column(self):
+        self.batch()
+        self.poll(json.dumps(dict(released=[1])))
+        live = json.loads(self.d.store.one("SELECT live FROM tasks WHERE job='b'")["live"])
+        self.assertEqual(live["released"], [1])
+        self.launcher.fail = True       # a new daemon has not polled yet: usage comes from the row
+        self.assertEqual(self.poll(None).l3, {0: 2, 1: 4})
+
+    def test_local_task_ignores_the_polled_text(self):
+        # Local tasks read their file directly; a polled REL line changes nothing for them.
+        self.d.inv.hosts["local2"] = Host(name="local2", kind="local", cpus=8, groups=[[0, 1, 2, 3], [4, 5, 6, 7]],
+                                          max_cpu_fraction=1, reserve_cpus=0, max_mem_gb=16, launcher="setsid")
+        self.task("b", "batch", state="running", host="local2", group=json.dumps([0, 0, 1, 1]),
+                  threads=8, instances=4, l3=True)
+        self.d.store.update("tasks", dict(job="b", name="batch"), unit="lab-b-batch")
+        launcher = FakeLauncher()
+        launcher.released["lab-b-batch"] = json.dumps(dict(released=[0, 1, 2]))
+        self.d.launchers["local2"] = launcher
+        self.d.poll_tasks(force=True)
+        self.assertEqual(self.d.usage()["local2"].l3, {0: 4, 1: 4})
+
+
+class PollScriptTests(unittest.TestCase):
+    def test_status_poll_carries_the_release_file_text(self):
+        with tempfile.TemporaryDirectory(prefix=".release-poll-", dir=Path(__file__).resolve().parents[3]) as temp:
+            lab, other = Path(temp) / "a", Path(temp) / "b"
+            lab.mkdir()
+            other.mkdir()
+            text = json.dumps(dict(released=[0, 2], instances=4), indent=1)   # newlines are stripped
+            (lab / "released.json").write_text(text)
+            states = SetsidLauncher(LocalTransport()).poll([("ua", str(lab)), ("ub", str(other))])
+            self.assertEqual(json.loads(states.released["ua"]), dict(released=[0, 2], instances=4))
+            self.assertNotIn("ub", states.released)
+            self.assertEqual(set(states), {"ua", "ub"})        # liveness answers are unchanged
 
 
 class BatchReleaseTests(unittest.TestCase):

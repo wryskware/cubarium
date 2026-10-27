@@ -290,8 +290,10 @@ attempt starts), and once no world is queued `batch.py` lists there, as
 group now runs fewer worlds than labd gave it. A released instance stays released. For local
 tasks labd reads the file whenever it computes usage (so a restart keeps it) and drops each
 released instance's share, threads/instances, from that instance's group; memory, GPU and the
-task's affinity are unchanged, and a missing or garbled file releases nothing. Remote tasks stay
-charged in full. `lab status` notes the freed threads. A single instance larger than every
+task's affinity are unchanged, and a missing or garbled file releases nothing. A remote task's file
+rides on the remote status poll (every `remote_poll_s`, default 30 s), and labd keeps the union of
+every set it has read in the task's `live` state, so a failed or garbled read keeps the last known
+set. `lab status` notes the freed threads. A single instance larger than every
 group still never fits. Other tasks float, and
 their threads count against every group in proportion. Memory is checked against
 `max_mem_gb`, and on the local host against live MemAvailable minus `reserve_mem_gb`.

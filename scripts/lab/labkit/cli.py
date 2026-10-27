@@ -16,7 +16,7 @@ from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
-from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, read_released
+from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, read_released, released_indices
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -103,6 +103,12 @@ def running_task(store, row, local):
         job = store.one("SELECT out FROM jobs WHERE id=?", row["job"])
         if job and job["out"]:
             task.released = read_released(Path(job["out"], ".lab", row["name"], RELEASE_FILE), task.instances)
+    elif task.instances > 1:   # remote: the set labd keeps from its status polls (Daemon.note_released)
+        try:
+            live = json.loads(row["live"] or "{}")
+        except (ValueError, IndexError, KeyError):
+            live = {}
+        task.released = released_indices(live.get("released") if isinstance(live, dict) else None, task.instances)
     return task
 
 
