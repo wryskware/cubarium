@@ -1,0 +1,1130 @@
+minute,daylight,serial,age_h,threshold,footfall,heard_live,heard_gone,heard_by,nearest_adult_m,host_m,host_free_m,any_m,viable_left_h,org_over_min,site_x,site_y,site_z,vine
+23,1.000,0,0.38,7,4,4,0,littershredder:2 frondgrazer:1 bellwing:1,inf,0.33,0.33,0.30,4.24,1.469,202,81,94,false
+23,1.000,1,0.38,6,4,4,0,littershredder:2 frondgrazer:1 bellwing:1,inf,0.33,0.33,0.30,7.87,1.469,202,81,94,false
+23,1.000,2,0.38,8,4,4,0,littershredder:2 frondgrazer:1 bellwing:1,inf,0.33,0.33,0.30,5.27,1.469,202,81,94,false
+23,1.000,3,0.38,7,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.19,0.19,0.15,10.18,1.469,86,11,47,false
+23,1.000,4,0.38,7,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.19,0.19,0.15,8.61,1.469,86,11,47,false
+23,1.000,5,0.38,10,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.19,0.19,0.15,4.58,1.469,86,11,47,false
+23,1.000,6,0.38,9,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.21,0.21,0.21,3.36,1.469,87,11,51,false
+23,1.000,7,0.38,3,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.21,0.21,0.21,7.81,1.469,87,11,51,false
+23,1.000,8,0.38,8,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 bellwing:2,inf,0.21,0.21,0.21,7.62,1.469,87,11,51,false
+23,1.000,9,0.38,3,12,12,0,littershredder:6 frondgrazer:2 capgnawer:2 bellwing:2,inf,0.11,0.11,0.11,3.35,1.469,92,11,46,false
+23,1.000,10,0.38,10,12,12,0,littershredder:6 frondgrazer:2 capgnawer:2 bellwing:2,inf,0.11,0.11,0.11,4.64,1.469,92,11,46,false
+23,1.000,11,0.38,2,12,12,0,littershredder:6 frondgrazer:2 capgnawer:2 bellwing:2,inf,0.11,0.11,0.11,11.91,1.469,92,11,46,false
+23,1.000,12,0.38,5,12,12,0,littershredder:9 frondgrazer:3,inf,0.13,0.13,0.13,6.52,1.469,97,11,1,false
+23,1.000,13,0.38,4,12,12,0,littershredder:9 frondgrazer:3,inf,0.13,0.13,0.13,8.06,1.469,97,11,1,false
+23,1.000,14,0.38,10,12,12,0,littershredder:9 frondgrazer:3,inf,0.13,0.13,0.13,10.85,1.469,97,11,1,false
+23,1.000,15,0.38,3,11,11,0,frondgrazer:2 capgnawer:3 bellwing:1 seedporter:5,inf,2.11,2.11,2.11,6.63,1.469,433,20,47,false
+23,1.000,16,0.38,10,11,11,0,frondgrazer:2 capgnawer:3 bellwing:1 seedporter:5,inf,2.11,2.11,2.11,3.60,1.469,433,20,47,false
+23,1.000,17,0.38,5,11,11,0,frondgrazer:2 capgnawer:3 bellwing:1 seedporter:5,inf,2.11,2.11,2.11,3.32,1.469,433,20,47,false
+23,1.000,18,0.38,6,12,12,0,littershredder:5 frondgrazer:4 capgnawer:2 bellwing:1,inf,1.85,1.85,1.85,10.91,1.469,183,14,27,false
+23,1.000,19,0.38,5,12,12,0,littershredder:5 frondgrazer:4 capgnawer:2 bellwing:1,inf,1.85,1.85,1.85,7.15,1.469,183,14,27,false
+23,1.000,20,0.38,10,12,12,0,littershredder:5 frondgrazer:4 capgnawer:2 bellwing:1,inf,1.85,1.85,1.85,11.58,1.469,183,14,27,false
+43,1.000,0,0.72,7,6,6,0,littershredder:2 frondgrazer:1 capgnawer:2 bellwing:1,inf,0.58,0.58,0.30,3.91,1.455,202,81,94,false
+43,1.000,1,0.72,6,6,6,0,littershredder:2 frondgrazer:1 capgnawer:2 bellwing:1,inf,0.58,0.58,0.30,7.54,1.455,202,81,94,false
+43,1.000,2,0.72,8,6,6,0,littershredder:2 frondgrazer:1 capgnawer:2 bellwing:1,inf,0.58,0.58,0.30,4.93,1.455,202,81,94,false
+43,1.000,3,0.72,7,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.34,0.34,0.31,9.84,1.455,86,11,47,false
+43,1.000,4,0.72,7,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.34,0.34,0.31,8.27,1.455,86,11,47,false
+43,1.000,5,0.72,10,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.34,0.34,0.31,4.25,1.455,86,11,47,false
+43,1.000,6,0.72,9,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.22,0.22,0.22,3.03,1.455,87,11,51,false
+43,1.000,7,0.72,3,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.22,0.22,0.22,7.47,1.455,87,11,51,false
+43,1.000,8,0.72,8,12,12,0,littershredder:7 capgnawer:4 seedporter:1,inf,0.22,0.22,0.22,7.28,1.455,87,11,51,false
+43,1.000,9,0.72,3,12,12,0,littershredder:4 frondgrazer:1 capgnawer:4 bellwing:2 seedporter:1,inf,0.11,0.11,0.11,3.02,1.455,92,11,46,false
+43,1.000,10,0.72,10,12,12,0,littershredder:4 frondgrazer:1 capgnawer:4 bellwing:2 seedporter:1,inf,0.11,0.11,0.11,4.31,1.455,92,11,46,false
+43,1.000,11,0.72,2,12,12,0,littershredder:4 frondgrazer:1 capgnawer:4 bellwing:2 seedporter:1,inf,0.11,0.11,0.11,11.57,1.455,92,11,46,false
+43,1.000,12,0.72,5,12,12,0,littershredder:5 frondgrazer:4 capgnawer:1 seedporter:2,inf,0.29,0.29,0.29,6.18,1.455,97,11,1,false
+43,1.000,13,0.72,4,12,12,0,littershredder:5 frondgrazer:4 capgnawer:1 seedporter:2,inf,0.29,0.29,0.29,7.73,1.455,97,11,1,false
+43,1.000,14,0.72,10,12,12,0,littershredder:5 frondgrazer:4 capgnawer:1 seedporter:2,inf,0.29,0.29,0.29,10.51,1.455,97,11,1,false
+43,1.000,15,0.72,3,12,12,0,frondgrazer:2 capgnawer:5 bellwing:1 seedporter:4,inf,3.89,3.89,3.89,6.29,1.455,433,20,47,false
+43,1.000,16,0.72,10,12,12,0,frondgrazer:2 capgnawer:5 bellwing:1 seedporter:4,inf,3.89,3.89,3.89,3.27,1.455,433,20,47,false
+43,1.000,17,0.72,5,12,12,0,frondgrazer:2 capgnawer:5 bellwing:1 seedporter:4,inf,3.89,3.89,3.89,2.99,1.455,433,20,47,false
+43,1.000,18,0.72,6,12,12,0,frondgrazer:2 capgnawer:4 bellwing:6,inf,2.93,2.93,0.87,10.58,1.455,183,14,27,false
+43,1.000,19,0.72,5,12,12,0,frondgrazer:2 capgnawer:4 bellwing:6,inf,2.93,2.93,0.87,6.81,1.455,183,14,27,false
+43,1.000,20,0.72,10,12,12,0,frondgrazer:2 capgnawer:4 bellwing:6,inf,2.93,2.93,0.87,11.25,1.455,183,14,27,false
+63,0.000,0,1.05,7,12,12,0,littershredder:2 frondgrazer:1 capgnawer:8 bellwing:1,inf,3.14,3.14,0.30,3.58,1.440,202,81,94,false
+63,0.000,1,1.05,6,12,12,0,littershredder:2 frondgrazer:1 capgnawer:8 bellwing:1,inf,3.14,3.14,0.30,7.21,1.440,202,81,94,false
+63,0.000,2,1.05,8,12,12,0,littershredder:2 frondgrazer:1 capgnawer:8 bellwing:1,inf,3.14,3.14,0.30,4.60,1.440,202,81,94,false
+63,0.000,3,1.05,7,12,12,0,littershredder:6 capgnawer:4 bellwing:1 seedporter:1,inf,0.80,1.11,0.31,9.51,1.440,86,11,47,false
+63,0.000,4,1.05,7,12,12,0,littershredder:6 capgnawer:4 bellwing:1 seedporter:1,inf,0.80,1.11,0.31,7.94,1.440,86,11,47,false
+63,0.000,5,1.05,10,12,12,0,littershredder:6 capgnawer:4 bellwing:1 seedporter:1,inf,0.80,1.11,0.31,3.92,1.440,86,11,47,false
+63,0.000,6,1.05,9,12,12,0,littershredder:6 capgnawer:3 bellwing:2 seedporter:1,inf,0.74,1.06,0.64,2.69,1.440,87,11,51,false
+63,0.000,7,1.05,3,12,12,0,littershredder:6 capgnawer:3 bellwing:2 seedporter:1,inf,0.74,1.06,0.64,7.14,1.440,87,11,51,false
+63,0.000,8,1.05,8,12,12,0,littershredder:6 capgnawer:3 bellwing:2 seedporter:1,inf,0.74,1.06,0.64,6.95,1.440,87,11,51,false
+63,0.000,12,1.05,5,12,11,1,littershredder:3 frondgrazer:2 ripple-snail:4 seedporter:2,inf,0.70,0.70,0.31,5.85,1.440,97,11,1,false
+63,0.000,13,1.05,4,12,11,1,littershredder:3 frondgrazer:2 ripple-snail:4 seedporter:2,inf,0.70,0.70,0.31,7.39,1.440,97,11,1,false
+63,0.000,15,1.05,3,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.05,4.05,4.05,5.96,1.440,433,20,47,false
+63,0.000,16,1.05,10,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.05,4.05,4.05,2.94,1.440,433,20,47,false
+63,0.000,17,1.05,5,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.05,4.05,4.05,2.65,1.440,433,20,47,false
+63,0.000,18,1.05,6,12,12,0,frondgrazer:1 capgnawer:5 bellwing:6,inf,2.65,2.65,0.57,10.25,1.440,183,14,27,false
+63,0.000,19,1.05,5,12,12,0,frondgrazer:1 capgnawer:5 bellwing:6,inf,2.65,2.65,0.57,6.48,1.440,183,14,27,false
+63,0.000,20,1.05,10,12,12,0,frondgrazer:1 capgnawer:5 bellwing:6,inf,2.65,2.65,0.57,10.92,1.440,183,14,27,false
+83,0.000,0,1.38,7,12,12,0,littershredder:1 frondgrazer:1 capgnawer:9 bellwing:1,inf,2.89,2.89,0.30,3.24,1.426,202,81,94,false
+83,0.000,1,1.38,6,12,12,0,littershredder:1 frondgrazer:1 capgnawer:9 bellwing:1,inf,2.89,2.89,0.30,6.87,1.426,202,81,94,false
+83,0.000,2,1.38,8,12,12,0,littershredder:1 frondgrazer:1 capgnawer:9 bellwing:1,inf,2.89,2.89,0.30,4.27,1.426,202,81,94,false
+83,0.000,3,1.38,7,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.83,1.11,0.14,9.18,1.426,86,11,47,false
+83,0.000,4,1.38,7,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.83,1.11,0.14,7.61,1.426,86,11,47,false
+83,0.000,5,1.38,10,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.83,1.11,0.14,3.58,1.426,86,11,47,false
+83,0.000,6,1.38,9,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.89,1.06,0.59,2.36,1.426,87,11,51,false
+83,0.000,7,1.38,3,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.89,1.06,0.59,6.81,1.426,87,11,51,false
+83,0.000,8,1.38,8,12,12,0,littershredder:5 frondgrazer:2 capgnawer:3 ripple-snail:1 bellwing:1,inf,0.89,1.06,0.59,6.62,1.426,87,11,51,false
+83,0.000,12,1.38,5,12,12,0,ripple-snail:12,inf,0.45,0.45,0.18,5.52,1.426,97,11,1,false
+83,0.000,13,1.38,4,12,12,0,ripple-snail:12,inf,0.45,0.45,0.18,7.06,1.426,97,11,1,false
+83,0.000,15,1.38,3,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.18,4.18,4.17,5.63,1.426,433,20,47,false
+83,0.000,16,1.38,10,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.18,4.18,4.17,2.60,1.426,433,20,47,false
+83,0.000,17,1.38,5,12,12,0,frondgrazer:2 capgnawer:8 seedporter:2,inf,4.18,4.18,4.17,2.32,1.426,433,20,47,false
+83,0.000,18,1.38,6,12,12,0,capgnawer:8 bellwing:4,inf,2.99,2.99,0.57,9.91,1.426,183,14,27,false
+83,0.000,19,1.38,5,12,12,0,capgnawer:8 bellwing:4,inf,2.99,2.99,0.57,6.15,1.426,183,14,27,false
+83,0.000,20,1.38,10,12,12,0,capgnawer:8 bellwing:4,inf,2.99,2.99,0.57,10.58,1.426,183,14,27,false
+103,1.000,0,1.72,7,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,2.91,1.412,202,81,94,false
+103,1.000,1,1.72,6,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,6.54,1.412,202,81,94,false
+103,1.000,2,1.72,8,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,3.93,1.412,202,81,94,false
+103,1.000,3,1.72,7,12,12,0,littershredder:9 ripple-snail:3,inf,0.83,0.83,0.79,8.84,1.412,86,11,47,false
+103,1.000,4,1.72,7,12,12,0,littershredder:9 ripple-snail:3,inf,0.83,0.83,0.79,7.27,1.412,86,11,47,false
+103,1.000,5,1.72,10,12,12,0,littershredder:9 ripple-snail:3,inf,0.83,0.83,0.79,3.25,1.412,86,11,47,false
+103,1.000,6,1.72,9,12,12,0,littershredder:9 ripple-snail:3,inf,0.89,0.89,0.43,2.03,1.412,87,11,51,false
+103,1.000,7,1.72,3,12,12,0,littershredder:9 ripple-snail:3,inf,0.89,0.89,0.43,6.47,1.412,87,11,51,false
+103,1.000,8,1.72,8,12,12,0,littershredder:9 ripple-snail:3,inf,0.89,0.89,0.43,6.28,1.412,87,11,51,false
+103,1.000,12,1.72,5,12,12,0,ripple-snail:12,inf,0.20,0.20,0.20,5.18,1.412,97,11,1,false
+103,1.000,13,1.72,4,12,12,0,ripple-snail:12,inf,0.20,0.20,0.20,6.73,1.412,97,11,1,false
+103,1.000,15,1.72,3,12,11,1,capgnawer:9 seedporter:2,inf,3.35,3.35,2.88,5.29,1.412,433,20,47,false
+103,1.000,16,1.72,10,12,11,1,capgnawer:9 seedporter:2,inf,3.35,3.35,2.88,2.27,1.412,433,20,47,false
+103,1.000,17,1.72,5,12,11,1,capgnawer:9 seedporter:2,inf,3.35,3.35,2.88,1.99,1.412,433,20,47,false
+103,1.000,18,1.72,6,12,12,0,frondgrazer:7 capgnawer:3 bellwing:2,inf,0.65,0.65,0.65,9.58,1.412,183,14,27,false
+103,1.000,19,1.72,5,12,12,0,frondgrazer:7 capgnawer:3 bellwing:2,inf,0.65,0.65,0.65,5.81,1.412,183,14,27,false
+103,1.000,20,1.72,10,12,12,0,frondgrazer:7 capgnawer:3 bellwing:2,inf,0.65,0.65,0.65,10.25,1.412,183,14,27,false
+123,1.000,0,2.05,7,12,12,0,frondgrazer:1 capgnawer:11,inf,2.51,2.51,0.30,2.58,1.398,202,81,94,false
+123,1.000,1,2.05,6,12,12,0,frondgrazer:1 capgnawer:11,inf,2.51,2.51,0.30,6.21,1.398,202,81,94,false
+123,1.000,2,2.05,8,12,12,0,frondgrazer:1 capgnawer:11,inf,2.51,2.51,0.30,3.60,1.398,202,81,94,false
+123,1.000,3,2.05,7,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.83,0.83,0.34,8.51,1.398,86,11,47,false
+123,1.000,4,2.05,7,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.83,0.83,0.34,6.94,1.398,86,11,47,false
+123,1.000,5,2.05,10,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.83,0.83,0.34,2.92,1.398,86,11,47,false
+123,1.000,6,2.05,9,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.89,0.89,0.52,1.69,1.398,87,11,51,false
+123,1.000,7,2.05,3,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.89,0.89,0.52,6.14,1.398,87,11,51,false
+123,1.000,8,2.05,8,12,12,0,littershredder:9 frondgrazer:1 ripple-snail:1 bellwing:1,inf,0.89,0.89,0.52,5.95,1.398,87,11,51,false
+123,1.000,12,2.05,5,12,12,0,littershredder:2 capgnawer:4 ripple-snail:6,inf,0.20,0.20,0.20,4.85,1.398,97,11,1,false
+123,1.000,13,2.05,4,12,12,0,littershredder:2 capgnawer:4 ripple-snail:6,inf,0.20,0.20,0.20,6.39,1.398,97,11,1,false
+123,1.000,15,2.05,3,12,11,1,capgnawer:5 ripple-snail:4 seedporter:2,inf,3.35,3.35,1.34,4.96,1.398,433,20,47,false
+123,1.000,16,2.05,10,12,11,1,capgnawer:5 ripple-snail:4 seedporter:2,inf,3.35,3.35,1.34,1.94,1.398,433,20,47,false
+123,1.000,17,2.05,5,12,11,1,capgnawer:5 ripple-snail:4 seedporter:2,inf,3.35,3.35,1.34,1.65,1.398,433,20,47,false
+123,1.000,18,2.05,6,12,12,0,frondgrazer:6 capgnawer:1 ripple-snail:1 bellwing:4,inf,0.96,0.96,0.80,9.25,1.398,183,14,27,false
+123,1.000,19,2.05,5,12,12,0,frondgrazer:6 capgnawer:1 ripple-snail:1 bellwing:4,inf,0.96,0.96,0.80,5.48,1.398,183,14,27,false
+123,1.000,20,2.05,10,12,12,0,frondgrazer:6 capgnawer:1 ripple-snail:1 bellwing:4,inf,0.96,0.96,0.80,9.92,1.398,183,14,27,false
+143,1.000,0,2.38,7,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,2.24,1.385,202,81,94,false
+143,1.000,1,2.38,6,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,5.87,1.385,202,81,94,false
+143,1.000,2,2.38,8,12,12,0,frondgrazer:1 capgnawer:11,inf,3.12,3.12,0.30,3.27,1.385,202,81,94,false
+143,1.000,3,2.38,7,12,12,0,littershredder:10 ripple-snail:1 seedporter:1,inf,0.83,0.83,0.33,8.18,1.385,86,11,47,false
+143,1.000,4,2.38,7,12,12,0,littershredder:10 ripple-snail:1 seedporter:1,inf,0.83,0.83,0.33,6.61,1.385,86,11,47,false
+143,1.000,5,2.38,10,12,12,0,littershredder:10 ripple-snail:1 seedporter:1,inf,0.83,0.83,0.33,2.58,1.385,86,11,47,false
+143,1.000,6,2.38,9,12,12,0,littershredder:9 capgnawer:1 ripple-snail:1 seedporter:1,inf,0.89,0.89,0.52,1.36,1.385,87,11,51,false
+143,1.000,7,2.38,3,12,12,0,littershredder:9 capgnawer:1 ripple-snail:1 seedporter:1,inf,0.89,0.89,0.52,5.81,1.385,87,11,51,false
+143,1.000,8,2.38,8,12,12,0,littershredder:9 capgnawer:1 ripple-snail:1 seedporter:1,inf,0.89,0.89,0.52,5.62,1.385,87,11,51,false
+143,1.000,12,2.38,5,12,12,0,ripple-snail:12,inf,0.20,0.20,0.20,4.52,1.385,97,11,1,false
+143,1.000,13,2.38,4,12,12,0,ripple-snail:12,inf,0.20,0.20,0.20,6.06,1.385,97,11,1,false
+143,1.000,15,2.38,3,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,inf,2.57,2.57,2.57,4.63,1.385,433,20,47,false
+143,1.000,16,2.38,10,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,inf,2.57,2.57,2.57,1.60,1.385,433,20,47,false
+143,1.000,17,2.38,5,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,inf,2.57,2.57,2.57,1.32,1.385,433,20,47,false
+143,1.000,18,2.38,6,12,12,0,frondgrazer:3 capgnawer:1 ripple-snail:2 bellwing:6,inf,0.69,0.69,0.69,8.91,1.385,183,14,27,false
+143,1.000,19,2.38,5,12,12,0,frondgrazer:3 capgnawer:1 ripple-snail:2 bellwing:6,inf,0.69,0.69,0.69,5.15,1.385,183,14,27,false
+143,1.000,20,2.38,10,12,12,0,frondgrazer:3 capgnawer:1 ripple-snail:2 bellwing:6,inf,0.69,0.69,0.69,9.58,1.385,183,14,27,false
+163,1.000,0,2.72,7,12,12,0,frondgrazer:1 capgnawer:10 ripple-snail:1,15.04,3.12,3.12,0.30,1.91,1.371,202,81,94,false
+163,1.000,1,2.72,6,12,12,0,frondgrazer:1 capgnawer:10 ripple-snail:1,15.04,3.12,3.12,0.30,5.54,1.371,202,81,94,false
+163,1.000,2,2.72,8,12,12,0,frondgrazer:1 capgnawer:10 ripple-snail:1,15.04,3.12,3.12,0.30,2.93,1.371,202,81,94,false
+163,1.000,3,2.72,7,12,12,0,littershredder:11 ripple-snail:1,7.34,0.64,0.64,0.32,7.84,1.371,86,11,47,false
+163,1.000,4,2.72,7,12,12,0,littershredder:11 ripple-snail:1,7.34,0.64,0.64,0.32,6.27,1.371,86,11,47,false
+163,1.000,5,2.72,10,12,12,0,littershredder:11 ripple-snail:1,7.34,0.64,0.64,0.32,2.25,1.371,86,11,47,false
+163,1.000,6,2.72,9,12,12,0,littershredder:11 ripple-snail:1,7.65,0.25,0.25,0.18,1.03,1.371,87,11,51,false
+163,1.000,7,2.72,3,12,12,0,littershredder:11 ripple-snail:1,7.65,0.25,0.25,0.18,5.47,1.371,87,11,51,false
+163,1.000,8,2.72,8,12,12,0,littershredder:11 ripple-snail:1,7.65,0.25,0.25,0.18,5.28,1.371,87,11,51,false
+163,1.000,12,2.72,5,12,12,0,ripple-snail:12,3.39,0.20,0.20,0.01,4.18,1.371,97,11,1,false
+163,1.000,13,2.72,4,12,12,0,ripple-snail:12,3.39,0.20,0.20,0.01,5.73,1.371,97,11,1,false
+163,1.000,15,2.72,3,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,39.01,2.57,2.57,2.57,4.29,1.371,433,20,47,false
+163,1.000,16,2.72,10,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,39.01,2.57,2.57,2.57,1.27,1.371,433,20,47,false
+163,1.000,17,2.72,5,12,12,0,capgnawer:3 ripple-snail:7 seedporter:2,39.01,2.57,2.57,2.57,0.99,1.371,433,20,47,false
+163,1.000,18,2.72,6,12,12,0,frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:6,7.98,2.52,2.52,0.64,8.58,1.371,183,14,27,false
+163,1.000,19,2.72,5,12,12,0,frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:6,7.98,2.52,2.52,0.64,4.81,1.371,183,14,27,false
+163,1.000,20,2.72,10,12,12,0,frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:6,7.98,2.52,2.52,0.64,9.25,1.371,183,14,27,false
+183,0.000,0,3.05,7,12,12,0,capgnawer:9 ripple-snail:3,12.63,2.86,2.86,0.30,1.58,1.358,202,81,94,false
+183,0.000,1,3.05,6,12,12,0,capgnawer:9 ripple-snail:3,12.63,2.86,2.86,0.30,5.21,1.358,202,81,94,false
+183,0.000,2,3.05,8,12,12,0,capgnawer:9 ripple-snail:3,12.63,2.86,2.86,0.30,2.60,1.358,202,81,94,false
+183,0.000,3,3.05,7,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.78,0.64,0.64,0.32,7.51,1.358,86,11,47,false
+183,0.000,4,3.05,7,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.78,0.64,0.64,0.32,5.94,1.358,86,11,47,false
+183,0.000,5,3.05,10,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.78,0.64,0.64,0.32,1.92,1.358,86,11,47,false
+183,0.000,6,3.05,9,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.79,0.25,0.25,0.18,0.69,1.358,87,11,51,false
+183,0.000,7,3.05,3,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.79,0.25,0.25,0.18,5.14,1.358,87,11,51,false
+183,0.000,8,3.05,8,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.79,0.25,0.25,0.18,4.95,1.358,87,11,51,false
+183,0.000,12,3.05,5,12,12,0,ripple-snail:12,3.55,0.57,0.57,0.01,3.85,1.358,97,11,1,false
+183,0.000,13,3.05,4,12,12,0,ripple-snail:12,3.55,0.57,0.57,0.01,5.39,1.358,97,11,1,false
+183,0.000,15,3.05,3,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,1.80,1.80,1.80,3.96,1.358,433,20,47,false
+183,0.000,16,3.05,10,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,1.80,1.80,1.80,0.94,1.358,433,20,47,false
+183,0.000,17,3.05,5,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,1.80,1.80,1.80,0.65,1.358,433,20,47,false
+183,0.000,19,3.05,5,12,12,0,ripple-snail:4 bellwing:8,7.87,1.43,1.43,0.67,4.48,1.358,183,14,27,false
+183,0.000,20,3.05,10,12,12,0,ripple-snail:4 bellwing:8,7.87,1.43,1.43,0.67,8.92,1.358,183,14,27,false
+203,0.000,0,3.38,7,12,12,0,frondgrazer:3 capgnawer:5 ripple-snail:4,12.63,0.67,0.67,0.30,1.24,1.345,202,81,94,false
+203,0.000,1,3.38,6,12,12,0,frondgrazer:3 capgnawer:5 ripple-snail:4,12.63,0.67,0.67,0.30,4.87,1.345,202,81,94,false
+203,0.000,2,3.38,8,12,12,0,frondgrazer:3 capgnawer:5 ripple-snail:4,12.63,0.67,0.67,0.30,2.27,1.345,202,81,94,false
+203,0.000,3,3.38,7,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.78,0.43,0.43,0.07,7.18,1.345,86,11,47,false
+203,0.000,4,3.38,7,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.78,0.43,0.43,0.07,5.61,1.345,86,11,47,false
+203,0.000,5,3.38,10,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.78,0.43,0.43,0.07,1.58,1.345,86,11,47,false
+203,0.000,6,3.38,9,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.79,0.11,0.11,0.04,0.36,1.345,87,11,51,false
+203,0.000,7,3.38,3,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.79,0.11,0.11,0.04,4.81,1.345,87,11,51,false
+203,0.000,8,3.38,8,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.79,0.11,0.11,0.04,4.62,1.345,87,11,51,false
+203,0.000,12,3.38,5,12,12,0,littershredder:1 ripple-snail:11,3.55,0.09,0.09,0.01,3.52,1.345,97,11,1,false
+203,0.000,13,3.38,4,12,12,0,littershredder:1 ripple-snail:11,3.55,0.09,0.09,0.01,5.06,1.345,97,11,1,false
+203,0.000,15,3.38,3,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,3.64,3.64,3.64,3.63,1.345,433,20,47,false
+203,0.000,16,3.38,10,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,3.64,3.64,3.64,0.60,1.345,433,20,47,false
+203,0.000,17,3.38,5,12,12,0,capgnawer:3 ripple-snail:6 seedporter:3,38.87,3.64,3.64,3.64,0.32,1.345,433,20,47,false
+203,0.000,19,3.38,5,12,9,3,frondgrazer:1 capgnawer:1 ripple-snail:1 bellwing:6,7.87,0.69,2.24,0.69,4.15,1.345,183,14,27,false
+203,0.000,20,3.38,10,12,9,3,frondgrazer:1 capgnawer:1 ripple-snail:1 bellwing:6,7.87,0.69,2.24,0.69,8.58,1.345,183,14,27,false
+223,1.000,0,3.72,7,12,12,0,frondgrazer:6 capgnawer:4 ripple-snail:2,8.75,1.88,1.88,0.30,0.91,1.331,202,81,94,false
+223,1.000,1,3.72,6,12,12,0,frondgrazer:6 capgnawer:4 ripple-snail:2,8.75,1.88,1.88,0.30,4.54,1.331,202,81,94,false
+223,1.000,2,3.72,8,12,12,0,frondgrazer:6 capgnawer:4 ripple-snail:2,8.75,1.88,1.88,0.30,1.93,1.331,202,81,94,false
+223,1.000,3,3.72,7,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.72,0.22,0.22,0.12,6.84,1.331,86,11,47,false
+223,1.000,4,3.72,7,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.72,0.22,0.22,0.12,5.27,1.331,86,11,47,false
+223,1.000,5,3.72,10,12,12,0,littershredder:5 frondgrazer:1 ripple-snail:6,3.72,0.22,0.22,0.12,1.25,1.331,86,11,47,false
+223,1.000,6,3.72,9,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.71,0.26,0.26,0.26,0.03,1.331,87,11,51,false
+223,1.000,7,3.72,3,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.71,0.26,0.26,0.26,4.47,1.331,87,11,51,false
+223,1.000,8,3.72,8,12,12,0,littershredder:6 frondgrazer:1 ripple-snail:5,3.71,0.26,0.26,0.26,4.28,1.331,87,11,51,false
+223,1.000,12,3.72,5,12,12,0,ripple-snail:12,2.96,0.21,0.21,0.01,3.18,1.331,97,11,1,false
+223,1.000,13,3.72,4,12,12,0,ripple-snail:12,2.96,0.21,0.21,0.01,4.73,1.331,97,11,1,false
+223,1.000,15,3.72,3,12,12,0,frondgrazer:3 ripple-snail:6 bellwing:1 seedporter:2,30.63,1.81,1.81,1.81,3.29,1.331,433,20,47,false
+223,1.000,16,3.72,10,12,12,0,frondgrazer:3 ripple-snail:6 bellwing:1 seedporter:2,30.63,1.81,1.81,1.81,0.27,1.331,433,20,47,false
+223,1.000,19,3.72,5,12,9,3,capgnawer:1 ripple-snail:1 bellwing:7,0.77,2.93,2.93,0.59,3.81,1.331,183,14,27,false
+223,1.000,20,3.72,10,12,9,3,capgnawer:1 ripple-snail:1 bellwing:7,0.77,2.93,2.93,0.59,8.25,1.331,183,14,27,false
+243,1.000,0,4.05,7,12,11,1,frondgrazer:5 capgnawer:5 ripple-snail:1,9.11,2.15,2.15,0.30,0.58,1.318,202,81,94,false
+243,1.000,1,4.05,6,12,11,1,frondgrazer:5 capgnawer:5 ripple-snail:1,9.11,2.15,2.15,0.30,4.21,1.318,202,81,94,false
+243,1.000,2,4.05,8,12,11,1,frondgrazer:5 capgnawer:5 ripple-snail:1,9.11,2.15,2.15,0.30,1.60,1.318,202,81,94,false
+243,1.000,3,4.05,7,12,12,0,littershredder:2 frondgrazer:4 ripple-snail:6,3.72,0.22,0.22,0.14,6.51,1.318,86,11,47,false
+243,1.000,4,4.05,7,12,12,0,littershredder:2 frondgrazer:4 ripple-snail:6,3.72,0.22,0.22,0.14,4.94,1.318,86,11,47,false
+243,1.000,5,4.05,10,12,12,0,littershredder:2 frondgrazer:4 ripple-snail:6,3.72,0.22,0.22,0.14,0.92,1.318,86,11,47,false
+243,1.000,7,4.05,3,12,12,0,littershredder:3 frondgrazer:4 ripple-snail:5,3.71,0.26,0.26,0.13,4.14,1.318,87,11,51,false
+243,1.000,8,4.05,8,12,12,0,littershredder:3 frondgrazer:4 ripple-snail:5,3.71,0.26,0.26,0.13,3.95,1.318,87,11,51,false
+243,1.000,12,4.05,5,12,12,0,capgnawer:1 ripple-snail:11,3.19,0.21,0.21,0.01,2.85,1.318,97,11,1,false
+243,1.000,13,4.05,4,12,12,0,capgnawer:1 ripple-snail:11,3.19,0.21,0.21,0.01,4.39,1.318,97,11,1,false
+243,1.000,15,4.05,3,12,12,0,frondgrazer:4 capgnawer:1 ripple-snail:4 bellwing:1 seedporter:2,31.52,1.97,1.97,1.97,2.96,1.318,433,20,47,false
+243,1.000,19,4.05,5,12,8,4,bellwing:7 seedporter:1,0.41,1.18,1.18,0.64,3.48,1.318,183,14,27,false
+243,1.000,20,4.05,10,12,8,4,bellwing:7 seedporter:1,0.41,1.18,1.18,0.64,7.92,1.318,183,14,27,false
+263,1.000,0,4.38,7,12,11,1,frondgrazer:4 capgnawer:5 ripple-snail:2,8.43,2.12,2.12,0.30,0.24,1.305,202,81,94,false
+263,1.000,1,4.38,6,12,11,1,frondgrazer:4 capgnawer:5 ripple-snail:2,8.43,2.12,2.12,0.30,3.87,1.305,202,81,94,false
+263,1.000,2,4.38,8,12,11,1,frondgrazer:4 capgnawer:5 ripple-snail:2,8.43,2.12,2.12,0.30,1.27,1.305,202,81,94,false
+263,1.000,3,4.38,7,12,12,0,littershredder:5 frondgrazer:2 ripple-snail:4 bellwing:1,3.79,0.22,0.22,0.16,6.18,1.305,86,11,47,false
+263,1.000,4,4.38,7,12,12,0,littershredder:5 frondgrazer:2 ripple-snail:4 bellwing:1,3.79,0.22,0.22,0.16,4.61,1.305,86,11,47,false
+263,1.000,5,4.38,10,12,12,0,littershredder:5 frondgrazer:2 ripple-snail:4 bellwing:1,3.79,0.22,0.22,0.16,0.58,1.305,86,11,47,false
+263,1.000,7,4.38,3,12,12,0,littershredder:5 frondgrazer:2 ripple-snail:4 bellwing:1,3.93,0.18,0.18,0.16,3.81,1.305,87,11,51,false
+263,1.000,8,4.38,8,12,12,0,littershredder:5 frondgrazer:2 ripple-snail:4 bellwing:1,3.93,0.18,0.18,0.16,3.62,1.305,87,11,51,false
+263,1.000,12,4.38,5,12,12,0,capgnawer:1 ripple-snail:11,3.19,0.21,0.21,0.01,2.52,1.305,97,11,1,false
+263,1.000,13,4.38,4,12,12,0,capgnawer:1 ripple-snail:11,3.19,0.21,0.21,0.01,4.06,1.305,97,11,1,false
+263,1.000,15,4.38,3,12,12,0,frondgrazer:2 capgnawer:1 ripple-snail:4 bellwing:2 seedporter:3,30.56,2.48,2.48,2.48,2.63,1.305,433,20,47,false
+263,1.000,19,4.38,5,12,9,3,bellwing:8 seedporter:1,0.80,3.30,3.30,0.73,3.15,1.305,183,14,27,false
+263,1.000,20,4.38,10,12,9,3,bellwing:8 seedporter:1,0.80,3.30,3.30,0.73,7.58,1.305,183,14,27,false
+283,1.000,1,4.72,6,12,11,1,frondgrazer:4 capgnawer:5 ripple-snail:1 bellwing:1,6.68,2.03,2.03,0.30,3.54,1.293,202,81,94,false
+283,1.000,2,4.72,8,12,11,1,frondgrazer:4 capgnawer:5 ripple-snail:1 bellwing:1,6.68,2.03,2.03,0.30,0.93,1.293,202,81,94,false
+283,1.000,3,4.72,7,12,12,0,littershredder:3 frondgrazer:2 capgnawer:1 ripple-snail:4 bellwing:2,3.17,0.22,0.22,0.09,5.84,1.293,86,11,47,false
+283,1.000,4,4.72,7,12,12,0,littershredder:3 frondgrazer:2 capgnawer:1 ripple-snail:4 bellwing:2,3.17,0.22,0.22,0.09,4.27,1.293,86,11,47,false
+283,1.000,5,4.72,10,12,12,0,littershredder:3 frondgrazer:2 capgnawer:1 ripple-snail:4 bellwing:2,3.17,0.22,0.22,0.09,0.25,1.293,86,11,47,false
+283,1.000,7,4.72,3,12,12,0,littershredder:4 frondgrazer:2 ripple-snail:4 bellwing:2,3.32,0.05,0.05,0.05,3.47,1.293,87,11,51,false
+283,1.000,8,4.72,8,12,12,0,littershredder:4 frondgrazer:2 ripple-snail:4 bellwing:2,3.32,0.05,0.05,0.05,3.28,1.293,87,11,51,false
+283,1.000,12,4.72,5,12,12,0,ripple-snail:12,3.27,0.21,0.21,0.01,2.18,1.293,97,11,1,false
+283,1.000,13,4.72,4,12,12,0,ripple-snail:12,3.27,0.21,0.21,0.01,3.73,1.293,97,11,1,false
+283,1.000,15,4.72,3,12,12,0,ripple-snail:2 bellwing:2 seedporter:8,24.79,2.42,2.42,2.07,2.29,1.293,433,20,47,false
+283,1.000,19,4.72,5,12,11,1,littershredder:1 capgnawer:2 ripple-snail:2 bellwing:6,7.17,1.17,1.17,0.69,2.81,1.293,183,14,27,false
+283,1.000,20,4.72,10,12,11,1,littershredder:1 capgnawer:2 ripple-snail:2 bellwing:6,7.17,1.17,1.17,0.69,7.25,1.293,183,14,27,false
+303,0.000,1,5.05,6,12,11,1,frondgrazer:3 capgnawer:5 ripple-snail:1 bellwing:1 seedporter:1,3.50,5.42,5.42,0.30,3.21,1.280,202,81,94,false
+303,0.000,2,5.05,8,12,11,1,frondgrazer:3 capgnawer:5 ripple-snail:1 bellwing:1 seedporter:1,3.50,5.42,5.42,0.30,0.60,1.280,202,81,94,false
+303,0.000,12,5.05,5,12,12,0,ripple-snail:12,4.61,0.16,0.55,0.01,1.85,1.280,97,11,1,false
+303,0.000,15,5.05,3,12,12,0,ripple-snail:1 bellwing:1 seedporter:10,26.57,2.05,2.05,2.05,1.96,1.280,433,20,47,false
+303,0.000,19,5.05,5,12,12,0,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:5 seedporter:4,7.36,2.24,2.24,0.69,2.48,1.280,183,14,27,false
+303,0.000,20,5.05,10,12,12,0,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:5 seedporter:4,7.36,2.24,2.24,0.69,6.92,1.280,183,14,27,false
+323,0.000,1,5.38,6,12,11,1,frondgrazer:3 capgnawer:5 ripple-snail:1 bellwing:1 seedporter:1,2.93,5.42,5.42,0.30,2.87,1.267,202,81,94,false
+323,0.000,2,5.38,8,12,11,1,frondgrazer:3 capgnawer:5 ripple-snail:1 bellwing:1 seedporter:1,2.93,5.42,5.42,0.30,0.27,1.267,202,81,94,false
+323,0.000,12,5.38,5,12,12,0,ripple-snail:12,4.71,0.08,0.08,0.01,1.52,1.267,97,11,1,false
+323,0.000,15,5.38,3,12,12,0,frondgrazer:3 ripple-snail:2 bellwing:1 seedporter:6,27.22,1.19,1.19,1.19,1.63,1.267,433,20,47,false
+323,0.000,19,5.38,5,12,12,0,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:5 seedporter:4,7.47,1.96,1.96,0.20,2.15,1.267,183,14,27,false
+323,0.000,20,5.38,10,12,12,0,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:5 seedporter:4,7.47,1.96,1.96,0.20,6.58,1.267,183,14,27,false
+343,1.000,1,5.72,6,10,8,2,frondgrazer:1 capgnawer:4 ripple-snail:1 bellwing:1 seedporter:1,2.93,4.62,4.62,0.30,2.54,1.255,202,81,94,false
+343,1.000,12,5.72,5,12,12,0,ripple-snail:12,5.13,0.07,0.07,0.01,1.18,1.255,97,11,1,false
+343,1.000,15,5.72,3,12,12,0,frondgrazer:9 ripple-snail:3,27.22,1.45,1.45,1.45,1.29,1.255,433,20,47,false
+343,1.000,19,5.72,5,12,12,0,capgnawer:1 bellwing:7 seedporter:4,7.36,0.40,0.40,0.20,1.81,1.255,183,14,27,false
+343,1.000,20,5.72,10,12,12,0,capgnawer:1 bellwing:7 seedporter:4,7.36,0.40,0.40,0.20,6.25,1.255,183,14,27,false
+343,1.000,3224,0.17,9,12,12,0,littershredder:7 frondgrazer:2 bellwing:3,0.37,0.29,0.29,0.29,13.71,1.478,123,15,29,false
+363,1.000,1,6.05,6,8,7,1,capgnawer:4 ripple-snail:1 bellwing:1 seedporter:1,11.49,5.42,5.42,0.30,2.21,1.243,202,81,94,false
+363,1.000,12,6.05,5,12,12,0,ripple-snail:12,5.92,0.08,0.08,0.01,0.85,1.243,97,11,1,false
+363,1.000,15,6.05,3,12,12,0,frondgrazer:9 ripple-snail:2 bellwing:1,37.87,1.67,1.67,0.42,0.96,1.243,433,20,47,false
+363,1.000,19,6.05,5,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.71,1.97,1.97,0.20,1.48,1.243,183,14,27,false
+363,1.000,20,6.05,10,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.71,1.97,1.97,0.20,5.92,1.243,183,14,27,false
+363,1.000,3224,0.50,9,12,10,2,littershredder:3 frondgrazer:1 bellwing:5 seedporter:1,1.14,0.29,0.29,0.22,13.37,1.464,123,15,29,false
+383,1.000,1,6.38,6,8,6,2,capgnawer:3 ripple-snail:2 seedporter:1,11.84,5.42,5.42,0.30,1.87,1.231,202,81,94,false
+383,1.000,12,6.38,5,12,12,0,littershredder:1 ripple-snail:11,5.61,0.08,0.08,0.01,0.52,1.231,97,11,1,false
+383,1.000,15,6.38,3,12,12,0,frondgrazer:7 ripple-snail:2 bellwing:1 seedporter:2,37.71,0.30,0.30,0.30,0.63,1.231,433,20,47,false
+383,1.000,19,6.38,5,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.42,1.97,1.97,0.20,1.15,1.231,183,14,27,false
+383,1.000,20,6.38,10,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.42,1.97,1.97,0.20,5.58,1.231,183,14,27,false
+383,1.000,3224,0.84,9,12,8,4,littershredder:3 frondgrazer:1 bellwing:4,0.91,0.29,0.29,0.22,13.04,1.450,123,15,29,false
+383,1.000,3729,0.22,5,4,3,1,littershredder:1 frondgrazer:1 capgnawer:1,0.75,0.73,0.73,0.42,8.45,1.476,134,17,36,false
+403,1.000,1,6.72,6,9,6,3,capgnawer:2 ripple-snail:3 seedporter:1,11.83,3.49,3.49,0.30,1.54,1.219,202,81,94,false
+403,1.000,12,6.72,5,12,12,0,ripple-snail:12,5.72,0.08,0.08,0.01,0.18,1.219,97,11,1,false
+403,1.000,15,6.72,3,12,12,0,frondgrazer:7 ripple-snail:1 bellwing:2 seedporter:2,38.03,1.41,1.41,1.41,0.29,1.219,433,20,47,false
+403,1.000,19,6.72,5,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.80,1.97,1.97,0.20,0.81,1.219,183,14,27,false
+403,1.000,20,6.72,10,12,10,2,capgnawer:1 bellwing:5 seedporter:4,6.80,1.97,1.97,0.20,5.25,1.219,183,14,27,false
+403,1.000,3224,1.17,9,12,7,5,littershredder:2 frondgrazer:1 bellwing:4,0.96,0.29,0.29,0.22,12.71,1.435,123,15,29,false
+403,1.000,3729,0.55,5,7,6,1,littershredder:1 frondgrazer:1 capgnawer:3 bellwing:1,0.68,0.73,0.73,0.42,8.12,1.462,134,17,36,false
+423,0.000,1,7.05,6,9,6,3,frondgrazer:1 capgnawer:1 ripple-snail:3 bellwing:1,11.19,0.89,0.89,0.30,1.21,1.207,202,81,94,false
+423,0.000,19,7.05,5,12,8,4,capgnawer:1 bellwing:4 seedporter:3,6.07,1.97,1.97,0.20,0.48,1.207,183,14,27,false
+423,0.000,20,7.05,10,12,8,4,capgnawer:1 bellwing:4 seedporter:3,6.07,1.97,1.97,0.20,4.92,1.207,183,14,27,false
+423,0.000,3224,1.50,9,12,7,5,littershredder:3 bellwing:4,1.66,0.29,0.29,0.22,12.37,1.421,123,15,29,false
+423,0.000,3729,0.88,5,12,10,2,littershredder:4 frondgrazer:1 capgnawer:3 bellwing:2,0.22,0.73,0.73,0.73,7.78,1.447,134,17,36,false
+423,0.000,4101,0.28,9,8,7,1,littershredder:3 capgnawer:2 bellwing:2,0.71,0.86,0.86,0.73,7.66,1.474,130,17,32,false
+443,0.000,1,7.38,6,10,6,4,frondgrazer:1 ripple-snail:4 bellwing:1,10.15,1.61,1.61,0.30,0.87,1.195,202,81,94,false
+443,0.000,19,7.38,5,12,8,4,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:2 seedporter:3,5.59,1.97,1.97,0.20,0.15,1.195,183,14,27,false
+443,0.000,20,7.38,10,12,8,4,littershredder:1 capgnawer:1 ripple-snail:1 bellwing:2 seedporter:3,5.59,1.97,1.97,0.20,4.58,1.195,183,14,27,false
+443,0.000,3224,1.84,9,12,9,3,littershredder:4 ripple-snail:1 bellwing:3 seedporter:1,2.65,0.29,0.29,0.22,12.04,1.407,123,15,29,false
+443,0.000,3729,1.22,5,12,8,4,littershredder:2 capgnawer:2 ripple-snail:1 bellwing:2 seedporter:1,1.02,0.73,0.73,0.73,7.45,1.433,134,17,36,false
+443,0.000,4101,0.61,9,12,9,3,littershredder:4 capgnawer:1 ripple-snail:1 bellwing:2 seedporter:1,1.73,0.86,0.86,0.69,7.32,1.459,130,17,32,false
+463,1.000,1,7.72,6,12,10,2,frondgrazer:1 ripple-snail:4 bellwing:5,10.15,1.64,1.64,0.30,0.54,1.183,202,81,94,false
+463,1.000,20,7.72,10,12,8,4,littershredder:2 capgnawer:1 bellwing:3 seedporter:2,5.59,1.97,1.97,0.20,4.25,1.183,183,14,27,false
+463,1.000,3224,2.17,9,12,10,2,littershredder:9 seedporter:1,2.65,0.35,0.35,0.35,11.71,1.394,123,15,29,false
+463,1.000,3729,1.55,5,12,10,2,littershredder:9 seedporter:1,1.02,0.74,0.74,0.74,7.12,1.419,134,17,36,false
+463,1.000,4101,0.94,9,12,10,2,littershredder:9 seedporter:1,1.73,0.80,0.80,0.80,6.99,1.445,130,17,32,false
+463,1.000,4651,0.03,4,12,12,0,ripple-snail:12,0.03,0.14,0.14,0.14,12.85,1.484,100,12,1,false
+463,1.000,4652,0.03,9,12,12,0,ripple-snail:12,0.03,0.14,0.14,0.14,5.97,1.484,100,12,1,false
+483,1.000,1,8.05,6,12,12,0,frondgrazer:1 ripple-snail:4 bellwing:7,10.75,1.66,1.66,0.30,0.21,1.172,202,81,94,false
+483,1.000,20,8.05,10,10,6,4,littershredder:2 bellwing:3 seedporter:1,5.37,1.97,1.97,0.20,3.92,1.172,183,14,27,false
+483,1.000,3224,2.50,9,12,10,2,littershredder:9 seedporter:1,2.28,0.35,0.35,0.35,11.37,1.380,123,15,29,false
+483,1.000,3729,1.88,5,12,10,2,littershredder:8 frondgrazer:1 seedporter:1,0.87,0.74,0.74,0.74,6.78,1.405,134,17,36,false
+483,1.000,4101,1.28,9,12,10,2,littershredder:8 frondgrazer:1 seedporter:1,1.34,0.80,0.80,0.80,6.66,1.431,130,17,32,false
+483,1.000,4651,0.37,4,12,12,0,ripple-snail:12,0.12,0.19,0.19,0.17,12.52,1.470,100,12,1,false
+483,1.000,4652,0.37,9,12,12,0,ripple-snail:12,0.12,0.19,0.19,0.17,5.64,1.470,100,12,1,false
+503,1.000,20,8.38,10,11,7,4,littershredder:2 bellwing:4 seedporter:1,4.99,1.97,1.97,0.20,3.58,1.160,183,14,27,false
+503,1.000,3224,2.84,9,12,11,1,littershredder:9 frondgrazer:1 seedporter:1,2.54,0.35,0.35,0.35,11.04,1.366,123,15,29,false
+503,1.000,3729,2.22,5,12,10,2,littershredder:8 frondgrazer:1 seedporter:1,1.35,0.74,0.74,0.74,6.45,1.392,134,17,36,false
+503,1.000,4101,1.61,9,12,9,3,littershredder:7 frondgrazer:1 seedporter:1,1.67,0.80,0.80,0.80,6.32,1.417,130,17,32,false
+503,1.000,4651,0.70,4,12,12,0,ripple-snail:12,0.12,0.19,0.19,0.17,12.19,1.455,100,12,1,false
+503,1.000,4652,0.70,9,12,12,0,ripple-snail:12,0.12,0.19,0.19,0.17,5.31,1.455,100,12,1,false
+523,1.000,20,8.72,10,11,6,5,littershredder:2 capgnawer:1 bellwing:2 seedporter:1,4.62,1.97,1.97,0.20,3.25,1.149,183,14,27,false
+523,1.000,3224,3.17,9,12,11,1,littershredder:9 frondgrazer:1 seedporter:1,2.89,0.35,0.35,0.35,10.71,1.353,123,15,29,false
+523,1.000,3729,2.55,5,12,10,2,littershredder:8 frondgrazer:1 seedporter:1,1.69,0.74,0.74,0.74,6.12,1.378,134,17,36,false
+523,1.000,4101,1.94,9,12,9,3,littershredder:7 frondgrazer:1 seedporter:1,2.03,0.80,0.80,0.80,5.99,1.403,130,17,32,false
+523,1.000,4651,1.03,4,12,12,0,ripple-snail:12,0.12,0.18,0.18,0.17,11.85,1.441,100,12,1,false
+523,1.000,4652,1.03,9,12,12,0,ripple-snail:12,0.12,0.18,0.18,0.17,4.97,1.441,100,12,1,false
+543,0.000,20,9.05,10,11,7,4,littershredder:2 capgnawer:1 bellwing:3 seedporter:1,5.62,1.97,1.97,0.20,2.92,1.137,183,14,27,false
+543,0.000,3224,3.50,9,12,10,2,littershredder:7 bellwing:2 seedporter:1,2.31,0.35,0.35,0.35,10.37,1.340,123,15,29,false
+543,0.000,3729,2.88,5,12,9,3,littershredder:6 bellwing:2 seedporter:1,2.61,0.74,0.74,0.74,5.78,1.364,134,17,36,false
+543,0.000,4101,2.28,9,12,10,2,littershredder:7 bellwing:2 seedporter:1,2.50,0.80,0.80,0.80,5.66,1.389,130,17,32,false
+543,0.000,4651,1.37,4,12,12,0,ripple-snail:12,0.72,0.27,0.27,0.27,11.52,1.427,100,12,1,false
+543,0.000,4652,1.37,9,12,12,0,ripple-snail:12,0.72,0.27,0.27,0.27,4.64,1.427,100,12,1,false
+543,0.000,5603,0.09,6,2,2,0,bellwing:2,0.05,0.84,0.84,0.84,8.82,1.482,147,15,0,false
+543,0.000,5604,0.09,3,2,2,0,bellwing:2,0.05,0.84,0.84,0.84,3.84,1.482,147,15,0,false
+563,0.000,20,9.38,10,9,7,2,littershredder:2 capgnawer:1 bellwing:4,5.02,1.97,1.97,0.20,2.58,1.126,183,14,27,false
+563,0.000,3224,3.84,9,12,10,2,littershredder:6 frondgrazer:1 bellwing:2 seedporter:1,4.93,0.35,0.35,0.35,10.04,1.327,123,15,29,false
+563,0.000,3729,3.22,5,12,10,2,littershredder:6 frondgrazer:1 bellwing:2 seedporter:1,4.80,0.74,0.74,0.38,5.45,1.351,134,17,36,false
+563,0.000,4101,2.61,9,12,10,2,littershredder:6 frondgrazer:1 bellwing:2 seedporter:1,4.64,0.80,0.80,0.78,5.32,1.376,130,17,32,false
+563,0.000,4651,1.70,4,12,12,0,ripple-snail:12,0.72,0.06,0.06,0.06,11.19,1.413,100,12,1,false
+563,0.000,4652,1.70,9,12,12,0,ripple-snail:12,0.72,0.06,0.06,0.06,4.31,1.413,100,12,1,false
+563,0.000,5603,0.42,6,12,11,1,littershredder:1 capgnawer:7 bellwing:2 seedporter:1,0.63,1.03,1.03,0.89,8.48,1.467,147,15,0,false
+563,0.000,5604,0.42,3,12,11,1,littershredder:1 capgnawer:7 bellwing:2 seedporter:1,0.63,1.03,1.03,0.89,3.51,1.467,147,15,0,false
+583,1.000,20,9.72,10,9,7,2,littershredder:1 capgnawer:1 bellwing:4 seedporter:1,4.94,0.55,0.55,0.20,2.25,1.115,183,14,27,false
+583,1.000,3224,4.17,9,8,6,2,littershredder:2 frondgrazer:1 bellwing:2 seedporter:1,4.48,0.35,0.35,0.35,9.71,1.314,123,15,29,false
+583,1.000,3729,3.55,5,9,7,2,littershredder:3 frondgrazer:1 bellwing:2 seedporter:1,4.32,0.34,0.34,0.34,5.12,1.338,134,17,36,false
+583,1.000,4101,2.94,9,9,7,2,littershredder:3 frondgrazer:1 bellwing:2 seedporter:1,4.16,0.80,0.80,0.80,4.99,1.362,130,17,32,false
+583,1.000,4651,2.03,4,12,12,0,ripple-snail:12,0.89,0.10,0.10,0.05,10.85,1.399,100,12,1,false
+583,1.000,4652,2.03,9,12,12,0,ripple-snail:12,0.89,0.10,0.10,0.05,3.97,1.399,100,12,1,false
+583,1.000,5603,0.75,6,12,12,0,capgnawer:10 bellwing:1 seedporter:1,0.76,1.11,1.11,0.89,8.15,1.453,147,15,0,false
+583,1.000,5604,0.75,3,12,12,0,capgnawer:10 bellwing:1 seedporter:1,0.76,1.11,1.11,0.89,3.17,1.453,147,15,0,false
+603,1.000,20,10.05,10,8,5,3,littershredder:1 capgnawer:1 bellwing:2 seedporter:1,6.95,1.97,1.97,0.20,1.92,1.104,183,14,27,false
+603,1.000,3224,4.50,9,12,9,3,littershredder:2 bellwing:6 seedporter:1,3.29,0.35,0.35,0.35,9.37,1.301,123,15,29,false
+603,1.000,3729,3.88,5,11,8,3,littershredder:3 bellwing:4 seedporter:1,3.98,0.34,0.34,0.34,4.78,1.325,134,17,36,false
+603,1.000,4101,3.28,9,12,10,2,littershredder:3 bellwing:6 seedporter:1,3.48,0.80,0.80,0.80,4.66,1.349,130,17,32,false
+603,1.000,4651,2.37,4,12,12,0,ripple-snail:12,4.01,0.10,0.10,0.10,10.52,1.386,100,12,1,false
+603,1.000,4652,2.37,9,12,12,0,ripple-snail:12,4.01,0.10,0.10,0.10,3.64,1.386,100,12,1,false
+603,1.000,5603,1.09,6,12,10,2,littershredder:1 capgnawer:9,1.88,1.24,1.24,1.24,7.82,1.439,147,15,0,false
+603,1.000,5604,1.09,3,12,10,2,littershredder:1 capgnawer:9,1.88,1.24,1.24,1.24,2.84,1.439,147,15,0,false
+623,1.000,20,10.38,10,11,8,3,littershredder:1 capgnawer:1 ripple-snail:2 bellwing:2 seedporter:2,6.53,1.97,1.97,0.20,1.58,1.094,183,14,27,false
+623,1.000,3224,4.84,9,12,6,6,littershredder:2 ripple-snail:2 bellwing:1 seedporter:1,2.67,0.35,0.35,0.35,9.04,1.288,123,15,29,false
+623,1.000,3729,4.22,5,11,7,4,littershredder:3 ripple-snail:1 bellwing:2 seedporter:1,3.24,0.34,0.34,0.34,4.45,1.312,134,17,36,false
+623,1.000,4101,3.61,9,12,7,5,littershredder:2 ripple-snail:2 bellwing:2 seedporter:1,2.76,0.80,0.80,0.80,4.32,1.336,130,17,32,false
+623,1.000,4651,2.70,4,12,12,0,ripple-snail:12,4.28,0.10,0.10,0.10,10.19,1.372,100,12,1,false
+623,1.000,4652,2.70,9,12,12,0,ripple-snail:12,4.28,0.10,0.10,0.10,3.31,1.372,100,12,1,false
+623,1.000,5603,1.42,6,12,9,3,littershredder:1 capgnawer:8,2.06,1.24,1.24,1.24,7.48,1.425,147,15,0,false
+623,1.000,5604,1.42,3,12,9,3,littershredder:1 capgnawer:8,2.06,1.24,1.24,1.24,2.51,1.425,147,15,0,false
+623,1.000,6809,0.08,4,3,2,1,ripple-snail:2,0.74,1.33,1.33,1.33,11.60,1.482,132,14,4,false
+623,1.000,6810,0.08,7,3,2,1,ripple-snail:2,0.74,1.33,1.33,1.33,9.92,1.482,132,14,4,false
+643,1.000,20,10.72,10,10,6,4,littershredder:1 ripple-snail:2 bellwing:1 seedporter:2,6.53,1.97,1.97,0.20,1.25,1.083,183,14,27,false
+643,1.000,3224,5.17,9,12,7,5,littershredder:2 ripple-snail:3 bellwing:1 seedporter:1,2.67,0.35,0.35,0.28,8.71,1.276,123,15,29,false
+643,1.000,3729,4.55,5,11,7,4,littershredder:3 ripple-snail:1 bellwing:2 seedporter:1,3.24,0.34,0.34,0.34,4.12,1.299,134,17,36,false
+643,1.000,4101,3.94,9,12,7,5,littershredder:2 ripple-snail:3 bellwing:2,2.76,0.80,0.80,0.80,3.99,1.322,130,17,32,false
+643,1.000,4651,3.03,4,12,12,0,ripple-snail:12,4.28,0.29,0.29,0.09,9.85,1.359,100,12,1,false
+643,1.000,4652,3.03,9,12,12,0,ripple-snail:12,4.28,0.29,0.29,0.09,2.97,1.359,100,12,1,false
+643,1.000,5603,1.75,6,12,9,3,littershredder:1 capgnawer:8,2.06,1.24,1.24,1.24,7.15,1.411,147,15,0,false
+643,1.000,5604,1.75,3,12,9,3,littershredder:1 capgnawer:8,2.06,1.24,1.24,1.24,2.17,1.411,147,15,0,false
+643,1.000,6809,0.41,4,4,3,1,ripple-snail:3,0.74,2.24,2.24,2.24,11.27,1.468,132,14,4,false
+643,1.000,6810,0.41,7,4,3,1,ripple-snail:3,0.74,2.24,2.24,2.24,9.59,1.468,132,14,4,false
+643,1.000,6941,0.33,7,4,4,0,ripple-snail:3 bellwing:1,0.05,1.50,1.50,0.40,9.72,1.471,86,10,54,false
+663,0.000,20,11.05,10,12,5,7,littershredder:1 ripple-snail:1 bellwing:1 seedporter:2,9.62,1.12,1.12,0.20,0.92,1.072,183,14,27,false
+663,0.000,3224,5.50,9,12,6,6,littershredder:2 capgnawer:1 ripple-snail:2 bellwing:1,2.94,0.35,0.35,0.28,8.37,1.263,123,15,29,false
+663,0.000,3729,4.88,5,11,7,4,littershredder:3 ripple-snail:2 bellwing:1 seedporter:1,3.75,0.34,0.34,0.34,3.78,1.286,134,17,36,false
+663,0.000,4101,4.28,9,12,5,7,littershredder:1 ripple-snail:2 bellwing:1 seedporter:1,3.46,0.80,0.80,0.80,3.66,1.310,130,17,32,false
+663,0.000,4651,3.37,4,12,11,1,ripple-snail:11,0.80,0.29,0.29,0.29,9.52,1.345,100,12,1,false
+663,0.000,4652,3.37,9,12,11,1,ripple-snail:11,0.80,0.29,0.29,0.29,2.64,1.345,100,12,1,false
+663,0.000,5603,2.09,6,12,10,2,littershredder:1 ripple-snail:8 seedporter:1,4.84,1.24,1.24,1.24,6.82,1.397,147,15,0,false
+663,0.000,5604,2.09,3,12,10,2,littershredder:1 ripple-snail:8 seedporter:1,4.84,1.24,1.24,1.24,1.84,1.397,147,15,0,false
+663,0.000,6809,0.74,4,12,10,2,ripple-snail:9 seedporter:1,2.91,0.50,0.50,0.50,10.93,1.453,132,14,4,false
+663,0.000,6810,0.74,7,12,10,2,ripple-snail:9 seedporter:1,2.91,0.50,0.50,0.50,9.25,1.453,132,14,4,false
+663,0.000,6941,0.66,7,6,5,1,littershredder:1 ripple-snail:3 bellwing:1,2.69,1.57,1.57,1.25,9.39,1.457,86,10,54,false
+683,0.000,20,11.38,10,12,10,2,frondgrazer:7 ripple-snail:2 seedporter:1,9.64,1.12,1.12,0.20,0.58,1.062,183,14,27,false
+683,0.000,3224,5.84,9,12,12,0,littershredder:4 frondgrazer:3 capgnawer:1 ripple-snail:3 seedporter:1,3.26,0.35,0.35,0.28,8.04,1.251,123,15,29,false
+683,0.000,3729,5.22,5,12,10,2,littershredder:4 frondgrazer:2 ripple-snail:3 seedporter:1,4.80,0.22,0.22,0.22,3.45,1.274,134,17,36,false
+683,0.000,4101,4.61,9,12,12,0,littershredder:4 frondgrazer:3 capgnawer:1 ripple-snail:2 seedporter:2,4.09,0.69,0.69,0.69,3.32,1.297,130,17,32,false
+683,0.000,4651,3.70,4,12,12,0,ripple-snail:12,1.23,0.29,0.29,0.29,9.19,1.332,100,12,1,false
+683,0.000,4652,3.70,9,12,12,0,ripple-snail:12,1.23,0.29,0.29,0.29,2.31,1.332,100,12,1,false
+683,0.000,5603,2.42,6,12,11,1,frondgrazer:8 capgnawer:1 ripple-snail:2,4.91,1.02,1.02,0.38,6.48,1.383,147,15,0,false
+683,0.000,5604,2.42,3,12,11,1,frondgrazer:8 capgnawer:1 ripple-snail:2,4.91,1.02,1.02,0.38,1.51,1.383,147,15,0,false
+683,0.000,6809,1.08,4,12,12,0,frondgrazer:8 ripple-snail:3 seedporter:1,2.98,1.68,1.68,1.68,10.60,1.439,132,14,4,false
+683,0.000,6810,1.08,7,12,12,0,frondgrazer:8 ripple-snail:3 seedporter:1,2.98,1.68,1.68,1.68,8.92,1.439,132,14,4,false
+683,0.000,6941,1.00,7,10,8,2,littershredder:2 frondgrazer:3 ripple-snail:2 bellwing:1,3.17,0.64,0.64,0.64,9.06,1.443,86,10,54,false
+703,1.000,20,11.72,10,12,12,0,littershredder:1 frondgrazer:9 capgnawer:1 seedporter:1,10.44,1.12,1.12,0.17,0.25,1.051,183,14,27,false
+703,1.000,3224,6.17,9,12,12,0,frondgrazer:11 ripple-snail:1,4.02,0.40,0.40,0.40,7.71,1.238,123,15,29,false
+703,1.000,3729,5.55,5,12,12,0,littershredder:1 frondgrazer:11,5.59,1.01,1.01,1.01,3.12,1.261,134,17,36,false
+703,1.000,4101,4.94,9,12,12,0,littershredder:1 frondgrazer:11,4.88,0.41,0.41,0.41,2.99,1.284,130,17,32,false
+703,1.000,4651,4.03,4,12,12,0,ripple-snail:12,0.48,0.29,0.29,0.29,8.85,1.319,100,12,1,false
+703,1.000,4652,4.03,9,12,12,0,ripple-snail:12,0.48,0.29,0.29,0.29,1.97,1.319,100,12,1,false
+703,1.000,5603,2.75,6,12,12,0,frondgrazer:12,5.55,1.24,1.24,0.38,6.15,1.370,147,15,0,false
+703,1.000,5604,2.75,3,12,12,0,frondgrazer:12,5.55,1.24,1.24,0.38,1.17,1.370,147,15,0,false
+703,1.000,6809,1.41,4,12,12,0,frondgrazer:12,3.65,0.38,0.38,0.38,10.27,1.425,132,14,4,false
+703,1.000,6810,1.41,7,12,12,0,frondgrazer:12,3.65,0.38,0.38,0.38,8.59,1.425,132,14,4,false
+703,1.000,6941,1.33,7,12,12,0,littershredder:1 frondgrazer:9 ripple-snail:2,3.17,0.26,0.26,0.26,8.72,1.428,86,10,54,false
+703,1.000,8115,0.24,5,12,12,0,ripple-snail:12,0.38,0.60,0.60,0.07,13.98,1.475,105,10,6,false
+703,1.000,8179,0.18,5,5,5,0,frondgrazer:5,0.03,1.10,1.10,1.10,5.23,1.478,98,36,77,false
+703,1.000,8240,0.13,4,12,12,0,frondgrazer:1 ripple-snail:11,0.43,0.65,0.65,0.22,3.54,1.480,106,10,5,false
+723,1.000,3224,6.50,9,12,12,0,frondgrazer:12,2.91,0.40,0.40,0.40,7.37,1.226,123,15,29,false
+723,1.000,3729,5.88,5,12,12,0,frondgrazer:12,4.38,0.88,0.88,0.88,2.78,1.249,134,17,36,false
+723,1.000,4101,5.28,9,12,12,0,frondgrazer:12,3.68,0.74,0.74,0.59,2.66,1.271,130,17,32,false
+723,1.000,4651,4.37,4,12,12,0,frondgrazer:2 ripple-snail:10,1.38,0.29,0.29,0.29,8.52,1.306,100,12,1,false
+723,1.000,4652,4.37,9,12,12,0,frondgrazer:2 ripple-snail:10,1.38,0.29,0.29,0.29,1.64,1.306,100,12,1,false
+723,1.000,5603,3.09,6,12,12,0,frondgrazer:11 seedporter:1,4.40,0.93,0.93,0.38,5.82,1.356,147,15,0,false
+723,1.000,5604,3.09,3,12,12,0,frondgrazer:11 seedporter:1,4.40,0.93,0.93,0.38,0.84,1.356,147,15,0,false
+723,1.000,6809,1.74,4,12,12,0,frondgrazer:12,2.46,1.37,1.37,1.37,9.93,1.411,132,14,4,false
+723,1.000,6810,1.74,7,12,12,0,frondgrazer:12,2.46,1.37,1.37,1.37,8.25,1.411,132,14,4,false
+723,1.000,6941,1.66,7,12,12,0,frondgrazer:10 ripple-snail:2,3.17,0.85,0.85,0.85,8.39,1.415,86,10,54,false
+723,1.000,8115,0.57,5,12,12,0,ripple-snail:12,0.66,0.60,0.60,0.60,13.65,1.461,105,10,6,false
+723,1.000,8179,0.52,5,9,9,0,frondgrazer:7 capgnawer:1 ripple-snail:1,0.03,1.36,1.36,1.36,4.90,1.463,98,36,77,false
+723,1.000,8240,0.46,4,12,12,0,ripple-snail:12,0.53,0.65,0.65,0.65,3.21,1.465,106,10,5,false
+743,1.000,3224,6.84,9,12,12,0,frondgrazer:7 ripple-snail:5,2.38,0.40,0.40,0.40,7.04,1.214,123,15,29,false
+743,1.000,3729,6.22,5,12,12,0,frondgrazer:12,3.86,1.22,1.22,1.19,2.45,1.237,134,17,36,false
+743,1.000,4101,5.61,9,12,12,0,frondgrazer:12,3.16,0.74,0.74,0.59,2.32,1.259,130,17,32,false
+743,1.000,4651,4.70,4,12,12,0,frondgrazer:4 ripple-snail:8,1.38,0.29,0.29,0.29,8.19,1.293,100,12,1,false
+743,1.000,4652,4.70,9,12,12,0,frondgrazer:4 ripple-snail:8,1.38,0.29,0.29,0.29,1.31,1.293,100,12,1,false
+743,1.000,5603,3.42,6,12,12,0,frondgrazer:11 seedporter:1,4.30,1.24,1.24,0.38,5.48,1.343,147,15,0,false
+743,1.000,5604,3.42,3,12,12,0,frondgrazer:11 seedporter:1,4.30,1.24,1.24,0.38,0.51,1.343,147,15,0,false
+743,1.000,6809,2.08,4,12,12,0,frondgrazer:12,2.37,2.37,2.37,2.30,9.60,1.397,132,14,4,false
+743,1.000,6810,2.08,7,12,12,0,frondgrazer:12,2.37,2.37,2.37,2.30,7.92,1.397,132,14,4,false
+743,1.000,6941,2.00,7,12,12,0,frondgrazer:10 ripple-snail:2,2.74,0.47,0.47,0.47,8.06,1.401,86,10,54,false
+743,1.000,8115,0.91,5,12,12,0,frondgrazer:5 ripple-snail:7,0.66,0.60,0.60,0.60,13.31,1.446,105,10,6,false
+743,1.000,8179,0.85,5,11,11,0,frondgrazer:7 capgnawer:1 ripple-snail:1 bellwing:2,0.50,1.36,1.36,1.10,4.57,1.449,98,36,77,false
+743,1.000,8240,0.80,4,12,12,0,frondgrazer:5 ripple-snail:7,0.53,0.65,0.65,0.65,2.87,1.451,106,10,5,false
+743,1.000,8845,0.31,8,4,4,0,frondgrazer:2 bellwing:2,0.50,1.36,1.36,1.10,10.51,1.472,98,36,77,false
+763,1.000,3224,7.17,9,12,12,0,littershredder:1 frondgrazer:6 ripple-snail:5,2.96,0.54,0.54,0.54,6.71,1.202,123,15,29,false
+763,1.000,3729,6.55,5,12,11,1,littershredder:1 frondgrazer:9 ripple-snail:1,4.20,0.49,0.49,0.49,2.12,1.225,134,17,36,false
+763,1.000,4101,5.94,9,12,11,1,littershredder:1 frondgrazer:10,3.54,0.29,0.29,0.29,1.99,1.247,130,17,32,false
+763,1.000,4651,5.03,4,12,11,1,frondgrazer:5 ripple-snail:6,2.42,0.29,0.29,0.29,7.85,1.281,100,12,1,false
+763,1.000,4652,5.03,9,12,11,1,frondgrazer:5 ripple-snail:6,2.42,0.29,0.29,0.29,0.97,1.281,100,12,1,false
+763,1.000,5603,3.75,6,12,11,1,frondgrazer:10 seedporter:1,3.46,1.24,1.24,0.38,5.15,1.330,147,15,0,false
+763,1.000,5604,3.75,3,12,11,1,frondgrazer:10 seedporter:1,3.46,1.24,1.24,0.38,0.17,1.330,147,15,0,false
+763,1.000,6809,2.41,4,12,11,1,frondgrazer:11,1.53,2.12,2.12,2.12,9.27,1.384,132,14,4,false
+763,1.000,6810,2.41,7,12,11,1,frondgrazer:11,1.53,2.12,2.12,2.12,7.59,1.384,132,14,4,false
+763,1.000,6941,2.33,7,12,11,1,littershredder:1 frondgrazer:9 bellwing:1,2.74,1.03,1.03,1.03,7.72,1.387,86,10,54,false
+763,1.000,8115,1.24,5,12,11,1,frondgrazer:8 ripple-snail:3,1.82,0.41,0.41,0.41,12.98,1.432,105,10,6,false
+763,1.000,8179,1.18,5,12,11,1,frondgrazer:5 capgnawer:3 ripple-snail:1 bellwing:2,0.50,1.36,1.36,1.36,4.23,1.435,98,36,77,false
+763,1.000,8240,1.13,4,12,11,1,frondgrazer:8 ripple-snail:3,1.67,0.52,0.52,0.52,2.54,1.437,106,10,5,false
+763,1.000,8845,0.65,8,7,7,0,frondgrazer:2 capgnawer:3 bellwing:2,0.50,1.36,1.36,1.36,10.18,1.458,98,36,77,false
+783,0.000,3224,7.50,9,12,12,0,frondgrazer:8 ripple-snail:4,2.96,0.54,0.54,0.54,6.37,1.191,123,15,29,false
+783,0.000,3729,6.88,5,12,12,0,littershredder:1 frondgrazer:10 ripple-snail:1,4.20,1.22,1.22,1.19,1.78,1.213,134,17,36,false
+783,0.000,4101,6.28,9,12,11,1,littershredder:1 frondgrazer:10,3.54,0.60,0.60,0.59,1.66,1.234,130,17,32,false
+783,0.000,4651,5.37,4,12,11,1,frondgrazer:7 ripple-snail:4,2.42,0.29,0.29,0.29,7.52,1.268,100,12,1,false
+783,0.000,4652,5.37,9,12,11,1,frondgrazer:7 ripple-snail:4,2.42,0.29,0.29,0.29,0.64,1.268,100,12,1,false
+783,0.000,5603,4.09,6,12,12,0,frondgrazer:11 ripple-snail:1,3.46,1.24,1.24,0.38,4.82,1.317,147,15,0,false
+783,0.000,6809,2.74,4,12,12,0,frondgrazer:11 ripple-snail:1,1.53,1.32,1.32,1.32,8.93,1.370,132,14,4,false
+783,0.000,6810,2.74,7,12,12,0,frondgrazer:11 ripple-snail:1,1.53,1.32,1.32,1.32,7.25,1.370,132,14,4,false
+783,0.000,6941,2.66,7,12,12,0,littershredder:1 frondgrazer:7 ripple-snail:3 bellwing:1,1.16,1.87,1.87,1.47,7.39,1.373,86,10,54,false
+783,0.000,8115,1.57,5,12,11,1,frondgrazer:8 ripple-snail:3,1.82,0.44,0.44,0.39,12.65,1.418,105,10,6,false
+783,0.000,8179,1.52,5,12,11,1,frondgrazer:5 capgnawer:3 ripple-snail:1 bellwing:2,3.04,1.36,1.36,0.92,3.90,1.421,98,36,77,false
+783,0.000,8240,1.46,4,12,11,1,frondgrazer:8 ripple-snail:3,1.67,0.59,0.59,0.45,2.21,1.423,106,10,5,false
+783,0.000,8845,0.98,8,7,7,0,frondgrazer:2 capgnawer:3 bellwing:2,3.04,1.36,1.36,0.92,9.85,1.443,98,36,77,false
+783,0.000,10204,0.12,7,10,10,0,frondgrazer:9 ripple-snail:1,0.03,0.45,0.45,0.45,3.91,1.480,119,13,3,false
+783,0.000,10433,0.04,6,0,0,0,,2.55,1.51,1.51,0.23,4.32,1.484,94,30,73,false
+803,0.000,3224,7.84,9,12,11,1,littershredder:4 frondgrazer:1 ripple-snail:5 bellwing:1,2.96,0.62,0.62,0.62,6.04,1.179,123,15,29,false
+803,0.000,3729,7.22,5,12,10,2,littershredder:4 frondgrazer:2 ripple-snail:2 bellwing:2,4.20,0.12,0.12,0.12,1.45,1.201,134,17,36,false
+803,0.000,4101,6.61,9,12,10,2,littershredder:4 frondgrazer:1 ripple-snail:2 bellwing:3,3.54,0.59,0.59,0.57,1.32,1.222,130,17,32,false
+803,0.000,4651,5.70,4,12,11,1,frondgrazer:6 ripple-snail:5,2.42,0.29,0.29,0.29,7.19,1.256,100,12,1,false
+803,0.000,4652,5.70,9,12,11,1,frondgrazer:6 ripple-snail:5,2.42,0.29,0.29,0.29,0.31,1.256,100,12,1,false
+803,0.000,5603,4.42,6,12,11,1,frondgrazer:3 ripple-snail:5 bellwing:3,3.46,0.65,0.65,0.38,4.48,1.304,147,15,0,false
+803,0.000,6809,3.08,4,12,11,1,frondgrazer:5 ripple-snail:3 bellwing:3,1.53,1.30,1.30,0.68,8.60,1.357,132,14,4,false
+803,0.000,6810,3.08,7,12,11,1,frondgrazer:5 ripple-snail:3 bellwing:3,1.53,1.30,1.30,0.68,6.92,1.357,132,14,4,false
+803,0.000,6941,3.00,7,12,11,1,frondgrazer:1 ripple-snail:9 bellwing:1,0.72,0.44,0.44,0.44,7.06,1.360,86,10,54,false
+803,0.000,8115,1.91,5,12,11,1,frondgrazer:5 ripple-snail:5 bellwing:1,1.82,0.60,0.60,0.60,12.31,1.404,105,10,6,false
+803,0.000,8179,1.85,5,12,11,1,frondgrazer:1 capgnawer:3 ripple-snail:6 bellwing:1,2.54,1.36,1.36,1.36,3.57,1.407,98,36,77,false
+803,0.000,8240,1.80,4,12,11,1,frondgrazer:6 ripple-snail:4 bellwing:1,1.67,0.65,0.65,0.65,1.87,1.409,106,10,5,false
+803,0.000,8845,1.31,8,12,11,1,frondgrazer:1 capgnawer:3 ripple-snail:6 bellwing:1,2.54,1.36,1.36,1.36,9.51,1.429,98,36,77,false
+803,0.000,10204,0.45,7,12,10,2,frondgrazer:6 ripple-snail:3 bellwing:1,0.03,0.45,0.45,0.45,3.58,1.466,119,13,3,false
+803,0.000,10433,0.38,6,7,6,1,ripple-snail:5 bellwing:1,1.90,1.51,1.51,1.15,3.98,1.469,94,30,73,false
+823,1.000,3224,8.17,9,12,11,1,littershredder:6 frondgrazer:1 ripple-snail:3 bellwing:1,2.96,1.00,1.00,0.35,5.71,1.167,123,15,29,false
+823,1.000,3729,7.55,5,12,11,1,littershredder:7 frondgrazer:1 ripple-snail:2 bellwing:1,4.20,1.37,1.37,0.53,1.12,1.189,134,17,36,false
+823,1.000,4101,6.94,9,12,11,1,littershredder:6 frondgrazer:1 ripple-snail:2 bellwing:2,3.54,1.44,1.44,0.74,0.99,1.210,130,17,32,false
+823,1.000,4651,6.03,4,12,12,0,frondgrazer:2 ripple-snail:10,2.42,0.29,0.29,0.29,6.85,1.243,100,12,1,false
+823,1.000,5603,4.75,6,12,11,1,ripple-snail:10 bellwing:1,3.46,1.24,1.24,0.38,4.15,1.291,147,15,0,false
+823,1.000,6809,3.41,4,12,11,1,frondgrazer:2 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.13,8.27,1.343,132,14,4,false
+823,1.000,6810,3.41,7,12,11,1,frondgrazer:2 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.13,6.59,1.343,132,14,4,false
+823,1.000,6941,3.33,7,12,12,0,ripple-snail:11 bellwing:1,0.72,0.79,0.79,0.71,6.72,1.347,86,10,54,false
+823,1.000,8115,2.24,5,12,12,0,frondgrazer:2 ripple-snail:10,1.82,0.60,0.60,0.60,11.98,1.391,105,10,6,false
+823,1.000,8179,2.18,5,12,11,1,littershredder:1 frondgrazer:1 capgnawer:2 ripple-snail:6 bellwing:1,2.54,1.36,1.36,1.36,3.23,1.393,98,36,77,false
+823,1.000,8240,2.13,4,12,12,0,frondgrazer:2 ripple-snail:10,1.67,0.54,0.54,0.54,1.54,1.395,106,10,5,false
+823,1.000,8845,1.65,8,12,11,1,littershredder:1 frondgrazer:1 capgnawer:2 ripple-snail:6 bellwing:1,2.54,1.36,1.36,1.36,9.18,1.415,98,36,77,false
+823,1.000,10204,0.79,7,12,11,1,frondgrazer:2 ripple-snail:7 bellwing:2,0.03,0.38,0.38,0.38,3.24,1.452,119,13,3,false
+823,1.000,10433,0.71,6,7,6,1,ripple-snail:5 bellwing:1,1.90,1.51,1.51,1.51,3.65,1.455,94,30,73,false
+843,1.000,3224,8.50,9,12,11,1,littershredder:4 frondgrazer:1 ripple-snail:2 bellwing:4,2.96,1.00,1.00,0.51,5.37,1.156,123,15,29,false
+843,1.000,3729,7.88,5,12,11,1,littershredder:5 frondgrazer:1 ripple-snail:2 bellwing:3,4.20,1.37,1.37,0.18,0.78,1.177,134,17,36,false
+843,1.000,4101,7.28,9,12,11,1,littershredder:4 frondgrazer:1 ripple-snail:2 bellwing:4,3.54,1.56,1.56,0.53,0.66,1.199,130,17,32,false
+843,1.000,4651,6.37,4,12,12,0,frondgrazer:2 ripple-snail:10,2.42,0.29,0.29,0.24,6.52,1.231,100,12,1,false
+843,1.000,5603,5.09,6,12,11,1,ripple-snail:10 bellwing:1,3.46,1.24,1.24,1.24,3.82,1.279,147,15,0,false
+843,1.000,6809,3.74,4,12,11,1,frondgrazer:2 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.44,7.93,1.330,132,14,4,false
+843,1.000,6810,3.74,7,12,11,1,frondgrazer:2 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.44,6.25,1.330,132,14,4,false
+843,1.000,6941,3.66,7,12,12,0,ripple-snail:12,0.67,2.28,2.28,0.84,6.39,1.333,86,10,54,false
+843,1.000,8115,2.57,5,12,12,0,frondgrazer:2 ripple-snail:10,1.82,0.26,0.26,0.26,11.65,1.377,105,10,6,false
+843,1.000,8179,2.52,5,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,2.47,1.33,1.33,1.33,2.90,1.379,98,36,77,false
+843,1.000,8240,2.46,4,12,12,0,frondgrazer:2 ripple-snail:10,1.67,0.13,0.13,0.13,1.21,1.381,106,10,5,false
+843,1.000,8845,1.98,8,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,2.47,1.33,1.33,1.33,8.85,1.401,98,36,77,false
+843,1.000,10204,1.12,7,12,11,1,frondgrazer:2 ripple-snail:7 bellwing:2,0.03,0.38,0.38,0.22,2.91,1.437,119,13,3,false
+843,1.000,10433,1.04,6,9,8,1,ripple-snail:6 bellwing:2,1.85,1.20,1.20,1.20,3.32,1.441,94,30,73,false
+863,1.000,3224,8.84,9,12,11,1,littershredder:2 frondgrazer:1 ripple-snail:3 bellwing:5,2.96,0.61,0.61,0.45,5.04,1.145,123,15,29,false
+863,1.000,3729,8.22,5,12,10,2,littershredder:5 frondgrazer:1 ripple-snail:1 bellwing:3,4.20,1.31,1.31,1.31,0.45,1.166,134,17,36,false
+863,1.000,4101,7.61,9,12,11,1,littershredder:3 frondgrazer:1 ripple-snail:2 bellwing:5,3.54,0.62,0.62,0.62,0.32,1.187,130,17,32,false
+863,1.000,4651,6.70,4,12,12,0,frondgrazer:2 ripple-snail:10,2.42,0.02,0.02,0.02,6.19,1.219,100,12,1,false
+863,1.000,5603,5.42,6,12,12,0,frondgrazer:1 ripple-snail:10 bellwing:1,3.46,1.24,1.24,1.24,3.48,1.266,147,15,0,false
+863,1.000,6809,4.08,4,12,11,1,frondgrazer:3 ripple-snail:5 bellwing:3,1.53,1.32,1.32,0.47,7.60,1.317,132,14,4,false
+863,1.000,6810,4.08,7,12,11,1,frondgrazer:3 ripple-snail:5 bellwing:3,1.53,1.32,1.32,0.47,5.92,1.317,132,14,4,false
+863,1.000,6941,4.00,7,12,11,1,ripple-snail:10 bellwing:1,0.61,2.28,2.28,0.39,6.06,1.320,86,10,54,false
+863,1.000,8115,2.91,5,12,12,0,frondgrazer:2 ripple-snail:10,1.82,0.60,0.60,0.59,11.31,1.364,105,10,6,false
+863,1.000,8179,2.85,5,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.20,1.36,1.36,1.36,2.57,1.366,98,36,77,false
+863,1.000,8240,2.80,4,12,12,0,frondgrazer:2 ripple-snail:10,1.67,0.65,0.65,0.65,0.87,1.368,106,10,5,false
+863,1.000,8845,2.31,8,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.20,1.36,1.36,1.36,8.51,1.388,98,36,77,false
+863,1.000,10204,1.45,7,12,11,1,frondgrazer:3 ripple-snail:6 bellwing:2,0.03,0.45,0.45,0.07,2.58,1.423,119,13,3,false
+863,1.000,10433,1.38,6,10,9,1,ripple-snail:7 bellwing:2,2.61,1.51,1.51,1.17,2.98,1.427,94,30,73,false
+863,1.000,11972,0.33,4,10,10,0,littershredder:1 frondgrazer:3 ripple-snail:4 bellwing:2,0.06,0.68,0.68,0.46,7.00,1.471,120,13,6,false
+863,1.000,11973,0.33,2,10,10,0,littershredder:1 frondgrazer:3 ripple-snail:4 bellwing:2,0.06,0.68,0.68,0.46,9.51,1.471,120,13,6,false
+863,1.000,12176,0.23,10,6,6,0,frondgrazer:2 ripple-snail:3 bellwing:1,0.06,1.32,1.32,1.32,7.85,1.476,49,13,60,false
+863,1.000,12244,0.18,4,7,7,0,frondgrazer:2 ripple-snail:3 bellwing:2,0.03,0.45,0.45,0.07,9.13,1.478,119,13,3,false
+863,1.000,12245,0.18,6,7,7,0,frondgrazer:2 ripple-snail:3 bellwing:2,0.03,0.45,0.45,0.07,4.64,1.478,119,13,3,false
+883,1.000,3224,9.17,9,12,11,1,littershredder:2 frondgrazer:1 ripple-snail:3 bellwing:5,2.96,0.61,0.61,0.61,4.71,1.133,123,15,29,false
+883,1.000,3729,8.55,5,12,10,2,littershredder:5 frondgrazer:1 bellwing:4,4.20,1.31,1.31,1.31,0.12,1.154,134,17,36,false
+883,1.000,4651,7.03,4,12,12,0,frondgrazer:2 ripple-snail:10,2.42,0.45,0.45,0.45,5.85,1.207,100,12,1,false
+883,1.000,5603,5.75,6,12,12,0,frondgrazer:1 ripple-snail:9 bellwing:2,3.46,1.24,1.24,1.24,3.15,1.254,147,15,0,false
+883,1.000,6809,4.41,4,12,12,0,frondgrazer:3 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.45,7.27,1.304,132,14,4,false
+883,1.000,6810,4.41,7,12,12,0,frondgrazer:3 ripple-snail:6 bellwing:3,1.53,1.32,1.32,0.45,5.59,1.304,132,14,4,false
+883,1.000,6941,4.33,7,12,8,4,ripple-snail:7 bellwing:1,0.71,2.28,2.28,0.39,5.72,1.307,86,10,54,false
+883,1.000,8115,3.24,5,12,12,0,frondgrazer:2 ripple-snail:10,1.82,1.27,1.27,0.35,10.98,1.350,105,10,6,false
+883,1.000,8179,3.18,5,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.90,1.36,1.36,1.36,2.23,1.352,98,36,77,false
+883,1.000,8240,3.13,4,12,12,0,frondgrazer:2 ripple-snail:10,1.67,1.32,1.32,0.28,0.54,1.355,106,10,5,false
+883,1.000,8845,2.65,8,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.90,1.36,1.36,1.36,8.18,1.374,98,36,77,false
+883,1.000,10204,1.79,7,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.03,0.07,0.07,0.07,2.24,1.409,119,13,3,false
+883,1.000,10433,1.71,6,12,10,2,ripple-snail:7 bellwing:3,3.26,1.51,1.51,1.23,2.65,1.413,94,30,73,false
+883,1.000,11972,0.67,4,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.06,0.37,0.37,0.15,6.67,1.457,120,13,6,false
+883,1.000,11973,0.67,2,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.06,0.37,0.37,0.15,9.18,1.457,120,13,6,false
+883,1.000,12176,0.56,10,7,7,0,frondgrazer:2 ripple-snail:3 bellwing:2,0.06,2.64,2.64,0.85,7.52,1.461,49,13,60,false
+883,1.000,12244,0.51,4,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.03,0.07,0.07,0.07,8.80,1.464,119,13,3,false
+883,1.000,12245,0.51,6,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.03,0.07,0.07,0.07,4.31,1.464,119,13,3,false
+903,0.000,3224,9.50,9,12,11,1,littershredder:2 frondgrazer:2 ripple-snail:2 bellwing:5,3.27,0.61,0.61,0.61,4.37,1.122,123,15,29,false
+903,0.000,4651,7.37,4,12,12,0,frondgrazer:2 ripple-snail:10,2.42,0.88,0.88,0.56,5.52,1.195,100,12,1,false
+903,0.000,5603,6.09,6,12,12,0,frondgrazer:2 ripple-snail:9 bellwing:1,3.36,1.24,1.24,1.24,2.82,1.241,147,15,0,false
+903,0.000,6809,4.74,4,12,12,0,frondgrazer:2 ripple-snail:7 bellwing:3,1.50,1.32,1.32,0.47,6.93,1.292,132,14,4,false
+903,0.000,6810,4.74,7,12,12,0,frondgrazer:2 ripple-snail:7 bellwing:3,1.50,1.32,1.32,0.47,5.25,1.292,132,14,4,false
+903,0.000,6941,4.66,7,12,6,6,ripple-snail:4 bellwing:2,1.45,2.28,2.28,1.52,5.39,1.295,86,10,54,false
+903,0.000,8115,3.57,5,12,12,0,frondgrazer:2 ripple-snail:10,1.82,1.40,1.40,0.44,10.65,1.337,105,10,6,false
+903,0.000,8179,3.52,5,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.44,1.36,1.36,1.36,1.90,1.339,98,36,77,false
+903,0.000,8240,3.46,4,12,12,0,frondgrazer:2 ripple-snail:10,1.67,1.43,1.43,0.58,0.21,1.341,106,10,5,false
+903,0.000,8845,2.98,8,12,11,1,littershredder:1 capgnawer:1 ripple-snail:7 bellwing:2,3.44,1.36,1.36,1.36,7.85,1.361,98,36,77,false
+903,0.000,10204,2.12,7,12,12,0,frondgrazer:2 ripple-snail:9 bellwing:1,0.03,0.38,0.38,0.38,1.91,1.396,119,13,3,false
+903,0.000,10433,2.04,6,12,9,3,ripple-snail:6 bellwing:3,3.00,1.51,1.51,1.23,2.32,1.399,94,30,73,false
+903,0.000,11972,1.00,4,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.37,0.68,0.68,0.68,6.33,1.443,120,13,6,false
+903,0.000,11973,1.00,2,12,12,0,frondgrazer:2 ripple-snail:8 bellwing:2,0.37,0.68,0.68,0.68,8.84,1.443,120,13,6,false
+903,0.000,12176,0.89,10,7,7,0,frondgrazer:2 ripple-snail:3 bellwing:2,0.06,2.64,2.64,1.32,7.18,1.447,49,13,60,false
+903,0.000,12244,0.84,4,12,12,0,frondgrazer:2 ripple-snail:9 bellwing:1,0.03,0.38,0.38,0.38,8.47,1.449,119,13,3,false
+903,0.000,12245,0.84,6,12,12,0,frondgrazer:2 ripple-snail:9 bellwing:1,0.03,0.38,0.38,0.38,3.97,1.449,119,13,3,false
+923,0.000,3224,9.84,9,12,10,2,littershredder:2 frondgrazer:2 ripple-snail:2 bellwing:4,1.67,0.61,0.61,0.56,4.04,1.111,123,15,29,false
+923,0.000,4651,7.70,4,12,9,3,frondgrazer:2 ripple-snail:7,2.44,0.52,0.52,0.51,5.19,1.184,100,12,1,false
+923,0.000,5603,6.42,6,12,11,1,frondgrazer:1 ripple-snail:7 bellwing:3,3.12,1.24,1.24,0.38,2.48,1.229,147,15,0,false
+923,0.000,6809,5.08,4,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,1.23,1.32,1.32,0.44,6.60,1.279,132,14,4,false
+923,0.000,6810,5.08,7,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,1.23,1.32,1.32,0.44,4.92,1.279,132,14,4,false
+923,0.000,6941,5.00,7,12,6,6,frondgrazer:1 ripple-snail:2 bellwing:3,2.41,1.03,1.03,0.50,5.06,1.282,86,10,54,false
+923,0.000,8115,3.91,5,12,9,3,frondgrazer:1 ripple-snail:7 bellwing:1,1.83,1.34,1.34,1.34,10.31,1.324,105,10,6,false
+923,0.000,8179,3.85,5,9,9,0,littershredder:1 frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:2,4.33,1.36,1.36,1.36,1.57,1.326,98,36,77,false
+923,0.000,8845,3.31,8,9,9,0,littershredder:1 frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:2,4.33,1.36,1.36,1.36,7.51,1.347,98,36,77,false
+923,0.000,10204,2.45,7,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,1.58,1.382,119,13,3,false
+923,0.000,10433,2.38,6,6,6,0,ripple-snail:3 bellwing:3,3.93,1.51,1.51,1.27,1.98,1.385,94,30,73,false
+923,0.000,11972,1.33,4,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.38,0.68,0.68,0.68,6.00,1.428,120,13,6,false
+923,0.000,11973,1.33,2,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.38,0.68,0.68,0.68,8.51,1.428,120,13,6,false
+923,0.000,12176,1.23,10,9,9,0,frondgrazer:2 ripple-snail:3 bellwing:4,0.06,2.21,2.21,1.76,6.85,1.433,49,13,60,false
+923,0.000,12244,1.18,4,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,8.13,1.435,119,13,3,false
+923,0.000,12245,1.18,6,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,3.64,1.435,119,13,3,false
+943,1.000,3224,10.17,9,12,10,2,littershredder:2 frondgrazer:2 ripple-snail:2 bellwing:4,1.67,0.58,0.58,0.56,3.71,1.101,123,15,29,false
+943,1.000,4651,8.03,4,12,9,3,frondgrazer:2 ripple-snail:7,2.44,0.56,0.56,0.46,4.85,1.172,100,12,1,false
+943,1.000,5603,6.75,6,12,11,1,frondgrazer:1 ripple-snail:7 bellwing:3,3.12,1.24,1.24,0.38,2.15,1.217,147,15,0,false
+943,1.000,6809,5.41,4,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,1.23,1.32,1.32,1.32,6.27,1.266,132,14,4,false
+943,1.000,6810,5.41,7,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,1.23,1.32,1.32,1.32,4.59,1.266,132,14,4,false
+943,1.000,6941,5.33,7,12,7,5,frondgrazer:1 ripple-snail:2 bellwing:4,2.37,1.24,1.24,0.52,4.72,1.269,86,10,54,false
+943,1.000,8115,4.24,5,12,9,3,frondgrazer:1 ripple-snail:7 bellwing:1,1.83,1.37,1.37,1.28,9.98,1.311,105,10,6,false
+943,1.000,8179,4.18,5,8,8,0,frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:2,4.30,1.36,1.36,1.36,1.23,1.313,98,36,77,false
+943,1.000,8845,3.65,8,8,8,0,frondgrazer:1 capgnawer:1 ripple-snail:4 bellwing:2,4.30,1.36,1.36,1.36,7.18,1.334,98,36,77,false
+943,1.000,10204,2.79,7,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,1.24,1.368,119,13,3,false
+943,1.000,10433,2.71,6,7,7,0,frondgrazer:1 ripple-snail:3 bellwing:3,3.89,1.51,1.51,1.12,1.65,1.372,94,30,73,false
+943,1.000,11972,1.67,4,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.38,0.68,0.68,0.68,5.67,1.414,120,13,6,false
+943,1.000,11973,1.67,2,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.38,0.68,0.68,0.68,8.18,1.414,120,13,6,false
+943,1.000,12176,1.56,10,10,10,0,frondgrazer:3 ripple-snail:3 bellwing:4,0.06,2.64,2.64,2.35,6.52,1.419,49,13,60,false
+943,1.000,12244,1.51,4,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,7.80,1.421,119,13,3,false
+943,1.000,12245,1.51,6,12,10,2,frondgrazer:2 ripple-snail:6 bellwing:2,0.05,0.45,0.45,0.45,3.31,1.421,119,13,3,false
+943,1.000,14615,0.17,4,0,0,0,,0.05,0.45,0.45,0.45,4.25,1.478,119,13,3,false
+943,1.000,14616,0.17,4,0,0,0,,0.05,0.45,0.45,0.45,7.91,1.478,119,13,3,false
+943,1.000,14617,0.17,5,0,0,0,,0.05,0.45,0.45,0.45,9.42,1.478,119,13,3,false
+963,1.000,3224,10.50,9,12,11,1,littershredder:3 frondgrazer:1 ripple-snail:2 bellwing:5,1.17,0.58,0.58,0.58,3.37,1.090,123,15,29,false
+963,1.000,4651,8.37,4,12,9,3,frondgrazer:2 ripple-snail:7,2.44,0.56,0.56,0.56,4.52,1.161,100,12,1,false
+963,1.000,5603,7.09,6,12,11,1,frondgrazer:1 ripple-snail:7 bellwing:3,3.12,1.24,1.24,0.38,1.82,1.205,147,15,0,false
+963,1.000,6809,5.74,4,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:4,1.23,1.32,1.32,1.32,5.93,1.254,132,14,4,false
+963,1.000,6810,5.74,7,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:4,1.23,1.32,1.32,1.32,4.25,1.254,132,14,4,false
+963,1.000,6941,5.66,7,12,7,5,frondgrazer:1 ripple-snail:2 bellwing:4,2.37,1.24,1.24,1.24,4.39,1.257,86,10,54,false
+963,1.000,8115,4.57,5,12,9,3,frondgrazer:1 ripple-snail:7 bellwing:1,1.83,1.37,1.37,1.11,9.65,1.298,105,10,6,false
+963,1.000,8179,4.52,5,8,8,0,frondgrazer:1 ripple-snail:3 bellwing:4,4.30,1.36,1.36,0.51,0.90,1.300,98,36,77,false
+963,1.000,8845,3.98,8,8,8,0,frondgrazer:1 ripple-snail:3 bellwing:4,4.30,1.36,1.36,0.51,6.85,1.321,98,36,77,false
+963,1.000,10204,3.12,7,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,0.05,0.45,0.45,0.45,0.91,1.355,119,13,3,false
+963,1.000,10433,3.04,6,8,8,0,frondgrazer:1 ripple-snail:3 bellwing:4,3.89,1.51,1.51,0.29,1.32,1.358,94,30,73,false
+963,1.000,11972,2.00,4,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:4,0.38,0.68,0.68,0.68,5.33,1.401,120,13,6,false
+963,1.000,11973,2.00,2,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:4,0.38,0.68,0.68,0.68,7.84,1.401,120,13,6,false
+963,1.000,12176,1.89,10,11,11,0,frondgrazer:4 ripple-snail:3 bellwing:4,0.06,2.64,2.64,1.95,6.18,1.405,49,13,60,false
+963,1.000,12244,1.84,4,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,0.05,0.45,0.45,0.45,7.47,1.407,119,13,3,false
+963,1.000,12245,1.84,6,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,0.05,0.45,0.45,0.45,2.97,1.407,119,13,3,false
+963,1.000,14615,0.50,4,1,1,0,bellwing:1,0.05,0.45,0.45,0.45,3.92,1.464,119,13,3,false
+963,1.000,14616,0.50,4,1,1,0,bellwing:1,0.05,0.45,0.45,0.45,7.58,1.464,119,13,3,false
+963,1.000,14617,0.50,5,1,1,0,bellwing:1,0.05,0.45,0.45,0.45,9.09,1.464,119,13,3,false
+983,1.000,3224,10.84,9,12,12,0,littershredder:3 frondgrazer:1 ripple-snail:2 bellwing:5 seedporter:1,2.94,0.58,0.58,0.58,3.04,1.079,123,15,29,false
+983,1.000,4651,8.70,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.79,0.56,0.56,0.56,4.19,1.149,100,12,1,false
+983,1.000,5603,7.42,6,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:3,2.04,1.24,1.24,0.38,1.48,1.194,147,15,0,false
+983,1.000,6809,6.08,4,12,9,3,frondgrazer:3 ripple-snail:2 bellwing:4,0.23,1.32,1.32,0.24,5.60,1.242,132,14,4,false
+983,1.000,6810,6.08,7,12,9,3,frondgrazer:3 ripple-snail:2 bellwing:4,0.23,1.32,1.32,0.24,3.92,1.242,132,14,4,false
+983,1.000,6941,6.00,7,12,8,4,frondgrazer:1 ripple-snail:2 bellwing:5,2.37,1.24,1.24,1.24,4.06,1.245,86,10,54,false
+983,1.000,8115,4.91,5,12,10,2,frondgrazer:3 ripple-snail:5 bellwing:1 seedporter:1,2.18,1.37,1.37,1.29,9.31,1.285,105,10,6,false
+983,1.000,8179,4.85,5,7,6,1,frondgrazer:1 ripple-snail:1 bellwing:4,4.30,1.36,1.36,1.36,0.57,1.288,98,36,77,false
+983,1.000,8845,4.31,8,7,6,1,frondgrazer:1 ripple-snail:1 bellwing:4,4.30,1.36,1.36,1.36,6.51,1.308,98,36,77,false
+983,1.000,10204,3.45,7,12,10,2,frondgrazer:3 ripple-snail:2 bellwing:4 seedporter:1,0.41,0.45,0.45,0.45,0.58,1.342,119,13,3,false
+983,1.000,10433,3.38,6,7,6,1,frondgrazer:1 ripple-snail:1 bellwing:4,3.89,1.51,1.51,0.90,0.98,1.345,94,30,73,false
+983,1.000,11972,2.33,4,12,10,2,frondgrazer:3 ripple-snail:2 bellwing:4 seedporter:1,0.46,0.68,0.68,0.68,5.00,1.387,120,13,6,false
+983,1.000,11973,2.33,2,12,10,2,frondgrazer:3 ripple-snail:2 bellwing:4 seedporter:1,0.46,0.68,0.68,0.68,7.51,1.387,120,13,6,false
+983,1.000,12176,2.23,10,9,9,0,frondgrazer:4 bellwing:5,0.06,2.64,2.64,0.88,5.85,1.391,49,13,60,false
+983,1.000,12244,2.18,4,12,10,2,frondgrazer:3 ripple-snail:2 bellwing:4 seedporter:1,0.41,0.45,0.45,0.45,7.13,1.393,119,13,3,false
+983,1.000,12245,2.18,6,12,10,2,frondgrazer:3 ripple-snail:2 bellwing:4 seedporter:1,0.41,0.45,0.45,0.45,2.64,1.393,119,13,3,false
+983,1.000,14615,0.83,4,7,6,1,frondgrazer:2 ripple-snail:1 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,3.59,1.450,119,13,3,false
+983,1.000,14616,0.83,4,7,6,1,frondgrazer:2 ripple-snail:1 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,7.24,1.450,119,13,3,false
+983,1.000,14617,0.83,5,7,6,1,frondgrazer:2 ripple-snail:1 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,8.76,1.450,119,13,3,false
+983,1.000,15130,0.30,4,2,2,0,bellwing:2,0.03,2.77,2.77,1.02,3.37,1.473,50,13,59,false
+1003,1.000,3224,11.17,9,12,11,1,littershredder:2 frondgrazer:1 ripple-snail:3 bellwing:4 seedporter:1,3.12,0.37,0.37,0.37,2.71,1.069,123,15,29,false
+1003,1.000,4651,9.03,4,12,9,3,frondgrazer:2 ripple-snail:6 seedporter:1,2.79,0.41,0.41,0.41,3.85,1.138,100,12,1,false
+1003,1.000,5603,7.75,6,12,8,4,frondgrazer:1 ripple-snail:4 bellwing:3,1.44,1.24,1.24,0.38,1.15,1.182,147,15,0,false
+1003,1.000,6809,6.41,4,12,8,4,frondgrazer:2 ripple-snail:3 bellwing:3,1.14,1.32,1.32,1.20,5.27,1.230,132,14,4,false
+1003,1.000,6810,6.41,7,12,8,4,frondgrazer:2 ripple-snail:3 bellwing:3,1.14,1.32,1.32,1.20,3.59,1.230,132,14,4,false
+1003,1.000,6941,6.33,7,12,8,4,frondgrazer:1 ripple-snail:2 bellwing:5,2.37,1.04,1.04,0.75,3.72,1.233,86,10,54,false
+1003,1.000,8115,5.24,5,12,10,2,frondgrazer:3 ripple-snail:5 bellwing:1 seedporter:1,2.18,0.77,0.77,0.20,8.98,1.273,105,10,6,false
+1003,1.000,8179,5.18,5,6,5,1,frondgrazer:1 bellwing:4,4.30,1.36,1.36,1.02,0.23,1.275,98,36,77,false
+1003,1.000,8845,4.65,8,6,5,1,frondgrazer:1 bellwing:4,4.30,1.36,1.36,1.02,6.18,1.295,98,36,77,false
+1003,1.000,10204,3.79,7,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,0.24,1.329,119,13,3,false
+1003,1.000,10433,3.71,6,5,5,0,frondgrazer:1 bellwing:4,3.89,1.51,1.51,0.75,0.65,1.332,94,30,73,false
+1003,1.000,11972,2.67,4,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:3 seedporter:1,0.46,0.68,0.68,0.68,4.67,1.373,120,13,6,false
+1003,1.000,11973,2.67,2,12,10,2,frondgrazer:2 ripple-snail:4 bellwing:3 seedporter:1,0.46,0.68,0.68,0.68,7.18,1.373,120,13,6,false
+1003,1.000,12176,2.56,10,10,10,0,frondgrazer:4 bellwing:6,0.06,2.64,2.64,2.47,5.52,1.378,49,13,60,false
+1003,1.000,12244,2.51,4,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,6.80,1.380,119,13,3,false
+1003,1.000,12245,2.51,6,12,10,2,frondgrazer:2 ripple-snail:5 bellwing:2 seedporter:1,0.41,0.45,0.45,0.45,2.31,1.380,119,13,3,false
+1003,1.000,14615,1.17,4,11,9,2,frondgrazer:2 ripple-snail:5 bellwing:1 seedporter:1,0.41,0.45,0.45,0.45,3.25,1.435,119,13,3,false
+1003,1.000,14616,1.17,4,11,9,2,frondgrazer:2 ripple-snail:5 bellwing:1 seedporter:1,0.41,0.45,0.45,0.45,6.91,1.435,119,13,3,false
+1003,1.000,14617,1.17,5,11,9,2,frondgrazer:2 ripple-snail:5 bellwing:1 seedporter:1,0.41,0.45,0.45,0.45,8.42,1.435,119,13,3,false
+1003,1.000,15130,0.64,4,3,3,0,bellwing:3,0.03,2.77,2.77,2.50,3.03,1.458,50,13,59,false
+1003,1.000,15627,0.30,7,1,1,0,bellwing:1,0.06,2.64,2.64,2.47,11.06,1.473,49,13,60,false
+1003,1.000,15628,0.30,10,1,1,0,bellwing:1,0.06,2.64,2.64,2.47,11.95,1.473,49,13,60,false
+1003,1.000,15629,0.30,8,1,1,0,bellwing:1,0.06,2.64,2.64,2.47,10.51,1.473,49,13,60,false
+1003,1.000,15976,0.04,6,2,2,0,ripple-snail:2,0.03,0.27,0.27,0.27,5.98,1.484,122,13,3,false
+1003,1.000,15977,0.04,3,2,2,0,ripple-snail:2,0.03,0.27,0.27,0.27,10.48,1.484,122,13,3,false
+1023,0.000,3224,11.50,9,12,10,2,littershredder:3 frondgrazer:1 ripple-snail:2 bellwing:3 seedporter:1,0.62,0.37,0.37,0.37,2.37,1.058,123,15,29,false
+1023,0.000,4651,9.37,4,11,8,3,frondgrazer:2 ripple-snail:5 seedporter:1,3.93,0.41,0.41,0.41,3.52,1.127,100,12,1,false
+1023,0.000,5603,8.09,6,12,7,5,frondgrazer:3 ripple-snail:3 bellwing:1,1.36,1.24,1.24,0.38,0.82,1.170,147,15,0,false
+1023,0.000,6809,6.74,4,12,8,4,frondgrazer:3 ripple-snail:3 bellwing:2,1.86,3.08,3.08,1.78,4.93,1.218,132,14,4,false
+1023,0.000,6810,6.74,7,12,8,4,frondgrazer:3 ripple-snail:3 bellwing:2,1.86,3.08,3.08,1.78,3.25,1.218,132,14,4,false
+1023,0.000,6941,6.66,7,9,7,2,frondgrazer:1 ripple-snail:2 bellwing:4,2.37,0.87,0.87,0.83,3.39,1.220,86,10,54,false
+1023,0.000,8115,5.57,5,12,10,2,frondgrazer:3 ripple-snail:5 bellwing:1 seedporter:1,3.06,0.50,0.50,0.50,8.65,1.260,105,10,6,false
+1023,0.000,8845,4.98,8,6,5,1,frondgrazer:1 bellwing:4,4.30,1.36,1.36,1.36,5.85,1.283,98,36,77,false
+1023,0.000,10433,4.04,6,6,6,0,littershredder:1 frondgrazer:1 bellwing:4,3.89,1.51,1.51,0.97,0.32,1.319,94,30,73,false
+1023,0.000,11972,3.00,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.51,2.32,2.32,1.54,4.33,1.360,120,13,6,false
+1023,0.000,11973,3.00,2,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.51,2.32,2.32,1.54,6.84,1.360,120,13,6,false
+1023,0.000,12176,2.89,10,10,10,0,frondgrazer:5 bellwing:5,0.06,2.34,2.34,1.53,5.18,1.364,49,13,60,false
+1023,0.000,12244,2.84,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.88,2.18,2.18,1.58,6.47,1.366,119,13,3,false
+1023,0.000,12245,2.84,6,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.88,2.18,2.18,1.58,1.97,1.366,119,13,3,false
+1023,0.000,14615,1.50,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.88,2.18,2.18,1.58,2.92,1.421,119,13,3,false
+1023,0.000,14616,1.50,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.88,2.18,2.18,1.58,6.58,1.421,119,13,3,false
+1023,0.000,14617,1.50,5,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,2.88,2.18,2.18,1.58,8.09,1.421,119,13,3,false
+1023,0.000,15130,0.97,4,4,4,0,frondgrazer:1 bellwing:3,0.03,2.51,2.51,1.56,2.70,1.444,50,13,59,false
+1023,0.000,15627,0.63,7,2,2,0,frondgrazer:1 bellwing:1,0.06,2.34,2.34,1.53,10.72,1.458,49,13,60,false
+1023,0.000,15628,0.63,10,2,2,0,frondgrazer:1 bellwing:1,0.06,2.34,2.34,1.53,11.61,1.458,49,13,60,false
+1023,0.000,15629,0.63,8,2,2,0,frondgrazer:1 bellwing:1,0.06,2.34,2.34,1.53,10.17,1.458,49,13,60,false
+1023,0.000,15976,0.38,6,6,6,0,frondgrazer:3 ripple-snail:3,2.91,2.56,2.56,1.91,5.65,1.469,122,13,3,false
+1023,0.000,15977,0.38,3,6,6,0,frondgrazer:3 ripple-snail:3,2.91,2.56,2.56,1.91,10.15,1.469,122,13,3,false
+1023,0.000,16267,0.22,4,12,12,0,littershredder:1 frondgrazer:1 capgnawer:8 bellwing:2,0.69,1.97,1.97,0.63,5.95,1.476,140,14,9,false
+1043,0.000,3224,11.84,9,12,9,3,littershredder:2 frondgrazer:1 ripple-snail:2 bellwing:3 seedporter:1,1.72,0.58,0.58,0.58,2.04,1.048,123,15,29,false
+1043,0.000,4651,9.70,4,7,7,0,frondgrazer:1 ripple-snail:5 seedporter:1,4.36,0.86,0.86,0.48,3.19,1.116,100,12,1,false
+1043,0.000,5603,8.42,6,11,7,4,frondgrazer:3 ripple-snail:3 bellwing:1,2.67,0.63,0.63,0.38,0.48,1.159,147,15,0,false
+1043,0.000,6809,7.08,4,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,1.68,2.47,2.47,1.78,4.60,1.206,132,14,4,false
+1043,0.000,6810,7.08,7,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,1.68,2.47,2.47,1.78,2.92,1.206,132,14,4,false
+1043,0.000,6941,7.00,7,10,9,1,littershredder:2 frondgrazer:1 ripple-snail:2 bellwing:4,2.37,1.26,1.26,0.82,3.06,1.208,86,10,54,false
+1043,0.000,8115,5.91,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,3.52,1.04,1.04,1.04,8.31,1.248,105,10,6,false
+1043,0.000,8845,5.31,8,8,8,0,littershredder:2 frondgrazer:1 ripple-snail:1 bellwing:4,4.30,0.72,0.72,0.72,5.51,1.270,98,36,77,false
+1043,0.000,11972,3.33,4,12,8,4,frondgrazer:3 ripple-snail:5,1.97,1.25,1.25,1.25,4.00,1.347,120,13,6,false
+1043,0.000,11973,3.33,2,12,8,4,frondgrazer:3 ripple-snail:5,1.97,1.25,1.25,1.25,6.51,1.347,120,13,6,false
+1043,0.000,12176,3.23,10,8,8,0,frondgrazer:5 bellwing:3,0.06,2.30,2.30,0.99,4.85,1.351,49,13,60,false
+1043,0.000,12244,3.18,4,12,8,4,frondgrazer:3 ripple-snail:5,2.34,0.98,0.98,0.98,6.13,1.353,119,13,3,false
+1043,0.000,12245,3.18,6,12,8,4,frondgrazer:3 ripple-snail:5,2.34,0.98,0.98,0.98,1.64,1.353,119,13,3,false
+1043,0.000,14615,1.83,4,12,8,4,frondgrazer:3 ripple-snail:5,2.34,0.98,0.98,0.98,2.59,1.407,119,13,3,false
+1043,0.000,14616,1.83,4,12,8,4,frondgrazer:3 ripple-snail:5,2.34,0.98,0.98,0.98,6.24,1.407,119,13,3,false
+1043,0.000,14617,1.83,5,12,8,4,frondgrazer:3 ripple-snail:5,2.34,0.98,0.98,0.98,7.76,1.407,119,13,3,false
+1043,0.000,15130,1.30,4,4,4,0,frondgrazer:1 bellwing:3,0.03,2.48,2.48,1.15,2.37,1.430,50,13,59,false
+1043,0.000,15627,0.97,7,4,4,0,frondgrazer:2 bellwing:2,0.06,2.30,2.30,0.99,10.39,1.444,49,13,60,false
+1043,0.000,15628,0.97,10,4,4,0,frondgrazer:2 bellwing:2,0.06,2.30,2.30,0.99,11.28,1.444,49,13,60,false
+1043,0.000,15629,0.97,8,4,4,0,frondgrazer:2 bellwing:2,0.06,2.30,2.30,0.99,9.84,1.444,49,13,60,false
+1043,0.000,15976,0.71,6,7,6,1,frondgrazer:3 ripple-snail:3,2.12,1.35,1.35,1.35,5.31,1.455,122,13,3,false
+1043,0.000,15977,0.71,3,7,6,1,frondgrazer:3 ripple-snail:3,2.12,1.35,1.35,1.35,9.81,1.455,122,13,3,false
+1043,0.000,16267,0.55,4,12,10,2,littershredder:1 frondgrazer:2 capgnawer:5 bellwing:2,1.25,1.70,1.70,0.63,5.62,1.462,140,14,9,false
+1063,1.000,3224,12.17,9,12,9,3,littershredder:3 frondgrazer:1 ripple-snail:2 bellwing:3,2.43,1.82,1.82,0.86,1.71,1.037,123,15,29,false
+1063,1.000,4651,10.03,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,5.22,0.44,0.44,0.40,2.85,1.105,100,12,1,false
+1063,1.000,5603,8.75,6,9,5,4,frondgrazer:3 ripple-snail:1 bellwing:1,2.71,1.24,1.24,0.38,0.15,1.147,147,15,0,false
+1063,1.000,6809,7.41,4,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,2.37,1.78,1.78,1.78,4.27,1.194,132,14,4,false
+1063,1.000,6810,7.41,7,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,2.37,1.78,1.78,1.78,2.59,1.194,132,14,4,false
+1063,1.000,6941,7.33,7,10,8,2,littershredder:2 frondgrazer:1 ripple-snail:1 bellwing:4,2.37,0.99,0.99,0.75,2.72,1.197,86,10,54,false
+1063,1.000,8115,6.24,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.62,0.77,0.77,0.77,7.98,1.236,105,10,6,false
+1063,1.000,8845,5.65,8,8,7,1,littershredder:1 frondgrazer:1 ripple-snail:1 bellwing:4,4.30,1.19,1.19,1.15,5.18,1.258,98,36,77,false
+1063,1.000,11972,3.67,4,12,8,4,frondgrazer:3 ripple-snail:5,3.18,1.10,1.10,1.10,3.67,1.333,120,13,6,false
+1063,1.000,11973,3.67,2,12,8,4,frondgrazer:3 ripple-snail:5,3.18,1.10,1.10,1.10,6.18,1.333,120,13,6,false
+1063,1.000,12176,3.56,10,7,7,0,littershredder:1 frondgrazer:3 bellwing:3,0.06,2.09,2.09,2.09,4.52,1.337,49,13,60,false
+1063,1.000,12244,3.51,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.26,1.26,1.26,5.80,1.340,119,13,3,false
+1063,1.000,12245,3.51,6,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.26,1.26,1.26,1.31,1.340,119,13,3,false
+1063,1.000,14615,2.17,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.26,1.26,1.26,2.25,1.394,119,13,3,false
+1063,1.000,14616,2.17,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.26,1.26,1.26,5.91,1.394,119,13,3,false
+1063,1.000,14617,2.17,5,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.26,1.26,1.26,7.42,1.394,119,13,3,false
+1063,1.000,15130,1.64,4,6,6,0,littershredder:1 frondgrazer:2 bellwing:3,0.03,2.23,2.23,2.23,2.03,1.416,50,13,59,false
+1063,1.000,15627,1.30,7,5,5,0,littershredder:1 frondgrazer:2 bellwing:2,0.06,2.09,2.09,2.09,10.06,1.430,49,13,60,false
+1063,1.000,15628,1.30,10,5,5,0,littershredder:1 frondgrazer:2 bellwing:2,0.06,2.09,2.09,2.09,10.95,1.430,49,13,60,false
+1063,1.000,15629,1.30,8,5,5,0,littershredder:1 frondgrazer:2 bellwing:2,0.06,2.09,2.09,2.09,9.51,1.430,49,13,60,false
+1063,1.000,15976,1.04,6,7,6,1,frondgrazer:3 ripple-snail:3,3.23,1.43,1.43,1.43,4.98,1.441,122,13,3,false
+1063,1.000,15977,1.04,3,7,6,1,frondgrazer:3 ripple-snail:3,3.23,1.43,1.43,1.43,9.48,1.441,122,13,3,false
+1063,1.000,16267,0.89,4,12,8,4,littershredder:2 frondgrazer:3 capgnawer:1 bellwing:2,1.48,2.17,2.17,0.65,5.29,1.447,140,14,9,false
+1083,1.000,3224,12.50,9,12,9,3,littershredder:3 frondgrazer:1 ripple-snail:1 bellwing:4,2.43,2.12,2.12,0.86,1.37,1.027,123,15,29,false
+1083,1.000,4651,10.37,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.80,0.44,0.44,0.44,2.52,1.094,100,12,1,false
+1083,1.000,6809,7.74,4,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,2.37,3.15,3.15,1.79,3.93,1.182,132,14,4,false
+1083,1.000,6810,7.74,7,12,7,5,frondgrazer:3 ripple-snail:2 bellwing:2,2.37,3.15,3.15,1.79,2.25,1.182,132,14,4,false
+1083,1.000,6941,7.66,7,12,10,2,littershredder:4 frondgrazer:1 ripple-snail:1 bellwing:4,2.56,0.77,0.77,0.77,2.39,1.185,86,10,54,false
+1083,1.000,8115,6.57,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.22,0.12,0.12,0.12,7.65,1.224,105,10,6,false
+1083,1.000,8845,5.98,8,12,11,1,littershredder:6 frondgrazer:1 ripple-snail:1 bellwing:3,4.71,1.19,1.19,0.49,4.85,1.245,98,36,77,false
+1083,1.000,11972,4.00,4,12,8,4,frondgrazer:3 ripple-snail:5,3.18,1.94,1.94,1.94,3.33,1.320,120,13,6,false
+1083,1.000,11973,4.00,2,12,8,4,frondgrazer:3 ripple-snail:5,3.18,1.94,1.94,1.94,5.84,1.320,120,13,6,false
+1083,1.000,12176,3.89,10,8,7,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:3,0.06,1.65,1.65,1.14,4.18,1.324,49,13,60,false
+1083,1.000,12244,3.84,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.83,1.83,1.83,5.47,1.326,119,13,3,false
+1083,1.000,12245,3.84,6,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.83,1.83,1.83,0.97,1.326,119,13,3,false
+1083,1.000,14615,2.50,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.83,1.83,1.83,1.92,1.380,119,13,3,false
+1083,1.000,14616,2.50,4,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.83,1.83,1.83,5.58,1.380,119,13,3,false
+1083,1.000,14617,2.50,5,12,8,4,frondgrazer:3 ripple-snail:5,3.51,1.83,1.83,1.83,7.09,1.380,119,13,3,false
+1083,1.000,15130,1.97,4,7,6,1,littershredder:1 frondgrazer:2 bellwing:3,0.03,1.66,1.66,1.31,1.70,1.402,50,13,59,false
+1083,1.000,15627,1.63,7,7,6,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:2,0.06,1.65,1.65,1.14,9.72,1.416,49,13,60,false
+1083,1.000,15628,1.63,10,7,6,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:2,0.06,1.65,1.65,1.14,10.61,1.416,49,13,60,false
+1083,1.000,15629,1.63,8,7,6,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:2,0.06,1.65,1.65,1.14,9.17,1.416,49,13,60,false
+1083,1.000,15976,1.38,6,7,6,1,frondgrazer:3 ripple-snail:3,3.23,2.20,2.20,2.20,4.65,1.427,122,13,3,false
+1083,1.000,15977,1.38,3,7,6,1,frondgrazer:3 ripple-snail:3,3.23,2.20,2.20,2.20,9.15,1.427,122,13,3,false
+1083,1.000,16267,1.22,4,12,9,3,littershredder:3 frondgrazer:2 capgnawer:1 bellwing:3,1.48,2.17,2.17,0.63,4.95,1.433,140,14,9,false
+1103,1.000,3224,12.84,9,12,9,3,littershredder:3 frondgrazer:1 bellwing:4 seedporter:1,2.43,2.12,2.12,0.86,1.04,1.017,123,15,29,false
+1103,1.000,4651,10.70,4,7,7,0,frondgrazer:2 ripple-snail:5,4.80,0.44,0.44,0.44,2.19,1.083,100,12,1,false
+1103,1.000,6809,8.08,4,12,8,4,frondgrazer:3 ripple-snail:1 bellwing:3 seedporter:1,2.37,0.81,0.81,0.81,3.60,1.171,132,14,4,false
+1103,1.000,6810,8.08,7,12,8,4,frondgrazer:3 ripple-snail:1 bellwing:3 seedporter:1,2.37,0.81,0.81,0.81,1.92,1.171,132,14,4,false
+1103,1.000,6941,8.00,7,12,9,3,littershredder:4 frondgrazer:1 ripple-snail:1 bellwing:3,2.56,0.43,0.43,0.43,2.06,1.173,86,10,54,false
+1103,1.000,8115,6.91,5,7,7,0,frondgrazer:2 ripple-snail:5,4.22,0.87,0.87,0.87,7.31,1.212,105,10,6,false
+1103,1.000,8845,6.31,8,12,9,3,littershredder:5 frondgrazer:1 bellwing:3,4.71,1.19,1.19,1.06,4.51,1.233,98,36,77,false
+1103,1.000,11972,4.33,4,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,3.18,0.88,0.88,0.88,3.00,1.307,120,13,6,false
+1103,1.000,11973,4.33,2,12,9,3,frondgrazer:3 ripple-snail:5 seedporter:1,3.18,0.88,0.88,0.88,5.51,1.307,120,13,6,false
+1103,1.000,12176,4.23,10,8,7,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:3,0.06,2.64,2.64,0.77,3.85,1.311,49,13,60,false
+1103,1.000,12244,4.18,4,11,9,2,frondgrazer:3 ripple-snail:5 seedporter:1,3.51,1.15,1.15,1.15,5.13,1.313,119,13,3,false
+1103,1.000,12245,4.18,6,11,9,2,frondgrazer:3 ripple-snail:5 seedporter:1,3.51,1.15,1.15,1.15,0.64,1.313,119,13,3,false
+1103,1.000,14615,2.83,4,11,9,2,frondgrazer:3 ripple-snail:5 seedporter:1,3.51,1.15,1.15,1.15,1.59,1.367,119,13,3,false
+1103,1.000,14616,2.83,4,11,9,2,frondgrazer:3 ripple-snail:5 seedporter:1,3.51,1.15,1.15,1.15,5.24,1.367,119,13,3,false
+1103,1.000,14617,2.83,5,11,9,2,frondgrazer:3 ripple-snail:5 seedporter:1,3.51,1.15,1.15,1.15,6.76,1.367,119,13,3,false
+1103,1.000,15130,2.30,4,7,6,1,littershredder:1 frondgrazer:2 bellwing:3,0.03,2.77,2.77,0.92,1.37,1.388,50,13,59,false
+1103,1.000,15627,1.97,7,8,7,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:3,0.06,2.64,2.64,0.77,9.39,1.402,49,13,60,false
+1103,1.000,15628,1.97,10,8,7,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:3,0.06,2.64,2.64,0.77,10.28,1.402,49,13,60,false
+1103,1.000,15629,1.97,8,8,7,1,littershredder:1 frondgrazer:2 ripple-snail:1 bellwing:3,0.06,2.64,2.64,0.77,8.84,1.402,49,13,60,false
+1103,1.000,15976,1.71,6,8,7,1,frondgrazer:3 ripple-snail:3 seedporter:1,3.23,0.86,0.86,0.86,4.31,1.413,122,13,3,false
+1103,1.000,15977,1.71,3,8,7,1,frondgrazer:3 ripple-snail:3 seedporter:1,3.23,0.86,0.86,0.86,8.81,1.413,122,13,3,false
+1103,1.000,16267,1.55,4,12,9,3,littershredder:3 frondgrazer:2 bellwing:3 seedporter:1,1.48,1.65,1.65,0.64,4.62,1.419,140,14,9,false
+1103,1.000,17975,0.21,5,3,3,0,bellwing:3,0.01,1.51,1.51,0.53,13.77,1.476,141,11,21,false
+1103,1.000,17976,0.21,7,3,3,0,bellwing:3,0.01,1.51,1.51,0.53,4.05,1.476,141,11,21,false
+1123,1.000,3224,13.17,9,12,11,1,littershredder:1 frondgrazer:1 bellwing:8 seedporter:1,3.11,2.12,2.12,0.86,0.71,1.007,123,15,29,false
+1123,1.000,4651,11.03,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.80,0.44,0.44,0.44,1.85,1.073,100,12,1,false
+1123,1.000,6809,8.41,4,12,9,3,frondgrazer:2 bellwing:5 seedporter:2,2.36,1.99,1.99,1.78,3.27,1.159,132,14,4,false
+1123,1.000,6810,8.41,7,12,9,3,frondgrazer:2 bellwing:5 seedporter:2,2.36,1.99,1.99,1.78,1.59,1.159,132,14,4,false
+1123,1.000,6941,8.33,7,12,9,3,littershredder:4 frondgrazer:1 ripple-snail:1 bellwing:3,2.56,0.74,0.74,0.59,1.72,1.162,86,10,54,false
+1123,1.000,8115,7.24,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.22,0.68,0.68,0.68,6.98,1.200,105,10,6,false
+1123,1.000,8845,6.65,8,12,10,2,littershredder:5 frondgrazer:1 bellwing:4,4.71,1.19,1.19,0.93,4.18,1.221,98,36,77,false
+1123,1.000,11972,4.67,4,11,9,2,frondgrazer:3 ripple-snail:4 seedporter:2,3.52,1.77,1.77,1.77,2.67,1.295,120,13,6,false
+1123,1.000,11973,4.67,2,11,9,2,frondgrazer:3 ripple-snail:4 seedporter:2,3.52,1.77,1.77,1.77,5.18,1.295,120,13,6,false
+1123,1.000,12176,4.56,10,8,6,2,littershredder:1 frondgrazer:2 bellwing:3,0.06,2.64,2.64,0.84,3.52,1.299,49,13,60,false
+1123,1.000,12244,4.51,4,10,9,1,frondgrazer:3 ripple-snail:4 seedporter:2,3.79,1.55,1.55,1.55,4.80,1.301,119,13,3,false
+1123,1.000,12245,4.51,6,10,9,1,frondgrazer:3 ripple-snail:4 seedporter:2,3.79,1.55,1.55,1.55,0.31,1.301,119,13,3,false
+1123,1.000,14615,3.17,4,10,9,1,frondgrazer:3 ripple-snail:4 seedporter:2,3.79,1.55,1.55,1.55,1.25,1.353,119,13,3,false
+1123,1.000,14616,3.17,4,10,9,1,frondgrazer:3 ripple-snail:4 seedporter:2,3.79,1.55,1.55,1.55,4.91,1.353,119,13,3,false
+1123,1.000,14617,3.17,5,10,9,1,frondgrazer:3 ripple-snail:4 seedporter:2,3.79,1.55,1.55,1.55,6.42,1.353,119,13,3,false
+1123,1.000,15130,2.64,4,7,6,1,littershredder:1 frondgrazer:2 bellwing:3,0.03,2.77,2.77,1.01,1.03,1.375,50,13,59,false
+1123,1.000,15627,2.30,7,8,6,2,littershredder:1 frondgrazer:2 bellwing:3,0.06,2.64,2.64,0.84,9.06,1.388,49,13,60,false
+1123,1.000,15628,2.30,10,8,6,2,littershredder:1 frondgrazer:2 bellwing:3,0.06,2.64,2.64,0.84,9.95,1.388,49,13,60,false
+1123,1.000,15629,2.30,8,8,6,2,littershredder:1 frondgrazer:2 bellwing:3,0.06,2.64,2.64,0.84,8.51,1.388,49,13,60,false
+1123,1.000,15976,2.04,6,8,7,1,frondgrazer:3 ripple-snail:2 seedporter:2,3.46,1.92,1.92,1.92,3.98,1.399,122,13,3,false
+1123,1.000,15977,2.04,3,8,7,1,frondgrazer:3 ripple-snail:2 seedporter:2,3.46,1.92,1.92,1.92,8.48,1.399,122,13,3,false
+1123,1.000,16267,1.89,4,12,11,1,littershredder:2 frondgrazer:2 bellwing:5 seedporter:2,1.21,1.17,1.17,0.63,4.29,1.405,140,14,9,false
+1123,1.000,17975,0.54,5,12,12,0,capgnawer:7 bellwing:4 seedporter:1,0.84,0.42,0.42,0.42,13.44,1.462,141,11,21,false
+1123,1.000,17976,0.54,7,12,12,0,capgnawer:7 bellwing:4 seedporter:1,0.84,0.42,0.42,0.42,3.72,1.462,141,11,21,false
+1123,1.000,18573,0.23,5,1,1,0,bellwing:1,0.03,2.77,2.77,1.01,4.42,1.475,50,13,59,false
+1123,1.000,18574,0.23,9,1,1,0,bellwing:1,0.03,2.77,2.77,1.01,5.13,1.475,50,13,59,false
+1123,1.000,18575,0.23,10,1,1,0,bellwing:1,0.03,2.77,2.77,1.01,4.79,1.475,50,13,59,false
+1143,0.000,4651,11.37,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,6.08,0.89,0.89,0.89,1.52,1.062,100,12,1,false
+1143,0.000,6809,8.74,4,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,2.36,2.32,2.32,1.78,2.93,1.148,132,14,4,false
+1143,0.000,6810,8.74,7,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,2.36,2.32,2.32,1.78,1.25,1.148,132,14,4,false
+1143,0.000,6941,8.66,7,12,10,2,littershredder:4 frondgrazer:1 ripple-snail:1 bellwing:4,0.80,0.89,0.89,0.77,1.39,1.150,86,10,54,false
+1143,0.000,8115,7.57,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,5.31,1.41,1.41,1.07,6.65,1.188,105,10,6,false
+1143,0.000,8845,6.98,8,12,10,2,littershredder:5 frondgrazer:1 bellwing:4,2.32,1.19,1.19,1.11,3.85,1.209,98,36,77,false
+1143,0.000,11972,5.00,4,11,9,2,frondgrazer:3 ripple-snail:4 seedporter:2,3.52,2.70,2.70,1.18,2.33,1.282,120,13,6,false
+1143,0.000,11973,5.00,2,11,9,2,frondgrazer:3 ripple-snail:4 seedporter:2,3.52,2.70,2.70,1.18,4.84,1.282,120,13,6,false
+1143,0.000,12176,4.89,10,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,5.49,3.91,3.91,2.11,3.18,1.286,49,13,60,false
+1143,0.000,12244,4.84,4,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.79,3.07,3.07,1.33,4.47,1.288,119,13,3,false
+1143,0.000,14615,3.50,4,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.79,3.07,3.07,1.33,0.92,1.340,119,13,3,false
+1143,0.000,14616,3.50,4,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.79,3.07,3.07,1.33,4.58,1.340,119,13,3,false
+1143,0.000,14617,3.50,5,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.79,3.07,3.07,1.33,6.09,1.340,119,13,3,false
+1143,0.000,15130,2.97,4,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,5.35,3.78,3.78,2.17,0.70,1.361,50,13,59,false
+1143,0.000,15627,2.63,7,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,5.49,3.91,3.91,2.11,8.72,1.375,49,13,60,false
+1143,0.000,15628,2.63,10,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,5.49,3.91,3.91,2.11,9.61,1.375,49,13,60,false
+1143,0.000,15629,2.63,8,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,5.49,3.91,3.91,2.11,8.17,1.375,49,13,60,false
+1143,0.000,15976,2.38,6,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.46,2.86,2.86,1.60,3.65,1.385,122,13,3,false
+1143,0.000,15977,2.38,3,9,8,1,frondgrazer:2 ripple-snail:4 seedporter:2,3.46,2.86,2.86,1.60,8.15,1.385,122,13,3,false
+1143,0.000,16267,2.22,4,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,1.21,1.66,1.66,0.63,3.95,1.391,140,14,9,false
+1143,0.000,17975,0.88,5,12,12,0,frondgrazer:2 capgnawer:2 bellwing:6 seedporter:2,0.84,0.95,0.95,0.95,13.11,1.448,141,11,21,false
+1143,0.000,17976,0.88,7,12,12,0,frondgrazer:2 capgnawer:2 bellwing:6 seedporter:2,0.84,0.95,0.95,0.95,3.38,1.448,141,11,21,false
+1143,0.000,18573,0.57,5,2,2,0,littershredder:1 bellwing:1,5.35,3.78,3.78,2.17,4.09,1.461,50,13,59,false
+1143,0.000,18574,0.57,9,2,2,0,littershredder:1 bellwing:1,5.35,3.78,3.78,2.17,4.80,1.461,50,13,59,false
+1143,0.000,18575,0.57,10,2,2,0,littershredder:1 bellwing:1,5.35,3.78,3.78,2.17,4.46,1.461,50,13,59,false
+1143,0.000,19590,0.01,2,3,3,0,ripple-snail:1 bellwing:2,0.02,1.38,1.38,1.15,4.48,1.485,93,21,59,false
+1143,0.000,19591,0.01,4,3,3,0,ripple-snail:1 bellwing:2,0.02,1.38,1.38,1.15,8.39,1.485,93,21,59,false
+1163,0.000,4651,11.70,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,3.35,0.52,0.52,0.52,1.19,1.052,100,12,1,false
+1163,0.000,6809,9.08,4,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,1.70,2.32,2.32,1.64,2.60,1.137,132,14,4,false
+1163,0.000,6810,9.08,7,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,1.70,2.32,2.32,1.64,0.92,1.137,132,14,4,false
+1163,0.000,6941,9.00,7,12,12,0,littershredder:3 frondgrazer:1 ripple-snail:1 bellwing:7,4.81,2.34,2.34,0.74,1.06,1.139,86,10,54,false
+1163,0.000,8115,7.91,5,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,2.48,1.33,1.33,0.64,6.31,1.177,105,10,6,false
+1163,0.000,8845,7.31,8,12,10,2,littershredder:5 bellwing:4 seedporter:1,6.53,1.19,1.19,1.05,3.51,1.197,98,36,77,false
+1163,0.000,11972,5.33,4,12,11,1,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.09,3.09,3.09,0.70,2.00,1.269,120,13,6,false
+1163,0.000,11973,5.33,2,12,11,1,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.09,3.09,3.09,0.70,4.51,1.269,120,13,6,false
+1163,0.000,12176,5.23,10,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,9.05,2.35,2.35,1.85,2.85,1.273,49,13,60,false
+1163,0.000,12244,5.18,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.43,2.90,2.90,0.79,4.13,1.275,119,13,3,false
+1163,0.000,14615,3.83,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.43,2.90,2.90,0.79,0.59,1.327,119,13,3,false
+1163,0.000,14616,3.83,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.43,2.90,2.90,0.79,4.24,1.327,119,13,3,false
+1163,0.000,14617,3.83,5,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.43,2.90,2.90,0.79,5.76,1.327,119,13,3,false
+1163,0.000,15130,3.30,4,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,8.88,2.21,2.21,1.95,0.37,1.348,50,13,59,false
+1163,0.000,15627,2.97,7,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,9.05,2.35,2.35,1.85,8.39,1.361,49,13,60,false
+1163,0.000,15628,2.97,10,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,9.05,2.35,2.35,1.85,9.28,1.361,49,13,60,false
+1163,0.000,15629,2.97,8,8,6,2,littershredder:2 frondgrazer:1 bellwing:3,9.05,2.35,2.35,1.85,7.84,1.361,49,13,60,false
+1163,0.000,15976,2.71,6,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.51,3.28,3.28,1.09,3.31,1.372,122,13,3,false
+1163,0.000,15977,2.71,3,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.51,3.28,3.28,1.09,7.81,1.372,122,13,3,false
+1163,0.000,16267,2.55,4,12,11,1,frondgrazer:3 bellwing:6 seedporter:2,1.01,1.66,1.66,0.63,3.62,1.378,140,14,9,false
+1163,0.000,17975,1.21,5,12,11,1,frondgrazer:2 capgnawer:1 bellwing:6 seedporter:2,0.32,2.09,2.09,1.46,12.77,1.434,141,11,21,false
+1163,0.000,17976,1.21,7,12,11,1,frondgrazer:2 capgnawer:1 bellwing:6 seedporter:2,0.32,2.09,2.09,1.46,3.05,1.434,141,11,21,false
+1163,0.000,18573,0.90,5,3,3,0,littershredder:1 bellwing:2,8.88,2.21,2.21,1.95,3.76,1.447,50,13,59,false
+1163,0.000,18574,0.90,9,3,3,0,littershredder:1 bellwing:2,8.88,2.21,2.21,1.95,4.46,1.447,50,13,59,false
+1163,0.000,18575,0.90,10,3,3,0,littershredder:1 bellwing:2,8.88,2.21,2.21,1.95,4.13,1.447,50,13,59,false
+1163,0.000,19590,0.34,2,12,12,0,littershredder:2 ripple-snail:1 bellwing:9,4.74,1.45,1.45,0.50,4.15,1.471,93,21,59,false
+1163,0.000,19591,0.34,4,12,12,0,littershredder:2 ripple-snail:1 bellwing:9,4.74,1.45,1.45,0.50,8.06,1.471,93,21,59,false
+1163,0.000,19830,0.09,4,7,7,0,bellwing:7,0.09,2.33,2.33,1.23,8.87,1.482,139,10,21,false
+1183,1.000,4651,12.03,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,3.55,0.48,0.48,0.48,0.85,1.042,100,12,1,false
+1183,1.000,6809,9.41,4,12,11,1,frondgrazer:1 ripple-snail:2 bellwing:6 seedporter:2,1.70,3.15,3.15,1.64,2.27,1.125,132,14,4,false
+1183,1.000,6810,9.41,7,12,11,1,frondgrazer:1 ripple-snail:2 bellwing:6 seedporter:2,1.70,3.15,3.15,1.64,0.59,1.125,132,14,4,false
+1183,1.000,6941,9.33,7,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,4.80,2.35,2.35,0.77,0.72,1.128,86,10,54,false
+1183,1.000,8115,8.24,5,9,9,0,frondgrazer:2 ripple-snail:6 seedporter:1,2.68,1.28,1.28,1.07,5.98,1.165,105,10,6,false
+1183,1.000,8845,7.65,8,12,10,2,littershredder:5 bellwing:4 seedporter:1,6.52,1.19,1.19,1.19,3.18,1.186,98,36,77,false
+1183,1.000,11972,5.67,4,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.26,3.05,3.05,0.54,1.67,1.257,120,13,6,false
+1183,1.000,11973,5.67,2,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.26,3.05,3.05,0.54,4.18,1.257,120,13,6,false
+1183,1.000,12176,5.56,10,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,9.04,4.46,4.46,2.07,2.52,1.261,49,13,60,false
+1183,1.000,12244,5.51,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.62,2.86,2.86,0.75,3.80,1.263,119,13,3,false
+1183,1.000,14615,4.17,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.62,2.86,2.86,0.75,0.25,1.314,119,13,3,false
+1183,1.000,14616,4.17,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.62,2.86,2.86,0.75,3.91,1.314,119,13,3,false
+1183,1.000,14617,4.17,5,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.62,2.86,2.86,0.75,5.42,1.314,119,13,3,false
+1183,1.000,15130,3.64,4,6,6,0,littershredder:2 frondgrazer:1 bellwing:3,8.88,4.59,4.59,2.24,0.03,1.335,50,13,59,false
+1183,1.000,15627,3.30,7,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,9.04,4.46,4.46,2.07,8.06,1.348,49,13,60,false
+1183,1.000,15628,3.30,10,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,9.04,4.46,4.46,2.07,8.95,1.348,49,13,60,false
+1183,1.000,15629,3.30,8,7,6,1,littershredder:2 frondgrazer:1 bellwing:3,9.04,4.46,4.46,2.07,7.51,1.348,49,13,60,false
+1183,1.000,15976,3.04,6,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.55,3.24,3.24,0.97,2.98,1.358,122,13,3,false
+1183,1.000,15977,3.04,3,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.55,3.24,3.24,0.97,7.48,1.358,122,13,3,false
+1183,1.000,16267,2.89,4,12,11,1,frondgrazer:2 bellwing:7 seedporter:2,1.01,2.39,2.39,0.63,3.29,1.364,140,14,9,false
+1183,1.000,17975,1.54,5,12,11,1,frondgrazer:1 capgnawer:1 bellwing:8 seedporter:1,0.32,2.09,2.09,0.69,12.44,1.420,141,11,21,false
+1183,1.000,17976,1.54,7,12,11,1,frondgrazer:1 capgnawer:1 bellwing:8 seedporter:1,0.32,2.09,2.09,0.69,2.72,1.420,141,11,21,false
+1183,1.000,18573,1.23,5,4,4,0,littershredder:2 bellwing:2,8.88,4.59,4.59,2.24,3.42,1.433,50,13,59,false
+1183,1.000,18574,1.23,9,4,4,0,littershredder:2 bellwing:2,8.88,4.59,4.59,2.24,4.13,1.433,50,13,59,false
+1183,1.000,18575,1.23,10,4,4,0,littershredder:2 bellwing:2,8.88,4.59,4.59,2.24,3.79,1.433,50,13,59,false
+1183,1.000,19590,0.68,2,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,4.73,1.45,1.45,0.60,3.82,1.456,93,21,59,false
+1183,1.000,19591,0.68,4,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,4.73,1.45,1.45,0.60,7.72,1.456,93,21,59,false
+1183,1.000,19830,0.42,4,9,9,0,bellwing:9,0.09,2.33,2.33,0.94,8.54,1.467,139,10,21,false
+1203,1.000,4651,12.37,4,8,8,0,frondgrazer:2 ripple-snail:5 seedporter:1,4.13,0.48,0.48,0.48,0.52,1.031,100,12,1,false
+1203,1.000,6809,9.74,4,12,11,1,frondgrazer:1 ripple-snail:2 bellwing:6 seedporter:2,2.48,3.15,3.15,1.54,1.93,1.114,132,14,4,false
+1203,1.000,6810,9.74,7,12,11,1,frondgrazer:1 ripple-snail:2 bellwing:6 seedporter:2,2.48,3.15,3.15,1.54,0.25,1.114,132,14,4,false
+1203,1.000,6941,9.66,7,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,5.99,2.35,2.35,0.58,0.39,1.117,86,10,54,false
+1203,1.000,8115,8.57,5,9,9,0,frondgrazer:2 ripple-snail:6 seedporter:1,3.25,1.28,1.28,0.65,5.65,1.154,105,10,6,false
+1203,1.000,8845,7.98,8,11,10,1,littershredder:3 bellwing:6 seedporter:1,7.33,1.36,1.36,0.46,2.85,1.174,98,36,77,false
+1203,1.000,11972,6.00,4,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.27,3.05,3.05,1.53,1.33,1.245,120,13,6,false
+1203,1.000,11973,6.00,2,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.27,3.05,3.05,1.53,3.84,1.245,120,13,6,false
+1203,1.000,12176,5.89,10,5,5,0,littershredder:2 bellwing:3,10.34,4.46,4.46,2.42,2.18,1.248,49,13,60,false
+1203,1.000,12244,5.84,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.66,2.86,2.86,1.71,3.47,1.250,119,13,3,false
+1203,1.000,14616,4.50,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.66,2.86,2.86,1.71,3.58,1.301,119,13,3,false
+1203,1.000,14617,4.50,5,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.66,2.86,2.86,1.71,5.09,1.301,119,13,3,false
+1203,1.000,15627,3.63,7,5,5,0,littershredder:2 bellwing:3,10.34,4.46,4.46,2.42,7.72,1.335,49,13,60,false
+1203,1.000,15628,3.63,10,5,5,0,littershredder:2 bellwing:3,10.34,4.46,4.46,2.42,8.61,1.335,49,13,60,false
+1203,1.000,15629,3.63,8,5,5,0,littershredder:2 bellwing:3,10.34,4.46,4.46,2.42,7.17,1.335,49,13,60,false
+1203,1.000,15976,3.38,6,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.56,3.24,3.24,1.97,2.65,1.345,122,13,3,false
+1203,1.000,15977,3.38,3,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.56,3.24,3.24,1.97,7.15,1.345,122,13,3,false
+1203,1.000,16267,3.22,4,12,11,1,frondgrazer:1 bellwing:8 seedporter:2,2.44,2.39,2.39,0.63,2.95,1.351,140,14,9,false
+1203,1.000,17975,1.88,5,12,10,2,capgnawer:1 bellwing:9,1.85,2.09,2.09,0.02,12.11,1.406,141,11,21,false
+1203,1.000,17976,1.88,7,12,10,2,capgnawer:1 bellwing:9,1.85,2.09,2.09,0.02,2.38,1.406,141,11,21,false
+1203,1.000,18573,1.57,5,4,4,0,littershredder:2 bellwing:2,10.17,4.59,4.59,2.60,3.09,1.419,50,13,59,false
+1203,1.000,18574,1.57,9,4,4,0,littershredder:2 bellwing:2,10.17,4.59,4.59,2.60,3.80,1.419,50,13,59,false
+1203,1.000,18575,1.57,10,4,4,0,littershredder:2 bellwing:2,10.17,4.59,4.59,2.60,3.46,1.419,50,13,59,false
+1203,1.000,19590,1.01,2,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,5.79,1.45,1.45,0.73,3.48,1.442,93,21,59,false
+1203,1.000,19591,1.01,4,12,12,0,littershredder:3 ripple-snail:1 bellwing:8,5.79,1.45,1.45,0.73,7.39,1.442,93,21,59,false
+1203,1.000,19830,0.75,4,10,9,1,bellwing:9,1.60,2.33,2.33,0.24,8.21,1.453,139,10,21,false
+1223,1.000,4651,12.70,4,8,7,1,frondgrazer:2 ripple-snail:4 seedporter:1,4.55,6.53,6.53,2.07,0.19,1.021,100,12,1,false
+1223,1.000,6809,10.08,4,12,11,1,frondgrazer:1 ripple-snail:2 bellwing:8,1.99,3.15,3.15,0.56,1.60,1.104,132,14,4,false
+1223,1.000,6941,10.00,7,12,11,1,littershredder:3 bellwing:8,5.60,2.35,2.35,1.91,0.06,1.106,86,10,54,false
+1223,1.000,8115,8.91,5,9,8,1,frondgrazer:2 ripple-snail:5 seedporter:1,3.67,5.87,5.87,1.33,5.31,1.142,105,10,6,false
+1223,1.000,8845,8.31,8,12,12,0,littershredder:4 bellwing:7 seedporter:1,6.78,1.36,1.36,0.42,2.51,1.162,98,36,77,false
+1223,1.000,11972,6.33,4,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.24,4.67,4.67,0.61,1.00,1.232,120,13,6,false
+1223,1.000,11973,6.33,2,11,11,0,frondgrazer:3 ripple-snail:4 bellwing:1 seedporter:3,2.24,4.67,4.67,0.61,3.51,1.232,120,13,6,false
+1223,1.000,12176,6.23,10,5,5,0,littershredder:2 bellwing:3,10.05,3.58,3.58,2.34,1.85,1.236,49,13,60,false
+1223,1.000,12244,6.18,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.61,4.75,4.75,0.74,3.13,1.238,119,13,3,false
+1223,1.000,14616,4.83,4,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.61,4.75,4.75,0.74,3.24,1.288,119,13,3,false
+1223,1.000,14617,4.83,5,9,9,0,frondgrazer:2 ripple-snail:4 seedporter:3,2.61,4.75,4.75,0.74,4.76,1.288,119,13,3,false
+1223,1.000,15627,3.97,7,5,5,0,littershredder:2 bellwing:3,10.05,3.58,3.58,2.34,7.39,1.322,49,13,60,false
+1223,1.000,15628,3.97,10,5,5,0,littershredder:2 bellwing:3,10.05,3.58,3.58,2.34,8.28,1.322,49,13,60,false
+1223,1.000,15629,3.97,8,5,5,0,littershredder:2 bellwing:3,10.05,3.58,3.58,2.34,6.84,1.322,49,13,60,false
+1223,1.000,15976,3.71,6,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.41,4.38,4.38,1.01,2.31,1.332,122,13,3,false
+1223,1.000,15977,3.71,3,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:1 seedporter:3,2.41,4.38,4.38,1.01,6.81,1.332,122,13,3,false
+1223,1.000,16267,3.55,4,12,11,1,frondgrazer:1 bellwing:9 seedporter:1,1.75,2.39,2.39,0.62,2.62,1.338,140,14,9,false
+1223,1.000,17975,2.21,5,12,10,2,capgnawer:1 bellwing:9,1.22,2.09,2.09,0.02,11.77,1.392,141,11,21,false
+1223,1.000,17976,2.21,7,12,10,2,capgnawer:1 bellwing:9,1.22,2.09,2.09,0.02,2.05,1.392,141,11,21,false
+1223,1.000,18573,1.90,5,5,5,0,littershredder:2 bellwing:3,9.89,3.66,3.66,2.51,2.76,1.405,50,13,59,false
+1223,1.000,18574,1.90,9,5,5,0,littershredder:2 bellwing:3,9.89,3.66,3.66,2.51,3.46,1.405,50,13,59,false
+1223,1.000,18575,1.90,10,5,5,0,littershredder:2 bellwing:3,9.89,3.66,3.66,2.51,3.13,1.405,50,13,59,false
+1223,1.000,19590,1.34,2,12,10,2,littershredder:2 bellwing:8,5.32,1.45,1.45,1.09,3.15,1.428,93,21,59,false
+1223,1.000,19591,1.34,4,12,10,2,littershredder:2 bellwing:8,5.32,1.45,1.45,1.09,7.06,1.428,93,21,59,false
+1223,1.000,19830,1.09,4,10,9,1,bellwing:9,0.98,2.33,2.33,0.25,7.87,1.439,139,10,21,false
+1243,1.000,6809,10.41,4,12,12,0,ripple-snail:2 bellwing:10,3.02,3.15,3.15,1.21,1.27,1.093,132,14,4,false
+1243,1.000,8115,9.24,5,9,8,1,frondgrazer:2 ripple-snail:5 bellwing:1,3.11,5.87,5.87,0.47,4.98,1.131,105,10,6,false
+1243,1.000,8845,8.65,8,12,12,0,littershredder:5 bellwing:7,6.74,1.36,1.36,0.49,2.18,1.151,98,36,77,false
+1243,1.000,11972,6.67,4,12,12,0,frondgrazer:3 ripple-snail:4 bellwing:3 seedporter:2,2.42,4.67,4.67,0.72,0.67,1.220,120,13,6,false
+1243,1.000,11973,6.67,2,12,12,0,frondgrazer:3 ripple-snail:4 bellwing:3 seedporter:2,2.42,4.67,4.67,0.72,3.18,1.220,120,13,6,false
+1243,1.000,12176,6.56,10,6,6,0,littershredder:2 bellwing:4,9.60,4.46,4.46,0.92,1.52,1.224,49,13,60,false
+1243,1.000,12244,6.51,4,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:2 seedporter:2,2.80,4.75,4.75,0.54,2.80,1.226,119,13,3,false
+1243,1.000,14616,5.17,4,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:2 seedporter:2,2.80,4.75,4.75,0.54,2.91,1.276,119,13,3,false
+1243,1.000,14617,5.17,5,10,10,0,frondgrazer:2 ripple-snail:4 bellwing:2 seedporter:2,2.80,4.75,4.75,0.54,4.42,1.276,119,13,3,false
+1243,1.000,15627,4.30,7,6,6,0,littershredder:2 bellwing:4,9.60,4.46,4.46,0.92,7.06,1.309,49,13,60,false
+1243,1.000,15628,4.30,10,6,6,0,littershredder:2 bellwing:4,9.60,4.46,4.46,0.92,7.95,1.309,49,13,60,false
+1243,1.000,15629,4.30,8,6,6,0,littershredder:2 bellwing:4,9.60,4.46,4.46,0.92,6.51,1.309,49,13,60,false
+1243,1.000,15976,4.04,6,11,11,0,frondgrazer:2 ripple-snail:4 bellwing:3 seedporter:2,2.80,4.38,4.38,0.27,1.98,1.319,122,13,3,false
+1243,1.000,15977,4.04,3,11,11,0,frondgrazer:2 ripple-snail:4 bellwing:3 seedporter:2,2.80,4.38,4.38,0.27,6.48,1.319,122,13,3,false
+1243,1.000,16267,3.89,4,12,12,0,ripple-snail:1 bellwing:11,3.16,2.39,2.39,0.63,2.29,1.325,140,14,9,false
+1243,1.000,17975,2.54,5,12,11,1,capgnawer:1 bellwing:10,2.59,2.09,2.09,0.01,11.44,1.378,141,11,21,false
+1243,1.000,17976,2.54,7,12,11,1,capgnawer:1 bellwing:10,2.59,2.09,2.09,0.01,1.72,1.378,141,11,21,false
+1243,1.000,18573,2.23,5,6,6,0,littershredder:2 bellwing:4,9.43,4.63,4.63,0.97,2.42,1.391,50,13,59,false
+1243,1.000,18574,2.23,9,6,6,0,littershredder:2 bellwing:4,9.43,4.63,4.63,0.97,3.13,1.391,50,13,59,false
+1243,1.000,18575,2.23,10,6,6,0,littershredder:2 bellwing:4,9.43,4.63,4.63,0.97,2.79,1.391,50,13,59,false
+1243,1.000,19590,1.68,2,12,10,2,littershredder:2 bellwing:8,5.10,1.49,1.49,1.09,2.82,1.414,93,21,59,false
+1243,1.000,19591,1.68,4,12,10,2,littershredder:2 bellwing:8,5.10,1.49,1.49,1.09,6.72,1.414,93,21,59,false
+1243,1.000,19830,1.42,4,12,11,1,bellwing:11,2.35,2.33,2.33,0.24,7.54,1.425,139,10,21,false
+1263,0.000,6809,10.74,4,12,11,1,ripple-snail:3 bellwing:8,2.96,3.15,3.15,1.76,0.93,1.082,132,14,4,false
+1263,0.000,8115,9.57,5,9,8,1,ripple-snail:6 bellwing:2,2.67,5.87,5.87,0.74,4.65,1.120,105,10,6,false
+1263,0.000,8845,8.98,8,12,12,0,littershredder:5 bellwing:7,6.74,1.36,1.36,0.66,1.85,1.140,98,36,77,false
+1263,0.000,11972,7.00,4,11,10,1,frondgrazer:1 ripple-snail:5 bellwing:3 seedporter:1,2.16,4.67,4.67,0.43,0.33,1.208,120,13,6,false
+1263,0.000,11973,7.00,2,11,10,1,frondgrazer:1 ripple-snail:5 bellwing:3 seedporter:1,2.16,4.67,4.67,0.43,2.84,1.208,120,13,6,false
+1263,0.000,12176,6.89,10,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.60,2.98,2.98,1.88,1.18,1.212,49,13,60,false
+1263,0.000,12244,6.84,4,8,7,1,ripple-snail:4 bellwing:2 seedporter:1,2.52,4.75,4.75,0.59,2.47,1.214,119,13,3,false
+1263,0.000,14616,5.50,4,8,7,1,ripple-snail:4 bellwing:2 seedporter:1,2.52,4.75,4.75,0.59,2.58,1.263,119,13,3,false
+1263,0.000,14617,5.50,5,8,7,1,ripple-snail:4 bellwing:2 seedporter:1,2.52,4.75,4.75,0.59,4.09,1.263,119,13,3,false
+1263,0.000,15627,4.63,7,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.60,2.98,2.98,1.88,6.72,1.296,49,13,60,false
+1263,0.000,15628,4.63,10,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.60,2.98,2.98,1.88,7.61,1.296,49,13,60,false
+1263,0.000,15629,4.63,8,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.60,2.98,2.98,1.88,6.17,1.296,49,13,60,false
+1263,0.000,15976,4.38,6,10,9,1,ripple-snail:5 bellwing:3 seedporter:1,2.58,4.38,4.38,0.84,1.65,1.306,122,13,3,false
+1263,0.000,15977,4.38,3,10,9,1,ripple-snail:5 bellwing:3 seedporter:1,2.58,4.38,4.38,0.84,6.15,1.306,122,13,3,false
+1263,0.000,16267,4.22,4,12,11,1,ripple-snail:1 bellwing:10,3.25,2.39,2.39,0.63,1.95,1.312,140,14,9,false
+1263,0.000,17975,2.88,5,12,11,1,ripple-snail:1 bellwing:10,2.86,2.09,2.09,0.51,11.11,1.365,141,11,21,false
+1263,0.000,17976,2.88,7,12,11,1,ripple-snail:1 bellwing:10,2.86,2.09,2.09,0.51,1.38,1.365,141,11,21,false
+1263,0.000,18573,2.57,5,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.43,3.06,3.06,2.06,2.09,1.377,50,13,59,false
+1263,0.000,18574,2.57,9,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.43,3.06,3.06,2.06,2.80,1.377,50,13,59,false
+1263,0.000,18575,2.57,10,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,9.43,3.06,3.06,2.06,2.46,1.377,50,13,59,false
+1263,0.000,19590,2.01,2,12,10,2,littershredder:2 bellwing:8,5.10,1.49,1.49,1.34,2.48,1.400,93,21,59,false
+1263,0.000,19591,2.01,4,12,10,2,littershredder:2 bellwing:8,5.10,1.49,1.49,1.34,6.39,1.400,93,21,59,false
+1263,0.000,19830,1.75,4,12,11,1,ripple-snail:1 bellwing:10,2.61,2.33,2.33,0.27,7.21,1.411,139,10,21,false
+1283,0.000,6809,11.08,4,12,8,4,ripple-snail:3 bellwing:5,1.66,3.15,3.15,1.76,0.60,1.071,132,14,4,false
+1283,0.000,8115,9.91,5,12,7,5,ripple-snail:7,2.40,5.87,5.87,0.94,4.31,1.109,105,10,6,false
+1283,0.000,8845,9.31,8,12,12,0,littershredder:4 bellwing:8,6.24,1.36,1.36,1.04,1.51,1.129,98,36,77,false
+1283,0.000,11973,7.33,2,12,8,4,ripple-snail:6 bellwing:2,1.15,4.67,4.67,1.52,2.51,1.197,120,13,6,false
+1283,0.000,12176,7.23,10,8,8,0,littershredder:1 frondgrazer:3 bellwing:4,10.66,1.83,1.83,1.58,0.85,1.200,49,13,60,false
+1283,0.000,12244,7.18,4,10,6,4,ripple-snail:5 bellwing:1,1.55,4.75,4.75,1.65,2.13,1.202,119,13,3,false
+1283,0.000,14616,5.83,4,10,6,4,ripple-snail:5 bellwing:1,1.55,4.75,4.75,1.65,2.24,1.251,119,13,3,false
+1283,0.000,14617,5.83,5,10,6,4,ripple-snail:5 bellwing:1,1.55,4.75,4.75,1.65,3.76,1.251,119,13,3,false
+1283,0.000,15627,4.97,7,8,8,0,littershredder:1 frondgrazer:3 bellwing:4,10.66,1.83,1.83,1.58,6.39,1.283,49,13,60,false
+1283,0.000,15628,4.97,10,8,8,0,littershredder:1 frondgrazer:3 bellwing:4,10.66,1.83,1.83,1.58,7.28,1.283,49,13,60,false
+1283,0.000,15629,4.97,8,8,8,0,littershredder:1 frondgrazer:3 bellwing:4,10.66,1.83,1.83,1.58,5.84,1.283,49,13,60,false
+1283,0.000,15976,4.71,6,11,7,4,ripple-snail:6 bellwing:1,1.50,4.38,4.38,1.94,1.31,1.293,122,13,3,false
+1283,0.000,15977,4.71,3,11,7,4,ripple-snail:6 bellwing:1,1.50,4.38,4.38,1.94,5.81,1.293,122,13,3,false
+1283,0.000,16267,4.55,4,12,11,1,ripple-snail:2 bellwing:9,2.09,2.39,2.39,0.63,1.62,1.299,140,14,9,false
+1283,0.000,17975,3.21,5,12,11,1,capgnawer:1 ripple-snail:1 bellwing:9,2.22,2.21,2.21,0.07,10.77,1.351,141,11,21,false
+1283,0.000,17976,3.21,7,12,11,1,capgnawer:1 ripple-snail:1 bellwing:9,2.22,2.21,2.21,0.07,1.05,1.351,141,11,21,false
+1283,0.000,18573,2.90,5,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,10.49,2.01,2.01,1.67,1.76,1.364,50,13,59,false
+1283,0.000,18574,2.90,9,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,10.49,2.01,2.01,1.67,2.46,1.364,50,13,59,false
+1283,0.000,18575,2.90,10,7,7,0,littershredder:1 frondgrazer:2 bellwing:4,10.49,2.01,2.01,1.67,2.13,1.364,50,13,59,false
+1283,0.000,19590,2.34,2,12,10,2,littershredder:2 bellwing:8,5.86,1.49,1.49,1.08,2.15,1.386,93,21,59,false
+1283,0.000,19591,2.34,4,12,10,2,littershredder:2 bellwing:8,5.86,1.49,1.49,1.08,6.06,1.386,93,21,59,false
+1283,0.000,19830,2.09,4,12,10,2,ripple-snail:1 bellwing:9,1.98,2.46,2.46,0.27,6.87,1.397,139,10,21,false
+1303,1.000,6809,11.41,4,12,9,3,littershredder:2 ripple-snail:2 bellwing:5,1.91,3.15,3.15,1.36,0.27,1.061,132,14,4,false
+1303,1.000,8115,10.24,5,12,6,6,littershredder:2 ripple-snail:4,1.46,5.87,5.87,0.75,3.98,1.098,105,10,6,false
+1303,1.000,8845,9.65,8,12,11,1,littershredder:4 frondgrazer:1 bellwing:6,8.34,1.36,1.36,0.90,1.18,1.118,98,36,77,false
+1303,1.000,11973,7.67,2,12,5,7,littershredder:2 ripple-snail:3,0.62,4.67,4.67,0.99,2.18,1.185,120,13,6,false
+1303,1.000,12176,7.56,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.30,2.98,2.98,1.41,0.52,1.189,49,13,60,false
+1303,1.000,12244,7.51,4,12,6,6,littershredder:2 ripple-snail:4,0.96,4.75,4.75,1.11,1.80,1.190,119,13,3,false
+1303,1.000,14616,6.17,4,12,6,6,littershredder:2 ripple-snail:4,0.96,4.75,4.75,1.11,1.91,1.239,119,13,3,false
+1303,1.000,14617,6.17,5,12,6,6,littershredder:2 ripple-snail:4,0.96,4.75,4.75,1.11,3.42,1.239,119,13,3,false
+1303,1.000,15627,5.30,7,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.30,2.98,2.98,1.41,6.06,1.271,49,13,60,false
+1303,1.000,15628,5.30,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.30,2.98,2.98,1.41,6.95,1.271,49,13,60,false
+1303,1.000,15629,5.30,8,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.30,2.98,2.98,1.41,5.51,1.271,49,13,60,false
+1303,1.000,15976,5.04,6,12,5,7,littershredder:2 ripple-snail:2 bellwing:1,1.06,4.38,4.38,1.40,0.98,1.280,122,13,3,false
+1303,1.000,15977,5.04,3,12,5,7,littershredder:2 ripple-snail:2 bellwing:1,1.06,4.38,4.38,1.40,5.48,1.280,122,13,3,false
+1303,1.000,16267,4.89,4,12,10,2,littershredder:2 bellwing:8,2.73,2.39,2.39,0.55,1.29,1.286,140,14,9,false
+1303,1.000,17975,3.54,5,12,9,3,littershredder:1 bellwing:8,3.13,2.21,2.21,0.52,10.44,1.338,141,11,21,false
+1303,1.000,17976,3.54,7,12,9,3,littershredder:1 bellwing:8,3.13,2.21,2.21,0.52,0.72,1.338,141,11,21,false
+1303,1.000,18573,3.23,5,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.12,3.16,3.16,1.43,1.42,1.350,50,13,59,false
+1303,1.000,18574,3.23,9,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.12,3.16,3.16,1.43,2.13,1.350,50,13,59,false
+1303,1.000,18575,3.23,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.12,3.16,3.16,1.43,1.79,1.350,50,13,59,false
+1303,1.000,19590,2.68,2,12,11,1,littershredder:2 frondgrazer:3 bellwing:6,6.47,1.49,1.49,1.08,1.82,1.373,93,21,59,false
+1303,1.000,19591,2.68,4,12,11,1,littershredder:2 frondgrazer:3 bellwing:6,6.47,1.49,1.49,1.08,5.72,1.373,93,21,59,false
+1303,1.000,19830,2.42,4,12,9,3,littershredder:1 bellwing:8,2.91,2.46,2.46,0.28,6.54,1.383,139,10,21,false
+1323,1.000,8115,10.57,5,12,5,7,littershredder:2 ripple-snail:3,1.51,5.87,5.87,0.49,3.65,1.087,105,10,6,false
+1323,1.000,8845,9.98,8,12,9,3,littershredder:4 frondgrazer:1 bellwing:4,8.45,1.36,1.36,1.02,0.85,1.107,98,36,77,false
+1323,1.000,11973,8.00,2,12,4,8,littershredder:2 ripple-snail:2,0.62,4.67,4.67,1.63,1.84,1.173,120,13,6,false
+1323,1.000,12176,7.89,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.38,4.46,4.46,0.64,0.18,1.177,49,13,60,false
+1323,1.000,12244,7.84,4,12,5,7,littershredder:2 ripple-snail:3,0.96,4.75,4.75,1.37,1.47,1.179,119,13,3,false
+1323,1.000,14616,6.50,4,12,5,7,littershredder:2 ripple-snail:3,0.96,4.75,4.75,1.37,1.58,1.226,119,13,3,false
+1323,1.000,14617,6.50,5,12,5,7,littershredder:2 ripple-snail:3,0.96,4.75,4.75,1.37,3.09,1.226,119,13,3,false
+1323,1.000,15627,5.63,7,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.38,4.46,4.46,0.64,5.72,1.258,49,13,60,false
+1323,1.000,15628,5.63,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.38,4.46,4.46,0.64,6.61,1.258,49,13,60,false
+1323,1.000,15629,5.63,8,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.38,4.46,4.46,0.64,5.17,1.258,49,13,60,false
+1323,1.000,15976,5.38,6,12,4,8,littershredder:2 ripple-snail:1 bellwing:1,1.06,4.38,4.38,1.73,0.65,1.268,122,13,3,false
+1323,1.000,15977,5.38,3,12,4,8,littershredder:2 ripple-snail:1 bellwing:1,1.06,4.38,4.38,1.73,5.15,1.268,122,13,3,false
+1323,1.000,16267,5.22,4,12,10,2,littershredder:2 bellwing:8,2.73,2.39,2.39,0.63,0.95,1.274,140,14,9,false
+1323,1.000,17975,3.88,5,12,9,3,littershredder:1 bellwing:8,3.13,2.21,2.21,0.43,10.11,1.325,141,11,21,false
+1323,1.000,17976,3.88,7,12,9,3,littershredder:1 bellwing:8,3.13,2.21,2.21,0.43,0.38,1.325,141,11,21,false
+1323,1.000,18573,3.57,5,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.21,4.63,4.63,0.51,1.09,1.337,50,13,59,false
+1323,1.000,18574,3.57,9,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.21,4.63,4.63,0.51,1.80,1.337,50,13,59,false
+1323,1.000,18575,3.57,10,11,11,0,littershredder:2 frondgrazer:6 bellwing:3,10.21,4.63,4.63,0.51,1.46,1.337,50,13,59,false
+1323,1.000,19590,3.01,2,12,9,3,littershredder:2 frondgrazer:3 bellwing:4,6.58,1.49,1.49,1.08,1.48,1.359,93,21,59,false
+1323,1.000,19591,3.01,4,12,9,3,littershredder:2 frondgrazer:3 bellwing:4,6.58,1.49,1.49,1.08,5.39,1.359,93,21,59,false
+1323,1.000,19830,2.75,4,12,9,3,littershredder:1 bellwing:8,2.91,2.46,2.46,0.29,6.21,1.370,139,10,21,false
+1343,1.000,8115,10.91,5,12,5,7,littershredder:2 ripple-snail:3,1.55,5.87,5.87,0.89,3.31,1.077,105,10,6,false
+1343,1.000,8845,10.31,8,12,10,2,littershredder:3 frondgrazer:3 bellwing:4,8.49,1.36,1.36,1.02,0.51,1.096,98,36,77,false
+1343,1.000,11973,8.33,2,12,4,8,littershredder:2 ripple-snail:2,0.60,4.67,4.67,1.63,1.51,1.162,120,13,6,false
+1343,1.000,12244,8.18,4,12,5,7,littershredder:2 ripple-snail:3,0.89,4.75,4.75,1.37,1.13,1.167,119,13,3,false
+1343,1.000,14616,6.83,4,12,5,7,littershredder:2 ripple-snail:3,0.89,4.75,4.75,1.37,1.24,1.214,119,13,3,false
+1343,1.000,14617,6.83,5,12,5,7,littershredder:2 ripple-snail:3,0.89,4.75,4.75,1.37,2.76,1.214,119,13,3,false
+1343,1.000,15627,5.97,7,12,12,0,frondgrazer:9 bellwing:3,10.44,0.71,0.71,0.71,5.39,1.246,49,13,60,false
+1343,1.000,15628,5.97,10,12,12,0,frondgrazer:9 bellwing:3,10.44,0.71,0.71,0.71,6.28,1.246,49,13,60,false
+1343,1.000,15629,5.97,8,12,12,0,frondgrazer:9 bellwing:3,10.44,0.71,0.71,0.71,4.84,1.246,49,13,60,false
+1343,1.000,15976,5.71,6,12,4,8,littershredder:2 ripple-snail:1 bellwing:1,1.04,4.38,4.38,1.73,0.31,1.255,122,13,3,false
+1343,1.000,15977,5.71,3,12,4,8,littershredder:2 ripple-snail:1 bellwing:1,1.04,4.38,4.38,1.73,4.81,1.255,122,13,3,false
+1343,1.000,16267,5.55,4,12,10,2,littershredder:2 bellwing:8,2.73,2.39,2.39,0.63,0.62,1.261,140,14,9,false
+1343,1.000,17975,4.21,5,12,9,3,littershredder:1 bellwing:8,3.14,2.21,2.21,0.12,9.77,1.312,141,11,21,false
+1343,1.000,17976,4.21,7,12,9,3,littershredder:1 bellwing:8,3.14,2.21,2.21,0.12,0.05,1.312,141,11,21,false
+1343,1.000,18573,3.90,5,12,12,0,littershredder:1 frondgrazer:9 bellwing:2,10.27,0.84,0.84,0.84,0.76,1.324,50,13,59,false
+1343,1.000,18574,3.90,9,12,12,0,littershredder:1 frondgrazer:9 bellwing:2,10.27,0.84,0.84,0.84,1.46,1.324,50,13,59,false
+1343,1.000,18575,3.90,10,12,12,0,littershredder:1 frondgrazer:9 bellwing:2,10.27,0.84,0.84,0.84,1.13,1.324,50,13,59,false
+1343,1.000,19590,3.34,2,12,11,1,littershredder:1 frondgrazer:6 bellwing:4,6.63,0.63,0.63,0.63,1.15,1.346,93,21,59,false
+1343,1.000,19591,3.34,4,12,11,1,littershredder:1 frondgrazer:6 bellwing:4,6.63,0.63,0.63,0.63,5.06,1.346,93,21,59,false
+1343,1.000,19830,3.09,4,12,9,3,littershredder:1 bellwing:8,2.92,2.46,2.46,0.28,5.87,1.356,139,10,21,false
+1363,1.000,8115,11.24,5,12,6,6,littershredder:2 ripple-snail:4,1.39,5.87,5.87,0.89,2.98,1.066,105,10,6,false
+1363,1.000,8845,10.65,8,12,11,1,littershredder:3 frondgrazer:4 bellwing:4,8.20,1.17,1.17,1.02,0.18,1.085,98,36,77,false
+1363,1.000,11973,8.67,2,11,3,8,littershredder:2 ripple-snail:1,1.12,4.67,4.67,1.63,1.18,1.150,120,13,6,false
+1363,1.000,12244,8.51,4,11,4,7,littershredder:2 ripple-snail:2,1.36,4.75,4.75,1.37,0.80,1.156,119,13,3,false
+1363,1.000,14616,7.17,4,11,4,7,littershredder:2 ripple-snail:2,1.36,4.75,4.75,1.37,0.91,1.202,119,13,3,false
+1363,1.000,14617,7.17,5,11,4,7,littershredder:2 ripple-snail:2,1.36,4.75,4.75,1.37,2.42,1.202,119,13,3,false
+1363,1.000,15627,6.30,7,12,12,0,frondgrazer:7 bellwing:5,9.97,2.18,2.18,1.88,5.06,1.234,49,13,60,false
+1363,1.000,15628,6.30,10,12,12,0,frondgrazer:7 bellwing:5,9.97,2.18,2.18,1.88,5.95,1.234,49,13,60,false
+1363,1.000,15629,6.30,8,12,12,0,frondgrazer:7 bellwing:5,9.97,2.18,2.18,1.88,4.51,1.234,49,13,60,false
+1363,1.000,15977,6.04,3,12,4,8,littershredder:2 ripple-snail:1 bellwing:1,1.57,4.38,4.38,1.73,4.48,1.243,122,13,3,false
+1363,1.000,16267,5.89,4,12,10,2,littershredder:2 bellwing:8,3.26,2.39,2.39,0.64,0.29,1.249,140,14,9,false
+1363,1.000,17975,4.54,5,12,10,2,littershredder:1 ripple-snail:1 bellwing:8,3.50,2.21,2.21,0.08,9.44,1.299,141,11,21,false
+1363,1.000,18573,4.23,5,12,12,0,frondgrazer:8 bellwing:4,9.80,2.25,2.25,2.03,0.42,1.311,50,13,59,false
+1363,1.000,18574,4.23,9,12,12,0,frondgrazer:8 bellwing:4,9.80,2.25,2.25,2.03,1.13,1.311,50,13,59,false
+1363,1.000,18575,4.23,10,12,12,0,frondgrazer:8 bellwing:4,9.80,2.25,2.25,2.03,0.79,1.311,50,13,59,false
+1363,1.000,19590,3.68,2,12,12,0,littershredder:1 frondgrazer:6 ripple-snail:2 bellwing:3,6.27,1.44,1.44,1.44,0.82,1.333,93,21,59,false
+1363,1.000,19591,3.68,4,12,12,0,littershredder:1 frondgrazer:6 ripple-snail:2 bellwing:3,6.27,1.44,1.44,1.44,4.72,1.333,93,21,59,false
+1363,1.000,19830,3.42,4,12,10,2,littershredder:1 ripple-snail:1 bellwing:8,3.27,2.46,2.46,0.28,5.54,1.343,139,10,21,false
+1363,1.000,23468,0.02,9,1,0,1,,0.50,5.14,5.14,1.66,5.06,1.485,117,11,10,false
+1383,0.000,8115,11.57,5,12,7,5,littershredder:1 ripple-snail:4 seedporter:2,2.45,5.47,5.47,2.32,2.65,1.056,105,10,6,false
+1383,0.000,11973,9.00,2,12,6,6,littershredder:1 ripple-snail:3 seedporter:2,1.82,3.67,3.67,2.51,0.84,1.139,120,13,6,false
+1383,0.000,12244,8.84,4,12,6,6,littershredder:1 ripple-snail:3 seedporter:2,2.18,3.75,3.75,2.84,0.47,1.144,119,13,3,false
+1383,0.000,14616,7.50,4,12,6,6,littershredder:1 ripple-snail:3 seedporter:2,2.18,3.75,3.75,2.84,0.58,1.191,119,13,3,false
+1383,0.000,14617,7.50,5,12,6,6,littershredder:1 ripple-snail:3 seedporter:2,2.18,3.75,3.75,2.84,2.09,1.191,119,13,3,false
+1383,0.000,15627,6.63,7,12,11,1,littershredder:1 frondgrazer:3 bellwing:6 seedporter:1,9.23,3.56,3.56,0.38,4.72,1.222,49,13,60,false
+1383,0.000,15628,6.63,10,12,11,1,littershredder:1 frondgrazer:3 bellwing:6 seedporter:1,9.23,3.56,3.56,0.38,5.61,1.222,49,13,60,false
+1383,0.000,15629,6.63,8,12,11,1,littershredder:1 frondgrazer:3 bellwing:6 seedporter:1,9.23,3.56,3.56,0.38,4.17,1.222,49,13,60,false
+1383,0.000,15977,6.38,3,12,6,6,littershredder:1 ripple-snail:3 seedporter:2,2.23,3.37,3.37,2.57,4.15,1.231,122,13,3,false
+1383,0.000,17975,4.88,5,12,11,1,littershredder:1 ripple-snail:2 bellwing:7 seedporter:1,2.84,2.21,2.21,0.72,9.11,1.287,141,11,21,false
+1383,0.000,18573,4.57,5,12,11,1,littershredder:1 frondgrazer:4 bellwing:5 seedporter:1,9.07,3.51,3.51,0.49,0.09,1.298,50,13,59,false
+1383,0.000,18574,4.57,9,12,11,1,littershredder:1 frondgrazer:4 bellwing:5 seedporter:1,9.07,3.51,3.51,0.49,0.80,1.298,50,13,59,false
+1383,0.000,18575,4.57,10,12,11,1,littershredder:1 frondgrazer:4 bellwing:5 seedporter:1,9.07,3.51,3.51,0.49,0.46,1.298,50,13,59,false
+1383,0.000,19590,4.01,2,12,11,1,littershredder:1 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,4.95,1.39,1.39,1.07,0.48,1.320,93,21,59,false
+1383,0.000,19591,4.01,4,12,11,1,littershredder:1 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,4.95,1.39,1.39,1.07,4.39,1.320,93,21,59,false
+1383,0.000,19830,3.75,4,12,11,1,littershredder:1 ripple-snail:2 bellwing:7 seedporter:1,2.59,2.46,2.46,0.52,5.21,1.330,139,10,21,false
+1383,0.000,23468,0.36,9,6,5,1,ripple-snail:3 seedporter:2,1.31,4.16,4.16,2.58,4.73,1.470,117,11,10,false
+1403,0.000,8115,11.91,5,11,6,5,littershredder:1 ripple-snail:3 seedporter:2,2.81,3.84,3.84,2.51,2.31,1.046,105,10,6,false
+1403,0.000,11973,9.33,2,11,5,6,littershredder:1 ripple-snail:2 seedporter:2,1.48,3.63,3.63,2.51,0.51,1.128,120,13,6,false
+1403,0.000,12244,9.18,4,11,5,6,littershredder:1 ripple-snail:2 seedporter:2,1.87,3.98,3.98,2.84,0.13,1.133,119,13,3,false
+1403,0.000,14616,7.83,4,11,5,6,littershredder:1 ripple-snail:2 seedporter:2,1.87,3.98,3.98,2.84,0.24,1.179,119,13,3,false
+1403,0.000,14617,7.83,5,11,5,6,littershredder:1 ripple-snail:2 seedporter:2,1.87,3.98,3.98,2.84,1.76,1.179,119,13,3,false
+1403,0.000,15627,6.97,7,12,10,2,littershredder:2 frondgrazer:3 bellwing:4 seedporter:1,9.49,0.80,0.80,0.80,4.39,1.210,49,13,60,false
+1403,0.000,15628,6.97,10,12,10,2,littershredder:2 frondgrazer:3 bellwing:4 seedporter:1,9.49,0.80,0.80,0.80,5.28,1.210,49,13,60,false
+1403,0.000,15629,6.97,8,12,10,2,littershredder:2 frondgrazer:3 bellwing:4 seedporter:1,9.49,0.80,0.80,0.80,3.84,1.210,49,13,60,false
+1403,0.000,15977,6.71,3,12,5,7,littershredder:1 ripple-snail:2 seedporter:2,1.65,4.04,4.04,2.57,3.81,1.219,122,13,3,false
+1403,0.000,17975,5.21,5,12,11,1,ripple-snail:1 bellwing:8 seedporter:2,1.74,2.37,2.37,0.72,8.77,1.274,141,11,21,false
+1403,0.000,18574,4.90,9,12,10,2,littershredder:2 frondgrazer:3 bellwing:4 seedporter:1,9.33,0.65,0.65,0.65,0.46,1.286,50,13,59,false
+1403,0.000,18575,4.90,10,12,10,2,littershredder:2 frondgrazer:3 bellwing:4 seedporter:1,9.33,0.65,0.65,0.65,0.13,1.286,50,13,59,false
+1403,0.000,19590,4.34,2,12,11,1,littershredder:1 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,4.79,1.42,1.42,1.14,0.15,1.307,93,21,59,false
+1403,0.000,19591,4.34,4,12,11,1,littershredder:1 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,4.79,1.42,1.42,1.14,4.06,1.307,93,21,59,false
+1403,0.000,19830,4.09,4,12,11,1,ripple-snail:1 bellwing:8 seedporter:2,1.63,2.62,2.62,0.52,4.87,1.317,139,10,21,false
+1403,0.000,23468,0.69,9,7,4,3,ripple-snail:2 seedporter:2,1.29,3.09,3.09,2.58,4.39,1.456,117,11,10,false
+1423,1.000,8115,12.24,5,8,6,2,ripple-snail:3 seedporter:3,2.73,5.87,5.87,2.51,1.98,1.035,105,10,6,false
+1423,1.000,11973,9.67,2,8,5,3,ripple-snail:2 seedporter:3,1.28,4.67,4.67,2.51,0.18,1.117,120,13,6,false
+1423,1.000,14617,8.17,5,8,5,3,ripple-snail:2 seedporter:3,1.68,4.75,4.75,2.84,1.42,1.168,119,13,3,false
+1423,1.000,15627,7.30,7,12,11,1,littershredder:2 frondgrazer:4 ripple-snail:1 bellwing:3 seedporter:1,10.73,2.81,2.81,1.40,4.06,1.198,49,13,60,false
+1423,1.000,15628,7.30,10,12,11,1,littershredder:2 frondgrazer:4 ripple-snail:1 bellwing:3 seedporter:1,10.73,2.81,2.81,1.40,4.95,1.198,49,13,60,false
+1423,1.000,15629,7.30,8,12,11,1,littershredder:2 frondgrazer:4 ripple-snail:1 bellwing:3 seedporter:1,10.73,2.81,2.81,1.40,3.51,1.198,49,13,60,false
+1423,1.000,15977,7.04,3,8,5,3,ripple-snail:2 seedporter:3,1.55,4.38,4.38,2.57,3.48,1.207,122,13,3,false
+1423,1.000,17975,5.54,5,12,10,2,bellwing:8 seedporter:2,2.00,2.37,2.37,0.72,8.44,1.261,141,11,21,false
+1423,1.000,18574,5.23,9,12,11,1,littershredder:2 frondgrazer:4 ripple-snail:1 bellwing:3 seedporter:1,10.56,2.74,2.74,1.34,0.13,1.273,50,13,59,false
+1423,1.000,19591,4.68,4,12,10,2,littershredder:1 frondgrazer:5 ripple-snail:1 bellwing:3,6.30,1.41,1.41,1.14,3.72,1.294,93,21,59,false
+1423,1.000,19830,4.42,4,12,10,2,bellwing:8 seedporter:2,1.75,2.62,2.62,0.52,4.54,1.304,139,10,21,false
+1423,1.000,23468,1.02,9,8,5,3,ripple-snail:2 seedporter:3,1.17,5.14,5.14,2.59,4.06,1.441,117,11,10,false
+1440,1.000,8115,12.52,5,7,6,1,ripple-snail:3 seedporter:3,2.73,5.87,5.87,2.51,1.70,1.027,105,10,6,false
+1440,1.000,14617,8.45,5,8,6,2,ripple-snail:3 seedporter:3,1.68,4.75,4.75,2.84,1.14,1.158,119,13,3,false
+1440,1.000,15627,7.58,7,12,12,0,littershredder:2 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,10.73,0.81,0.81,0.79,3.77,1.188,49,13,60,false
+1440,1.000,15628,7.58,10,12,12,0,littershredder:2 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,10.73,0.81,0.81,0.79,4.66,1.188,49,13,60,false
+1440,1.000,15629,7.58,8,12,12,0,littershredder:2 frondgrazer:5 ripple-snail:1 bellwing:3 seedporter:1,10.73,0.81,0.81,0.79,3.22,1.188,49,13,60,false
+1440,1.000,15977,7.33,3,8,6,2,ripple-snail:3 seedporter:3,1.55,4.38,4.38,2.57,3.20,1.197,122,13,3,false
+1440,1.000,17975,5.83,5,12,10,2,ripple-snail:1 bellwing:8 seedporter:1,2.00,2.12,2.12,0.53,8.16,1.251,141,11,21,false
+1440,1.000,19591,4.96,4,12,10,2,littershredder:2 frondgrazer:4 ripple-snail:1 bellwing:3,6.30,1.41,1.41,1.05,3.44,1.283,93,21,59,false
+1440,1.000,19830,4.70,4,12,10,2,ripple-snail:1 bellwing:8 seedporter:1,1.75,2.37,2.37,0.52,4.26,1.293,139,10,21,false
+1440,1.000,23468,1.31,9,9,6,3,ripple-snail:3 seedporter:3,1.17,5.14,5.14,2.10,3.78,1.429,117,11,10,false
+1440,1.000,24729,0.04,5,3,3,0,bellwing:3,0.01,1.36,1.36,0.66,5.78,1.484,209,22,40,false
