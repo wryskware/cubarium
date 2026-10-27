@@ -11,6 +11,9 @@
 #[allow(dead_code)]
 mod fixture;
 
+#[path = "ground_nursing_tests.rs"]
+mod ground_nursing;
+
 use crate::{
     Activity, Command, Fauna, FaunaConfig, Founder, Herding, MobilityMode, Nursing, PerchAnchor, Pose, SenseTable,
     StartingStores, Steer,
