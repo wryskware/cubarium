@@ -1,6 +1,6 @@
 ---
 design_status: leaning
-last_reviewed: 2026-10-26
+last_reviewed: 2026-10-27
 ---
 
 # Cubarium — game-design direction
@@ -14,6 +14,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## Principles
 
+- **Colonists can enrich the world** (2026-10-27): "the world shouldnt necessarily be better off
+  without the colonists. colonists can enrich and create a fuller world thats more fun to watch."
+  Stewardship should offer positive possibilities for the living world as well as consequences
+  for extraction. Specific mechanics remain open.
+- **Art, species attachment and local stories are selling points** (2026-10-27): "a big selling
+  point for Cubarium would be the artwork and relatability to the alien species, as well as story
+  building in an isolated world. another reason why real arists is a must-have."
+  Wrysk intends commissioned art to replace generated assets; the existing art direction remains
+  his. Funding context is recorded in `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Balance through roles** (2026-10-05): "too many nutrients locked in a mushroom infestation?
   something should be thiving that eats them because theyre so abundant. this idea should go for
   everything. ... numbers arent always enough." Ask what should thrive on a runaway stock; rates
@@ -183,7 +192,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
   larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
   once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
-  (most eggs die unhatched).
+  (most eggs die unhatched). "yes do A": a hatchling with no host in reach at dusk goes looking
+  for one nearby, and lives free as a scavenger if it finds none. The adult-nearby hatch block goes
+  off: "im not sure adult nearby is something we still need tbh. seems like the population is
+  already fairly self limiting. try without that and if it explodes, we can turn it back on, or
+  instead of "any" its a max-of-N." Snail and capgnawer young dying of old age before they grow
+  up: "we really need to fix growth for those other species."
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
