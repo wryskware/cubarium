@@ -1,0 +1,36 @@
+# LS-NURSE (2026-10-26): loftstrider calves nurse lightly. Main vs tip from the eco-health wide
+# saves at m703 (colony off, seeds 1-2), just before the m720 calves; 180 sim min covers their
+# first ~2.7 h. Arm main loads the save as is (loftstrider nursing off; the tip's code is inert
+# without it), arm tip adds the nursing sets (the presets' values). One ls_nurse_trace per
+# seed and arm, each pinned to one L3 group (LABD_INSTANCE_CPUS).
+# Prediction: runs/ls-nurse-2026-10-26/prediction.md.
+# Read: runs/ls-nurse-2026-10-26/reading.txt (python3 -I scripts/studies/ls_nurse_read.py DIR).
+name = "ls-nurse"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse", commit = "HEAD", name = "ls_nurse_trace", package = "cubarium", example = "ls_nurse_trace" }
+argv = [
+  "{python}", "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse/scripts/studies/ls_nurse.py",
+  "--bin", "{bin}", "--out", "{out}", "--minutes", "180", "--threads", "2", "--every-s", "30",
+  "--start", "1=/home/wrysk/wryskware/cubarium/runs/eco-health-2026-10-25/lab-24h/continuation/colony_off/s1/run/ckpt/m000703",
+  "--start", "2=/home/wrysk/wryskware/cubarium/runs/eco-health-2026-10-25/lab-24h/continuation/colony_off/s2/run/ckpt/m000703",
+  "--copy-to", "/home/wrysk/wryskware/cubarium/runs/ls-nurse-2026-10-26",
+  "--set", "fauna.founders.loftstrider.nursing.weaning_age_s=3600",
+  "--set", "fauna.founders.loftstrider.nursing.nurse_rate_per_s=0.0001",
+  "--set", "fauna.founders.loftstrider.nursing.nurse_efficiency=0.8",
+  "--set", "fauna.founders.loftstrider.nursing.nurse_reserve_floor=0.25",
+  "--set", "fauna.founders.loftstrider.nursing.nurse_radius_m=2.2",
+  "--set", "fauna.founders.loftstrider.nursing.follow_m=1.8",
+  "--set", "fauna.founders.loftstrider.nursing.follow_pull=0.8",
+  "--set", "fauna.founders.loftstrider.nursing.leash_m=3.0",
+  "--set", "fauna.founders.loftstrider.nursing.mother_memory_s=120",
+]
+cwd = "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse"
+hosts = ["desktop"]
+instances = 4
+l3 = true
+threads = 8
+mem_gb = 24
+est_h = 6.5
+timeout_h = 14
+liveness = { stall_min = 60, paths = ["*/s*/status", "*/s*/calves.csv"] }
+done_marker = "DONE"

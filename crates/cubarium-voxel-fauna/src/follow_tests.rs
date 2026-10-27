@@ -11,6 +11,9 @@
 #[allow(dead_code)]
 mod fixture;
 
+#[path = "ground_nursing_tests.rs"]
+mod ground_nursing;
+
 use crate::{
     Activity, Command, Fauna, FaunaConfig, Founder, Herding, MobilityMode, Nursing, PerchAnchor, Pose, SenseTable,
     StartingStores, Steer,
@@ -465,4 +468,70 @@ fn a_dependent_young_in_contact_feels_its_unseen_mother_and_stays_to_nurse() {
     assert!(steered, "it keeps to her by touch");
     assert!(milk > 0.0, "and is nursed");
     assert!(far <= LEASH, "and, fed, keeps within its leash of where it last felt her ({far:.2} m)");
+}
+
+/// LS-NURSE: a hungry loftstrider calf 8 m west of its held mother on a plain wide and tall
+/// enough for her (24 x 8 m, 6 m of air), facing away, a full-grown lanternberry at its own
+/// column to browse, its lineage nursing with the leash at `leash_m` (contact 2.2 m, a rate
+/// that never binds), stepped 400 ticks: whether it reached contact, the milk its lineage
+/// received, and its distance to her at the end.
+fn calf_scene(leash_m: f64) -> (bool, f64, f64) {
+    const LS: Founder = Founder::Loftstrider;
+    const CONTACT: f64 = 2.2;
+    let (width, depth) = (96u32, 32u32);
+    let mut w = World::empty(VoxelConfig {
+        width,
+        height: 24,
+        depth,
+        voxel_m: VOXEL_M,
+        seed: 62,
+        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        ..VoxelConfig::default()
+    });
+    for z in 0..depth {
+        for x in 0..i64::from(width) {
+            for y in 1..=2 {
+                w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let mut flora = Flora::new(FloraConfig::default());
+    let (calf_x, z) = (8.0, 4.0);
+    tree(&mut flora, &w, (calf_x / VOXEL_M) as i64, (z / VOXEL_M) as u32);
+    let mut c = config(|_| {});
+    let p = &mut c.founders[LS.index()];
+    p.senses = SenseTable { live: true, sight_m: 16.0, sight_night_m: 16.0, sight_still_fraction: 1.0, sight_half_angle_deg: 180.0, kin_tracks: 1, ..SenseTable::default() };
+    p.nursing = Nursing { nurse_radius_m: CONTACT, follow_m: 1.8, leash_m, ..nursing() };
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let m = introduce(&mut f, &w, LS, StartingStores { body: 1.0, reserve: 0.9 });
+    place(&mut f, m, calf_x + 8.0, z, EAST);
+    drive(&mut f, m, 0.0, false);
+    let calf = introduce(&mut f, &w, LS, StartingStores { body: 0.2, reserve: 0.1 });
+    place(&mut f, calf, calf_x, z, WEST);
+    let mut a = animal_mut(&mut f, calf);
+    a.mother = Some(m);
+    a.age_ticks = (10.0 * f64::from(crate::TICK_HZ)) as u64;
+    drop(a);
+    let teachers = f.config.teachers;
+    f.controllers.set(calf, crate::heuristic(LS, teachers));
+    let mut contact = false;
+    for _ in 0..400 {
+        f.step_with(&w, &mut flora, 1);
+        contact |= apart(&f, &w, calf, m) <= CONTACT;
+    }
+    assert_closes(&f, "after the calf's walk to its mother");
+    (contact, f.ledger.nursed_received_by_founder[LS.index()], apart(&f, &w, calf, m))
+}
+
+#[test]
+fn a_hungry_ground_calf_leaves_its_browse_for_its_mother_and_is_nursed() {
+    // Before LS-NURSE the walk to the mother was a glider's alone: a calf of a lineage that does
+    // not climb had only the drift, which leans a walk and never draws a body that is feeding.
+    let (contact, _, end) = calf_scene(0.0);
+    assert!(!contact, "fixture: with the drift alone it stays at its browse ({end:.2} m from her)");
+    let (contact, milk, end) = calf_scene(3.0);
+    assert!(contact, "it reaches contact ({end:.2} m from her at the end)");
+    assert!(milk > 0.0, "and its mother's reserve flows to it");
+    assert!(end <= 3.0, "hungry, it stays by her ({end:.2} m)");
 }
