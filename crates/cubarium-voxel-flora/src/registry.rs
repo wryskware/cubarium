@@ -456,6 +456,8 @@ fn rows() -> Vec<Row> {
         r("flora.voxel_m", "m", Range::positive(), "the world's cell size, recorded (set from world.voxel_m)").prov("derived"),
         r("flora.film_max_depth_m", "m", nonneg, "glassfilm: deepest standing water a site is wet-eligible under"),
         r("flora.film_extinction_per_m", "/m", nonneg, "glassfilm: light extinction per metre of water"),
+        r("flora.film_light_half", "fraction of full light", Range::closed(0.0, 0.5), "glassfilm: light share at which film grows at half its full-light rate (0.5 = linear)")
+            .search(0.05, 0.5),
         r("flora.film_growth_per_s", "/s", nonneg, "glassfilm: logistic growth rate at full light"),
         r("flora.film_capacity_per_m2", "org-units per m2", nonneg, "glassfilm: carrying capacity per square metre"),
         r("flora.film_graze_refuge", "fraction of capacity", Range::fraction(), "glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from)")

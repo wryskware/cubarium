@@ -205,9 +205,12 @@ fn assert_film_budget(flora: &Flora, when: &str) {
 }
 
 /// The brief's growth law at film `f` on a site `depth_m` under water, open sky:
-/// `r · exp(−k · d) · (1 − f / K) − m`, per second, per unit of film.
+/// `r · s(exp(−k · d)) · (1 − f / K) − m`, per second, per unit of film, with
+/// `s(L) = L / (κ + (1 − κ) L)`, `κ = h / (1 − h)` (FILM-BUDGET, `film_light_half` = h).
 fn growth_rate(c: &FloraConfig, depth_m: f64, f: f64) -> f64 {
-    let light = (-c.film_extinction_per_m * depth_m).exp();
+    let l = (-c.film_extinction_per_m * depth_m).exp();
+    let kappa = c.film_light_half / (1.0 - c.film_light_half);
+    let light = l / (kappa + (1.0 - kappa) * l);
     let capacity = c.film_capacity_per_m2 * AREA_M2;
     c.film_growth_per_s * light * (1.0 - f / capacity) - c.film_maintenance_per_s
 }
@@ -349,6 +352,26 @@ fn deeper_lit_water_within_the_maximum_grows_film_dimmer() {
     }
     assert_closes(&deep, "deep");
     assert_film_budget(&deep, "deep");
+}
+
+/// FILM-BUDGET: the light response saturates. With half speed at 15 % light, a dim deep
+/// film grows faster than on the straight line (`film_light_half` 0.5), and the two match
+/// in full light: the response is ½ at `film_light_half`, 1 in full light, 0 in the dark.
+#[test]
+fn film_growth_levels_off_in_bright_light() {
+    let curve = FloraConfig { film_light_half: 0.15, ..config() };
+    let line = FloraConfig { film_light_half: 0.5, ..config() };
+    for (c, h) in [(&curve, 0.15), (&line, 0.5)] {
+        assert_eq!(crate::film_light_response(c, 0.0), 0.0);
+        assert!((crate::film_light_response(c, 1.0) - 1.0).abs() < 1e-12);
+        assert!((crate::film_light_response(c, h) - 0.5).abs() < 1e-12, "half speed at {h}");
+    }
+    assert!((crate::film_light_response(&line, 0.3) - 0.3).abs() < 1e-12, "0.5 is a straight line");
+    let (curved, _) = seeded_then_stepped_against(&[3; 6], FloraConfig { film_max_depth_m: 2.0, ..curve });
+    let (straight, _) = seeded_then_stepped_against(&[3; 6], FloraConfig { film_max_depth_m: 2.0, ..line });
+    let (a, b) = (&curved.view().ledger, &straight.view().ledger);
+    assert!(a.film_produced > b.film_produced, "saturating {} <= linear {}", a.film_produced, b.film_produced);
+    assert_film_budget(&curved, "saturating");
 }
 
 /// Eligible water with no sky: no light, no growth; upkeep alone.

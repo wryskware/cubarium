@@ -90,7 +90,7 @@ mod groundcover_tests;
 mod groundcover_consumer_tests;
 #[cfg(test)]
 mod groundcover_parity_tests;
-pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
+pub use film::{FilmWet, film_light_response, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
 mod seeds;
@@ -3653,6 +3653,12 @@ pub struct FloraConfig {
     pub film_max_depth_m: f64,
     /// Glassfilm: light under water is the sky light times `exp(-this · depth)`, per metre.
     pub film_extinction_per_m: f64,
+    /// Glassfilm: the share of full light at which film grows at half its full-light rate.
+    /// Growth follows `L / (κ + (1 − κ) · L)` of the light `L`, `κ = this / (1 − this)`
+    /// ([`film_light_response`]), so it levels off in bright light as real periphyton does;
+    /// 0.5 is a straight line, the rule before FILM-BUDGET.
+    #[serde(default = "default_film_light_half")]
+    pub film_light_half: f64,
     /// Glassfilm: logistic growth rate per second at full light,
     /// `rate · light · film · (1 − film / capacity)`, with no construction cost.
     pub film_growth_per_s: f64,
@@ -3831,12 +3837,18 @@ impl Default for FloraConfig {
             founder_log_organic: 0.4,
             founder_patch_spacing_m: 1.5,
             voxel_m: 0.25,
-            // FILM-BUDGET (2026-10-27): the depth where 1 % of the light reaches the bed
-            // at the default extinction (ln 100 / 0.8 = 5.8 m), about where benthic algae
-            // give out in clear lakes. It was 0.6 m, which left a lit lake bed barren and
-            // killed the film on a rising pool in minutes.
-            film_max_depth_m: 6.0,
-            film_extinction_per_m: 0.8,
+            // FILM-BUDGET (2026-10-27): a backstop where a tenth of a percent of the light
+            // reaches the bed (ln 1000 / 2.0 = 3.5 m). Above it depth acts through light
+            // alone, so the film's lower edge is where growth no longer pays its upkeep
+            // (about 2.2 m in open water). It was 0.6 m, which left a lit lake bed barren
+            // and killed the film on a rising pool in minutes.
+            film_max_depth_m: 3.5,
+            // FILM-BUDGET (Wrysk 2026-10-27, "yeah B."): the red dwarf's light is mostly
+            // 700-1000 nm, which water takes fast (pure water absorbs about 0.6 /m at
+            // 700 nm, 2.5 /m at 750 nm and 6-7 /m at 900 nm; Pope & Fry 1997, Kou et al.
+            // 1993), so a blend of about 2 /m, against Earth-like red at 0.8.
+            film_extinction_per_m: 2.0,
+            film_light_half: default_film_light_half(),
             // Plausible, untuned (brief R2a): a fresh film at 5 % of capacity fills to 90 % in
             // about an hour of full light (net 1.4e-3 /s), a dried film is 95 % gone in
             // about ten minutes (ln 20 / 0.005 s), dark upkeep halves it in about two
@@ -7432,6 +7444,14 @@ impl Flora {
 /// caller books nothing.
 fn default_film_graze_refuge() -> f64 {
     FILM_GRAZE_REFUGE
+}
+
+/// FILM-BUDGET (Wrysk 2026-10-27, "yeah B."): real periphyton reaches full speed at about
+/// 5-20 % of full sun, and growers under a dim red sun would sit at the low end; half
+/// speed at 15 % of full light grows a film under trees letting through 30 % at 0.71 of
+/// its full rate, not 0.30.
+fn default_film_light_half() -> f64 {
+    0.15
 }
 
 /// The shipped [`FloraConfig::film_land_moisture_min`] (SNAIL-FIX): soaked ground, well

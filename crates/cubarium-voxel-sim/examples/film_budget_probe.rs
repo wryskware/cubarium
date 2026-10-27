@@ -71,7 +71,7 @@ fn main() {
                 s_fill += f * (f / cap);
                 s_f += f;
                 fills.push(f / cap);
-                let g0 = c.film_growth_per_s * light * f * (1.0 - f / cap);
+                let g0 = c.film_growth_per_s * cubarium_voxel_flora::film_light_response(&c, light) * f * (1.0 - f / cap);
                 grow_uncapped += g0.max(0.0);
                 grow += g0.max(0.0).min(g.mineral / c.film_n_tissue);
             }
