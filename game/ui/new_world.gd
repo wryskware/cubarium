@@ -146,9 +146,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Load the catalog and fill the choices from what the session lists.
 func setup() -> void:
-	var text := FileAccess.get_file_as_string(CATALOG)
-	var parsed = JSON.parse_string(text)
-	catalog = parsed if parsed is Dictionary else {}
+	catalog = read_catalog()
 	sizes = catalog.get("sizes", [])
 	var listed = shell.session.query("presets", null)
 	if not (listed is Dictionary) or listed.has("error"):
@@ -162,6 +160,18 @@ func setup() -> void:
 	_climate.index = 0
 	_notes()
 	_sync_water()
+
+
+## JSON numbers are floats; keep cell extents as integers in both pickers, including
+## their catalog entries, so selection, notes and outgoing specs compare the same cells.
+static func read_catalog() -> Dictionary:
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(CATALOG))
+	var out: Dictionary = parsed if parsed is Dictionary else {}
+	for entries in [out.get("sizes", []), out.get("terrain", [])]:
+		for entry in entries:
+			if entry.has("size"):
+				entry["size"] = entry["size"].map(func(v): return int(v))
+	return out
 
 
 ## The catalog's entries the session lists, in the catalog's order, then any listed name
@@ -184,7 +194,7 @@ static func paired_terrains(all: Array, size_id: String) -> Array:
 
 
 ## Offer the chosen size's terrains (then Saved maps) and choose `want` if it is offered,
-## else the size's `default_terrain` (the square world's is the stacked masses), else the
+## else the size's `default_terrain`, else the
 ## terrain chosen before, else the first.
 func _fit_terrains(want := "") -> void:
 	var s = _selected_entry(sizes, _size)

@@ -125,14 +125,18 @@ fn main() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let st = session.status();
-    println!("running {} (generation {} -> {}), home {:?}", st.running, generation, st.generation, session.home());
-    if !st.running {
+    println!("running {}, paused {} (generation {} -> {}), home {:?}",
+        st.running, st.paused, generation, st.generation, session.home());
+    if !st.running || st.generation <= generation {
         fail("install", format!("{st:?}"));
     }
 
     let run_s: f64 = arg("run_s").and_then(|v| v.parse().ok()).unwrap_or(0.0);
     if run_s > 0.0 {
         let speed: f64 = arg("speed").and_then(|v| v.parse().ok()).unwrap_or(64.0);
+        // Generate/Load installed a paused editor world in this same session. Installing
+        // gameplay preserves that pause; the app's on_founded resumes explicitly too.
+        session.command(Command::Resume);
         session.command(Command::SetSpeed(speed));
         let (tick0, stages0, t2) = (session.status().tick, session.loop_stages(), Instant::now());
         while t2.elapsed().as_secs_f64() < run_s {
@@ -146,6 +150,9 @@ fn main() {
         println!("ran {:.1} s at speed {speed}: {} ticks, step {:.2} ms/tick, loop total {:.2} ms/tick; {}",
             t2.elapsed().as_secs_f64(), st.tick - tick0, per(LoopStage::Step),
             LoopStage::ALL.into_iter().map(per).sum::<f64>(), mem());
+        if st.paused || st.tick <= tick0 {
+            fail("advance", format!("the founded world did not advance unpaused: {st:?}"));
+        }
     }
     drop(session);
     println!("OK");

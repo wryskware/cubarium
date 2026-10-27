@@ -247,7 +247,7 @@ func setup(p_session, p_view) -> void:
 		session = Fake.new()
 	if maps_root == "":
 		maps_root = ProjectSettings.globalize_path("user://maps")
-	var catalog: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(NewWorld.CATALOG))
+	var catalog: Dictionary = NewWorld.read_catalog()
 	# The contract accepts catalog ids; Custom needs dimensions and is a later checkpoint.
 	sizes = catalog.get("sizes", []).filter(func(s): return not s.get("custom", false))
 	var listed = p_session.query("presets", null)

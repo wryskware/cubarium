@@ -47,7 +47,11 @@ func selected(picker) -> String:
 	return picker.terrains[picker._terrain.index]["name"]
 
 func check_stack(picker, message: String):
-	check(selected(picker) == "terrain-stack", message + ": stacked default")
+	check(selected(picker) == "terrarium" and picker.world_dimensions() == [512, 128, 512], message + ": terrarium default")
+	var stack = index_named(picker.terrains, "name", "terrain-stack")
+	check(stack >= 0, message + ": stack offered")
+	picker._terrain.choose(stack)
+	check(selected(picker) == "terrain-stack", message + ": stack selected")
 	check(picker.world_dimensions() == [512, 256, 512], message + ": 256 rows")
 	var spec = picker.spec()
 	check(spec.get("size") == [512, 256, 512] and spec.get("terrain") == "terrain-stack", message + ": outgoing spec")
@@ -94,6 +98,7 @@ func picker_transitions():
 		check(index_named(picker.terrains, "name", "terrain-stack") < 0, id + " drops a selected stack")
 		picker._size.choose(square)
 		check_stack(picker, "second return from " + id)
+		picker._size.choose(next)
 	picker.free()
 
 func editor_transitions():
@@ -107,8 +112,9 @@ func editor_transitions():
 		if next == square:
 			continue
 		for returning in [false, true]:
+			editor.size_choice.choose(next)
 			editor.size_choice.choose(square)
-			check(editor.terrains[editor.preset_choice.index]["name"] == "terrain-stack", "editor returns to the square default")
+			check(editor.terrains[editor.preset_choice.index]["name"] == "terrarium", "editor returns to the terrarium default")
 			var terrarium = index_named(editor.terrains, "name", "terrarium")
 			editor.preset_choice.choose(terrarium)
 			check(not editor.size_note.text.contains("256"), "editor Terrarium note has no stale stack height")
@@ -117,6 +123,9 @@ func editor_transitions():
 			editor.size_choice.choose(next)
 			check(index_named(editor.terrains, "name", "terrain-stack") < 0, "editor excludes stack on " + editor.sizes[next]["id"])
 			editor.size_choice.choose(square)
+			check(editor.terrains[editor.preset_choice.index]["name"] == "terrarium"
+				and not editor.size_note.text.contains("256"), "editor returns without a stale stack extent")
+			editor.preset_choice.choose(index_named(editor.terrains, "name", "terrain-stack"))
 			check(editor.size_note.text.contains("256"), "editor restores the tall extent note")
 			# Inspect the actual Generate command, without the fake ever completing it.
 			editor.seed.text = "59"
@@ -124,11 +133,8 @@ func editor_transitions():
 			editor.generate()
 			var sent = backend.calls.filter(func(c): return c["method"] == "generate")
 			check(sent.size() == 1 and sent[0]["args"] == [{"size": "w512", "preset": "terrain-stack", "seed": 59}], "editor Generate has no stale size or terrain")
-			# Reset only the outstanding fake operation; no map or simulation was created.
-			editor.ticket = -1
-			editor.operation = ""
-			backend._reset()
-			editor.state = backend.map_state()
+			# End the fake Generate through the same Cancel action as the viewer.
+			editor.cancel_operation()
 			editor.refresh()
 	editor.free()
 
