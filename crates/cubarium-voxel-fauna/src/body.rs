@@ -2168,7 +2168,7 @@ fn default_refill_gap() -> f64 {
 }
 
 fn default_mass_exponent() -> f64 {
-    1.0
+    0.75
 }
 
 impl Gut {
@@ -2182,7 +2182,7 @@ impl Gut {
             s0: APPETITE_FLOOR,
             full_tolerance: FULL_TOLERANCE,
             refill_gap: REFILL_GAP,
-            mass_exponent: 1.0,
+            mass_exponent: default_mass_exponent(),
         }
     }
 
@@ -2380,6 +2380,7 @@ impl FounderPhysiology {
                     // From body_min to birth_body (0.009375) in ≥ 2,757 s, so that with the
                     // 900 s hold a hatchling's first clutch is ≥ 3,657 s after it hatched.
                     growth_max_per_s: 3.4e-6,
+                    growth_reserve_floor: crate::default_growth_reserve_floor(),
                     body_min: 0.003125,
                     birth_body: 0.0125,
                     birth_cost: 0.00625,
@@ -2661,6 +2662,7 @@ impl FounderPhysiology {
                     // their take, and kept a free juvenile's meal in the reserve. It still
                     // builds only out of the reserve, which only food fills.
                     growth_max_per_s: LANTERNJAW_GROWTH_MAX_PER_S,
+                    growth_reserve_floor: crate::default_growth_reserve_floor(),
                     // LANTERNJAW-LIFE (many offspring, low survival): a hatchling is 0.05 of
                     // the adult's body (0.37 of its length; was 0.0034, 0.46 of its length),
                     // so its egg is cheap and a clutch large.

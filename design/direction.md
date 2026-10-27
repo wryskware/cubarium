@@ -236,6 +236,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   could nurse but i wouldnt put it on the level or length that seedporters do". He wants to revisit why
   juveniles of most species run near starving ("any extra energy goes straight into growth instead of
   reserves").
+- **Juvenile reserve buffer and appetite** (2026-10-26): after choosing a reserve floor
+  around half full (A) and intake scaling with body^0.75 (B), Wrysk said "yeah id do A
+  and tbh B isnt really a bad thing to add either. i guess we can see how the numbers
+  look." Apply both to all lineages; compare young reserves and maturation in a short
+  study. Adults at maximum body keep their gut throughput.
 - **Loftstrider delayed entry** (2026-10-07): "im not expecting a world to support loftstriders
   until groves of vaultrees are established".
 

@@ -121,6 +121,8 @@ fn exact_bites() -> FaunaConfig {
     for f in Founder::ALL {
         c.founders[f.index()].core.bite_half_stock = 0.0;
     }
+    // Crown reach is tested independently of juvenile appetite scaling.
+    c.founders[Founder::Browser.index()].gut.mass_exponent = 1.0;
     c
 }
 

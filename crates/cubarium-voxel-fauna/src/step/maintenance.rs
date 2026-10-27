@@ -1375,9 +1375,9 @@ pub(super) fn egg_upkeep(fauna: &mut crate::live::Apply<'_>) {
 
 /// Step 2, second half: **growth on plant time**. New structure is
 /// paid out of the reserve — a relabelling inside the body, so mineral and energy stay
-/// where they are and no ledger moves — at `growth_max_per_s · DT · fullness`, where
-/// `fullness` is the reserve over `reserve_cap · body`, at most one, and never past
-/// `body_max` or what the reserve holds.
+/// where they are and no ledger moves — at `growth_max_per_s · DT · clamp((fullness − floor) / (1 − floor), 0, 1)`,
+/// where `fullness` is reserve / capacity. Growth preserves both brood and the
+/// reserve floor, including the capacity added by the new structure.
 ///
 /// So however much a juvenile eats it cannot outgrow the cap, and one short of food slows
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
@@ -1402,12 +1402,25 @@ pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         } else {
             1.0
         };
+        let floor = sc.growth_reserve_floor;
+        let rate = if floor < 1.0 {
+            ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // New structure also raises reserve capacity. Holding the floor at the final
+        // body size requires reserve - built >= floor * reserve_cap * (body + built).
+        // The brood and floor overlap: neither may be spent, but they are not summed.
+        let above_floor = ((a.reserve - floor * cap) / (1.0 + floor * sc.reserve_cap)).max(0.0);
         // The organism budget's build out of a held reserve, at par: a body's structure
         // costs no construction respiration and its mineral is already in it.
         let before = a.body;
         a.body += build_from(
             &mut a.reserve,
-            (sc.growth_max_per_s * DT * fullness).min(room).min(free),
+            (sc.growth_max_per_s * DT * rate)
+                .min(room)
+                .min(free)
+                .min(above_floor),
             1.0,
         );
         // The measured maturation: the tick it grows through its breeding size.
@@ -1600,3 +1613,6 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         book_assimilated_n(fauna.ledger_mut(), founder, 0.0, built);
     }
 }
+
+#[cfg(test)]
+mod growth_tests;
