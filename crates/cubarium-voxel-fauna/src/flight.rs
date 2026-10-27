@@ -1447,13 +1447,31 @@ pub(crate) fn fruit_in_reach(
     reach: f64,
     stands: Option<Option<Site>>,
 ) -> Option<(Bloom, f64)> {
+    let broad = reach + 3.0 * view.config.voxel_m + 1.0;
+    debug_assert!(crate::near::x_sorted(fv.stands));
+    let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, p.0, broad);
+    let got = match stands {
+        None => fruit_in_reach_among(view, fv, p, reach, stands, std::iter::empty()),
+        Some(Some(site)) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands_on(site).iter()),
+        Some(None) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands[r0].iter().chain(fv.stands[r1].iter())),
+    };
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let scan = fruit_in_reach_among(view, fv, p, reach, stands, fv.stands.iter());
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::FruitReach, scan == got);
+    }
+    got
+}
+
+pub(crate) fn fruit_in_reach_among<'a>(
+    view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64,
+    stands: Option<Option<Site>>, candidates: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>,
+) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
     let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
-    for stand in fv
-        .stands
-        .iter()
+    for stand in candidates
         .filter(|s| s.fruit > 0.0 && stands.is_some_and(|only| only.is_none_or(|site| site == s.site)))
     {
         let sx = (f64::from(stand.site.x) + 0.5) * v;

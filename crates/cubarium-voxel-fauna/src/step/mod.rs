@@ -576,6 +576,9 @@ mod flower_fruit_light_tests;
 #[path = "../bellwing_lure_tests.rs"]
 mod bellwing_lure_tests;
 #[cfg(test)]
+#[path = "../grow2_index_tests.rs"]
+mod grow2_index_tests;
+#[cfg(test)]
 #[path = "../lure_dusk_tests.rs"]
 mod lure_dusk_tests;
 

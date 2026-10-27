@@ -1651,50 +1651,12 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     {
         return None;
     }
-    let c = view.config;
-    let v = c.voxel_m;
     let reach = am.roam_search_m;
-    let k = (reach / v).ceil() as i64;
-    let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
-    let ring = c.wrap_m();
-    // A pond's bank stands above the bed it grazes: faces up to the search reach above
-    // its own (a slope it walks up in strides; the step rule refuses what it cannot).
-    let top = (a.site.y + k.max(0) as u32).min(c.height.saturating_sub(1));
-    // (score, face): the most film per metre; (distance, face): the nearest wet faces.
-    let mut film_faces: Vec<(f64, Site)> = Vec::new();
-    let mut near: Vec<(f64, Site)> = Vec::new();
-    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
-        let dz = c.wrap().dz(hz, i64::from(canonical_z));
-        let z = hz + dz;
-        let Some(z) = c.wrap().z(z) else { continue; };
-        for dx in -k..=k {
-            if dx == 0 && dz == 0 {
-                continue;
-            }
-            let x = (hx + dx).rem_euclid(i64::from(c.width));
-            let Some(y) = view.highest_support_in(x, z as u32, 0, top) else {
-                continue;
-            };
-            let z = z as u32;
-            if body::water_within(view, x, y, z, phys.water_margin_m)
-                || body::ground_moisture(view, x, y, z) < am.step_moisture_min
-            {
-                continue;
-            }
-            let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
-            let d = (ddx * ddx + ddz * ddz).sqrt();
-            if d > reach || d <= 0.0 {
-                continue;
-            }
-            // TASTE: the edible film, above the grazing refuge.
-            let s = Site { x: x as u32, y, z };
-            let film = fv.edible_film_at(s);
-            if film > 0.0 {
-                film_faces.push((film / d, s));
-            }
-            near.push((d, s));
-        }
+    let (mut film_faces, mut near) = roam_faces(view, fv, a, &am, phys.water_margin_m, true);
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let old = roam_faces(view, fv, a, &am, phys.water_margin_m, false);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces, old == (film_faces.clone(), near.clone()));
     }
     // SNAIL-STUCK: to the first of them it can walk to (best first, ties in scan order); in
     // water with no land film it can walk to, to the nearest wet land it can.
@@ -1710,6 +1672,81 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     near.sort_by(|p, q| p.0.total_cmp(&q.0));
     let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
     walk_to_face(fauna, i, view, fv, &near, reach, 0.0)
+}
+
+/// **The faces the roam reflex scores** ([`roam_reflex`]), in its scan order: `(film per
+/// metre, face)` for the land faces with edible film and `(distance, face)` for every wet
+/// land face within `am.roam_search_m` of the body's pose. The scan walks the square of
+/// columns round its site; a column counts when it has a support face, no water within
+/// `water_margin_m`, enough moisture, and lies within the reach.
+///
+/// FAUNA-GROW-4: with `reach_first` the distance test (pose and column only) runs before the
+/// column's support, water and moisture reads, so the square's corners outside the reach cost
+/// nothing; every test is a pure read, so the order changes only the work, not the answer.
+/// `false` is the old order, kept for the `CUB_ORACLE` check.
+pub(crate) fn roam_faces(
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    a: &crate::Animal,
+    am: &crate::body::Amphibious,
+    water_margin_m: f64,
+    reach_first: bool,
+) -> (Vec<(f64, Site)>, Vec<(f64, Site)>) {
+    let c = view.config;
+    let v = c.voxel_m;
+    let reach = am.roam_search_m;
+    let k = (reach / v).ceil() as i64;
+    let (hx, hz) = (i64::from(a.site.x), i64::from(a.site.z));
+    let ring = c.wrap_m();
+    // A pond's bank stands above the bed it grazes: faces up to the search reach above
+    // its own (a slope it walks up in strides; the step rule refuses what it cannot).
+    let top = (a.site.y + k.max(0) as u32).min(c.height.saturating_sub(1));
+    // (score, face): the most film per metre; (distance, face): the nearest wet faces.
+    let mut film_faces: Vec<(f64, Site)> = Vec::new();
+    let mut near: Vec<(f64, Site)> = Vec::new();
+    let within = |x: i64, z: u32| {
+        let (tx, tz) = ((x as f64 + 0.5) * v, (f64::from(z) + 0.5) * v);
+        let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
+        let d = (ddx * ddx + ddz * ddz).sqrt();
+        (d <= reach && d > 0.0).then_some(d)
+    };
+    for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
+        let dz = c.wrap().dz(hz, i64::from(canonical_z));
+        let z = hz + dz;
+        let Some(z) = c.wrap().z(z) else { continue; };
+        for dx in -k..=k {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let x = (hx + dx).rem_euclid(i64::from(c.width));
+            let early = if reach_first {
+                match within(x, z as u32) {
+                    Some(d) => Some(d),
+                    None => continue,
+                }
+            } else {
+                None
+            };
+            let Some(y) = view.highest_support_in(x, z as u32, 0, top) else {
+                continue;
+            };
+            let z = z as u32;
+            if body::water_within(view, x, y, z, water_margin_m)
+                || body::ground_moisture(view, x, y, z) < am.step_moisture_min
+            {
+                continue;
+            }
+            let Some(d) = early.or_else(|| within(x, z)) else { continue };
+            // TASTE: the edible film, above the grazing refuge.
+            let s = Site { x: x as u32, y, z };
+            let film = fv.edible_film_at(s);
+            if film > 0.0 {
+                film_faces.push((film / d, s));
+            }
+            near.push((d, s));
+        }
+    }
+    (film_faces, near)
 }
 
 /// **The shallows reflex** (roster mechanics fix 2): a walker on the ground (not aquatic)

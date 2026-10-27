@@ -53,6 +53,8 @@ mod registry;
 pub use registry::registry;
 mod layers;
 #[cfg(test)]
+mod grow2_cover_cache_tests;
+#[cfg(test)]
 mod seed_marks_tests;
 #[cfg(test)]
 mod overtop_covers_tests;

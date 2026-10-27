@@ -820,6 +820,10 @@ pub mod oracle {
         LarvaStand => "larva_stand",
         // A grazer's crowd on a face it scores (`film_faces`).
         GrazeCrowd => "graze_crowd",
+        BeaconFlowers => "beacon_flowers",
+        FruitReach => "fruit_reach",
+        // FAUNA-GROW-4: the roam reflex's scored faces, reach tested first (`roam_faces`).
+        RoamFaces => "roam_faces",
     }
 
     impl Check {
