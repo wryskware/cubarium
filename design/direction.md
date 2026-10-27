@@ -211,6 +211,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   "the right balace is really one veilhound pack and one loftstrider family per wide d96 world"
   (each ~2–6); the rest scale with floor area. *Later*: "if theres over population of veilhounds,
   packs should fight over territory."
+- **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): "the young can come
+  out and eat it too; they dont need to be confined to the den." Hunting remains hunger-driven:
+  "they should just make big kills based on hunger (or predicted hunger)".
 - **Veilhound young and room for packs** (2026-10-26, after the 24 h ecology run): grown pups stay
   with the pack until a place opens and leave only if it is still full once they are fully grown
   ("yeah start with A"); a pup with no place living on as a loner and starting a new pack where there
