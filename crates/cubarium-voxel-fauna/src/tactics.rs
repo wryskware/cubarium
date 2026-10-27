@@ -2166,6 +2166,10 @@ pub(crate) fn tactic(
             let first = fauna.pack(own).and_then(|p| p.feast) != Some(site);
             bookkeep_feast(fauna, own, site);
             judge_kill(fauna, i, view, fv, &pk, own, (dcx, dcz), site, first);
+            // VH-DRAG: a kill judged movable is dragged from this tick on, not bitten first.
+            if let Some(act) = drag_home(fauna, i, view, fv, founder, &pk, &h, &geometry, den) {
+                return Some(clamp(fauna, act));
+            }
         } else if lastk.is_none_or(|k| age_s(&k, now) > lost_s) {
             mem.drop_target();
             mem.shun(tid, now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
