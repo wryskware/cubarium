@@ -231,6 +231,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   that "work and play out in a 24h-real world which we can time lapse and show eco stats for", as pitch
   deck slides: "the scope of this game might require some investment money ... lots of eco-training
   means ++AWS credits" (figures later).
+- **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
+  "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
+  hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
+  bigger packs will fix that without any changes. also, the young can come out and eat it too; they dont
+  need to be confined to the den."
+- **Juveniles keep a buffer and eat more for their size** (2026-10-26): growth only from the reserve above
+  about half full, plus bigger young appetites: "yeah id do A and tbh B isnt really a bad thing to add
+  either. i guess we can see how the numbers look."
 - **Loftstrider calves nurse lightly** (2026-10-26, "lets do A for calves"): about 1 real hour at about
   half the seedporter's milk rate, the calf at its mother's side meanwhile. Earlier: "they
   could nurse but i wouldnt put it on the level or length that seedporters do". He wants to revisit why
