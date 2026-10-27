@@ -211,6 +211,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   "the right balace is really one veilhound pack and one loftstrider family per wide d96 world"
   (each ~2–6); the rest scale with floor area. *Later*: "if theres over population of veilhounds,
   packs should fight over territory."
+- **Veilhound young and room for packs** (2026-10-26, after the 24 h ecology run): grown pups stay
+  with the pack until a place opens and leave only if it is still full once they are fully grown
+  ("yeah start with A"); a pup with no place living on as a loner and starting a new pack where there
+  is room is wanted too ("i do want B too though"). "the pack size was tuned for the terrarium or wide
+  worlds, not the 512sq now. 512 and up should more than likely be enough space for multiple packs."
 - **Lifespans and meals**: "2 days irl is probably about the right lifespan to cap at" (2026-10-15);
   alien stage lengths tuned "around what gives good average larval and adult numbers"; Veilhounds
   "only need to eat one big meal every 1-2 days" (2026-10-02); a game day is 2 h real at 1×.
