@@ -151,8 +151,8 @@ fn balanced(f: &Fauna) {
     let t = f.hatch_quests();
     assert_eq!(
         t.set_out,
-        t.hosted + t.gave_up + f.hatch_seekers() as u64,
-        "started = hosted + gave up + still seeking; tally={t:?}, seeking={}",
+        t.hosted + t.gave_up + t.grew + f.hatch_seekers() as u64,
+        "started = hosted + gave up + grew out of it + still seeking; tally={t:?}, seeking={}",
         f.hatch_seekers()
     );
 }
@@ -528,6 +528,8 @@ fn tally_still_balances_when_a_seeking_juvenile_grows() {
     }
     seek(&mut f, &w);
     assert!(f.animal_by_id(id).is_some());
+    // A hatchling that outgrows the rider stage mid-quest stops looking: its own outcome.
+    assert_eq!((f.hatch_quests().grew, f.hatch_seekers()), (1, 0));
     same_stocks(before, stocks(&f));
     balanced(&f);
 }

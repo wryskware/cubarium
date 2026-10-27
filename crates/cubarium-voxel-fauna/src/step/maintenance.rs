@@ -360,6 +360,17 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
             }
             continue;
         }
+        // Past its give-up tick it goes on free, even if a host has just come into reach
+        // (LJ-QUEST-TESTS: the deadline is checked before contact).
+        if tick >= until {
+            end(fauna);
+            if hatchling {
+                fauna.hatch_quest_tally.gave_up += 1;
+            } else {
+                fauna.host_switch.gave_up += 1;
+            }
+            continue;
+        }
         let at = (a.pose.x, a.pose.z);
         // Mid-strike or on a wall it finishes first; it takes a host from the ground.
         let free = a.strike.is_none() && a.mobility.climb.is_none();
@@ -386,14 +397,6 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
                 }
             }
             continue;
-        }
-        if tick >= until {
-            end(fauna);
-            if hatchling {
-                fauna.hatch_quest_tally.gave_up += 1;
-            } else {
-                fauna.host_switch.gave_up += 1;
-            }
         }
     }
 }
