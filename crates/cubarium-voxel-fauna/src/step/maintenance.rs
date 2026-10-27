@@ -1625,3 +1625,6 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
 
 #[cfg(test)]
 mod growth_tests;
+
+#[cfg(test)]
+mod young_maturation_tests;
