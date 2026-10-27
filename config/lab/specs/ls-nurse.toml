@@ -10,7 +10,7 @@ kind = "command"
 binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse", commit = "HEAD", name = "ls_nurse_trace", package = "cubarium", example = "ls_nurse_trace" }
 argv = [
   "{python}", "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse/scripts/studies/ls_nurse.py",
-  "--bin", "{bin}", "--out", "{out}", "--minutes", "180", "--threads", "4", "--every-s", "30",
+  "--bin", "{bin}", "--out", "{out}", "--minutes", "180", "--threads", "2", "--every-s", "30",
   "--start", "1=/home/wrysk/wryskware/cubarium/runs/eco-health-2026-10-25/lab-24h/continuation/colony_off/s1/run/ckpt/m000703",
   "--start", "2=/home/wrysk/wryskware/cubarium/runs/eco-health-2026-10-25/lab-24h/continuation/colony_off/s2/run/ckpt/m000703",
   "--copy-to", "/home/wrysk/wryskware/cubarium/runs/ls-nurse-2026-10-26",
@@ -28,9 +28,9 @@ cwd = "/home/wrysk/wryskware/cubarium/.claude/worktrees/ls-nurse"
 hosts = ["desktop"]
 instances = 4
 l3 = true
-threads = 16
+threads = 8
 mem_gb = 24
-est_h = 4.5
-timeout_h = 10
+est_h = 6.5
+timeout_h = 14
 liveness = { stall_min = 60, paths = ["*/s*/status", "*/s*/calves.csv"] }
 done_marker = "DONE"
