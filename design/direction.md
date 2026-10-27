@@ -259,6 +259,9 @@ ambient piece stays a mode.
   model (`design/art-direction/cyber-model.md`); orders as offers with priority dots, weighed
   against fear, hunger and temperament; the model shows only what the colony knows ("yeah B"). Out:
   crew chiefs.
+- **Building and beacons from the cyber view** (2026-10-26): "all building i think should be from the
+  cyber menu. same with like placing beacons." Every building (store, shelter, rack, latrine, pile, walls,
+  digs) and every beacon is placed in the AI's plan view, not from the normal world view.
 - **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
   worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most
@@ -344,6 +347,9 @@ ambient piece stays a mode.
   dots with glow focus"; settings dot row as progress ("dot row is honestly cleaner"); pause menu as
   hub plus a tabbed page (Field guide, Populations, Settings); loading screen as a neon panel over
   the dimmed world ("looks great"; "it should make the menu go away too").
+- **Whole-UI mockup round** (2026-10-26): "lets do some html mockups of the entire UI, including the map
+  editor cuz i think there's some style improvements that could work there too. and its good to do
+  everything together to keep a consistent design language."
 
 ## Ideas not decided
 
