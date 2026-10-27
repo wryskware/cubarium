@@ -219,6 +219,23 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Lifespans and meals**: "2 days irl is probably about the right lifespan to cap at" (2026-10-15);
   alien stage lengths tuned "around what gives good average larval and adult numbers"; Veilhounds
   "only need to eat one big meal every 1-2 days" (2026-10-02); a game day is 2 h real at 1×.
+- **Numbers track the world, no hard caps** (2026-10-26): "512 might only want to start with 2 packs. it
+  can grow given B to reach a natural carrying capacity. if theres not enough resources for the hounds,
+  then the weaker packs will start to die off. i wouldnt make it a strict limit in pack or population
+  number. if we can get numbers to naturally track their environment, thats ideal." His example cascade:
+  colonists pen all the grazers behind fences, the hounds die out or shrink, "and ideally that would
+  cascade into something like bellwing population explosion which destroys the colony's crops".
+- **Failure scenarios as design targets** (2026-10-26): "come up with these kind of predicted failure
+  scenarios and then see if there's a way to match our game ecology so that those scenarios can come
+  about. i suspect this means adding more ecological niches. as things start to settle." Plan to make 1–2
+  that "work and play out in a 24h-real world which we can time lapse and show eco stats for", as pitch
+  deck slides: "the scope of this game might require some investment money ... lots of eco-training
+  means ++AWS credits" (figures later).
+- **Loftstrider calves nurse lightly** (2026-10-26, "lets do A for calves"): about 1 real hour at about
+  half the seedporter's milk rate, the calf at its mother's side meanwhile. Earlier: "they
+  could nurse but i wouldnt put it on the level or length that seedporters do". He wants to revisit why
+  juveniles of most species run near starving ("any extra energy goes straight into growth instead of
+  reserves").
 - **Loftstrider delayed entry** (2026-10-07): "im not expecting a world to support loftstriders
   until groves of vaultrees are established".
 
@@ -353,6 +370,9 @@ ambient piece stays a mode.
 
 ## Ideas not decided
 
+- **Eco stats in the game** (2026-10-26): "eco stats might even be an item that colonists can build at
+  some point, or literally just that they place sensors in the wild which collect stats for them (more
+  realistic and cooler imo)".
 - **Map editor** (2026-10-24, in planning; `design/map-editor-plan-2026-10-24.md`): "games of this
   genre typically do include map editors ... i dont wanna design every asteroid, cube world by hand.
   maybe edit some." Generated terrain stays primary. Calls so far: its own main-screen mode; terrain
