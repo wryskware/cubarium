@@ -3058,11 +3058,12 @@ impl SpeciesConfig {
             cap_flush_dry: 0.3,
             cap_flush_wet: 0.7,
             // The mycelium grows with the food in reach (GLOWCAP-3): 0.005 of mycelium per unit
-            // of dead wood + litter in its box. Each face lies in about nine boxes (ROT-ECO day
-            // 8: box sums 8.6–9.1× the litter), so with a stand on every face the mycelium
-            // around a pile is ~4 % of the pile's mass, the low-per-cent order fungal mass in
-            // decaying litter usually takes. A bare face keeps `wood_max` 0.1; the ceiling 1.0
-            // (ten bare-face mycelia) needs ~180 org (~40 voxels of litter) in the box.
+            // of dead wood + litter in its box. Each face lies in about nine boxes on the
+            // reference 0.25 m grid and ~24 on the 0.125 m strip (ROT-ECO day 8: box sums
+            // 8.6–9.1× and 23.4–23.6× the litter), so with a stand on every face the mycelium
+            // around a pile is ~4 % of the pile's mass on the reference grid and ~10 % on the
+            // strip: the per-cent order fungal mass in decaying litter takes. A bare face keeps
+            // `wood_max` 0.1; the ceiling 1.0 (ten bare-face mycelia) needs ~180 org in the box.
             wood_max_per_substrate: 0.005,
             wood_max_ceiling: 1.0,
             // Its own dark habitat shelters it fully: BASELINE-2 (2026-10-07) found the
@@ -3100,8 +3101,8 @@ impl SpeciesConfig {
             // fungus is its mycelium"): `alpha` 0.6 (the base 2.0 made the caps two thirds of a
             // full stand), so a full cap is a third of mycelium + caps and about a fifth of the
             // body with its reserve at the expected fullness. 0.5 left the capgnawer's edible
-            // caps −46 % in the mean-field budget (`runs/glowcap-3-2026-10-27/budget.md`), 0.6
-            // −30 %.
+            // caps −46 % in a first mean-field pass (`runs/glowcap-3-2026-10-27/budget.md`);
+            // 0.6 leaves −18 to −32 % (central), and its caps plus offered mycelium rise.
             alpha: 0.6,
             // Short-lived caps that come up within a night (GLOWCAP-3): `foliage_rate` 0.00025
             // grows a full 0.6 · W of cap in 2,400 s (one game night at the strip's 0.67
