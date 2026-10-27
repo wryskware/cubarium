@@ -20,6 +20,9 @@ use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+#[path = "vh_feed_independent_tests.rs"]
+mod vh_feed_independent_tests;
+
 const C: Founder = Founder::Chorister;
 const V: f64 = 0.5;
 const FLOOR: u32 = 2;
