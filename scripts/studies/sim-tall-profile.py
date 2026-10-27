@@ -70,22 +70,26 @@ def affinity(pid, allowed):
     return masks
 
 
-def measure(args, name, height, config):
+def measure(args, name, height, config, binary=None, commit=None, pad_height=None):
     dest = args.out / name
     dest.mkdir(parents=True)
+    binary, commit = binary or args.binary, commit or args.commit
     command = [sys.executable, str(args.tree / "scripts/run-study.py"), "--slot", "0", "--",
-               str(args.binary), "--config", str(config), "--size", f"512x{height}x512",
+               str(binary), "--config", str(config), "--size", f"512x{height}x512",
                "--seeds", "1", "--threads", "8", "--warmup", "0", "--ticks", "1",
                "--windows", str(args.minutes * TICKS_PER_MINUTE)]
+    if pad_height is not None:
+        command += ["--pad-height", str(pad_height)]
     allowed = set(os.sched_getaffinity(0))
     (dest / "inputs.json").write_text(json.dumps({
-        "command": command, "commit": args.commit, "host": socket.gethostname(),
+        "command": command, "commit": commit, "host": socket.gethostname(),
         "allowed_cpus": sorted(allowed), "slot": 0, "threads": 8,
-        "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
         "overlap_split_env": os.environ.get("CUBARIUM_OVERLAP_SPLIT"),
     }, indent=2) + "\n")
     samples, wall_s, sums, count, start = [], 0.0, {}, 0, None
+    water_contents = {}
     expected_tick = None
     with (dest / "err.log").open("w") as err, \
          (dest / "ticks.jsonl").open("w") as ticks, \
@@ -98,6 +102,8 @@ def measure(args, name, height, config):
             for line in child.stdout:
                 row = json.loads(line)
                 if row["kind"] != "window":
+                    if "water_contents" in row:
+                        water_contents[row["kind"]] = row["water_contents"]
                     emit(events, row)
                     continue
                 if row["ticks"] != 1 or (expected_tick is not None and row["tick_start"] != expected_tick):
@@ -136,7 +142,7 @@ def measure(args, name, height, config):
                     profiles.write(text + "\n")
                     print(name, text, flush=True)
                 profiles.flush()
-                (args.out / "progress").write_text(str(minute + (args.minutes if name == "stacked" else 0)))
+                (args.out / "progress").write_text(str(minute + args.progress_offset))
                 wall_s, sums, count = 0.0, {}, 0
         except BaseException:
             child.terminate()
@@ -147,9 +153,32 @@ def measure(args, name, height, config):
     ordered = sorted(samples)
     summary = {"world": name, "ticks": len(samples), "ms_per_tick": statistics.mean(samples),
                "p50_ms": statistics.median(samples), "p95_ms": ordered[int(len(samples) * .95)],
-               "p99_ms": ordered[int(len(samples) * .99)], "max_ms": max(samples)}
+               "p99_ms": ordered[int(len(samples) * .99)], "max_ms": max(samples),
+               "water_contents": water_contents}
     (dest / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
+
+
+def paired_summary(args, names):
+    windows = {name: [json.loads(line) for line in
+                     (args.out / name / "windows.jsonl").read_text().splitlines()] for name in names}
+    def means(name, selection):
+        rows = windows[name][selection]
+        phases = {p["phase"]: statistics.mean(next(q["ms_per_tick"] for q in r["phases"]
+                  if q["phase"] == p["phase"]) for r in rows) for p in rows[0]["phases"]}
+        return {"tick_ms": statistics.mean(r["ms_per_tick"] for r in rows), **phases}
+    result = {}
+    for label, selection in (("opening_minute", slice(0, 1)), ("steady_minutes_6_to_10", slice(5, 10))):
+        arm = {name: means(name, selection) for name in names}
+        base = {p: (arm["base-1"][p] + arm["base-2"][p]) / 2 for p in arm["tip"]}
+        height = {p: arm["terrarium-padded"][p] - arm["terrarium"][p] for p in base}
+        gap = {p: arm["tip"][p] - arm["terrarium"][p] for p in base}
+        result[label] = {"arms": arm, "base_mean": base,
+                         "tip_minus_base": {p: arm["tip"][p] - base[p] for p in base},
+                         "empty_height_cost": height,
+                         "stacked_contents_and_interactions": {p: gap[p] - height[p] for p in base},
+                         "base_drift": {p: arm["base-2"][p] - arm["base-1"][p] for p in base}}
+    (args.out / "paired-deltas.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
 def main():
@@ -159,7 +188,11 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--minutes", type=int, default=10)
+    parser.add_argument("--base-binary", type=Path)
+    parser.add_argument("--base-commit")
     args = parser.parse_args()
+    if bool(args.base_binary) != bool(args.base_commit):
+        parser.error("paired mode requires both --base-binary and --base-commit")
     if args.minutes < 10:
         parser.error("use at least ten sim-minutes to include startup and steady ticks")
     args.tree, args.binary, args.out = args.tree.resolve(), args.binary.resolve(), args.out.resolve()
@@ -177,11 +210,30 @@ def main():
     if replaced != expected or original["world"]["height"] != 128:
         raise RuntimeError("stacked config changed inputs outside the landform override")
     summaries = []
-    for name, height, text in (("terrarium", 128, source), ("stacked", 256, stack)):
+    if args.base_binary:
+        args.base_binary = args.base_binary.resolve()
+        base_source = subprocess.check_output(["git", "-C", str(args.tree), "show",
+                                               f"{args.base_commit}:config/desktop/terrarium-512.toml"], text=True)
+        if base_source != source:
+            raise RuntimeError("paired arms differ in their shipped config")
+        arms = [("base-1", 256, stack, args.base_binary, args.base_commit, None),
+                ("tip", 256, stack, args.binary, args.commit, None),
+                ("base-2", 256, stack, args.base_binary, args.base_commit, None),
+                ("terrarium", 128, source, args.binary, args.commit, None),
+                ("terrarium-padded", 128, source, args.binary, args.commit, 256)]
+    else:
+        arms = [("terrarium", 128, source, args.binary, args.commit, None),
+                ("stacked", 256, stack, args.binary, args.commit, None)]
+    for index, (name, height, config_text, binary, commit, pad) in enumerate(arms):
+        args.progress_offset = index * args.minutes
         config = args.out / f"{name}.toml"
-        config.write_text(text)
-        summaries.append(measure(args, name, height, config))
+        config.write_text(config_text)
+        summaries.append(measure(args, name, height, config, binary, commit, pad))
     (args.out / "summary.json").write_text(json.dumps(summaries, indent=2) + "\n")
+    if args.base_binary:
+        paired_summary(args, [arm[0] for arm in arms])
+        (args.out / "DONE").write_text("done: stacked base/tip/base plus terrarium and padded-height control\n")
+        return
     windows = {name: [json.loads(line) for line in
                       (args.out / name / "windows.jsonl").read_text().splitlines()]
                for name in ("terrarium", "stacked")}
