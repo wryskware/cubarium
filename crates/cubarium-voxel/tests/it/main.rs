@@ -19,6 +19,7 @@ mod pipes_interfaces;
 mod registry_world;
 mod sky_reach_frames;
 mod statecodec_indep;
+mod sim_tall_2_indep;
 mod support_lookup;
 mod tall_masks_indep;
 mod terrain_plan;
