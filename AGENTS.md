@@ -13,6 +13,9 @@ section for resource budgeting and the independent episode-training exception.
 Cubarium is a persistent ambient ecosystem for five connected 64×64 cube faces.
 Current repository status and next work are in README.md and
 design/implementation-plan.md. Plans do not imply an implementation exists.
+Wrysk's stated game-design direction (dated, quoted, a leaning unless it cites a
+D-entry) is collected in design/direction.md; read the relevant section before
+design or look work, and add new direction Wrysk states there.
 
 Before using or editing design material, read design/0_Canon/README.md and the
 relevant entries in design/0_Canon/DECISIONS.md.
@@ -26,8 +29,16 @@ relevant entries in design/0_Canon/DECISIONS.md.
   without Wrysk's explicit authorization for that specific choice. Continue
   routine authorized design and implementation work without approval rituals.
 - Material under design/7_Research/ is evidence, not decisions.
-- Use Lore retrieval first for codebase and design-history questions when
-  available; verify the referenced source and fall back to file tools when needed.
+- Code context: graft is for code and Lore `bundle` is for design history.
+  - For code, use `graft skeleton`, `graft grep` and `graft callers`. Use
+    `graft ask` only when you can't name the file or symbol, and skip
+    `graft map`. Where the graft block below says otherwise, this rule wins.
+  - Ask Lore `bundle` when the task depends on what was decided, or when you
+    need a design doc or research note you might not know exists. Don't open
+    every task with it by reflex.
+  - Treat `NO MATCH FOR:` terms as unanswered, even under `VERDICT: found`.
+  - If Lore is down, the embedding service is usually off on purpose; carry on
+    with graft and file tools.
 - The display shim at ~/vuzic/led-cube-shim owns output transport and hardware
   mapping. Consult its current contract and reuse its geometry helpers.
 - Keep the normal display free of analytical UI. Development diagnostics belong

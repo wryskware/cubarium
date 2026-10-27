@@ -58,6 +58,11 @@ pub trait CommitBodies {
     fn occupied(&self, _c: Cell, _v: f64, _wrap: cubarium_voxel::WrapM, _to: Material) -> bool {
         false
     }
+    /// LATRINE: body `id`'s bowel into the soil at `site` (its own face with `None`); what it
+    /// held (zero outside the lane).
+    fn void_bowel(&mut self, _id: u64, _flora: &mut Flora, _site: Option<Site>) -> Taken {
+        Taken::default()
+    }
 }
 
 impl CommitBodies for ColonyLane<'_, '_> {
@@ -71,6 +76,10 @@ impl CommitBodies for ColonyLane<'_, '_> {
 
     fn body_organic(&self, id: u64) -> Option<f64> {
         self.body(id).map(|a| a.body)
+    }
+
+    fn void_bowel(&mut self, id: u64, flora: &mut Flora, site: Option<Site>) -> Taken {
+        ColonyLane::void_bowel(self, id, flora, site)
     }
 }
 
@@ -331,6 +340,7 @@ fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Request::StoreOut { store, key, want } => store_out(cx, op, store, key, want),
         Request::Feed { store, key } => feed(cx, op, store, key),
         Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
+        Request::Relieve { latrine } => jobs::relieve::commit_relieve(cx, op, latrine),
         // A terrain op commits only in the flush (its credit side: `credit_cell`,
         // `jobs::dig::commit_dig` and `commit_dump`, `jobs::build::commit_build`).
         Request::Cell { .. } | Request::Dig { .. } | Request::Dump { .. } | Request::Build { .. } => Outcome::Rejected(Reject::Unsupported),
@@ -664,14 +674,20 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
     // The debits and credits, and one receipt each.
     for (((a, parcel), cover), (was, now)) in accepted.into_iter().zip(parcels).zip(covered).zip(before.into_iter().zip(after)) {
         let Accepted { mut op, shape } = a;
-        if let Some((_, p)) = cover {
-            // The covered face's life, onto the new top face.
-            hand_back(cx, &mut op, site(shape.cell), p);
-        }
+        // The covered face's life, onto the new top face; DIRT-PILE: under a pile's cover it
+        // rides dormant in the pile cell's embodied stock (`jobs::dig::commit_pile`).
+        let covered = match cover {
+            Some((_, p)) if shape.to == Material::DirtPile => Some(p),
+            Some((_, p)) => {
+                hand_back(cx, &mut op, site(shape.cell), p);
+                None
+            }
+            None => None,
+        };
         let written = Written { cell: shape.cell, was, now, parcel };
         let amounts = match op.request {
             Request::Dig { .. } => jobs::dig::commit_dig(cx, &mut op, &written),
-            Request::Dump { .. } => jobs::dig::commit_dump(cx, &mut op, &written),
+            Request::Dump { .. } => jobs::dig::commit_dump(cx, &mut op, &written, covered),
             Request::Build { .. } => jobs::build::commit_build(cx, &mut op, &written),
             _ => credit_cell(cx, &mut op, &written),
         };

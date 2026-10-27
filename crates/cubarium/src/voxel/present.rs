@@ -157,6 +157,10 @@ pub const WALL_LOOK_SRGB: [u32; 3] = [0x008A_5A3C, 0x0098_92A8, 0x00A8_7A40];
 /// (dark timber), a neon panel (deep indigo, its rim in the light's cyan), a hide curtain
 /// (dusky red-violet).
 pub const DOOR_LOOK_SRGB: [u32; 3] = [0x004A_2A22, 0x0016_0C3A, 0x006A_2A48];
+/// **Placeholder** cover of a covered dirt pile (DIRT-PILE): one muted slate teal-grey, a plain
+/// tarp over the heap, cool like the strata but greyer than any of them so it reads as a made
+/// thing, not ground. No pattern. Not decided: the look is Wrysk's.
+pub const PILE_COVER_SRGB: u32 = 0x004E_5A5E;
 /// Deep free water: the producer ramp's low end.
 pub const WATER_DEEP_SRGB: u32 = 0x001E_2798;
 /// A free-water surface: the producer ramp's high end, the palette's brightest cyan.
@@ -235,6 +239,7 @@ struct Strata {
     soil: [f32; 3],
     walls: [[f32; 3]; 3],
     door: [f32; 3],
+    pile: [f32; 3],
     water_deep: [f32; 3],
     water_surface: [f32; 3],
     light: [f32; 3],
@@ -248,6 +253,7 @@ static STRATA: LazyLock<Strata> = LazyLock::new(|| Strata {
     soil: srgb_linear(SOIL_SRGB),
     walls: WALL_LOOK_SRGB.map(srgb_linear),
     door: srgb_linear(DOOR_SRGB),
+    pile: srgb_linear(PILE_COVER_SRGB),
     water_deep: srgb_linear(WATER_DEEP_SRGB),
     water_surface: srgb_linear(WATER_SURFACE_SRGB),
     light: srgb_linear(LIGHT_SRGB),
@@ -270,6 +276,7 @@ fn strata_of(m: Material) -> [f32; 3] {
         Material::StoneWall => STRATA.walls[1],
         Material::EarthWall => STRATA.walls[2],
         Material::Door => STRATA.door,
+        Material::DirtPile => STRATA.pile,
     }
 }
 
@@ -1221,10 +1228,10 @@ mod tests {
                 0.0,
                 0,
             );
-            let q = (texel.free() * 255.0).round() as i32;
-            assert!(q >= 1, "any wet cell packs to at least one: {free}");
-            // `voxel.frag`'s `fillPxQ`: floor(q/255 · S + 0.5), clamped to 1..=S.
-            let gpu = (q as f32 / 255.0 * s as f32 + 0.5).floor() as i32;
+            assert!(!texel.dry(), "any wet cell packs to at least one: {free}");
+            // `voxel.frag`'s `fillPxQ`: floor(freeOfQ(q) · S + 0.5), clamped to 1..=S, where
+            // freeOfQ is the fraction the byte decodes to (`VoxelTexel::free`).
+            let gpu = (texel.free() * s as f32 + 0.5).floor() as i32;
             let gpu = gpu.clamp(1, s as i32);
             assert_eq!(
                 gpu, cpu,
@@ -1233,6 +1240,43 @@ mod tests {
         }
         // And a dry cell draws nothing on either.
         assert_eq!(fill_px_at_free(0.0, s), 0);
+    }
+
+    /// **Both paths draw the same rows for every free byte, and the raw fraction's rows
+    /// differ from the byte's only at a half-row boundary.** The shader's `fillPxQ` is
+    /// `clamp(floor((q/255)² · S + 0.5), 1, S)` (the byte holds √free); for every byte that
+    /// must equal `fill_px` of the fraction the byte decodes to. The CPU draws from the raw
+    /// fraction, so the two may differ by a row only where `free · S` sits within the √
+    /// quantisation's error, `S · (2√f + 1/510)/510`, of a half row (or 1/255² under the
+    /// floor).
+    #[test]
+    fn the_free_byte_draws_the_cpu_rows_except_at_a_half_row() {
+        for s in [4u32, 8, 16] {
+            for q in 1..=255u32 {
+                let r = q as f32 / 255.0;
+                let shader = ((r * r * s as f32 + 0.5).floor() as i32).clamp(1, s as i32);
+                let texel = cubarium_gpu::voxel::VoxelTexel([0, q as u8, 0, 0]);
+                assert_eq!(fill_px(texel.free(), s), shader, "byte {q} at {s} px");
+            }
+            for i in 1..=4000 {
+                let free = i as f32 / 4000.0;
+                let cpu = fill_px(free, s);
+                let texel = cubarium_gpu::voxel::VoxelTexel::pack_glyph(0, 0, 0, free, false, 0.0, 0);
+                let q = texel.0[1] as f32 / 255.0;
+                let gpu = ((q * q * s as f32 + 0.5).floor() as i32).clamp(1, s as i32);
+                if cpu != gpu {
+                    let rt = free.sqrt();
+                    let err = if rt < 1.0 / 510.0 { 1.0 / 65025.0 } else { (2.0 * rt + 1.0 / 510.0) / 510.0 };
+                    let x = free * s as f32;
+                    let half = (x - x.floor() - 0.5).abs();
+                    assert!(
+                        (cpu - gpu).abs() == 1 && half <= s as f32 * err + 1e-5,
+                        "{free} at {s} px: cpu {cpu} rows, byte {} rows {gpu}, {half} from a half row",
+                        texel.0[1]
+                    );
+                }
+            }
+        }
     }
 
     /// `fill_px_at` without a world behind it, for the row-count comparison above.

@@ -278,6 +278,12 @@ fn mwsShade(gid: vec2<u32>) {
         RC_DEPTH = zs;
         let hz = rcHaze(f32(c.z) + 0.5);
         let film = rcThin(c).x;
+        // Below the surface ramp the already shaded floor is damp ground. Keep its dry
+        // depth/coverage too; an invisible film must not become a weather/particle surface.
+        if (film <= 0.0) {
+            mwDry(p, dry, life, centreDry, surf);
+            return;
+        }
         let ripple = mwsRipple(pe.xz);
         let nrm = ripple.xyz;
         // The light at the surface (today's terms' rule), one sun query.
@@ -293,7 +299,7 @@ fn mwsShade(gid: vec2<u32>) {
         var lifePath = clamp((lifeZ - zs) / fk, 0.0, 1e6);
         var q = p;
         var lifeIn = select(vec4(0.0), life, !lifeFront);
-        let shift = min(path0 * mwc.ws[0].z, mwc.ws[6].z);
+        let shift = film * min(path0 * mwc.ws[0].z, mwc.ws[6].z);
         if (shift > 1e-3) {
             let sq = mwsScreen(pe + vec3(nrm.x, 0.0, nrm.z) * shift);
             let qi = vec2<i32>(floor(sq.xy));
@@ -310,8 +316,10 @@ fn mwsShade(gid: vec2<u32>) {
         }
         // Absorbed and tinted along the path (today's per-voxel absorption, over `clarity`).
         let sigma = waterSigma() / mwc.ws[0].w;
-        let tf = exp(-sigma * floorPath);
-        let tl = exp(-sigma * lifePath);
+        // Both transmission and surface terms reach the lake together. At zero depth
+        // this is exactly the unshifted damp floor, including life under the surface.
+        let tf = mix(vec3(1.0), exp(-sigma * floorPath), film);
+        let tl = mix(vec3(1.0), exp(-sigma * lifePath), film);
         let behind = lifeIn.rgb * tl + (1.0 - lifeIn.a) * mwFinalAt(q).rgb * tf;
         trans = lifeIn.a * tl + (1.0 - lifeIn.a) * tf;
         let path = mix(floorPath, lifePath, lifeIn.a);

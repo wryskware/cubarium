@@ -1,5 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
+mod beacons;
+mod beacons_indep;
 mod brush_reason;
 mod brush_reason_indep;
 mod brush_target;
@@ -13,6 +15,9 @@ mod map_editor_indep;
 mod map_newworld_indep;
 mod orders_brush_indep;
 mod pick_stand_indep;
+mod plan;
+mod plan_indep;
 mod stand_zero;
 mod stand_zero_indep;
+mod summon_ages_indep;
 mod world_cli;

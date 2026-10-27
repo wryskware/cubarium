@@ -1,0 +1,390 @@
+---
+design_status: leaning
+last_reviewed: 2026-10-26
+---
+
+# Cubarium — game-design direction
+
+Wrysk's stated direction for what the game and the ambient piece should be, collected from
+conversations and dated, with Wrysk's words quoted where they carry the point. This is a
+**leaning**, not canon: only items citing an accepted ledger entry (D-NNNN in
+[0_Canon/DECISIONS.md](0_Canon/DECISIONS.md)) bind. Where two items disagree, the newer dated one
+supersedes the older. Items marked *idea* are not decided at all. New direction Wrysk states goes
+here, dated, quoted and at the modality Wrysk used; how agents work does not belong here.
+
+## Principles
+
+- **Balance through roles** (2026-10-05): "too many nutrients locked in a mushroom infestation?
+  something should be thiving that eats them because theyre so abundant. this idea should go for
+  everything. ... numbers arent always enough." Ask what should thrive on a runaway stock; rates
+  come last (WORKING_POLICY.md "Balance through roles").
+- **Eaters hold numbers** (2026-10-16): "ideally if theres more of them then someone eats more. and
+  i mean its okay if populations go through cycles". Populations are regulated by predators,
+  catchability and the food web. Abstract regulators (crowding, density death, caps) exist only as
+  off-by-default switches ("might be a useful toolkit").
+- **Shape situations, not behaviour** (2026-10-08): "if animals dont have to move to ever get food,
+  thats an issue with the food supply being too abundant. we really need to stop "telling them what
+  to do" and construct situations which naturally push towards the desired behaviour." Nothing
+  rewards a behaviour; absurd world models are fixed at the world; each rule is a plausible response
+  to what the animal senses (WORKING_POLICY.md).
+- **New organisms are alien** (2026-10-17, on a proposed parasitoid wasp): "wasps are boring and
+  nobody likes them anyway, and they arent really alien". A new organism is pitched by ecological
+  role, then as alien takes; the real analogue is only the plausibility argument. Options that tie
+  into existing species are preferred.
+- **Look is Wrysk's.** Art, palette, bodies, motion, terrain look and UI are Wrysk's calls
+  (`design/game-art-workflow.md`); the binding art document is
+  `design/art-direction/Cubarium_Art_Direction_v0.1.md` (2026-09-17). Palette family (2026-09-11):
+  Outrun / desktop-wallpaper (indigo, violet, electric cyan, magenta, one warm accent); the piece
+  runs at 60 fps.
+
+## Setting
+
+- **Asteroid belt round a red dwarf** (2026-10-19, "fyi for lore"): "this is gonna be like a weird
+  astroid belt around a red dwarf so we can think of each asteroid as its own micro world. and
+  somehow theres gravity and atmosphere.. lol". Each map or cube is one asteroid with its own closed
+  web; physics is hand-waved on purpose. Red-dwarf light shapes biology (near-IR flowers and lures,
+  see Flora).
+- **The Core** ("yeah that works"): an ancient race's machine in each asteroid explains the pumped
+  spring, gravity and air. It reads as natural until colonists dig deep enough; ambient pieces never
+  show machinery. In the colony game: find it, study it, damage it; in a bare-asteroid terraforming
+  mode, waking it could be the first goal. Seasons (2026-10-19): "the core is doing a maintenance
+  cycle and circulates less water? this actually could fit into progression so like eventually it
+  will just break and you have to rebuild it to bring back wetness".
+
+## World and terrain
+
+- **Fixed-view rule** (2026-09-16, 30° tilt): "try not to have any occlusions because of terrain ...
+  make the height peak or plateau at the far edge". Strip/ring fixed view only, not torus worlds.
+- **Terrarium generator is the bar** (2026-09-22/23, Kowloon/Hong Kong massing;
+  `design/handoffs/landscape-generation-rethink-2026-09-22.md`). Mostly open levels plus some
+  chambers; the cat tree inspires terraces and spaciousness only. Terraces not flat, levels not one
+  storey height ("that part immediately is what kills it"); plants top out like earth trees.
+- **Square worlds wrap both ways** (2026-10-23, "yeah wrap both ways, go with A"): 512² worlds are a
+  torus, free camera only ("square can be free only, sure"); the strip keeps its ring and back wall.
+  An automatic ambient camera (drone sweeps) is later. `design/wrap-both-ways-plan-2026-10-23.md`.
+- **Map types** (2026-10-21 → 10-24): a growing roster, each first-class. The rolled scarp is tests
+  only ("honestly i hate the scarf map"); ridge/massif/crater rejected ("sooo bad ... everything is
+  so flat and sparse"). Lakes big and irregular. Target looks: the six Flux 3 concepts
+  (`art/gen/runs/terrain-concepts-2026-10-23/flux3/overview.png`). Method: compose → layered height
+  stack → water → voxel carve ("yah go with A"); build order stacked masses round a lake → karst →
+  caldera → mesas → fjords → valley lakes. Research:
+  `design/7_Research/terrain-creative-{opus,astra}-2026-10-23.md`.
+  - Rules from the stack rounds: always erode after generation; features whole or none; outlines
+    shaped by geology and water, never spline blobs; routes up look like geology (talus, ledges),
+    never stairs; coverage over "fewer, taller, narrower"; vary softness and height.
+  - Round 5 approved (2026-10-24): "round 5 looks amazing"; "landmarks can be on the lakes shore".
+    Headroom: "we gotta leave room at the tallest map point so that plants and animals can still fit
+    ... itd be okay if its just enough height for colonists and maybe some of their buildings".
+    Letting life go above the grid locally: open.
+- **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
+  do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
+  that changes how a founded world looks is still Wrysk's call.
+- **Scale** (2026-10-18, colony path on bigger maps): per-column water table ("i almost definitely
+  think we should make the water table change"); "definitely we'll make optimizations for things
+  that arent visible"; bigger sim voxels with organism graphics at today's resolution. **The camera
+  decides drawing only** ("yeah go with A"): ecology runs the same watched or not. Groundcover
+  becomes a per-face carpet, trees and glowcaps stay stands; chunked HPA* pathfinding ("i like the
+  suggestions"); vine as a rock-seep drinker later.
+
+## Water and weather
+
+- **Closed cycle** (2026-09-20): evaporation and transpiration feed a lumped atmosphere; showers
+  draw from it; visible clouds on top. A drought lock is a feature: in the game tech restores
+  reserves; for the ambient piece, reject non-viable worlds or add water by hand.
+- **Terrarium water** (2026-09-23): a breathing lake; the spring draws from the aquifer, never the
+  atmosphere ("that will affect weather"), from high plateaus with long courses.
+- **Rain leads, the spring corrects** (2026-10-19): "id lean towards c but only as a correction ...
+  1/10th flow feels like a lot to cut. the new large colony maps might want to have more than one
+  spring and with different or smaller volumes that trickle into a larger river/ lake system."
+- **Cloud store and dry season** (2026-10-19, "all sounds good"): clouds rain by thickness and burn
+  off as air warms; "the pump shuts down during maintenance"; dry season = pump off (maybe a
+  trickle), warmer, clear skies (overcast "will feel weird"); transpiration falls as air saturates
+  (2026-10-20). Open: mid-to-late dry-season showers. The dry season is an option (2026-10-06), on
+  only in Wrysk's display config.
+- **Thin water** (2026-10-19): "like surface tension would never allow this. 1mm might even be too
+  slim". Retention depth ≥ 1 mm below which water doesn't spread (nothing deleted); thin water fades
+  in by depth; creeks sized for the stream plus an overflow branch, reviewed visually by Wrysk.
+- **Virtual pipes** (2026-10-20): "yes option 1 pipes. i do think theres some value is surface
+  physics, but we dont need to actually simulate that; shader effects which make lakes look less
+  like mirrors would be fine". No wave physics; caves keep the confined rule.
+  `design/7_Research/astra-water-flow-review-2026-10-20.md`.
+- **Fidelity per mode**: display water every tick (2026-10-04: "for actaul display runs i dont want
+  4x slower flow"); studies full water since 2026-10-19; fast-forward coarser.
+- **Weather** (2026-09-24 on): day clock a setting; rain drawn from humidity, temperature and time
+  of day per climate preset (default tropical jungle); storms short and intense. Night stops
+  photosynthesis. Day sky "red dwarf" (dimmer, redder, lilac zenith).
+
+## Flora
+
+- **Succession** (2026-10-03/05): velvetpad moss is the early colonizer; springturf is "like wild
+  grasses (and maybe wildflowers later)", drought-resistant, more foliage than moss; the world must
+  not get leaner. Woody plants win by shading ("woody plants are supposed to beat grass… that's
+  intentional"; "seedlings deffo shouldnt just colonize and murder the grass").
+- **End state**: "i want vault trees to spread for sure. and definitely groves of lanternberries. i
+  guess itd be nice if we came up with a way for grass to have its own niche so that meadows are
+  also present" — judged by at least one continuous meadow patch, not a share number.
+- **Springturf spreads** (2026-10-04): wind seeds, burrs carried by animals, runners. In drought
+  "grass should go dormant in drought and not starve".
+- **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
+  mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
+  growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.
+- **Latticevine** (dossier D15): rock-face ivy; takes the tallest walls, grows up walls and down
+  from overhangs, spreads by runners, dormant in drought; must be easy to see ("i cant really tell
+  where any latticevine is", 2026-10-02).
+- **Near-IR flowers** (2026-10-08): "theyre meant to reflect near IR from the red dwarf sun, not
+  emit it". Flowers reflect and go dark at night; only the lanternjaw lure emits, mimicking a full
+  flower; nectar is near-IR reflective, so a drained flower dims.
+- **Fruit and pollination** (2026-10-09, "yes"): lanternberries set fruit only where a bellwing
+  visited; chain lanternjaw → bellwing → berries → seedporter → seed spread. 2026-10-22: bloomcrown
+  nectar cut to a quarter, vine flowers in clusters, the bloomcrown's "swelling heart" fruit for
+  seedporters and colonists.
+- **Other**: "drained soil should still hold water" (2026-09-23); glassfilm "should definitely die
+  when it dries out" (2026-10-02).
+
+## Fauna
+
+- **Motion**: pace in body lengths, ~1 BL/s cruise (2026-09-14: "calibrating to px doesn't seem the
+  right units"); motor cost by rough physics (2026-09-16: "model everything as balls or cylinders");
+  stop-and-go (2026-10-09: "sometimes stoped to pause and inspect, then moved on"). Seedporter "can
+  glide like 2x their base speed. and climb is slower that walking."
+- **Real senses** (2026-10-06; `design/7_Research/senses-review-2026-10-06.md`): the real analogue's
+  senses, not a search knob. Veilhound "like wolves or lions"; bellwing smell-led, drawn to bright
+  near-IR; seedporter "excellent vision, just like monkeys and other primates."
+- **Defence by body plan**: frondgrazer = armour ("their body plan kinda doesnt look like something
+  that would move fast"), hunkering under its shield; but (2026-10-07) "id like to see heards
+  running visually as well. so there needs to be a balance of running and hunkering". Herding made
+  to pay by the world (2026-10-09, option C). Loftstrider stands its ground; seedporter goes to the
+  trees. Prey watch a resting predator instead of fleeing (2026-10-06).
+- **Loftstriders aren't territorial** (2026-10-16): "they have no reason to attack a veilhound that
+  isnt actively hunting ... loftstriders should probably move off when veilhounds are nearby".
+- **Predation** (2026-09-28, `design/predation-and-flight-2026-09-28.md`): wounds, not one-hit
+  kills; lanternjaw egg bank and host-riding larvae; Veilhounds with den, one breeder per pack,
+  territory; cubs "should be very expensive to birth and to rear. like lions and wolves only have
+  one litter a year" (2026-10-06). Wrysk wants some way of noticing when a hunt happens.
+- **Bellwings and snails** (2026-10-06/09): bellwings breed fast ("the point of having the
+  population boom was so that they can be eaten"); ripple-snails are amphibious and lay on land.
+- **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
+  pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
+  … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
+  **Veilhound hunts any time** and "like lions tend to sleep or play a lot when they arent hunting";
+  loftstrider more active by day; **bellwing more active at night**, "huge swarms at dawn/dusk";
+  seedporter diurnal.
+- **Heights** (2026-10-09): vaulttree tops out of loftstrider reach; the Veilhound "can get up on
+  its hind legs and probably jump a few feet on top of that". Seedporters glide and climb; bellwings
+  truly fly.
+
+## Animal behaviour
+
+- **Learned brains parked** (2026-10-18): "yeah i think its probably time we park them. maybe we
+  could reinvest towards temperment affecting the rules choices?" Rules drive every animal,
+  colonists included; brain code stays in the repo. Brain-era record:
+  `design/behaviour-ai-2026-10-11.md`.
+- **Signals, no group mind** (2026-10-11, "suggestion B seems right"): sight and calls only; the
+  pack record is bookkeeping. Rest mostly light (2026-10-12, "it sounds more interesting to watch").
+- **Calves** (2026-10-12): mother guards hers hardest; "young loftstriders and non-infant
+  seedporters should have some level of curiosity to stray from their parent and explore though,
+  increasing the older they get" — by disposition, not reward.
+- **Hunt targets** (2026-10-12): about one loftstrider a game year per pack, mostly strayed calves;
+  an adult once in several years; standoffs that usually end with the pack giving up. A target to
+  bracket, not a gate.
+- **Temperament** (2026-10-18 on, `design/temperament-2026-10-18.md` §0): three traits (bold–shy,
+  social–loner, restless–patient; "3 traits is a fine start"); young copy the mother plus a nudge
+  ("A is fine for now"); about 1 birth in 10 fresh; fixed for life; scales rule numbers ±40 %
+  (2026-10-20: "40% is good. 80% is way too strong"). If two-parent mixing comes, never close kin
+  ("any way we could not have oedipus incestual lineages in this game?"). *Ideas, parked*:
+  experience shifting traits; an LLM "teacher".
+- **Idles are random actions** (2026-10-11): "dont play 24s animations on repeat.. idles should be
+  like, randomized, like how in the sims or in WoW" — a still base plus short one-shot actions at
+  random; the whole body moves; no idle reads as feeding.
+
+## Ecology targets and balance
+
+- **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
+  really see changes in a 5 minute window watching it, but you do see changes as you glance at it
+  throughout the day". Slowing plants was rejected ("i dont want to watch it like its a house
+  plant").
+- **Animals eat a real share** (2026-10-09): leaf-only fixes rejected ("the animals basically dont
+  affect the plants in the world rather than being a real interconnected system"). Route:
+  per-lineage `mass_scale` and a real 3–7× upkeep gut; leaf eaters take 10–30 % of leaf growth;
+  every lineage persists. Leaf life is the next lever, Wrysk's call.
+- **Population targets** (2026-10-09), on the wide world (`config/desktop/terrarium-wide.toml`):
+  "the right balace is really one veilhound pack and one loftstrider family per wide d96 world"
+  (each ~2–6); the rest scale with floor area. *Later*: "if theres over population of veilhounds,
+  packs should fight over territory."
+- **Lifespans and meals**: "2 days irl is probably about the right lifespan to cap at" (2026-10-15);
+  alien stage lengths tuned "around what gives good average larval and adult numbers"; Veilhounds
+  "only need to eat one big meal every 1-2 days" (2026-10-02); a game day is 2 h real at 1×.
+- **Loftstrider delayed entry** (2026-10-07): "im not expecting a world to support loftstriders
+  until groves of vaultrees are established".
+
+## Colony
+
+Roadmap `design/colony-sim-roadmap-2026-10-19.md`; Wrysk's calls in `design/colony-p1-plan-2026-10-21.md`.
+The colony sim is the active line, superseding the 2026-09-17 "ambient first, game later" order; the
+ambient piece stays a mode.
+
+- **Colonists are real sim animals** plus jobs (2026-10-19, "lets go with (A)"): they eat, get
+  hunted, sleep, die. "i would really like to see if we could get this number to scale up to 100 or
+  so. but 1-2 dozen for the first spike works". ~1 m, 8 voxels, humanoid ("1m seems about right to
+  me then"). Dig unit 0.125 m if the engine can take it ("25cm stair is kinda tall for a 1m
+  person").
+- **Progress by study**; harsh losses ("yup sounds about right"); ecological milestones belong to a
+  bare-asteroid terraforming mode unlocked by beating the main game. First experience: a finite
+  scenario through the first dry season, "enough for a demo"; Timberborn's progression as model,
+  default difficulty like Timberborn on hard; Frostpunk's societal layer later. Long game: the Core
+  wears out until it breaks, rebuilding it the big goal.
+- **Arrival and population** (2026-10-22/25): "i dont think colonists can come in on a fresh world
+  with only founders"; summoning unlocks on a grown world passing a readiness check ("C was the
+  plan"); landing party 3 ("id start with 3 tbh") with ~1.5 game days of food. Arrival age is a
+  start setting; renewal trends "eventually fully towards new births". *Idea*: "settling all the
+  colonists from the mothership might be a metagame you follow". Births and repeat summons need a
+  design pass with Wrysk.
+- **Food** (2026-10-22/24): "do option 1 for now, and farming will be a thing later" — meat staple,
+  fruit side. "most meat that they eat should really be from hunting (or livestock later on)", not
+  carrion. Colonists keep real bodies and upkeep.
+- **Stations** (2026-10-23): jobs come from stations, "like a hunters rack ... someone will do it
+  (preferably whoever has the most hunting / fighting skills) because its an open job role"; the
+  rack proxies for equipment; upgrades add posts. Same pattern later for cooking, study, workbench.
+- **Job odds** (2026-10-25): "they should have a sense of how likely they are to be able to do a job
+  vs its safety ... a strong weapon tips those odds ... danger falls when multiple go ... not
+  something hard coded". Temperament sets accepted risk.
+- **Orders** (2026-10-22; `design/handoffs/colony-orders-2026-10-22.md`): the player is the
+  colonists' AI with drones; a paintbrush that infers the job ("id prefer A"); beacons ("really
+  good"); a plan layer ("definitely how building and digging should work") drawn as a glowing cyber
+  model (`design/art-direction/cyber-model.md`); orders as offers with priority dots, weighed
+  against fear, hunger and temperament; the model shows only what the colony knows ("yeah B"). Out:
+  crew chiefs.
+- **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
+  worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
+- **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most
+  durable but takes much longer. wood is maybe the most comfortable, but also costs a lot of the
+  world's ecology ... neon door is fine i guess." Durability and comfort come from the world (decay,
+  erosion), not scores.
+- **Dirt** (2026-10-25, "go ahead"): "a dump is uncovered and a dirt pile they cover so that stuff
+  wont grow and it doesnt get soggy ... if soil goes in a dump, plants could grow there."
+- **Ore conserves mass** (2026-10-25): "i want to preserve mass too ... we can have ore deposits
+  that are unnaturally rich compared to anything natural." Ores come with the tech tree.
+- **Sanitation** (2026-10-26): "colonists have to poop obviously, so we need to set up bathrooms";
+  "A with C later. can be more than once a day or vary randomly or with age. also probably changes
+  later if they get sick"; "1/day is minimum tho". Latrines, else a spot away from camp; the pit
+  feeds the soil; composting later. Animals unchanged.
+- **Organic matter takes volume** (2026-10-26, "lets do B"): "theres a closed loop for nutrients and
+  the masses are preserved, but like, that mass isnt represented visually or in the terrain ... can
+  poop and carrion and compost start taking up real proportionate volume?" B: a face holding a
+  voxel's worth grows a real voxel of a decaying material (dung, compost, rot) that shrinks as it
+  decomposes; sub-voxel amounts show as thin layers. Carcasses become mounds; latrine pits fill.
+  Numbers first: `runs/muck-numbers-2026-10-26/report.md`. Look of the new materials is Wrysk's.
+
+## Renderer and app look
+
+- **D-0005** (2026-10-07): Godot owns the app shell; the Rust (wgpu) renderer draws the world.
+  Godot's lighting was "not even CLOSE to parity"; the pixel-scale raster is "a lot more load
+  bearing to the look than i had realized. definitely keep it".
+- **One app renderer** (2026-10-25): every world opens in the render core; default a locked
+  orthographic camera snapping between cardinals, V for free. "the point isnt just that its fixed,
+  its that its orthographic too". The LED cube and Tachyon panel keep the fixed renderer.
+- **Free camera look** (2026-10-19): smooth antialiased edges ("smooth is a lot better look than the
+  pixel version"); falling water a soft sheet ("i guess C is okay. i dont love it").
+- **Nothing pops** (2026-09-24, 10-10): "glowy things should never change brightness
+  discontinuously"; every effect and every plant colour, tone or glow change eases on the frame
+  clock.
+- **Effect switches and pixel art** (2026-09-24): each lit effect has its own `[light]` switch,
+  default off until Wrysk picks it; pixel art "is only for illustration" — light, shadow, bloom and
+  water may be smooth.
+- **Haze only for repeats** (2026-10-23): "i really hate haze in video games hiding the stuff thats
+  like otherwise totalyl fine and visible". Zero haze before a start distance by ground distance,
+  then a fast ramp ("1.5 with 1.0 ramp. maybe even do 1.25 with 1.0 ramp"). No far top-down zoom.
+- **Water follows the weather** (2026-10-25): screen-space water default; "the look depends on the
+  weather" (wind, rain, storm). Ray-traced water a later option; less-mirror lakes via shaders, low
+  priority.
+- **Plain voxels first** (2026-09-24): "im not convinced on the voxel textures in general yet";
+  textures opt-in. The CPU renderer stays basic: "keep it as this basic version forever. its useful
+  for PNG diagnostics."
+- **Performance** (2026-10-23/25; `design/render-architecture-2026-10-20.md`): "at least reach 60
+  fps at 4k, though really id expect this to run closer to 120 on my card"; VRAM "4gb at most
+  probably. 6-8 maybe for 4k"; DLSS/FSR only for weaker GPUs; cost scales with screen pixels; "this
+  is a game. games approximate things all the time".
+
+## Art and models
+
+- **Records**: `art/gen/artbook/`, `art/gen/SIGNOFF.md`,
+  `design/art-direction/species-colours-2026-09-24.md` (colour source of truth),
+  `design/art-direction/species-dossiers-2026-09-21.md`. Image models only generate; Wrysk directs
+  (2026-10-22).
+- **Standing picks**: size ladder A (grazer 6 voxels); lanternjaw purple mantis-scorpid, larva
+  "leechfork"; loftstrider radial sixes ("lets do mixed" fronds); seedporter four poses on one rig;
+  bone rigs with turned cubes (2026-10-10, "theres already precedent ... via minecraft"); foliage
+  states by total foliage with cross-fades; vaulttree shelf crown ("new 2S variant is great"); drape
+  cords 2 px ("jitter, 24p looks best"); bellwing poses paused
+  (`design/handoffs/bellwing-poses-2026-10-07.md`).
+- **Fine models are demo assets** (2026-10-24): "i think its likely we're just going to need real 3d
+  artists, but at least we can get demo assets." The pipeline takes rigged glTF; limbs articulate
+  ("they cant be disjoint voxels moving anymore"). SKIN over live re-voxelising ("the skin one looks
+  better tbh"). Detail is a setting in 1080-reference pixels; app default ON (2026-10-25, "turn it
+  on now").
+- **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
+  attached models; "as for voxelization, im not sure what the best strategy will be" — open.
+- **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
+  good balance for their models. i dont like helmets or suits. they should be like naturalists and
+  scientists and regular people ... scifi space solarpunk". Then eased off Minecraft shapes:
+  natural, gently stylised proportions. Preferred concepts "more adult and theres actual male/female
+  distinction and beards".
+
+## UI
+
+- **D-0006** (2026-10-09): neon pixel diorama; spec `design/ui/design-language.md`, a living
+  direction ("dont get pedantic about it. design decisions like this can change at any time").
+- Picks: type in three roles (Gridlite title and chrome, Pixelify Sans 23 px text: "maybe revise
+  later if it ends up being too distracting"); "notched lines, dithered bands, i really like lit
+  dots with glow focus"; settings dot row as progress ("dot row is honestly cleaner"); pause menu as
+  hub plus a tabbed page (Field guide, Populations, Settings); loading screen as a neon panel over
+  the dimmed world ("looks great"; "it should make the menu go away too").
+
+## Ideas not decided
+
+- **Map editor** (2026-10-24, in planning; `design/map-editor-plan-2026-10-24.md`): "games of this
+  genre typically do include map editors ... i dont wanna design every asteroid, cube world by hand.
+  maybe edit some." Generated terrain stays primary. Calls so far: its own main-screen mode; terrain
+  → water → populate, save/load; live and async founding checks; live water by brush ("i like B");
+  layout option D (`design/ui/map-editor/`).
+- **Spherical worlds** (2026-10-23): "itd be kinda cool if you zoomed out enough and the world
+  started to warp back into a spherical surface, but thats maybe not a bug priority"; "maybe we just
+  have spherical worlds when we do part B". Distance haze first.
+- **Constant-screen-voxel LOD** (2026-10-23): "what if we actually did that for everything? ... the
+  voxel detail would basically keep roughly the same sized voxels independent of the zoom". Trial
+  MP4s in `art/gen/runs/fine-voxel-2026-10-23/`.
+- **Anthropomorphic colonist species** (2026-10-23): "what if the colonists are not people, theyre
+  like a sentient earth species that took over after humans wiped themselves out" → "i really like
+  this direction tbh. dont know if we'll definitely go this route"; also "maybe they are litearlly
+  aquatic only colonists". Rounds in `art/gen/runs/colonist-species-2026-10-23/`. Until Wrysk picks,
+  don't assume human colonists.
+- **Fossil fuels and CO2** (2026-10-25, "just a thought"): "underground fossil fuels you could
+  access but it would increase the CO2 levels. but tbh im not sure that such a small atmosphere
+  would be stable".
+- **Veilhound pack territory fights** under overpopulation (2026-10-09), later.
+- **Ambient drone-sweep camera** for torus worlds (2026-10-23); a **VR ambient version**
+  (2026-10-18).
+
+## Where history lives
+
+Finished, parked or superseded lines; read the doc or `git log --grep` when history matters.
+- 2D cube-face presenter (Sept 2026, replaced by the voxel world):
+  `crates/cubarium/src/art_present/`, `art/studies/`.
+- Brain training (parked 2026-10-18): `design/voxel-senses.md`,
+  `design/cotraining-plan-2026-10-01.md`, `design/training-plan-2026-10-08.md`,
+  `design/handoffs/voxel-senses-handoff-2026-09-18.md`.
+- "Ambient first, game later": `design/game-roadmap-2026-09-16.md` (superseded for planning).
+- Ecology: `design/ecology-v1-contract.md`; delegated organism decisions
+  `design/handoffs/voxel-organism-decisions-2026-09-21.md`; plant viability
+  `design/handoffs/voxel-plant-viability-2026-09-23.md`; parameter audit
+  `design/7_Research/ecology-parameter-audit-2026-09-28.md`; roster and viability
+  `design/handoffs/voxel-roster-2026-10-01.md`, `design/metabolism-meals-2026-10-02.md`,
+  `design/community-assembly-2026-10-03.md`.
+- World and presentation: `design/handoffs/fable-voxel-world-first-wave-2026-09-16.md`,
+  `design/terrain-generation-plan-2026-09-21.md`, `design/caves-and-hollows-plan-2026-09-21.md`,
+  `design/handoffs/presentation-plan-2026-09-24.md`,
+  `design/handoffs/tachyon-screen-plan-2026-09-16.md`,
+  `design/handoffs/hybrid-renderer-2026-10-07.md`.
+- Art: `design/handoffs/stage2-art-pipeline-plan-2026-09-21.md`, `art/gen/PROMPT-KIT.md`,
+  `design/handoffs/species-design-session-2026-09-21.md`.
+- GUI parameter list: `design/backlog.md`. Current plan: `design/implementation-plan.md`.

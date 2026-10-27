@@ -110,6 +110,11 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
+## The percentage drawn for `v`: floored, so "100%" only once `v` is 1 (a full row likewise).
+static func percent_of(v: float) -> int:
+	return 100 if v >= 1.0 else int(floor(v * 100.0))
+
+
 func _percent_shown() -> bool:
 	return show_percent and not indeterminate
 
@@ -137,7 +142,8 @@ func _draw() -> void:
 			var lit := i <= head and i > head - sweep_dots
 			draw_rect(Rect2(i * p, y, d, d), (edge_color if i == head else done_color) if lit else unlit_color)
 	else:
-		var k := int(round(value * n))
+		# Floored, never rounded up: a full row (and "100%") only once the value is 1.
+		var k := n if value >= 1.0 else int(floor(value * n))
 		for i in n:
 			var c := unlit_color
 			if i < k - 1:
@@ -146,7 +152,7 @@ func _draw() -> void:
 				c = edge_color
 			draw_rect(Rect2(i * p, y, d, d), c)
 	if _percent_shown() and font != null:
-		var text := "%d%%" % int(round(value * 100.0))
+		var text := "%d%%" % percent_of(value)
 		var baseline := roundf(size.y / 2.0 + (font.get_ascent(font_size) - font.get_descent(font_size)) / 2.0)
 		if not NeonDotField.draws_letters(self, font, font_size):
 			draw_string(font, Vector2(size.x - percent_width, baseline), text, HORIZONTAL_ALIGNMENT_RIGHT,

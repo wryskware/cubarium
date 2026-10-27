@@ -101,6 +101,12 @@ pub struct WoodMeatConfig {
     pub chase_forward: f64,
     /// Seconds a hunt runs before the hunter gives it up (the designation opens again).
     pub hunt_give_up_s: f64,
+    /// **HUNT-ODDS** (the colony's offer rule, `cubarium_voxel_colony::quarry`): a colonist
+    /// weighing a hunt counts the quarry's kin it senses within this many metres of the quarry
+    /// as part of the fight (those of a lineage that hunts colonists strike at the hunters, as
+    /// a pack does), metres (0: the quarry alone). 10: the readiness's `pack_clear_m`, the
+    /// span a Veilhound pack holds round its members.
+    pub hunt_kin_radius_m: f64,
     /// Cells round the prey's last-seen support face searched for its carcass after the kill
     /// (horizontally; twice this in height).
     pub carcass_search_cells: u32,
@@ -127,6 +133,7 @@ impl Default for WoodMeatConfig {
             strike_ask_m: 1.5,
             chase_forward: 1.0,
             hunt_give_up_s: 300.0,
+            hunt_kin_radius_m: 10.0,
             carcass_search_cells: 4,
             scavenge_radius_m: 0.0,
             scavenge_period_s: 5.0,

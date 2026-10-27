@@ -247,7 +247,7 @@ impl LiveComputePipes {
                     bind_group_layouts: &layouts,
                     immediate_size: 16,
                 });
-                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&layout),
                     module: &module,
@@ -557,7 +557,7 @@ pub(super) struct LiveFrame {
 impl LiveFrame {
     /// The faces of layer B (`b`) or A into an open layer pass, the fine figures numbered
     /// after the frame's `before` figure records.
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, b: bool, world: &wgpu::BindGroup, cam: &wgpu::BindGroup, images: &wgpu::BindGroup, before: u32) {
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, b: bool, world: &wgpu::BindGroup, cam: &wgpu::BindGroup, images: &wgpu::BindGroup, before: u32, origin: (u32, u32)) {
         if !self.any || (b && !self.has_b) {
             return;
         }
@@ -567,7 +567,7 @@ impl LiveFrame {
         pass.set_bind_group(2, cam, &[]);
         pass.set_bind_group(3, images, &[]);
         for (i, &(dx, dz)) in self.laps.iter().enumerate().take(31) {
-            let push = DrawPush { k: [before as i32, i32::from(b), 1 << i, 0], lap: [dx, 0.0, dz, 0.0] };
+            let push = DrawPush { k: [before as i32, i32::from(b), 1 << i, 0], lap: [dx, origin.0 as f32, dz, origin.1 as f32] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             pass.draw_indirect(&self.args, 16);
         }

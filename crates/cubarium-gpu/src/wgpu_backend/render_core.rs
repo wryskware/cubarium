@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
 pub mod life;
@@ -660,10 +661,10 @@ pub fn source() -> Result<String> {
         sky::SKY
     ))
 }
-const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
-const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
+pub(crate) const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
+pub(crate) const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
 
-fn strip_imports(s: &str) -> String {
+pub(crate) fn strip_imports(s: &str) -> String {
     s.lines()
         .filter(|l| !l.trim().starts_with("// #import"))
         .collect::<Vec<_>>()
@@ -758,8 +759,9 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
             bind_group_layouts: layouts,
             immediate_size: 0,
         });
-    gpu.device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    crate::pipeline_cache::compute_pipeline(
+        &gpu.device,
+        &wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
             module,
@@ -771,7 +773,8 @@ fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &st
             // The app's own driver cache too, so a second process finds the core compiled
             // even when the driver's cache was cleared.
             cache: gpu.disk_pipeline_cache(),
-        })
+        },
+    )
 }
 
 fn ceil_div(a: u32, b: u32) -> u32 {
@@ -881,15 +884,149 @@ impl CorePipelines {
     }
 
     fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], wrap_z: bool, plant_models: bool) -> Result<Self> {
+        let shared = Shared::new(gpu, spec_bits, wrap_z)?;
+        let constants = shared.constants();
+        // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
+        // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
+        // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
+        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
+        // the water layer's). CORE-3070: under `pipeline_cache::serial_compiles` each in turn
+        // here instead (the fallbacks below).
+        let (primary, refine, life, mesh) = std::thread::scope(|s| {
+            use crate::pipeline_cache::spawn_compile;
+            let life_build = || shared.life(gpu, world_layout, plant_models);
+            let life = spawn_compile(s, "cubarium-core-life", life_build);
+            let mesh_build = || shared.mesh(gpu, world_layout);
+            let mesh = spawn_compile(s, "cubarium-core-mesh", mesh_build);
+            let refine = spawn_compile(s, "cubarium-core-refine", || shared.refine(gpu, world_layout));
+            let primary = shared.primary(gpu, world_layout);
+            let refine = match refine {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine compile panicked")).and_then(|r| r),
+                // No thread to spare: compile it here.
+                Err(_) => shared.refine(gpu, world_layout),
+            };
+            let life = match life {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core life compile panicked")).and_then(|r| r),
+                Err(_) => life_build(),
+            };
+            let mesh = match mesh {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core mesh compile panicked")).and_then(|r| r),
+                Err(_) => mesh_build(),
+            };
+            (primary, refine, life, mesh)
+        });
+        let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
+        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve } = shared.rest(gpu, world_layout, &constants)?;
+        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
+        Ok(Self {
+            device: gpu.id(),
+            world_layout: world_layout.clone(),
+            spec: spec_bits,
+            wrap_z,
+            primary,
+            refine,
+            flag,
+            resolve,
+            level1,
+            level2,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+            sky,
+            particles,
+            life,
+            mesh,
+            sky_cut,
+        })
+    }
+
+    /// CORE-3070: compile only `parts` of the core's pipelines for `p`, for separating a
+    /// driver compiler crash: `primary`, `refine`, `life` (the life passes'), `mesh` (the mesh
+    /// primary's and the water layer's), `rest` (flag, sky, particles, sky cut, bricks,
+    /// resolve), or `full` ([`Self::build`] as the app compiles them). `concurrent`: each part
+    /// on a thread of its own at once; otherwise in the order given on this thread. Each part
+    /// validates on its own thread; the pipelines are dropped. Returns each part's wall ms.
+    pub fn probe(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams, parts: &[&str], concurrent: bool) -> Result<Vec<(String, f64)>> {
+        ensure!(p.lit, "the render core draws the lit tier");
+        let (spec_bits, wrap_z, plant_models) = (Self::spec_of(p), p.wrap_z, Self::plant_models_of(p));
+        let shared = Shared::new(gpu, spec_bits, wrap_z)?;
+        let constants = shared.constants();
+        let run = |part: &str| -> Result<(String, f64)> {
+            let start = std::time::Instant::now();
+            // `build` takes its own compile turn (the turn's lock is not reentrant).
+            use crate::pipeline_cache::compile_turn as turn;
+            match part {
+                "full" => drop(Self::build(gpu, world_layout, p)?),
+                "primary" => drop(turn(|| shared.primary(gpu, world_layout))?),
+                "refine" => drop(turn(|| shared.refine(gpu, world_layout))?),
+                "life" => drop(turn(|| shared.life(gpu, world_layout, plant_models))?),
+                "mesh" => drop(turn(|| shared.mesh(gpu, world_layout))?),
+                "rest" => drop(turn(|| gpu.validated("core rest", || shared.rest(gpu, world_layout, &constants)))?),
+                other => anyhow::bail!("no core part {other:?} (primary, refine, life, mesh, rest, full)"),
+            }
+            gpu.check_alive()?;
+            Ok((part.to_owned(), start.elapsed().as_secs_f64() * 1000.0))
+        };
+        if !concurrent {
+            return parts.iter().map(|part| run(part)).collect();
+        }
+        let run = &run;
+        std::thread::scope(|s| {
+            let threads: Vec<_> = parts
+                .iter()
+                .map(|&part| std::thread::Builder::new().name(format!("probe-{part}")).spawn_scoped(s, move || run(part)))
+                .collect::<std::io::Result<_>>()?;
+            threads
+                .into_iter()
+                .map(|t| t.join().map_err(|_| anyhow::anyhow!("a probe compile panicked")).and_then(|r| r))
+                .collect()
+        })
+    }
+}
+
+/// The modules, pipeline constants and bind group layouts every part of
+/// [`CorePipelines::compile`] shares.
+struct Shared {
+    source: String,
+    constants: Vec<(String, f64)>,
+    spec_bits: [bool; 12],
+    wrap_z: bool,
+    core_module: core_modules::CoreShader,
+    post_module: wgpu::ShaderModule,
+    bricks_module: wgpu::ShaderModule,
+    cam_layout: wgpu::BindGroupLayout,
+    primary_layout: wgpu::BindGroupLayout,
+    refine_layout: wgpu::BindGroupLayout,
+    flag_layout: wgpu::BindGroupLayout,
+    resolve_layout: wgpu::BindGroupLayout,
+    build1_layout: wgpu::BindGroupLayout,
+    build2_layout: wgpu::BindGroupLayout,
+    region_layout: wgpu::BindGroupLayout,
+}
+
+/// What [`Shared::rest`] compiles: the core's small pipelines.
+struct Rest {
+    flag: wgpu::ComputePipeline,
+    sky: sky::SkyPipelines,
+    particles: particles::ParticlePipelines,
+    sky_cut: skycut::SkyCutPipelines,
+    level1: wgpu::ComputePipeline,
+    level2: wgpu::ComputePipeline,
+    resolve: wgpu::RenderPipeline,
+}
+
+impl Shared {
+    fn new(gpu: &Gpu, spec_bits: [bool; 12], wrap_z: bool) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
         let constants = super::shader::constants_for(&module, Specialization(spec_bits), wrap_z);
-        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        let core_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("render core"),
-            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-        });
+        let core_module = core_modules::CoreShader::new(gpu, "render core", source.clone());
         let post_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render core post"),
             source: wgpu::ShaderSource::Wgsl(POST.into()),
@@ -935,66 +1072,76 @@ impl CorePipelines {
             entry(1, storage(F::R32Uint, V::D3), CS),
         ]);
         let region_layout = layout(gpu, "core brick region", &[entry(0, uniform(true), CS)]);
+        Ok(Self {
+            source,
+            constants,
+            spec_bits,
+            wrap_z,
+            core_module,
+            post_module,
+            bricks_module,
+            cam_layout,
+            primary_layout,
+            refine_layout,
+            flag_layout,
+            resolve_layout,
+            build1_layout,
+            build2_layout,
+            region_layout,
+        })
+    }
 
-        // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
-        // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
-        // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
-        // the water layer's).
-        let (primary, refine, life, mesh) = std::thread::scope(|s| {
-            let life_build = || life::LifePipelines::build(gpu, world_layout, Specialization(spec_bits), wrap_z, plant_models);
-            let life = std::thread::Builder::new().name("cubarium-core-life".into()).spawn_scoped(s, life_build);
-            let mesh_build = || super::mesh_core::MeshPipelines::build(gpu, world_layout, &cam_layout, spec_bits, wrap_z, true);
-            let mesh = std::thread::Builder::new().name("cubarium-core-mesh".into()).spawn_scoped(s, mesh_build);
-            let refine = std::thread::Builder::new()
-                .name("cubarium-core-refine".into())
-                .spawn_scoped(s, || {
-                    gpu.validated("core refine", || {
-                        Ok(compute(gpu, "core refine", &core_module, "refine",
-                            &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                    })
-                });
-            let primary = gpu.validated("core primary", || {
-                Ok(compute(gpu, "core primary", &core_module, "primary",
-                    &[Some(world_layout), Some(&cam_layout), Some(&primary_layout)], &constants))
-            });
-            let refine = match refine {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine compile panicked")).and_then(|r| r),
-                // No thread to spare: compile it here.
-                Err(_) => gpu.validated("core refine", || {
-                    Ok(compute(gpu, "core refine", &core_module, "refine",
-                        &[Some(world_layout), Some(&cam_layout), Some(&refine_layout)], &constants))
-                }),
-            };
-            let life = match life {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core life compile panicked")).and_then(|r| r),
-                Err(_) => life_build(),
-            };
-            let mesh = match mesh {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core mesh compile panicked")).and_then(|r| r),
-                Err(_) => mesh_build(),
-            };
-            (primary, refine, life, mesh)
-        });
-        let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let flag = compute(gpu, "core flag", &post_module, "flag", &[Some(&flag_layout)], &[]);
-        let sky = sky::SkyPipelines::build(gpu, &core_module, world_layout, &cam_layout, &constants);
-        let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, &constants))?;
-        let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &source, &constants))?;
-        let level1 = compute(gpu, "core bricks 1", &bricks_module, "level1",
-            &[Some(&build1_layout), None, Some(&region_layout)], &[]);
-        let level2 = compute(gpu, "core bricks 2", &bricks_module, "level2",
-            &[None, Some(&build2_layout), Some(&region_layout)], &[]);
+    fn constants(&self) -> Vec<(&str, f64)> {
+        self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+    }
+
+    fn primary(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline> {
+        let constants = self.constants();
+        let (module, constants) = self.core_module.for_pipeline(gpu, &["primary"], &constants);
+        gpu.validated("core primary", || {
+            Ok(compute(gpu, "core primary", &module, "primary",
+                &[Some(world_layout), Some(&self.cam_layout), Some(&self.primary_layout)], constants))
+        })
+    }
+
+    fn refine(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline> {
+        let constants = self.constants();
+        let (module, constants) = self.core_module.for_pipeline(gpu, &["refine"], &constants);
+        gpu.validated("core refine", || {
+            Ok(compute(gpu, "core refine", &module, "refine",
+                &[Some(world_layout), Some(&self.cam_layout), Some(&self.refine_layout)], constants))
+        })
+    }
+
+    fn life(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, plant_models: bool) -> Result<life::LifePipelines> {
+        life::LifePipelines::build(gpu, world_layout, Specialization(self.spec_bits), self.wrap_z, plant_models)
+    }
+
+    fn mesh(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<super::mesh_core::MeshPipelines> {
+        super::mesh_core::MeshPipelines::build(gpu, world_layout, &self.cam_layout, self.spec_bits, self.wrap_z, true)
+    }
+
+    /// The small ones, after the big ones (validated by the caller's scope, as before).
+    fn rest(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, constants: &[(&str, f64)]) -> Result<Rest> {
+        use wgpu::TextureFormat as F;
+        let flag = compute(gpu, "core flag", &self.post_module, "flag", &[Some(&self.flag_layout)], &[]);
+        let sky = sky::SkyPipelines::build(gpu, self.core_module.wgsl(), world_layout, &self.cam_layout, constants);
+        let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, constants))?;
+        let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &self.source, constants))?;
+        let level1 = compute(gpu, "core bricks 1", &self.bricks_module, "level1",
+            &[Some(&self.build1_layout), None, Some(&self.region_layout)], &[]);
+        let level2 = compute(gpu, "core bricks 2", &self.bricks_module, "level2",
+            &[None, Some(&self.build2_layout), Some(&self.region_layout)], &[]);
         let vertex = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fullscreen"),
             source: wgpu::ShaderSource::Wgsl(super::shader::Shader::Fullscreen.runtime_source().into()),
         });
         let resolve_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("core resolve"),
-            bind_group_layouts: &[Some(&resolve_layout)],
+            bind_group_layouts: &[Some(&self.resolve_layout)],
             immediate_size: 0,
         });
-        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("core resolve"),
             layout: Some(&resolve_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -1004,7 +1151,7 @@ impl CorePipelines {
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &post_module,
+                module: &self.post_module,
                 entry_point: Some("resolve"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -1019,32 +1166,30 @@ impl CorePipelines {
             multiview_mask: None,
             cache: gpu.disk_pipeline_cache(),
         });
-        Ok(Self {
-            device: gpu.id(),
-            world_layout: world_layout.clone(),
-            spec: spec_bits,
-            wrap_z,
-            primary,
-            refine,
-            flag,
-            resolve,
-            level1,
-            level2,
-            cam_layout,
-            primary_layout,
-            refine_layout,
-            flag_layout,
-            resolve_layout,
-            build1_layout,
-            build2_layout,
-            region_layout,
-            sky,
-            particles,
-            life,
-            mesh,
-            sky_cut,
-        })
+        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve })
     }
+}
+
+/// CORE-3070: naga's SPIR-V for each of the core module's entry points (`primary`, `refine`,
+/// the sky's ...), specialised for `spec_bits` and `wrap_z`, the way wgpu's Vulkan backend
+/// writes it for a robustness2 device (`super::inline::spirv_options`; bindings as written,
+/// where wgpu would remap them by the pipeline layout). CPU only.
+pub fn core_spirv(spec_bits: [bool; 12], wrap_z: bool) -> Result<Vec<(String, Vec<u32>)>> {
+    let source = source()?;
+    let module = naga::front::wgsl::parse_str(&source)
+        .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
+    let constants: naga::back::PipelineConstants =
+        super::shader::constants_for(&module, Specialization(spec_bits), wrap_z).into_iter().collect();
+    let words = super::inline::write_spirv(&module, &info, &constants, &super::inline::spirv_options(true))?;
+    let names: Vec<String> = if module.overrides.is_empty() {
+        vec!["all".to_owned()]
+    } else {
+        module.entry_points.iter().map(|e| e.name.clone()).collect()
+    };
+    Ok(names.into_iter().zip(words).collect())
 }
 
 impl RenderCore {
@@ -1802,6 +1947,16 @@ impl RenderCore {
         self.life.cull_figure_laps = on;
     }
 
+    /// VRAM-LAYER-A: draw layer A full screen for reference comparisons (default off).
+    pub fn set_full_layer_a(&mut self, on: bool) {
+        self.life.full_layer_a = on;
+    }
+
+    /// Layer A's screen origin, allocation size and bytes after the last life frame.
+    pub fn layer_a(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.life.layer_a()
+    }
+
     /// LAYER-B-RECT: draw the animals' cross-fades into the full-screen layer B, as before
     /// (the same picture; off by default: B covers only the cross-fading figures' rect).
     pub fn set_full_layer_b(&mut self, on: bool) {
@@ -2156,6 +2311,9 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             self.hardware_sun_frame(gpu, look.sun)?;
         }
+        if let Some(mesh) = self.mesh.as_mut() {
+            mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
+        }
         // The reference's n x n is the ray primary's; the mesh's camera is one ray a pixel.
         let samples = match look.aa {
             Antialias::Everywhere { samples } if mesh_samples.is_none() => samples.max(1) | 1,
@@ -2414,6 +2572,7 @@ impl RenderCore {
             self.water_layer.record(gpu, encoder, &mut self.mesh_pipes, world, &self.cam_group, frame, io, mesh, &|e, i| stamp(e, [6, 7, 13, 19][i as usize]))?;
             // Downstream passes read these outputs directly, preserving the dry inputs.
         } else {
+            self.water_layer.release_targets();
             stamp(encoder, 19);
             stamp(encoder, 6);
             stamp(encoder, 13);

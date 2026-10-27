@@ -62,6 +62,10 @@ pub enum Request {
     StoreOut { store: u64, key: LotKey, want: f64 },
     /// The colonist fed from store `store`'s lot `key`, at most its stomach's room (§2.5.3).
     Feed { store: u64, key: LotKey },
+    /// LATRINE: the colonist goes (`crate::jobs::relieve`): its whole bowel into the soil at
+    /// latrine `latrine`'s pit (its origin face; it must be in reach), or at its own face with
+    /// `None`.
+    Relieve { latrine: Option<u64> },
     /// The carry handed back to the plants at `site` (spoil's parcels, ash; J-DIG-BUILD,
     /// J-CRAFT) through `deposit_recycled`.
     Return { site: Site },
@@ -104,6 +108,7 @@ impl Request {
             Request::StoreOut { .. } => "store_out",
             Request::Feed { .. } => "feed",
             Request::Return { .. } => "return",
+            Request::Relieve { .. } => "relieve",
             Request::Cell { .. } => "cell",
         }
     }

@@ -365,6 +365,107 @@ fn a_load_larger_than_the_dumps_room_fills_it_and_sets_the_rest_down_whole() {
     closes(&sim);
 }
 
+/// Overflow returns inside the last excavated cell, where `loose_cells` counts it.
+/// A standing-face drop would miss that designation and could leave it falsely done.
+#[test]
+fn colony_dig_overflow_returns_to_last_dug_cell_then_haul_clears_it() {
+    dig_overflow(false);
+}
+
+#[test]
+fn colony_dig_overflow_unreachable_return_sets_down_at_body() {
+    dig_overflow(true);
+}
+
+fn dig_overflow(block_return: bool) {
+    let bank = [[14, FLOOR, 10], [15, FLOOR, 10], [14, FLOOR, 11], [15, FLOOR, 11]];
+    let dump = [[10, FLOOR + 1, 16], [11, FLOOR + 1, 16]];
+    let mut flora = Flora::new(FloraConfig::default());
+    litter_on(&mut flora, &bank);
+    let mut knobs = config(4, 0.25);
+    knobs.settlement.sleep.go_below = 0.0;
+    let mut sim = sim(world(&[]), flora, knobs);
+    let id = sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).unwrap();
+    sim.step();
+    let soil0 = in_world(&sim, Material::Soil) + held(&sim, Material::Soil);
+    let dg = dig::designate_dig(sim.fauna_mut(), bank.to_vec()).unwrap();
+    dig::designate_dump(sim.fauna_mut(), dump.to_vec()).unwrap();
+    let mut last_dug = None;
+    let mut dug = [false; 4];
+    let mut returned_with_load = false;
+    let mut return_blocked = false;
+    for _ in 0..400 {
+        sim.step();
+        let when = format!("tick {}", sim.world().tick());
+        assert_eq!(in_world(&sim, Material::Soil) + held(&sim, Material::Soil), soil0, "{when}: soil conserved");
+        parcels_conserved(&sim, &when);
+        closes(&sim);
+        for (i, c) in bank.iter().enumerate() {
+            if !dug[i] && material(&sim, *c) == Material::Air {
+                dug[i] = true;
+                last_dug = Some(*c);
+            }
+        }
+        if block_return && !return_blocked && dump.iter().all(|&c| material(&sim, c) == Material::Soil) {
+            // The carrier is at the distant dump. Raise rock over every nearby standing
+            // face at the excavation, leaving no face in reach of the last dug cell.
+            let [lx, _, lz] = last_dug.unwrap();
+            for x in lx - 3..=lx + 3 {
+                for z in lz - 3..=lz + 3 {
+                    for y in FLOOR + 1..=FLOOR + 8 {
+                        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
+                    }
+                }
+            }
+            return_blocked = true;
+        }
+        if dump.iter().all(|&c| material(&sim, c) == Material::Soil) {
+            let (_, job, carry, _) = colony::colonist(sim.fauna(), id).unwrap();
+            returned_with_load |= job.phase == colony::Phase::Deliver && carry.load.is_some();
+        }
+        if loose(&sim, Material::Soil) == 2 && idle_and_empty(&sim, id) { break; }
+    }
+    assert!(dug.iter().all(|d| *d), "fixture: every bank cell dug");
+    assert!(dump.iter().all(|&c| material(&sim, c) == Material::Soil), "fixture: dump filled");
+    assert_eq!(loose(&sim, Material::Soil), 2, "overflow is set down without waiting for another dump");
+    let last = last_dug.unwrap();
+    let s = state(&sim);
+    if block_return {
+        assert!(return_blocked, "fixture: the return was blocked after dumping");
+        assert!(idle_and_empty(&sim, id), "the fallback leaves no loaded colonist waiting");
+        for item in &s.items.0 {
+            let at = item.at.map(|x| (x / V).floor() as u32);
+            assert_ne!(at, last, "unreachable spoil is never placed remotely at the dig");
+            assert!(dump.iter().any(|c| c[0].abs_diff(at[0]) <= 1 && c[2].abs_diff(at[2]) <= 1), "fallback spoil stays at the carrier by the dump: {at:?}");
+        }
+        return;
+    }
+    for item in &s.items.0 {
+        assert_eq!(item.at.map(|x| (x / V).floor() as u32), last, "overflow belongs inside the last dug cell, away from the dump");
+    }
+    assert!(returned_with_load, "overflow is carried back before it is set down");
+    let d = s.designations.get(dg).unwrap();
+    assert_eq!(d.blocked, Some(colony::Blocked::NoStoreRoom));
+    assert_ne!(d.status, Status::Done, "loose spoil blocks the dig");
+    assert!(parcels_conserved(&sim, "loose")[0] > 0.0, "fixture: nonempty parcels");
+    let more = [[12, FLOOR + 1, 16], [13, FLOOR + 1, 16]];
+    dig::designate_dump(sim.fauna_mut(), more.to_vec()).unwrap();
+    for _ in 0..400 {
+        sim.step();
+        let when = format!("haul tick {}", sim.world().tick());
+        assert_eq!(in_world(&sim, Material::Soil) + held(&sim, Material::Soil), soil0, "{when}: soil conserved");
+        parcels_conserved(&sim, &when);
+        closes(&sim);
+        if more.iter().all(|&c| material(&sim, c) == Material::Soil) && held(&sim, Material::Soil) == 0 { break; }
+    }
+    assert!(more.iter().all(|&c| material(&sim, c) == Material::Soil), "haul fills the new dump cells");
+    assert_eq!(held(&sim, Material::Soil), 0, "haul clears the loose overflow");
+    let s = state(&sim);
+    let d = s.designations.get(dg).unwrap();
+    assert_eq!(d.blocked, None);
+    assert_eq!(d.status, Status::Done);
+}
+
 // ------------------------------------------------------------------ arrival within reach
 
 /// **A dig and a fill arrive where the body already stands within reach.** Reach 0.5 m (4

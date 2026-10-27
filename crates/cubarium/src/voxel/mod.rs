@@ -435,6 +435,7 @@ impl BuiltConfig {
             walls: present::WALL_LOOK_SRGB.map(crate::present::srgb_linear),
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
+            pile: crate::present::srgb_linear(present::PILE_COVER_SRGB),
         }
     }
 }
@@ -442,12 +443,20 @@ impl BuiltConfig {
 /// Free-camera water: weather-driven screen water by default. The fixed view and cube
 /// keep their traced water. `[water.tune]` overrides fields on all weather anchors, or
 /// on the selected fixed preset. `look = "today"` selects traced water for testing.
+///
+/// Thin water uses the original WATER-FADE knobs in this same table (millimetres), shared
+/// with the fixed view: `water_film_wet_from_mm`, `water_film_wet_full_mm`,
+/// `water_film_darken`, `water_film_skin_from_mm`, `water_film_full_mm`.
+/// The last two at zero, with darken zero, select the old full-water appearance.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterConfig {
     pub look: WaterLook,
     pub tune: toml::Table,
     pub weather: cubarium_voxel::registry::WaterWeatherConfig,
+    /// Thin-water depth ramps, shared by the fixed and free cameras.
+    #[serde(flatten)]
+    pub film: cubarium_voxel::registry::WaterFilmConfig,
 }
 
 /// `[water] look`.
@@ -466,9 +475,24 @@ pub enum WaterLook {
 }
 
 impl WaterConfig {
+    /// Convert the shared `[water] water_film_*` millimetres to fractions of this world's
+    /// voxel. The fixed view and every free-camera water look use this same block.
+    pub fn depth_film(&self, voxel_m: f64) -> cubarium_gpu::voxel::WaterFilm {
+        let f = self.film;
+        let cells = |mm: f32| (f64::from(mm.max(0.0)) / 1000.0 / voxel_m.max(1e-6)) as f32;
+        cubarium_gpu::voxel::WaterFilm {
+            wet_from: cells(f.water_film_wet_from_mm),
+            wet_full: cells(f.water_film_wet_full_mm),
+            skin_from: cells(f.water_film_skin_from_mm),
+            full: cells(f.water_film_full_mm),
+            darken: f.water_film_darken.clamp(0.0, 1.0),
+        }
+    }
+
     /// Resolve and validate once at free-camera startup; per-frame mapping is CPU-only.
     pub fn apply(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::screen_water::{WeatherInputs, WeatherWater};
+        cubarium_voxel::registry::water_film().check(&self.film).map_err(anyhow::Error::msg)?;
         let weather = if self.look == WaterLook::Weather {
             cubarium_voxel::registry::water_weather().check(&std::collections::BTreeMap::from([("weather", self.weather)])).map_err(anyhow::Error::msg)?;
             let k = self.weather;

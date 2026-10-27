@@ -38,6 +38,9 @@ pub enum Target {
     Site(Cell),
     /// A designation (one colonist works it at a time).
     Designation(u64),
+    /// HUNT-PARTY: seat `seat` of hunt party `party` mustering at a station (`crate::stations`);
+    /// seat 0 is its leader's. The claim is the seat: who holds it is in the party.
+    Seat { party: u64, seat: u32 },
 }
 
 /// **The claims**: each target's claiming colonist (its animal id). Saved.
@@ -120,11 +123,16 @@ struct Candidate {
 }
 
 /// What the pass did (the boundary's record).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Assigned {
     pub jobs: u32,
     pub idle: u32,
     pub searched: u32,
+    /// BEACONS: a free colonist (idle, awake, not fleeing, its needs met) searched for work.
+    pub free: bool,
+    /// BEACONS: the orders a searcher (a hungry one too) weighed and refused, or found closed to
+    /// it, this pass; rising id.
+    pub declined: Vec<u64>,
 }
 
 /// **The assignment pass** (module note): `seats` (id order) whose job is idle and who may work
@@ -136,7 +144,13 @@ pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache,
     // STATIONS-A: the stations' needs, holders and open posts first, so a post goes to the
     // best-suited free colonist before any of them takes other work.
     crate::stations::upkeep(f, state, seats);
-    let out = pass(f, state, routes, seats, &mut why);
+    // HUNT-PARTY: the mustering parties kept, filled from the free colonists, or set off.
+    crate::stations::muster(f, state, seats);
+    let mut out = pass(f, state, routes, seats, &mut why);
+    out.free = why.searched;
+    out.declined = why.refused.iter().chain(why.each.keys()).copied().collect();
+    out.declined.sort_unstable();
+    out.declined.dedup();
     why.write(f, state, seats);
     out
 }
@@ -238,7 +252,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some()) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -272,7 +286,8 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         };
         // Hands already holding stock go home before needs or fresh work. This also
         // recovers a load whose previous job was dropped or lost its resume claim.
-        if let Some(load) = &seat.carry.load {
+        // LATRINE: an urgent need to go comes first (the load goes along, and home after).
+        if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge, &seat.body)) {
             let (items, measure) = (load.stock.qty(), load.stock.measure());
             let stores = state.stores.0.iter()
                 .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)
@@ -285,7 +300,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 let frozen = crate::boundary::Frozen { cx: f, state, routes };
                 crate::jobs::dig::dump_cell(&frozen, &seat.body).map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
             } else { crate::route::node_of(&epoch.graph, &f.world, f.config, &seat.body)
-                .ok_or(Blocked::NoReachableStore)
+                .ok_or(Blocked::Unreachable)
                 .and_then(|from| routes.haul_store(founder, load.id, epoch.graph.faces[from], stores,
                     f.knobs.reach_m, f.wrap, f.knobs.route_fields_max as usize)).map(Dest::Store) };
             crate::release(state, seat.id);
@@ -298,7 +313,6 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 Ok(dest) => {
                     job.dest = Some(dest);
                     job.target = Some(Target::Item(load.id));
-                    state.claims.take(Target::Item(load.id), seat.id);
                     if let Dest::Store(store) = dest {
                         state.reservations.0.insert(seat.id, Reservation {
                             qty: load.stock.qty(), store: Some(store), room: items, measure,
@@ -307,7 +321,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 }
                 Err(why) => {
                     // A destinationless delivery uses haul's transactional SetDown.
-                    job.blocked = Some(if why == Blocked::NoProgress { why } else { Blocked::NoReachableStore });
+                    job.blocked = Some(why);
                     job.blocked_since = Some(f.tick);
                 }
             }
@@ -331,6 +345,15 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         if let Some((x, z)) = off {
             let generation = seats[k].job.generation.wrapping_add(1);
             seats[k].job = Job { generation, since: f.tick, ..Job::walk_to(x, z) };
+            out.jobs += 1;
+            continue;
+        }
+        // LATRINE: a need to go that is due first (a latrine, away from camp, or where it
+        // stands): a short errand between jobs.
+        if let Some(job) = crate::jobs::relieve::need(f, state, routes, founder, &epoch.graph, &field, seats, k) {
+            why.tending.insert(k);
+            let generation = seats[k].job.generation.wrapping_add(1);
+            seats[k].job = Job { generation, since: f.tick, ..job };
             out.jobs += 1;
             continue;
         }
@@ -408,9 +431,9 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                 chosen = Some(ci);
                 break;
             };
-            let Some((dots, quarry)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, &seats[k].body, &d.kind))) else { continue };
             let w = weigher.get_or_insert_with(|| crate::offer::Weigher::of(f, &seats[k]));
-            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.wrap, quarry);
+            let Some((dots, hunt)) = state.designations.get(dg).map(|d| (d.priority, crate::offer::quarry(f, state, &seats[k], &d.kind, w, c.goal.at))) else { continue };
+            let mut burdens = w.at(c.goal.at, orders.danger_radius_m, f.wrap, hunt.as_ref());
             // LANDING-PROVISIONS: hunger refuses other work, never food work (it is how the
             // hungry eat); danger and tiredness weigh as ever.
             if c.feeds {
@@ -432,7 +455,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         let Some(ci) = chosen else {
             // STATIONS-A: nothing on the chain: the post's own work (the kit, then a quarry).
             if let Some((station, p)) = post
-                && let Some(job) = crate::stations::work(f, state, routes, &epoch.graph, &field, &seats[k], station, p)
+                && let Some(job) = crate::stations::work(f, state, routes, &epoch.graph, &field, &seats[k], station, p, seats)
             {
                 let generation = seats[k].job.generation.wrapping_add(1);
                 seats[k].job = Job { generation, since: f.tick, ..job };
@@ -587,6 +610,17 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
         if !des.delivery.delivered(f.tick) || !kind.ready() || state.claims.holder(Target::Designation(id)).is_some() || !crate::jobs::gather::open(f, state, routes, &des.kind, seat) {
             continue;
         }
+        // PLAN-LAYER: a plan piece's Build order is taken only while it has a fill to work
+        // with stock to hand (`jobs::build::plan_gate`); else it waits, saying why.
+        if let DesignationKind::Build { blueprint } = des.kind
+            && let Some(b) = state.buildings.get(blueprint)
+        {
+            let frozen = crate::boundary::Frozen { cx: f, state, routes };
+            if let Some(why_not) = crate::jobs::build::plan_gate(&frozen, seat.carry.load.as_ref().map(|h| h.stock.key()), &seat.body, b) {
+                why.found(id, why_not);
+                continue;
+            }
+        }
         // A dig is worked from its next cell's standing face in the colonist's own walking
         // component (`jobs::dig::next_cell`), not from its first cell's approach face: the
         // reach this pass tests is the one the job will travel.
@@ -662,7 +696,7 @@ fn output_gate(
             Some(f.knobs.carry_load(seat.body.body))
         }
         // FOOD-STAPLE-3: a haul from the stump carries lots up to a body share (at least one
-        // whole lot), never more than the stand's wood.
+        // whole lot), never more than the wood felling will yield.
         DesignationKind::Fell { stand, site } => {
             let wood = f
                 .flora
@@ -670,7 +704,7 @@ fn output_gate(
                 .stands_on(site)
                 .iter()
                 .find(|s| s.id == stand)
-                .map_or(f64::INFINITY, |s| s.wood);
+                .map_or(f64::INFINITY, |s| s.wood * f.flora.config().fell_wood_fraction);
             Some(
                 f.knobs
                     .carry_load(seat.body.body)

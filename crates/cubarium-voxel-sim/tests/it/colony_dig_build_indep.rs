@@ -450,6 +450,37 @@ fn a_wild_animal_also_blocks_a_door() {
     wild_body_blocks_fill(Material::Door);
 }
 
+#[test]
+fn colony_door_edit_overlapping_a_veilhound_waits_without_dropping_it() {
+    for blueprint_edit in [false, true] {
+        let mut sim = sim(32, 16, config());
+        let vh = resting_veilhound(&mut sim, 10, 8);
+        let a = *sim.fauna().view().animal(vh).unwrap();
+        let shape = sim.fauna().config().founder(a.founder.unwrap()).body_at(a.body);
+        // The outermost intersected column, derived from the body's actual footprint.
+        let edge_x = ((a.pose.x + shape.footprint_radius()) / V).ceil() as u32 - 1;
+        let door = [edge_x, a.site.y + 1, a.site.z];
+        let request = if blueprint_edit {
+            let b = blueprints::place(sim.fauna_mut(), blueprint(BuildingKind::Shelter, door, &[(door, Material::Door, 1.0)])).unwrap();
+            blueprints::grant_supply(sim.fauna_mut(), b).unwrap();
+            Request::Build { cell: door, material: Material::Door, blueprint: b }
+        } else {
+            Request::Cell { cell: door, expect: Material::Air, to: Material::Door }
+        };
+        let stock = (!blueprint_edit).then(|| granted(&mut sim, Material::Door, 1));
+        let op = dig::request_op(sim.fauna_mut(), request, stock, cell_top(door)).unwrap();
+        let retry = (sim.fauna().config().settlement.occupied_retry_s * f64::from(TICK_HZ)).round() as u64;
+        for _ in 0..retry + 2 {
+            sim.step();
+            assert_eq!(material(&sim, door), Material::Air);
+            let still = sim.fauna().view().animal(vh).expect("the Veilhound remains alive");
+            assert_eq!((still.site, still.pose.y_m), (a.site, a.pose.y_m), "a door edit never drops the body");
+        }
+        assert_eq!(outcome(&sim, op), Some(Outcome::Rejected(Reject::Occupied)));
+        closes(&sim);
+    }
+}
+
 fn wild_body_blocks_fill(fill: Material) {
     let mut sim = sim(32, 16, config());
     let vh = resting_veilhound(&mut sim, 10, 8);

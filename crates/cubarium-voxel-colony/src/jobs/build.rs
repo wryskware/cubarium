@@ -27,6 +27,11 @@
 //! A refused op counts against the job; after `refusals_max` in a row it lets the designation
 //! go. Cancelling a blueprint (`blueprints::cancel`) sets its supplied stock down loose.
 //!
+//! **Soil from a pile** (DIRT-PILE, `crate::pile`): a cell short of soil (a plan soil fill, an
+//! earth wall) takes it from a pile first — a walk to the pile's top cell, `pile.take_s` of work
+//! there and a `Dig` op on it, the cell's embodied spoil landing in the hands — then from a store
+//! holding soil, then waits for spoil from the digs (`MissingMaterials`).
+//!
 //! **A worn earth cell** (WALL-MATERIALS, `crate::wear`): water wore it back to soil, which
 //! still fills the cell. Its rebuild rams that soil again: the cell is open to build while the
 //! world shows soil there ([`in_place`]), it needs its cost less that one cell, and its Build op
@@ -56,6 +61,8 @@ const BUILDING: u32 = 0;
 const FETCHING: u32 = 1;
 const SUPPLYING: u32 = 2;
 const SETTING_DOWN: u32 = 3;
+/// DIRT-PILE: walking to a pile's top cell and taking it.
+const TAKING: u32 = 4;
 
 fn mode(job: &Job) -> u32 {
     job.count & 0xff
@@ -178,7 +185,8 @@ fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Si
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
     stand_for(f, body, c.cell, Stand::Fill, &|s| {
-        b.cell([s.x, s.y, s.z]).is_some()
+        // PLAN-LAYER: a plan building's built cell is ground, a face to build the next course from.
+        b.cell([s.x, s.y, s.z]).is_some_and(|x| b.kind != crate::buildings::BuildingKind::Plan || !x.built)
             || (door && inside(b, wrap, s))
             || f.state.buildings.0.iter().filter(|o| !o.complete).any(|o| in_the_way(f, o, on_face(s, f.voxel_m), r + slack, h))
     })
@@ -211,7 +219,7 @@ pub(crate) fn step_off(f: &Frozen<'_>, body: &Animal, graph: &cubarium_voxel_fau
 }
 
 /// **The cell this crew builds next** and its standing face (module note).
-pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &Building) -> Option<(Cell, Site)> {
+pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, held: Option<LotKey>, body: &Animal, job: &Job, b: &Building) -> Option<(Cell, Site)> {
     let (k, _) = crew(f, job, b.id);
     let open = |c: &&SiteCell| {
         !c.built
@@ -232,13 +240,44 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, body: &Animal, job: &Job, b: &B
     {
         return Some((c.cell, s));
     }
-    // Supplied cells first (a surplus waits in them for the next), then the short ones.
+    // Supplied cells first (a surplus waits in them for the next), then the short ones whose
+    // lot it holds or a store holds (PLAN-LAYER: a plan piece mixes costs; a soil fill waiting
+    // for spoil never stops a stone one), then the rest (`MissingMaterials`).
     let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(&f.world, c).is_none());
+    let fetchable = |c: &&SiteCell| {
+        short(&f.world, c).is_some_and(|(key, _)| held == Some(key) || fetchable_lot(f, body, key))
+    };
+    let (can, cannot): (Vec<&SiteCell>, Vec<&SiteCell>) = short_ones.into_iter().partition(fetchable);
     let pick = |list: &[&SiteCell]| {
         let n = list.len();
         (0..n).map(|i| list[(k + i) % n]).find_map(|c| stand(f, body, b, c).map(|s| (c.cell, s)))
     };
-    pick(&ready).or_else(|| pick(&short_ones))
+    pick(&ready).or_else(|| pick(&can)).or_else(|| pick(&cannot))
+}
+
+/// **PLAN-LAYER: why a plan building's Build order is not worth taking now** (`None`: it is): a
+/// plan piece's fills are worked only while one of them is open (unbuilt, no op pending, air or
+/// its own soil in place, a solid cell under or beside it) and either supplied or short of a lot
+/// the colonist holds or a store holds — else `MissingMaterials` (a soil fill waits for the
+/// plan's spoil, dumped into it) or, with none open, `OutOfReach` (the build job's own reason).
+/// A blueprint's order is never gated: its builder shows its own reason.
+pub(crate) fn plan_gate(f: &Frozen<'_>, held: Option<LotKey>, body: &Animal, b: &Building) -> Option<Blocked> {
+    if b.kind != crate::buildings::BuildingKind::Plan {
+        return None;
+    }
+    let mut open = false;
+    for c in b.cells.iter().filter(|c| !c.built && !f.state.pending.by_cell.contains_key(&c.cell)) {
+        if !open_in(&f.world, c) || !crate::blueprints::supported(&f.world, c.cell) {
+            continue;
+        }
+        open = true;
+        match short(&f.world, c) {
+            None => return None,
+            Some((key, _)) if held == Some(key) || fetchable_lot(f, body, key) => return None,
+            Some(_) => {}
+        }
+    }
+    Some(if open { Blocked::MissingMaterials } else { Blocked::OutOfReach })
 }
 
 /// **Whether `c` is a worn cell whose own stock still fills it** in `view` (module note: a worn
@@ -271,6 +310,15 @@ fn short(view: &VoxelView<'_>, c: &SiteCell) -> Option<(LotKey, f64)> {
     (have + 1e-12 < qty).then_some((key, qty - have))
 }
 
+/// **Whether lot `key` can be fetched now** (DIRT-PILE): a pile holds a cell to take, for soil,
+/// or a store holds the lot.
+fn fetchable_lot(f: &Frozen<'_>, body: &Animal, key: LotKey) -> bool {
+    (key == SOIL && crate::pile::stocked(f.state, &f.world)) || store_with(f, body, key).is_some()
+}
+
+/// Soil's lot.
+const SOIL: LotKey = LotKey::Cells(Material::Soil as u8);
+
 /// The nearest store holding lot `key` (ties by id).
 fn store_with(f: &Frozen<'_>, body: &Animal, key: LotKey) -> Option<u64> {
     f.state
@@ -293,6 +341,7 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
     let b = f.state.buildings.get(blueprint_of(f, &me.job)?)?;
     match (me.job.phase, me.job.dest, me.job.target) {
         (Phase::Travel, Some(d @ Dest::Store(_)), _) => crate::jobs::haul::dest_goal(f, d),
+        (Phase::Travel, Some(Dest::Pile(c)), _) => stand_for(f, &me.body, c, Stand::Dig, &|_| false).map(|s| stand_goal(s, v, reach)),
         (Phase::Travel | Phase::Deliver, _, Some(Target::Site(c))) => {
             let sc = b.cell(c)?;
             stand(f, &me.body, b, sc).map(|s| stand_goal(s, v, reach))
@@ -342,7 +391,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
         out.push(Out::Done);
         return;
     }
-    let Some((cell, _)) = next_cell(f, me.id, body, &job, b) else {
+    let Some((cell, _)) = next_cell(f, me.id, me.carry.load.as_ref().map(|h| h.stock.key()), body, &job, b) else {
         if b.cells.iter().any(|c| f.state.pending.by_cell.contains_key(&c.cell)) {
             out.push(Out::Hold(Actions::REST));
             out.push(Out::Block(Blocked::WaitingToCommit));
@@ -366,6 +415,11 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
             next.dest = Some(Dest::Blueprint { building: b.id, cell });
         }
         Some(_) if carry.is_some() => return set_down(f, next, out),
+        // DIRT-PILE: soil from a pile first (module note).
+        Some((key, _)) if key == SOIL && let Some((top, _)) = crate::pile::take_cell(f, body) => {
+            next = with_mode(next.at(Phase::Travel, f.tick), TAKING);
+            next.dest = Some(Dest::Pile(top));
+        }
         Some((key, _)) => {
             let Some(store) = store_with(f, body, key) else {
                 return hold_blocked(f, &job, Blocked::MissingMaterials, out);
@@ -403,6 +457,9 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
     let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
     let Some(sc) = b.cell(cell).filter(|c| !c.built) else { return decide(f, me, body, job, out) };
+    if mode(&job) == TAKING {
+        return travel_take(f, me, body, sc, out);
+    }
     if mode(&job) == FETCHING {
         let Some(dest @ Dest::Store(store)) = job.dest else { return decide(f, me, body, job, out) };
         let Some(goal) = crate::jobs::haul::dest_goal(f, dest) else { return decide(f, me, body, job, out) };
@@ -440,9 +497,66 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
 }
 
+/// Whether pile cell `c` is still there to take: the pile's material, nothing on it, no op
+/// pending on it.
+fn takeable(f: &Frozen<'_>, c: Cell) -> bool {
+    let wc = f.world.config;
+    let here = f.world.material_at(i64::from(c[0]), c[1], c[2]);
+    let above = c[1] + 1 < wc.height && f.world.material_at(i64::from(c[0]), c[1] + 1, c[2]).is_solid();
+    here == Material::DirtPile && !above && !f.state.pending.by_cell.contains_key(&c)
+}
+
+/// DIRT-PILE: `Travel` to the pile cell's standing face (the cell `sc` still short of soil, the
+/// hands empty); arrived, `Work` the take.
+fn travel_take(f: &Frozen<'_>, me: &Seat, body: &Animal, sc: &SiteCell, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(Dest::Pile(top)) = job.dest else { return decide(f, me, body, with_mode(job, BUILDING), out) };
+    if me.carry.load.is_some() || short(&f.world, sc).is_none() || !takeable(f, top) {
+        return decide(f, me, body, with_mode(Job { dest: None, ..job }, BUILDING), out);
+    }
+    let Some(s) = stand_for(f, body, top, Stand::Dig, &|_| false) else {
+        return decide(f, me, body, with_mode(Job { dest: None, ..job }, BUILDING), out);
+    };
+    let goal = stand_goal(s, f.voxel_m, f.knobs.reach_m);
+    match arrive(f, body, &goal, ARRIVE_VOXELS * f.voxel_m, Spot::Dig(top)) {
+        Travel::Arrived => {
+            out.push(Out::Hold(Actions::REST));
+            out.push(Out::Job(Job { progress: 0.0, blocked: None, ..job.at(Phase::Work, f.tick) }));
+        }
+        Travel::Go(a) => out.push(Out::Hold(a)),
+        Travel::Blocked(why) => hold_blocked(f, &job, why, out),
+    }
+}
+
+/// DIRT-PILE: `Work` the pile's top cell for `pile.take_s`, then ask for the `Dig` that hands its
+/// embodied spoil over.
+fn work_take(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    let job = me.job;
+    let Some(Dest::Pile(top)) = job.dest else { return decide(f, me, body, with_mode(job, BUILDING), out) };
+    if me.carry.load.is_some() || !takeable(f, top) {
+        return decide(f, me, body, with_mode(Job { dest: None, ..job }, BUILDING), out);
+    }
+    if !reaches(f, body, top) || [body.site.x, body.site.y, body.site.z] == top {
+        let next = job.at(Phase::Travel, f.tick);
+        out.push(Out::Job(next));
+        return travel(f, &Seat { job: next, ..me.clone() }, body, out);
+    }
+    out.push(Out::Hold(Actions::REST));
+    let progress = job.progress + 1.0 / f64::from(TICK_HZ);
+    if progress + 1e-9 >= f.knobs.pile.take_s.max(0.0) {
+        out.push(Out::Job(with_mode(Job { progress: 0.0, ..job.at(Phase::Await, f.tick) }, TAKING)));
+        out.push(Out::Request(Request::Dig { cell: top }));
+    } else {
+        out.push(Out::Job(Job { progress, ..job }));
+    }
+}
+
 /// `Work` the supplied cell for its [`work_s`], then ask for the `Build`.
 fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     let job = me.job;
+    if mode(&job) == TAKING {
+        return work_take(f, me, body, out);
+    }
     let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
     let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
     let Some(sc) = b.cell(cell).filter(|c| !c.built && short(&f.world, c).is_none()) else { return decide(f, me, body, job, out) };

@@ -115,7 +115,7 @@ fn blockTopLit(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<f3
     let backContinues = z + 1 < D && solidAt(x, y, z + 1) && !solidAt(x, y + 1, z + 1);
 
     let m = matOf(v);
-    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
+    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy)) * filmDarken(x, y, z);
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy + 100) * (u.roofK.z / 0.04));
     }
@@ -139,7 +139,7 @@ fn blockTop(x: i32, y: i32, z: i32, v: vec4<u32>, r: i32, dx: i32) -> vec3<f32> 
     let backContinues = z + 1 < D && solidAt(x, y, z + 1) && !solidAt(x, y + 1, z + 1);
 
     let m = matOf(v);
-    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy));
+    var body = blockBody(v, faceBase(v, m, 2 * (m - 1) + 1, x, y, z, 1, dx, dy)) * filmDarken(x, y, z);
     if (m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(x, y, z, dx, dy + 100) * (u.roofK.z / 0.04));
     }
@@ -590,8 +590,10 @@ fn waterAtLit(x: i32, y: i32, z: i32, v: vec4<u32>, row: i32,
             if (!topRow) { surfaceFill = fillPxAt(x, ys, z); }
             wSurf = f32(ys) + f32(surfaceFill) / f32(S);
             if (bodyRow && row == skinRow && openUp) {
-                // The front's top row: the flat tier's skin line, in the surface colour.
-                let a = min(clamp(u.knobs.y, 0.0, 1.0) * u.waterK.x, 0.95);
+                // The front's top row: the flat tier's skin line, in the surface colour
+                // (a film's only as far as its surface has grown in).
+                let a = min(clamp(u.knobs.y, 0.0, 1.0) * u.waterK.x, 0.95)
+                    * filmSurface(x, y, z, i32(v.g));
                 wScatter += *trans * a * (1.0 - h) * u.waterSurfaceC.rgb;
                 wHaze += dot(*trans, vec3(a * h / 3.0));
                 *trans *= 1.0 - a;
@@ -616,6 +618,7 @@ fn waterAtLit(x: i32, y: i32, z: i32, v: vec4<u32>, row: i32,
         } else {
             return;
         }
+        a *= filmSurface(x, y, z, i32(v.g));
         wScatter += *trans * a * (1.0 - hf) * c;
         wHaze += dot(*trans, vec3(a * hf / 3.0));
         *trans *= 1.0 - a;
@@ -627,7 +630,8 @@ fn waterAtLit(x: i32, y: i32, z: i32, v: vec4<u32>, row: i32,
     let lo = max(yf - k, f32(y));
     let l = max(hi - lo, 0.0) / k * sqrt(1.0 + k * k);
     if (l <= 0.0) { return; }
-    let T = exp(-waterSigma() * l);
+    // A film's body fades with its surface, as the flat tier's body alpha does.
+    let T = mix(vec3(1.0), exp(-waterSigma() * l), filmSurface(x, y, z, i32(v.g)));
     // The in-scatter ramp runs on depth under the surface, as the view ray's path to
     // that depth (l / (hi - lo) voxels of path a voxel of depth).
     let depth = max(wSurf - 0.5 * (hi + lo), 0.0) * sqrt(1.0 + k * k) / k;
@@ -646,8 +650,10 @@ fn waterAt(x: i32, y: i32, z: i32, v: vec4<u32>, row: i32,
     let R = frontRow(y, z);
     let bottom = R + S;
     let skinRow = bottom - fill;
-    let alpha = clamp(u.knobs.y, 0.0, 1.0);
-    let skinAlpha = min(alpha * u.waterK.x, 0.95);
+    // A film's surface and body show only as far as they have grown in (WATER-FADE).
+    let film = filmSurface(x, y, z, i32(v.g));
+    let alpha = clamp(u.knobs.y, 0.0, 1.0) * film;
+    let skinAlpha = min(clamp(u.knobs.y, 0.0, 1.0) * u.waterK.x, 0.95) * film;
     let openUp = waterOpenUp(x, y, z);
 
     if (openUp && row >= skinRow - RISE && row < skinRow && !nearerOwns(x, y, z, row)) {
@@ -749,15 +755,16 @@ fn surfaceNear(x: i32, y: i32, z: i32) -> f32 {
     if (offZ(z) || solidAt(x, y, z)) { return WALL; }
     var ga = 0;
     if (!solidAt(x, y + 1, z)) { ga = freeQ(x, y + 1, z); }
-    if (ga > 0) { return f32(y + 1) + f32(ga) / 255.0; }
+    if (ga > 0) { return f32(y + 1) + freeOfQ(ga); }
     let g = freeQ(x, y, z);
-    if (g > 0) { return f32(y) + f32(g) / 255.0; }
+    if (g > 0) { return f32(y) + freeOfQ(g); }
+    var res = f32(max(y - 2, 0));
     for (var yy = y - 1; yy >= max(y - 2, 0); yy--) {
-        if (solidAt(x, yy, z)) { return f32(yy + 1); }
+        if (solidAt(x, yy, z)) { res = f32(yy + 1); break; }
         let gg = freeQ(x, yy, z);
-        if (gg > 0) { return f32(yy) + f32(gg) / 255.0; }
+        if (gg > 0) { res = f32(yy) + freeOfQ(gg); break; }
     }
-    return f32(max(y - 2, 0));
+    return res;
 }
 
 // The surface's slope along one axis from its two neighbours: central where both are
@@ -1459,11 +1466,14 @@ fn litWaterFinish(walked: vec3<f32>) -> vec3<f32> {
     let ratio = here / max(ladderRef(sunOn), vec3(1e-4));
     colour += wScatter * ratio + wHaze * u.hazeC.rgb;
     if (!top) { return colour; }
+    // A film's mirror and surface details grow in with its depth (WATER-FADE).
+    let film = filmSurface(x, y, z, freeQ(x, y, z));
+    if (film <= 0.0) { return colour; }
     var glint = 0.0;
     let n = rippleNormal(p.xz, fl.xy, &glint);
     let d = normalize(vec3(0.0, -k, 1.0));
     let cosi = clamp(-dot(d, n), 0.0, 1.0);
-    let f = clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
+    let f = film * clamp(u.waterL.y * (0.02 + 0.98 * pow(1.0 - cosi, 5.0)), 0.0, 1.0);
     var r = reflect(d, n);
     r.y = max(r.y, 0.05);
     r = normalize(r);
@@ -1487,15 +1497,15 @@ fn litWaterFinish(walked: vec3<f32>) -> vec3<f32> {
     if (u.waterM.z > 0.0 && u.rainK.w > 0.0 && skyOpen(open.x, open.y, open.z) > 0.0) {
         let ring = max(rainRing(p.xz, 0), rainRing(p.xz, 1));
         let ringC = max(colour, hazed(mix(surf, vec3(u.dayL.x), u.waterM.w), hz));
-        colour = mix(colour, ringC, clamp(u.waterM.z * ring, 0.0, 1.0));
+        colour = mix(colour, ringC, film * clamp(u.waterM.z * ring, 0.0, 1.0));
     }
     if (u.waterM.x > 0.0) {
         let foam = foamAt(vec3(x, y, z), p, fill);
-        colour = mix(colour, froth, clamp(u.waterM.x * foam, 0.0, 1.0));
+        colour = mix(colour, froth, film * clamp(u.waterM.x * foam, 0.0, 1.0));
     }
     if (u.waterM.y > 0.0 && glint > 0.0 && sun > 0.0) {
         let glintC = hazed(mix(u.sunLean.rgb, vec3(1.0), u.waterM.w), hz);
-        colour = mix(colour, glintC, clamp(u.waterM.y * glint * u.dayL.y, 0.0, 1.0));
+        colour = mix(colour, glintC, film * clamp(u.waterM.y * glint * u.dayL.y, 0.0, 1.0));
     }
     return colour;
 }

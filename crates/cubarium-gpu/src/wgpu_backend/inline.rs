@@ -25,8 +25,9 @@
 //! checks naga's SPIR-V writer accepts the result ([`write_spirv`]) before wgpu sees it.
 //!
 //! Expression evaluation order is the source's: each copied expression is emitted where its
-//! source was. Anything it does not handle (atomics, barriers, ray queries, subgroup and
-//! cooperative operations, a return inside a loop's continuing block) is an error, and so is
+//! source was. Atomics, barriers and workgroup uniform loads are copied (CORE-3070). Anything
+//! it does not handle (ray queries, subgroup and cooperative operations, a return inside a
+//! loop's continuing block) is an error, and so is
 //! a result that fails naga's validator: the caller then builds the shader from its WGSL as
 //! before (fail safe).
 #![forbid(unsafe_code)]
@@ -1074,9 +1075,57 @@ impl Target<'_> {
                     }
                 }
             }
+            // CORE-3070: the render core's compute passes (the mesh shade's lists and counts).
+            Statement::Atomic {
+                pointer,
+                fun,
+                value,
+                result,
+            } => {
+                let pointer = self.expr(fr, pointer)?;
+                let value = self.expr(fr, value)?;
+                let fun = match fun {
+                    naga::AtomicFunction::Exchange { compare } => naga::AtomicFunction::Exchange {
+                        compare: compare.map(|c| self.expr(fr, c)).transpose()?,
+                    },
+                    other => other,
+                };
+                let result = result.map(|r| self.result_of(fr, r)).transpose()?;
+                self.push(
+                    out,
+                    Statement::Atomic {
+                        pointer,
+                        fun,
+                        value,
+                        result,
+                    },
+                    span,
+                );
+            }
+            Statement::WorkGroupUniformLoad { pointer, result } => {
+                let pointer = self.expr(fr, pointer)?;
+                let result = self.result_of(fr, result)?;
+                self.push(out, Statement::WorkGroupUniformLoad { pointer, result }, span);
+            }
+            Statement::ControlBarrier(b) => self.push(out, Statement::ControlBarrier(b), span),
+            Statement::MemoryBarrier(b) => self.push(out, Statement::MemoryBarrier(b), span),
             ref other => bail!("unsupported statement {other:?}"),
         }
         Ok(())
+    }
+
+    /// A statement's result expression (an atomic's or a uniform load's: no operands, made
+    /// by the statement, never emitted), copied for the statement's copy.
+    fn result_of(&mut self, fr: &mut Frame, r: Handle<Expression>) -> Result<Handle<Expression>> {
+        let e = &fr.src.expressions[r];
+        ensure!(
+            matches!(e, Expression::AtomicResult { .. } | Expression::WorkGroupUniformLoadResult { .. }),
+            "a statement result that is not one"
+        );
+        ensure!(fr.exprs[r.index()].is_none(), "a statement result made twice");
+        let n = self.append(e.clone(), fr.src.expressions.get_span(r));
+        fr.exprs[r.index()] = Some(n);
+        Ok(n)
     }
 
     /// Copy `function`'s body here with `args` as its arguments; its result local, if any.
@@ -1384,6 +1433,56 @@ mod tests {
         let mut out = Vec::new();
         callees(block, &mut out);
         out
+    }
+
+    /// CORE-3070: a compute pass's atomics, barriers and uniform loads inside an inlined
+    /// call come through as statements of the entry point, each with its own result.
+    #[test]
+    fn atomics_barriers_and_uniform_loads_inline() {
+        let module = parse(
+            "struct L { n: atomic<u32>, m: atomic<i32> }\n\
+             @group(0) @binding(0) var<storage, read_write> list: L;\n\
+             var<workgroup> shared_n: u32;\n\
+             fn take(k: u32) -> u32 {\n\
+                 let a = atomicAdd(&list.n, k);\n\
+                 let b = atomicCompareExchangeWeak(&list.m, 0, 1);\n\
+                 storageBarrier();\n\
+                 if (b.exchanged) { return a; }\n\
+                 return a + 1u;\n\
+             }\n\
+             @compute @workgroup_size(8)\n\
+             fn main(@builtin(local_invocation_index) li: u32) {\n\
+                 if (li == 0u) { shared_n = take(2u); }\n\
+                 let n = workgroupUniformLoad(&shared_n);\n\
+                 atomicStore(&list.n, take(n));\n\
+             }\n",
+        );
+        let (out, _, report) = inline_calls(&module, &[]).expect("inlines and validates");
+        assert_eq!((report.inlined, report.functions), (2, 0));
+        fn count(block: &Block, n: &mut [usize; 3]) {
+            for s in block.iter() {
+                match s {
+                    Statement::Atomic { .. } => n[0] += 1,
+                    Statement::ControlBarrier(_) | Statement::MemoryBarrier(_) => n[1] += 1,
+                    Statement::WorkGroupUniformLoad { .. } => n[2] += 1,
+                    Statement::Block(b) => count(b, n),
+                    Statement::If { accept, reject, .. } => {
+                        count(accept, n);
+                        count(reject, n);
+                    }
+                    Statement::Loop { body, continuing, .. } => {
+                        count(body, n);
+                        count(continuing, n);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut n = [0; 3];
+        count(&out.entry_points[0].function.body, &mut n);
+        // Two copies of take's two atomics (naga's atomicStore is a plain Store); two copies of
+        // its barrier; the entry's own uniform load.
+        assert_eq!(n, [4, 2, 1]);
     }
 
     #[test]

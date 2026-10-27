@@ -7,7 +7,8 @@
 //! 2. **route preparation**: each colonist lineage's walking graph prepared once, against the
 //!    world the animals read this tick, as an immutable epoch (`crate::route`);
 //! 3. **the serial assignment pass** (`crate::assign`): idle colonists in id order take the
-//!    nearest reachable work, reserving as they go;
+//!    nearest reachable work, reserving as they go (after the beacons' step, `crate::beacons`,
+//!    which opens a beacon's next targets);
 //! 4. **the plans**: each colonist plans from the frozen view (the bodies as the act will start
 //!    from them, the plants as the boundary finds them, the colony's state and the route cache);
 //! 5. **one serial apply**, in `(colonist id, sequence)` order, in **one** animal-layer lane: held
@@ -32,14 +33,14 @@ use crate::ops::{ColonyRequests, OpId, Request};
 use crate::route::{Goal, RouteCache, RouteEpoch, Travel};
 use crate::stock::StockId;
 use crate::stations::{Practice, Trade};
-use crate::{Carry, Colonist, ColonyPass, ColonyState, ColonyTimes, Needs, Wary};
+use crate::{Carry, Colonist, ColonyPass, ColonyState, ColonyTimes, Needs, Urge, Wary};
 
 /// **The colony boundary's reads and writes**: the colonists' colony components and the colony's
 /// resources. It holds no animal component and no animal resource (the bodies come through the
 /// [`FaunaParam`] it is handed), so a system may take it beside [`FaunaParam`].
 #[derive(SystemParam)]
 pub struct ColonyParam<'w, 's> {
-    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs, &'static mut Wary, &'static mut Practice), With<Colonist>>,
+    colonists: Query<'w, 's, (Entity, &'static AnimalId, &'static mut Job, &'static mut Carry, &'static mut Needs, &'static mut Wary, &'static mut Practice, &'static mut Urge), With<Colonist>>,
     state: ResMut<'w, ColonyState>,
     requests: ResMut<'w, ColonyRequests>,
     routes: ResMut<'w, RouteCache>,
@@ -65,6 +66,8 @@ pub(crate) enum Out {
     Job(Job),
     /// Its job is done: idle, its claims and reservations released.
     Done,
+    /// Start immediate in-place relief after `Done` released the previous job.
+    BeginAccident,
     /// Close a missing target and release the job.
     TargetGone,
     /// Why its job stopped.
@@ -95,6 +98,8 @@ pub(crate) enum Out {
     Kit { station: u64, post: usize, take: bool },
     /// STATIONS-A: one more of this trade's work done (a kill handed on, a cut taken).
     Practice(Trade),
+    /// LATRINE: it went, so (`crate::jobs::relieve`): its urge's last relief.
+    Relieved(crate::ReliefKind),
 }
 
 /// One colonist as the boundary found it.
@@ -110,6 +115,8 @@ pub(crate) struct Seat {
     pub wary: Wary,
     /// STATIONS-A: its practice in each trade.
     pub practice: Practice,
+    /// LATRINE: its urge to go, as this boundary's step 1 read it.
+    pub urge: Urge,
 }
 
 /// **What every pass of the boundary reads**: the frozen bodies, the world and plants as the
@@ -261,12 +268,12 @@ impl ColonyParam<'_, '_> {
         let raw: Vec<_> = self
             .colonists
             .iter()
-            .map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice))
+            .map(|(e, id, job, carry, _, wary, practice, urge)| (id.0, e, *job, carry.clone(), wary.clone(), *practice, *urge))
             .collect();
         let seats: Vec<Seat> = {
             let view = fauna.ext_view();
             raw.into_iter()
-                .filter_map(|(id, entity, job, carry, wary, practice)| {
+                .filter_map(|(id, entity, job, carry, wary, practice, urge)| {
                     let body = *view.body(id)?;
                     Some(Seat {
                         id,
@@ -277,6 +284,7 @@ impl ColonyParam<'_, '_> {
                         fleeing: view.fleeing(id),
                         wary,
                         practice,
+                        urge,
                     })
                 })
                 .collect()
@@ -346,9 +354,10 @@ impl ColonyParam<'_, '_> {
         let pass = &mut *self.pass;
         *pass = ColonyPass { runs: pass.runs + 1, dropped_on_load: pass.dropped_on_load, orphans_on_load: pass.orphans_on_load, ..ColonyPass::default() };
         self.routes.begin();
-        let raw: Vec<(u64, Entity, Job, Carry, Wary, Practice)> = self.colonists.iter().map(|(e, id, job, carry, _, wary, practice)| (id.0, e, *job, carry.clone(), wary.clone(), *practice)).collect();
+        let raw: Vec<(u64, Entity, Job, Carry, Wary, Practice, Urge)> = self.colonists.iter().map(|(e, id, job, carry, _, wary, practice, urge)| (id.0, e, *job, carry.clone(), wary.clone(), *practice, *urge)).collect();
         pass.colonists = raw.len() as u32;
-        if raw.is_empty() && self.state.designations.list.is_empty() {
+        // DIRT-PILE-TESTS defect: a pile cell the world lost is reconciled even with nobody left.
+        if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() && self.state.piles.list.is_empty() {
             return;
         }
         let config = *fauna.core().config();
@@ -362,9 +371,9 @@ impl ColonyParam<'_, '_> {
             let view = fauna.ext_view();
             let mut seats: Vec<Seat> = raw
                 .into_iter()
-                .filter_map(|(id, entity, job, carry, wary, practice)| {
+                .filter_map(|(id, entity, job, carry, wary, practice, urge)| {
                     let body = *view.body(id)?;
-                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id), wary, practice })
+                    Some(Seat { id, entity, job, carry, body, fleeing: view.fleeing(id), wary, practice, urge })
                 })
                 .collect();
             seats.sort_unstable_by_key(|s| s.id);
@@ -375,12 +384,19 @@ impl ColonyParam<'_, '_> {
         let memory = cubarium_voxel_fauna::SettlementConfig::ticks(config.settlement.orders.fled_memory_s, cubarium_voxel_fauna::TICK_HZ);
         {
             let view = fauna.ext_view();
+            let day_s = wc.day.day_s();
             for s in &mut seats {
-                if let Ok((_, _, _, _, mut n, mut w, _)) = self.colonists.get_mut(s.entity) {
+                if let Ok((_, _, _, _, mut n, mut w, _, mut u)) = self.colonists.get_mut(s.entity) {
                     *n = needs::of(&s.body, &config, s.fleeing);
                     s.wary.note(view.flight(s.id), tick, memory);
                     if *w != s.wary {
                         *w = s.wary.clone();
+                    }
+                    // LATRINE: the urge, from the body and the last reading.
+                    let relieving = s.job.kind == jobs::JobKind::Relieve && s.job.phase == jobs::Phase::Await;
+                    s.urge = needs::urge(&s.body, &config, day_s, tick, relieving, s.urge);
+                    if *u != s.urge {
+                        *u = s.urge;
                     }
                 }
             }
@@ -392,7 +408,11 @@ impl ColonyParam<'_, '_> {
             || jobs::eat::needs_work(&self.state)
             || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick)
             // STATIONS-A: a station may hand an idle colonist its post's work.
-            || !self.state.stations.0.is_empty();
+            || !self.state.stations.0.is_empty()
+            // BEACONS: a working beacon's scan may open orders this boundary.
+            || self.state.beacons.working()
+            // LATRINE: a colonist whose need to go is due takes the job.
+            || seats.iter().any(|s| jobs::relieve::due(&s.urge));
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -411,10 +431,20 @@ impl ColonyParam<'_, '_> {
         let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon, day_s: wc.day.day_s() };
         // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
         // designations), then the assignment pass.
+        // BEACONS: each beacon's orders booked and, on its scan tick, its crew filled from the
+        // targets nearest its centre (`crate::beacons`), before anyone is assigned.
+        // PLAN-LAYER: the plan's pieces re-derived where the world or the plan changed
+        // (`crate::plan`), so the assignment pass sees the diff as it is.
+        crate::plan::upkeep(&cx.world, cx.knobs, tick, &mut self.state);
+        // DIRT-PILE: pile cells the world lost reconciled; a pile placed when spare dirt needs one.
+        crate::pile::upkeep(&cx, &seats, &mut self.state);
+        crate::beacons::upkeep(&cx, &mut self.state);
         let people = seats.iter().find_map(|s| s.body.founder);
         crate::jobs::butcher::scavenge(&cx, &mut self.state, &self.routes, people);
         lap.book(|t| &mut t.scavenge_ns);
         let assigned = crate::assign::run(&cx, &mut self.state, &mut self.routes, &mut seats);
+        // BEACONS (no stall): the orders a free colonist searched past this pass.
+        crate::beacons::after_pass(&mut self.state, assigned.free, &assigned.declined);
         lap.book(|t| &mut t.assign_ns);
         pass.assigned = assigned.jobs;
         // 4. Goals prepared, then the plans; then the travel watchdog on each.
@@ -464,7 +494,7 @@ impl ColonyParam<'_, '_> {
                 if lane.body(seat.id).is_none() {
                     continue;
                 }
-                let Ok((_, _, mut job, mut carry, _, _, mut practice)) = colonists.get_mut(seat.entity) else { continue };
+                let Ok((_, _, mut job, mut carry, _, _, mut practice, mut urge)) = colonists.get_mut(seat.entity) else { continue };
                 // ORDERS-SIM-A: the order this colonist works as the boundary found it.
                 let order = seat.job.designation;
                 // The assignment's job (the seat's, if it changed).
@@ -543,6 +573,15 @@ impl ColonyParam<'_, '_> {
                                 d.status = crate::designate::Status::Open;
                             }
                             *job = Job::idle().with_generation(job.generation.wrapping_add(1));
+                        }
+                        Out::BeginAccident => {
+                            *job = Job {
+                                kind: jobs::JobKind::Relieve,
+                                phase: jobs::Phase::Await,
+                                dest: Some(jobs::Dest::InPlace { accident: true }),
+                                since: tick,
+                                ..*job
+                            };
                         }
                         Out::Block(why) => {
                             job.blocked = Some(why);
@@ -637,14 +676,23 @@ impl ColonyParam<'_, '_> {
                         Out::Kit { station, post, take } => {
                             crate::stations::move_kit(state, station, post, seat.id, take);
                         }
+                        Out::Relieved(how) => {
+                            urge.last = Some(crate::Relief { how, tick });
+                        }
                         Out::Practice(trade) => {
                             practice.grow(trade);
-                            // A kill on a hunt its station made is in that station's books.
+                            // A kill on a hunt its station made is in that station's books,
+                            // once (HUNT-PARTY: each member of a party hands the one kill on).
                             if trade == Trade::Hunt
-                                && let Some(st) = job.designation.and_then(|d| state.designations.get(d)).and_then(|d| d.station)
+                                && let Some((st, prey)) = job.designation.and_then(|d| state.designations.get(d)).and_then(|d| match d.kind {
+                                    crate::designate::DesignationKind::Hunt { animal } => d.station.map(|s| (s, animal)),
+                                    _ => None,
+                                })
                                 && let Some(st) = state.stations.get_mut(st)
+                                && st.tally.last_kill != Some(prey)
                             {
                                 st.tally.kills += 1;
+                                st.tally.last_kill = Some(prey);
                             }
                         }
                     }
@@ -665,6 +713,9 @@ impl ColonyParam<'_, '_> {
                 job.watch = watch.filter(|w| job.kind == seat.job.kind && job.generation == seat.job.generation && job.target == w.target && job.dest == w.dest);
             }
         });
+        // A cleared plan's held order may have ended in this pass. Close it and its empty
+        // piece now, so an idle colonist does not leave cleared work open for another tick.
+        crate::plan::sync_marked(&mut self.state, &world.view(), &config.settlement, tick);
     }
 }
 

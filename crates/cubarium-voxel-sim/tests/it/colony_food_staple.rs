@@ -136,7 +136,12 @@ fn carrion_pool(sim: &Sim, id: u64) -> f64 {
 /// and the meat goes into its gut's carrion pool; the lot shrinks by what the colony booked eaten.
 #[test]
 fn a_hungry_colonist_eats_meat_from_the_store() {
-    let (mut sim, me, store) = hungry_at_store(FaunaConfig::default(), &[(BioFood::Meat, 50.0)]);
+    let mut config = FaunaConfig::default();
+    let phys = &mut config.founders[Founder::Colonist.index()];
+    // Ground scavenging is off, while stored meat remains a food for this gut.
+    phys.scavenge_carrion = false;
+    phys.diet = cubarium_voxel_fauna::Diet::of(&[Food::Fruit, Food::Carrion]);
+    let (mut sim, me, store) = hungry_at_store(config, &[(BioFood::Meat, 50.0)]);
     let before = carrion_pool(&sim, me);
     let mut ate = false;
     for _ in 0..40 {

@@ -441,17 +441,39 @@ pub(crate) fn book_provision_loss(l: &mut crate::FaunaLedger, organic: f64, ener
 /// (30 s) empties its gut
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
+///
+/// LATRINE ([`crate::bowel`]): a lineage that holds its waste ([`crate::Bowel::holds`], the
+/// colonist) moves the void into its bowel instead; only a bowel past its capacity voids where
+/// the body stands (an accident, `bowel_accidents`). Every other lineage is as before.
 pub(super) fn void_guts(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, flora: &mut Flora, threads: usize) {
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.life.gut_void_s);
+    let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body empties its own gut; the deposits land in id order.
-    let dung = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, (Site, Taken)>| {
+    let dung = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, (Site, Taken, bool)>| {
         if a.age_ticks % period != 0 {
             return;
         }
-        out.push((a.site, std::mem::take(&mut a.gut)));
+        let gut = std::mem::take(&mut a.gut);
+        let bowel = a.founder.map(|f| config.founder(f).bowel).filter(|b| b.holds);
+        let Some(bowel) = bowel else {
+            out.push((a.site, gut, false));
+            return;
+        };
+        if !crate::bowel::held(a) {
+            a.bowel_since = a.age_ticks;
+        }
+        a.bowel.organic += gut.organic;
+        a.bowel.mineral += gut.mineral;
+        a.bowel.energy += gut.energy;
+        if a.bowel.organic > bowel.capacity(a) {
+            out.push((a.site, std::mem::take(&mut a.bowel), true));
+        }
     });
     let mut fauna = bodies.apply(fauna);
-    for (_, (site, dung)) in dung {
+    for (_, (site, dung, accident)) in dung {
+        if accident {
+            fauna.ledger_mut().bowel_accidents += 1;
+        }
         fauna.ledger_mut().book_deposit(flora, site, DepositKind::Litter, dung);
     }
 }

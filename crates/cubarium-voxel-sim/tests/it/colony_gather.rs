@@ -842,14 +842,14 @@ fn an_idle_carrier_without_store_room_sets_down_then_hauls_when_room_appears() {
         sim.step();
         closes(&sim, "set down");
         assert!(carry(&sim, me).is_none());
-        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoReachableStore));
+        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoStoreRoom));
         let loose = state(&sim).items.0;
         assert_eq!(loose.len(), 1);
         assert_eq!(loose[0].at, [body.pose.x, body.pose.y_m, body.pose.z]);
         assert!(close3(tri(loose[0].stock.stock.taken(&FloraConfig::default())), tri(parcel)));
         sim.step();
         assert_eq!(job(&sim, me).kind, JobKind::Idle);
-        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoReachableStore));
+        assert_eq!(job(&sim, me).blocked, Some(colony::Blocked::NoStoreRoom));
         let store = colony::place_store(sim.fauna_mut(), ground(10, 6), V, 2.0).unwrap();
         for _ in 0..200 {
             sim.step();

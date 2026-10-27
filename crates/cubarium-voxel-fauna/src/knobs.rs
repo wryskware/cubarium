@@ -194,7 +194,8 @@ pub struct LifeConfig {
     /// An **arriving** body (an introduced founder) arrives at a steady population's age,
     /// but at least this old, in medians of its kind: the stand-in for its age at
     /// maturity (maturity itself is reached by mass), so a founder is never a youngster
-    /// by age ([`crate::draw_lifespan_ticks`]).
+    /// by age ([`crate::draw_lifespan_ticks`]). A **young adult** arrival (a summon's Young
+    /// adults) is exactly this old ([`crate::draw_young_lifespan_ticks`]).
     pub arriving_age_min: f64,
     /// **Wall slide** (crag fix 4, 2026-10-02): the share of a walking request's
     /// along-wall component a wall takes away, `[0, 1]`. 0 slides the disc along the wall
@@ -477,6 +478,16 @@ pub struct TeacherConfig {
     /// minutes, several patches and the walks between them.
     #[serde(default = "give_up_memory_s")]
     pub give_up_memory_s: f64,
+    /// **CAPGNAWER-STAGE: the patch's induced defence counts in its offer**, a fraction: a
+    /// stand that has raised its grazing defence `d` gives a bite `(1 − d)` of the ask
+    /// (`cubarium_voxel_flora::Flora::take_foliage_of`), and the giving-up rule weighs the
+    /// patch by `1 − weight · d` of the stock-limited bite. 1: the offer is what the mouth
+    /// actually gets, so a body leaves a stand that defends itself as it leaves a bare one.
+    /// 0: the stock alone, as before. Without it a capgnawer young (its many small bites
+    /// raise the defence per bite) sat at a cap defended to ~0.93 for its whole life,
+    /// taking about 7 % of each bite while the other glowcaps stood undefended.
+    #[serde(default = "give_up_defence_weight")]
+    pub give_up_defence_weight: f64,
     /// **HUNGRY-SEARCH** (`step::rove`): this long after its last taste of food, a
     /// heuristic forager wanting food (its eating or emergency latch on) sets out on
     /// straight search legs away from ground it has covered whenever its own answer is its
@@ -549,6 +560,9 @@ fn give_up_zone_bl() -> f64 {
 }
 fn give_up_memory_s() -> f64 {
     600.0
+}
+fn give_up_defence_weight() -> f64 {
+    1.0
 }
 fn give_up_leave_s() -> f64 {
     3.0
@@ -654,6 +668,7 @@ impl Default for TeacherConfig {
             give_up_zone_bl: give_up_zone_bl(),
             give_up_leave_s: give_up_leave_s(),
             give_up_memory_s: give_up_memory_s(),
+            give_up_defence_weight: give_up_defence_weight(),
             search_patience_s: search_patience_s(),
             search_leg_bl: search_leg_bl(),
             search_cell_bl: search_cell_bl(),

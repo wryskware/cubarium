@@ -354,6 +354,45 @@ fn departures_take_their_causes_from_the_ledger_and_a_kill_names_the_striker() {
 }
 
 #[test]
+fn a_young_body_dispersing_in_a_closed_world_has_a_dispersed_life_record() {
+    let world = plain(DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..DayClock::default() });
+    let mut config = FaunaConfig::default();
+    let founder = Founder::Browser;
+    let p = &mut config.founders[founder.index()];
+    p.dispersal = cubarium_voxel_fauna::Dispersal {
+        enabled: true, group_max: 1, at: cubarium_voxel_fauna::DispersalAt::Adult,
+    };
+    p.herding.comfort_m = 0.75;
+    p.core.growth_max_per_s = p.core.birth_body / DT;
+    let young_size = 0.9 * p.core.birth_body / p.core.body_max;
+    let mut fauna = Fauna::new(config);
+    let mut flora = Flora::new(FloraConfig::default());
+    introduce(&mut fauna, &world, 2, founder, 1.0);
+    introduce(&mut fauna, &world, 3, founder, young_size);
+    let young = fauna.view().animals[1].id;
+    let mut recorder = LifeRecorder::new();
+    let mut book = LifeBook::default();
+    recorder.observe(&fauna, 0);
+    book.apply(&recorder.take_events());
+    fauna.step_with(&world, &mut flora, 1);
+    recorder.observe(&fauna, 1);
+    let events = recorder.take_events();
+    book.apply(&events);
+    assert!(fauna.view().animal(young).is_none(), "the young body dispersed");
+    assert_eq!(fauna.view().ledger.dispersed_by_founder[founder.index()], 1);
+    assert_eq!(fauna.view().ledger.deaths, 0);
+    let event = events.iter().find(|e| e.animal == young && matches!(e.what, What::Died { .. })).unwrap();
+    assert_eq!(event.what, What::Died { cause: "dispersed".into(), by: None });
+    assert_eq!(book.record(young).unwrap().death.as_ref(), Some(event));
+    let json = serde_json::to_value(event).unwrap();
+    assert_eq!(json["kind"], "died");
+    assert_eq!(json["cause"], "dispersed");
+    assert_eq!(serde_json::from_value::<crate::LifeEvent>(json).unwrap(), *event);
+    recorder.observe(&fauna, 2);
+    assert!(!recorder.take_events().iter().any(|e| matches!(e.what, What::Died { .. })));
+}
+
+#[test]
 fn a_groomed_rider_is_logged_with_its_ledger_cause_once() {
     let mut recorder = LifeRecorder::new();
     let mut rider = body(1, Founder::Lanternjaw);

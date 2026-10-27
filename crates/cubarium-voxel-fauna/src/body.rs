@@ -548,6 +548,10 @@ pub struct FounderPhysiology {
     /// (bellwings, littershredders and small lanternjaw juveniles for the seedporter).
     #[serde(default)]
     pub catch_bellwings: bool,
+    /// Switch: its own rules take carrion off the ground. Stored meat handed to its
+    /// gut by the colony is separate. Missing fields keep ground feeding enabled.
+    #[serde(default = "default_scavenge_carrion")]
+    pub scavenge_carrion: bool,
     /// **Switch: its body carries pollen** (SEEDPORTER-POLLEN, Wrysk 2026-10-09:
     /// "seedporters should also polinate by moving accross them or around them"): open
     /// latticevine flowers its body touches as it moves pick pollen up and are visited by
@@ -757,6 +761,11 @@ pub struct FounderPhysiology {
     /// it knows (a herd, a troop, a calf's family). Off for the lineages that do not herd.
     #[serde(default)]
     pub herding: crate::Herding,
+    /// **Its bowel** (LATRINE, [`crate::Bowel`]): whether it holds its waste for the colony to
+    /// send somewhere, and the numbers of its urge. Off (voids where it stands every
+    /// `gut_void_s`) for every lineage but the colonist.
+    #[serde(default)]
+    pub bowel: crate::Bowel,
     /// **Its nursing** (SP-NURSE, [`crate::Nursing`]): a live-bearing mother passes reserve to
     /// her dependent young near her, and they follow her. Off for every lineage but the
     /// seedporter.
@@ -2231,6 +2240,10 @@ fn one() -> f64 {
     1.0
 }
 
+fn default_scavenge_carrion() -> bool {
+    true
+}
+
 impl FounderPhysiology {
     /// **The hunter table behaviour reads**: [`FounderPhysiology::hunter`], except that an
     /// [`opportunist`](FounderPhysiology::opportunist)'s table is there only while its
@@ -2274,11 +2287,12 @@ impl FounderPhysiology {
         Weigh::Bite { worth: self.food_worth(), half }
     }
 
-    /// **The diet at its mouth**: [`FounderPhysiology::diet`], less carrion for an
+    /// **The diet at its mouth**: [`FounderPhysiology::diet`], less carrion when
+    /// [`FounderPhysiology::scavenge_carrion`] is off, or for an
     /// [`opportunist`](FounderPhysiology::opportunist) whose catch is switched off
     /// (carrion is the catch's food, on the same rule as [`FounderPhysiology::active_hunter`]).
     pub fn eating_diet(&self) -> crate::Diet {
-        if self.opportunist && !self.catch_bellwings {
+        if !self.scavenge_carrion || (self.opportunist && !self.catch_bellwings) {
             crate::Diet::of(&self.diet.foods().filter(|&f| f != crate::Food::Carrion).collect::<Vec<_>>())
         } else {
             self.diet
@@ -2329,6 +2343,7 @@ impl FounderPhysiology {
         p.sprint = crate::gait::sprint_of(founder);
         p.hunker = crate::vigil::hunker_of(founder);
         p.herding = crate::herding::herding_of(founder);
+        p.bowel = crate::bowel::bowel_of(founder);
         p.nursing = crate::nurse::nursing_of(founder);
         p.grooming = crate::groom::grooming_of(founder);
         p.intent = crate::intent::intent_of(founder);
@@ -2439,6 +2454,7 @@ impl FounderPhysiology {
                 lure_daylight: false,
                 flower_ambush_m: 1.0,
                 catch_bellwings: false,
+                scavenge_carrion: true,
                 pollen_by_contact: false,
                 taste_by_yield: false,
                 opportunist: false,
@@ -2483,6 +2499,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),
@@ -2553,6 +2570,7 @@ impl FounderPhysiology {
                 lure_daylight: false,
                 flower_ambush_m: 1.0,
                 catch_bellwings: false,
+                scavenge_carrion: true,
                 pollen_by_contact: false,
                 taste_by_yield: false,
                 opportunist: false,
@@ -2595,6 +2613,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),
@@ -2708,6 +2727,7 @@ impl FounderPhysiology {
                 lure_daylight: true,
                 flower_ambush_m: 1.0,
                 catch_bellwings: false,
+                scavenge_carrion: true,
                 pollen_by_contact: false,
                 taste_by_yield: false,
                 opportunist: false,
@@ -2756,6 +2776,7 @@ impl FounderPhysiology {
                 sprint: crate::Sprint::default(),
                 hunker: crate::Hunker::default(),
                 herding: crate::Herding::default(),
+                bowel: crate::Bowel::default(),
                 nursing: crate::Nursing::default(),
                 grooming: crate::Grooming::default(),
                 intent: crate::IntentKnobs::default(),
@@ -3327,6 +3348,7 @@ impl FounderPhysiology {
                     // nothing (hunting is a colony job, later).
                     hunter: None,
                     catch_bellwings: false,
+                    scavenge_carrion: false,
                     opportunist: false,
                     pollen_by_contact: false,
                     larva_sight_m: 0.0,
@@ -5685,7 +5707,7 @@ fn observation_v2(
         standing_y,
         manifest,
         &body,
-        phys.diet,
+        phys.eating_diet(),
         &phys.mouth_weigh(),
         phys.taste_reference_on(fauna.config.cue.emit_reference, view.config.voxel_m, fv.config),
     );

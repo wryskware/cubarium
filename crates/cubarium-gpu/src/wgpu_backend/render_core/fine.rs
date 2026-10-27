@@ -210,6 +210,8 @@ pub(super) struct FineFrame {
     /// LAYER-B-RECT: the spheres (world centre on its lap, radius, voxels) of the instances
     /// drawn into layer B: the lap cull's own ([`CULL_MARGIN`] past the model's sphere).
     b_spheres: Vec<([f32; 3], f32)>,
+    /// Posed bounds of layer A's SKIN faces and LIVE lattices.
+    a_spheres: Vec<([f32; 3], f32)>,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
@@ -224,9 +226,9 @@ impl FineFrame {
     pub(super) fn has_b(&self) -> bool {
         self.has_b
     }
-    /// LAYER-B-RECT: the spheres of the instances drawn into layer B.
-    pub(super) fn b_spheres(&self) -> &[([f32; 3], f32)] {
-        &self.b_spheres
+    /// Conservative bounds for the instances drawn into the requested animal layer.
+    pub(super) fn spheres(&self, b: bool) -> &[([f32; 3], f32)] {
+        if b { &self.b_spheres } else { &self.a_spheres }
     }
     /// Whether frame figure `index` is drawn by a fine instance instead.
     pub(super) fn hides(&self, index: usize) -> bool {
@@ -250,7 +252,7 @@ impl FineFrame {
         origin: (u32, u32),
     ) {
         if let Some(live) = &self.live {
-            live.draw(pass, b, world, cam, images, before);
+            live.draw(pass, b, world, cam, images, before, origin);
         }
         if !self.draws.iter().any(|d| d.b == b) {
             return;
@@ -312,6 +314,25 @@ pub(super) struct FinePass {
     /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
     /// the first frame asking for LIVE builds it itself, as before).
     live_handed: bool,
+}
+
+/// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
+/// union of their transformed model spheres therefore holds every blended centre. A
+/// widened, rotated face extends at most 1.5 voxel edges from its centre (normal half an
+/// edge, each tangent at most one: `SKIN_GROW_MAX = 1` in rcore_fine.wgsl).
+fn skin_spheres(
+    centre: [f32; 3], radius: f32, axes: [[f32; 3]; 3], base: [f32; 3],
+    rows: &[[[f32; 4]; 3]], edge: f32, mut each: impl FnMut([f32; 3], f32),
+) {
+    let along = super::layer_b::stretch(axes);
+    let corner = 1.5 * edge * along;
+    let world = |c: [f32; 3]| [0, 1, 2].map(|k| base[k] + axes[0][k] * c[0] + axes[1][k] * c[1] + axes[2][k] * c[2]);
+    each(world(centre), radius * along + corner);
+    for row in rows {
+        let moved = [0, 1, 2].map(|k| row[k][0] * centre[0] + row[k][1] * centre[1] + row[k][2] * centre[2] + row[k][3]);
+        let m = [0, 1, 2].map(|k| [row[k][0], row[k][1], row[k][2]]);
+        each(world(moved), radius * super::layer_b::stretch(m) * along + corner);
+    }
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -577,6 +598,7 @@ impl FinePass {
         self.styles.retain(|k, _| keys.contains(k));
         self.book.retain(|k| keys.contains(&k));
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         for inst in &self.scene.instances {
             let Some(model) = self.scene.models.get(inst.model) else { continue };
             let gpu_model = &self.models[inst.model];
@@ -756,12 +778,39 @@ impl FinePass {
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
                     for &(level, layer_b, st) in &layers {
                         if st == FineStyle::Live {
-                            lp.job(batch, first, &place, model.levels[level as usize].size, layer_b, mask, local as u32);
+                            if lp.job(batch, first, &place, model.levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
+                                // The lattice bounds every face LIVE can emit, after posing
+                                // and rounding. Its origin already includes the base lap.
+                                let job = batch.jobs.last().unwrap();
+                                let half = [0, 1, 2].map(|k| job.dims[k] as f32 * job.origin[3] * 0.5);
+                                let c = [0, 1, 2].map(|k| job.origin[k] + half[k]);
+                                let r = half.iter().map(|v| v * v).sum::<f32>().sqrt();
+                                for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
+                                    let (dx, dz) = lap_shifts[i];
+                                    a_spheres.push(([c[0] + dx, c[1], c[2] + dz], r));
+                                }
+                            }
                         }
                     }
                 }
             }
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+            // A's SKIN bounds follow the actual uploaded pose, including skinned faces'
+            // maximum widening; swaying plants use the full-screen fallback.
+            if let Some(edge) = layers.iter().filter(|l| !l.1 && l.2 == FineStyle::Skin)
+                .map(|l| model.levels[l.0 as usize].size).reduce(f32::max)
+            {
+                let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
+                for &(_, dx, dz) in &in_laps {
+                    let base = [pos[0] + dx, pos[1], pos[2] + dz];
+                    if sway[2] > 0.5 {
+                        a_spheres.push((base, f32::INFINITY));
+                    } else {
+                        skin_spheres(model.centre, model.radius, axes, base, rows, edge,
+                            |c, r| a_spheres.push((c, r)));
+                    }
+                }
+            }
             if layers.iter().any(|l| l.1) {
                 b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([centre[0] + dx, centre[1], centre[2] + dz], r)));
             }
@@ -830,7 +879,10 @@ impl FinePass {
         }).collect();
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty()).map(|(list, _)| {
             let cells: Vec<[u32; 4]> = list.cells.iter().copied()
-                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1)).collect();
+                // Keep the same cell budget as the normal plant draw. This path has
+                // its own buffer; it must also respect the visibility key's bound.
+                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1))
+                .take(crate::plants::MAX_PLANT_CELLS).collect();
             let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
             if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
             (buffer, cells.len() as u32)
@@ -838,7 +890,7 @@ impl FinePass {
         let quads = self.indexed.then(|| self.quads.clone());
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, plant_cells, live })
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, live })
     }
 }
 
@@ -846,6 +898,27 @@ impl FinePass {
 mod tests {
     use super::super::camera::CoreCamera;
     use super::*;
+
+    #[test]
+    fn skin_bounds_hold_translated_scaled_bones_and_the_widest_face() {
+        let axes = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        let centre = [1.0, 2.0, 3.0];
+        let base = [7.0, 8.0, 9.0];
+        let row = [[2.0, 0.0, 0.0, 4.0], [0.0, 0.5, 0.0, -3.0], [0.0, 0.0, 1.0, 2.0]];
+        let (radius, edge) = (0.75, 0.125);
+        let mut bounds = Vec::new();
+        skin_spheres(centre, radius, axes, base, &[row], edge, |c, r| bounds.push((c, r)));
+        assert_eq!(bounds.len(), 2);
+        for x in [-radius, 0.0, radius] {
+            for corner in [[0.5, 1.0, 1.0], [-0.5, -1.0, -1.0]] {
+                let p = [centre[0] + x, centre[1], centre[2]];
+                let p = [0, 1, 2].map(|k| row[k][0] * p[0] + row[k][1] * p[1] + row[k][2] * p[2] + row[k][3] + corner[k] * edge);
+                let p = [0, 1, 2].map(|k| base[k] + axes[0][k] * p[0] + axes[1][k] * p[1] + axes[2][k] * p[2]);
+                let (c, r) = bounds[1];
+                assert!(p.iter().zip(c).map(|(v, c)| (v - c).powi(2)).sum::<f32>().sqrt() <= r + 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn the_fine_shader_validates() {

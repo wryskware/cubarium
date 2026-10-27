@@ -10,7 +10,7 @@
 
 struct LivePush {
     k: vec4<i32>,      // the figures' count before the fine ones, layer B (1) or A, the lap's bit, -
-    lap: vec4<f32>,    // the lap's shift (x, -, z), -
+    lap: vec4<f32>,    // lap shift in xz, layer screen origin in yw
 }
 var<immediate> lv: LivePush;
 
@@ -107,7 +107,7 @@ struct LiveOut {
 @fragment
 fn rcLiveFrag(f: LiveV) -> LiveOut {
     rcSetup();
-    let px = vec2<i32>(f.position.xy);
+    let px = vec2<i32>(f.position.xy) + vec2<i32>(lv.lap.yw);
     if (lifeDepth(f.vWorld) > textureLoad(liveOccluder, px, 0).r + life.k.y) { discard; }
     let s = vec3(f32(f.vInfo.x & 255u), f32((f.vInfo.x >> 8u) & 255u), f32((f.vInfo.x >> 16u) & 255u)) / 255.0;
     let base = vec3(liveLinear(s.x), liveLinear(s.y), liveLinear(s.z));

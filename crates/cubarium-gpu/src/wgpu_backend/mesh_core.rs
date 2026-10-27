@@ -44,6 +44,7 @@ use anyhow::{Context, Result, ensure};
 use super::Gpu;
 use super::render_core::{CoreLook, CoreView, EdgeRules, Mat4, TileBox};
 use super::shader::Specialization;
+use super::render_core::core_modules::CoreShader;
 use super::voxel::VoxelRenderer;
 use mesher::{CHUNK, ChunkMesh, Solid};
 use super::render_core::skycut::SkyCut;
@@ -265,9 +266,14 @@ fn floor_limit(gpu: &Gpu, room_cap: u64) -> u64 {
     if room_cap == 0 { device } else { device.min(room_cap) }
 }
 
-fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64) -> ExtraJobs {
+fn floor_storage_bytes(px: u64, samples: u32, limit: u64, traced_water: bool) -> (u64, u64) {
+    if traced_water { (floor_bytes(px, samples, limit), 4 * px.max(1)) } else { (32, 4) }
+}
+
+fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_water: bool) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
     let room = (px * 3).div_ceil(2).max(64);
+    let (floors, floor_at) = floor_storage_bytes(px, samples, floor_limit(gpu, room_cap), traced_water);
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -279,8 +285,8 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64) -> Extra
     ExtraJobs {
         jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
-        floors: buffer("mesh floors under water", floor_bytes(px, samples, floor_limit(gpu, room_cap)), wgpu::BufferUsages::COPY_DST),
-        floor_at: buffer("mesh floor entries", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
+        floors: buffer("mesh floors under water", floors, wgpu::BufferUsages::COPY_DST),
+        floor_at: buffer("mesh floor entries", floor_at, wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra job arguments"),
             size: 16,
@@ -487,6 +493,8 @@ pub struct MeshCore {
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
+    /// Only the traced water consumes the extra pass's lent floors.
+    traced_water: bool,
     /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
     counts: super::work_count::WorkCounter,
     /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
@@ -951,9 +959,21 @@ fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     ])
 }
 
+/// The shade module's source (the core's, this pass's and the water layer's kernels), for a
+/// one-sample visibility image and a multisampled one.
+fn shade_sources_from(core: &str) -> [String; 2] {
+    let ms = format!("{core}\n{SHADE}\n{}", water::WATER);
+    [one_sample(&ms), ms]
+}
+
+/// CORE-3070: [`shade_sources_from`] the core's source.
+pub(crate) fn shade_sources() -> Result<[String; 2]> {
+    Ok(shade_sources_from(&super::render_core::source()?))
+}
+
 /// The shade source for a one-sample visibility image (a plain texture), the terrain's and the
 /// water's.
-fn one_sample(ms_source: &str) -> String {
+pub(crate) fn one_sample(ms_source: &str) -> String {
     ms_source
         .replace("texture_multisampled_2d<u32>", "texture_2d<u32>")
         .replace("i32(textureNumSamples(visTex))", "1")
@@ -976,8 +996,8 @@ pub struct MeshPipelines {
     /// groups in group 3, `fsGlyph`), its group 3 and pipeline layout (the world in group 0).
     glyph_layout: wgpu::BindGroupLayout,
     glyph_raster_layout: wgpu::PipelineLayout,
-    glyph_module: wgpu::ShaderModule,
-    shade_modules: [wgpu::ShaderModule; 2],
+    glyph_module: CoreShader,
+    shade_modules: [CoreShader; 2],
     constants: Vec<(String, f64)>,
     /// The effect switches these were built with (FAR-512: the hardware plant shade's).
     #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
@@ -999,7 +1019,7 @@ pub struct MeshPipelines {
 
 /// The stamped cells' raster source: the core's library, then the raster with its two groups
 /// moved to group 3 (the world is group 0 there).
-fn glyph_raster_source(core: &str) -> String {
+pub(crate) fn glyph_raster_source(core: &str) -> String {
     let raster = RASTER
         .replace("@group(0) @binding(0) var<uniform> rc:", "@group(3) @binding(0) var<uniform> rc:")
         .replace("@group(1) @binding(0) var<uniform> lapU:", "@group(3) @binding(1) var<uniform> lapU:");
@@ -1008,7 +1028,7 @@ fn glyph_raster_source(core: &str) -> String {
 
 /// The terrain's raster source: [`RASTER`] up to the stamped cells' fragment, after the
 /// `WRAP_Z` override it reads (`world.wgsl` declares it in the stamped cells' module).
-fn terrain_raster_source() -> String {
+pub(crate) fn terrain_raster_source() -> String {
     format!("override WRAP_Z: bool = false;\n{}", RASTER.split(GLYPH_PASS).next().unwrap())
 }
 
@@ -1058,24 +1078,15 @@ impl MeshPipelines {
             bind_group_layouts: &[Some(world_layout), None, None, Some(&glyph_layout)],
             immediate_size: 0,
         });
-        let glyph_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh glyph raster"),
-            source: wgpu::ShaderSource::Wgsl(glyph_raster_source(&core).into()),
-        });
+        let glyph_module = CoreShader::new(gpu, "mesh glyph raster", glyph_raster_source(&core));
         // The shade pass: the core's source with this pass appended (and the water layer's
         // kernels, WATER-RASTER), once multisampled and once not (a one-sample visibility image
         // is a plain texture).
-        let ms_source = format!("{core}\n{SHADE}\n{}", water::WATER);
-        let one_source = one_sample(&ms_source);
+        let [one_source, ms_source] = shade_sources_from(&core);
         let module = naga::front::wgsl::parse_str(&ms_source)
             .map_err(|e| anyhow::anyhow!("mesh_shade.wgsl: {}", e.emit_to_string(&ms_source)))?;
         let constants = super::shader::constants_for(&module, Specialization(spec), wrap_z);
-        let shade_modules = [one_source, ms_source.clone()].map(|s| {
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("mesh shade"),
-                source: wgpu::ShaderSource::Wgsl(s.into()),
-            })
-        });
+        let shade_modules = [one_source, ms_source.clone()].map(|s| CoreShader::new(gpu, "mesh shade", s));
         let storage_rw = || wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
@@ -1122,13 +1133,14 @@ impl MeshPipelines {
                 immediate_size: 0,
             });
             let constants: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let (module, constants) = shade_modules[0].for_pipeline(gpu, &["motion"], &constants);
+            Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("mesh motion"),
                 layout: Some(&pl),
-                module: &shade_modules[0],
+                module: &module,
                 entry_point: Some("motion"),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
+                    constants,
                     ..Default::default()
                 },
                 cache: gpu.disk_pipeline_cache(),
@@ -1165,9 +1177,9 @@ impl MeshPipelines {
                 let p = &pipes;
                 let threads: Vec<_> = (1..SHADE_ENTRIES.len())
                     .map(|kind| {
-                        std::thread::Builder::new()
-                            .name("cubarium-mesh-extra".into())
-                            .spawn_scoped(s, move || gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind))))
+                        crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
+                            gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, kind)))
+                        })
                     })
                     .collect();
                 let mut out = vec![gpu.validated("mesh shade", || Ok(p.make_shade(gpu, ms, true, 0)))];
@@ -1204,11 +1216,17 @@ impl MeshPipelines {
             constants.push((super::shader::WRAP_Z, 1.0));
         }
         let (module, layout, label, fs) = if glyph {
-            (&self.glyph_module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
+            let (module, built) = self.glyph_module.for_pipeline(gpu, &["vs", "fsGlyph"], &constants);
+            let inlined = built.is_empty();
+            if inlined {
+                constants.clear();
+            }
+            (module, &self.glyph_raster_layout, "mesh glyph raster", "fsGlyph")
         } else {
-            (&self.raster_module, &self.raster_layout, "mesh raster", "fs")
+            (self.raster_module.clone(), &self.raster_layout, "mesh raster", "fs")
         };
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let module = &module;
+        crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -1288,13 +1306,14 @@ impl MeshPipelines {
             .iter()
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
             .collect();
-        gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
+        crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some(if extra { "mesh extra" } else { "mesh shade" }),
             layout: Some(&layout),
-            module: &self.shade_modules[usize::from(ms)],
+            module: &module,
             entry_point: Some(SHADE_ENTRIES[kind]),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &constants,
+                constants,
                 ..Default::default()
             },
             cache: gpu.disk_pipeline_cache(),
@@ -1476,7 +1495,7 @@ impl MeshCore {
             bind_group_layouts: &[Some(&resolve_layout)],
             immediate_size: 0,
         });
-        let resolve = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("mesh resolve"),
             layout: Some(&resolve_pl),
             vertex: wgpu::VertexState {
@@ -1549,6 +1568,7 @@ impl MeshCore {
             cap: None,
             shade_cap: ShadeCap::OFF,
             floor_room_cap: 0,
+            traced_water: false,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
             split_extra: true,
@@ -2002,6 +2022,16 @@ impl MeshCore {
         }
     }
 
+    /// Select before recording: changing the consumer rebuilds the bindings and floor room
+    /// together, so the very first traced frame has full room. Screen water keeps one entry.
+    pub(crate) fn set_traced_water(&mut self, on: bool) {
+        if on != self.traced_water {
+            self.traced_water = on;
+            self.targets = None;
+            self.attached = None;
+        }
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -2047,7 +2077,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -2549,7 +2579,7 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, wgpu::BindingResource::TextureView(out.final_)),
@@ -2723,6 +2753,17 @@ pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floor_storage_follows_the_traced_consumer() {
+        for (px, samples, limit) in [(96 * 64, 4, 1 << 30), (3840 * 2160, 8, 1 << 28)] {
+            assert_eq!(floor_storage_bytes(px, samples, limit, false), (32, 4));
+            let (floors, entries) = floor_storage_bytes(px, samples, limit, true);
+            assert_eq!(floors, floor_bytes(px, samples, limit));
+            assert_eq!(entries, 4 * px);
+            assert!(floors <= limit);
+        }
+    }
 
     #[test]
     fn tile_spans_wrap_or_clip_at_the_axis_seam() {

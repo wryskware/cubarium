@@ -35,7 +35,7 @@ fn layers() -> LayerConfig {
 }
 
 fn adult() -> BodySpec {
-    BodySpec { stage: BodyStage::Adult, fullness: Some(0.8), stomach: None, group: Group::Auto, heading_rad: 0.5 }
+    BodySpec { stage: BodyStage::Adult, fullness: Some(0.8), stomach: None, group: Group::Auto, heading_rad: 0.5, ..BodySpec::default() }
 }
 
 /// A world with a pack (den, breeder, a second adult, a pup), a lone browser and two plants.

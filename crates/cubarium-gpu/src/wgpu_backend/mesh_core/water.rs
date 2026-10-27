@@ -42,6 +42,7 @@ use anyhow::Result;
 
 use super::super::Gpu;
 use super::super::render_core::CoreView;
+use super::super::render_core::core_modules::CoreShader;
 use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
 
 /// The water layer's kernels, composed after the mesh shade's source; WATER-V2's screen water
@@ -85,7 +86,7 @@ pub(crate) fn direct(gpu: &Gpu) -> bool {
 }
 
 /// The shade's source with the copies' reads swapped for direct ones.
-fn direct_source(ms_source: &str) -> Result<String> {
+pub(crate) fn direct_source(ms_source: &str) -> Result<String> {
     let (a, b) = ("// <water copies>", "// </water copies>");
     let start = ms_source.find(a).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies marker"))?;
     let end = ms_source.find(b).ok_or_else(|| anyhow::anyhow!("rcore_water_pass.wgsl has no copies end marker"))? + b.len();
@@ -147,7 +148,7 @@ pub(crate) struct WaterPipelines {
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The shade's own modules (one sample, multisampled) where it reads the core's images
     /// directly; the mesh shade's otherwise.
-    modules: Option<[wgpu::ShaderModule; 2]>,
+    modules: Option<[CoreShader; 2]>,
 }
 
 impl WaterPipelines {
@@ -226,12 +227,7 @@ impl WaterPipelines {
         let modules = if direct {
             let ms = direct_source(ms_source)?;
             let one = super::one_sample(&ms);
-            Some([one, ms].map(|s| {
-                gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("water shade"),
-                    source: wgpu::ShaderSource::Wgsl(s.into()),
-                })
-            }))
+            Some([one, ms].map(|s| CoreShader::new(gpu, "water shade", s)))
         } else {
             None
         };
@@ -261,13 +257,15 @@ impl MeshPipelines {
             immediate_size: 0,
         });
         let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let shader = self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]);
+        let (module, constants) = shader.for_pipeline(gpu, &[entry_point], &constants);
+        crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&layout),
-            module: self.water.modules.as_ref().map_or(&self.shade_modules[usize::from(ms)], |m| &m[usize::from(ms)]),
+            module: &module,
             entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &constants,
+                constants,
                 ..Default::default()
             },
             cache: gpu.disk_pipeline_cache(),
@@ -301,7 +299,7 @@ impl MeshPipelines {
                 immediate_size: 0,
             });
             gpu.validated("water rtx shade", || {
-                Ok(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                     label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
                     layout: Some(&layout),
                     module: &modules[usize::from(ms)],
@@ -352,7 +350,7 @@ impl MeshPipelines {
         if self.wrap_z {
             constants.push((super::super::shader::WRAP_Z, 1.0));
         }
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("water raster"),
             layout: Some(&w.raster_pl),
             vertex: wgpu::VertexState {
@@ -431,9 +429,9 @@ impl MeshPipelines {
         let (shade, extra, build) = std::thread::scope(|s| {
             let p = &*self;
             let spawn = |name: &str, extra: bool| {
-                std::thread::Builder::new()
-                    .name(name.into())
-                    .spawn_scoped(s, move || gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra))))
+                crate::pipeline_cache::spawn_compile(s, name, move || {
+                    gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra)))
+                })
             };
             let (shade, extra) = (spawn("cubarium-water-shade", false), spawn("cubarium-water-extra", true));
             let build = gpu.validated("water build", || Ok(p.make_water_build(gpu)));
@@ -516,8 +514,8 @@ pub(crate) struct WaterFrame<'a> {
 
 struct Targets {
     /// The picture's size, samples, the mesh's attach epoch (none: the core is the primary),
-    /// the core targets' generation, and the pool's generation (its raster group binds the pool).
-    key: ((u32, u32), u32, Option<u64>, u64, u32),
+    /// the core targets' generation, the pool's generation, and whether traced water needs a list.
+    key: ((u32, u32), u32, Option<u64>, u64, u32, bool),
     vis: Image,
     depth: Option<Image>,
     /// The copies the shade reads (rows of `rows.0` texels; the surface's `rows.1`), and the
@@ -751,6 +749,11 @@ pub struct WaterLayer {
 }
 
 impl WaterLayer {
+    #[cfg(test)]
+    pub(crate) fn extra_list_bytes(&self) -> Option<u64> {
+        self.targets.as_ref().map(|t| t.list.size())
+    }
+
     /// FREE-CAM-OOM: drop the images, lists and groups sized by the picture (made again on
     /// the next frame).
     pub(crate) fn release_targets(&mut self) {
@@ -1075,7 +1078,7 @@ impl WaterLayer {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, pipes: &MeshPipelines, f: &WaterFrame<'_>, io: &WaterIo<'_>, mesh: Option<&MeshInputs<'_>>) {
-        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation);
+        let key = (f.size, f.samples, mesh.map(|m| m.epoch), f.generation, self.pool.generation, f.screen.is_none());
         if self.targets.as_ref().is_some_and(|t| t.key == key) {
             return;
         }
@@ -1103,7 +1106,7 @@ impl WaterLayer {
         let views = [io.final_, io.life, io.surface, io.colour].map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("water extra list"),
-            size: 16 + 4 * u64::from(f.size.0) * u64::from(f.size.1),
+            size: 16 + 4 * if f.screen.is_none() { u64::from(f.size.0) * u64::from(f.size.1) } else { 1 },
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });

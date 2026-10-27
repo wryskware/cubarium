@@ -21,6 +21,9 @@
 //!   reasons, the serial assignment pass, route epochs and fields, needs from the body,
 //!   blueprints and stores;
 //! - [`offer`]: orders are offers (ORDERS-SIM-A): the take-or-refuse rule;
+//! - [`beacons`]: ongoing work in an area (BEACONS), growing outward from its centre;
+//! - [`plan`]: the AI's plan of the world (PLAN-LAYER); its diff with the world is dig and build;
+//! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
 //! - [`boundary`]: the colony boundary, one point of every driver's tick.
@@ -35,8 +38,10 @@
 #![forbid(unsafe_code)]
 
 pub mod assign;
+pub mod beacons;
 pub mod blueprints;
 pub mod boundary;
+pub mod brush;
 pub mod buildings;
 pub mod codec;
 pub mod commit;
@@ -46,6 +51,9 @@ pub mod ledger;
 pub mod marks;
 pub mod needs;
 pub mod offer;
+pub mod pile;
+pub mod plan;
+pub mod quarry;
 pub mod ops;
 pub mod query;
 pub mod readiness;
@@ -64,6 +72,7 @@ use cubarium_voxel_fauna::{Fauna, TICK_HZ};
 use serde::{Deserialize, Serialize};
 
 pub use assign::{Claims, Reservation, Reservations, Target};
+pub use beacons::{Beacon, Beacons, Until};
 pub use boundary::ColonyParam;
 pub use buildings::{Building, BuildingKind, Buildings, SiteCell, Store, Stores};
 pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designations, Interrupt, Interruption, Refusal, Refuse, Status, Undelivered};
@@ -106,6 +115,10 @@ pub const SAVE_NAME: &str = "colony";
 /// STATIONS-A (on 7): the stations, a colonist's practice and a designation's `station` are
 /// `#[serde(default)]` fields (none, none, a painted order); the rack is a new building kind, the
 /// kit's errand a new job kind and its station a new destination: not a bump.
+/// BEACONS (on 7): the beacons and a designation's `beacon` are `#[serde(default)]` fields (none,
+/// none): not a bump.
+/// PLAN-LAYER (on 7): the plan and a designation's `plan` are `#[serde(default)]` fields (none,
+/// none), and the plan building a new building kind: not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -116,9 +129,64 @@ pub const PLACEHOLDER_COLONY: u64 = 0;
 /// **This body is a colonist** of colony `colony`. Sparse: few bodies have one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
-#[require(Job, Carry, Needs, Wary, Practice)]
+#[require(Job, Carry, Needs, Wary, Practice, Urge)]
 pub struct Colonist {
     pub colony: u64,
+}
+
+/// **LATRINE: a colonist's urge to go** (`crate::needs::urge`, `crate::jobs::relieve`): the
+/// colony's reading of its bowel (`cubarium_voxel_fauna::Animal::bowel`), written each boundary,
+/// and when it last went. Saved with the colonist; a save without it loads as none.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[component(storage = "SparseSet")]
+pub struct Urge {
+    /// Its reading in `[0, 1]`: what its bowel holds over its threshold, or the share of the
+    /// longest hold (`latrine.max_hold_days`) it has held it, whichever is more; 1 when due.
+    #[serde(default)]
+    pub level: f64,
+    /// The tick its need became due; urgency follows its grace or the earlier daily stage.
+    #[serde(default)]
+    pub due_since: Option<u64>,
+    /// Whether its bowel held anything at the last boundary (how an accident the body had on
+    /// its own, its bowel past capacity, is seen).
+    #[serde(default)]
+    pub held: bool,
+    /// The last time it went: where, and the tick.
+    #[serde(default)]
+    pub last: Option<Relief>,
+}
+
+/// LATRINE: one time a colonist went ([`Urge::last`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relief {
+    pub how: ReliefKind,
+    pub tick: u64,
+}
+
+/// LATRINE: where a colonist went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliefKind {
+    /// At a latrine, into its pit.
+    Latrine,
+    /// Off away from camp (no latrine in reach).
+    Away,
+    /// Where it stood, with no place it could reach (not an accident).
+    Here,
+    /// Where it stood, unable to hold it: its place too far for the time it had, or its bowel
+    /// past capacity.
+    Accident,
+}
+
+impl ReliefKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReliefKind::Latrine => "latrine",
+            ReliefKind::Away => "away",
+            ReliefKind::Here => "here",
+            ReliefKind::Accident => "accident",
+        }
+    }
 }
 
 /// What a colonist carries: at most one stock (a merge of one kind).
@@ -252,6 +320,15 @@ pub struct ColonyState {
     /// **STATIONS-A: the stations** and their posts (`crate::stations`), by id.
     #[serde(default)]
     pub stations: Stations,
+    /// **BEACONS: the beacons** (`crate::beacons`), by id.
+    #[serde(default)]
+    pub beacons: beacons::Beacons,
+    /// **PLAN-LAYER: the AI's plan** (`crate::plan`), its pieces by id.
+    #[serde(default)]
+    pub plan: plan::Plan,
+    /// **DIRT-PILE: the covered dirt piles** (`crate::pile`), by id.
+    #[serde(default)]
+    pub piles: pile::Piles,
 }
 
 impl ColonyState {
@@ -339,6 +416,8 @@ pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, targe
         Target::Animal(id) => stands(id),
         Target::Designation(id) => state.designations.get(id).is_some(),
         Target::Plant(_) | Target::Site(_) => true,
+        // HUNT-PARTY: a seat of a party still mustering.
+        Target::Seat { party, .. } => state.stations.0.iter().any(|s| s.posts.iter().any(|p| p.muster.is_some_and(|m| m.id == party))),
     };
     there && state.claims.take(target, by)
 }
@@ -350,7 +429,7 @@ pub(crate) fn release(state: &mut ColonyState, by: u64) {
 }
 
 /// Loose item `item` into colonist `by`'s carry, when `by` holds its claim and has room (empty
-/// hands, or a stock of the same kind: merged). The item's claim goes with it.
+/// hands, or a stock of the same kind: merged). Picking it up releases the loose item claim.
 pub(crate) fn pick_up(state: &mut ColonyState, carry: &mut Carry, item: StockId, by: u64) -> bool {
     if state.claims.holder(Target::Item(item)) != Some(by) {
         return false;
@@ -905,6 +984,13 @@ pub fn colonist(fauna: &Fauna, id: u64) -> Option<(Colonist, Job, Carry, Needs)>
     let entity = world.resource::<IdIndex>().get(id)?;
     let e = world.entity(entity);
     Some((*e.get::<Colonist>()?, *e.get::<Job>()?, e.get::<Carry>()?.clone(), *e.get::<Needs>()?))
+}
+
+/// LATRINE: colonist `id`'s urge to go (its last reading and relief), when it is a colonist.
+pub fn urge(fauna: &Fauna, id: u64) -> Option<Urge> {
+    let world = fauna.ecs();
+    let entity = world.resource::<IdIndex>().get(id)?;
+    world.entity(entity).get::<Urge>().copied()
 }
 
 /// The newest published marks (version 0: none yet).

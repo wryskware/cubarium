@@ -85,12 +85,15 @@ fn msCell(c: vec3<i32>) -> u32 {
 
 // A sample's texel shaded as the ray primary shades what its probe met (`rcShade`).
 fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
-    if (h.kind == KIND_TERRAIN) { return rcSolidFace(h.c, h.n, v, f, d); }
     var s: Shade;
-    s.bands = 0u;
-    var rgb = vec3(0.0);
-    rcGlyphFace(h.c, h.n, v, f, &rgb);
-    s.rgb = rgb;
+    if (h.kind == KIND_TERRAIN) {
+        s = rcSolidFace(h.c, h.n, v, f, d);
+    } else {
+        s.bands = 0u;
+        var rgb = vec3(0.0);
+        rcGlyphFace(h.c, h.n, v, f, &rgb);
+        s.rgb = rgb;
+    }
     return s;
 }
 
@@ -588,6 +591,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
 // room `floor_bytes` wants), no pixel lends this frame, so which pixels lend never follows
 // the list's order (the threads' atomicAdd order: a still view would shimmer).
 fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<vec3<f32>, MS_MAX>, lent: u32) {
+    // Screen water has a one-entry placeholder and never borrows these colours.
+    if (arrayLength(&msFloorAt) < u32(size.x) * u32(size.y)) { return; }
     let px = u32(p.y) * u32(size.x) + u32(p.x);
     var wet = false;
     for (var i = 0; i < g.known; i++) {

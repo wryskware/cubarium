@@ -52,6 +52,8 @@ pub use perception::{Percept, Track};
 pub use vigil::{Hunker, Vigil, VigilLedger, VigilMode, Vigilance};
 pub mod herding;
 pub use herding::{HerdTally, Herding};
+pub mod bowel;
+pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
 pub mod nurse;
@@ -136,7 +138,7 @@ mod keys;
 pub mod ecs;
 /// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
 pub mod settlement;
-pub use settlement::{ItemUnits, LandingKnobs, OrderKnobs, ReadyKnobs, SettlementConfig, StationKnobs};
+pub use settlement::{BeaconKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -243,7 +245,7 @@ pub use body::{
 mod den;
 pub use den::{DenQuality, den_quality};
 mod edit;
-pub use edit::{BodySpec, BodyStage, Group, Lifted, Placed, Spot};
+pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 
 pub use controller::{
     Actions, BlindForager, BrowserForager, Controller, ControllerFactory, FounderControllers,
@@ -1254,6 +1256,17 @@ pub struct Animal {
     /// deaminated N as urea). Counted in the stored totals and the corpse.
     #[serde(default)]
     pub n_pool: f64,
+    /// **LATRINE: the bowel** ([`crate::bowel`]): waste a lineage that holds it
+    /// ([`Bowel::holds`], the colonist) moved out of its gut at each void instead of onto the
+    /// ground, until the colony sends it to go (a latrine's pit, away from camp, where it
+    /// stands) or the bowel passes its capacity. Counted in the stored totals and the corpse.
+    /// Empty for every other lineage, and in a save from before it.
+    #[serde(default)]
+    pub bowel: Taken,
+    /// LATRINE: its age (`age_ticks`) when its bowel last began to hold anything (the colony's
+    /// "at least once a game day" counts from here). Meaningless while the bowel is empty.
+    #[serde(default)]
+    pub bowel_since: u64,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -1798,6 +1811,7 @@ impl Animal {
     pub fn stored_organic(&self) -> f64 {
         self.organic()
             + self.gut.organic
+            + self.bowel.organic
             + self.reproduction.escrow.map_or(0.0, |e| e.organic)
             + self.gut_seeds.total().organic
             + self.stomach.organic()
@@ -1809,6 +1823,7 @@ impl Animal {
         self.mineral
             + self.n_pool
             + self.gut.mineral
+            + self.bowel.mineral
             + self.reproduction.escrow.map_or(0.0, |e| e.mineral)
             + self.gut_seeds.total().mineral
             + self.stomach.total().mineral
@@ -1820,6 +1835,7 @@ impl Animal {
         self.energy
             + self.fuel_energy
             + self.gut.energy
+            + self.bowel.energy
             + self.reproduction.escrow.map_or(0.0, |e| e.energy)
             + self.gut_seeds.total().energy
             + self.stomach.total().energy
@@ -3145,11 +3161,15 @@ pub enum Departure {
     Fell,
     /// An attached lanternjaw larva picked off and eaten by a troop-mate of its host.
     Groomed,
+    /// A young body left an overfull group in the closed world; its matter became litter.
+    /// Counted in `dispersed_by_founder`, never deaths or boundary removals.
+    Dispersed,
 }
 
 impl Departure {
-    pub const ALL: [Departure; 7 + Founder::COUNT] = {
-        let mut all = [Departure::Starved; 7 + Founder::COUNT];
+    pub const ALL: [Departure; 8 + Founder::COUNT] = {
+        let mut all = [Departure::Starved; 8 + Founder::COUNT];
+        all[7 + Founder::COUNT] = Departure::Dispersed;
         all[6 + Founder::COUNT] = Departure::Groomed;
         all[4 + Founder::COUNT] = Departure::Desiccation;
         all[5 + Founder::COUNT] = Departure::Fell;
@@ -3176,12 +3196,13 @@ impl Departure {
             Departure::Desiccation => 4 + Founder::COUNT,
             Departure::Fell => 5 + Founder::COUNT,
             Departure::Groomed => 6 + Founder::COUNT,
+            Departure::Dispersed => 7 + Founder::COUNT,
         }
     }
 
     /// Whether this departure left a corpse and is counted in [`FaunaLedger::deaths`].
     pub fn is_death(self) -> bool {
-        !matches!(self, Departure::Removed)
+        !matches!(self, Departure::Removed | Departure::Dispersed)
     }
 
     pub fn name(self) -> &'static str {
@@ -3193,6 +3214,7 @@ impl Departure {
             Departure::Desiccation => "desiccated",
             Departure::Fell => "fell",
             Departure::Groomed => "groomed",
+            Departure::Dispersed => "dispersed",
             Departure::Killed { by } => {
                 static NAMES: std::sync::OnceLock<[&'static str; Founder::COUNT]> =
                     std::sync::OnceLock::new();
@@ -3226,6 +3248,9 @@ pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 ///   from its first minute instead of arriving as a wave. The return is that remaining span
 ///   (the body's `age_ticks` starts at 0).
 ///
+/// A **young adult** arrival (a summon's **Young adults**, SUMMON-AGES) is drawn by
+/// [`draw_young_lifespan_ticks`] instead.
+///
 /// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
     life: &LifeConfig,
@@ -3237,13 +3262,7 @@ pub fn draw_lifespan_ticks(
     if !(median_s.is_finite() && median_s > 0.0) {
         return 0;
     }
-    let unit = |k: u64| {
-        let z = id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ salt.rotate_left(29)
-            ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03)
-            ^ 0x11FE_5BA2_A6ED_0001;
-        cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
-    };
+    let unit = |k: u64| lifespan_unit(id, salt, k);
     let mut multiple = lifespan_multiple(life, unit(1));
     if arriving {
         let m = life.arriving_age_min.max(0.0);
@@ -3262,6 +3281,33 @@ pub fn draw_lifespan_ticks(
         multiple = (multiple - m).max(0.0) * unit(2);
     }
     cubarium_voxel::ticks_at_least_one(median_s * multiple)
+}
+
+/// **A young adult's remaining lifespan** in ticks (SUMMON-AGES, Wrysk 2026-10-25: "on an
+/// easy start theyre all young adults"): an arriving adult at the start of its adult life.
+/// Its whole lifespan `L` is the newborn draw ([`lifespan_multiple`] at the same quantile
+/// [`draw_lifespan_ticks`] gives a newborn of this `(id, salt)`, not the length-biased
+/// draw) and its age is exactly `m = life.arriving_age_min` medians (its age at maturity),
+/// so the return is the remaining span `(L − m) · median`, at least one tick (the body's
+/// `age_ticks` starts at 0).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
+pub fn draw_young_lifespan_ticks(life: &LifeConfig, median_s: f64, id: u64, salt: u64) -> u64 {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return 0;
+    }
+    let m = life.arriving_age_min.max(0.0);
+    let l = lifespan_multiple(life, lifespan_unit(id, salt, 1));
+    cubarium_voxel::ticks_at_least_one(median_s * (l - m).max(0.0))
+}
+
+/// The lifespan draws' `k`th uniform for body `id` under `salt`, in `[0, 1)`.
+fn lifespan_unit(id: u64, salt: u64, k: u64) -> f64 {
+    let z = id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ salt.rotate_left(29)
+        ^ k.wrapping_mul(0xD1B5_4A32_D192_ED03)
+        ^ 0x11FE_5BA2_A6ED_0001;
+    cubarium_voxel::unit_from_bits(cubarium_voxel::mix(z))
 }
 
 /// The newborn draw's bounds, in medians: `lifespan_draw_min` (at most 1) and
@@ -3563,10 +3609,9 @@ pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: impl Into<cubariu
 /// and neither is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FaunaLedger {
-    /// Closed-world leavers per lineage, since load. A diagnostic only: skipped in the
-    /// positional save so old worlds load unchanged, with the counters reset to zero.
+    /// Closed-world leavers per lineage, cumulative across saves like births.
     /// Their matter is counted in `deposited_*_out`, never `removed_*_out` or deaths.
-    #[serde(skip)]
+    #[serde(default, with = "crate::keys::by_founder")]
     pub dispersed_by_founder: [u64; Founder::COUNT],
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
@@ -3639,6 +3684,10 @@ pub struct FaunaLedger {
     pub eggs_lost: u64,
     /// Animals an [`Command::IntroduceFounder`] put into the world.
     pub introduced: u64,
+    /// LATRINE: voids of a bowel past its capacity ([`Bowel::capacity`]), where the body stood:
+    /// accidents. A count, not a flux (the matter is in `deposited_*_out` with every void).
+    #[serde(default)]
+    pub bowel_accidents: u64,
     /// Animals that died: starved below `body_min`, or drowned.
     pub deaths: u64,
     /// The **cause** each of those deaths was booked under, by [`Departure::index`]:
@@ -3656,11 +3705,14 @@ pub struct FaunaLedger {
     /// A body that is at once below `body_min` and under drowning water is booked
     /// `Starved`: the starvation clause is the one the death rule reads first, and a
     /// cause counter must name the clause that fired, not adjudicate between two.
+    /// `Dispersed` stays zero here: [`Self::departed`] reads its separate
+    /// [`Self::dispersed_by_founder`] tally, where the dispersal path books it.
     #[serde(with = "crate::keys::by_departure")]
     pub deaths_by_cause: [u64; Departure::COUNT],
     /// The same three counters restricted to bodies that carry a lineage, indexed
     /// `[founder][cause]` in [`Founder::index`] and [`Departure::index`] order. A
     /// body with no lineage appears only in the totals above.
+    /// For dispersal use [`Self::departed_founder`], which reads its separate tally.
     #[serde(with = "crate::keys::by_founder_departure")]
     pub deaths_by_founder_cause: [[u64; Departure::COUNT]; Founder::COUNT],
     /// Withdrawals that returned something.
@@ -4385,12 +4437,18 @@ pub struct FaunaLedger {
 impl FaunaLedger {
     /// How many bodies left this way, whatever lineage they carried.
     pub fn departed(&self, cause: Departure) -> u64 {
-        self.deaths_by_cause[cause.index()]
+        match cause {
+            Departure::Dispersed => self.dispersed_by_founder.iter().sum(),
+            _ => self.deaths_by_cause[cause.index()],
+        }
     }
 
     /// How many bodies of one lineage left this way.
     pub fn departed_founder(&self, founder: Founder, cause: Departure) -> u64 {
-        self.deaths_by_founder_cause[founder.index()][cause.index()]
+        match cause {
+            Departure::Dispersed => self.dispersed_by_founder[founder.index()],
+            _ => self.deaths_by_founder_cause[founder.index()][cause.index()],
+        }
     }
 
     /// The death causes, summed: equal to [`FaunaLedger::deaths`] for any ledger this
@@ -7832,6 +7890,8 @@ impl Fauna {
             energy: sc.energy_density * body,
             gut: Taken::default(),
             n_pool: 0.0,
+            bowel: Taken::default(),
+            bowel_since: 0,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -7967,7 +8027,7 @@ impl Fauna {
                 a.energy *= k;
                 // Brood is a label inside the reserve, not additional matter.
                 a.reproduction.brood *= k;
-                for t in std::iter::once(&mut a.gut).chain(a.stomach.pools.iter_mut()) {
+                for t in [&mut a.gut, &mut a.bowel].into_iter().chain(a.stomach.pools.iter_mut()) {
                     t.organic *= k;
                     t.mineral *= k;
                     t.energy *= k;
@@ -8701,6 +8761,8 @@ impl live::Apply<'_> {
             ),
             gut: Taken::default(),
             n_pool: 0.0,
+            bowel: Taken::default(),
+            bowel_since: 0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,

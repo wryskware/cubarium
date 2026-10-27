@@ -148,7 +148,7 @@ fn ground(m: u8) -> Scene {
 /// A pool on ground `m`: x 12..28, z 6..18, full from y 2 to 5 (surface at y 6). In it a
 /// column of `m` at y 3 alone (x 16..18, z 9..11: water under it at y 2, over it at y 4..5),
 /// a pillar of `m` up to the surface (x 22..24, z 9..11), a top cell 3 rows of 4 full (fill
-/// 191; x 13..15, z 14..16) and one 1 row full (fill 1, at least one row; x 24..26, z 14..16).
+/// 221; x 13..15, z 14..16) and one 1 row full (fill 1, at least one row; x 24..26, z 14..16).
 fn pool(m: u8) -> Scene {
     let mut s = ground(m);
     for z in 6..18 {
@@ -170,7 +170,7 @@ fn pool(m: u8) -> Scene {
     }
     for z in 14..16 {
         for x in 13..15 {
-            water(&mut s, x, 5, z, 191);
+            water(&mut s, x, 5, z, 221);
         }
         for x in 24..26 {
             water(&mut s, x, 5, z, 1);
@@ -198,7 +198,7 @@ fn rows(g: u8) -> u32 {
     if g == 0 {
         return 0;
     }
-    ((f64::from(g) / 255.0 * f64::from(s) + 0.5).floor() as u32).clamp(1, s)
+    (((f64::from(g) / 255.0).powi(2) * f64::from(s) + 0.5).floor() as u32).clamp(1, s)
 }
 
 /// Each wet open cell's water: its box from the floor up to its fill rows.
@@ -864,3 +864,52 @@ mod raster;
 // FREE-WATER: W-TILES (the shade over the wet tiles alone) and W-GREEDY (merged water quads).
 #[path = "water_free.rs"]
 mod free_water;
+
+
+/// The fixed-view film assertions, exercised on both free-camera paths. The depth is
+/// below the surface ramp but inside the wet ramp; rounded geometry still spans a row.
+#[test]
+fn water_film_in_the_free_camera() {
+    use crate::voxel::WaterFilm;
+    use crate::wgpu_backend::render_core::screen_water::ScreenWater;
+    const SIZE: (u32, u32) = (144, 90);
+    for screen in [None, Some(ScreenWater::calm()), Some(ScreenWater::lively())] {
+        let ramps = WaterFilm { wet_from: 0.0, wet_full: 0.004, skin_from: 0.5, full: 0.6, darken: 0.0 };
+        let mut p = wparams(false);
+        p.raster_w = SIZE.0;
+        p.raster_h = SIZE.1;
+        p.film = ramps;
+        let Some(mut rig) = wrig(p) else { return };
+        // The pale floor clips to white under this rig's top gain, hiding the traced
+        // water's shallow absorption/scatter in the final sRGB picture. Keep headroom.
+        let bare = ground(DARK);
+        rig.stage_wet(&bare, &[grey()]);
+        let mut core = rig.core();
+        let view = CoreCamera::orthographic([20.0, 2.0, 12.0], 25.0, 60.0, 15.0).view(SIZE);
+        let look = CoreLook { primary: MESH_4X, water_screen: screen, aa: Antialias::None,
+            water: true, haze: false, life: false, ..CoreLook::default() };
+        let floor = frame(&rig, &mut core, &view, look, SIZE);
+        let mut film = bare.clone();
+        for z in 6..18 {
+            for x in 12..28 { water(&mut film, x, 2, z, 11); }
+        }
+        rig.load_wet(&mut core, &film, &[grey()]);
+        let hidden = frame(&rig, &mut core, &view, look, SIZE);
+        assert_eq!(floor.rgba, hidden.rgba, "surfaceless film must be bare floor, screen={screen:?}");
+        let mut draw = |knobs: WaterFilm| {
+            p.film = knobs;
+            rig.r.set_params(p).unwrap();
+            rig.load_wet(&mut core, &film, &[grey()]);
+            frame(&rig, &mut core, &view, look, SIZE)
+        };
+        let half = draw(WaterFilm { darken: 0.6, ..ramps });
+        let full = draw(WaterFilm { darken: 0.6, wet_full: 0.0, ..ramps });
+        let off = draw(WaterFilm::OFF);
+        let restored = draw(ramps);
+        let sum = |w: &Wet| w.rgba.chunks_exact(4).map(|c| c[..3].iter().map(|&v| u64::from(v)).sum::<u64>()).sum::<u64>();
+        assert!(sum(&full) < sum(&half) && sum(&half) < sum(&hidden), "wet darkening is graded, screen={screen:?}");
+        assert_ne!(off.rgba, hidden.rgba, "the fixture must see the full water, screen={screen:?}");
+        assert_eq!(restored.rgba, hidden.rgba, "restoring the film must hide the surface again, screen={screen:?}");
+        rig.no_errors();
+    }
+}

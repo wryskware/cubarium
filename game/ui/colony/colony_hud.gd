@@ -90,6 +90,8 @@ var ring: Control
 var brush_button: BaseButton
 ## STATIONS-A: place a hunter's rack blueprint (one click on the ground's top).
 var rack_button: BaseButton
+## LATRINE: place a latrine blueprint, as the rack's (one click on the ground's top).
+var latrine_button: BaseButton
 var radius_label: Label
 ## The colonist bar: chips in a wrapping row inside a scroll (see `_layout_bar`).
 var bar: HFlowContainer
@@ -515,6 +517,13 @@ func _build() -> void:
 		if on != (dev_box == "rack"):
 			_set_dev_box("rack" if on else ""))
 	tools.add_child(rack_button)
+	latrine_button = Kit.button(&"SecondaryButton", Words.HUD["latrine"], true)
+	latrine_button.name = "LatrineButton"
+	latrine_button.focus_mode = Control.FOCUS_NONE
+	latrine_button.toggled.connect(func(on: bool):
+		if on != (dev_box == "latrine"):
+			_set_dev_box("latrine" if on else ""))
+	tools.add_child(latrine_button)
 	radius_label = Kit.label("", &"SmallText")
 	radius_label.name = "Radius"
 	tools.add_child(radius_label)
@@ -749,6 +758,11 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 	elif dev_box == "rack":
 		# STATIONS-A: one rack a click; the tool lets go after it.
 		payload = Dev.blueprint_payload("hunters_rack", cell, face)
+		dev_box = ""
+		_sync_controls()
+	elif dev_box == "latrine":
+		# LATRINE: one latrine a click, as the rack's.
+		payload = Dev.blueprint_payload("latrine", cell, face)
 		dev_box = ""
 		_sync_controls()
 	else:
@@ -1131,8 +1145,12 @@ func _make_chip(id: int) -> BaseButton:
 
 func _fill_chip(chip: BaseButton, c: Dictionary) -> void:
 	var row := Kit.content(chip)
+	# DIRT-PILE: at a pile, what it does there stands for its phase.
+	var phase := str(c.get("phase", "")).replace("_", " ")
+	if c.get("doing") != null:
+		phase = Words.DOING.get(str(c["doing"]), str(c["doing"]))
 	(row.get_node("Job") as Label).text = Words.BAR["job"].format({"job": str(c.get("job", "")).replace("_", " "),
-		"phase": str(c.get("phase", "")).replace("_", " ")})
+		"phase": phase})
 	for need in ["hunger", "rest", "fear"]:
 		row.get_node("Need_" + need).set("value", clampf(float(c.get(need, 0.0)), 0.0, 1.0))
 	(row.get_node("Mark") as Label).text = Look.GLYPHS.get(Log.colonist_state(c), "")
@@ -1144,6 +1162,8 @@ func _sync_controls() -> void:
 	brush_button.set_pressed_no_signal(brush.armed)
 	if rack_button != null:
 		rack_button.set_pressed_no_signal(dev_box == "rack")
+	if latrine_button != null:
+		latrine_button.set_pressed_no_signal(dev_box == "latrine")
 	var t := Kit.button_text(brush_button)
 	if t != null:
 		t.text = Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"]

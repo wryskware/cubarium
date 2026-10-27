@@ -244,33 +244,35 @@ fn skFogSpan(o: vec3<f32>, d: vec3<f32>, ta: f32, tb: f32, top: f32) -> FogSpan 
     s.entry = tb;
     s.band = 0.0;
     s.above = 0.0;
-    if (tb <= ta) { return s; }
-    let fw = max(u.fogK.w, 1e-3);
-    if (abs(d.y) < 1e-5) {
-        let y = o.y + d.y * ta;
-        if (y <= top) { s.band = tb - ta; s.entry = ta; }
-        else { s.above = (tb - ta) * exp(-(y - top) / fw); }
-        return s;
-    }
-    let tt = (top - o.y) / d.y;
-    var b0 = ta;
-    var b1 = min(tb, tt);
-    var a0 = max(ta, tt);
-    var a1 = tb;
-    if (d.y < 0.0) {
-        b0 = max(ta, tt);
-        b1 = tb;
-        a0 = ta;
-        a1 = min(tb, tt);
-    }
-    if (b1 > b0) {
-        s.band = b1 - b0;
-        s.entry = b0;
-    }
-    if (a1 > a0) {
-        let y0 = o.y + d.y * a0;
-        let y1 = o.y + d.y * a1;
-        s.above = fw / abs(d.y) * abs(exp(-(y0 - top) / fw) - exp(-(y1 - top) / fw));
+    // One `return` (CORE-3070: see rcProbeFrom).
+    if (!(tb <= ta)) {
+        let fw = max(u.fogK.w, 1e-3);
+        if (abs(d.y) < 1e-5) {
+            let y = o.y + d.y * ta;
+            if (y <= top) { s.band = tb - ta; s.entry = ta; }
+            else { s.above = (tb - ta) * exp(-(y - top) / fw); }
+        } else {
+            let tt = (top - o.y) / d.y;
+            var b0 = ta;
+            var b1 = min(tb, tt);
+            var a0 = max(ta, tt);
+            var a1 = tb;
+            if (d.y < 0.0) {
+                b0 = max(ta, tt);
+                b1 = tb;
+                a0 = ta;
+                a1 = min(tb, tt);
+            }
+            if (b1 > b0) {
+                s.band = b1 - b0;
+                s.entry = b0;
+            }
+            if (a1 > a0) {
+                let y0 = o.y + d.y * a0;
+                let y1 = o.y + d.y * a1;
+                s.above = fw / abs(d.y) * abs(exp(-(y0 - top) / fw) - exp(-(y1 - top) / fw));
+            }
+        }
     }
     return s;
 }

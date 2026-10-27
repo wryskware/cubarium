@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (781 rows)
+**`world.*`** (785 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -167,6 +167,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.earth_wall.permeability_per_s` | 0.02 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.earth_wall.field_capacity` | 0.65 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores the built cell holds against gravity |
 | `world.materials.earth_wall.wilting_point` | 0.28 | fraction of pore capacity | [0, 1] |  | - | derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.dirt_pile.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of a built cell that holds pore water |
+| `world.materials.dirt_pile.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.dirt_pile.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores the built cell holds against gravity |
+| `world.materials.dirt_pile.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
@@ -2012,7 +2016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6010 rows)
+**`fauna.*`** (6080 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2247,6 +2251,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.littershredder.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.littershredder.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.littershredder.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.littershredder.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.littershredder.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.littershredder.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.littershredder.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.littershredder.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.littershredder.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -2761,6 +2769,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.frondgrazer.herding.herd_max` | 4 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.frondgrazer.herding.memory_s` | 60.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.frondgrazer.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.frondgrazer.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.frondgrazer.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.frondgrazer.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.frondgrazer.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.frondgrazer.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.frondgrazer.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -3275,6 +3287,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.lanternjaw.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.lanternjaw.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.lanternjaw.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.lanternjaw.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.lanternjaw.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.lanternjaw.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.lanternjaw.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.lanternjaw.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.lanternjaw.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -3789,6 +3805,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.capgnawer.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.capgnawer.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.capgnawer.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.capgnawer.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.capgnawer.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.capgnawer.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.capgnawer.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.capgnawer.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.capgnawer.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -4303,6 +4323,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.loftstrider.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.loftstrider.herding.memory_s` | 60.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.loftstrider.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.loftstrider.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.loftstrider.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.loftstrider.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.loftstrider.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.loftstrider.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.loftstrider.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -4817,6 +4841,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.ripple-snail.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.ripple-snail.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.ripple-snail.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.ripple-snail.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.ripple-snail.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.ripple-snail.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.ripple-snail.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.ripple-snail.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.ripple-snail.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -5331,6 +5359,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.bellwing.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.bellwing.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.bellwing.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.bellwing.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.bellwing.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.bellwing.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.bellwing.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.bellwing.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.bellwing.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -5845,6 +5877,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.seedporter.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.seedporter.herding.memory_s` | 60.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.seedporter.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.seedporter.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.seedporter.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.seedporter.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.seedporter.nursing.weaning_age_s` | 7200.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.seedporter.nursing.nurse_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.seedporter.nursing.nurse_rate_per_s` | 0.0002 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -6359,6 +6395,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.chorister.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.chorister.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.chorister.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.chorister.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.chorister.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.chorister.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.chorister.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.chorister.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.chorister.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -6873,6 +6913,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.herding.pull` | 0.0 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.colony.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.colony.herding.memory_s` | 0.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.colony.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.colony.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.colony.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.colony.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.colony.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.colony.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.colony.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -7387,6 +7431,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.herding.pull` | 0.5 | fraction | [0, 1] |  | - | placeholder | HERD-PULL: the pull's share of its walking turn (1: straight at the kin's mean point) |
 | `fauna.founders.colonist.herding.herd_max` | 0 | kin | [0, inf) |  | - | placeholder | HERD-PULL: with more kin known than this the pull is scaled by this over their number (0: never fades) |
 | `fauna.founders.colonist.herding.memory_s` | 60.0 | s | [0, inf) |  | - | placeholder | HERD-PULL: with no kin in sense, the kin it last sensed draws it this long (0: only kin in sense) |
+| `fauna.founders.colonist.bowel.threshold_body` | 0.04 | org-units per unit body | [0, inf) |  | - | placeholder | LATRINE: a waste-holding lineage (the colonist) needs to go when its bowel holds this x its current body (its own threshold: spread, age and the sickness seam act on it) |
+| `fauna.founders.colonist.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
+| `fauna.founders.colonist.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
+| `fauna.founders.colonist.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
 | `fauna.founders.colonist.nursing.weaning_age_s` | 0.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.colonist.nursing.nurse_radius_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
 | `fauna.founders.colonist.nursing.nurse_rate_per_s` | 0.0 | 1/s | [0, inf) |  | - | placeholder | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins |
@@ -7763,6 +7811,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
 | `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
+| `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
+| `fauna.settlement.stations.muster_s` | 120.0 | s | [0, inf) |  | N | placeholder | HUNT-PARTY: game seconds a mustering hunt party waits at the rack for its seats to fill; then the order closes, its joiners go free, and the holder sets the quarry aside until its next hunt |
+| `fauna.settlement.beacons.crew` | 2 | orders | (0, inf) |  | N | placeholder | BEACONS: the crew a new beacon gets unless set: how many of its own orders it keeps open or taken at once |
+| `fauna.settlement.beacons.scan_s` | 2.0 | s | [0, inf) |  | N | placeholder | BEACONS: how often a beacon looks for new targets nearest its centre within its radius (0: every boundary) |
+| `fauna.settlement.beacons.stale_s` | 30.0 | s | [0, inf) |  | N | placeholder | BEACONS no stall: a beacon's order left open this long while a free colonist searched for work and did not take it is withdrawn, its crew slot to the next target |
+| `fauna.settlement.beacons.skip_s` | 300.0 | s | [0, inf) |  | N | placeholder | BEACONS: a withdrawn target (stale or cancelled) is skipped by its beacon's scans this long |
+| `fauna.settlement.beacons.gather_sites` | 8 | sites | (0, inf) |  | N | placeholder | BEACONS: the nearest stocked sites one gather order of a beacon names (a trip takes from them nearest first) |
+| `fauna.settlement.plan.piece_cols` | 8 | columns | (0, inf) |  | N | placeholder | PLAN-LAYER: a plan piece's edge; each square tile's diff is one Dig order and one plan building, so several colonists work one plan at once |
+| `fauna.settlement.plan.crews` | 1 | orders | (0, inf) |  | N | placeholder | PLAN-LAYER: Build orders each piece's plan building keeps while it has cells to build (one colonist works each) |
+| `fauna.settlement.plan.edit_max_cells` | 65536 | cells | (0, inf) |  | N | placeholder | PLAN-LAYER: the most cells one plan edit may set, clear or re-dot |
+| `fauna.settlement.pile.footprint_m` | 1.5 | m | (0, inf) |  | N | placeholder | DIRT-PILE: a covered dirt pile's square footprint edge on flat dry ground (whole cells, at least one) |
+| `fauna.settlement.pile.rise` | 0.7 | rise per run | [0, inf) |  | N | placeholder | DIRT-PILE: the heap's slope: a cell k levels up only k / rise cells or more in from the footprint's edge (tan 35 deg, loose soil's angle of repose) |
+| `fauna.settlement.pile.take_s` | 0.5 | s | [0, inf) |  | N | placeholder | DIRT-PILE: work seconds to take one cell off a pile's top (much shorter than dig.dig_soil_s) |
+| `fauna.settlement.pile.max_piles` | 2 | piles | [0, inf) |  | N | placeholder | DIRT-PILE: the most piles the colony keeps; a full pile gets another beside it until this many |
+| `fauna.settlement.pile.search_m` | 6.0 | m | [0, inf) |  | N | placeholder | DIRT-PILE: how far from the first store the colony looks for a pile's footprint, nearest first |
+| `fauna.settlement.pile.gap_m` | 0.25 | m | [0, inf) |  | N | placeholder | DIRT-PILE: the clear walkway kept round a pile's footprint (no building, plan cell, order cell or other pile) |
+| `fauna.settlement.pile.retry_s` | 30.0 | s | [0, inf) |  | N | placeholder | DIRT-PILE: after a placement found no footprint, seconds before it looks again |
+| `fauna.settlement.latrine.max_hold_days` | 1.0 | world days | (0, inf) |  | N | placeholder | LATRINE: a colonist holding anything this long needs to go however little it holds (Wrysk: at least once a game day) |
+| `fauna.settlement.latrine.urgent_after_s` | 600.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
+| `fauna.settlement.latrine.hold_s` | 300.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |
+| `fauna.settlement.latrine.use_s` | 30.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds going takes (latrine, away from camp, or where it stands by choice) |
+| `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
+| `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
+| `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 3.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
@@ -7824,6 +7896,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
 | `fauna.settlement.wood_meat.chase_forward` | 1.0 | x cruise | (0, inf) |  | N | placeholder | COLONY P1: a hunter's forward effort in the chase (above 1 a sprint, while its gait allows) |
 | `fauna.settlement.wood_meat.hunt_give_up_s` | 300.0 | s | (0, inf) |  | N | placeholder | COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again) |
+| `fauna.settlement.wood_meat.hunt_kin_radius_m` | 10.0 | m | [0, inf) |  | N | placeholder | HUNT-ODDS: a colonist weighing a hunt counts the quarry's kin it senses within this of the quarry in the fight (those that hunt colonists strike at the hunters; 0: the quarry alone) |
 | `fauna.settlement.wood_meat.carcass_search_cells` | 4 | cells | [0, inf) |  | N | placeholder | COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill |
 | `fauna.settlement.wood_meat.strike.power` | 0.5 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
@@ -7871,7 +7944,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.lifespan_shape` | 6.0 | Weibull k | (0, inf) | 3–12 | C | placeholder | shape of a newborn's lifespan law around the median (larger is tighter; 6 is about +-19 %) |
 | `fauna.life.lifespan_draw_min` | 0.5 | x median | [0, 1] | 0.3–0.9 | C | placeholder | shortest lifespan a draw takes (at most 1 median) |
 | `fauna.life.lifespan_draw_max` | 1.4 | x median | (0, inf) | 1.1–2 | C | placeholder | longest lifespan a draw takes (at least 1 median) |
-| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it |
+| `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this |
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
 | `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |
@@ -7933,6 +8006,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.teachers.give_up_zone_bl` | 2.0 | body lengths | [0, inf) | 0.5–6 | - | placeholder | a stay continues, and a given-up patch is avoided, within this of where the stay began |
 | `fauna.teachers.give_up_leave_s` | 3.0 | s | [0, inf) | 0.5–15 log | - | placeholder | after giving a patch up, any feeding answer of the heuristic becomes a walk straight on for this long |
 | `fauna.teachers.give_up_memory_s` | 600.0 | s | (0, inf) | 60–3600 log | - | placeholder | LS-ROAM: time constant of a body's remembered intake while foraging, travel included, that a lineage with give_up_vs_memory weighs a patch against |
+| `fauna.teachers.give_up_defence_weight` | 1.0 | fraction of the stand's induced defence | [0, 1] | 0–1 | - | placeholder | CAPGNAWER-STAGE: the giving-up offer of a bite at a stand is scaled by 1 - weight x the stand's induced defence, so a self-defending stand is left as a bare one is (0: stock only) |
 | `fauna.teachers.search_patience_s` | 30.0 | s | [0, inf) | 5–300 log | - | placeholder | this long after its last taste of food, a hungry heuristic forager's own no-signal search gives way to legs away from ground it has covered (HUNGRY-SEARCH) |
 | `fauna.teachers.search_leg_bl` | 12.0 | body lengths | [0, inf) | 3–40 log | - | placeholder | one hungry-search leg: the net way it holds a heading for (0 turns the search off) |
 | `fauna.teachers.search_cell_bl` | 2.0 | body lengths | (0, inf) | 0.5–6 | - | placeholder | the hungry search's visited-ground memory cell |
@@ -8145,15 +8219,25 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
 | `light.shade_cap_under_px` | 1.0 | 1080p px | [0, inf) | free camera: face-texel span at 1080p under which the extra pass caps shaded texels per pixel (scaled by render height / 1080; 0 off) |
 
+**`water.*`** (thin-water depth fade, both GPU cameras)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `water.water_film_darken` | 0.30000001192092896 | fraction | [0, 1] | fully wet ground loses this share of its diffuse colour |
+| `water.water_film_full_mm` | 30.0 | mm | [0, inf) | full water appearance by this depth; zero with skin_from zero disables the fade |
+| `water.water_film_skin_from_mm` | 2.0 | mm | [0, inf) | surface, refraction, mirror and ripples begin at this depth |
+| `water.water_film_wet_from_mm` | 0.0 | mm | [0, inf) | wet-ground darkening begins at this depth |
+| `water.water_film_wet_full_mm` | 0.5 | mm | [0, inf) | wet-ground darkening reaches full strength at this depth |
+
 **`water.weather.*`** (free-camera water: wind and falling rain)
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time on the frame clock |
+| `water.weather.rain_ease_s` | 2.0 | s | (0, inf) | falling rain response time in presentation wall seconds |
 | `water.weather.rain_roughness` | 0.3499999940395355 | fraction | [0, inf) | extra slope at full rain-ring density |
 | `water.weather.ring_gain` | 1.0 | factor | [0, inf) | rain ring strength; density follows rainfall |
 | `water.weather.wind_calm` | 0.0 | dry peak | [0, inf) | calm anchor breeze strength |
-| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time on the frame clock |
-| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on actual plant breeze strength |
+| `water.weather.wind_ease_s` | 1.5 | s | (0, inf) | wind response time in presentation wall seconds |
+| `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on sustained weather wind plus plant gusts |
 | `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
 | `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |

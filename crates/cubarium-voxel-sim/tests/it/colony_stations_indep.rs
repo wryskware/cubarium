@@ -281,6 +281,9 @@ fn a_quarry_that_hunts_colonists_is_refused_whatever_its_lineage_and_the_next_is
     let mut sim = sim_with(knobs(1.0, 1), |c| {
         let h = c.founders[HOUND.index()].hunter.expect("the hound hunts");
         c.founders[GRAZER.index()].hunter = Some(h);
+        // HUNT-ODDS: the rack ranks only what a colonist can hunt; a body share of 0 lets the
+        // small littershredder stand in as the next quarry.
+        c.settlement.landing.ready.prey_min_body_share = 0.0;
     });
     let me = colonist(&mut sim, 8);
     store(&mut sim);

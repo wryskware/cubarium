@@ -113,9 +113,10 @@ fn code_of(m: Material) -> u8 {
         Material::Door => 5,
         Material::TimberWall => 6,
         Material::EarthWall => 7,
+        Material::DirtPile => 8,
     }
 }
-const VARIANTS: [Material; 8] = [
+const VARIANTS: [Material; 9] = [
     Material::Air,
     Material::Bedrock,
     Material::Rock,
@@ -124,12 +125,13 @@ const VARIANTS: [Material; 8] = [
     Material::Door,
     Material::TimberWall,
     Material::EarthWall,
+    Material::DirtPile,
 ];
 
 /// A material per coordinate whose value changes differently along each axis, so any swap of
 /// two axes (or of width/depth strides) lands a different material on some cell.
 fn expected(x: u32, y: u32, z: u32) -> Material {
-    VARIANTS[((x + 2 * y * y + 3 * z + x * z) % 8) as usize]
+    VARIANTS[((x + 2 * y * y + 3 * z + x * z) as usize) % VARIANTS.len()]
 }
 
 fn small(topology: Topology) -> Config {
@@ -293,7 +295,7 @@ fn damaged_maps_are_named_refusals_and_loading_never_touches_the_directory() {
         }), &["terrain.bin"], true),
         ("terrain.bin garbage", Box::new(|d: &Path| fs::write(d.join("terrain.bin"), [0xAB; 64]).unwrap()), &["terrain.bin"], true),
         ("one cell short, digests consistent", Box::new(move |d: &Path| reblob(d, &cc, &short)), &["terrain.bin", "size"], true),
-        ("unknown material code, digests consistent", Box::new(move |d: &Path| reblob(d, &cc2, &unknown)), &["material", "8"], true),
+        ("unknown material code, digests consistent", Box::new(move |d: &Path| reblob(d, &cc2, &unknown)), &["material", "9"], true),
         ("wrong terrain.bin digest", edit(|v| v["terrain_bin_digest"] = hex(&Sha256::digest(b"other")).into()), &["digest"], false),
         ("wrong terrain digest", edit(|v| v["terrain_digest"] = hex(&Sha256::digest(b"other")).into()), &["digest"], false),
         ("unknown capability beside the known one", edit(|v| v["required_capabilities"] = serde_json::json!(["zstd-u8-v1", "water-source-v9"])), &["water-source-v9"], false),

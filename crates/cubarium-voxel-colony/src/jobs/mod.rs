@@ -26,6 +26,8 @@ pub mod gather;
 pub mod haul;
 pub mod hunt;
 pub mod kit;
+pub mod muster;
+pub mod relieve;
 pub mod sleep;
 
 use bevy_ecs::prelude::Component;
@@ -61,10 +63,15 @@ pub enum JobKind {
     Craft,
     /// STATIONS-A: take a station post's kit, or put it back (`crate::stations`).
     Kit,
+    /// HUNT-PARTY: hold a seat in a hunt party mustering at a station, walk there and wait for
+    /// the party to set off (`crate::stations`, [`muster`]).
+    Muster,
+    /// LATRINE: go, at a latrine, off away from camp or where it stands ([`relieve`]).
+    Relieve,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 13] = [
+    pub const ALL: [JobKind; 15] = [
         JobKind::Idle,
         JobKind::WalkTo,
         JobKind::Haul,
@@ -78,6 +85,8 @@ impl JobKind {
         JobKind::Butcher,
         JobKind::Craft,
         JobKind::Kit,
+        JobKind::Muster,
+        JobKind::Relieve,
     ];
 
     pub fn name(self) -> &'static str {
@@ -95,6 +104,8 @@ impl JobKind {
             JobKind::Butcher => "butcher",
             JobKind::Craft => "craft",
             JobKind::Kit => "kit",
+            JobKind::Muster => "muster",
+            JobKind::Relieve => "relieve",
         }
     }
 
@@ -113,6 +124,8 @@ impl JobKind {
             JobKind::Butcher => butcher::READY,
             JobKind::Craft => craft::READY,
             JobKind::Kit => kit::READY,
+            JobKind::Muster => muster::READY,
+            JobKind::Relieve => relieve::READY,
         }
     }
 }
@@ -177,6 +190,14 @@ pub enum Dest {
     Column { x: u32, z: u32 },
     /// STATIONS-A: a station (its kit's errand).
     Station(u64),
+    /// DIRT-PILE: a pile's top cell, taken from (`crate::pile`, the build job's take).
+    Pile(Cell),
+    /// LATRINE: a latrine (its pit, the building's origin face).
+    Latrine(u64),
+    /// LATRINE: a spot off away from camp, a support face.
+    Away(Cell),
+    /// LATRINE: where it stands; `accident` when it could not hold it.
+    InPlace { accident: bool },
 }
 
 /// A fleeing colonist's yield (§2.5.2): since when, and whether its reservations went.
@@ -341,12 +362,17 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
         JobKind::Butcher => butcher::goal(f, me),
         JobKind::Craft => craft::goal(f, me),
         JobKind::Kit => kit::goal(f, me),
+        JobKind::Muster => muster::goal(f, me),
+        JobKind::Relieve => relieve::goal(f, me),
     }
 }
 
 /// **The plan dispatch**: what colonist `me`'s job does this tick, from the frozen view alone.
 /// A fleeing body yields (the job keeps its phase); a body-driven phase holds nothing.
 pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
+    if relieve::daily_accident(f, me, body, out) {
+        return;
+    }
     if f.view.fleeing(me.id) {
         if me.job.kind != JobKind::Idle {
             out.push(Out::Yield);
@@ -361,6 +387,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             return;
         }
         out.push(Out::Resume);
+    }
+    // LATRINE: an urgent need to go drops the work (the order is interrupted), as a flight
+    // yields it; the next assignment pass sends it to go.
+    if crate::jobs::relieve::interrupts(f, me) {
+        out.push(Out::Interrupted(crate::designate::Interrupt::Relieved));
+        out.push(Out::Done);
+        return;
     }
     if me.job.phase.body_driven() {
         // The job holds nothing; its kind says when the body's phase is over (J-GATHER).
@@ -383,6 +416,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         JobKind::Butcher => butcher::plan(f, me, body, out),
         JobKind::Craft => craft::plan(f, me, body, out),
         JobKind::Kit => kit::plan(f, me, body, out),
+        JobKind::Muster => muster::plan(f, me, body, out),
+        JobKind::Relieve => relieve::plan(f, me, body, out),
     }
 }
 
