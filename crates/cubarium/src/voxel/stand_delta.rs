@@ -495,8 +495,13 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         // species' layer tells them apart. Two bits for the place keep a stand's order
         // under the marks' (`pass << 48`) for any strip narrower than 2^14 voxels.
         let order = (site_key(stand.site) << 2) | stand.place.index() as u64;
-        let moved = as_drawn(view, flora, stand);
-        let stand = moved.as_ref().unwrap_or(stand);
+        // A fungus with no caps draws nothing: unseen, so its claims go below.
+        let drawn = as_drawn(view, flora, stand);
+        let stand = match &drawn {
+            Drawn::Hidden => continue,
+            Drawn::Same => stand,
+            Drawn::As(s) => s,
+        };
         let i = inc(s);
         let slot = match i.by_stand.get(&stand.id) {
             Some(&slot) => slot,
