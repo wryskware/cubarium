@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "stack_picker_tests.rs"]
+mod stack_picker;
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
