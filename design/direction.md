@@ -180,7 +180,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   (though it should)"). "sure do A": in a boom the larvae can strip their host plants, then starve
   and crash (boom and bust); crops become a larva host once farming exists. Check whether booms
   follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
-  because the veilhounds dissapeared").
+  because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
+  larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
+  once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
+  (most eggs die unhatched).
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
