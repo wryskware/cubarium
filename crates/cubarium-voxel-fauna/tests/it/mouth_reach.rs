@@ -123,6 +123,8 @@ fn exact_bites() -> FaunaConfig {
     }
     // Crown reach is tested independently of juvenile appetite scaling.
     c.founders[Founder::Browser.index()].gut.mass_exponent = 1.0;
+    // The blind founder's hand-worked bite below is the adult per-mass gut at 0.8 of body_max.
+    c.founders[Founder::Blind.index()].gut.mass_exponent = 1.0;
     c
 }
 
