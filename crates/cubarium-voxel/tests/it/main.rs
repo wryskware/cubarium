@@ -20,6 +20,7 @@ mod registry_world;
 mod sky_reach_frames;
 mod statecodec_indep;
 mod support_lookup;
+mod tall_masks_indep;
 mod terrain_plan;
 mod terrain_record;
 mod terrain_record_cap;

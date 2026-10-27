@@ -969,7 +969,7 @@ impl RouteWater {
     /// standing on it, so the faces listed are the scan's. The faces that held water at the
     /// last read and hold none now are the ones the next diff of each lineage's deep nodes
     /// drops ([`RouteTerrain::deep_nodes`]). A view with no trusted wet set (a world loaded
-    /// and not yet stepped) or no solid masks (a world taller than 128 layers) takes the scan
+    /// and not yet stepped) or no solid masks takes the scan
     /// ([`RouteWater::read_scan`]).
     ///
     /// A face's depth is summed only until it passes `cap` (the deepest finite wade of the
@@ -994,76 +994,44 @@ impl RouteWater {
         // below the top row (`VoxelView::supports_in_column`), numbered in the face list in
         // ascending layer, so a face's number is its column's first plus the support rows
         // under it: no search, no division, no index wrap.
-        let below_top = match height {
-            0 | 1 => 0,
-            h if h - 1 >= 128 => u128::MAX,
-            h => (1u128 << (h - 1)) - 1,
-        };
-        for (z, (wet_row, solid_row)) in wet.chunks_exact(width).zip(solid.chunks_exact(width)).enumerate() {
-            let chunk_row = (z >> route_ver::CHUNK_SHIFT) * self.chunks_x;
-            let firsts = &self.col[z * width..(z + 1) * width];
-            for (x, &wet_col) in wet_row.iter().enumerate() {
-                // Most columns hold no water: one word read and passed.
-                if wet_col == 0 {
-                    continue;
-                }
-                let col = z * width + x;
-                let s = solid_row[x];
-                // A wet cell is void, so a wet bit over a solid one marks a support face's
-                // cell (the faces listed are the scan's; `VoxelView::wet_over_solid`).
-                let mut m = wet_col & (s << 1);
-                if m == 0 {
-                    continue;
-                }
-                let supports = s & !(s >> 1) & below_top;
-                let first = firsts[x];
-                let k = chunk_row + (x >> route_ver::CHUNK_SHIFT);
+        let words = (height as usize).div_ceil(128);
+        for (col, (wet_col, solid_col)) in wet.chunks_exact(words).zip(solid.chunks_exact(words)).enumerate() {
+            if wet_col.iter().all(|&m| m == 0) { continue; }
+            let (x, z) = (col % width, col / width);
+            let k = (z >> route_ver::CHUNK_SHIFT) * self.chunks_x + (x >> route_ver::CHUNK_SHIFT);
+            let mut first = self.col[col];
+            for j in 0..words {
+                let above = (solid_col[j] >> 1) | (solid_col.get(j + 1).copied().unwrap_or(0) << 127);
+                let rows = height - j as u32 * 128;
+                let below_top = if rows > 128 { u128::MAX } else { (1u128 << (rows - 1)) - 1 };
+                let supports = solid_col[j] & !above & below_top;
+                // Face bits, including water at row 128 above a face at row 127.
+                let wet_above = (wet_col[j] >> 1) | (wet_col.get(j + 1).copied().unwrap_or(0) << 127);
+                let mut m = supports & wet_above;
                 while m != 0 {
-                    let y = m.trailing_zeros();
+                    let bit = m.trailing_zeros();
                     m &= m - 1;
-                    let fy = y - 1;
-                    if (supports >> fy) & 1 == 0 {
-                        continue;
-                    }
-                    let mut cell = y as usize * plane + col;
-                    if !(free[cell] > 0.0) {
-                        continue;
-                    }
-                    // `VoxelView::water_depth_m`'s walk on the face, stopped once the depth
-                    // passes `cap`: the same cells summed in the same order, so equal to it up
-                    // to `cap` and past `cap` whenever it is. The walk stops at the first
-                    // solid or dry cell; the wet set holds every void cell with free water and
-                    // no solid one, so that is at the end of the column's run of wet bits
-                    // from the face's cell at the latest, and no dry cell past it is read.
-                    let run = (!(wet_col >> y)).trailing_zeros();
+                    let fy = j as u32 * 128 + bit;
+                    let mut y = fy as usize + 1;
                     let mut sum = 0.0;
-                    let mut t = 0;
-                    while t < run {
-                        let w = free[cell];
-                        if !(w > 0.0) {
-                            break;
-                        }
+                    // The same cells and addition order as water_depth_m, stopping only
+                    // after passing cap. Wet masks stop at solids and dry cells too.
+                    while y < height as usize && (wet_col[y / 128] >> (y % 128)) & 1 != 0 {
+                        let w = free[y * plane + col];
+                        if !(w > 0.0) { break; }
                         sum += w;
-                        if sum * voxel_m > cap {
-                            break;
-                        }
-                        t += 1;
-                        cell += plane;
+                        if sum * voxel_m > cap { break; }
+                        y += 1;
                     }
-                    debug_assert!(
-                        t < run || y + t >= height || (s >> (y + t)) & 1 != 0 || !(free[cell] > 0.0),
-                        "the wet set holds every void cell with free water"
-                    );
                     let d = sum * voxel_m;
-                    if d > self.chunk_max[k] {
-                        self.chunk_max[k] = d;
-                    }
+                    if d > self.chunk_max[k] { self.chunk_max[k] = d; }
                     if d > over {
-                        let u = first + (supports & ((1u128 << fy) - 1)).count_ones();
+                        let u = first + (supports & ((1u128 << bit) - 1)).count_ones();
                         debug_assert_eq!(self.faces[u as usize], Site { x: x as u32, y: fy, z: z as u32 }, "the face's number");
                         self.wet.push((u, d));
                     }
                 }
+                first += supports.count_ones();
             }
         }
         debug_assert!(self.wet.windows(2).all(|p| p[0].0 < p[1].0), "faces in order");
