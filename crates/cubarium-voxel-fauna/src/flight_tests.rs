@@ -43,6 +43,9 @@ use crate::{
     surface_m,
 };
 
+#[path = "tall_air_indep_tests.rs"]
+mod tall_air_indep;
+
 const V: f64 = 0.25;
 const BW: Founder = Founder::Bellwing;
 /// The top of a plain column's support face `y = 2`.
