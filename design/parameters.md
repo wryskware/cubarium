@@ -1992,7 +1992,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.founder_log_organic` | 0.4 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
 | `flora.founder_patch_spacing_m` | 1.5 | m | [0, inf) | 0.5–4 | - | placeholder | founding: least distance between two patch centres |
 | `flora.voxel_m` | 0.25 | m | (0, inf) |  | - | derived | the world's cell size, recorded (set from world.voxel_m) |
-| `flora.film_max_depth_m` | 0.6 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
+| `flora.film_max_depth_m` | 6.0 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
 | `flora.film_extinction_per_m` | 0.8 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
 | `flora.film_growth_per_s` | 0.0015 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
 | `flora.film_capacity_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |

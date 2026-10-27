@@ -222,7 +222,7 @@ fn film_grows_on_a_lit_shallow_submerged_site() {
     // Column 1 stands 0.25 m, column 3 0.5 m, column 5 0.75 m (past 0.6), the rest dry.
     // Dry columns between them: no two eligible sites touch, so nothing spreads.
     let mut world = strip(&[0, 1, 0, 2, 0, 3, 0, 0]);
-    let mut flora = Flora::in_world(&world, config());
+    let mut flora = Flora::in_world(&world, FloraConfig { film_max_depth_m: 0.6, ..config() });
     let c = flora.config().clone();
     let seeded = flora.seed_film(&world);
     assert_eq!(seeded, 2, "two eligible faces");
@@ -325,9 +325,30 @@ fn film_does_not_grow_on_a_dry_site() {
 /// Past `film_max_depth_m` (0.75 m against 0.6): lit, but not eligible, so no growth.
 #[test]
 fn film_does_not_grow_deeper_than_the_maximum() {
-    let (flora, f0) = seeded_then_stepped_against(&[3; 6], config());
+    let c = FloraConfig { film_max_depth_m: 0.6, ..config() };
+    let (flora, f0) = seeded_then_stepped_against(&[3; 6], c);
     let sites: Vec<Site> = (0..6).map(face).collect();
     assert_no_growth(&flora, &sites, f0, "deep");
+}
+
+/// FILM-BUDGET: within `film_max_depth_m` depth acts through light alone. The same lit
+/// film under 0.75 m of water, with the maximum at 2 m, grows and loses nothing to litter;
+/// and it grows less than under 0.25 m (`film_extinction_per_m`), but more than nothing.
+#[test]
+fn deeper_lit_water_within_the_maximum_grows_film_dimmer() {
+    let c = FloraConfig { film_max_depth_m: 2.0, ..config() };
+    assert!(c.film_extinction_per_m > 0.0, "fixture: water dims the light");
+    let (deep, f0) = seeded_then_stepped_against(&[3; 6], c.clone());
+    let (shallow, _) = seeded_then_stepped_against(&[1; 6], c);
+    let (d, s) = (&deep.view().ledger, &shallow.view().ledger);
+    assert!(d.film_produced > 0.0, "deep: no growth");
+    assert_eq!(d.film_to_litter, 0.0, "deep: film died to litter");
+    assert!(d.film_produced < s.film_produced, "deep {} >= shallow {}", d.film_produced, s.film_produced);
+    for site in (0..6).map(face) {
+        assert!(ground(&deep, site).film > f0, "deep: {site:?} did not grow");
+    }
+    assert_closes(&deep, "deep");
+    assert_film_budget(&deep, "deep");
 }
 
 /// Eligible water with no sky: no light, no growth; upkeep alone.
@@ -398,6 +419,8 @@ fn drying_sends_film_to_litter() {
             &wet,
             FloraConfig {
                 decomposition: 0.0,
+                // 3 cells (0.75 m) deepen past it.
+                film_max_depth_m: 0.6,
                 ..config()
             },
         );
@@ -593,7 +616,7 @@ fn take_film_takes_pro_rata() {
 fn the_ledger_closes_over_a_short_run_with_film() {
     // Eligible: 1, 2, 3 (0.5 m), 5, 7; column 4 is 0.75 m; 0 and 6 are dry.
     let mut world = strip(&[0, 1, 1, 2, 3, 1, 0, 1]);
-    let mut flora = Flora::in_world(&world, config());
+    let mut flora = Flora::in_world(&world, FloraConfig { film_max_depth_m: 0.6, ..config() });
     assert_closes(&flora, "created");
     assert_eq!(flora.seed_film(&world), 5);
     let seed = flora.config().film_seed_per_m2 * AREA_M2;

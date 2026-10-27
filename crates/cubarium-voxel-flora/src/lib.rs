@@ -3647,7 +3647,9 @@ pub struct FloraConfig {
     /// [`FloraConfig::for_voxel_size`]; the reference 0.25 m by default.
     pub voxel_m: f64,
     /// **Glassfilm** (R2a): a site is wet-eligible while its standing water is at least
-    /// `film_wet_min_depth_m` and at most this deep, metres.
+    /// `film_wet_min_depth_m` and at most this deep, metres. Deeper, it dies as a dried
+    /// site does. Within it, depth acts through light alone (`film_extinction_per_m`), as
+    /// real periphyton's lower edge is set by light, not by a depth (FILM-BUDGET).
     pub film_max_depth_m: f64,
     /// Glassfilm: light under water is the sky light times `exp(-this · depth)`, per metre.
     pub film_extinction_per_m: f64,
@@ -3829,7 +3831,11 @@ impl Default for FloraConfig {
             founder_log_organic: 0.4,
             founder_patch_spacing_m: 1.5,
             voxel_m: 0.25,
-            film_max_depth_m: 0.6,
+            // FILM-BUDGET (2026-10-27): the depth where 1 % of the light reaches the bed
+            // at the default extinction (ln 100 / 0.8 = 5.8 m), about where benthic algae
+            // give out in clear lakes. It was 0.6 m, which left a lit lake bed barren and
+            // killed the film on a rising pool in minutes.
+            film_max_depth_m: 6.0,
             film_extinction_per_m: 0.8,
             // Plausible, untuned (brief R2a): a fresh film at 5 % of capacity fills to 90 % in
             // about an hour of full light (net 1.4e-3 /s), a dried film is 95 % gone in
