@@ -488,6 +488,8 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
         // Open sky: the fixture's arithmetic has no sun in it (GLOWCAP-2).
         fc.glowcap.sun_cap_loss_per_s = 0.0;
         fc.glowcap.sun_mycelium_loss_per_s = 0.0;
+        // GLOWCAP-3: caps regrow whatever the fixture's moisture; this is about bites.
+        fc.glowcap.cap_flush_wet = 0.0;
         let wood = fc.glowcap.wood_max;
         let reserve = fc.glowcap.reserve_cap * wood;
         let regrown = (0.25 * full_bite).min(0.25 * reserve / (1.0 + fc.glowcap.build));

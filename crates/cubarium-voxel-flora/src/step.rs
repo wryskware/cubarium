@@ -2647,7 +2647,7 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
     let index = GroundIndex::build(&flora.ground, view.config.width, view.config.depth);
     // Every fungus's wants, gathered per chunk of stands in stand order: what each asks of
     // each pool of its box. A read of the ground alone, so the chunks split cleanly.
-    let parts: Vec<Vec<Want>> = {
+    let parts: Vec<(Vec<Want>, Vec<(usize, f64)>)> = {
         let Flora {
             config,
             stands,
@@ -2662,6 +2662,7 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
             || (),
             |range, _| {
                 let mut wants: Vec<Want> = Vec::new();
+                let mut helds: Vec<(usize, f64)> = Vec::new();
                 let mut sites: Vec<Site> = Vec::new();
                 let mut found: Vec<(u64, usize)> = Vec::new();
                 let mut pools: Vec<(usize, Pool, f64)> = Vec::new();
@@ -2671,11 +2672,8 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
                     if sc.trophic != Trophic::Saprotroph {
                         continue;
                     }
-                    let raw = (sc.substrate_uptake_per_s * stand.wood * drink[si].moisture * dt).max(0.0);
-                    // A satiated decomposer cannot remove its neighbours' litter simply
-                    // to respire income it has nowhere to put. This is a demand rule,
-                    // using the same upkeep, construction and reserve room as growth.
-                    let spend = substrate_spend(sc, stand, upkeep, dt);
+                    let mu = drink[si].moisture;
+                    let raw = (sc.substrate_uptake_per_s * stand.wood * mu * dt).max(0.0);
                     if !(raw > 0.0) {
                         continue;
                     }
@@ -2702,6 +2700,12 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
                     if !(total > 0.0) {
                         continue;
                     }
+                    helds.push((si, total));
+                    // A satiated decomposer cannot remove its neighbours' litter simply
+                    // to respire income it has nowhere to put. This is a demand rule,
+                    // using the same upkeep, construction and reserve room as growth —
+                    // the mycelium's room read at this box's food, the caps' at this `μ`.
+                    let spend = substrate_spend(sc, stand, upkeep, total, mu, dt);
                     let want = if sc.substrate_budgeted {
                         // Income per unit of the pro-rata mix, at each pool's own
                         // energy and mineral density, rather than its nominal yield.
@@ -2727,10 +2731,14 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
                         }
                     }
                 }
-                wants
+                (wants, helds)
             },
         )
     };
+    let (parts, helds): (Vec<Vec<Want>>, Vec<Vec<(usize, f64)>>) = parts.into_iter().unzip();
+    for &(si, held) in helds.iter().flatten() {
+        out[si].held = held;
+    }
     // Filed by `(site, pool)`: a stable counting sort of wants generated in ascending
     // stand order is the sort by `(ground index, pool, stand)` — no stand asks one pool
     // twice — so the withdrawal order is the ground's own site order, dead wood before
@@ -2776,10 +2784,10 @@ fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, dt: f
     out
 }
 
-fn substrate_spend(sc: &SpeciesConfig, stand: &Stand, upkeep: f64, dt: f64) -> f64 {
+fn substrate_spend(sc: &SpeciesConfig, stand: &Stand, upkeep: f64, held: f64, mu: f64, dt: f64) -> f64 {
     let w = stand.wood;
-    let caps = (sc.alpha * w - stand.foliage).max(0.0).min(sc.foliage_rate * w * dt);
-    let wood = (sc.wood_max - w).max(0.0).min(sc.wood_rate * w * dt);
+    let caps = (sc.alpha * w - stand.foliage).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * w * dt);
+    let wood = (sc.wood_capacity(held) - w).max(0.0).min(sc.wood_rate * w * dt);
     sc.maintenance * upkeep * w * dt + (1.0 + sc.build) * (caps + wood)
         + (sc.reserve_cap * w - stand.reserve).max(0.0)
 }
@@ -2944,6 +2952,11 @@ struct Want {
 pub(crate) struct Substrate {
     pub taken: Taken,
     pub gross: f64,
+    /// The dead wood and litter its mycelium box held at [`feed`]'s read, before this
+    /// tick's withdrawal: what [`SpeciesConfig::wood_capacity`] reads (GLOWCAP-3). Zero for a
+    /// stand that asked nothing this tick (no moisture, no mycelium), which earns nothing to
+    /// grow with either.
+    pub held: f64,
 }
 
 /// The tissue one withdrawal may become: `substrate_yield` of its organic matter, bounded
@@ -3455,7 +3468,7 @@ pub(crate) fn photosynthesis(
 /// spend is respired at the budget's close. Returns the income and the mineral that
 /// arrived with it.
 fn saprotrophy(substrate: Substrate, e_v: f64, book: &mut Booked) -> (f64, f64) {
-    let Substrate { taken, gross } = substrate;
+    let Substrate { taken, gross, .. } = substrate;
     let gross = gross.max(0.0).min(taken.organic);
     book.respired((taken.organic - gross).max(0.0));
     book.heat((taken.energy - e_v * gross).max(0.0));
@@ -3581,8 +3594,15 @@ pub(crate) fn grow_stand_cause(
     // still pays upkeep, and unspent income follows the ordinary respiration book.
     let growing = !(sc.trophic == Trophic::Saprotroph && sc.sun_mycelium_loss_per_s > 0.0
         && l_eff > sc.sun_shade_max && daylight > 0.0);
-    let d_p = if growing { (p_cap - p0).max(0.0).min(sc.foliage_rate * w0 * dt) } else { 0.0 };
-    let d_w = if growing { (sc.wood_max - w0).max(0.0).min(sc.wood_rate * w0 * dt) } else { 0.0 };
+    // GLOWCAP-3: a saprotroph's caps flush only on damp ground ([`SpeciesConfig::cap_flush_share`],
+    // 1 for a plant and with the knob off), and its mycelium's room follows the food in its
+    // box ([`SpeciesConfig::wood_capacity`], `wood_max` for a plant and with the knob off).
+    let d_p = if growing {
+        (p_cap - p0).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * w0 * dt)
+    } else {
+        0.0
+    };
+    let d_w = if growing { (sc.wood_capacity(substrate.held) - w0).max(0.0).min(sc.wood_rate * w0 * dt) } else { 0.0 };
     let d_q = (q_max - q0).max(0.0);
     let (a, arrived_mineral) = match sc.trophic {
         Trophic::Photo => {
@@ -3889,7 +3909,9 @@ pub(crate) fn grow_stand_cause(
         let shelter = (1.0 - sc.sun_dark_shelter.clamp(0.0, 1.0) * drink.darkness.clamp(0.0, 1.0)).max(0.0);
         let sun = sun_share(sc, l_eff) * daylight.max(0.0) * shelter;
         if sun > 0.0 {
-            let cap = (sc.sun_cap_loss_per_s * sun * dt).clamp(0.0, 1.0) * stand.foliage.max(0.0);
+            // GLOWCAP-3: a cap on wet ground keeps ([`SpeciesConfig::sun_cap_wet_shelter`]).
+            let wet = (1.0 - sc.sun_cap_wet_shelter.clamp(0.0, 1.0) * mu.clamp(0.0, 1.0)).max(0.0);
+            let cap = (sc.sun_cap_loss_per_s * sun * wet * dt).clamp(0.0, 1.0) * stand.foliage.max(0.0);
             // The exposed footprint persists as tissue retreats: drying draws against
             // its full mycelial capacity, capped by stock, rather than slowing to zero.
             let myc = (sc.sun_mycelium_loss_per_s * sun * dt * sc.wood_max).max(0.0).min(stand.wood.max(0.0));
