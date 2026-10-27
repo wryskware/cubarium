@@ -939,7 +939,7 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw))>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw), (Option<u64>, Option<FigureMotion>))>,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -1437,19 +1437,10 @@ impl Shared {
         }
         if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
             let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
-            let (view_x, highlight, motion) =
-                self.controls.lock().map(|c| (c.view_x, c.highlight, c.motion)).unwrap_or((0, None, None));
+            let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
-            if figures {
-                st.sink.set_figure_highlight(highlight.map(|id| (id, self.options.highlight_mix)));
-                if let Some(m) = motion {
-                    st.sink.set_figure_motion(m);
-                }
-            }
+            let (highlight, _) = self.apply_figure_controls(st);
             st.sink.set_clock(t.floor() as u64, t.fract());
-            if let Ok(mut c) = self.controls.lock() {
-                c.drawn = st.sink.figure_motion();
-            }
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
             }
@@ -1632,6 +1623,27 @@ impl Shared {
     /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
     /// at once into `out` when the fallback is on); then pick under the cursor when it moved
     /// or the picture changed.
+    /// The viewer's animal settings onto the sink before either path draws a frame: the
+    /// highlighted animal and the live motion (modelled animals only), and the motion they
+    /// are drawn with into `drawn` ([`Hosted::figure_motion`]). CORE-FIGURE-CONTROLS: the
+    /// fixed view alone did this, so a world drawn through the core (every one since
+    /// APP-LOCKED-ORTHO) never took the Settings page's motion or the highlight.
+    /// The highlighted animal and the motion drawn.
+    fn apply_figure_controls(&self, st: &mut SinkState) -> (Option<u64>, Option<FigureMotion>) {
+        let (highlight, motion) = self.controls.lock().map(|c| (c.highlight, c.motion)).unwrap_or((None, None));
+        if st.sink.figures_on() {
+            st.sink.set_figure_highlight(highlight.map(|id| (id, self.options.highlight_mix)));
+            if let Some(m) = motion {
+                st.sink.set_figure_motion(m);
+            }
+        }
+        let drawn = st.sink.figure_motion();
+        if let Ok(mut c) = self.controls.lock() {
+            c.drawn = drawn;
+        }
+        (highlight, drawn)
+    }
+
     fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
         let now = Instant::now();
         // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
@@ -1698,6 +1710,8 @@ impl Shared {
             f.drawn = size;
         }
         let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
+        // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
+        let figure_controls = self.apply_figure_controls(st);
         st.sink.set_clock(t.floor() as u64, t.fract());
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         if let Some(d) = &drawn_figures
@@ -1708,7 +1722,7 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
-        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw));
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw), figure_controls);
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
         let fine_fading = st.sink.fine_animating();
