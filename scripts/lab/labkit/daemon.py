@@ -853,7 +853,9 @@ class Daemon:
                          mem_gb=task.mem_gb, mem_peak_gb=rc.get("mem_peak_gb"))
         self.after_task(job.id, row["name"])
 
-    def task_lost(self, row, reason, *, replacement=None):
+    def task_lost(self, row, reason, *, replacement=None, blameless=False):
+        """A running task lost its host. `blameless` (a spot loss): the host went away, not the
+        task, so it requeues whatever its retries, and the attempt it lost is not counted."""
         moving, fetched = replacement is not None, True
         task = Task.from_dict(json.loads(row["spec"]))
         host = self.host(row["host"])
@@ -873,10 +875,10 @@ class Daemon:
                 fetched = False
         if moving and fetched:
             task = replacement
-        if moving or row["attempts"] <= task.retries:
+        if moving or blameless or row["attempts"] <= task.retries:
             if task.resume_argv:
                 task.argv = task.resume_argv
-            changes = dict(attempts=max(0, row["attempts"] - 1), finished=None) if moving else {}
+            changes = dict(attempts=max(0, row["attempts"] - 1), finished=None) if moving or blameless else {}
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {reason}", **changes)
             self.events.emit("requeued", job=row["job"], task=row["name"], host=row["host"], reason=reason)
