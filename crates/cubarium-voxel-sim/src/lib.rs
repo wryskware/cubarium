@@ -791,7 +791,7 @@ impl Sim {
                 // The read copy is made on the first overlapped tick, so a sim that never
                 // runs one — every static arena the trainer builds — never pays for it.
                 if !ecs.contains_resource::<LaggedWorld>() {
-                    let copy = ecs.resource::<VoxelWorld>().0.clone();
+                    let copy = ecs.resource::<VoxelWorld>().0.clone_for_read();
                     ecs.insert_resource(LaggedWorld(copy));
                     ecs.init_resource::<PendingDrink>();
                     ecs.init_resource::<Lend>();

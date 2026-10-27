@@ -186,6 +186,9 @@ def paired_summary(args, names):
         gap = {p: arm["tip"][p] - arm["terrarium"][p] for p in base}
         result[label] = {"arms": arm, "base_mean": base,
                          "tip_minus_base": {p: arm["tip"][p] - base[p] for p in base},
+                         "tip_minus_each_base": {
+                             name: {p: arm["tip"][p] - arm[name][p] for p in base}
+                             for name in ("base-1", "base-2")},
                          "empty_height_cost": height,
                          "stacked_contents_and_interactions": {p: gap[p] - height[p] for p in base},
                          "base_drift": {p: arm["base-2"][p] - arm["base-1"][p] for p in base}}

@@ -1715,6 +1715,16 @@ pub struct Settle {
 }
 
 impl World {
+    /// Make the read-only snapshot used by an overlapped simulation tick.
+    /// Unlike an independent clone, it belongs to this world's cache identity:
+    /// its terrain and water initially agree exactly. Only `take_readable_from`
+    /// may update it afterwards; never step or edit this snapshot independently.
+    pub fn clone_for_read(&self) -> World {
+        let mut copy = self.clone();
+        copy.sky_memo.id = self.sky_memo.id;
+        copy
+    }
+
     /// Generate a world from its config. Deterministic in `config.seed`. Panics on a
     /// config [`Config::validate`] refuses.
     pub fn new(config: Config) -> World {

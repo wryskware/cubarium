@@ -5032,7 +5032,7 @@ impl Fauna {
         self.driven(true, |p| p.step_with(world, flora, threads));
     }
 
-    /// Prepare the present walkers' terrain graphs before installing a live schedule.
+    /// Prepare present walkers' terrain graphs and vine nesters' air before the schedule.
     /// These session caches are absent after founding/loading; their first full-world
     /// clearance tests belong to startup. Each tick still reads its own water, and
     /// terrain edits still invalidate the graphs normally. No animal or clock advances.
@@ -5048,6 +5048,14 @@ impl Fauna {
             .collect();
         self.set_pool_threads(threads);
         self.warm_routes(view, &walking);
+        for f in Founder::ALL {
+            if seen[f.index()] {
+                let phys = self.config.founder(f);
+                if let Some(flight) = phys.flight.filter(|_| phys.egg_site == EggSite::Vine) {
+                    let _ = self.open_air(view, &flight);
+                }
+            }
+        }
     }
 
     /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
@@ -6480,8 +6488,8 @@ impl FaunaCore {
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         #[cfg(feature = "profile")]
         if std::env::var_os("CUBARIUM_ROUTE_BUILD_TRACE").is_some() {
-            eprintln!("route-build tick={} lineage_index={} nodes={} deep={} total_ms={:.3} terrain_ms={shared_ms:.3}",
-                self.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
+            eprintln!("route-build tick={} world_tick={} lineage_index={} nodes={} deep={} total_ms={:.3} terrain_ms={shared_ms:.3}",
+                self.tick, view.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
         }
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
