@@ -197,7 +197,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   off: "im not sure adult nearby is something we still need tbh. seems like the population is
   already fairly self limiting. try without that and if it explodes, we can turn it back on, or
   instead of "any" its a max-of-N." Snail and capgnawer young dying of old age before they grow
-  up: "we really need to fix growth for those other species."
+  up: "we really need to fix growth for those other species." Not by a longer life: "48h snails
+  seems too long. id prefer they grow faster if possible."
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
