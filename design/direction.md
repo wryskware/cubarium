@@ -252,6 +252,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   failure mode has to affect the colonists though. like its a lose-game scenario." Look past the
   current roster for it: "i wanna think out of the box on this like in case there are other animals or
   niches we should add cuz im not sure our food web is really complete or robust right now."
+  Chains he likes (2026-10-27): "starving veilhounds should definitely be more bold and attack colonists
+  for food": overhunting, or fencing off all the frondgrazers as livestock with none left for the hounds,
+  makes them very aggressive toward colonists, driven by hunger and by the disposition-toward-colonists
+  meter. Disease "is always a good route" (snail version not set: "unclear why colonists would kill off
+  the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
+  valueable "glow orb" material that lets colonists build artificial lights. i like that version."
+  Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
 - **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
   "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
   hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
