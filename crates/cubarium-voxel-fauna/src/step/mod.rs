@@ -540,6 +540,9 @@ mod gut_tests;
 #[path = "../fuel_tests.rs"]
 mod fuel_tests;
 #[cfg(test)]
+#[path = "../lj_rider_independent_tests.rs"]
+mod lj_rider_independent_tests;
+#[cfg(test)]
 #[path = "../hunt_tests.rs"]
 mod hunt_tests;
 // WRAP-FAUNA-JOIN-TESTS: the independent pass on animals across the torus seams.
