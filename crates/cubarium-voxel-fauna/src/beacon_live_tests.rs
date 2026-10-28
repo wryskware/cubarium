@@ -44,12 +44,17 @@ impl Rng {
 /// plant layer on a clock of `STEP_EVERY` ticks. `(world, flora, vine faces, glowcap sites,
 /// flowering stand sites)`.
 fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
+    scene_on(seed, cubarium_voxel::Topology::Ring)
+}
+
+fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
     let mut rng = Rng(seed);
     let mut world = World::empty(VoxelConfig {
         width: W,
         height: H,
         depth: D,
         voxel_m: V,
+        topology,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
         ..VoxelConfig::default()
@@ -293,5 +298,134 @@ fn readings_off_live_beacons_equal_a_fresh_builds_with_animals_feeding() {
             }
             fauna.step_with(&world, &mut flora, 1);
         }
+    }
+}
+
+
+#[test]
+fn flower_phase_beacon_build_equals_full_scan_after_every_mutation() {
+    for topology in [cubarium_voxel::Topology::Ring, cubarium_voxel::Topology::Torus] {
+        let (mut world, mut flora, faces, glowcaps, flowering) = scene_on(23, topology);
+        let full = FaunaConfig::default().scent.nectar_full;
+        let check = |world: &World, flora: &Flora| {
+            let (view, fv) = (world.view(), flora.view());
+            let old = Beacons::build_sourced_with_flowers(&view, &fv, full,
+                fv.cover.iter().enumerate().filter(|(_, f)| f.spur == SpurPhase::Flower));
+            let indexed = Beacons::build_sourced(&view, &fv, full);
+            assert_eq!(indexed, old);
+            let mut beacons = Beacons::default();
+            beacons.set_built(indexed.0, indexed.1, indexed.2);
+            let p = (0.125, 1.5, 0.125);
+            let ring = view.config.wrap_m();
+            let distance = |b: &Beacon| {
+                let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
+                let dy = b.y_m - p.1;
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            };
+            if let Some(first) = old.0.first() {
+                let edge = distance(first);
+                for radius in [edge - 1e-12, edge, edge + 1e-12] {
+                    let got: Vec<_> = beacons.nearby(p, ring, radius).into_iter()
+                        .map(|i| beacons.list[i]).filter(|b| distance(b) <= radius).collect();
+                    let expected: Vec<_> = old.0.iter().copied().filter(|b| distance(b) <= radius).collect();
+                    assert_eq!(got, expected);
+                }
+            }
+        };
+        check(&world, &flora); // Warm before additions, phase changes and slot swaps.
+        for &face in faces.iter().take(4) {
+            assert!(flora.set_spur(face, SpurPhase::Flower, 0.01));
+        }
+        check(&world, &flora);
+        let _ = flora.take_nectar(faces[0], 1.0); // Empty members must keep their geometric vote.
+        assert!(flora.set_spur(faces[1], SpurPhase::Fruit, 0.02));
+        let mut rng = Rng(29);
+        withdraw(&mut rng, &mut flora, &faces, &glowcaps, &flowering);
+        check(&world, &flora);
+        for _ in 0..STEP_EVERY {
+            world.step();
+            flora.step_clocked(&mut world, 1);
+        }
+        check(&world, &flora); // Natural growth and phase transitions.
+        world.apply(WorldCommand::SetMaterial { x: i64::from(WALL_X), y: SURFACE_Y + 2, z: 0, material: Material::Air });
+        flora.step(&mut world);
+        check(&world, &flora);
+        let root = flora.view().cover.vines()[0].root;
+        flora.clear_vines_at(root);
+        check(&world, &flora); // Death and swap removal.
+        let first = Face::new(WALL_X, SURFACE_Y + 1, 0, FaceDir::NegX);
+        assert!(flora.seed_vine(&world, VineSeed { root, first, reserve: 100.0, lineage: None }).is_some());
+        assert!(flora.set_spur(first, SpurPhase::Flower, 0.01));
+        check(&world, &flora); // Birth after the index was warmed empty.
+    }
+}
+
+#[test]
+fn local_light_readings_equal_roster_scan_at_seams_edges_and_after_changes() {
+    use cubarium_voxel::Topology;
+    for topology in [Topology::Ring, Topology::Torus] {
+        let mut world = World::empty(VoxelConfig { width: 35, height: 16, depth: 19,
+            voxel_m: V, topology, ..VoxelConfig::default() });
+        for x in 0..35 {
+            for z in 0..19 {
+                for y in 1..=SURFACE_Y {
+                    world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+                }
+            }
+        }
+        let mut config = FaunaConfig::default();
+        config.light.loom_tau_s = 0.0;
+        config.perception.remote_hz = f64::from(crate::TICK_HZ);
+        let mut fauna = crate::Fauna::new(config);
+        assert!(fauna.apply(&world, Command::IntroduceAloft { pose: crate::Pose {
+            x: 2.0, z: 2.0, y_m: 1.5, heading_rad: 0.0 },
+            founder: Founder::Bellwing, stores: StartingStores::FULL }));
+        let observer = fauna.animals()[0].id;
+        for (x, z) in [(1, 1), (33, 17), (15, 10)] {
+            assert!(fauna.apply(&world, Command::IntroduceFounder { x, z,
+                founder: Founder::Lanternjaw, stores: StartingStores::FULL, heading_rad: 0.0 }));
+            let id = fauna.animals().last().unwrap().id;
+            let mut a = fauna.body_mut(id);
+            a.founder_state.lure = 1.0;
+            a.still_ticks = 0;
+            a.state = crate::State::Resting;
+        }
+        let target = fauna.animals()[1].id;
+        let mut readings = 0;
+        for change in 0..6 {
+            match change {
+                1 => { fauna.body_mut(target).body *= 0.75; }, // growth changes geometry
+                2 => { fauna.body_mut(target).founder_state.lure = 0.0;
+                       fauna.body_mut(target).still_ticks = u64::MAX / 2; },
+                3 => { world.apply(WorldCommand::SetMaterial { x: 0, y: 6, z: 0, material: Material::Rock }); },
+                4 => { fauna.lane(|f| { f.animals.remove(1); }); },
+                5 => { assert!(fauna.apply(&world, Command::IntroduceFounder { x: 2, z: 2,
+                    founder: Founder::Lanternjaw, stores: StartingStores::FULL, heading_rad: 0.0 })); },
+                _ => {}
+            }
+            for (x, z) in [(0.125, 0.125), (8.625, 4.625), (4.0, 2.0)] {
+                let mut a = *fauna.animals().iter().find(|a| a.id == observer).unwrap();
+                a.pose.x = x;
+                a.pose.z = z;
+                a.site.x = (x / V) as u32;
+                a.site.z = (z / V) as u32;
+                let view = world.view();
+                let o = fauna.animals().last().unwrap();
+                let g = crate::body_of(&fauna.config, o).unwrap();
+                let eye = eye_of(&fauna.config, &a, V).unwrap();
+                let (dx, dz) = view.config.wrap_m().delta((x, z), (o.pose.x, o.pose.z));
+                let dy = crate::perception::base_m(o, V) + 0.5 * g.height_m - eye.1;
+                let edge = (dx * dx + dy * dy + dz * dz).sqrt();
+                for radius in [0.1, edge - 1e-12, edge, edge + 1e-12, 10.0] {
+                    fauna.config_mut().founders[Founder::Bellwing.index()].senses.loom_m = radius;
+                    let bodies = BodyLights::new(&fauna.config, fauna.animals(), &view, fauna.tick);
+                    let old = light_reading_among(&fauna, None, &a, &view, 0.0, None);
+                    let new = light_reading_among(&fauna, None, &a, &view, 0.0, Some(&bodies));
+                    assert_eq!(new, old, "{topology:?} change={change} ({x},{z}) radius={radius}");
+                    readings += usize::from(new.unwrap().looming > 0.0);
+                }
+            }
+        }
+        assert!(readings > 0, "fixture sees moving bodies");
     }
 }
