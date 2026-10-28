@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Lab-only preparation and base/tip/base timing of the exact reflex indexes.
 
-Usage: run.py all|prepare|measure REPO OUT BASE TIP
+Usage: run.py all|prepare|locate|measure REPO OUT BASE TIP
+Use locate to validate both prepared binaries without building or running a census.
 The command spec reserves one L3 for measurement; every child also uses run-study.
 """
 import csv
@@ -32,6 +33,14 @@ def hashes():
             for ckpt in checkpoints().values() for p in sorted(ckpt.iterdir()) if p.is_file()}
 
 
+def built_binary(out, arm):
+    binary = out / 'bin' / arm / 'artifact' / 'voxel_census'
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f'{arm}: built binary missing or not executable: {binary}; '
+                           f'see {out / (arm + "-build.log")}')
+    return binary
+
+
 def prepare(repo, out, base, tip):
     out.mkdir(parents=True, exist_ok=True)
     assert 1 in checkpoints(), 'missing grown seed 1'
@@ -52,6 +61,7 @@ def prepare(repo, out, base, tip):
         with (out / f'{arm}-build.log').open('w') as log:
             subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT,
                            env=os.environ | {'CARGO_BUILD_JOBS': '4'}, timeout=10800)
+        print(f'{arm}: {built_binary(out, arm)}', flush=True)
 
 
 def sample(repo, out, seed, arm, binary, checkpoint):
@@ -110,6 +120,7 @@ def sample(repo, out, seed, arm, binary, checkpoint):
 
 
 def measure(repo, out, base, tip):
+    binaries = {arm: built_binary(out, arm) for arm in ('base', 'tip')}
     inputs = json.loads((out / 'inputs.json').read_text())
     assert inputs['commits'] == {'base': base, 'tip': tip}, 'prepared binaries differ from requested commits'
     assert inputs['checkpoints'] == hashes(), 'checkpoint changed after preparation'
@@ -119,7 +130,7 @@ def measure(repo, out, base, tip):
     for seed, ckpt in checkpoints().items():
         results[seed], census[seed] = {}, {}
         for arm in ('base1', 'tip', 'base2'):
-            binary = out / 'bin' / ('tip' if arm == 'tip' else 'base') / 'voxel_census'
+            binary = binaries['tip' if arm == 'tip' else 'base']
             results[seed][arm], census[seed][arm] = sample(repo, out, seed, arm, binary, ckpt)
             (out / 'measurements.json').write_text(json.dumps(results, indent=2) + '\n')
     comparison = {}
@@ -155,6 +166,9 @@ if __name__ == '__main__':
         if mode == 'all':
             prepare(Path(repo), Path(out), base, tip)
             measure(Path(repo), Path(out), base, tip)
+        elif mode == 'locate':
+            for arm in ('base', 'tip'):
+                print(f'{arm}: {built_binary(Path(out), arm)}', flush=True)
         else:
             {'prepare': prepare, 'measure': measure}[mode](Path(repo), Path(out), base, tip)
     except Exception as error:
