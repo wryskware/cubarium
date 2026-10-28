@@ -694,20 +694,43 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
      artifact cache and job directory through the same transport as eidolon.
    - When the queue drains (nothing eligible pending, nothing running there), it runs
      `down`.
-   - With no eligible pending work, charged use ≤ `tail_fraction` (0.25) of usable
-     threads for `tail_hold_min` (10 wall minutes) moves checkpointed tails home only
-     when placement has room now. Remaining wall time from stage progress and `est_h`,
-     less checkpoint replay, must exceed `tail_min_remaining_h` (0.5). The same commit's
-     x86_64 binary is reused or built by the normal provider before stopping the task.
-     The loss/fetch/requeue path then launches it immediately on the selected local host;
-     A/B and batch children resume their own newest checkpoints and stitch census stdout
-     by minute. Each
-     `tail-moved` reports the checkpoint, estimated task hours and marginal instance
-     dollars saved (zero when drain progress is unknown); `lab status` summarizes moves.
-     The existing queue drain downs EC2.
+   - **Tail moves** (2026-10-28, review finding 3 of
+     `design/7_Research/astra-labd-advisor-2026-10-28.md`; `labkit/ec2.py` tail_plan, settings
+     and defaults in `ec2.DEFAULTS`). With no eligible pending work and charged use ≤
+     `tail_fraction` (0.5, a cheap pre-filter) for `tail_hold_min` (10 wall minutes), labd plans
+     every `tail_check_s` (120). A plan moves the k longest EC2 tasks (by learned eta there, else
+     checkpointed progress at `est_h`): only the longest work drains the instance earlier. Each
+     move needs a running, resumable task out of its `tail_task_cooldown_h` (6), a complete
+     checkpoint for every unfinished run (`transfer.checkpoint_minute`, at home or in the host's
+     own listing), the same commit's x86_64 binary already cached (else its build is requested
+     and the task stays), and a local host with room now whose reserved starts it cannot delay
+     (schedule()'s EASY rules at the move's pessimistic span there: est_h at the slower of the
+     configured and learned host speed, raised to the earned bound). A move never makes the result
+     later: its typical time at home (learned eta there, else est_h at the host's speed) must not
+     exceed its time left on EC2 by more than `tail_max_delay_frac` (0.1). The plan runs only when
+       benefit = price × (drain(all) − drain(the rest)) − Σ (transfer + replay + displaced)
+     exceeds `tail_min_benefit_usd` (0.05), where drain is capped by the approval's hour and
+     dollar limits, transfer is the fetch's checkpoint GB at this month's marginal egress price,
+     replay is threads × destination hours since the checkpoint, and displaced is
+     min(threads, waiting threads that could run there) × destination hours, both at
+     `tail_local_usd_thread_h` (default: the instance's price per vCPU-hour). A claim holds each
+     move's room (charged in `usage()`, its task left out of schedule()) from the decision
+     through stop, fetch and staging until the task starts on that host, or `tail_claim_ttl_min`
+     (60) passes. After the stop and fetch, home must hold a complete checkpoint for every run,
+     else the task goes back to its EC2 spec and nothing starts home (`tail-move-aborted`). An
+     instance waits `tail_instance_cooldown_min` (15) after a plan that moved something. Each
+     `tail-moved` reports the checkpoint, estimated task hours and marginal instance dollars
+     saved; `lab status` shows the last plan or why none ran. The queue drain downs EC2.
    - On spot loss (`status` no longer lists the instance), it emits `host-down`, requeues
      the lost tasks with `resume_argv` from fetched checkpoints, and opens a new request.
-     A replacement needs its own go.
+     A replacement needs its own go. Losses are counted per type: after `spot_loss_limit` (2)
+     losses of a type within `spot_loss_window_h` (24), the next request names that type's
+     configured, priced `fallback` (the reclaimed type second) and says why (`type_note` in the
+     request and `lab status`); approval, budget and dollar checks are unchanged, and nothing
+     outside the configured types and their fallbacks, or on-demand, is ever chosen.
+   - Sizing: once EC2's learned host speed (`lab history --learned`) rests on
+     `learned_speed_min_keys` (5) workload keys, a request's ETA and fill profile use each task's
+     learned eta on ec2 (else est_h at that speed) and its earned bound for the longest task.
 5. **AWS login problems are reported, never "fixed."** If `up` fails on an expired or
    missing login, labd emits `ec2-auth-expired` and moves to `blocked-auth`; a fresh
    approve is needed. If `down` fails, labd emits `ec2-down-failed` (the instance may be

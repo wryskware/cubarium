@@ -30,7 +30,7 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
                     unprobed_benefit)
@@ -163,6 +163,7 @@ class Daemon:
                                        thread_name_prefix="labd-xfer")
         self.done = queue.SimpleQueue()
         self.staging = {}
+        self.reservations = {}   # host -> [(priority, start, task)] of the last schedule pass (EC2 tail moves)
         self.stage_seq = 0
         self.fetches = {}
         self.fetched = {}
@@ -1497,7 +1498,9 @@ class Daemon:
                                                  task.instances)
         return task
 
-    def usage(self):
+    def usage(self, skip_claim=None):
+        """Charges per host: running and start-uncertain tasks, staging tasks and EC2 tail-move
+        claims (labkit/ec2.py) not yet charged otherwise; `skip_claim` (job, name) leaves one out."""
         usage = {h.name: Usage() for h in self.hosts()}
         for row in self.store.q("SELECT job, name, state, host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
@@ -1509,6 +1512,7 @@ class Daemon:
         for stage in self.staging.values():  # a staging task holds its place
             if stage.host in usage:
                 usage[stage.host].add(stage.task, stage.group)
+        self.ec2.charge_claims(usage, skip=skip_claim)  # a tail move's room, from decision to start
         return usage
 
     def idle_unmeasured(self, host):
@@ -1558,9 +1562,12 @@ class Daemon:
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
         self.history.dep_wait.clear()
+        claimed = self.ec2.claimed()
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
+            if (row["job"], row["name"]) in claimed:
+                continue  # an EC2 tail move starts it on its claimed host (Ec2Pool.keep_claims)
             priority = row["jp"] + task.priority
             # None: this task may freeze lower-priority work; False: its job did not opt in.
             refusal = self.preempt.refusal(specs[row["job"]], task,
@@ -1666,23 +1673,15 @@ class Daemon:
                     # Otherwise the span is the learned bound once earned, else est_h (labkit/learn.py).
                     hours = idle_h if idle_reason else self.admission_h(task, host, row["job"])
                     span_h = hours * (idle_factor if idle_reason else 1.0) if hours else hours
-                    late = [(deadline, other) for _, deadline, other in reservations[host.name]
-                            if deadline is None or span_h is None
-                            or span_h <= 0 or now + span_h * 3600 > deadline]
+                    late = late_reservations(reservations[host.name], span_h, now)
                     blockers = [other for _, other in late]
                     if late and not idle_reason:
                         # Idle-overcommit tasks borrow unmeasured CPU, so they keep the first rule only.
                         if host.name not in ends:
                             ends[host.name] = self.running_ends(host, now)
                         memory = live_mem if host.kind == "local" else None
-                        for choice in placements(task, host, view, group):
-                            left = [other for deadline, other in late if not self.still_fits_at(
-                                other, deadline, task, choice, host, usage[host.name], ends[host.name], memory)]
-                            if not left:
-                                group, blockers = choice, []
-                                break
-                            if choice == group:
-                                blockers = left
+                        group, blockers = self.backfill_group(task, host, view, group, late, usage[host.name],
+                                                              ends[host.name], memory)
                     if blockers and (idle_reason or not gpu_lane_ok(
                             task, host, group, usage[host.name], blockers,
                             int(self.inv.get("gpu_lane_max_threads", 8)))):
@@ -1783,6 +1782,7 @@ class Daemon:
             phase = ("prebuild phase" if task.meta.get("prebuild_for") else
                      "timing phase" if task.meta.get("timing_for") else "GPU phase")
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
+        self.reservations = reservations
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
 
@@ -1904,6 +1904,20 @@ class Daemon:
         if hosts and all(b is not None for b in bounds):
             return max(bounds)
         return task.est_h
+
+    def backfill_group(self, task, host, view, group, late, usage, ends, live_mem):
+        """EASY backfill's second rule: the first of `placements` (from `group`) at which every
+        `late` (deadline, reserved task) still fits at its reserved start with `task` running.
+        Returns (that placement, []) or (group, the reserved tasks it would delay)."""
+        blockers = [other for _, other in late]
+        for choice in placements(task, host, view, group):
+            left = [other for deadline, other in late if not self.still_fits_at(
+                other, deadline, task, choice, host, usage, ends, live_mem)]
+            if not left:
+                return choice, []
+            if choice == group:
+                blockers = left
+        return group, blockers
 
     @staticmethod
     def still_fits_at(reserved, start, task, group, host, usage, ends, live_mem):

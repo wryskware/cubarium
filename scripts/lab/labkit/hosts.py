@@ -636,6 +636,13 @@ def placements(task, host, usage, group):
                       if index != group and group_room(host, usage, index, task.threads, external)]
 
 
+def late_reservations(reserved, span_h, now):
+    """EASY backfill's first rule: the (deadline, task) of each reservation a backfill of `span_h`
+    hours started `now` would still be running at (an unknown span or start is always late)."""
+    return [(deadline, other) for _, deadline, other in reserved
+            if deadline is None or span_h is None or span_h <= 0 or now + span_h * 3600 > deadline]
+
+
 def refits(task, host, usage, group, external=0):
     """Could a frozen task resume where it was placed: its threads (plus `external` load) inside
     the host's limit and its own L3 group(s). Its memory is still held, so memory is not checked."""
