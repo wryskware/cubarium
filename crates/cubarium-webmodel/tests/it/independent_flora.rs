@@ -514,7 +514,7 @@ fn busy(fc: &FloraConfig, p: &cubarium_voxel_sim::params::Params, takes_caps: bo
     let t0 = minute_at(&dm, 1.0);
     let mut f = faces(fc, 0, 300, 0.5, 1.0, &[(Species::Springturf, 1.0, 60), (Species::Velvetpad, 1.0, 80), (Species::Bloomcrown, 1.0, 15), (Species::Glowcap, 1.0, 40)]);
     f.extend(faces(fc, 300, 300, 0.95, 0.8, &[(Species::Springturf, 0.7, 90), (Species::Lanternberry, 1.0, 20), (Species::Vaulttree, 0.6, 5), (Species::Glowcap, 1.0, 20)]));
-    // A dim, poor third zone of turf barely past alive_min: it starves there.
+    // A dim, poor third zone; its depleted turf is put at the survival threshold below.
     let turf = fc.species(Species::Springturf);
     f.extend(faces(fc, 600, 100, 0.2, 0.3, &[(Species::Springturf, 1.05 * turf.alive_min / turf.wood_max, 40)]));
     for (i, x) in f.iter_mut().enumerate() {
@@ -531,8 +531,13 @@ fn busy(fc: &FloraConfig, p: &cubarium_voxel_sim::params::Params, takes_caps: bo
     assert_eq!(m.z.len(), 3, "fixture: three zones");
     for zs in &mut m.z {
         for c in zs.cohorts[Species::Springturf.index()].iter_mut().filter(|c| c.st.wood < 2.0 * turf.alive_min) {
+            // No income or stores: the first upkeep bill must cross alive_min. The
+            // census's default stand light is full sun even in this dim zone, and
+            // GLOWCAP-3 no longer supplies incidental deaths from sunlit mycelium.
+            c.st.wood = turf.alive_min;
             c.st.foliage = 0.0;
             c.st.reserve = 0.0;
+            c.site.l_base = 0.0;
         }
     }
     m.carrion = 1.0;
@@ -581,6 +586,7 @@ fn the_ledgers_close_over_a_long_run() {
     let c = &m.c;
     assert!(c.births_seed.iter().sum::<f64>() > 0.0 && c.births_runner.iter().sum::<f64>() > 0.0, "fixture: seeds and runners came up");
     assert!(c.starved.iter().sum::<f64>() > 0.0 && c.overtopped.iter().sum::<f64>() > 0.0 && c.seeds_died.iter().sum::<f64>() > 0.0, "fixture: starvation, takeovers and seed rot");
+    assert!(c.starved[Species::Springturf.index()] > 0.0, "fixture: the depleted turf starved");
     assert!(c.substrate > 0.0 && c.taken.nectar > 0.0, "fixture: the fungus fed; nectar was taken");
     assert!(o.abs() <= 1e-8, "organic residual {o:e}");
     assert!(n.abs() <= 1e-8, "mineral residual {n:e}");
