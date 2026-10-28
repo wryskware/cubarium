@@ -12,6 +12,8 @@ pub struct Options {
     pub flat_window_m: f64,
     /// Maximum ground height range over that footprint, in voxels.
     pub flat_range_voxels: f64,
+    /// Horizontal distance the slope is measured across, in metres (at least two columns).
+    pub slope_baseline_m: f64,
     /// Gentle/steep boundary, degrees from horizontal.
     pub steep_degrees: f64,
     /// Steep/cliff boundary, degrees from horizontal.
@@ -22,6 +24,7 @@ impl Default for Options {
         Self {
             flat_window_m: 1.0,
             flat_range_voxels: 1.0,
+            slope_baseline_m: 1.0,
             steep_degrees: 30.0,
             cliff_degrees: 60.0,
         }
@@ -140,8 +143,10 @@ impl Topo {
             options.flat_window_m.is_finite()
                 && options.flat_window_m > 0.0
                 && options.flat_range_voxels.is_finite()
-                && options.flat_range_voxels >= 0.0,
-            "invalid flat footprint or range"
+                && options.flat_range_voxels >= 0.0
+                && options.slope_baseline_m.is_finite()
+                && options.slope_baseline_m > 0.0,
+            "invalid flat footprint, range or slope baseline"
         );
         ensure!(
             options.steep_degrees.is_finite()
@@ -169,6 +174,8 @@ impl Topo {
                 .collect(),
         };
         let side = (options.flat_window_m / c.voxel_m).ceil().max(1.0);
+        let reach = ((options.slope_baseline_m / c.voxel_m / 2.0).round() as i64)
+            .clamp(1, (c.width.min(c.depth) as i64 / 2).max(1));
         // Never scan repeated copies of a wrapped world, or unbounded caller windows.
         let side_x = side.min(c.width as f64) as i64;
         let side_z = side.min(c.depth as f64) as i64;
@@ -176,13 +183,17 @@ impl Topo {
             for x in 0..c.width as i64 {
                 let i = topo.index(x, z);
                 let Some(h) = heights[i] else { continue };
+                // Grade across the slope baseline, not one column: voxel stairs on a
+                // gentle slope would otherwise alternate between flat and 45 degrees.
                 let mut grade = [0.0f64; 2];
                 for (axis, (dx, dz)) in [(1, 0), (0, 1)].into_iter().enumerate() {
-                    for sign in [-1, 1] {
-                        if let Some(other) = heights[topo.index(x + sign * dx, z + sign * dz)] {
-                            grade[axis] = grade[axis].max((other - h).abs() / c.voxel_m);
-                        }
-                    }
+                    let ahead = heights[topo.index(x + reach * dx, z + reach * dz)];
+                    let behind = heights[topo.index(x - reach * dx, z - reach * dz)];
+                    grade[axis] = match (behind, ahead) {
+                        (Some(b), Some(a)) => (a - b).abs() / (2 * reach) as f64,
+                        (Some(o), None) | (None, Some(o)) => (o - h).abs() / reach as f64,
+                        (None, None) => 0.0,
+                    } / c.voxel_m;
                 }
                 let slope = grade[0].hypot(grade[1]).atan().to_degrees();
                 let (mut lo, mut hi, mut dry) = (h, h, true);
@@ -262,7 +273,7 @@ impl Topo {
         let panel = map_w.max(920);
         let width = panel
             .checked_mul(2)
-            .and_then(|w| w.checked_add(144))
+            .and_then(|w| w.checked_add(208))
             .ok_or_else(|| anyhow::anyhow!("image width overflow"))?;
         let height = map_h
             .checked_add(620)
@@ -307,7 +318,8 @@ impl Topo {
             2,
             ink,
         );
-        let origins = [64, panel + 112];
+        // The gap keeps panel B's z labels clear of panel A.
+        let origins = [64, panel + 160];
         let top = 244;
         im.text(origins[0], 190, "A  ELEVATION + WATER DEPTH", 3, ink);
         im.text(origins[1], 190, "B  BUILDING + WALKING GROUND", 3, ink);
@@ -590,6 +602,7 @@ fn glyph(c: char) -> [u8; 7] {
         '.' => [0, 0, 0, 0, 0, 12, 12],
         ',' => [0, 0, 0, 0, 4, 4, 8],
         ':' => [0, 12, 12, 0, 12, 12, 0],
+        ';' => [0, 12, 12, 0, 12, 4, 8],
         '-' => [0, 0, 0, 31, 0, 0, 0],
         '_' => [0, 0, 0, 0, 0, 0, 31],
         '/' => [1, 2, 2, 4, 8, 8, 16],

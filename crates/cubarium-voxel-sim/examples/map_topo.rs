@@ -11,18 +11,23 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "map_topo INPUT OUT.png [--scale N]\nmap_topo --config FILE --seed N OUT.png [--scale N]\n\nINPUT: map directory, saved world/checkpoint directory, or .voxel world file.\nOptions: --flat-window-m M (1), --flat-range-voxels V (1),\n         --steep-degrees D (30), --cliff-degrees D (60), --label TEXT.\nScale defaults to 2 pixels per column (1..16).\nFlat means a dry footprint with ground range <= threshold; gentle is below\nthe steep angle; steep is below the cliff angle. x wraps, z wraps on a torus.\nMap water: verified saved water.bin; absent water is explicitly shown as dry.\nCheckpoint water: serialized World; preset water: planned basin depths or\nfresh hydrated World for generators without a terrain plan. No ecology or ticks.";
+const HELP: &str = "map_topo INPUT OUT.png [--scale N]\nmap_topo --config FILE --seed N OUT.png [--scale N]\n\nINPUT: map directory, saved world/checkpoint directory, or .voxel world file.\nOptions: --flat-window-m M (1), --flat-range-voxels V (1), --slope-baseline-m M (1),\n         --steep-degrees D (30), --cliff-degrees D (60), --label TEXT,\n         --planned-water (presets: planned basin levels only, skips hydration).\nScale defaults to 2 pixels per column (1..16).\nFlat means a dry footprint with ground range <= threshold; gentle is below\nthe steep angle; steep is below the cliff angle. x wraps, z wraps on a torus.\nMap water: verified saved water.bin; absent water is explicitly shown as dry.\nCheckpoint water: serialized World; preset water: the founding hydration\n(World::dry + charge_and_hydrate, raised lakes included). No ecology or ticks.";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut positional = Vec::new();
     let (mut config, mut seed, mut label) = (None, None, None);
+    let mut planned_water = false;
     let mut scale = 2u32;
     let mut options = Options::default();
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!("{HELP}");
             return Ok(());
+        }
+        if arg == "--planned-water" {
+            planned_water = true;
+            continue;
         }
         if arg.starts_with('-') {
             let value = args
@@ -34,6 +39,7 @@ fn main() -> Result<()> {
                 "--scale" => scale = value.parse()?,
                 "--flat-window-m" => options.flat_window_m = value.parse()?,
                 "--flat-range-voxels" => options.flat_range_voxels = value.parse()?,
+                "--slope-baseline-m" => options.slope_baseline_m = value.parse()?,
                 "--steep-degrees" => options.steep_degrees = value.parse()?,
                 "--cliff-degrees" => options.cliff_degrees = value.parse()?,
                 "--label" => label = Some(value),
@@ -57,7 +63,11 @@ fn main() -> Result<()> {
             path.file_stem().unwrap_or_default().to_string_lossy(),
             c.seed
         );
-        let (topo, source) = if let Landform::Planned(settings) = &c.landform {
+        let planned = match &c.landform {
+            Landform::Planned(settings) if planned_water => Some(settings),
+            _ => None,
+        };
+        let (topo, source) = if let Some(settings) = planned {
             let made = cubarium_voxel::terrain_plan::prepare(&c, settings, &settings.layout(&c))?;
             let heights: Vec<_> = made
                 .volume
