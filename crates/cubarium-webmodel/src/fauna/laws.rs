@@ -107,14 +107,19 @@ impl Flows {
     }
 }
 
-/// **Hunger**, 0 full to 1 empty: the reserve above the brood short of `reserve_cap · body`
-/// (`step.rs:997-1006`; the brood does not sate, D1b).
+/// **Hunger**, 0 full to 1 empty: reserve above the overlapping brood and young growth
+/// buffer, short of `reserve_cap · body` (`step/maintenance.rs`, `hunger`). The growth
+/// buffer does not sate a body below both `birth_body` and `body_max`.
 pub fn hunger(sc: &SpeciesConfig, b: &Body) -> f64 {
     let cap = sc.reserve_of(b.body);
     if !(cap > 0.0) {
         return 0.0;
     }
-    let fed = b.reserve - b.brood.min(b.reserve).max(0.0);
+    let mut held = b.brood.min(b.reserve).max(0.0);
+    if b.body < sc.birth_body && b.body < sc.body_max {
+        held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
+    }
+    let fed = b.reserve - held.min(b.reserve);
     (1.0 - fed / cap).clamp(0.0, 1.0)
 }
 
@@ -296,9 +301,10 @@ fn n_pool(sc: &SpeciesConfig, b: &mut Body, dt: f64) {
     b.n_pool = (b.n_pool * kept).min((sc.n_pool_cap * sc.n_tissue * b.body).max(0.0)).max(0.0);
 }
 
-/// **Growth** over `dt` (`step.rs:959-993`): structure is built out of the reserve above the
-/// brood at `growth_max_per_s · fullness`, `fullness` the reserve over `reserve_cap · body`
-/// (at most 1), never past `body_max` or the free reserve. Returns what was built.
+/// **Growth** over `dt` (`step/maintenance.rs`, `grow`): the rate rises from zero at
+/// `growth_reserve_floor` to `growth_max_per_s` at a full reserve. Structure preserves
+/// the overlapping brood and floor, including the capacity it adds, and never exceeds
+/// `body_max`. Returns what was built.
 pub fn grow(sc: &SpeciesConfig, b: &mut Body, dt: f64) -> f64 {
     b.brood = b.brood.min(b.reserve.max(0.0)).max(0.0);
     let free = b.reserve - b.brood;
@@ -308,7 +314,16 @@ pub fn grow(sc: &SpeciesConfig, b: &mut Body, dt: f64) -> f64 {
     }
     let cap = sc.reserve_of(b.body);
     let fullness = if cap > 0.0 { (b.reserve / cap).min(1.0) } else { 1.0 };
-    let built = (sc.growth_max_per_s * dt * fullness).min(room).min(free);
+    let floor = sc.growth_reserve_floor;
+    let rate = if floor < 1.0 {
+        ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Paying for structure also carries its larger reserve buffer. The brood and floor
+    // overlap, so each independently limits spending rather than being added together.
+    let above_floor = ((b.reserve - floor * cap) / (1.0 + floor * sc.reserve_cap)).max(0.0);
+    let built = (sc.growth_max_per_s * dt * rate).min(room).min(free).min(above_floor);
     b.reserve -= built;
     b.body += built;
     built

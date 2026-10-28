@@ -227,6 +227,7 @@ pub fn check_config(dir: &Path) -> staged::StageConfig {
         still: Vec::new(),
         residual_tol: 1e-5,
         ticks_per_min: staged::TICKS_PER_MIN,
+        ..Default::default()
     }
 }
 
