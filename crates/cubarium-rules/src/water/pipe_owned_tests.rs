@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn pipe_owned_stacks_preserve_offers_at_caves_gaps_and_word_boundaries() {
     for base in [0, 125, 252] {
-        for scenario in 0..8 {
+        for scenario in 0..9 {
             let grid = Grid {
                 width: 3,
                 depth: 1,
@@ -37,9 +37,12 @@ fn pipe_owned_stacks_preserve_offers_at_caves_gaps_and_word_boundaries() {
                 // Own roof: local exchange keeps all its horizontal faces.
                 2 => {
                     sky[1] = grid.height as u32;
+                    for y in base + 4..=base + 6 {
+                        free[y * plane] = 0.0;
+                    }
                 }
                 // Falling bottom over a gap, then a near-full internal receiver.
-                3 => {
+                3 | 8 => {
                     free[(base + 2) * plane + 1] = 0.0;
                 }
                 4 => {
@@ -80,6 +83,10 @@ fn pipe_owned_stacks_preserve_offers_at_caves_gaps_and_word_boundaries() {
                     |i, h| head[i] = h,
                 );
             }
+            // A dry receiver's old cached head must not block the falling stack.
+            if scenario == 8 {
+                head[(base + 2) * plane + 1] = (grid.height + 1) as f64;
+            }
             let mut drive = head.clone();
             // Even a nonphysical driver-supplied head must keep a tiny downward offer.
             if scenario == 4 {
@@ -117,7 +124,7 @@ fn pipe_owned_stacks_preserve_offers_at_caves_gaps_and_word_boundaries() {
                 }
             }
             assert_eq!(emitted[0], emitted[1], "base={base}, scenario={scenario}");
-            if matches!(scenario, 1 | 2 | 3 | 4) {
+            if matches!(scenario, 1 | 2 | 3 | 4 | 8) {
                 assert!(
                     !emitted[1].is_empty(),
                     "fixture must exercise a local transfer"

@@ -671,33 +671,37 @@ fn row_offers<L: Layout>(
     }
     // Straight down into the cell's own room below. There is no upward push: a column
     // rises because water arriving at it is displaced up its run.
-    if y > 0 && f.layout.has(f.layout.column(f.void, col), y - 1) {
-        let below = i - plane;
-        let room = (1.0 - f.free[below]).max(0.0);
-        let there = if f.layout.has(f.layout.column(f.wet, col), y - 1) {
-            f.head[below]
-        } else {
-            (y - 1) as f64
-        };
-        let drop = here - there;
-        if drop > 0.0 && room > 0.0 {
-            let q = cap_flux(p.transfer_cap, FLOW_PER_SUBSTEP * drop).min(room);
-            if q > 0.0 {
-                o.down = q;
-            }
+    if let Some((drop, room)) = downward_space(f, col, y) {
+        let q = cap_flux(p.transfer_cap, FLOW_PER_SUBSTEP * drop).min(room);
+        if q > 0.0 {
+            o.down = q;
         }
     }
     o
 }
 
+// Shared by the downward offer and the shortcut: dry receivers use their row,
+// never a cached head left over from water removed between exchanges.
+#[inline]
+fn downward_space<L: Layout>(f: &Field<L>, col: usize, y: usize) -> Option<(f64, f64)> {
+    if y == 0 || !f.layout.has(f.layout.column(f.void, col), y - 1) {
+        return None;
+    }
+    let below = (y - 1) * f.grid.plane() + col;
+    let room = (1.0 - f.free[below]).max(0.0);
+    let there = if f.layout.has(f.layout.column(f.wet, col), y - 1) {
+        f.head[below]
+    } else {
+        (y - 1) as f64
+    };
+    let drop = f.drive[y * f.grid.plane() + col] - there;
+    (drop > 0.0 && room > 0.0).then_some((drop, room))
+}
+
 // Conservative eligibility checks only: every retained offer still uses row_offers.
 #[inline]
 fn downward_room<L: Layout>(f: &Field<L>, col: usize, y: usize) -> bool {
-    if y == 0 || !f.layout.has(f.layout.column(f.void, col), y - 1) {
-        return false;
-    }
-    let below = (y - 1) * f.grid.plane() + col;
-    f.free[below] < 1.0 && f.drive[y * f.grid.plane() + col] > f.head[below]
+    downward_space(f, col, y).is_some()
 }
 
 #[inline]
