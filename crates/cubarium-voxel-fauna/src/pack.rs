@@ -215,6 +215,13 @@ pub(crate) fn succession(fauna: &mut crate::live::Cx<'_>) {
 /// pup first — the largest body, then the fullest reserve, then the lowest id — instead of
 /// the hungriest, so a short ration feeds the strong and the runt goes without, while an
 /// ample one, once the strong are full, reaches every pup that begs.
+///
+/// VH-MEND, **the wounded fed like a pup** (Wrysk 2026-10-28, "yeah go ahead with C"): a grown
+/// packmate lying up with its wound ([`tactics::lies_up`]) within `den_radius_m` that wants
+/// food (eating latch on) takes from both paths after the begging pups, the hungriest first,
+/// under the same giver floors and the same ration; a sated pup is fed only when neither pups
+/// nor the wounded beg. A giver never feeds itself. Packmates feed it as they come home; no
+/// one walks home for it.
 fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
@@ -238,14 +245,25 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         // fed: the begging ones (eating latch on); a sated one (latch off) only with
         // `sated_too` and only when no pup with room begs.
         // ECS-S8a: the pups as the lane has them.
+        // VH-MEND: a grown packmate lying up there that wants food (eating latch on) is fed
+        // after the begging pups, by the same paths, floors and ration; a sated pup only when
+        // neither begs.
         let order = |fauna: &crate::live::See<'_>, room: &dyn Fn(&FaunaCore, &Animal) -> f64, sated_too: bool| -> Vec<usize> {
-            let mut ranked: Vec<((bool, f64, f64), usize)> = Vec::new();
+            let lying_up = fauna.side.lying_up();
+            let mut ranked: Vec<((u8, f64, f64), usize)> = Vec::new();
             for (k, p) in fauna.animals.iter().enumerate() {
-                if !p.pack.is_some_and(|pm| pm.pack == m.pack && pm.pup)
+                let pup = p.pack.is_some_and(|pm| pm.pack == m.pack && pm.pup);
+                let laid_up = p.id != giver.id && p.eating && p.pack.is_some_and(|pm| pm.pack == m.pack && !pm.pup) && lying_up.get(&p.id).is_some();
+                if !(pup || laid_up)
                     || (!sated_too && !p.eating)
                     || distance(p, cx, cz, ring) > t.den_radius_m
                     || !(room(fauna, p) > 0.0)
                 {
+                    continue;
+                }
+                if laid_up {
+                    // The wounded, hungriest first (lowest reserve fraction, lowest id on a tie).
+                    ranked.push(((1, reserve_fraction(fauna, p), 0.0), k));
                     continue;
                 }
                 // PUP, the scramble: the strongest beggar first — the largest body, then the
@@ -257,10 +275,10 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 } else {
                     (reserve_fraction(fauna, p), 0.0)
                 };
-                ranked.push(((!p.eating, a, b), k));
+                ranked.push(((if p.eating { 0 } else { 2 }, a, b), k));
             }
-            if ranked.iter().any(|((sated, _, _), _)| !sated) {
-                ranked.retain(|((sated, _, _), _)| !sated);
+            if ranked.iter().any(|((class, _, _), _)| *class < 2) {
+                ranked.retain(|((class, _, _), _)| *class < 2);
             }
             // Stable: equal keys keep the layer's order, the lowest id first.
             ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -492,34 +510,53 @@ pub(crate) fn warm_den_paths(fauna: &mut FaunaCore) {
 
 /// Both the circadian gate and the post-meal tactic use this route/reserve decision.
 pub(crate) fn must_walk_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> bool {
+    home_trip(fauna, i, view, true) == Home::Walk
+}
+
+/// A grown pack body's trip home ([`home_trip`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    /// At its den: on the den's level within `rest_radius_m` (capped by `den_radius_m`).
+    At,
+    /// Off it, with a way home on its route graph (and, budgeted, the reserve for the walk).
+    Walk,
+    /// No trip: a pup, a brain, no den, no way, a flooded den, or (budgeted) too lean.
+    NoWay,
+}
+
+/// **The trip home** of grown pack body `i` (its heuristic's): at its den, a walk there, or
+/// none. With `budget` the walk is only one its reserve pays for (`home_reserve_share` of the
+/// reserve over `wake_hunger`'s line, [`must_walk_home`]); VH-MEND, a hound lying up walks home
+/// without it ([`crate::pack::tactics`]'s lie-up): at the den is where its packmates feed it.
+pub(crate) fn home_trip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, budget: bool) -> Home {
     let a = fauna.animals[i];
     let (Some(m), Some(t)) = (a.pack, table(fauna, &a)) else {
-        return false;
+        return Home::NoWay;
     };
     if m.pup || fauna.controllers.layer(a.id) != crate::Layer::Heuristic {
-        return false;
+        return Home::NoWay;
     }
     let Some(den) = fauna.pack(m.pack).map(|p| p.den) else {
-        return false;
+        return Home::NoWay;
     };
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let (cx, cz) = centre(den, v);
     if a.site.y == den.y && distance(&a, cx, cz, ring) <= t.rest_radius_m.min(t.den_radius_m) {
         fauna.animals[i].homing_ticks = 0;
-        return false;
+        return Home::At;
     }
     let founder = a.founder.expect("a pack lineage");
     let phys = *fauna.config.founder(founder);
     let geometry = phys.body_at(a.body);
     let graph = fauna.pack_routes(view, founder);
-    let Some(to) = graph.face(den) else { return false };
-    let Some((from, recovery_steps)) = home_node(view, &graph, &phys, &t, &a) else { return false };
+    let Some(to) = graph.face(den) else { return Home::NoWay };
+    let Some((from, recovery_steps)) = home_node(view, &graph, &phys, &t, &a) else { return Home::NoWay };
     if flooded(view, &phys, &t, den) {
-        return false;
+        return Home::NoWay;
     }
     let (_, field) = fauna.den_path(view, founder, m.pack, to);
-    let Some(&steps) = field.get(&from) else { return false };
+    let Some(&steps) = field.get(&from) else { return Home::NoWay };
     // Include travel inside both end cells, so sharing a route node is not free.
     let offset = if recovery_steps == 0 { distance(&a, graph.centre(from).0, graph.centre(from).1, ring) } else { 0.0 };
     let metres = f64::from(steps.saturating_add(recovery_steps)) * v + offset;
@@ -529,11 +566,11 @@ pub(crate) fn must_walk_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &V
         * (phys.core.maintenance_per_s * pregnancy + phys.motor_respiration_per_s);
     let cap = phys.core.reserve_of(a.body);
     let usable = (a.reserve - (1.0 - phys.wake_hunger) * cap).max(0.0);
-    if cost > t.home_reserve_share.clamp(0.0, 1.0) * usable || usable <= 0.0 {
-        return false;
+    if budget && (cost > t.home_reserve_share.clamp(0.0, 1.0) * usable || usable <= 0.0) {
+        return Home::NoWay;
     }
     fauna.animals[i].homing_ticks = a.homing_ticks.saturating_add(1);
-    true
+    Home::Walk
 }
 
 /// **DEN-FLOOD**: whether standing water on `site` floods a den of a pack lineage `phys`

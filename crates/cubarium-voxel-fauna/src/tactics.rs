@@ -193,6 +193,14 @@ pub struct Tactics {
     /// up ([`lie_up`]). `lie_up_wound` 1: off. Wound (0..1), both.
     pub lie_up_wound: f64,
     pub hunt_again_wound: f64,
+    /// **VH-MEND, hunger gets it up** (Wrysk 2026-10-28, "yeah go ahead with C"): a hound lying
+    /// up that has been starving — its emergency latch on ([`crate::Animal::emergency`]) with
+    /// nothing in its stomach — for this long gets up despite the wound: it tests and commits
+    /// again, and its own wound (`give_up_wound`) no longer breaks its chase; every other hunt
+    /// term (value, the kick risk its wound raises, hunger relief) stands. Fed (food in its
+    /// stomach) or out of the emergency, the clock starts again, and out of the emergency the
+    /// lie-up rule applies again. Seconds (infinite: never).
+    pub desperate_s: f64,
     /// **Encircle** (Escobedo et al. 2014): approach to `dc` (a kicker's reach as judged plus
     /// `dc_margin_m`), and inside `da = da_factor × dc` of the target move away from the
     /// packmates and grown kin there. `dc` × `dc_lame_factor` for a lame target, + `dc_kick_m`
@@ -378,6 +386,13 @@ impl Tactics {
         // two-kick one about forty minutes.
         lie_up_wound: 0.25,
         hunt_again_wound: 0.1,
+        // VH-MEND (placeholder): an hour (half a game day, 12 game hours). The emergency
+        // latch goes on at a tenth of its reserve, a game day and a quarter of upkeep lying
+        // still, which its healing (one body's worth of reserve per unit of wound) spends in
+        // minutes; then its body pays, about 8% a game day, and it starves only weeks of game
+        // time later (under a tenth of its grown body). Half a day leaves the pack a rest at
+        // the den to bring it food, and it gets up while still near its grown size to hunt.
+        desperate_s: 3600.0,
         dc_margin_m: 0.5,
         da_factor: 1.5,
         dc_lame_factor: 0.7,
@@ -489,6 +504,11 @@ pub struct Hound {
     /// change): a load starts any trail afresh.
     #[serde(skip)]
     pub trail: [u64; 2],
+    /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
+    /// latch was last found on with its stomach empty after it was not (0: not starving).
+    /// Saved by name; a world saved before it loads with no clock running.
+    #[serde(default)]
+    pub starving_tick: u64,
 }
 
 impl Hound {
@@ -997,6 +1017,25 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
         fauna.side.lying_up.remove(&id);
     }
     (now, now && !was)
+}
+
+/// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]) of hound `a`, kept in its memory
+/// ([`Hound::starving_tick`]): running while its emergency latch is on and its stomach holds
+/// nothing, started again by any food in its stomach or the latch going off. Whether it has
+/// run `desperate_s`. Its own body only.
+fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> bool {
+    let now = fauna.tick;
+    let starving = a.emergency && !(a.stomach.organic() > 0.0);
+    let was = memory(fauna, a.id).starving_tick;
+    let since = match (starving, was) {
+        (false, _) => 0,
+        (true, 0) => now.max(1),
+        (true, t) => t,
+    };
+    if since != was {
+        fauna.side.hounds.entry(a.id).or_default().starving_tick = since;
+    }
+    since > 0 && now.saturating_sub(since) as f64 * DT >= tac.desperate_s
 }
 
 /// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every
@@ -1790,6 +1829,10 @@ pub(crate) fn tactic(
     // HOUND-WOUND: wounded at `lie_up_wound` it starts no hunt until healed under
     // `hunt_again_wound` (its own body, [`lies_up`]).
     let (laid_up, newly_laid_up) = note_lying_up(fauna, id, &tac, a.wound.max(0.0));
+    // VH-MEND: starved `desperate_s` lying up, hunger gets it up: it hunts despite the wound
+    // (still lying up by the wound rule: fed out of the emergency, it lies up again).
+    let desperate = note_starving(fauna, &a, &tac) && laid_up;
+    let barred = laid_up && !desperate;
 
     // VH-FEED-KICK: a kicker that guards or kicked it, near: away first — off the carcass,
     // out of the rest or the walk home; on a hunt, from any kicker but the hunted lineage's.
@@ -1967,11 +2010,13 @@ pub(crate) fn tactic(
             if mem.committed {
                 let s = assess_of(fauna, i, tid).map_or(f64::NEG_INFINITY, |p| p.assess.value);
                 let stalled = now.saturating_sub(mem.progress_tick) as f64 * DT;
-                if let Some(why) = give_up(&tac, &Me::of(fauna, &a), s, stalled) {
+                // VH-MEND: a desperate hound's own wound does not give its chase up.
+                let gt = if desperate { Tactics { give_up_wound: f64::INFINITY, ..tac } } else { tac };
+                if let Some(why) = give_up(&gt, &Me::of(fauna, &a), s, stalled) {
                     let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, why);
                     return Some(clamp(fauna, act));
                 }
-            } else if laid_up {
+            } else if barred {
                 // HOUND-WOUND: a test in hand is broken off (it would end in a commitment).
                 let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, GiveUp::Wound);
                 return Some(clamp(fauna, act));
@@ -2083,7 +2128,7 @@ pub(crate) fn tactic(
     }
 
     // ---- HOUND-WOUND: lying up, no hunt in hand: no new one; to the pack's howl or lie up.
-    if laid_up && mem.target.is_none() {
+    if barred && mem.target.is_none() {
         if newly_laid_up {
             // The point it walks off from once the kicker is out of its senses and memory:
             // where that kicker stood, or (none) where it lies up.
@@ -2158,7 +2203,7 @@ pub(crate) fn tactic(
         if now >= mem.until_tick {
             let cur = assess_of(fauna, i, tid).map_or(f64::NEG_INFINITY, |p| p.assess.value);
             // HOUND-WOUND: lying up, it switches to no new prey (the chase runs on).
-            if let Some(q) = choose(fauna, i, &[tid]).filter(|_| !laid_up).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
+            if let Some(q) = choose(fauna, i, &[tid]).filter(|_| !barred).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
                 let old = tid;
                 fauna.side.hounds.entry(id).or_default().drop_target();
                 bookkeep_end(fauna, i, own, old, crate::ChaseEnd::Switched);
@@ -2324,7 +2369,16 @@ fn start_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
 /// the kicker took it back to the edge of the guard's reach); else home when it can walk there
 /// (its den walk); else off the point it gave up at to `retreat_m`; then rest.
 #[allow(clippy::too_many_arguments)]
-fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, _pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, mem: Hound, den: Site) -> Actions {
+fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, mem: Hound, den: Site) -> Actions {
+    rest_off_by(fauna, i, view, tac, pk, h, geometry, mem, den, false)
+}
+
+/// [`rest_off`], or VH-MEND, `lying` up: clear of a kicker and off one it still senses as
+/// there, then home by its route whatever its reserve ([`crate::pack::home_trip`] unbudgeted:
+/// at the den is where its packmates feed it, [`crate::pack`]'s provisioning) and, at the
+/// den, rest there; with no way home, as [`rest_off`].
+#[allow(clippy::too_many_arguments)]
+fn rest_off_by(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, _pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, mem: Hound, den: Site, lying: bool) -> Actions {
     let a = fauna.animals[i];
     let Some(founder) = a.founder else { return Actions::REST };
     let ring = view.config.wrap_m();
@@ -2342,7 +2396,11 @@ fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac
     if let Some(k) = retreat_from(fauna, i, tac, ring) {
         return off(fauna, [k.x, k.z]).unwrap_or(Actions::REST);
     }
-    if must_walk_home(fauna, i, view) {
+    let trip = if lying { crate::pack::home_trip(fauna, i, view, false) } else { crate::pack::Home::NoWay };
+    if trip == crate::pack::Home::At {
+        return Actions::REST;
+    }
+    if trip == crate::pack::Home::Walk || (!lying && must_walk_home(fauna, i, view)) {
         let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
         if routed {
             return route_go(fauna, view, &a, founder, to, ring, 0.0);
@@ -2423,7 +2481,8 @@ fn retreat_from(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tac: &Tact
 
 /// **HOUND-WOUND, lying up** ([`Tactics::lie_up_wound`]) with no hunt in hand: hungry, to a
 /// regroup howl it heard within `howl_keep_s` (the pack at a kill: it feeds there), else off
-/// the kicker and rest ([`rest_off`]). No hunt cue, scent, packmate or patrol is followed.
+/// the kicker and, VH-MEND, home to its den by its route to lie up there, fed like a pup
+/// ([`rest_off_by`]; with no way home, off the point it gave up at as before). No hunt cue, scent, packmate or patrol is followed.
 #[allow(clippy::too_many_arguments)]
 fn lie_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Actions {
     let a = fauna.animals[i];
@@ -2437,7 +2496,8 @@ fn lie_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: 
         }
     }
     label(fauna, a.id, "rest", Subject::None);
-    rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
+    // VH-MEND: it lies up at its den, where the pack feeds it.
+    rest_off_by(fauna, i, view, tac, pk, h, geometry, mem, den, true)
 }
 
 /// **The test** (§4.2, §4.3): approach openly to `test_m`, watch, a short rush; at its end,
@@ -3010,3 +3070,7 @@ mod tactics_tests;
 #[cfg(test)]
 #[path = "vh_wayhome_indep_tests.rs"]
 mod vh_wayhome_indep_tests;
+
+#[cfg(test)]
+#[path = "vh_mend_tests.rs"]
+mod vh_mend_tests;
