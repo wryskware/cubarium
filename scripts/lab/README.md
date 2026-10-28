@@ -81,7 +81,14 @@ state directly. Other CLI commands remain available through `lab --help`.
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
 
-Ordinary backfill must have a positive `est_h` that finishes by every reserved start on its host.
+Ordinary backfill may start on a reserved host only where it cannot delay a reserved start (EASY
+backfill). For every reservation on the host, either its positive `est_h` finishes by the reserved
+start, or the reserved task would still fit at that start with the backfill still running (threads,
+L3 group room, memory and GPU slots, counting only the running tasks estimated to end by then as
+gone). To keep a reserved task's group free, a backfill may take another L3 group than first fit.
+A reservation with no known start blocks every backfill that does not end by it. Idle-overcommit
+tasks keep the first rule only. (2026-10-28: on eidolon a 12-thread reservation behind an overdue
+batch kept every 3-thread 20 h task off 15 free threads for 10 h.)
 For an estimated running task at or past its finish estimate, labd uses `now + overdue_grace_min`
 minutes as its estimated end, recalculated each scheduling pass. Set `overdue_grace_min`
 under `[lab]` in the host inventory (default **30 minutes**: the usual 0.4–0.5 h test job fits). This sliding window lets short
@@ -89,7 +96,7 @@ backfills use spare capacity while an overdue task still runs. For example, a 30
 grace admits a 0.4-hour backfill but blocks a 2-hour one.
 
 The reserved task keeps priority/FIFO admission when the overdue tasks finish; new backfill
-must still fit before its reserved start. A backfill already admitted in the sliding window
+must still end before its reserved start or leave it room. A backfill already admitted in the sliding window
 may run past a start that later turns real, delaying the reservation until it frees enough
 resources. Estimates are admission hints, not runtime limits.
 

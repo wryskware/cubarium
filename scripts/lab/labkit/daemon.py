@@ -30,7 +30,7 @@ import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    instance_groups, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
@@ -1447,6 +1447,7 @@ class Daemon:
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
         states = {}
         reservations = {}
+        ends = {}  # host -> running_ends, read once per pass for the backfill rule
         exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
         now = self.clock()
         idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
@@ -1543,14 +1544,30 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
                 # A quick task never waits behind a reservation (its own pool is above usable).
-                # Other backfill, including equal priority, must finish by every reserved start;
-                # a small GPU task may pass CPU-only reservations it cannot delay (the GPU lane).
+                # Other backfill, including equal priority, may start on a reserved host only where
+                # it cannot delay any reserved start (EASY backfill): it ends by that start, or the
+                # reserved task still fits then with this one still running. It may take another L3
+                # group for that. A small GPU task may pass CPU-only reservations (the GPU lane).
                 if host.name in reservations and (idle_reason or not task.quick):
                     # An idle-overcommit task may run to its capped timeout, so it must end by then.
                     span_h = task.est_h * (idle_factor if idle_reason else 1.0) if task.est_h else task.est_h
-                    blockers = [other for _, deadline, other in reservations[host.name]
-                                if deadline is None or span_h is None
-                                or span_h <= 0 or now + span_h * 3600 > deadline]
+                    late = [(deadline, other) for _, deadline, other in reservations[host.name]
+                            if deadline is None or span_h is None
+                            or span_h <= 0 or now + span_h * 3600 > deadline]
+                    blockers = [other for _, other in late]
+                    if late and not idle_reason:
+                        # Idle-overcommit tasks borrow unmeasured CPU, so they keep the first rule only.
+                        if host.name not in ends:
+                            ends[host.name] = self.running_ends(host, now)
+                        memory = live_mem if host.kind == "local" else None
+                        for choice in placements(task, host, view, group):
+                            left = [other for deadline, other in late if not self.still_fits_at(
+                                other, deadline, task, choice, host, usage[host.name], ends[host.name], memory)]
+                            if not left:
+                                group, blockers = choice, []
+                                break
+                            if choice == group:
+                                blockers = left
                     if blockers and (idle_reason or not gpu_lane_ok(
                             task, host, group, usage[host.name], blockers,
                             int(self.inv.get("gpu_lane_max_threads", 8)))):
@@ -1654,10 +1671,13 @@ class Daemon:
                     commits.add(slot)
         return cap, commits
 
-    def reservation_start(self, task, host, live_mem, now):
-        """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
+    def running_ends(self, host, now):
+        """([(task, stored group, estimated end or None)] for labd's running tasks on `host`, the Usage
+        of its paused ones). Overdue estimates slide to now + overdue_grace_min; a frozen task's end
+        is unknown (None), as is an unestimated one's. Paused tasks hold memory and GPU slots but no
+        threads, with no known end."""
         running = []
-        paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
+        paused = Usage()
         for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live FROM tasks "
                                 "WHERE state='running' AND host=?", host.name):
             other = self.running_task(row)
@@ -1671,6 +1691,32 @@ class Daemon:
             if end is not None and end <= now:
                 end = now + float(self.inv.get("overdue_grace_min", 30)) * 60
             running.append((other, row["grp"], end))
+        return running, paused
+
+    @staticmethod
+    def still_fits_at(reserved, start, task, group, host, usage, ends, live_mem):
+        """Would `reserved` still fit `host` at its reserved `start` with `task` running at `group`
+        then? Everything charged now stays charged except the running tasks estimated to end by
+        `start` (the same estimates that set it); a local host's live memory gains theirs back and
+        loses the backfill's. An unknown start is never safe."""
+        if start is None:
+            return False
+        running, _ = ends
+        then = usage.copy()
+        memory = live_mem
+        for other, other_group, end in running:
+            if end is not None and end <= start:
+                then.remove(other, other_group)
+                if memory is not None:
+                    memory += other.mem_gb
+        then.add(task, group)
+        if memory is not None:
+            memory -= task.mem_gb
+        return fits(reserved, host, then, memory) is not None
+
+    def reservation_start(self, task, host, live_mem, now):
+        """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
+        running, paused = self.running_ends(host, now)
         for end in sorted({end for _, _, end in running if end is not None}):
             remaining = paused.copy()
             freed_mem = 0
