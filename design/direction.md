@@ -92,6 +92,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Karst round 1 is the right direction; round 2 goes after the tower shapes first (2026-10-28, on
     uneven setbacks, rubbly soft towers, no stripes, broader channels, fewer slimmer towers): "k go on
     to round 2".
+  - Caldera redesign (2026-10-28, after round 1): the crater lake on top is the spring source, and a
+    waterfall out of the caldera feeds a river through the valley around it: "what if the top is a
+    lake and also the spring source, and then theres a waterfall out of the caldera the goes down to
+    a river that runs through the valley area around it". With round 2's look fixes ("you can do
+    option 1 but with my feedback as well").
+- **Water sleep** (2026-10-28): built but untested at scale → ship it on: "if so, just use it anyway".
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
   that changes how a founded world looks is still Wrysk's call.
