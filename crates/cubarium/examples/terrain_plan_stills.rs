@@ -85,6 +85,10 @@ fn draw(
     core.set_torus_haze(false, 0.0, 0.25, 2.0);
     let mut look = free_cam::app_look();
     look.sun = SunPath::March;
+    // The app's water (screen water following the weather by default), as the free camera
+    // applies it (hosted.rs), so map reviews show the water the game draws.
+    cfg.water.apply(&mut look)?;
+    log.push_str(&format!("water look {:?}\n", cfg.water.look));
     let (gpu, renderer) = sink.renderer_parts();
     core.sync_meshes(gpu, renderer, sink.cells())?;
     log.push_str(&format!("device {}\n", gpu.name));
