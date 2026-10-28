@@ -474,6 +474,12 @@ pub struct Window {
     /// those in which it had a chosen reason to stand still
     /// ([`cubarium_voxel_fauna::still_reason`]; at every one, still by choice).
     held: HashMap<u64, (Founder, u64, u64, u64)>,
+    /// HELD-STILL: the founder bodies that bit since their last sample. `State::Cropping` is
+    /// set only on the tick of a bite (a controller period's due tick) and reads `Resting`
+    /// on every other, so a 1 Hz sample whose phase misses a body's due tick never saw it
+    /// crop: capgnawers and littershredders biting at nearly every due tick were counted
+    /// hungry and held still all window.
+    bit: std::collections::HashSet<u64>,
     ticks: u64,
 }
 
@@ -512,6 +518,7 @@ impl Window {
             states: std::array::from_fn(|_| std::collections::BTreeMap::new()),
             resting_hungry: [0; Founder::COUNT],
             held: HashMap::new(),
+            bit: std::collections::HashSet::new(),
             ticks: 0,
         };
         // BW-STUCK: no sample at the open. Right after a load no body has its steer source
@@ -531,6 +538,9 @@ impl Window {
         let fauna = sim.fauna();
         for a in fauna.view().animals {
             let Some(f) = a.founder else { continue };
+            if a.state == State::Cropping {
+                self.bit.insert(a.id);
+            }
             if sample {
                 let freezes = fauna.config().founder(f).vigilance.mode
                     == cubarium_voxel_fauna::VigilMode::Freeze;
@@ -575,15 +585,18 @@ impl Window {
     /// [`hungry_held`] takes (asleep or den-resting, carried, hunkered, perched — a
     /// rain-grounded flyer included — sated, in ambush, roosting, under a threat, a pup,
     /// held by its pack while not starving). A pack hold on a starving body is no excuse
-    /// and still counts.
+    /// and still counts. HELD-STILL: a body that bit on any tick since its last sample
+    /// ([`Window::watch`]) was feeding: neither held nor a hungry rest.
     pub(crate) fn sample(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, reason: Option<&str>) {
         *self.states[f.index()].entry(format!("{:?}", a.state)).or_default() += 1;
-        if a.state == State::Resting && (a.eating || a.emergency) && reason.is_none() {
+        // HELD-STILL: a body that bit since its last sample was feeding, not resting or held.
+        let bit = self.bit.remove(&a.id);
+        if a.state == State::Resting && (a.eating || a.emergency) && reason.is_none() && !bit {
             self.resting_hungry[f.index()] += 1;
         }
         let h = self.held.entry(a.id).or_insert((f, 0, 0, 0));
         h.1 += 1;
-        h.2 += u64::from(hungry_held(a, reason));
+        h.2 += u64::from(hungry_held(a, reason) && !bit);
         h.3 += u64::from(reason.is_some());
     }
 

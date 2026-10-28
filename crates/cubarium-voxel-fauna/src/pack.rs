@@ -1970,7 +1970,15 @@ fn out_of_pit(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, a
     // over the face they stood on, wedged an hour on seed 4): it steps onto a node face first,
     // by its own body's way, whatever its tactic (a target close by included).
     let fb = a.founder_state.feedback;
-    let wedged = fb.attempted_equivalent > 1e-12 && fb.delivered_equivalent / fb.attempted_equivalent < fauna.config.teachers.motor_refused;
+    let refused = fb.attempted_equivalent > 1e-12 && fb.delivered_equivalent / fb.attempted_equivalent < fauna.config.teachers.motor_refused;
+    // HELD-STILL: a way out taken from beside the graph is held until it stands on a node
+    // face. Its first interval is often a turn in place toward the face (behind it), which its
+    // motor delivers in full: read off that interval alone, it was no longer wedged, the
+    // tactic's walk pressed it back into the riser and the way out turned it round again —
+    // a Veilhound starving in an emergency held so, 30 m from its den, for the whole window.
+    let now = fauna.tick;
+    let escaping = fauna.side.pit_escape.get(&a.id).is_some_and(|&until| now < until);
+    let wedged = refused || escaping;
     if !wedged {
         if let Some(o) = fauna.pack(own).and_then(|p| p.target).and_then(|tid| knows_of(fauna, i, tid, ring)) {
             if distance(&a, o.x, o.z, ring) <= t.close_in_m {
@@ -1983,10 +1991,11 @@ fn out_of_pit(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, a
     let graph = fauna.pack_routes(view, founder);
     let beside = wedged && graph.face(a.site).is_none();
     if graph.node_near(a.site, (a.pose.x, a.pose.z), own_r).is_some() && !beside {
+        fauna.side.pit_escape.remove(&a.id);
         return None;
     }
     let reach = (t.pit_search_m / v).ceil().min(f64::from(u32::MAX)) as u32;
-    let face = graph.way_on(
+    let Some(face) = graph.way_on(
         view,
         a.site,
         (a.pose.x, a.pose.z),
@@ -1996,8 +2005,16 @@ fn out_of_pit(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, a
         phys.wade_depth_m(&geometry),
         if beside { 0 } else { own_r },
         reach,
-    )?;
+    ) else {
+        fauna.side.pit_escape.remove(&a.id);
+        return None;
+    };
     let manifest = fauna.config.manifest(founder);
+    if beside {
+        // Renewed at each controller sample it walks the way out, so it lapses only when the
+        // tactic stops walking it (a mechanism span, two periods: not a tunable).
+        fauna.side.pit_escape.insert(a.id, now + 2 * manifest.cadence_ticks().max(1));
+    }
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s
         + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
     let go = route_go(fauna, view, &a, founder, centre(face, v), ring, 0.0);
@@ -2855,6 +2872,10 @@ mod pit2_tests;
 #[cfg(test)]
 #[path = "testpass2_pack_unit_tests.rs"]
 mod testpass2_pack_unit_tests;
+
+#[cfg(test)]
+#[path = "held_still_pit_tests.rs"]
+mod held_still_pit_tests;
 
 #[cfg(test)]
 #[path = "testpass4_pup_unit_tests.rs"]
