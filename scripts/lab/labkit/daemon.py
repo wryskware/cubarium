@@ -1691,8 +1691,8 @@ class Daemon:
                         continue
                 if idle_reason:
                     task.meta["idle_overcommit"] = idle_reason
-                    # The cap is the span admission used (idle_h: est_h, or the bound when est_h
-                    # did not qualify; never below est_h's cap), so the task ends by that span.
+                    # The cap is the span admission used (idle_h: est_h, raised to a longer
+                    # learned bound, never lowered), so the task ends by that span.
                     task.timeout_h = min(task.timeout_h or idle_h * idle_factor, idle_h * idle_factor)
                 # A cargo task kept home because a remote host lacks labd's toolchain says so (lab status).
                 barred = toolchain_note(task, self.hosts()) if host.kind == "local" and task_toolchain(task) else None
@@ -1886,16 +1886,15 @@ class Daemon:
         return bound if bound is not None else task.est_h
 
     def idle_h(self, task, host, job_id, max_h):
-        """Idle-overcommit hours: est_h when there is no bound. With one: the bound, but never
-        below an est_h that qualifies (0 < est_h <= max_h) by itself, so a learned number never
-        shortens the timeout cap this lane sets from est_h."""
+        """Idle-overcommit hours: est_h, raised to the bound when one is earned and longer. This
+        lane caps the task's timeout from these hours, so a bound only ever raises them: a task
+        whose est_h doesn't qualify never enters on a learned number, and one the bound shows
+        longer than max_h stays out (nothing learned shortens a timeout)."""
         bound = self.learned(task, host, job_id).bound_h
-        if bound is None:
-            return task.est_h
         est = task.est_h
-        if isinstance(est, (int, float)) and math.isfinite(est) and 0 < est <= max_h:
-            return max(bound, est)
-        return bound
+        if bound is None or not isinstance(est, (int, float)) or not math.isfinite(est) or est <= 0:
+            return est
+        return max(bound, est)
 
     def preempt_h(self, task, job_id):
         """Preemption's hours: the largest bound over every host the task could run on, when

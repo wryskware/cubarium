@@ -232,10 +232,10 @@ def idle_history(c, hours):
                     *[item[n] for n in names])
 
 
-@pytest.mark.parametrize("est_h, cap", [(0.5, 0.5 * 1.5), (5.0, 0.25 * 1.5)])
+@pytest.mark.parametrize("est_h, cap", [(0.5, 0.5 * 1.5), (0.1, 0.25 * 1.5)])
 def test_idle_overcommit_cap_follows_its_admission_span(idle, est_h, cap):
-    """est_h 0.5 qualifies alone: a 0.25 h bound never shortens its 0.75 h cap. est_h 5 does
-    not: the bound admits it and the cap is the bound's span, the same span backfill checks."""
+    """The lane caps the timeout from its admission hours, so a bound only raises them: a 0.25 h
+    bound never shortens est_h 0.5's 0.75 h cap, and lifts est_h 0.1's to the bound's span."""
     c = idle
     idle_history(c, [0.2] * 5)   # bound 0.25 h for (command, true, 2 threads) on the desktop
     c.pending("gpu", "t", 2, preempt=False, l3=False, gpu="5090", gpu_share=True, vram_gb=1, est_h=est_h,
@@ -243,6 +243,17 @@ def test_idle_overcommit_cap_follows_its_admission_span(idle, est_h, cap):
     c.d.schedule()
     assert c.row("gpu", "t")["state"] == "running"
     assert json.loads(c.row("gpu", "t")["spec"])["timeout_h"] == pytest.approx(cap)
+
+
+def test_idle_overcommit_never_admits_on_a_learned_bound_alone(idle):
+    """est_h 5 doesn't qualify; a short bound must not admit it, or a learned number would set
+    the timeout that ends it."""
+    c = idle
+    idle_history(c, [0.2] * 5)
+    c.pending("gpu", "t", 2, preempt=False, l3=False, gpu="5090", gpu_share=True, vram_gb=1, est_h=5, jp=0,
+              timeout_h=10)
+    c.d.schedule()
+    assert c.row("gpu", "t")["state"] == "pending"
 
 
 def test_idle_overcommit_without_a_bound_keeps_est_h(idle):

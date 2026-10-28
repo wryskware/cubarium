@@ -237,8 +237,9 @@ plan B on 2026-10-28; review finding 5: a few samples' p90 is no safe admission 
   `hours` or a resumed attempt predicts from its remaining minutes; their bound scales a run's
   hours up for longer runs, never down, so a fixed load time stays inside it. Stopped-early runs
   are learned apart and never shorten a bound.
-- `timeout_h` is never learned. The idle-overcommit cap stays the span admission used: est_h's
-  when est_h qualifies on its own (a bound never shortens it), the bound's when only the bound does.
+- `timeout_h` is never learned. Idle overcommit caps a task's timeout from its admission hours, so
+  there a bound only raises est_h, never lowers it: a task whose est_h doesn't qualify never enters
+  on a learned bound, and one whose bound runs past the lane's limit stays out.
   EC2 sizing and placement order still read `est_h` and configured speed.
 
 `lab history --learned [--job ID] [--limit N]` lists, per key and host, closed executions (live,
