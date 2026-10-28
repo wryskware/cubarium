@@ -1,8 +1,8 @@
 extends SceneTree
 ## Headless picker contract for the stacked masses (STACK-PICKER, Wrysk 2026-10-27: "yeah we
 ## should add it"): offered in New World and in Map Editor Generate only on the square world, at
-## its own 32 m height on the square's torus; the terrarium square remains the default at
-## 16 m until SIM-TALL. No terrain is drawn and no world renderer runs:
+## its own 32 m height on the square's torus. The default follows the loaded catalog.
+## No terrain is drawn and no world renderer runs:
 ##   godot --headless --path game --script res://tests/stack_pairing_test.gd
 ## New World needs the Rust extension (the session's `presets` query); without it those checks
 ## print SKIP. Exits 0 only if every check passed.
@@ -94,11 +94,13 @@ func new_world() -> void:
 	picker.setup()
 	var square := index_of(picker.sizes, "id", "w512")
 	check(square >= 0, "New World offers the square world")
-	# The square defaults to Terrarium; the stacked masses are explicitly selectable.
+	# The size selects its catalog default at that terrain's own height.
 	picker._size.choose(square)
 	var t = picker._selected_entry(picker.terrains, picker._terrain)
-	check(t != null and t["name"] == "terrarium" and picker.world_dimensions() == [512, 128, 512],
-		"the square defaults to the terrarium at 16 m")
+	var size = picker.sizes[square]
+	check(t != null and t["name"] == size["default_terrain"]
+		and picker.world_dimensions() == t.get("size", size["size"]),
+		"the square selects its catalog default at its own extent")
 	var stack := index_of(picker.terrains, "name", "terrain-stack")
 	check(stack >= 0, "the square offers the stacked masses")
 	picker._terrain.choose(stack)
@@ -131,10 +133,11 @@ func new_world() -> void:
 		picker._size.choose(i)
 		check(not "terrain-stack" in names(picker.terrains) and "saved_maps" in names(picker.terrains),
 			"%s does not offer the stacked masses" % picker.sizes[i]["id"])
-	# Off the square and back: Terrarium again, with the stacked masses still offered.
+	# Off the square and back: the catalog default, with the stacked masses still offered.
 	picker._size.choose(square)
-	check(picker._selected_entry(picker.terrains, picker._terrain)["name"] == "terrarium"
-		and "terrain-stack" in names(picker.terrains), "back on the square, Terrarium defaults and the stack is offered")
+	t = picker._selected_entry(picker.terrains, picker._terrain)
+	check(t["name"] == size["default_terrain"] and picker.world_dimensions() == t.get("size", size["size"])
+		and "terrain-stack" in names(picker.terrains), "back on the square, the catalog default and stack are offered")
 	picker.queue_free()
 
 
@@ -146,8 +149,12 @@ func map_editor() -> void:
 	editor.setup(backend, ViewDouble.new())
 	editor.set_process(false)
 	check(editor.sizes[editor.size_choice.index]["id"] == "w512", "the Map Editor opens on the square world")
-	check(editor.terrains[editor.preset_choice.index]["name"] == "terrarium"
-		and not editor.size_note.text.contains("256"), "the editor defaults to the terrarium at 16 m")
+	var size = editor.sizes[editor.size_choice.index]
+	var terrain = editor.terrains[editor.preset_choice.index]
+	var dims: Array = terrain.get("size", size["size"])
+	check(terrain["name"] == size["default_terrain"]
+		and editor.size_note.text.contains("%d × %d × %d" % dims)
+		and editor.size_note.text.contains("256") == (dims[1] == 256), "the editor selects its catalog default at its own extent")
 	var stack := index_of(editor.terrains, "name", "terrain-stack")
 	check(stack >= 0, "the editor offers the stacked masses on the square")
 	editor.preset_choice.choose(stack)

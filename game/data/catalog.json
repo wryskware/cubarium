@@ -98,8 +98,7 @@
       "climate": "tropical_jungle",
       "candidates": 2,
       "description": "A square world 64 m each way that wraps round in both directions: 512 \u00d7 256 \u00d7 512 (32 m tall) for the stacked masses, 512 \u00d7 128 \u00d7 512 (16 m) for the terrarium. Free camera only. Founding takes minutes.",
-      "default_terrain": "terrarium",
-      "_default_note": "Flip back to terrain-stack after SIM-TALL fixes tall-world tick cost."
+      "default_terrain": "terrain-stack"
     },
     {
       "id": "custom",
