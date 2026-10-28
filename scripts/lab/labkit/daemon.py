@@ -271,6 +271,41 @@ class Daemon:
     PROBE_CPU_S = 3    # remote probe's busy-CPU sample
     PROC_STAT = "/proc/stat"
     LAB_CGROUPS = "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/lab-*.service/cpu.stat"
+    # Transient scopes (`systemd-run --scope`, named run-*.scope) leave the unit that started them.
+    SCOPES = ("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/run-*.scope",
+              "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/*/run-*.scope")
+    PROC = "/proc"
+
+    def task_scopes(self):
+        """Transient scopes a labd task started: a `systemd-run --scope` inside a task (a memory cap,
+        an IO slice) moves its command out of the `lab-*` unit's cgroup, and its CPU read as outside
+        load; two timing jobs waited 8 h behind one task's own sims (2026-10-27, caldera cap.sh). A
+        scope is the task's when its first process's parent runs in a `lab-*.service` cgroup. The
+        verdict is kept per scope, so the scope stays the task's after that parent exits."""
+        seen = getattr(self, "_task_scope", None)
+        if seen is None:
+            seen = self._task_scope = {}
+        found = set()
+        uid = os.getuid()
+        for scope in (d for pattern in self.SCOPES for d in glob.glob(pattern.format(uid=uid))):
+            found.add(scope)
+            if scope in seen:
+                continue
+            try:
+                with open(os.path.join(scope, "cgroup.procs")) as f:
+                    pid = f.readline().strip()
+                if not pid:
+                    continue
+                with open(os.path.join(self.PROC, pid, "stat")) as f:
+                    ppid = f.read().rsplit(")", 1)[1].split()[1]
+                with open(os.path.join(self.PROC, ppid, "cgroup")) as f:
+                    cgroup = f.read()
+            except (OSError, IndexError):
+                continue
+            seen[scope] = bool(re.search(r"/lab-[^/\s]*\.service(/|$)", cgroup, re.M))
+        for gone in set(seen) - found:
+            del seen[gone]
+        return sorted(s for s in found if seen.get(s))
 
     def local_load(self):
         for host in self.inv.hosts.values():
@@ -294,8 +329,9 @@ class Daemon:
 
     def external_cpu(self):
         """Cores busy outside labd's task units, smoothed: total busy CPU (/proc/stat) minus the CPU
-        the `lab-*` units used (their cgroups' cpu.stat). Loadavg counts runnable threads, so idle-class
-        sims queueing for CPU read as outside load and starved every build (2026-10-10)."""
+        the `lab-*` units and the scopes their tasks started (`task_scopes`) used (their cgroups'
+        cpu.stat). Loadavg counts runnable threads, so idle-class sims queueing for CPU read as
+        outside load and starved every build (2026-10-10)."""
         try:
             with open(self.PROC_STAT) as f:
                 fields = [int(x) for x in f.readline().split()[1:]]
@@ -308,6 +344,15 @@ class Daemon:
                             units[path] = int(line.split()[1])
         except (OSError, ValueError, IndexError):
             return None
+        for scope in self.task_scopes():
+            path = os.path.join(scope, "cpu.stat")
+            try:  # a scope can end between the listing and the read
+                with open(path) as f:
+                    for line in f:
+                        if line.startswith("usage_usec"):
+                            units[path] = int(line.split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
         now = time.monotonic()
         prev = getattr(self, "_cpu_sample", None)
         self._cpu_sample = (now, busy, units)
