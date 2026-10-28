@@ -1,7 +1,7 @@
 //! Fuel is mineral-free food energy: it pays running costs before tissue, while
 //! the bite's mineral still bounds every unit added to body and reserve.
 
-use super::predation_fixture::{assert_closes, clock_off, introduce};
+use super::predation_fixture::{animal, assert_closes, clock_off, introduce};
 use super::{assimilate, drain_riders, grow, kill, maintenance, respire, Respiration};
 use crate::{
     Actions, Attachment, Command, Departure, Fauna, FaunaConfig, Food, Founder, MobilityMode, Pose,
@@ -441,94 +441,6 @@ fn every_running_cost_spends_fuel_without_charging_the_brood() {
 }
 
 #[test]
-fn a_parasite_takes_fuel_as_fuel_and_respires_only_its_cap_overflow() {
-    for room_share in [0.5, 2.0] {
-        let world = clock_off(47);
-        let mut c = config(Founder::Browser, 0.5);
-        c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
-        c.parasite_host_bear_per_day = c.life.ecological_day_s * 0.2;
-        let mut fauna = Fauna::new(c);
-        let host = introduce(
-            &mut fauna,
-            &world,
-            Founder::Browser,
-            StartingStores {
-                body: 1.0,
-                reserve: 0.25,
-            },
-        );
-        introduce(
-            &mut fauna,
-            &world,
-            Founder::Lanternjaw,
-            StartingStores {
-                body: 0.25,
-                reserve: 0.25,
-            },
-        );
-        fauna.body_mut(fauna.animals()[1].id).attached = Some(Attachment { host });
-        let bite = fauna.animals()[0].body * 0.1;
-        feed(
-            &mut fauna,
-            0,
-            Taken {
-                organic: bite,
-                mineral: 0.0,
-                energy: bite * 7.0,
-            },
-            0.8,
-        );
-        let (h0, r0) = (fauna.animals()[0], fauna.animals()[1]);
-        let c = *fauna.config;
-        let want = crate::rider_take_per_s(&c, r0.body)
-            .min(c.parasite_host_bear_per_day / c.life.ecological_day_s * h0.body)
-            * crate::DT;
-        assert!(
-            want > 0.0 && h0.fuel > want,
-            "the host's fuel pays the whole drain"
-        );
-        let cap = room_share * want;
-        fauna.config_mut().founders[Founder::Lanternjaw.index()]
-            .core
-            .fuel_cap = cap / r0.body;
-        let (digestion, heat, drain) = (
-            fauna.ledger.respired_digestion_out,
-            fauna.ledger.heat_out,
-            fauna.ledger.parasite_taken_organic,
-        );
-
-        fauna.in_stage(|c, b| drain_riders(c, b, 1));
-
-        let (h1, r1) = (fauna.animals()[0], fauna.animals()[1]);
-        let stored = want.min(cap);
-        let density = h0.fuel_energy / h0.fuel;
-        close(h0.fuel - h1.fuel, want);
-        close(r1.fuel - r0.fuel, stored);
-        close(h0.fuel_energy - h1.fuel_energy, want * density);
-        close(r1.fuel_energy - r0.fuel_energy, stored * density);
-        assert!(r1.fuel <= cap + 1e-12 * cap);
-        assert_eq!(h1.reserve, h0.reserve);
-        assert_eq!(
-            r1.reserve, r0.reserve,
-            "mineral-free drain cannot build reserve"
-        );
-        assert_eq!(h1.body, h0.body);
-        assert_eq!(r1.body, r0.body);
-        assert_eq!(h1.mineral, h0.mineral);
-        assert_eq!(r1.mineral, r0.mineral);
-        assert_eq!(h1.energy, h0.energy);
-        assert_eq!(r1.energy, r0.energy);
-        close(fauna.ledger.parasite_taken_organic - drain, want);
-        close(
-            fauna.ledger.respired_digestion_out - digestion,
-            want - stored,
-        );
-        close(fauna.ledger.heat_out - heat, (want - stored) * density);
-        assert_closes(&fauna, "a parasite's fuel transfer and overflow");
-    }
-}
-
-#[test]
 fn mixed_fuel_and_reserve_spending_charges_only_the_reserve_share_to_brood() {
     let world = clock_off(48);
     let mut c = config(Founder::Browser, 0.5);
@@ -729,33 +641,113 @@ fn lowering_the_configured_fuel_cap_respires_the_surplus_without_losing_matter()
     assert_closes(&fauna, "a reduced fuel cap");
 }
 
-/// **RESERVE-DUST: a rider fed from a host's fuel builds no reserve, not even rounding's.**
-/// A host holding far more fuel than the take pays it all from fuel; the rider's reserve,
-/// spent to zero, stays exactly zero tick after tick (it used to take the difference of two
-/// rounded fuel totals, a hair off zero the same way each tick), and its energy is moved
-/// only with the fuel. The books close.
-#[test]
-fn a_rider_on_a_fuel_rich_host_keeps_a_zero_reserve_at_zero() {
-    let world = clock_off(53);
-    let mut c = config(Founder::Browser, 64.0);
+/// A Lanternjaw rider (body 0.25 of its `body_max`, reserve 0.25 of its cap) on a Browser host
+/// (body 1 of its `body_max`), and the rule's rates set by hand: the rider takes 0.2 of its
+/// own body a second, the host bears 0.2 of its own, so the take is the rider's and the host
+/// bears it. The host's reserve is `host_reserve(want)`, organic units, for the rider's
+/// one-tick take `want`. Returns the layer, the host's id, the rider's and `want`.
+fn rider_on_host(seed: u64, host_reserve: impl Fn(f64) -> f64) -> (Fauna, u64, u64, f64) {
+    let world = clock_off(seed);
+    let mut c = config(Founder::Browser, 0.5);
     c.parasite_take_body_per_day = c.life.ecological_day_s * 0.2;
     c.parasite_host_bear_per_day = c.life.ecological_day_s * 0.2;
+    let host_core = c.founders[Founder::Browser.index()].core;
     let mut fauna = Fauna::new(c);
-    let host = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 1.0, reserve: 0.25 });
-    introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores { body: 0.1, reserve: 0.0 });
-    fauna.body_mut(fauna.animals()[1].id).attached = Some(Attachment { host });
-    feed(&mut fauna, 0, Taken { organic: 49.0, mineral: 0.0, energy: 49.0 * 7.0 }, 0.8);
-    let r0 = fauna.animals()[1];
-    assert_eq!(r0.reserve, 0.0);
-    let take = crate::rider_take_per_s(&fauna.config, r0.body) * crate::DT;
-    assert!(fauna.animals()[0].fuel > 1e3 * take, "the host's fuel {} dwarfs the take {take}", fauna.animals()[0].fuel);
-    for tick in 0..300 {
+    let rider = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores { body: 0.25, reserve: 0.25 });
+    // By hand: 0.2 × the rider's body per second, for one tick.
+    let want = 0.2 * animal(&fauna, rider).body * crate::DT;
+    let reserve_fraction = host_reserve(want) / (host_core.reserve_cap * host_core.body_max);
+    let host = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 1.0, reserve: reserve_fraction });
+    fauna.body_mut(rider).attached = Some(Attachment { host });
+    let (h, r) = (animal(&fauna, host), animal(&fauna, rider));
+    assert!(0.2 * h.body > 0.2 * r.body, "the host bears the rider");
+    close(h.reserve, host_reserve(want));
+    (fauna, host, rider, want)
+}
+
+/// `got` against `want` where both are differences of stocks of size `scale`: rounding at
+/// the stock's own scale.
+fn near(got: f64, want: f64, scale: f64) {
+    assert!((got - want).abs() <= 1e-12 * scale.abs().max(want.abs()), "{got} against {want}");
+}
+
+/// **LJ-RIDER: a rider on a fuel-rich host takes tissue, not fuel.** The documented rule
+/// (`parasite_take_body_per_day`): the rider's own body per world day, out of the host's
+/// reserve first, all three currencies at the host's tissue density, into the rider's
+/// reserve. The host's fuel is not part of the take, so it stays as it was; the rider's fuel
+/// too; nothing is respired; the books close. Over many ticks the reserve gains the rate
+/// times the time.
+#[test]
+fn a_rider_on_a_fuel_rich_host_takes_its_body_rate_from_the_host_reserve() {
+    let (mut fauna, host, rider, want) = rider_on_host(47, |want| 1000.0 * want);
+    let hi = fauna.animals().iter().position(|a| a.id == host).unwrap();
+    // Mineral-free food up to the host's fuel cap (0.5 of its body).
+    let bite = 0.5 * animal(&fauna, host).body;
+    feed(&mut fauna, hi, Taken { organic: bite, mineral: 0.0, energy: 7.0 * bite }, 0.8);
+    let (h0, r0) = (animal(&fauna, host), animal(&fauna, rider));
+    assert!(h0.fuel > 10.0 * want && h0.fuel_energy > 0.0, "the host holds far more fuel ({}) than the take ({want})", h0.fuel);
+    let (digestion, heat, drain) =
+        (fauna.ledger.respired_digestion_out, fauna.ledger.heat_out, fauna.ledger.parasite_taken_organic);
+
+    fauna.in_stage(|c, b| drain_riders(c, b, 1));
+
+    let (h1, r1) = (animal(&fauna, host), animal(&fauna, rider));
+    let tissue = h0.body + h0.reserve;
+    assert_eq!((h1.fuel, h1.fuel_energy), (h0.fuel, h0.fuel_energy), "the host's fuel is not taken");
+    assert_eq!((r1.fuel, r1.fuel_energy), (r0.fuel, r0.fuel_energy), "the rider's fuel is not filled");
+    assert_eq!(h1.body, h0.body, "a reserve that pays it all spares the structure");
+    near(h0.reserve - h1.reserve, want, h0.reserve);
+    near(r1.reserve - r0.reserve, want, r0.reserve);
+    near(h0.mineral - h1.mineral, h0.mineral * want / tissue, h0.mineral);
+    near(r1.mineral - r0.mineral, h0.mineral * want / tissue, r0.mineral);
+    near(h0.energy - h1.energy, h0.energy * want / tissue, h0.energy);
+    near(r1.energy - r0.energy, h0.energy * want / tissue, r0.energy);
+    near(fauna.ledger.parasite_taken_organic - drain, want, drain);
+    assert_eq!(fauna.ledger.respired_digestion_out, digestion, "nothing of the take is respired");
+    assert_eq!(fauna.ledger.heat_out, heat);
+    assert_closes(&fauna, "a rider's take from a fuel-rich host");
+
+    // The rate holds tick after tick (the rider's body is unchanged by the drain alone).
+    let ticks = 600;
+    for _ in 1..ticks {
         fauna.in_stage(|c, b| drain_riders(c, b, 1));
-        let r = fauna.animals()[1];
-        assert_eq!(r.reserve, 0.0, "tick {tick}: a fuel-only drain builds no reserve");
-        assert_eq!((r.energy, r.mineral), (r0.energy, r0.mineral), "tick {tick}");
     }
-    assert_closes(&fauna, "a rider's fuel-only drain");
+    let (h2, r2) = (animal(&fauna, host), animal(&fauna, rider));
+    assert_eq!(r2.body, r0.body);
+    assert_eq!((h2.fuel, h2.fuel_energy), (h0.fuel, h0.fuel_energy));
+    let gained = r2.reserve - r0.reserve;
+    assert!((gained - want * ticks as f64).abs() <= 1e-9 * gained, "{gained} against {}", want * ticks as f64);
+    near(h0.reserve - h2.reserve, gained, h0.reserve);
+    assert_closes(&fauna, "a rider's take over many ticks");
+}
+
+/// **LJ-RIDER: a rider on a host with no fuel takes as it always did**: the host's reserve
+/// first, all of it, then its structure for the rest, the mineral and energy pro rata over
+/// the host's reserve and structure; the structure's share is the host's structural loss;
+/// all of it lands in the rider's reserve, mineral and energy; the books close.
+#[test]
+fn a_rider_on_a_fuel_less_host_takes_reserve_then_structure() {
+    let (mut fauna, host, rider, want) = rider_on_host(53, |want| 0.4 * want);
+    let (h0, r0) = (animal(&fauna, host), animal(&fauna, rider));
+    assert_eq!(h0.fuel, 0.0, "the host holds no fuel");
+    let loss0 = h0.founder_state.feedback.structural_loss;
+    let drain = fauna.ledger.parasite_taken_organic;
+
+    fauna.in_stage(|c, b| drain_riders(c, b, 1));
+
+    let (h1, r1) = (animal(&fauna, host), animal(&fauna, rider));
+    let tissue = h0.body + h0.reserve;
+    assert_eq!(h1.reserve, 0.0, "the reserve goes first, all of it");
+    near(h0.body - h1.body, 0.6 * want, h0.body);
+    near(h1.founder_state.feedback.structural_loss - loss0, 0.6 * want, loss0);
+    near(r1.reserve - r0.reserve, want, r0.reserve);
+    near(r1.mineral - r0.mineral, h0.mineral * want / tissue, r0.mineral);
+    near(h0.mineral - h1.mineral, h0.mineral * want / tissue, h0.mineral);
+    near(r1.energy - r0.energy, h0.energy * want / tissue, r0.energy);
+    near(h0.energy - h1.energy, h0.energy * want / tissue, h0.energy);
+    assert_eq!(r1.fuel, r0.fuel);
+    near(fauna.ledger.parasite_taken_organic - drain, want, drain);
+    assert_closes(&fauna, "a rider's take from a fuel-less host");
 }
 
 /// **RESERVE-DUST: a split ration that rounds past the reserve takes no more than it holds.**
