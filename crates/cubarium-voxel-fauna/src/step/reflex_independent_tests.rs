@@ -175,8 +175,7 @@ fn independent_reflex_roam_target_ties_and_bank_fallback() {
             .unwrap();
         }
         let expected = old.lane(|f| wide_roam(f, 0, &view, &fv, &sky, Actions::default()));
-        let got = fauna
-            .lane(|f| roam_reflex(f, 0, &view, &fv, &sky, Actions::default()));
+        let got = fauna.lane(|f| roam_reflex(f, 0, &view, &fv, &sky, Actions::default()));
         assert_eq!(got, expected, "case={case}");
         match case {
             0 | 2 | 5 => assert_eq!(got.unwrap().1, Some(FaunaCore::walk_key_face(first))),
@@ -409,4 +408,388 @@ fn wide_roam<L: crate::own::Rules + ?Sized>(
     near.sort_by(|p, q| p.0.total_cmp(&q.0));
     let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
     walk_to_face(fauna, i, view, fv, &near, reach, 0.0)
+}
+
+// These tests exercise decisions, including the no-target result, through the local
+// query paths. The reference above is the pre-optimization wide scan from b0372eda.
+mod local_queries {
+    use super::*;
+    use cubarium_voxel_flora::{FloraView, Ground};
+
+    fn night() -> Sky {
+        Sky {
+            downpour: false,
+            rain_m_per_s: 0.0,
+            clock_on: false,
+            daylight: 0.0,
+        }
+    }
+
+    fn roamer(world: &World, x: i64, z: u32, ashore: bool, large: bool) -> Fauna {
+        let mut config = (*snail(world, x, z).config).clone();
+        let phys = &mut config.founders[Founder::RippleSnail.index()];
+        phys.amphibious.as_mut().unwrap().roam_search_m = 3.0 * V;
+        phys.adult_length_m = if large { 3.0 * V } else { V / 2.0 };
+        phys.adult_width_m = if large { 2.0 * V } else { V / 2.0 };
+        phys.adult_height_m = V / 2.0;
+        let body_max = phys.core.body_max;
+        let mut fauna = Fauna::new(config);
+        assert!(fauna.apply(
+            world,
+            crate::Command::IntroduceFounder {
+                x,
+                z,
+                founder: Founder::RippleSnail,
+                stores: crate::StartingStores::FULL,
+                heading_rad: 0.0,
+            }
+        ));
+        let id = fauna.animals()[0].id;
+        let mut a = fauna.body_mut(id);
+        a.body = body_max;
+        a.mobility.ashore = ashore;
+        a.mobility.thirsty = false;
+        a.mobility.retract_ticks = 0;
+        a.mobility.mode = crate::MobilityMode::Ground;
+        a.state = State::Resting;
+        a.eating = false;
+        drop(a);
+        if large {
+            let b = fauna.config.founder(Founder::RippleSnail).body_at(body_max);
+            assert!(
+                b.width_m > V && b.length_m > V,
+                "fixture spans multiple cells"
+            );
+        }
+        fauna
+    }
+
+    fn film(sites: &[Site]) -> Vec<Ground> {
+        let mut ground: Vec<_> = sites
+            .iter()
+            .map(|&site| {
+                let mut g = Ground::new(site, 0.0);
+                g.film = 1.0;
+                g
+            })
+            .collect();
+        ground.sort_by_key(|g| g.site);
+        ground
+    }
+
+    fn face(x: u32, z: u32) -> Site {
+        Site { x, y: 2, z }
+    }
+
+    fn answer(fauna: &mut Fauna, world: &World, fv: &FloraView<'_>, expected: Option<Site>) {
+        let view = world.view();
+        let bytes = crate::snapshot::encode(fauna);
+        let mut old = crate::snapshot::decode(&bytes).unwrap();
+        let want = old.lane(|f| wide_roam(f, 0, &view, fv, &night(), Actions::default()));
+        assert_eq!(
+            want.map(|p| p.1),
+            expected.map(|s| Some(FaunaCore::walk_key_face(s))),
+            "the fixture must exercise its stated target"
+        );
+        let got = fauna.lane(|f| roam_reflex(f, 0, &view, fv, &night(), Actions::default()));
+        assert_eq!(
+            got, want,
+            "local decision must equal the wide scan, actions and face"
+        );
+    }
+
+    #[test]
+    fn local_roam_radius_seams_and_film_ties() {
+        let world = flat(Topology::Torus);
+        let flora = plants();
+        // Positive radius edges catch exclusive local bounds; negative seam edges
+        // catch clipped row/column windows. The only out-of-range film is stronger.
+        for (x, z, target, beyond) in [
+            (12, 12, face(15, 12), face(16, 12)),
+            (12, 12, face(12, 15), face(12, 16)),
+            (0, 12, face(22, 12), face(21, 12)),
+            (12, 0, face(12, 22), face(12, 21)),
+        ] {
+            for large in [false, true] {
+                let mut fauna = roamer(&world, x, z, true, large);
+                let mut ground = film(&[beyond, target]);
+                ground.iter_mut().find(|g| g.site == beyond).unwrap().film = 100.0;
+                let fv = FloraView {
+                    ground: &ground,
+                    ..flora.view()
+                };
+                answer(&mut fauna, &world, &fv, Some(target));
+                let beyond_only = film(&[beyond]);
+                let fv = FloraView {
+                    ground: &beyond_only,
+                    ..flora.view()
+                };
+                answer(&mut fauna, &world, &fv, None);
+            }
+        }
+        // Four equal film/distance scores: z scan order, then negative x wins.
+        let ground = film(&[face(12, 15), face(15, 12), face(9, 12), face(12, 9)]);
+        let fv = FloraView {
+            ground: &ground,
+            ..flora.view()
+        };
+        let mut fauna = roamer(&world, 12, 12, true, false);
+        answer(&mut fauna, &world, &fv, Some(face(12, 9)));
+        let ground = film(&[face(15, 12), face(9, 12)]);
+        let fv = FloraView {
+            ground: &ground,
+            ..flora.view()
+        };
+        answer(&mut fauna, &world, &fv, Some(face(9, 12)));
+    }
+
+    #[test]
+    fn local_roam_empty_land_and_submerged_film() {
+        let mut world = flat(Topology::Torus);
+        let flora = plants();
+        let mut fauna = roamer(&world, 12, 12, true, false);
+        answer(&mut fauna, &world, &flora.view(), None);
+        let target = face(14, 12);
+        let ground = film(&[target]);
+        world.apply(Edit::AddWater {
+            x: 14,
+            y: 3,
+            z: 12,
+            volume_m3: world.config().voxel_volume(),
+        });
+        let fv = FloraView {
+            ground: &ground,
+            ..flora.view()
+        };
+        assert!(fv.edible_film_at(target) > 0.0);
+        assert!(body::water_within(&world.view(), 14, 2, 12, 0.0));
+        answer(&mut fauna, &world, &fv, None);
+    }
+
+    #[test]
+    fn local_roam_swimmer_bank_ranking_and_ties() {
+        let mut world = flat(Topology::Torus);
+        let flora = plants();
+        // Every face except three banks is submerged. The far northern bank is
+        // encountered first; equal west/east banks are nearer, with west first.
+        let banks = [face(12, 9), face(11, 12), face(13, 12)];
+        let volume = world.config().voxel_volume();
+        for z in 0..25 {
+            for x in 0..25 {
+                if !banks.contains(&face(x, z)) {
+                    world.apply(Edit::AddWater {
+                        x: i64::from(x),
+                        y: 3,
+                        z,
+                        volume_m3: volume,
+                    });
+                }
+            }
+        }
+        let mut fauna = roamer(&world, 12, 12, false, false);
+        answer(&mut fauna, &world, &flora.view(), Some(face(11, 12)));
+        // A shunned first tie must allow the other equal bank.
+        let id = fauna.animals()[0].id;
+        crate::own::Own::run_id(&mut fauna, id, |o| {
+            o.shun_target(id, FaunaCore::walk_key_face(face(11, 12)), 10);
+        })
+        .unwrap();
+        // The reference receives the same transient record (not serialized).
+        let mut old = roamer(&world, 12, 12, false, false);
+        crate::own::Own::run_id(&mut old, id, |o| {
+            o.shun_target(id, FaunaCore::walk_key_face(face(11, 12)), 10);
+        })
+        .unwrap();
+        let expected = old.lane(|f| {
+            wide_roam(
+                f,
+                0,
+                &world.view(),
+                &flora.view(),
+                &night(),
+                Actions::default(),
+            )
+        });
+        let got = fauna.lane(|f| {
+            roam_reflex(
+                f,
+                0,
+                &world.view(),
+                &flora.view(),
+                &night(),
+                Actions::default(),
+            )
+        });
+        assert_eq!(got, expected);
+        assert_eq!(got.unwrap().1, Some(FaunaCore::walk_key_face(face(13, 12))));
+        for s in banks {
+            world.apply(Edit::AddWater {
+                x: i64::from(s.x),
+                y: 3,
+                z: s.z,
+                volume_m3: volume,
+            });
+        }
+        let mut fauna = roamer(&world, 12, 12, false, false);
+        answer(&mut fauna, &world, &flora.view(), None);
+    }
+
+    #[test]
+    fn local_roam_film_changes_between_decisions_and_stages() {
+        let world = flat(Topology::Torus);
+        let flora = plants();
+        let mut fauna = roamer(&world, 12, 12, true, false);
+        let tick = fauna.tick();
+        let mut ground = film(&[face(14, 12), face(12, 10)]);
+        // Every answer is at the same tick. New stages alternate empty and stocked,
+        // reversing the winner; no previous empty answer or query may be cached.
+        for stocks in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0, 1.0]] {
+            for g in &mut ground {
+                g.film = if g.site == face(14, 12) {
+                    stocks[0]
+                } else {
+                    stocks[1]
+                };
+            }
+            let expected = if stocks[1] > 0.0 {
+                Some(face(12, 10))
+            } else if stocks[0] > 0.0 {
+                Some(face(14, 12))
+            } else {
+                None
+            };
+            let fv = FloraView {
+                ground: &ground,
+                ..flora.view()
+            };
+            let rows = fauna.animals().to_vec();
+            fauna.lane(|f| warm(f, &rows, &world.view(), &fv, &[0]));
+            answer(&mut fauna, &world, &fv, expected);
+            assert_eq!(
+                fauna.tick(),
+                tick,
+                "film changes between decisions within one tick"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn local_roam_batch_matches_wide_for_one_and_four_threads() {
+        let world = flat(Topology::Torus);
+        let flora = plants();
+        let mut fauna = roamer(&world, 0, 0, true, false);
+        // Different local windows and some no-target answers, over multiple batches.
+        for z in [0, 5, 10, 15] {
+            for x in [0, 5, 10, 15] {
+                if (x, z) != (0, 0) {
+                    assert!(fauna.apply(
+                        &world,
+                        crate::Command::IntroduceFounder {
+                            x,
+                            z,
+                            founder: Founder::RippleSnail,
+                            stores: crate::StartingStores::FULL,
+                            heading_rad: 0.0,
+                        }
+                    ));
+                }
+            }
+        }
+        let ids: Vec<_> = fauna.animals().iter().map(|a| a.id).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let mut a = fauna.body_mut(id);
+            a.mobility.ashore = i % 3 != 0;
+            a.mobility.thirsty = false;
+            a.mobility.retract_ticks = 0;
+            a.mobility.mode = crate::MobilityMode::Ground;
+            a.state = State::Resting;
+            a.eating = false;
+        }
+        bevy_tasks::ComputeTaskPool::get_or_init(|| {
+            bevy_tasks::TaskPoolBuilder::new().num_threads(4).build()
+        });
+        assert_eq!(bevy_tasks::ComputeTaskPool::get().thread_num(), 4);
+        let initial = crate::snapshot::encode(&fauna);
+        for ground in [
+            film(&[
+                face(24, 0),
+                face(0, 24),
+                face(6, 5),
+                face(9, 10),
+                face(16, 15),
+            ]),
+            film(&[face(1, 0), face(5, 6), face(10, 9)]),
+        ] {
+            let fv = FloraView {
+                ground: &ground,
+                ..flora.view()
+            };
+            let mut old = crate::snapshot::decode(&initial).unwrap();
+            let expected: Vec<_> = (0..ids.len())
+                .map(|i| {
+                    old.lane(|f| wide_roam(f, i, &world.view(), &fv, &night(), Actions::default()))
+                })
+                .collect();
+            assert!(expected.iter().any(Option::is_some));
+            assert!(expected.iter().any(Option::is_none));
+            for threads in [1, 4] {
+                let mut got = crate::snapshot::decode(&initial).unwrap();
+                let answers = got.with_bodies(|core, bodies| {
+                    let due: Vec<_> = (0..ids.len()).collect();
+                    warm(core, bodies.roster(), &world.view(), &fv, &due);
+                    // Use the decision stage's real component pass and Own loan.
+                    let decisions =
+                        bodies.each_lent(core, threads, &ids, |fz, id, me, sides, out| {
+                            let i = ids.binary_search(&id).unwrap();
+                            let mut own = crate::own::Own::over(*fz, i, me, sides);
+                            let answer = roam_reflex(
+                                &mut own,
+                                i,
+                                &world.view(),
+                                &fv,
+                                &night(),
+                                Actions::default(),
+                            );
+                            out.push((answer, own.into_writes()));
+                        });
+                    let mut answers = Vec::new();
+                    let mut writes = Vec::new();
+                    let mut retry = Vec::new();
+                    for (id, (answer, w)) in decisions {
+                        match w {
+                            Ok(w) => {
+                                answers.push((id, answer));
+                                writes.push(w);
+                            }
+                            Err(_) => retry.push(id),
+                        }
+                    }
+                    bodies.lane(core, |cx| {
+                        crate::own::apply_all(cx, writes);
+                        for id in retry {
+                            let i = ids.binary_search(&id).unwrap();
+                            let answer = crate::own::Own::run(cx, i, |own| {
+                                roam_reflex(
+                                    own,
+                                    i,
+                                    &world.view(),
+                                    &fv,
+                                    &night(),
+                                    Actions::default(),
+                                )
+                            });
+                            answers.push((id, answer));
+                        }
+                    });
+                    answers.sort_by_key(|a| a.0);
+                    answers.into_iter().map(|a| a.1).collect::<Vec<_>>()
+                });
+                assert_eq!(
+                    answers, expected,
+                    "threads={threads}: every body's actions and face"
+                );
+            }
+        }
+    }
 }
