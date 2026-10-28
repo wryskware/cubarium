@@ -203,13 +203,16 @@ fn held_still_no_way_found_does_not_renew() {
     e.begin();
     e.stand(e.beside, 1.0);
     e.fauna.tick += e.period;
-    let empty = World::empty(e.world.config().clone());
-    assert!(
-        e.fauna
-            .lane(|cx| out_of_pit(cx, e.index, &empty.view(), WALK))
-            .is_none(),
-        "fixture: empty world has no way onto a graph"
-    );
+    // Off any supported face (mid-air over the floor), with a one-column search, the hold
+    // body finds no way onto the graph.
+    let set_reach = |e: &mut Edge, m: f64| {
+        std::sync::Arc::make_mut(&mut e.fauna.config).founders[F.index()].pack.as_mut().unwrap().pit_search_m = m;
+    };
+    set_reach(&mut e, 0.01);
+    e.stand(Site { x: 20, y: 10, z: 8 }, 1.0);
+    assert!(e.ask(WALK).is_none(), "fixture: no way onto the graph from here");
+    set_reach(&mut e, 3.0);
+    e.stand(e.beside, 1.0);
     e.fauna.tick += e.period;
     assert!(
         e.ask(WALK).is_none(),

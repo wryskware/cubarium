@@ -10,7 +10,13 @@ fn fixture(count: usize) -> (Sim, StageConfig, u64) {
     counts[Founder::Blind.index()] = count;
     let (world, flora, fauna, _) = seeded(32, Some(counts), 0.0);
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
-    sim.step();
+    // Controllers run on each body's own phase: step until every body has been read once.
+    for _ in 0..4 * u64::from(TICK_HZ) {
+        sim.step();
+        if founder_bodies(sim.fauna()).iter().all(|&(b, _)| sim.fauna().steer_of(b).is_some()) {
+            break;
+        }
+    }
     let bodies = founder_bodies(sim.fauna());
     assert_eq!(bodies.len(), count);
     let id = bodies[0].0;
