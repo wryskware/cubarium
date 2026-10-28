@@ -499,15 +499,20 @@ class Daemon:
     def unpin_job(self, job_id, hosts=None):
         """`lab unpin JOB [--to HOST ...]`: widen a queued job's host pin to its needs (or to `hosts`).
         Pending tasks only; running ones keep their host, and a job with nothing pending is refused.
-        A job that opted in to EC2 keeps that opt-in. Its needs are worked out again first."""
+        EC2 is never granted or revoked here: each task (and the job, for tasks it plans later) keeps
+        exactly the EC2 opt-in it had, whatever `hosts` says. Its needs are worked out again first."""
         from .kinds.command import refresh_local_inputs
         row = self.store.one("SELECT state, kind, spec FROM jobs WHERE id=?", job_id)
         if row is None or row["state"] in TERMINAL:
             raise ValueError(f"no active job {job_id}")
         spec = json.loads(row["spec"])
-        hosts = list(hosts) if hosts else None
-        if hosts is None and "ec2" in (spec.get("hosts") or []):
-            hosts = [*self.inv.hosts, "ec2"]
+        hosts = [h for h in hosts if h != "ec2"] if hosts else None
+
+        def widened(had):
+            """`hosts` (None: any owned host) plus EC2 only where `had` already named it."""
+            if "ec2" not in (had or []):
+                return hosts
+            return [*(hosts if hosts is not None else self.inv.hosts), "ec2"]
         pending = self.store.q("SELECT name, spec, reason FROM tasks WHERE job=? AND state='pending'", job_id)
         running = [r["name"] for r in self.store.q("SELECT name FROM tasks WHERE job=? AND state='running'", job_id)]
         if not pending:
@@ -519,21 +524,22 @@ class Daemon:
                 raise ValueError(f"{job_id}/{item['name']} already launching; try again after it starts")
             task = Task.from_dict(json.loads(item["spec"]))
             was = task.hosts
-            task.hosts = hosts
+            task.hosts = widened(was)
             if row["kind"] == "command":
                 refresh_local_inputs(task, self.ctx.repo)
             if not self.placeable(task):
-                raise ValueError(f"{job_id}/{task.name} could never be placed on {hosts or 'its needs'}"
+                raise ValueError(f"{job_id}/{task.name} could never be placed on {task.hosts or 'its needs'}"
                                  + (f" (needs {needs_label(task)})" if needs_label(task) else ""))
             updates.append((task, was))
-        if hosts is None:
+        job_hosts = widened(spec.get("hosts"))
+        if job_hosts is None:
             spec.pop("hosts", None)
         else:
-            spec["hosts"] = hosts
+            spec["hosts"] = job_hosts
         self.store.update("jobs", dict(id=job_id), spec=json.dumps(spec))
         for task, _ in updates:
             self.store.update("tasks", dict(job=job_id, name=task.name), spec=json.dumps(task.to_dict()), reason=None)
-        self.events.emit("unpinned", job=job_id, hosts=hosts, tasks=[t.name for t, _ in updates],
+        self.events.emit("unpinned", job=job_id, hosts=job_hosts, tasks=[t.name for t, _ in updates],
                          was=sorted({str(w) for _, w in updates}), running=running,
                          needs={t.name: needs_label(t) for t, _ in updates if needs_label(t)})
 
