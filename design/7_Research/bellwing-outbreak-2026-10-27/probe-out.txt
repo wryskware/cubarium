@@ -1,0 +1,126 @@
+== s1-m000483: bellwing adults 190; leafy vines 8579, crowned vaulttree hosts 116
+  crowned vaulttrees with larvae: 33 (bare 0); edible/capacity p10 0.80 median 0.85; reserve/cap median 0.50
+  crowned vaulttrees without larvae: 83 (bare 0); edible/capacity p10 0.10 median 0.85; reserve/cap median 0.59
+  crowned vaulttrees light p10/50/90 0.31/0.72/0.97 moisture median 0.58 monod p10/50/90 0.290/0.507/0.647 net/s at daylight 1 p10/50/90 -3.21e-5/2.19e-3/5.52e-3
+  flora foliage_taken vaulttree (cumulative) 156.14; larvae ate vaulttree 35.08 vine 114.79; died starved 80 background 3042 host 13; emerged 220
+  vine: hosts 241 larvae 542 (per host median 1.5 p90 4.8 max 15.6; top1 3% top5 12% top10 22%)
+    demand 5.993e-3/s in all; demand/regrow-ceiling median 0.0508 p90 0.2417 max 2.515; hosts over the ceiling 2; hosts whose standing larvae would eat more than edible+reserve 2; bare 2; dormant 0
+    host size (faces) median 6.00 p90 18.00; edible/capacity median 1.00 p10 0.99
+    top vine 160: larvae 15.6 hatched 15.6 body 0.0010 demand 2.54e-5/s ceiling 6.97e-4/s to_go 5.391 leaf 0.212 edible 0.212 cap 0.213 faces 17 reserve 19.297 income/day 81.18 dormant false
+    top vine 1573: larvae 13.8 hatched 9.0 body 0.0008 demand 1.33e-5/s ceiling 3.28e-4/s to_go 4.786 leaf 0.100 edible 0.100 cap 0.100 faces 8 reserve 7.439 income/day 38.20 dormant false
+    top vine 6433: larvae 13.6 hatched 13.6 body 0.0007 demand 1.57e-5/s ceiling 1.64e-4/s to_go 4.715 leaf 0.050 edible 0.050 cap 0.050 faces 4 reserve 4.423 income/day 19.06 dormant false
+    top vine 170: larvae 12.6 hatched 7.7 body 0.0055 demand 1.11e-4/s ceiling 2.87e-4/s to_go 4.072 leaf 0.086 edible 0.086 cap 0.088 faces 7 reserve 7.462 income/day 33.04 dormant false
+    top vine 3551: larvae 11.9 hatched 11.9 body 0.0010 demand 1.91e-5/s ceiling 1.35e-3/s to_go 4.110 leaf 0.401 edible 0.401 cap 0.413 faces 33 reserve 10.749 income/day 153.36 dormant false
+  vaulttree: hosts 33 larvae 166 (per host median 2.6 p90 14.5 max 18.6; top1 11% top5 46% top10 74%)
+    demand 6.772e-4/s in all; demand/regrow-ceiling median 0.0014 p90 0.0161 max 0.033; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 3; bare 0; dormant 0
+    host size (foliage capacity) median 4.13 p90 4.13; edible/capacity median 0.85 p10 0.80
+    top vaulttree 40520: larvae 18.6 hatched 13.6 body 0.0031 demand 4.78e-5/s ceiling 2.38e-3/s to_go 3.301 leaf 1.369 edible 1.163 cap 1.370 faces 0 reserve 1.410 income/day 2.98 dormant false
+    top vaulttree 0: larvae 16.6 hatched 16.6 body 0.0080 demand 1.16e-4/s ceiling 7.18e-3/s to_go 2.740 leaf 4.127 edible 3.508 cap 4.130 faces 0 reserve 3.750 income/day 115.43 dormant false
+    top vaulttree 49614: larvae 15.2 hatched 15.2 body 0.0011 demand 1.50e-5/s ceiling 5.54e-3/s to_go 2.782 leaf 3.184 edible 2.705 cap 3.188 faces 0 reserve 3.447 income/day 214.88 dormant false
+    top vaulttree 60285: larvae 14.5 hatched 9.5 body 0.0006 demand 5.27e-6/s ceiling 1.29e-3/s to_go 2.667 leaf 0.740 edible 0.629 cap 0.741 faces 0 reserve 0.547 income/day 32.46 dormant false
+    top vaulttree 37091: larvae 11.7 hatched 6.8 body 0.0022 demand 1.99e-5/s ceiling 8.76e-4/s to_go 2.113 leaf 0.126 edible 0.050 cap 0.504 faces 0 reserve 0.072 income/day -7.28 dormant false
+== s1-m000963: bellwing adults 384; leafy vines 8944, crowned vaulttree hosts 179
+  crowned vaulttrees with larvae: 51 (bare 1); edible/capacity p10 0.10 median 0.82; reserve/cap median 0.50
+  crowned vaulttrees without larvae: 129 (bare 0); edible/capacity p10 0.29 median 0.85; reserve/cap median 0.50
+  crowned vaulttrees light p10/50/90 0.28/0.74/0.96 moisture median 0.47 monod p10/50/90 0.209/0.303/0.651 net/s at daylight 1 p10/50/90 -2.83e-4/7.83e-4/3.40e-3
+  flora foliage_taken vaulttree (cumulative) 457.88; larvae ate vaulttree 99.73 vine 307.81; died starved 188 background 7955 host 46; emerged 611
+  vine: hosts 351 larvae 857 (per host median 1.7 p90 5.2 max 17.2; top1 2% top5 8% top10 14%)
+    demand 9.338e-3/s in all; demand/regrow-ceiling median 0.0745 p90 0.3257 max 1.648; hosts over the ceiling 7; hosts whose standing larvae would eat more than edible+reserve 7; bare 3; dormant 0
+    host size (faces) median 6.00 p90 18.00; edible/capacity median 1.00 p10 0.99
+    top vine 3173: larvae 17.2 hatched 17.2 body 0.0022 demand 6.32e-5/s ceiling 2.87e-4/s to_go 5.812 leaf 0.087 edible 0.087 cap 0.088 faces 7 reserve 17.288 income/day 33.23 dormant false
+    top vine 1154: larvae 16.4 hatched 16.4 body 0.0016 demand 4.36e-5/s ceiling 5.74e-4/s to_go 5.622 leaf 0.175 edible 0.175 cap 0.175 faces 14 reserve 20.925 income/day 66.77 dormant false
+    top vine 2922: larvae 15.7 hatched 15.7 body 0.0087 demand 2.24e-4/s ceiling 3.69e-4/s to_go 4.804 leaf 0.110 edible 0.110 cap 0.113 faces 9 reserve 15.382 income/day 42.17 dormant false
+    top vine 6248: larvae 10.9 hatched 10.9 body 0.0017 demand 3.14e-5/s ceiling 1.64e-4/s to_go 3.715 leaf 0.050 edible 0.050 cap 0.050 faces 4 reserve 10.121 income/day 19.00 dormant false
+    top vine 7426: larvae 10.7 hatched 10.7 body 0.0021 demand 3.75e-5/s ceiling 8.20e-5/s to_go 3.625 leaf 0.025 edible 0.025 cap 0.025 faces 2 reserve 6.686 income/day 9.42 dormant false
+  vaulttree: hosts 51 larvae 786 (per host median 4.9 p90 38.2 max 227.6; top1 29% top5 58% top10 76%)
+    demand 5.140e-3/s in all; demand/regrow-ceiling median 0.0036 p90 0.0367 max 0.209; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 10; bare 1; dormant 0
+    host size (foliage capacity) median 4.13 p90 4.13; edible/capacity median 0.82 p10 0.10
+    top vaulttree 221140: larvae 227.6 hatched 217.8 body 0.0048 demand 9.45e-4/s ceiling 5.72e-3/s to_go 39.461 leaf 1.947 edible 1.453 cap 3.289 faces 0 reserve 2.986 income/day 35.07 dormant false
+    top vaulttree 171458: larvae 70.1 hatched 70.1 body 0.0057 demand 3.51e-4/s ceiling 7.18e-3/s to_go 11.974 leaf 4.125 edible 3.506 cap 4.130 faces 0 reserve 4.007 income/day 28.57 dormant false
+    top vaulttree 68661: larvae 69.2 hatched 69.2 body 0.0031 demand 1.91e-4/s ceiling 5.75e-3/s to_go 12.294 leaf 3.302 edible 2.806 cap 3.306 faces 0 reserve 2.928 income/day 22.58 dormant false
+    top vaulttree 124226: larvae 45.1 hatched 40.3 body 0.0093 demand 3.66e-4/s ceiling 7.18e-3/s to_go 7.282 leaf 4.125 edible 3.506 cap 4.130 faces 0 reserve 3.751 income/day 36.63 dormant false
+    top vaulttree 32636: larvae 42.6 hatched 39.7 body 0.0294 demand 1.10e-3/s ceiling 5.25e-3/s to_go 4.603 leaf 0.378 edible 0.000 cap 3.019 faces 0 reserve 0.000 income/day -50.70 dormant false
+== s1-m001440: bellwing adults 730; leafy vines 8944, crowned vaulttree hosts 168
+  crowned vaulttrees with larvae: 51 (bare 3); edible/capacity p10 0.10 median 0.34; reserve/cap median 0.38
+  crowned vaulttrees without larvae: 141 (bare 21); edible/capacity p10 0.00 median 0.29; reserve/cap median 0.30
+  crowned vaulttrees light p10/50/90 0.46/0.79/0.97 moisture median 0.28 monod p10/50/90 0.194/0.301/0.594 net/s at daylight 1 p10/50/90 -6.48e-4/-1.44e-4/2.78e-3
+  flora foliage_taken vaulttree (cumulative) 688.51; larvae ate vaulttree 195.98 vine 637.37; died starved 1575 background 15609 host 110; emerged 1271
+  vine: hosts 541 larvae 1405 (per host median 1.9 p90 5.1 max 18.3; top1 1% top5 5% top10 8%)
+    demand 1.322e-2/s in all; demand/regrow-ceiling median 0.0422 p90 0.2292 max 2.663; hosts over the ceiling 6; hosts whose standing larvae would eat more than edible+reserve 0; bare 5; dormant 0
+    host size (faces) median 7.00 p90 26.00; edible/capacity median 1.00 p10 0.99
+    top vine 235: larvae 18.3 hatched 18.3 body 0.0011 demand 3.29e-5/s ceiling 1.43e-3/s to_go 6.305 leaf 0.437 edible 0.437 cap 0.438 faces 35 reserve 79.784 income/day 167.21 dormant false
+    top vine 5614: larvae 16.4 hatched 11.5 body 0.0028 demand 7.08e-5/s ceiling 4.10e-4/s to_go 5.508 leaf 0.124 edible 0.124 cap 0.125 faces 10 reserve 31.310 income/day 47.54 dormant false
+    top vine 718: larvae 11.4 hatched 11.4 body 0.0011 demand 2.06e-5/s ceiling 2.87e-4/s to_go 3.931 leaf 0.075 edible 0.075 cap 0.088 faces 7 reserve 21.065 income/day 28.61 dormant false
+    top vine 2730: larvae 11.3 hatched 11.3 body 0.0011 demand 1.99e-5/s ceiling 5.33e-4/s to_go 3.885 leaf 0.162 edible 0.162 cap 0.163 faces 13 reserve 42.792 income/day 62.08 dormant false
+    top vine 3127: larvae 11.2 hatched 11.2 body 0.0011 demand 2.00e-5/s ceiling 1.64e-4/s to_go 3.868 leaf 0.050 edible 0.050 cap 0.050 faces 4 reserve 11.539 income/day 19.05 dormant false
+  vaulttree: hosts 51 larvae 725 (per host median 5.7 p90 39.4 max 127.7; top1 18% top5 47% top10 67%)
+    demand 2.637e-3/s in all; demand/regrow-ceiling median 0.0041 p90 0.0150 max 0.082; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 12; bare 3; dormant 0
+    host size (foliage capacity) median 4.13 p90 4.13; edible/capacity median 0.34 p10 0.10
+    top vaulttree 72036: larvae 127.7 hatched 118.7 body 0.0018 demand 1.93e-4/s ceiling 7.18e-3/s to_go 23.152 leaf 3.063 edible 2.444 cap 4.130 faces 0 reserve 2.388 income/day -62.54 dormant false
+    top vaulttree 89670: larvae 66.0 hatched 62.1 body 0.0006 demand 3.41e-5/s ceiling 5.72e-3/s to_go 12.172 leaf 0.451 edible 0.000 cap 3.290 faces 0 reserve 0.000 income/day -50.20 dormant false
+    top vaulttree 178996: larvae 51.8 hatched 51.8 body 0.0028 demand 1.26e-4/s ceiling 7.18e-3/s to_go 9.258 leaf 4.102 edible 3.483 cap 4.130 faces 0 reserve 3.750 income/day -61.54 dormant false
+    top vaulttree 8: larvae 49.1 hatched 49.1 body 0.0136 demand 5.87e-4/s ceiling 7.18e-3/s to_go 7.362 leaf 1.727 edible 1.107 cap 4.130 faces 0 reserve 3.750 income/day 29.82 dormant false
+    top vaulttree 84179: larvae 47.6 hatched 46.7 body 0.0014 demand 5.85e-5/s ceiling 7.18e-3/s to_go 8.685 leaf 3.020 edible 2.400 cap 4.130 faces 0 reserve 3.673 income/day -68.58 dormant false
+== s2-m001440: bellwing adults 685; leafy vines 9357, crowned vaulttree hosts 196
+  crowned vaulttrees with larvae: 64 (bare 9); edible/capacity p10 0.00 median 0.47; reserve/cap median 0.33
+  crowned vaulttrees without larvae: 145 (bare 4); edible/capacity p10 0.04 median 0.37; reserve/cap median 0.20
+  crowned vaulttrees light p10/50/90 0.46/0.82/0.97 moisture median 0.45 monod p10/50/90 0.211/0.362/0.668 net/s at daylight 1 p10/50/90 -3.70e-4/7.38e-5/3.90e-3
+  flora foliage_taken vaulttree (cumulative) 848.22; larvae ate vaulttree 186.51 vine 734.29; died starved 1073 background 17240 host 147; emerged 1335
+  vine: hosts 507 larvae 1245 (per host median 1.7 p90 5.1 max 25.7; top1 2% top5 6% top10 10%)
+    demand 1.437e-2/s in all; demand/regrow-ceiling median 0.0530 p90 0.2864 max 2.860; hosts over the ceiling 4; hosts whose standing larvae would eat more than edible+reserve 6; bare 2; dormant 0
+    host size (faces) median 7.00 p90 26.00; edible/capacity median 1.00 p10 0.99
+    top vine 1171: larvae 25.7 hatched 25.7 body 0.0281 demand 1.19e-3/s ceiling 1.15e-3/s to_go 5.392 leaf 0.334 edible 0.334 cap 0.350 faces 28 reserve 28.284 income/day 127.66 dormant false
+    top vine 2313: larvae 17.4 hatched 17.4 body 0.0112 demand 3.22e-4/s ceiling 1.19e-3/s to_go 5.129 leaf 0.359 edible 0.359 cap 0.363 faces 29 reserve 98.351 income/day 137.42 dormant false
+    top vine 7655: larvae 14.1 hatched 14.1 body 0.0010 demand 2.24e-5/s ceiling 5.74e-4/s to_go 4.872 leaf 0.175 edible 0.175 cap 0.175 faces 14 reserve 43.352 income/day 66.85 dormant false
+    top vine 2625: larvae 11.9 hatched 11.9 body 0.0010 demand 1.93e-5/s ceiling 2.05e-4/s to_go 4.096 leaf 0.062 edible 0.062 cap 0.062 faces 5 reserve 13.422 income/day 23.83 dormant false
+    top vine 6024: larvae 11.6 hatched 11.6 body 0.0010 demand 1.97e-5/s ceiling 1.64e-4/s to_go 4.008 leaf 0.050 edible 0.050 cap 0.050 faces 4 reserve 13.037 income/day 19.05 dormant false
+  vaulttree: hosts 66 larvae 707 (per host median 4.2 p90 23.7 max 82.2; top1 12% top5 40% top10 56%)
+    demand 5.088e-3/s in all; demand/regrow-ceiling median 0.0033 p90 0.0330 max 0.137; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 24; bare 9; dormant 0
+    host size (foliage capacity) median 3.82 p90 4.13; edible/capacity median 0.46 p10 0.00
+    top vaulttree 320584: larvae 82.2 hatched 82.2 body 0.0034 demand 2.42e-4/s ceiling 7.18e-3/s to_go 14.551 leaf 3.992 edible 3.372 cap 4.130 faces 0 reserve 3.750 income/day 133.58 dormant false
+    top vaulttree 57822: larvae 63.1 hatched 63.1 body 0.0036 demand 2.02e-4/s ceiling 6.69e-3/s to_go 11.128 leaf 0.424 edible 0.000 cap 3.847 faces 0 reserve 0.000 income/day -51.01 dormant false
+    top vaulttree 140355: larvae 57.3 hatched 56.3 body 0.0019 demand 9.62e-5/s ceiling 7.18e-3/s to_go 10.366 leaf 4.128 edible 3.509 cap 4.130 faces 0 reserve 4.065 income/day 43.62 dormant false
+    top vaulttree 71196: larvae 51.8 hatched 51.8 body 0.0124 demand 5.64e-4/s ceiling 6.63e-3/s to_go 7.934 leaf 0.947 edible 0.375 cap 3.810 faces 0 reserve 2.408 income/day -36.43 dormant false
+    top vaulttree 6: larvae 30.3 hatched 25.3 body 0.0372 demand 9.88e-4/s ceiling 7.18e-3/s to_go 2.646 leaf 1.025 edible 0.517 cap 4.130 faces 0 reserve 0.431 income/day -22.29 dormant false
+== s3-m001440: bellwing adults 563; leafy vines 8346, crowned vaulttree hosts 209
+  crowned vaulttrees with larvae: 50 (bare 7); edible/capacity p10 0.00 median 0.27; reserve/cap median 0.19
+  crowned vaulttrees without larvae: 177 (bare 11); edible/capacity p10 0.13 median 0.44; reserve/cap median 0.38
+  crowned vaulttrees light p10/50/90 0.35/0.74/0.97 moisture median 0.44 monod p10/50/90 0.205/0.380/0.670 net/s at daylight 1 p10/50/90 -6.38e-4/-2.49e-5/2.79e-3
+  flora foliage_taken vaulttree (cumulative) 791.66; larvae ate vaulttree 231.50 vine 496.14; died starved 1190 background 14181 host 88; emerged 1055
+  vine: hosts 491 larvae 1318 (per host median 1.9 p90 5.7 max 16.5; top1 1% top5 5% top10 10%)
+    demand 1.204e-2/s in all; demand/regrow-ceiling median 0.0532 p90 0.2795 max 1.860; hosts over the ceiling 10; hosts whose standing larvae would eat more than edible+reserve 3; bare 7; dormant 6
+    host size (faces) median 7.00 p90 24.00; edible/capacity median 1.00 p10 0.99
+    top vine 2361: larvae 16.5 hatched 16.5 body 0.0009 demand 2.42e-5/s ceiling 1.64e-3/s to_go 5.717 leaf 0.500 edible 0.500 cap 0.500 faces 40 reserve 93.398 income/day 191.15 dormant false
+    top vine 8133: larvae 14.0 hatched 14.0 body 0.0030 demand 6.88e-5/s ceiling 1.35e-3/s to_go 4.680 leaf 0.412 edible 0.412 cap 0.413 faces 33 reserve 67.611 income/day 157.51 dormant false
+    top vine 8056: larvae 13.9 hatched 8.9 body 0.0009 demand 1.63e-5/s ceiling 5.74e-4/s to_go 4.790 leaf 0.175 edible 0.175 cap 0.175 faces 14 reserve 41.863 income/day 66.87 dormant false
+    top vine 7821: larvae 13.9 hatched 13.9 body 0.0041 demand 9.29e-5/s ceiling 4.10e-4/s to_go 4.568 leaf 0.124 edible 0.124 cap 0.125 faces 10 reserve 29.623 income/day 47.46 dormant false
+    top vine 2798: larvae 12.9 hatched 12.9 body 0.0026 demand 5.58e-5/s ceiling 5.74e-4/s to_go 4.359 leaf 0.174 edible 0.174 cap 0.175 faces 14 reserve 34.212 income/day 66.72 dormant false
+  vaulttree: hosts 50 larvae 849 (per host median 6.8 p90 46.3 max 100.8; top1 12% top5 43% top10 64%)
+    demand 3.334e-3/s in all; demand/regrow-ceiling median 0.0083 p90 0.0347 max 0.073; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 21; bare 7; dormant 0
+    host size (foliage capacity) median 4.06 p90 4.13; edible/capacity median 0.27 p10 0.00
+    top vaulttree 149407: larvae 100.8 hatched 90.9 body 0.0006 demand 4.87e-5/s ceiling 5.86e-3/s to_go 18.593 leaf 0.438 edible 0.000 cap 3.368 faces 0 reserve 0.000 income/day -47.76 dormant false
+    top vaulttree 39423: larvae 92.0 hatched 87.1 body 0.0022 demand 1.73e-4/s ceiling 5.00e-3/s to_go 16.591 leaf 0.256 edible 0.000 cap 2.873 faces 0 reserve 0.000 income/day -46.50 dormant false
+    top vaulttree 6: larvae 74.8 hatched 69.8 body 0.0080 demand 5.26e-4/s ceiling 7.18e-3/s to_go 12.308 leaf 1.028 edible 0.521 cap 4.130 faces 0 reserve 0.610 income/day -27.67 dormant false
+    top vaulttree 268725: larvae 48.4 hatched 48.4 body 0.0082 demand 3.46e-4/s ceiling 7.18e-3/s to_go 7.949 leaf 4.126 edible 3.506 cap 4.130 faces 0 reserve 3.750 income/day 102.95 dormant false
+    top vaulttree 332829: larvae 46.7 hatched 45.8 body 0.0021 demand 8.38e-5/s ceiling 2.34e-3/s to_go 8.441 leaf 1.343 edible 1.142 cap 1.345 faces 0 reserve 1.270 income/day 16.25 dormant false
+== s4-m001440: bellwing adults 733; leafy vines 8748, crowned vaulttree hosts 164
+  crowned vaulttrees with larvae: 44 (bare 8); edible/capacity p10 0.00 median 0.32; reserve/cap median 0.46
+  crowned vaulttrees without larvae: 131 (bare 3); edible/capacity p10 0.10 median 0.34; reserve/cap median 0.38
+  crowned vaulttrees light p10/50/90 0.40/0.84/0.97 moisture median 0.38 monod p10/50/90 0.186/0.324/0.657 net/s at daylight 1 p10/50/90 -6.54e-4/2.62e-5/2.66e-3
+  flora foliage_taken vaulttree (cumulative) 583.11; larvae ate vaulttree 150.40 vine 739.21; died starved 882 background 15526 host 188; emerged 1324
+  vine: hosts 446 larvae 1158 (per host median 1.5 p90 6.0 max 17.3; top1 1% top5 7% top10 12%)
+    demand 1.442e-2/s in all; demand/regrow-ceiling median 0.0537 p90 0.2911 max 2.463; hosts over the ceiling 6; hosts whose standing larvae would eat more than edible+reserve 2; bare 6; dormant 0
+    host size (faces) median 8.00 p90 23.00; edible/capacity median 1.00 p10 0.99
+    top vine 1236: larvae 17.3 hatched 14.4 body 0.0012 demand 3.13e-5/s ceiling 3.69e-4/s to_go 5.963 leaf 0.112 edible 0.112 cap 0.113 faces 9 reserve 24.106 income/day 42.91 dormant false
+    top vine 6266: larvae 15.8 hatched 15.8 body 0.0051 demand 1.34e-4/s ceiling 3.69e-4/s to_go 5.119 leaf 0.111 edible 0.111 cap 0.113 faces 9 reserve 26.494 income/day 42.52 dormant false
+    top vine 5755: larvae 15.4 hatched 15.4 body 0.0010 demand 2.65e-5/s ceiling 2.87e-4/s to_go 5.299 leaf 0.087 edible 0.087 cap 0.088 faces 7 reserve 20.972 income/day 33.37 dormant false
+    top vine 2298: larvae 14.8 hatched 14.8 body 0.0039 demand 9.51e-5/s ceiling 4.51e-4/s to_go 4.907 leaf 0.137 edible 0.137 cap 0.138 faces 11 reserve 45.768 income/day 52.23 dormant false
+    top vine 4658: larvae 14.7 hatched 14.7 body 0.0044 demand 1.06e-4/s ceiling 2.46e-4/s to_go 4.814 leaf 0.074 edible 0.074 cap 0.075 faces 6 reserve 9.204 income/day 28.28 dormant false
+  vaulttree: hosts 45 larvae 395 (per host median 5.4 p90 19.4 max 85.5; top1 22% top5 54% top10 70%)
+    demand 2.234e-3/s in all; demand/regrow-ceiling median 0.0015 p90 0.0389 max 0.204; hosts over the ceiling 0; hosts whose standing larvae would eat more than edible+reserve 14; bare 8; dormant 0
+    host size (foliage capacity) median 3.96 p90 4.13; edible/capacity median 0.26 p10 0.00
+    top vaulttree 684288: larvae 85.5 hatched 79.6 body 0.0012 demand 8.69e-5/s ceiling 9.27e-4/s to_go 15.636 leaf 0.532 edible 0.452 cap 0.533 faces 0 reserve 0.445 income/day 6.44 dormant false
+    top vaulttree 132471: larvae 50.6 hatched 50.6 body 0.0006 demand 2.78e-5/s ceiling 3.32e-3/s to_go 9.334 leaf 0.269 edible 0.000 cap 1.908 faces 0 reserve 0.000 income/day -32.68 dormant false
+    top vaulttree 84427: larvae 34.3 hatched 24.5 body 0.0009 demand 2.22e-5/s ceiling 7.18e-3/s to_go 6.290 leaf 4.031 edible 3.411 cap 4.130 faces 0 reserve 3.750 income/day -63.28 dormant false
+    top vaulttree 131250: larvae 23.8 hatched 23.8 body 0.0275 demand 5.74e-4/s ceiling 7.18e-3/s to_go 2.693 leaf 3.281 edible 2.662 cap 4.130 faces 0 reserve 3.750 income/day -25.87 dormant false
+    top vaulttree 36010: larvae 19.4 hatched 19.4 body 0.0164 demand 2.79e-4/s ceiling 7.18e-3/s to_go 2.758 leaf 3.029 edible 2.410 cap 4.130 faces 0 reserve 2.314 income/day -74.52 dormant false

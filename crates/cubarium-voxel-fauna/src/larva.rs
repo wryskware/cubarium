@@ -48,7 +48,11 @@ use crate::{Animal, FaunaCore, Food, Founder};
 pub struct Larva {
     /// The chance a clutch goes to a crowned vaulttree rather than a latticevine (a keyed
     /// draw per clutch). Wrysk 2026-10-12: "i would split the larvae between vaault tree and
-    /// latticevine": 0.5.
+    /// latticevine": 0.5. BW-OUTBREAK (Wrysk 2026-10-27, "C sounds okay"): 1.0 for now, so a
+    /// boom can strip the crowns it lives on and crash; a vine regrows a stripped face in
+    /// ~5 min from an uncapped reserve, so larvae on vines never run out. Vines still take
+    /// the clutches laid where no crown is near. Back to a split once vines pay for being
+    /// eaten (`design/7_Research/bellwing-outbreak-2026-10-27/budget.md`).
     pub vaulttree_share: f64,
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
     /// hatch-to-adult median (245 min), visible in an 8-h check.
@@ -81,8 +85,9 @@ pub struct Larva {
     /// hatchling egg carried.
     pub emerge_reserve_fraction: f64,
     /// Tissue built per unit of leaf eaten, at most (the leaf's mineral may bind lower).
-    /// Real caterpillar ECI on tree leaves is ~0.1-0.2 (Scriber & Slansky 1981): 0.4,
-    /// which the leaf's nitrogen holds to 0.2 on vine (0.01) and 0.4 on vaulttree (0.02).
+    /// Real caterpillar ECI on tree leaves is ~0.1-0.2 (Scriber & Slansky 1981), and a gypsy
+    /// moth larva eats ~7-20× its final mass. 0.15 (BW-OUTBREAK; was 0.4, which left the
+    /// crown larva eating 2.6× its tissue): ~7× on vine and vaulttree alike.
     pub foliage_yield: f64,
     /// Cohorts a host holds at most; a new clutch merges the two oldest. 3.
     pub cohorts_max: u32,
@@ -125,14 +130,14 @@ impl Larva {
     /// the wide world (28/d72 against the band's nominal 90). The 4-h period (his) and the 12-h adult life stay: adults die of
     /// predators and hunger at 4 h median, the lifespan takes 8 % of them.
     pub const BELLWING: Larva = Larva {
-        vaulttree_share: 0.5,
+        vaulttree_share: 1.0,
         period_s: 4.0 * 3600.0,
         death_per_s: 8.3e-5,
         crowd_death_per_s: 0.4 / 3600.0,
         crowd_per_m2: 0.0,
         emerge_body_fraction: 1.0,
         emerge_reserve_fraction: 1.0 / 6.0,
-        foliage_yield: 0.4,
+        foliage_yield: 0.15,
         cohorts_max: 3,
         visible_count: 1.0,
         step_s: 10.0,
