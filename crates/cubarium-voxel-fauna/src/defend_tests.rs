@@ -898,3 +898,6 @@ mod ls_calm_tests;
 
 #[path = "seed1_stuck_tests.rs"]
 mod seed1_stuck_tests;
+
+#[path = "seed1_stuck_indep_tests.rs"]
+mod seed1_stuck_indep_tests;
