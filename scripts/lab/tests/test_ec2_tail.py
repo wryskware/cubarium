@@ -37,6 +37,7 @@ class Ec2TailTests(unittest.TestCase):
                     build=dict(threads=2, mem_gb=1, seed_targets=[]),
                     ec2=dict(types=["mock"], max_cpu_fraction=1, reserve_cpus=0,
                              tail_fraction=.3, tail_hold_min=2, tail_min_remaining_h=.4,
+                             tail_max_delay_frac=float("inf"),  # the delay guard has its own tests (test_ec2_tail_rules)
                              instance_types=dict(mock=dict(arch="aarch64", cpus=16, mem_gb=16,
                                                            speed=2, spot_usd_h=1))))
         self.d = Daemon(self.paths, Inventory(data), clock=lambda: self.now, log=lambda _: None)

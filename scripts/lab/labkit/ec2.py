@@ -54,6 +54,7 @@ DEFAULTS = dict(
     tail_hold_min=10,              # ... once that low fill, with nothing EC2-eligible waiting, has lasted this long
     tail_check_s=120,              # ... and then at most this often
     tail_min_benefit_usd=0.05,     # a plan runs only when its conservative benefit exceeds this (a noise floor)
+    tail_max_delay_frac=0.1,       # a move never makes a result later: typical time at home <= EC2's left x (1 + this)
     tail_local_usd_thread_h=None,  # a local thread-hour's worth; None: the instance's spot price per vCPU-hour
     tail_ckpt_gb=2.0,              # GB a run's checkpoint fetch is charged when home holds none to size it by
     tail_task_cooldown_h=6.0,      # a task moved this recently is not moved again
@@ -863,6 +864,17 @@ class Ec2Pool:
             bound = None
         return max(hours, bound) if bound is not None else hours
 
+    def dest_expected_h(self, home, host, job, fraction, speeds):
+        """Typical wall hours for `fraction` of the task's work on `host` (the delay guard): its
+        learned eta there when usable, else est_h at the learned or configured speed."""
+        try:
+            found = self.d.learned(home, host, job)
+        except Exception:  # noqa: BLE001 - an odd row falls back to est_h
+            found = None
+        if found is not None and found.usable and not found.from_now:
+            return fraction * found.eta_h
+        return fraction * home.est_h / (speeds.get(host.name, host.speed) or 1.0)
+
     def destination(self, home, job, fraction, usage, live_mem, now, speeds):
         """((host, group, wall hours there), None) for the first local host, most free threads
         first, where the task fits now and delays no reserved start of the last schedule pass
@@ -954,6 +966,11 @@ class Ec2Pool:
         if not all(ready):
             return None, "native binary not cached yet (building)"
         host, group, span = found
+        # Speed first (Wrysk): a move that saves money but makes the result later stays put. Typical
+        # times on both sides; the pessimistic ones above are for cost, not for this comparison.
+        expect = self.dest_expected_h(home, host, row["job"], left + replay, speeds)
+        if expect > entry["left_h"] * (1 + self.opt("tail_max_delay_frac")):
+            return None, f"would finish later at home ({expect:.2f} h there vs {entry['left_h']:.2f} h left on EC2)"
         return dict(row=row, task=task, home=home, host=host, group=group, span_h=span, minute=minute,
                     left_h=entry["left_h"], replay_h=span * replay / (left + replay) if left + replay > 0 else 0.0,
                     est_h_saved=max(0.0, left - replay) * task.est_h / (self.host.speed or 1.0)), None

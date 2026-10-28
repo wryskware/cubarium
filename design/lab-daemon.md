@@ -705,7 +705,9 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
      own listing), the same commit's x86_64 binary already cached (else its build is requested
      and the task stays), and a local host with room now whose reserved starts it cannot delay
      (schedule()'s EASY rules at the move's pessimistic span there: est_h at the slower of the
-     configured and learned host speed, raised to the earned bound). The plan runs only when
+     configured and learned host speed, raised to the earned bound). A move never makes the result
+     later: its typical time at home (learned eta there, else est_h at the host's speed) must not
+     exceed its time left on EC2 by more than `tail_max_delay_frac` (0.1). The plan runs only when
        benefit = price × (drain(all) − drain(the rest)) − Σ (transfer + replay + displaced)
      exceeds `tail_min_benefit_usd` (0.05), where drain is capped by the approval's hour and
      dollar limits, transfer is the fetch's checkpoint GB at this month's marginal egress price,

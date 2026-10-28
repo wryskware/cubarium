@@ -39,6 +39,7 @@ class TailCase(unittest.TestCase):
                                         launcher="setsid", external_load=False)),
                     build=dict(threads=2, mem_gb=1, seed_targets=[]),
                     ec2=dict(types=["mock"], max_cpu_fraction=1, reserve_cpus=0, tail_hold_min=2,
+                             tail_max_delay_frac=float("inf"),  # off here: DelayGuardTests turn it on
                              instance_types=dict(mock=dict(arch="aarch64", cpus=16, mem_gb=16, speed=2,
                                                            spot_usd_h=1, fallback="mockfb"),
                                                  mockfb=dict(arch="aarch64", cpus=16, mem_gb=16, speed=2,
@@ -115,6 +116,31 @@ class TailCase(unittest.TestCase):
 
     def plan(self):
         return self.d.store.kv_get("ec2-tail-plan", {})
+
+
+class DelayGuardTests(TailCase):
+    """Speed first: a move never makes the result later. EC2 and home both at speed 1 here."""
+
+    def setUp(self):
+        super().setUp()
+        self.pool.host.speed = 1.0
+        self.pool.cfg["tail_max_delay_frac"] = 0.1
+
+    def test_a_move_that_finishes_no_later_happens(self):
+        # Hand-worked: 0.7 of est_h 4 left on EC2 = 2.8 h; home redoes 0.05 more: 0.75 x 4 = 3.0 h <= 2.8 x 1.1.
+        self.sim(checkpoint=45)
+        self.held()
+        self.pool.tick()
+        self.assertEqual(self.row()["host"], "home")
+
+    def test_a_move_that_would_finish_later_stays(self):
+        # Hand-worked: home redoes 0.3 more: 1.0 x 4 = 4.0 h > 2.8 x 1.1 = 3.08 h, whatever it would save.
+        self.sim(checkpoint=20)
+        self.held()
+        self.pool.tick()
+        self.assertEqual(self.row()["host"], "ec2")
+        self.d.launchers["ec2"].stop.assert_not_called()
+        self.assertIn("would finish later at home (4.00 h there vs 2.80 h left on EC2)", self.plan()["why"])
 
 
 class TailMoveRuleTests(TailCase):
