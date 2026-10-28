@@ -5,7 +5,6 @@ use crate::reflex_test_support::*;
 use crate::step::reflex_scan::RoamFilm;
 use cubarium_voxel::{Command as Edit, Material, Topology, World};
 use cubarium_voxel_flora::Flora;
-use std::sync::OnceLock;
 
 fn check_film(world: &World, flora: &Flora, a: &Animal, am: &crate::Amphibious) {
     let view = world.view();
@@ -177,7 +176,7 @@ fn independent_reflex_roam_target_ties_and_bank_fallback() {
         }
         let expected = old.lane(|f| wide_roam(f, 0, &view, &fv, &sky, Actions::default()));
         let got = fauna
-            .lane(|f| roam_reflex(f, 0, &view, &fv, &sky, Actions::default(), &OnceLock::new()));
+            .lane(|f| roam_reflex(f, 0, &view, &fv, &sky, Actions::default()));
         assert_eq!(got, expected, "case={case}");
         match case {
             0 | 2 | 5 => assert_eq!(got.unwrap().1, Some(FaunaCore::walk_key_face(first))),

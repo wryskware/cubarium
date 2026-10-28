@@ -19,8 +19,10 @@ import threading
 
 CHECKPOINTS = Path('/home/wrysk/wryskware/cubarium/runs/fauna-grow-3-2026-10-25/torus')
 RULES = ('roam_reflex', 'vine_nest', 'light', 'warm_beacons', 'warm')
-PREDICTION = ('roam_reflex CPU -30 to -60%; smaller reductions in vine_nest, light, '
-              'warm_beacons; sense wall time -1 to -3 ms/tick at grown 512x512')
+PREDICTION = ('versus b0372eda: roam_reflex 0 to -20% (8-10.5 ms/tick); '
+              'vine_nest within +/-8%; light -50 to -65% (1.3-1.9 ms/tick); '
+              'warm_beacons -5 to -10%; warm within +/-5%; '
+              'reflex and sense wall time -0.5 to -1.5 ms/tick at grown 512x512')
 
 
 def checkpoints():

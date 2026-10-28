@@ -1,29 +1,20 @@
-//! Stage-local edible film index. It indexes the frozen plant view's stocks: a new
-//! decision stage gets a new index, so growth, grazing and terrain edits cannot leave
-//! old candidates behind. Only terrain checks on sites that can supply film remain.
+//! Local film queries in the original scan order. A query borrows the current plant
+//! view and builds no global index. Ashore, columns with no edible film need no water
+//! or moisture checks; swimmers collect wet-bank candidates in the same pass.
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraView, Site};
 
-pub(super) struct RoamFilm {
-    rows: Vec<Vec<(Site, f64)>>,
+pub(super) struct RoamFilm<'a, 'v> {
+    fv: &'a FloraView<'v>,
 }
 
-impl RoamFilm {
-    pub(super) fn new(view: &VoxelView<'_>, fv: &FloraView<'_>) -> Self {
-        let mut rows = vec![Vec::new(); view.config.depth as usize];
-        for g in fv.ground {
-            let film = fv.edible_film(g);
-            if film > 0.0 && g.site.z < view.config.depth && g.site.x < view.config.width {
-                rows[g.site.z as usize].push((g.site, film));
-            }
-        }
-        for row in &mut rows {
-            row.sort_unstable_by_key(|(s, _)| (s.x, s.y));
-        }
-        Self { rows }
+impl<'a, 'v> RoamFilm<'a, 'v> {
+    pub(super) fn new(_view: &VoxelView<'_>, fv: &'a FloraView<'v>) -> Self {
+        Self { fv }
     }
 
+    #[cfg(test)]
     pub(super) fn faces(
         &self,
         view: &VoxelView<'_>,
@@ -31,51 +22,73 @@ impl RoamFilm {
         am: &crate::Amphibious,
         margin: f64,
     ) -> Vec<(f64, Site)> {
+        self.candidates(view, a, am, margin, false).0
+    }
+
+    pub(super) fn candidates(
+        &self,
+        view: &VoxelView<'_>,
+        a: &crate::Animal,
+        am: &crate::Amphibious,
+        margin: f64,
+        banks: bool,
+    ) -> (Vec<(f64, Site)>, Vec<(f64, Site)>) {
         let c = view.config;
         let v = c.voxel_m;
         let k = (am.roam_search_m / v).ceil() as i64;
         let hx = i64::from(a.site.x);
         let top = (a.site.y + k.max(0) as u32).min(c.height.saturating_sub(1));
         let ring = c.wrap_m();
-        let mut out = Vec::new();
+        let mut film_faces = Vec::new();
+        let mut near = Vec::new();
         for z in c.wrap().z_span(a.site.z, k as u32).iter() {
             let dz = c.wrap().dz(i64::from(a.site.z), i64::from(z));
-            let row = &self.rows[z as usize];
-            let mut found = Vec::new();
-            // Walk the unwrapped x interval in ring-sized pieces, retaining the old
-            // scan's repeated copies when the radius is wider than the world.
-            let mut dx = -k;
-            while dx <= k {
-                let x = (hx + dx).rem_euclid(i64::from(c.width));
-                let len = (i64::from(c.width) - x).min(k - dx + 1);
-                let start = row.partition_point(|(s, _)| i64::from(s.x) < x);
-                let end = row.partition_point(|(s, _)| i64::from(s.x) < x + len);
-                for &(s, film) in &row[start..end] {
-                    let scan_dx = dx + i64::from(s.x) - x;
-                    if scan_dx == 0 && dz == 0 {
-                        continue;
-                    }
-                    let (ddx, ddz) = ring.delta(
-                        (a.pose.x, a.pose.z),
-                        ((f64::from(s.x) + 0.5) * v, (f64::from(z) + 0.5) * v),
-                    );
-                    let d = (ddx * ddx + ddz * ddz).sqrt();
-                    if !(d <= am.roam_search_m && d > 0.0)
-                        || view.highest_support_in(i64::from(s.x), z, 0, top) != Some(s.y)
-                        || crate::body::water_within(view, i64::from(s.x), s.y, z, margin)
-                        || crate::body::ground_moisture(view, i64::from(s.x), s.y, z)
-                            < am.step_moisture_min
-                    {
-                        continue;
-                    }
-                    found.push((scan_dx, film / d, s));
+            for dx in -k..=k {
+                if dx == 0 && dz == 0 {
+                    continue;
                 }
-                dx += len;
+                let x = (hx + dx).rem_euclid(i64::from(c.width));
+                let (ddx, ddz) = ring.delta(
+                    (a.pose.x, a.pose.z),
+                    ((x as f64 + 0.5) * v, (f64::from(z) + 0.5) * v),
+                );
+                let d = (ddx * ddx + ddz * ddz).sqrt();
+                if !(d <= am.roam_search_m && d > 0.0) {
+                    continue;
+                }
+                let Some(y) = view.highest_support_in(x, z, 0, top) else {
+                    continue;
+                };
+                let s = Site { x: x as u32, y, z };
+                // A swimmer needs every wet bank, even where there is no film. Ashore
+                // only film can be a target, so reject empty stocks before terrain reads.
+                let early_film = if banks {
+                    0.0
+                } else {
+                    self.fv.edible_film_at(s)
+                };
+                if !banks && !(early_film > 0.0) {
+                    continue;
+                }
+                if crate::body::water_within(view, x, y, z, margin)
+                    || crate::body::ground_moisture(view, x, y, z) < am.step_moisture_min
+                {
+                    continue;
+                }
+                let film = if banks {
+                    self.fv.edible_film_at(s)
+                } else {
+                    early_film
+                };
+                if film > 0.0 {
+                    film_faces.push((film / d, s));
+                }
+                if banks {
+                    near.push((d, s));
+                }
             }
-            found.sort_unstable_by_key(|p| p.0);
-            out.extend(found.into_iter().map(|(_, score, s)| (score, s)));
         }
-        out
+        (film_faces, near)
     }
 }
 
@@ -87,7 +100,131 @@ mod tests {
     use cubarium_voxel_flora::{Flora, FloraConfig, Ground};
 
     #[test]
-    fn indexed_roam_equals_scan_at_seams_radius_edges_and_after_changes() {
+    fn local_swimmer_scan_keeps_wet_banks_without_edible_film() {
+        let world = crate::reflex_test_support::flat(Topology::Torus);
+        let flora = crate::reflex_test_support::plants();
+        let fauna = crate::reflex_test_support::snail(&world, 0, 0);
+        let a = &fauna.animals()[0];
+        let mut am = fauna
+            .config
+            .founder(Founder::RippleSnail)
+            .amphibious
+            .unwrap();
+        am.step_moisture_min = 0.0;
+        am.roam_search_m = 0.75;
+        let (view, fv) = (world.view(), flora.view());
+        let film = RoamFilm::new(&view, &fv);
+        assert_eq!(film.candidates(&view, a, &am, 0.0, false), (vec![], vec![]));
+        let swimmer = film.candidates(&view, a, &am, 0.0, true);
+        assert!(swimmer.0.is_empty());
+        assert!(
+            !swimmer.1.is_empty(),
+            "a swimmer still sees film-free banks"
+        );
+        assert_eq!(
+            swimmer,
+            super::super::controllers::roam_faces(&view, &fv, a, &am, 0.0, false)
+        );
+    }
+
+    #[test]
+    #[ignore = "study: run by name with ROAM_CHECKPOINT"]
+    fn saved_roam_scan_cost() {
+        use std::{hint::black_box, time::Instant};
+        let dir = std::path::PathBuf::from(std::env::var_os("ROAM_CHECKPOINT").unwrap());
+        let read = |name| std::fs::read(dir.join(name)).unwrap();
+        let world = World::load(&read("world.bin")).unwrap();
+        let flora =
+            cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).unwrap();
+        let fauna = Fauna::load(&read("fauna.bin")).unwrap();
+        let view = world.view();
+        let fv = flora.view();
+        let roamers: Vec<_> = fauna
+            .animals()
+            .iter()
+            .filter_map(|a| {
+                let phys = fauna.config.founder(a.founder?);
+                let am = phys
+                    .amphibious
+                    .filter(|am| am.on_land && am.roam_search_m > 0.0)?;
+                (!a.mobility.thirsty
+                    && a.mobility.retract_ticks == 0
+                    && a.mobility.mode == crate::MobilityMode::Ground
+                    && a.attached.is_none()
+                    && a.state != crate::State::Asleep)
+                    .then_some((a, am, phys.water_margin_m))
+            })
+            .collect();
+        let due: Vec<_> = roamers
+            .iter()
+            .copied()
+            .filter(|(a, _, _)| a.age_ticks % a.founder.unwrap().manifest().cadence_ticks() == 0)
+            .collect();
+        // Feeding decisions usually stop at the reflex's eating guard. Measure the
+        // due, nonfeeding bodies separately without inventing controller actions.
+        let searchers: Vec<_> = due.iter().copied().filter(|(a, _, _)| !a.eating).collect();
+        // Reconstruct only the former build, so this study can attribute its cost
+        // after production has dropped it. This is never used by a simulation.
+        let global = || {
+            let mut rows = vec![Vec::new(); view.config.depth as usize];
+            for g in fv.ground {
+                let film = fv.edible_film(g);
+                if film > 0.0 && g.site.z < view.config.depth && g.site.x < view.config.width {
+                    rows[g.site.z as usize].push((g.site, film));
+                }
+            }
+            for row in &mut rows {
+                row.sort_unstable_by_key(|(s, _)| (s.x, s.y));
+            }
+            rows
+        };
+        let start = Instant::now();
+        let rows = global();
+        let build = start.elapsed();
+        let entries: usize = rows.iter().map(Vec::len).sum();
+        // Flora's site lookup is a persistent lazy cache: prime it outside both timings.
+        for &(a, am, margin) in &searchers {
+            let scan = super::super::controllers::roam_faces(&view, &fv, a, &am, margin, true);
+            let local =
+                RoamFilm::new(&view, &fv).candidates(&view, a, &am, margin, !a.mobility.ashore);
+            assert_eq!(local.0, scan.0);
+            if !a.mobility.ashore {
+                assert_eq!(local.1, scan.1);
+            }
+        }
+        let start = Instant::now();
+        for &(a, am, margin) in &searchers {
+            black_box(super::super::controllers::roam_faces(
+                &view, &fv, a, &am, margin, true,
+            ));
+        }
+        let scan = start.elapsed();
+        let start = Instant::now();
+        for &(a, am, margin) in &searchers {
+            black_box(RoamFilm::new(&view, &fv).candidates(
+                &view,
+                a,
+                &am,
+                margin,
+                !a.mobility.ashore,
+            ));
+        }
+        let local = start.elapsed();
+        let columns: usize = searchers
+            .iter()
+            .map(|(a, am, _)| {
+                let k = (am.roam_search_m / view.config.voxel_m).ceil() as u32;
+                view.config.wrap().z_span(a.site.z, k).iter().count() * (2 * k + 1) as usize - 1
+            })
+            .sum();
+        let feeding = due.iter().filter(|(a, _, _)| a.eating).count();
+        eprintln!("roam cost ground={} edible={} rows={} roster={} eligible={} due={} feeding_latched={} nonfeeding={} columns={} build_ms={:.3} scan_ms={:.3} local_ms={:.3}",
+            fv.ground.len(), entries, rows.len(), fauna.animals().len(), roamers.len(), due.len(), feeding, searchers.len(), columns,
+            build.as_secs_f64()*1000.0, scan.as_secs_f64()*1000.0, local.as_secs_f64()*1000.0);
+    }
+
+    #[test]
+    fn local_roam_equals_scan_at_seams_radius_edges_and_after_changes() {
         for topology in [Topology::Ring, Topology::Torus] {
             let mut world = World::empty(Config {
                 width: 19,
@@ -201,6 +338,22 @@ mod tests {
                             false,
                         )
                         .0;
+                        let banks = films.candidates(&view, &a, &am, phys.water_margin_m, true);
+                        assert_eq!(
+                            banks,
+                            super::super::controllers::roam_faces(
+                                &view,
+                                &fv,
+                                &a,
+                                &am,
+                                phys.water_margin_m,
+                                false
+                            )
+                        );
+                        assert!(films
+                            .candidates(&view, &a, &am, phys.water_margin_m, false)
+                            .1
+                            .is_empty());
                         assert_eq!(
                             indexed, old,
                             "{topology:?} change={change} ({x},{z}) reach={reach}"
