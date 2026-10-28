@@ -1155,7 +1155,8 @@ fn run(
     }
     // Every run's first row is its start: a founding's minute 0, or the load minute of a
     // loaded or resumed one, before any tick.
-    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run);
+    let mut lj = LjChain::new(sim);
+    print_row(minute0, sim, 0.0, timing.patch_min, &colony_run, &lj);
     let mut herd = HerdLog::default();
     herd.minute(sim);
     let mut tick = minute0 * TICKS_PER_MIN;
@@ -1167,7 +1168,6 @@ fn run(
     let mut weather = WeatherLog::new(sim, timing.weather_log.as_deref());
     let mut deaths = DeathLog::new(sim);
     let mut spells = SpellLog::new(sim);
-    let mut lj = LjChain::new(sim);
     let mut vine = VineLog::new();
     let mut vitals = timing.vitals.as_ref().map(|(dir, options)| {
         VitalsLog::new(dir, *options, sim, minute0, total_ticks / TICKS_PER_MIN, timing.segment_kind)
@@ -1188,7 +1188,7 @@ fn run(
     temperament_lines(sim, "start");
     while tick < total_ticks {
         lj.before(sim);
-        let attached_before = sim.fauna().view().ledger.riders_attached;
+        let hatched_before = sim.fauna().view().ledger.eggs_hatched_by_founder[Founder::Lanternjaw.index()];
         // Vitals need exact kill masses, including after a drift window closes.
         if vitals.is_some() && sim.fauna().census_readout().is_none() {
             sim.fauna_mut().set_census_readout(true);
@@ -1198,7 +1198,7 @@ fn run(
         if let Some(t) = tick_log.as_mut() {
             t.tick(stepped.elapsed().as_secs_f64() * 1e3, sim);
         }
-        lj.after(sim, attached_before);
+        lj.after(sim, hatched_before);
         if let Some(c) = colonists.as_mut() {
             c.tick(sim);
         }
@@ -1267,7 +1267,7 @@ fn run(
             if let Some(q) = wood_meat_quick.as_mut() {
                 q.minute(sim, minute);
             }
-            print_row(minute, sim, ms, timing.patch_min, &colony_run);
+            print_row(minute, sim, ms, timing.patch_min, &colony_run, &lj);
             if minute % 60 == 0 {
                 temperament_lines(sim, &format!("minute={minute}"));
             }
@@ -2640,6 +2640,12 @@ fn print_header() {
     // Whole water budget (including the sky), in-world closure, and the complete books.
     header.push_str(",total_water_m3,water_ledger_error_m3");
     header.push_str(",table_head_m,water_expected_m3,water_sky_error_m3,water_cloud_error_m3,water_core_error_m3,water_cloud_m3,water_core_m3,water_ledger_json");
+    // LJ-QUEST (2026-10-27), this process only (a continuation starts them at 0): lanternjaw
+    // eggs hatched from laid eggs and from founding ones (an egg's serial below the ledger's
+    // `eggs_buried` is a founding egg), hatchlings of laid eggs that reached adulthood, and
+    // the hostless hatchlings that set out for a host, took one, went free, and look now.
+    header.push_str(",lj_hatched_laid,lj_hatched_founding,lj_laid_recruits");
+    header.push_str(",hatch_quests,hatch_quest_hosted,hatch_quest_gave_up,hatch_seekers");
     println!("{header}");
 }
 
@@ -2653,7 +2659,7 @@ const FRUIT_SPECIES: [Plant; 3] = [Plant::Bloomcrown, Plant::Lanternberry, Plant
 /// One CSV row: `sim_min`, then per plant species the stand count, then per animal
 /// species the animal count and mean body, then per lineage its count, mean body, eggs
 /// and gestations, then the ledger counters, then the total litter.
-fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver) {
+fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver, lj: &LjChain) {
     let f = sim.flora().view();
     let a = sim.fauna().view();
 
@@ -3308,6 +3314,16 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         format!("{:.9}", w.reservoir_m3),
         format!("\"{}\"", serde_json::to_string(w.ledger).expect("water ledger").replace('"', "\"\"")),
     ]);
+    row.push(lj.hatched_laid.to_string());
+    row.push(lj.hatched_founding.to_string());
+    row.push(lj.laid_recruits().to_string());
+    {
+        let q = sim.fauna().hatch_quests();
+        row.push(q.set_out.to_string());
+        row.push(q.hosted.to_string());
+        row.push(q.gave_up.to_string());
+        row.push(sim.fauna().hatch_seekers().to_string());
+    }
     println!("{}", row.join(","));
 }
 
@@ -3566,18 +3582,24 @@ impl DeathLog {
 ///   passed every link before it; the gates are re-evaluated here from the eggs as they
 ///   stood before the dusk tick and the bodies as they stand after it (the layer
 ///   evaluates them in its births phase, between the two), and `hatched` is the ledger's
-///   own `riders_attached` over that tick.
+///   own lanternjaw eggs hatched over that tick (LJ-QUEST: a hatchling with no host in
+///   contact hatches too, so `hatched` can exceed `drawn`; was `riders_attached`).
 /// - `lj_body:` once per lanternjaw when it leaves the world or the run ends: its rider
 ///   phase (attach tick, the host's lineage, growth per hour on the host, how it let go
 ///   and at what age), its free phase (strikes begun, the lowest and last reserve as a
 ///   share of body, the largest body, whether it reached `birth_body`), and its death
 ///   cause and age. LJ-HOSTSWITCH: `host` is its last host, `first_host` its first, and
 ///   `switches` the new hosts it took after outgrowing one; how it let go is of its last.
+///   LJ-QUEST: `origin` is the egg it hatched from (`laid`, `founding`, or `-` when not seen
+///   hatching), `adult_at` its age at `birth_body`; a hostless hatchling that takes a host
+///   is a rider from then.
 /// - `lj_chain:` one summary per run: the summed dusk links, riders, free juveniles,
 ///   adults established, the lineage's strikes, hits, kills, intake and eggs laid over
 ///   the run, the host switches (LJ-HOSTSWITCH: outgrown riders that set out for a bigger
 ///   host, new hosts taken, give-ups, ones that grew to drop-off size while looking, and
-///   the new hosts by lineage), and the first link with zero throughput.
+///   the new hosts by lineage), the first link with zero throughput, and (LJ-QUEST) the
+///   hatches by egg origin, laid-egg hatchlings that grew adult, and the hostless
+///   hatchlings' quests: set out, hosted, gave up, grew while looking.
 struct LjChain {
     line: f64,
     clock_on: bool,
@@ -3593,6 +3615,16 @@ struct LjChain {
     start: cubarium_voxel_fauna::FaunaLedger,
     start_switch: cubarium_voxel_fauna::HostSwitchTally,
     last_deaths: [u64; Departure::COUNT],
+    /// LJ-QUEST: before a dusk tick, the clock, the next body id and the eggs died so far, to
+    /// tell which eggs hatched over it and which new bodies they became.
+    pre_tick: u64,
+    pre_births: u64,
+    pre_died: u64,
+    /// LJ-QUEST: eggs hatched this process, laid and founding (the serial rule), and ones the
+    /// tick's deaths left ambiguous.
+    hatched_laid: u64,
+    hatched_founding: u64,
+    hatched_unknown: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3615,6 +3647,11 @@ struct LjBody {
     death: Option<(&'static str, u64)>,
     last_age: u64,
     last_body: f64,
+    /// LJ-QUEST: hatched from a laid egg (`Some(true)`), a founding one (`Some(false)`), or
+    /// not seen hatching (alive at the start, or an ambiguous dusk).
+    laid: Option<bool>,
+    /// The age it reached `birth_body` at, ticks.
+    adult_age: Option<u64>,
 }
 
 const LJ_LINKS: [&str; 6] = ["viable", "footfall", "unblocked", "host", "drawn", "hatched"];
@@ -3638,6 +3675,12 @@ impl LjChain {
             start: fa.ledger.clone(),
             start_switch: sim.fauna().host_switches(),
             last_deaths: fa.ledger.deaths_by_founder_cause[Founder::Lanternjaw.index()],
+            pre_tick: 0,
+            pre_births: 0,
+            pre_died: 0,
+            hatched_laid: 0,
+            hatched_founding: 0,
+            hatched_unknown: 0,
         };
         lj.track(sim);
         lj
@@ -3657,6 +3700,9 @@ impl LjChain {
         }
         let fa = sim.fauna().view();
         self.pre_eggs = fa.clutches.iter().filter(|c| c.dormancy.is_some()).copied().collect();
+        self.pre_tick = fa.tick;
+        self.pre_births = fa.ledger.births;
+        self.pre_died = fa.ledger.eggs_died;
         self.pre_riders.clear();
         for a in fa.animals {
             if let Some(h) = a.attached {
@@ -3665,15 +3711,82 @@ impl LjChain {
         }
     }
 
-    fn after(&mut self, sim: &Sim, attached_before: u64) {
+    fn after(&mut self, sim: &Sim, hatched_before: u64) {
         let fa = sim.fauna().view();
-        let hatched = fa.ledger.riders_attached - attached_before;
+        // LJ-QUEST: a hatch is an egg hatched (on a host or, questing, hostless), not a rider
+        // attached.
+        let hatched = fa.ledger.eggs_hatched_by_founder[Founder::Lanternjaw.index()] - hatched_before;
         if self.dusk_now {
             self.dusk(sim, hatched);
         } else if hatched > 0 {
             self.off_dusk_hatches += hatched;
         }
+        let origins = if self.dusk_now && hatched > 0 { self.origins(sim) } else { Vec::new() };
         self.track(sim);
+        for (id, laid) in origins {
+            if let Some(b) = self.bodies.get_mut(&id) {
+                b.laid = laid;
+            }
+        }
+    }
+
+    /// LJ-QUEST: the dusk's new lanternjaws and the eggs they hatched from. The egg pass
+    /// hatches eggs in bank order, each the next body id, after every other birth of the
+    /// tick, so the new lanternjaws by id are the hatched eggs in bank order. An egg gone
+    /// over the tick hatched unless it died: with deaths, the ones past their viability are
+    /// taken as the dead, and if that does not account for the deaths the dusk's hatchlings
+    /// are left unclassified.
+    fn origins(&mut self, sim: &Sim) -> Vec<(u64, Option<bool>)> {
+        let fa = sim.fauna().view();
+        let lj = Founder::Lanternjaw;
+        let left: std::collections::HashSet<u64> =
+            fa.clutches.iter().filter_map(|c| c.dormancy.map(|d| d.serial)).collect();
+        let gone: Vec<&cubarium_voxel_fauna::Clutch> = self
+            .pre_eggs
+            .iter()
+            .filter(|c| c.lineage == lj && c.dormancy.is_some_and(|d| !left.contains(&d.serial)))
+            .collect();
+        let died = fa.ledger.eggs_died - self.pre_died;
+        let pre_tick = self.pre_tick;
+        let expired = |c: &cubarium_voxel_fauna::Clutch| c.dormancy.is_some_and(|d| pre_tick >= d.viable_until_tick);
+        let hatched: Option<Vec<&cubarium_voxel_fauna::Clutch>> = if died == 0 {
+            Some(gone.clone())
+        } else if gone.iter().filter(|c| expired(c)).count() as u64 == died {
+            Some(gone.iter().filter(|c| !expired(c)).copied().collect())
+        } else {
+            None
+        };
+        let young: Vec<u64> = fa
+            .animals
+            .iter()
+            .filter(|a| a.founder == Some(lj) && a.id >= self.pre_births)
+            .map(|a| a.id)
+            .collect();
+        let buried = fa.ledger.eggs_buried;
+        match hatched {
+            Some(eggs) if eggs.len() == young.len() => young
+                .into_iter()
+                .zip(eggs)
+                .map(|(id, c)| {
+                    let laid = c.dormancy.is_some_and(|d| d.serial >= buried);
+                    if laid {
+                        self.hatched_laid += 1;
+                    } else {
+                        self.hatched_founding += 1;
+                    }
+                    (id, Some(laid))
+                })
+                .collect(),
+            _ => {
+                self.hatched_unknown += young.len() as u64;
+                young.into_iter().map(|id| (id, None)).collect()
+            }
+        }
+    }
+
+    /// LJ-QUEST: hatchlings of laid eggs (this process) that reached adulthood.
+    fn laid_recruits(&self) -> usize {
+        self.done.iter().chain(self.bodies.values()).filter(|b| b.laid == Some(true) && b.adult).count()
     }
 
     fn dusk(&mut self, sim: &Sim, hatched: u64) {
@@ -3702,12 +3815,12 @@ impl LjChain {
             }
             n[0] += 1;
             let (ex, ez) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
-            let mut nearest_adult: Option<f64> = None;
+            let mut adults_m: Vec<f64> = Vec::new();
             for a in fa.animals {
                 let Some(f) = a.founder else { continue };
                 let dist = wrap(ex, ez, a);
                 if f == c.lineage && a.body >= phys.core.birth_body {
-                    nearest_adult = Some(nearest_adult.map_or(dist, |m: f64| m.min(dist)));
+                    adults_m.push(dist);
                 }
                 if phys.hunter.is_some_and(|h| h.hunts(f))
                     && dist <= pc.footfall_radius_m
@@ -3722,7 +3835,7 @@ impl LjChain {
                 continue;
             }
             n[1] += 1;
-            if !cubarium_voxel_fauna::egg_hatches(&pc, d.threshold, heard, true, nearest_adult) {
+            if !cubarium_voxel_fauna::egg_hatches(&pc, d.threshold, heard, true, adults_m) {
                 continue;
             }
             n[2] += 1;
@@ -3775,6 +3888,16 @@ impl LjChain {
                     ..LjBody::default()
                 }
             });
+            // LJ-QUEST: a hostless hatchling that took its first host is a rider from here.
+            if !b.rider && b.detach.is_none() && b.death.is_none() {
+                if let Some(h) = a.attached.and_then(|h| fa.animal(h.host)) {
+                    b.rider = true;
+                    b.host_lineage = h.founder;
+                    b.host_id = Some(h.id);
+                    b.first_host = h.founder;
+                    b.attach_body = a.body;
+                }
+            }
             // LJ-HOSTSWITCH: an outgrown rider that took a new host rides again.
             if b.rider && b.detach.is_some() && b.death.is_none() {
                 if let Some(h) = a.attached.and_then(|h| fa.animal(h.host)) {
@@ -3808,6 +3931,9 @@ impl LjChain {
             }
             b.striking = a.strike.is_some();
             b.max_body = b.max_body.max(a.body);
+            if !b.adult && a.body >= birth_body {
+                b.adult_age = Some(a.age_ticks);
+            }
             b.adult |= a.body >= birth_body;
             b.last_age = a.age_ticks;
             b.last_body = a.body;
@@ -3863,7 +3989,8 @@ impl LjChain {
         };
         eprintln!(
             "lj_body: id={} born_min={:.1} host={} first_host={} switches={} rider={} growth_per_h={} attach_body={:.5} \
-             strikes={} min_reserve_share={} last_reserve_share={:.3} max_body={:.5} adult={} death={} tick={}",
+             strikes={} min_reserve_share={} last_reserve_share={:.3} max_body={:.5} adult={} death={} tick={} \
+             origin={} adult_at={}",
             b.id,
             b.born_tick as f64 / TICKS_PER_MIN as f64,
             b.host_lineage.map_or("-", |f| f.name()),
@@ -3879,6 +4006,8 @@ impl LjChain {
             b.adult,
             death,
             tick,
+            b.laid.map_or("-", |l| if l { "laid" } else { "founding" }),
+            b.adult_age.map_or("-".to_string(), |age| format!("{:.2}h", h(age))),
         );
     }
 
@@ -3910,6 +4039,7 @@ impl LjChain {
         chain.push(("bred", eggs_laid));
         let first = chain.iter().find(|(_, c)| *c == 0).map_or("none", |(n, _)| n);
         let sw = sim.fauna().host_switches();
+        let q = sim.fauna().hatch_quests();
         let hosts: Vec<String> = Founder::ALL
             .iter()
             .filter_map(|f| {
@@ -3922,7 +4052,9 @@ impl LjChain {
             "lj_chain: dusks={} viable={} footfall={} unblocked={} host={} drawn={} hatched={} \
              off_dusk_hatches={} riders={} detached={} free_bodies={} adults={} strikes={} hits={} \
              kills={} intake={:.5} carrion={:.5} eggs_laid={} eggs_died={} switch_tried={} switch_made={} \
-             switch_gave_up={} switch_grew={} switch_hosts={} first_zero={}",
+             switch_gave_up={} switch_grew={} switch_hosts={} first_zero={} \
+             hatched_laid={} hatched_founding={} hatched_unclassified={} laid_recruits={} \
+             quests={} quest_hosted={} quest_gave_up={} quest_grew={}",
             self.dusks,
             self.links[0], self.links[1], self.links[2], self.links[3], self.links[4], self.links[5],
             self.off_dusk_hatches,
@@ -3943,6 +4075,14 @@ impl LjChain {
             sw.grew - self.start_switch.grew,
             switch_hosts,
             first,
+            self.hatched_laid,
+            self.hatched_founding,
+            self.hatched_unknown,
+            self.laid_recruits(),
+            q.set_out,
+            q.hosted,
+            q.gave_up,
+            q.grew,
         );
     }
 }

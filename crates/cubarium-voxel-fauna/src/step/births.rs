@@ -1837,8 +1837,10 @@ pub(super) fn hatchling(
 /// its lineage that pass within 2 m loudly enough ([`crate::PredationConfig::footfall_tremor_min`], the
 /// tremor rule); an egg whose viability has run out, or whose upkeep has taken it below a
 /// hatchling, dies to the litter of its face; and at **dusk** an egg whose footfall over
-/// the last clock-day has reached its threshold hatches, unless an adult of its lineage
-/// is within `hatch_suppress_m` ([`crate::egg_hatches`]).
+/// the last clock-day has reached its threshold hatches, unless the adult-nearby block
+/// holds it ([`crate::egg_hatches`], off by default since LJ-QUEST). A hatchling takes a
+/// host in contact; with none and `hatch_quest` on it hatches free and looks for one
+/// (LJ-QUEST, [`super::maintenance::seek_hosts`]).
 pub(super) fn dormant_eggs(
     fauna: &mut crate::live::Cx<'_>,
     view: &VoxelView<'_>,
@@ -1854,6 +1856,10 @@ pub(super) fn dormant_eggs(
     let ring = view.config.wrap_m();
     let day_ticks = cubarium_voxel::ticks_at_least_one(view.config.day.length_min * 60.0);
     let pc = fauna.config.predation;
+    let give_up = cubarium_voxel::ticks_at_least_one(fauna.config.parasite_switch_give_up_s);
+    // The adults of each egg's lineage within the block's radius (LJ-QUEST: counted, for the
+    // block's max-of-N); one buffer for the bank.
+    let mut adults_near: Vec<f64> = Vec::new();
     let mut k = 0;
     while k < fauna.clutches.len() {
         let c = fauna.clutches[k];
@@ -1878,7 +1884,7 @@ pub(super) fn dormant_eggs(
             continue;
         }
         let (ex, ez) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
-        let mut nearest_adult: Option<f64> = None;
+        adults_near.clear();
         for a in &fauna.animals {
             let Some(f) = a.founder else { continue };
             // COLONY C1: a colony makes no footfall and is no lanternjaw.
@@ -1887,8 +1893,8 @@ pub(super) fn dormant_eggs(
             }
             let (dx, dz) = ring.delta((ex, ez), (a.pose.x, a.pose.z));
             let dist = (dx * dx + dz * dz).sqrt();
-            if f == c.lineage && a.body >= phys.core.birth_body {
-                nearest_adult = Some(nearest_adult.map_or(dist, |n: f64| n.min(dist)));
+            if f == c.lineage && a.body >= phys.core.birth_body && dist <= pc.hatch_suppress_m {
+                adults_near.push(dist);
             }
             let prey = phys.active_hunter().is_some_and(|h| h.hunts(f));
             // Footfall is feet on the ground: a flyer aloft or a glider in the air makes none.
@@ -1904,7 +1910,7 @@ pub(super) fn dormant_eggs(
         fauna.clutches[k].dormancy = Some(d);
         // The threshold gate, then the per-dusk draw (bet-hedging across dusks).
         if dusk
-            && crate::egg_hatches(&pc, d.threshold, d.footfall(tick, day_ticks), dusk, nearest_adult)
+            && crate::egg_hatches(&pc, d.threshold, d.footfall(tick, day_ticks), dusk, adults_near.iter().copied())
             && crate::hatch_draw(
                 fauna.config.hatch_chance_per_dusk,
                 view.config.seed,
@@ -1912,8 +1918,7 @@ pub(super) fn dormant_eggs(
                 tick,
             )
         {
-            // A hatchling needs a host (parasite §1): with none in reach the egg stays in
-            // the bank, its viability and footfall running on, and tries a later dusk.
+            // A hatchling takes a host in contact (parasite §1).
             if let Some(host) = host_for(fauna, newborns, &c, (ex, ez), ring) {
                 fauna.clutches.remove(k);
                 let (o, m, e) = (c.organic, c.mineral, c.energy);
@@ -1922,6 +1927,23 @@ pub(super) fn dormant_eggs(
                 young.site = host.site;
                 young.pose = host.pose;
                 fauna.ledger_mut().riders_attached += 1;
+                newborns.push(young);
+                continue;
+            }
+            // LJ-QUEST (Wrysk 2026-10-27, "yes do A"): with none in contact it hatches anyway,
+            // on its egg's face, and looks for a host that bears it by LJ-HOSTSWITCH's rule —
+            // the walk to the nearest within `parasite_switch_radius_m`, sensed by the tremor it
+            // heard footfall with, taken on contact, a free juvenile after
+            // `parasite_switch_give_up_s` ([`super::maintenance::seek_hosts`]). Off, the egg
+            // stays in the bank, its viability and footfall running on, and tries a later dusk.
+            if fauna.config.hatch_quest {
+                fauna.clutches.remove(k);
+                let (o, m, e) = (c.organic, c.mineral, c.energy);
+                let young = hatchling(fauna, &c, phys.core.body_min, o, m, e, view);
+                // A pending spawn's side entries go with it into its entity at the barrier.
+                fauna.side.host_quests.insert(young.id, tick + give_up);
+                fauna.side.hatch_quests.insert(young.id, ());
+                fauna.hatch_quest_tally.set_out += 1;
                 newborns.push(young);
                 continue;
             }
