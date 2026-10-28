@@ -11,7 +11,7 @@ import sys
 import threading
 from types import SimpleNamespace as NS
 import pytest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "scripts/lab"), str(REPO / "scripts/studies")]
@@ -82,6 +82,7 @@ def bare(rows=()):
     d.fetch_waiting, d.fetch_epoch, d.fetch_seen = {}, {}, {}
     d.fetch_seq = 0
     d.ec2 = NS(s3=lambda _: None)
+    d.history = Mock()   # execution history (labkit/history.py) needs the real store; not under test here
     return d
 
 

@@ -105,6 +105,27 @@ reservation forecasts: without a finish estimate, repeatedly admitting backfill 
 estimated work waiting indefinitely. Frozen tasks also keep an unknown end; paused tasks
 free their threads but retain memory and GPU slots with no estimated release.
 
+## History
+
+labd records one row per **execution** (each start of a task) in the `executions` table of
+`labd.sqlite` (labkit/history.py). It only records; no scheduling decision reads it yet. Each row
+holds raw facts, NULL when unknown: identity and placement, what was asked (threads, instances,
+memory, `est_h`), workload features read from the argv (program, source commit, numeric arguments,
+config basename and content hash, `set=` overrides hash), eligible/start/host-end/recorded times,
+preemption-freeze and pause seconds kept apart (`spans` has each one), sim minutes at start and end,
+memory peak and child CPU seconds from `rc.json`, released instances with the time each was seen,
+the seconds the wait before it spent in each wait class (from the pending reason), and an outcome:
+`done`, `failed`, `cancelled`, `stopped-early`, `spot-loss`, `tail-move`, `limit` or `lost`. A
+requeued task that later finishes has two rows; the execution id is independent of `attempts`.
+
+`lab history [--source live|replay|all] [--kind K]` summarises executions per kind and per job-name
+stem: count, median active wall hours, actual/`est_h` and overruns. `lab history --idle [--hours N]`
+gives idle thread-hours per host by the clipped-pool method (allocation accounting, not measured
+CPU; its caveats are printed). `lab history-import [--replace]` replays `events.jsonl` once into
+the same table as `source=replay` rows, for what ended before live recording began; the event log
+cannot say everything, so those rows have no wait, progress or release history and take asked
+resources from the task's current spec (`spec_source=current`).
+
 ## GPU
 
 Code: `labkit/gpuguard.py` (inference, kernel-log watch, the hold), `labkit/hosts.py` (slots, lane);

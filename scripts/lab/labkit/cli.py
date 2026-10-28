@@ -1,17 +1,21 @@
-"""lab: submit, quick, status, top, hosts, cancel, priority, share, gpu, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, share, gpu, approve, budget, wait, events, kinds,
+history, history-import, install, daemon."""
 
 import argparse
+import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
+import textwrap
 import time
 import tomllib
 
-from . import budget
+from . import budget, history
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
@@ -544,6 +548,84 @@ def cmd_events(args, paths):
         print(json.dumps(record))
 
 
+def history_rows(store, source="all"):
+    """Execution rows as dicts; an open live row carries its task's current spans and releases."""
+    try:
+        rows = [dict(r) for r in store.q("SELECT * FROM executions" + ("" if source == "all" else " WHERE source=?"),
+                                         *(() if source == "all" else (source,)))]
+    except sqlite3.OperationalError:
+        return None
+    for row in rows:
+        if row["outcome"] is None and row["source"] == "live":
+            task = store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["task"])
+            live = json.loads((task and task["live"]) or "{}")
+            spans = list(live.get("spans", []))
+            info = live.get("frozen")
+            if isinstance(info, dict):
+                spans.append(["open", info.get("at"), time.time()])
+            row["spans"] = json.dumps(spans)
+    return rows
+
+
+def cmd_history(args, paths):
+    """`lab history [--idle [--hours N]]`: read-only summaries of the execution history."""
+    store = Store(paths, readonly=True)
+    rows = history_rows(store, args.source)
+    if rows is None:
+        print("no execution history in this store yet (labd records it from LAB-HISTORY on)")
+        return 0
+    if args.kind:
+        rows = [r for r in rows if r["kind"] == args.kind]
+    if not args.idle:
+        closed = [r for r in rows if r["outcome"] is not None or r["source"] == "replay"]
+        print(f"{len(closed)} executions ({args.source}); {len(rows) - len(closed)} still running\n")
+        history.report(closed)
+        return 0
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+    except OSError as error:
+        raise SpecError(f"cannot read {paths.hosts}: {error}")
+    capacity = {name: host.usable for name, host in inventory.hosts.items() if host.kind != "ec2"}
+    now = time.time()
+    t0 = now - args.hours * 3600
+    print(f"idle thread-hours, last {args.hours:g} h ({datetime.datetime.fromtimestamp(t0):%m-%d %H:%M} to now)")
+    print(f"{'HOST':10} {'CAP':>4} {'CAP H':>9} {'CHARGED H':>10} {'RAW H':>9} {'IDLE H':>9} {'ROWS':>5} {'NO SPEC':>7}")
+    for name, item in history.idle_hours(rows, capacity, t0, now, now).items():
+        print(f"{name:10} {capacity[name]:4d} {item['capacity_h']:9.1f} {item['charged_h']:10.1f} {item['raw_h']:9.1f} "
+              f"{item['idle_h']:9.1f} {item['rows']:5d} {item['skipped']:7d}")
+    print()
+    for caveat in history.IDLE_CAVEATS:
+        print(textwrap.fill(caveat, 110, initial_indent="- ", subsequent_indent="  "))
+    first = min((r["started"] for r in rows if r["started"] is not None), default=None)
+    if first is None or first > t0:
+        print(f"- History starts {'nowhere' if first is None else f'{datetime.datetime.fromtimestamp(first):%m-%d %H:%M}'}: "
+              "time before it counts as idle. Run lab history-import once to replay the event log.")
+    return 0
+
+
+def cmd_history_import(args, paths):
+    """`lab history-import [--events PATH] [--replace]`: one-off replay of events.jsonl."""
+    if not paths.db.exists():
+        raise SpecError(f"no store at {paths.db}")
+    probe = Store(paths, readonly=True)
+    try:
+        since = probe.kv_get("history_live_since")
+    finally:
+        probe.db.close()
+    if since is None:
+        raise SpecError("this store has no execution history yet: restart labd with LAB-HISTORY first")
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+        arches = {name: host.arch for name, host in inventory.hosts.items() if host.kind != "ec2"}
+    except OSError:
+        arches = {}
+    store = Store(paths)
+    count = history.import_events(store, Path(args.events).expanduser() if args.events else paths.events,
+                                  replace=args.replace, arch_of=arches.get)
+    print(f"imported {count} replay executions (before {datetime.datetime.fromtimestamp(since):%Y-%m-%d %H:%M})")
+    return 0
+
+
 def cmd_kinds(args, paths):
     for name, kind in sorted(load_kinds().items()):
         print(f"{name:12} {kind.description}")
@@ -684,6 +766,18 @@ def main(argv=None):
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--job")
     sub.add_parser("kinds")
+    p = sub.add_parser("history", help="lab history [--source live|replay|all] [--kind K]: executions per kind and "
+                       "job-name stem (n, median wall, actual/est_h, overruns); --idle [--hours N]: idle "
+                       "thread-hours per host")
+    p.add_argument("--source", choices=["live", "replay", "all"], default="all")
+    p.add_argument("--kind")
+    p.add_argument("--idle", action="store_true")
+    p.add_argument("--hours", type=float, default=168)
+    p = sub.add_parser("history-import", help="one-off: replay events.jsonl into the execution history "
+                       "(source=replay; only what ended before live recording began)")
+    p.set_defaults(command="history_import")
+    p.add_argument("--events", help="events file (default: the state dir's events.jsonl)")
+    p.add_argument("--replace", action="store_true", help="drop earlier replay rows first")
     p = sub.add_parser("install", help="write ~/.config/systemd/user/labd.service and start it")
     p.add_argument("--no-start", action="store_true")
     p.add_argument("--print", action="store_true")

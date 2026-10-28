@@ -261,8 +261,10 @@ def main():
             except InterruptedError:
                 continue
     watchdog_stop.set()
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)   # the child and every descendant it reaped
     atomic(rc_path, json.dumps(dict(rc=rc, ended=time.time(), cancelled=bool(cancelled),
-                                    mem_peak_gb=round(peak[0], 2))))
+                                    mem_peak_gb=round(peak[0], 2),
+                                    cpu_s=round(usage.ru_utime + usage.ru_stime, 2))))
     log.write(f"ended rc={rc} mem_peak_gb={peak[0]:.2f}\n")
     log.close()
     return 0 if rc == 0 else min(abs(rc), 255) or 1
