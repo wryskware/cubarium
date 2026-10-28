@@ -4,7 +4,7 @@
 //! at night (`--weather-preview fixed:…`, the world itself untouched). Built on two commits,
 //! the same save, the same cameras: the two pictures differ only by how stands are drawn.
 //!
-//! `glowcap_draw_capture OUT CONFIG SAVE [W H]`
+//! `glowcap_draw_capture OUT CONFIG SAVE [W H]` (`GLOWCAP_FOCUS=x,y,z`: focus the glowcap nearest that site)
 //!
 //! The focus is the glowcap with the most glowcaps within 3 m, in the middle of the strip's
 //! depth (picked from the sim's stands, so every build picks the same one). Writes
@@ -83,7 +83,20 @@ fn main() -> Result<()> {
             best = Some((n, g));
         }
     }
-    let (_, focus_stand) = best.context("no glowcap in the middle of the strip")?;
+    let (_, mut focus_stand) = best.context("no glowcap in the middle of the strip")?;
+    // `GLOWCAP_FOCUS=x,y,z` (a site): use the glowcap nearest it, so two saves (an A/B's arms)
+    // are drawn by the same cameras.
+    if let Ok(v) = std::env::var("GLOWCAP_FOCUS") {
+        let xyz: Vec<f64> = v.split(',').map(str::parse).collect::<Result<_, _>>().context("GLOWCAP_FOCUS=x,y,z")?;
+        anyhow::ensure!(xyz.len() == 3, "GLOWCAP_FOCUS=x,y,z");
+        let dist = |s: &cubarium_voxel_flora::Stand| {
+            let dx = (f64::from(s.site.x) - xyz[0]).rem_euclid(w);
+            let dx = dx.min(w - dx);
+            dx * dx + (f64::from(s.site.y) - xyz[1]).powi(2) + (f64::from(s.site.z) - xyz[2]).powi(2)
+        };
+        focus_stand = caps.iter().copied().min_by(|a, b| dist(a).total_cmp(&dist(b))).context("no glowcap")?;
+        note(format!("focus from GLOWCAP_FOCUS {v}"));
+    }
     let focus = [focus_stand.site.x as f32 + 0.5, focus_stand.site.y as f32 + 1.0, focus_stand.site.z as f32 + 0.5];
     let summary = |label: &str, set: &[&&cubarium_voxel_flora::Stand]| {
         let n = set.len().max(1) as f64;
