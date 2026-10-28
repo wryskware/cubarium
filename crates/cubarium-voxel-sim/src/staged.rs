@@ -1245,3 +1245,7 @@ pub fn drive(
 #[cfg(test)]
 #[path = "staged_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "staged_indep_tests.rs"]
+mod indep_tests;
