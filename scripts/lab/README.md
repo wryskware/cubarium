@@ -99,6 +99,43 @@ a queued job: its pending tasks (and its later ones) go wherever their needs all
 their host, and a job with nothing pending is refused. Event `unpinned` (or `control-error`).
 Host speed is 1.0 on both machines for now; placement takes the first host that fits.
 
+## Forks from the saved-start library
+
+Wrysk, 2026-10-28 ("go with A"): ecology checks start both arms from the same grown save of main
+and read the first 1–3 h; the overnight soak of main after merging refreshes the saves
+(WORKING_POLICY "Verification runs"; design: `design/7_Research/run-speed-opus-2026-10-28.md` §2 A).
+Code: `labkit/library.py`, `labkit/kinds/library.py`, `labkit/kinds/ab.py`; tests:
+`tests/test_fork_library.py`.
+
+- **The library** lives in `<main checkout>/runs/checkpoints/library/<config stem>/`, one generation per
+  soak or import, `current` the newest. `library.json` and each save's `save.json` hold the commit, the
+  expanded-config hash, seed, minute, the liveness verdict and the census counts at that minute. Only
+  saves whose staged run passed liveness through their minute are listed; the rest are under `refused`.
+- **Growing it:** `kind = "library"` (`config/lab/specs/library-terrarium-wide.toml`) founds the config at a
+  pinned commit per seed, checkpoints every gcd(ages) minutes and publishes the saves nearest each age.
+  `lab library import --from-ab JOBDIR --arm NAME --ages 240,720` publishes an earlier ab job's saves.
+- **Listing:** `lab library` (read-only).
+- **Forking:** an `ab` spec with `start_library = { ages = [240, 720] }` (optional `path`, `tolerance_min`)
+  gives every (arm, seed, age) the same save; `hours` is the window after it, and `seeds` defaults to every
+  seed the library lists. The generation is pinned at submit. Units are named `<seed>a<age>`
+  (`early-tip-s1a240`).
+  - *The code-default trap.* Preflight loads each save with each arm's binary and dumps its parameters; the
+    arm gets `set=` lines for every plant and animal value where the save differs from the arm's own fresh
+    resolution (a default the tip changed would otherwise run main's saved value), and a second probe
+    proves the result equals the fresh resolution. The lines go in `<arm>/fork/<unit>.json`, which
+    `census_resume.py` expands from `@args=`.
+  - *World config* can't be set beside `load=`: arms that differ in world config are refused ("found
+    fresh"), and so is main's world drift since the library grew ("library needs a regrow"), except the
+    two water numerics a load can set (`water_sleep=`, `water_deadband=`), which both arms then get.
+  - *A save the binary refuses* aborts preflight with "library needs a regrow".
+  - *The identity tripwire* ends the early stage (`early_minute`, default 5): each run's `loaded` line
+    names its save and minute, its first census row has the save's counts, it ran its arm's binary, and
+    its `params.toml` equals the proved resolution. Then the usual `expect_metric` early read.
+  - An arm's `threads` overrides the spec's; arms that differ only in threads are an allowed A/A (the
+    fork noise band, `config/lab/specs/fork-noise.toml`).
+- A fork reads transients: a readout whose relaxation time is longer than about half the window is read as
+  a rate and confirmed by the soak (Opus §2 A, guards).
+
 ## Scheduling
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.

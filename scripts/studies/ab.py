@@ -267,7 +267,7 @@ def parameter_probe(command, target, log):
                     process.wait(timeout=2)
 
 
-def preflight(out, arms, expect, wrapper, slot_base=0):
+def preflight(out, arms, expect, wrapper, slot_base=0, allow_identical=False):
     values = {}
     for index, (name, arm) in enumerate(arms.items()):
         unchanged(arm)
@@ -301,7 +301,7 @@ def preflight(out, arms, expect, wrapper, slot_base=0):
         print(f"preflight {baseline} -> {name}: {len(changes)} changed keys", flush=True)
         for key, (old, new) in changes.items():
             print(f"  {key}: {old!r} → {new!r}", flush=True)
-        if not changes and arms[baseline]["binary_sha256"] == arms[name]["binary_sha256"]:
+        if not changes and arms[baseline]["binary_sha256"] == arms[name]["binary_sha256"] and not allow_identical:
             raise GuardError(f"{baseline}/{name}: identical binary and expanded config")
         missing = [key for key in expect if key not in changes]
         if missing:
@@ -311,9 +311,13 @@ def preflight(out, arms, expect, wrapper, slot_base=0):
 
 
 def early_read(out, stage, arm_names, seeds, metrics, minute):
-    """Read the exact sim-minute, compare numeric values across every paired seed."""
+    """Read the exact sim-minute, compare numeric values across every paired seed.
+
+    `minute` is one minute for every seed, or {seed: minute} (forks start at their save's minute)."""
     identical = True
+    minutes = minute
     for seed in seeds:
+        minute = minutes[str(seed)] if isinstance(minutes, dict) else minutes
         observed = {}
         for name in arm_names:
             path = stage / name / f"s{seed}" / "census.csv"
