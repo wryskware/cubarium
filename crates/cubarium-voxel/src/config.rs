@@ -162,7 +162,7 @@ pub struct Config {
     pub free_transfer_cap: f64,
     /// **The free-water deadband** (SLEEPING-WATER-R2), cells of head: a horizontal offer
     /// and the virtual pipes' head drive require a head difference larger than this.
-    /// The candidate 1e-4 is 12.5 micrometres at 0.125 m cells. It makes level water an
+    /// At 0.125 m cells the default is 12.5 micrometres of head. It makes level water an
     /// exact fixed point (without it a lake relaxes forever, trading slivers of 1e-6 cells
     /// across every face), so settled water can sleep without changing anything; a lake
     /// stays level to within this per column. Zero is the old rule. Applied the same with
@@ -257,15 +257,9 @@ pub struct Config {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterSleep {
-    /// The switch. Off, every column runs every substep, as before SLEEPING-WATER. **Off by
-    /// default** (SLEEPING-WATER-R2, 2026-10-19): once only roofed water carries head through
-    /// submerged cells, water at rest is already cheap to step (its offers stop at the drop
-    /// test), the terrarium lakes carry a real through-flow (the stream in, the floor drain
-    /// and seeps out), and on the wide and 512 worlds sleeping saved nothing (it cost up to a
-    /// tenth more). LAKE-SLEEP (2026-10-21) lets a through-flow lake sleep (still faces,
-    /// pools; `cubarium_rules::water::sleep`): on the wide world 78 % of wet column-substeps
-    /// asleep against ~6 %, the water step about a sixth faster than awake on a loaded
-    /// desktop. The switch stays off until that is measured on a quiet host.
+    /// Enabled by default (Wrysk, 2026-10-28: "just use it anyway"). At-rest columns
+    /// sleep, including through-flow lakes with still faces and sleeping pools. Off,
+    /// every column runs every substep. The queued wide-world A/B remains a later read.
     pub enabled: bool,
     /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
     /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
@@ -436,7 +430,7 @@ impl Default for Core {
 impl Default for WaterSleep {
     fn default() -> WaterSleep {
         WaterSleep {
-            enabled: false,
+            enabled: true,
             eps: 1e-6,
             rest_substeps: 8,
             still_head_cells: 1e-4,
@@ -514,7 +508,7 @@ impl Default for Config {
             lake_drain_m2_per_s: 0.0,
             core: Core::default(),
             free_transfer_cap: 0.0,
-            free_flow_deadband: 1e-6,
+            free_flow_deadband: 1e-4,
             film_retention_rock_m: 0.002,
             film_retention_soil_m: 0.004,
             film_hold_m: 0.0005,
