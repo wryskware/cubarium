@@ -129,3 +129,6 @@ fn pipe_owned_stacks_preserve_offers_at_caves_gaps_and_word_boundaries() {
         }
     }
 }
+
+#[path = "pipe_owned_independent_tests.rs"]
+mod independent;
