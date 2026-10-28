@@ -86,7 +86,9 @@ fn main() -> Result<(), String> {
         if n % (win * hz) == 0 {
             let v = window.verdict(&sim, &cfg);
             let ls = |t: &str| t.split("; ").filter(|x| x.contains(lineage)).collect::<Vec<_>>().join("; ");
-            println!("WINDOW to t {} bites {} verdict {}", n / hz, bites(&sim) - b0, match &v { Ok(t) => format!("ok: {}", ls(t)), Err(t) => format!("FAILED: {}", ls(t)) });
+            // SEED1-STUCK's census column (`pressed_stuck_<lineage>`, a sim minute pressed and still).
+            let stuck = sim.fauna().stuck_by_founder(60.0)[who.index()];
+            println!("WINDOW to t {} bites {} stuck {stuck} verdict {}", n / hz, bites(&sim) - b0, match &v { Ok(t) => format!("ok: {}", ls(t)), Err(t) => format!("FAILED: {}", ls(t)) });
             window = Window::open(&sim);
             b0 = bites(&sim);
         }
