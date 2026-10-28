@@ -808,6 +808,38 @@ fn a_pack_held_hungry_body_still_counts_in_fed_rest() {
     assert_eq!(w.held.get(&id).map(|h| h.2), Some(12), "and it is hungry-held");
 }
 
+/// **HELD-STILL: a body that bit between its samples is feeding, not held.** `Cropping` is
+/// the state of a bite's tick only, so a 1 Hz sample can miss every bite of a body cropping
+/// at each controller period. A hungry rester that bit before each of its samples is never
+/// hungry-held and adds nothing to its lineage's hungry rest; one sample with no bite since
+/// counts as before. The watch notes a body cropping on a tick that takes no sample.
+#[test]
+fn a_body_that_bit_between_samples_is_not_held() {
+    let (world, flora, fauna, _) = seeded(64, None, 0.0);
+    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
+    let (id, f) = founder_bodies(sim.fauna())[0];
+    let a = hungry_rester(sim.fauna(), id);
+    let reason = cubarium_voxel_fauna::still_reason_of(&a, Some(cubarium_voxel_fauna::Steer::Heuristic), false);
+    assert_eq!(reason, None, "fixture: a hungry rester has no excuse");
+    let mut w = Window::open(&sim);
+    for _ in 0..12 {
+        w.bit.insert(id);
+        w.sample(f, &a, reason);
+    }
+    assert_eq!(w.held.get(&id).copied(), Some((f, 12, 0, 0)), "bit before every sample: never hungry-held");
+    assert_eq!(w.resting_hungry[f.index()], 0, "a body that bit is not a hungry rest");
+    w.sample(f, &a, reason);
+    assert_eq!(w.held.get(&id).map(|h| h.2), Some(1), "no bite since the last sample: held");
+    assert_eq!(w.resting_hungry[f.index()], 1, "and a hungry rest");
+    // The watch: a tick past the sample instant, the body cropping.
+    let mut w = Window::open(&sim);
+    w.ticks = 1;
+    sim.fauna_mut().body_mut(id).state = cubarium_voxel_fauna::State::Cropping;
+    w.watch(&sim);
+    assert!(w.bit.contains(&id), "a cropping tick between samples is noted");
+    assert!(w.held.get(&id).is_none(), "that tick takes no sample");
+}
+
 /// **LJ-FROZEN: a body its controller has not yet read since a load is not sampled.** A
 /// body's controller is consulted once every few ticks, on its own phase (`age_ticks` by its
 /// lineage's cadence), so one tick after a load most bodies still have no steer source, and
