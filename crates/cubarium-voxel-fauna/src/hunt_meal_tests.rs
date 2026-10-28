@@ -410,15 +410,19 @@ fn a_remembered_kill_makes_its_patch_preferred() {
 
 /// A Veilhound pack of the table's size, hungry, between hunts (no target, no feast), and a
 /// usable carcass past one member's mouth within `carcass_scan_m`: the member walks to it and
-/// eats.
+/// eats. Without the rule none has eaten by then. (HELD-STILL: a member that wanders onto the
+/// carcass later eats it too, rule or not; it used to stay wedged at the fixture's edge.)
 #[test]
 fn a_veilhound_walks_to_a_carcass_between_hunts_and_eats_it() {
-    assert!(veilhound_meal(true) > 0.0, "with the meal rule a member walks to the carcass and eats");
-    assert_eq!(veilhound_meal(false), 0.0, "with main's rule none does");
+    let (ate, at) = veilhound_meal(true, None);
+    assert!(ate > 0.0, "with the meal rule a member walks to the carcass and eats");
+    let at = at.expect("it ate");
+    assert_eq!(veilhound_meal(false, Some(at)).0, 0.0, "with main's rule none has by then ({at} ticks)");
 }
 
-/// What the Veilhounds ate in the case, under `meal_first`.
-fn veilhound_meal(meal_first: bool) -> f64 {
+/// What the Veilhounds ate in the case, under `meal_first`, in at most `max` ticks (default:
+/// twice the walk to the carcass), and the tick of the first bite.
+fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
     let world = clock_off(16);
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(quick_meal_config(HuntConfig { meal_first, ..patrol() }, Founder::Blind));
@@ -434,12 +438,12 @@ fn veilhound_meal(meal_first: bool) -> f64 {
     let a = animal(&fauna, members[0]).pose;
     carcass_at(&mut flora, a.x - d, a.z, SURFACE_Y, 0.5);
     let carrion0 = carrion_total(&flora);
-    let ticks = walk_ticks(&fauna, Founder::Chorister, d);
-    step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, Founder::Chorister) > 0.0);
+    let ticks = max.unwrap_or_else(|| walk_ticks(&fauna, Founder::Chorister, d));
+    let at = step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, Founder::Chorister) > 0.0);
     let ate = eaten(&fauna, Founder::Chorister);
     assert!(((carrion0 - carrion_total(&flora)) - ate).abs() <= 1e-12);
     assert_closes(&fauna, "after the Veilhound's meal");
-    ate
+    (ate, at)
 }
 
 // ------------------------------------------------------------------ VEILHOUND-DIAG
