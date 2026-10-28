@@ -31,7 +31,9 @@ import traceback
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
-                    RELEASE_FILE, parse_released, read_released, released_indices)
+                    RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
+                    unprobed_benefit)
+from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id
@@ -90,6 +92,8 @@ def parse_probe(text):
             info[word] = int(value or 0)
         elif word == "load":
             info[word] = float(value or 0)
+        elif word == "toolchain":
+            info.setdefault("toolchains", []).append(value)
         elif word == "busy":
             try:
                 ticks, clk, secs = (float(x) for x in value.split())
@@ -210,7 +214,8 @@ class Daemon:
         return False
 
     def probe(self, host):
-        """Seconds-long: reachability, home, load, L3 groups (this host's own sysfs), linger."""
+        """Seconds-long: reachability, home, load, L3 groups (this host's own sysfs), linger, and
+        labd's own toolchain under the host's root (labkit/toolchain.py probe_lines)."""
         transport = self.transports[host.name]
         # Busy CPU over PROBE_CPU_S (user nice system irq softirq steal, as `external_cpu`): loadavg
         # also counts threads asleep in the kernel, so a device poller read as 2.5 busy threads and
@@ -221,6 +226,7 @@ class Daemon:
                   'echo "mem $(awk \'/MemAvailable/ {print $2}\' /proc/meminfo)"; '
                   f'a=$({busy}); sleep {self.PROBE_CPU_S}; b=$({busy}); '
                   f'echo "busy $((b - a)) $(getconf CLK_TCK) {self.PROBE_CPU_S}"; '
+                  + (toolchain.probe_lines(host.root) if getattr(host, "root", None) else "") +
                   'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
         sampled_at = time.time()
         done = transport.run(script, timeout=20)
@@ -243,6 +249,7 @@ class Daemon:
                 host.cpus = sum(map(len, host.groups))
             if host.root and host.root.startswith("~") and info.get("home"):
                 host.root = info["home"] + host.root[1:]
+            host.probed_tools = toolchain.probe_tools(info)
             mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
                                             host.name), self.clock())
             host.external_threads = outside_threads(info, mine)
@@ -714,7 +721,7 @@ class Daemon:
 
     def placeable(self, task):
         hosts = list(self.inv.hosts.values()) + self.ec2.potential_hosts()
-        return any(could_ever_fit(task, h) for h in hosts)
+        return any(could_ever_fit(task, unprobed_benefit(task, h)) for h in hosts)
 
     def add_tasks(self, job, tasks):
         existing = self.store.q("SELECT name FROM tasks WHERE job=?", job.id)
@@ -1671,10 +1678,14 @@ class Daemon:
                 if idle_reason:
                     task.meta["idle_overcommit"] = idle_reason
                     task.timeout_h = min(task.timeout_h or task.est_h * idle_factor, task.est_h * idle_factor)
+                # A cargo task kept home because a remote host lacks labd's toolchain says so (lab status).
+                barred = toolchain_note(task, self.hosts()) if host.kind == "local" and task_toolchain(task) else None
+                if barred:
+                    task.meta["toolchain_note"] = f"on {host.name}: {barred}"
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
                     idle_spent[host.name] += task.threads
-                    if idle_reason:
+                    if idle_reason or barred:
                         self.store.update("tasks", key, spec=json.dumps(task.to_dict()))
                     if slot and host.kind == "local":
                         slot_commits.add(slot)
@@ -1689,6 +1700,9 @@ class Daemon:
                     note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
                     if refusal:
                         note += f"; {refusal}"
+                barred = toolchain_note(task, self.hosts()) if task_toolchain(task) else None
+                if barred:
+                    note = "; ".join(n for n in (note, barred) if n)
                 if refusal is None:
                     placed, preempt_note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
                     note = "; ".join(n for n in (note, preempt_note) if n) or None
@@ -1703,6 +1717,9 @@ class Daemon:
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
                     self.store.update("tasks", key, reason=guard_reasons[host.name])
+                elif not eligible and barred:
+                    # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
+                    self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
                     self.store.update("tasks", key, reason=(self.gpu.idle_reason(task, eligible[0])
@@ -2122,6 +2139,8 @@ class Daemon:
             for source in sorted(replacements, key=len, reverse=True):
                 value = value.replace(source, replacements[source])
             value = str(value).replace("{out}", out).replace("{job}", jobdir).replace("{lab}", tools)
+            if host.kind != "local" and host.root:
+                value = value.replace("{root}", host.root)   # labd's folder there (labkit/toolchain.py homes)
             value = value.replace("{python}", launcher.python)
             return re.sub(r"\{input:([^}]+)\}", lambda m: inputs[m[1]], value)
 
@@ -2188,6 +2207,10 @@ class Daemon:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
+        version = task_toolchain(task) if host.kind != "local" and host.root else None
+        if version and not toolchain.wrapped(argv):
+            # A cargo command off the desktop runs labd's toolchain there, never the host's own.
+            argv = toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
         if s3 and build_key in task.produces:
             # A capable instance takes a checksum-matched binary from S3 instead of building.

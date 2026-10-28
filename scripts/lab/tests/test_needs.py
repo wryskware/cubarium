@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import test_fair
-from labkit import cli
+from labkit import cli, toolchain
 from labkit.core import Context, Task, gpu_lane
 from labkit.hosts import Inventory, Usage, could_ever_fit, fits, pin_note
 from labkit.kinds.command import Command
@@ -68,11 +68,14 @@ class NeedsTests(unittest.TestCase):
         self.d.store.update("tasks", dict(job="busy", name="sim"), state="done")
         self.d.schedule()
         self.assertEqual({host for _, _, host in self.launched}, {"desktop"})
-        # A plain cargo test has no tool need.
+        # A plain cargo test needs no nextest, only labd's rust at the desktop's version (test_toolchain).
+        self.assertFalse(could_ever_fit(Task(name="t", argv=["cargo", "test", "-p", "x"]), far))
+        far.probed_tools = [toolchain.rust_tool()]
         self.assertTrue(could_ever_fit(Task(name="t", argv=["cargo", "test", "-p", "x"]), far))
 
     def test_a_host_listing_nextest_serves_it(self):
         _, far = self.hosts(far_tools=("nextest",))
+        far.probed_tools = [toolchain.rust_tool()]   # cargo off the desktop also needs labd's rust there
         self.assertTrue(could_ever_fit(Task(name="t", argv=["cargo", "nextest", "run"]), far))
 
     # ------------------------------------------------------------------ local files

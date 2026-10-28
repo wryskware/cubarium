@@ -102,7 +102,9 @@ arch = "x86_64"
 cpus = 24
 groups = "auto"             # probed from eidolon's own sysfs, never desktop numbers
 l3_mb = [32, 32]            # one L3 size class (9900X, 2 x 32 MB), in probed group order
-tools = []                  # no cargo nextest (2026-10-28): nextest jobs stay on the desktop by need
+tools = []                  # none configured; the probe adds labd's own rust-<version> and nextest
+                            # under root once `lab bootstrap eidolon` installs them (labkit/toolchain.py).
+                            # Until then, and after the desktop's rustc changes, cargo jobs stay home.
 mem_gb = 62
 max_mem_gb = 48
 # Wrysk, 2026-10-20: eidolon needs no CPU reserve.

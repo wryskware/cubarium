@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from labkit import cli
+from labkit import cli, toolchain
 from labkit.core import Task
 from labkit.daemon import Daemon, UNCERTAIN_START
 from labkit.hosts import Inventory, Usage, could_ever_fit, fits
@@ -137,6 +137,7 @@ class IndependentNeedsTests(unittest.TestCase):
         self.d.schedule()
         self.assertEqual(self.launched, [], "nextest-less eidolon must not receive any form of nextest")
         self.eidolon.tools = ["nextest"]
+        self.eidolon.probed_tools = [toolchain.rust_tool()]   # cargo off the desktop needs labd's rust too
         self.d.schedule()
         self.assertEqual({job for job, _, _, _ in self.launched}, {"0", "1", "2", "3"})
         self.assertEqual({host for _, _, host, _ in self.launched}, {"eidolon"})

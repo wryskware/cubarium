@@ -86,7 +86,8 @@ tests: `tests/test_needs.py`.
 
 | Need | How labd sees it | When it can't, the spec writes |
 | --- | --- | --- |
-| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml` (only the desktop has nextest) | `needs = ["nextest"]` |
+| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds what `lab bootstrap` installed under its root | `needs = ["nextest"]` |
+| the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
 | GPU | `gpu = true` is the 5090; the 5080 and 3070 only when a spec names them | `gpu = "5080"` / `"3070"` |
@@ -98,6 +99,27 @@ desktop: nothing in this job needs desktop; eidolon fits too ...`). `lab unpin J
 a queued job: its pending tasks (and its later ones) go wherever their needs allow; running tasks keep
 their host, and a job with nothing pending is refused. Event `unpinned` (or `control-error`).
 Host speed is 1.0 on both machines for now; placement takes the first host that fits.
+
+## Toolchain
+
+Cargo off the desktop builds with exactly the desktop's rustc: the workspace denies warnings, and
+eidolon's newer Arch rustc (1.99.1) failed `cargo check` on a deprecation (2026-10-28). Code:
+`labkit/toolchain.py`; tests: `tests/test_toolchain.py`.
+
+- `lab bootstrap HOST` (owned ssh hosts only; refused for local and EC2) installs, once and idempotently,
+  under the host's `root` only: `rustup/` (RUSTUP_HOME), `cargo/` (CARGO_HOME: rustup and its proxies),
+  `tmp/` (installer scratch) and `logs/bootstrap.log`, with this machine's `rustc --version`. rustup-init
+  runs with `--no-modify-path`: no sudo, no shell profile changes, and the host's own Rust package is
+  untouched. `--print` shows the script without running it.
+- cargo-nextest is the host's own (eidolon: the system package; Wrysk 2026-10-28, eidolon is a build
+  server). It runs the first `cargo` on PATH, which under the wrapper is labd's, with RUSTUP_TOOLCHAIN set.
+- Every remote cargo command runs under one wrapper (`env_script`): RUSTUP_HOME / CARGO_HOME under root,
+  RUSTUP_TOOLCHAIN pinned, no auto-install; a missing toolchain exits 78. The build kind's EC2 path
+  uses the same wrapper in its install-on-demand form.
+- The remote probe lists labd's toolchains under root and the cargo-nextest it can run (labd's `cargo/bin`, else PATH). A cargo task needs `rust-<version>`
+  there, nextest tasks `nextest` too, so a host is barred until bootstrap and again after the desktop's
+  rustc changes (labd re-reads it every 5 min), until the next bootstrap. `lab status` shows it on the
+  host line and on a cargo task kept home (`on desktop: eidolon lacks labd rust 1.98.1 (lab bootstrap eidolon)`).
 
 ## Scheduling
 
