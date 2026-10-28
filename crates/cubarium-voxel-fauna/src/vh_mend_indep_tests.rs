@@ -469,32 +469,90 @@ fn clock_resets() {
 
 #[test]
 fn digesting_residue_does_not_delay_desperation() {
-    let (w, mut f, h, prey) = hunting_scene();
+    // Both lossy digestion and a fully retained transfer must leave the clock running.
+    for retained in [0.5, 1.0] {
+        let (w, mut f, h, prey) = hunting_scene();
+        meal_in(&mut f, h, 0.03);
+        sample(&mut f, &w, h, &[prey]);
+        let start = f.side().hounds[&h].starving_tick;
+        assert_eq!(
+            start, f.tick,
+            "existing residue does not prevent the clock starting"
+        );
+        let duration = cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
+        for (elapsed, residue) in [(duration - 1, 0.02), (duration, 0.01)] {
+            let before = animal(&f, h);
+            let moved = before.stomach.organic() - residue;
+            meal_in(&mut f, h, residue);
+            animal_mut(&mut f, h).reserve += retained * moved;
+            let after = animal(&f, h);
+            assert!(after.reserve > before.reserve);
+            assert!(after.stomach.organic() + after.reserve
+                <= before.stomach.organic() + before.reserve);
+            assert!(after.emergency && after.stomach.organic() > 0.0);
+            f.tick = start + elapsed;
+            sample(&mut f, &w, h, &[prey]);
+            assert_eq!(
+                f.side().hounds[&h].starving_tick,
+                start,
+                "digestion does not reset clock"
+            );
+            assert_eq!(
+                committed(&f, h, prey),
+                elapsed == duration,
+                "hunts at configured deadline with residue still digesting"
+            );
+        }
+    }
+}
+
+#[test]
+fn fallback_feed_resets_clock_while_stomach_drains() {
+    let (w, mut f, ids, _) = scene(2, 0);
+    let (giver, h) = (ids[0], ids[1]);
+    wounded(&mut f, h);
+    starve(&mut f, h);
     meal_in(&mut f, h, 0.03);
-    sample(&mut f, &w, h, &[prey]);
-    let start = f.side().hounds[&h].starving_tick;
-    assert_eq!(
-        start, f.tick,
-        "existing residue does not prevent the clock starting"
-    );
+    sample(&mut f, &w, h, &[]);
+    let before = animal(&f, h);
+    assert!(f.side().hounds[&h].starving_tick > 0);
     let duration = cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
-    f.tick = start + duration - 1;
+    f.tick += duration - 1;
     meal_in(&mut f, h, 0.02);
-    sample(&mut f, &w, h, &[prey]);
+    animal_mut(&mut f, giver).reserve = cap(&f, giver);
+    ration(&mut f, giver, 0.02);
+    provision_once(&mut f, &w);
+    let after = animal(&f, h);
+    assert!(after.stomach.organic() < before.stomach.organic());
+    assert!(after.reserve - before.reserve
+        > before.stomach.organic() - after.stomach.organic());
+    assert!(after.emergency, "fixture: fallback leaves the latch on");
+    sample(&mut f, &w, h, &[]);
     assert_eq!(
         f.side().hounds[&h].starving_tick,
-        start,
-        "digestion does not reset clock"
+        0,
+        "net intake resets the clock even though the stomach fell"
     );
-    assert!(!committed(&f, h, prey), "waits for configured deadline");
-    f.tick += 1;
-    meal_in(&mut f, h, 0.01);
-    sample(&mut f, &w, h, &[prey]);
-    assert!(animal(&f, h).emergency && animal(&f, h).stomach.organic() > 0.0);
-    assert!(
-        committed(&f, h, prey),
-        "hunts at deadline with residue still digesting"
-    );
+}
+
+#[test]
+fn intake_rounding_does_not_reset_clock() {
+    for stomach in [true, false] {
+        let (w, mut f, h, prey) = hunting_scene();
+        meal_in(&mut f, h, 0.03);
+        animal_mut(&mut f, h).reserve = 0.01;
+        sample(&mut f, &w, h, &[prey]);
+        let start = f.side().hounds[&h].starving_tick;
+        if stomach {
+            meal_in(&mut f, h, f64::from_bits(0.03_f64.to_bits() + 1));
+        } else {
+            animal_mut(&mut f, h).reserve = f64::from_bits(0.01_f64.to_bits() + 1);
+        }
+        f.tick += cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
+        sample(&mut f, &w, h, &[prey]);
+        assert_eq!(f.side().hounds[&h].starving_tick, start);
+        assert!(committed(&f, h, prey), "rounding cannot postpone desperation");
+    }
 }
 
 #[test]

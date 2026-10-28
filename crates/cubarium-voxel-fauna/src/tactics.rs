@@ -1025,13 +1025,18 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
 
 /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]) of hound `a`, kept in its memory
 /// ([`Hound::starving_tick`]): running while its emergency latch is on. Intake (a rise in
-/// stomach organic or reserve since its last sample) or the latch going off resets it;
-/// a digesting stomach residue does not. Whether it has run `desperate_s`. Its own body only.
+/// stomach organic or stomach + reserve since its last sample, by more than 1e-12 organic
+/// units to ignore rounding) or the latch going off resets it. Digestion transferring
+/// residue into reserve is not intake. Whether it has run `desperate_s`. Its own body only.
 fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> bool {
     let now = fauna.tick;
     let sample = [a.stomach.organic(), a.reserve];
     let mem = fauna.side.hounds.entry(a.id).or_default();
-    let intake = mem.starving_sample.is_some_and(|last| sample[0] > last[0] || sample[1] > last[1]);
+    const INTAKE_EPS: f64 = 1e-12; // Organic units; far below a real feed.
+    let intake = mem.starving_sample.is_some_and(|last| {
+        sample[0] - last[0] > INTAKE_EPS
+            || (sample[0] + sample[1]) - (last[0] + last[1]) > INTAKE_EPS
+    });
     mem.starving_sample = Some(sample);
     mem.starving_tick = if !a.emergency || intake {
         0
