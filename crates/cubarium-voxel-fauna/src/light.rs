@@ -1022,9 +1022,8 @@ impl BodyLights {
             if a.attached.is_some() || !crate::moved_recently(&config.predation, a) { continue; }
             let Some(g) = crate::body_of(config, a) else { continue };
             let Some((x, z)) = c.wrap_m().canon(a.pose.x, a.pose.z) else { continue };
-            let key = (((x / c.voxel_m).floor() as u32).min(c.width - 1) / Self::CELL,
-                       ((z / c.voxel_m).floor() as u32).min(c.depth - 1) / Self::CELL);
-            cells.entry(key).or_default().push((i, g));
+            let Some((cx, cz)) = c.wrap().col((x / c.voxel_m).floor() as i64, (z / c.voxel_m).floor() as i64) else { continue };
+            cells.entry((cx / Self::CELL, cz / Self::CELL)).or_default().push((i, g));
         }
         Self { cells, lures: lures_from(config, animals.iter(), view),
             stamp: Some((tick, view.terrain_version, animals.len())) }
