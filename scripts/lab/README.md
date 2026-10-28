@@ -188,6 +188,17 @@ reservation forecasts: without a finish estimate, repeatedly admitting backfill 
 estimated work waiting indefinitely. Frozen tasks also keep an unknown end; paused tasks
 free their threads but retain memory and GPU slots with no estimated release.
 
+## EC2 limits and downs
+
+An approval's hour limit downs the instance `limit_margin_min` (`[ec2]`, default 15) before
+`max_hours`, counted from labd's launch request, so the fetch home finishes before the host's own
+shutdown timer (boot + ceil(`max_hours`)); the margin takes at most half of a tiny approval. Every
+down labd decides (limit, drain, launch timeout) requeues its tasks without spending an attempt:
+each fetched task whose checkpoint validates at home goes back on its home (x86_64) spec
+(`ec2-down-home`); the rest keep their EC2 spec (`ec2-down-stays`, with why). Full rules: the EC2
+section of `design/lab-daemon.md`. Code: `labkit/ec2.py` (`hour_limit`, `down`, `home_spec`);
+tests: `tests/test_ec2_limit.py`.
+
 ## History
 
 labd records one row per **execution** (each start of a task) in the `executions` table of

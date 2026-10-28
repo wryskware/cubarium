@@ -1020,9 +1020,10 @@ class Daemon:
                          mem_gb=task.mem_gb, mem_peak_gb=rc.get("mem_peak_gb"))
         self.after_task(job.id, row["name"])
 
-    def task_lost(self, row, reason, *, replacement=None, blameless=False):
-        """A running task lost its host. `blameless` (a spot loss): the host went away, not the
-        task, so it requeues whatever its retries, and the attempt it lost is not counted."""
+    def task_lost(self, row, reason, *, replacement=None, blameless=False, outcome=None):
+        """A running task lost its host. `blameless` (a spot loss, or an EC2 down labd chose): the
+        host went away, not the task, so it requeues whatever its retries, and the attempt it lost
+        is not counted. `outcome` overrides the history outcome (a planned EC2 down: "lost")."""
         moving, fetched = replacement is not None, True
         task = Task.from_dict(json.loads(row["spec"]))
         host = self.host(row["host"])
@@ -1042,7 +1043,7 @@ class Daemon:
                 self.log(f"lost task fetch {row['job']}/{row['name']}: {error}")
                 fetched = False
                 fetch_error = f"; fetch failed: {error}"[:300]
-        outcome = "tail-move" if moving else "spot-loss" if blameless else "lost"
+        outcome = outcome or ("tail-move" if moving else "spot-loss" if blameless else "lost")
         if moving and fetched:
             task = replacement
         if moving or blameless or row["attempts"] <= task.retries:
