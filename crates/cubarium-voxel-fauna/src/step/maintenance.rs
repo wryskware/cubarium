@@ -81,22 +81,34 @@ pub(super) fn withdraw(a: &mut Animal, want: f64) -> (Taken, f64) {
 }
 
 /// [`withdraw`] with its two parts kept apart: the fuel that left, the reserve and
-/// structure tissue that left, and the structure's share of that tissue. A receiver that
-/// books the parts into different stocks (a rider's fuel and reserve) takes each as it
-/// left, so no part is a difference of two rounded totals and none can come out negative.
+/// structure tissue that left, and the structure's share of that tissue.
 pub(super) fn withdraw_parts(a: &mut Animal, want: f64) -> (Taken, Taken, f64) {
     if !(want > 0.0) {
         return (Taken::default(), Taken::default(), 0.0);
     }
     let fuel = take_fuel(a, want);
+    let (tissue, from_body) = withdraw_tissue(a, (want - fuel.organic).max(0.0));
+    (fuel, tissue, from_body)
+}
+
+/// **Tissue out of a body, its fuel untouched**: `want` organic matter from the reserve
+/// first, then the structure, the mineral and energy pro rata over reserve and structure
+/// (the tissue density). Returns what left and the structure's share of it. A rider's take
+/// ([`drain_riders`]) is this: LJ-RIDER, the documented rule ("reserve first, then
+/// structure, all three currencies at the host's density"), so a host's fuel is never
+/// part of it.
+pub(super) fn withdraw_tissue(a: &mut Animal, want: f64) -> (Taken, f64) {
+    if !(want > 0.0) {
+        return (Taken::default(), 0.0);
+    }
     let before = a.body + a.reserve;
     // The organism budget's upkeep with no income at this point of the tick: the reserve
     // first, and what it cannot pay is the body's dieback, respired out of the structure.
-    let up = Budget::default().upkeep(&mut a.reserve, (want - fuel.organic).max(0.0));
+    let up = Budget::default().upkeep(&mut a.reserve, want);
     let from_body = up.unpaid.min(a.body);
     let paid = up.from_reserve + from_body;
     if !(paid > 0.0) {
-        return (fuel, Taken::default(), 0.0);
+        return (Taken::default(), 0.0);
     }
     a.body -= from_body;
     let share = |stock: f64| {
@@ -111,7 +123,6 @@ pub(super) fn withdraw_parts(a: &mut Animal, want: f64) -> (Taken, Taken, f64) {
     a.energy -= e;
     a.mineral -= m;
     (
-        fuel,
         Taken {
             organic: paid,
             mineral: m,
@@ -174,7 +185,8 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// Step 2: **the parasites' take** (`design/handoffs/voxel-predation-parasite-2026-10-01.md`
 /// §3, re-tied by LANTERNJAW-LIFE). Each rider takes [`crate::rider_take_per_s`] — its own
 /// body × `parasite_take_body_per_day` per ecological day, so more the bigger it is — out of
-/// its host by [`withdraw`]'s pro-rata rule, into its own reserve, mineral and energy, never
+/// its host's reserve, then structure, at the host's tissue density ([`withdraw_tissue`]:
+/// the host's fuel is not part of it, LJ-RIDER), into its own reserve, mineral and energy, never
 /// more than the host bears (`parasite_host_bear_per_day` × the host's body; one that wants
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
@@ -212,45 +224,32 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
             for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
                 let rate = crate::rider_take_per_s(config, rider_body).min(bear_per_s * host.body);
                 let want = rate * DT;
-                // RESERVE-DUST: the fuel and the tissue are taken as the host gave them. The
-                // reserve's share used to be `taken − (fuel before − fuel after)`, a difference
-                // of rounded totals: on a host holding far more fuel than the take, each tick's
-                // share was a hair off zero, the same way every tick, and a rider whose reserve
-                // its growth had spent to zero drifted below it.
-                let (fuel, tissue, from_body) = withdraw_parts(host, want);
+                // LJ-RIDER: tissue only, the host's fuel untouched. The take used to go through
+                // `withdraw_parts`, fuel first: on a fed host nearly all of it was fuel, which
+                // the rider kept only up to its fuel cap and respired past it, so its reserve
+                // got next to nothing and young riders on well-fed hosts starved.
+                let (tissue, from_body) = withdraw_tissue(host, want);
                 if host.founder.is_some() && from_body > 0.0 {
                     host.founder_state.feedback.structural_loss += from_body;
                 }
-                out.push(Drained { rider, fuel, tissue, host_founder: host.founder });
+                out.push(Drained { rider, tissue, host_founder: host.founder });
             }
         })
         .into_iter()
         .map(|(_, d)| (d.rider, d))
         .collect();
     given.sort_unstable_by_key(|&(rider, _)| rider);
-    // 3. each rider keeps what fits its fuel cap; the rest is respired.
+    // 3. each rider takes it into its reserve, mineral and energy, as the host gave it.
     let given = &given;
     let kept = bodies.each_body(fauna, threads, |_, rider, out: &mut Emit<'_, Kept>| {
         let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
             return;
         };
         let d = &given[k].1;
-        let (fuel_taken, fuel_energy) = (d.fuel.organic, d.fuel.energy);
-        let taken_organic = fuel_taken + d.tissue.organic;
-        let fuel_cap = body::effective_config(config, rider).fuel_cap;
-        let fuel_kept = fuel_taken.min((fuel_cap * rider.body - rider.fuel).max(0.0));
-        let kept_energy = pro_rata(fuel_energy, fuel_kept, fuel_taken);
-        rider.fuel += fuel_kept;
-        rider.fuel_energy += kept_energy;
         rider.reserve += d.tissue.organic;
         rider.mineral += d.tissue.mineral;
         rider.energy += d.tissue.energy;
-        out.push(Kept {
-            taken_organic,
-            host_founder: d.host_founder,
-            respired: fuel_taken - fuel_kept,
-            heat: fuel_energy - kept_energy,
-        });
+        out.push(Kept { taken_organic: d.tissue.organic, host_founder: d.host_founder });
     });
     // The serial apply, in rider id order: the roster loop's bookings in its order.
     let mut fauna = bodies.apply(fauna);
@@ -259,25 +258,20 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         if let Some(f) = k.host_founder {
             fauna.ledger_mut().rider_take_lost_by_founder[f.index()] += k.taken_organic;
         }
-        book_respired(fauna.ledger_mut(), k.respired, Respiration::Digestion);
-        fauna.ledger_mut().heat_out += k.heat;
     }
 }
 
 /// What a host gave one rider ([`drain_riders`], pass 2).
 pub(super) struct Drained {
     rider: u64,
-    fuel: Taken,
     tissue: Taken,
     host_founder: Option<crate::Founder>,
 }
 
-/// What a rider kept and what the ledger books for it ([`drain_riders`], pass 3).
+/// What a rider took and what the ledger books for it ([`drain_riders`], pass 3).
 pub(super) struct Kept {
     taken_organic: f64,
     host_founder: Option<crate::Founder>,
-    respired: f64,
-    heat: f64,
 }
 
 /// Step 2, after growth: **a rider drops off** (§4) where its host stands, a free juvenile
