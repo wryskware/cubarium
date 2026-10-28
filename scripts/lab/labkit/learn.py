@@ -177,7 +177,7 @@ def sample_of(row):
     outcome = row["outcome"]
     if hours is None or outcome is None:
         return None
-    clean = outcome == "done" and row["rc"] in (None, 0)
+    clean = outcome == "done" and row["rc"] == 0   # an unknown rc is not clean evidence
     censored = outcome in CENSORED or (outcome == "failed" and bool(TIMEOUT.search(row["reason"] or "")))
     minutes = None
     if row["progress_start"] is not None and row["progress_end"] is not None:
