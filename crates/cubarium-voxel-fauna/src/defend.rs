@@ -564,7 +564,13 @@ fn watch<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring:
 /// **LS-CALM, keep distance**: with no such threat, a hound kept off ([`kept_off`]: seen within
 /// `keep_m`, not hunting) is walked away from the same way, at cruise: a family that avoids
 /// the place, not one that flees.
-fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
+///
+/// **SEED1-STUCK: away over ground it can walk** ([`open_heading`]). The way away is taken as
+/// the nearest heading its own motor admits, within a right angle of it; with none, there is
+/// no move off (watch or the calm rules run), as FEAR's walk off does not press a wall to keep
+/// its margin. Seed 1 of the wide terrarium founded a loftstrider 2.6 m from the Veilhounds'
+/// den with a bank in its way: it pressed the bank, forward 1, turn 0, for its whole life.
+fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, d: &Defence, s: &Scene, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Plan> {
     let ring = ring.into();
     let me = &s.me;
     let pressing = nearest_pressing(s, me.pose.x, me.pose.z, ring)
@@ -589,8 +595,39 @@ fn move_off<L: crate::own::Layer + ?Sized>(fauna: &L, d: &Defence, s: &Scene, ri
             wz += 0.5 * kz / kd;
         }
     }
-    let act = crate::vigil::head(me, wx.atan2(wz), 1.0, 0.0);
+    let want = open_heading(fauna, view, me, wx.atan2(wz))?;
+    let act = crate::vigil::head(me, want, 1.0, 0.0);
     Some(Plan { name: "move_off", score: d.w_move_off, subject: threat_subject(&h, fauna.layer().tick), act })
+}
+
+/// How far round from the way away [`open_heading`] looks: a right angle, beyond which a walk
+/// closes on what it moves off. A definition, not a knob.
+const OPEN_FAN_RAD: f64 = std::f64::consts::FRAC_PI_2;
+/// [`open_heading`]'s resolution: four headings each side, a quarter of a right angle apart.
+/// Not a knob.
+const OPEN_FAN_STEPS: u32 = 4;
+
+/// **SEED1-STUCK: the walkable heading nearest `want`** for body `a`: `want` itself when its
+/// motor admits a walk of one footprint radius along it ([`crate::vigil::walk_clear`]: the
+/// motor's own footprint, steps, headroom, water and the strip's ends), else the nearest
+/// admitted heading within [`OPEN_FAN_RAD`] of it, either side (the side its id's parity
+/// picks first at a tie); `None` when every one is refused.
+fn open_heading<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'_>, a: &Animal, want: f64) -> Option<f64> {
+    let layer = fauna.layer();
+    let Some(f) = a.founder else { return Some(want) };
+    let r = layer.config.founder(f).body_at(a.body).footprint_radius();
+    if !(r > 0.0) {
+        return Some(want);
+    }
+    let clear = |h: f64| crate::vigil::walk_clear(&layer, view, a, (r * h.sin(), r * h.cos()));
+    let side = if a.id % 2 == 0 { 1.0 } else { -1.0 };
+    let step = OPEN_FAN_RAD / f64::from(OPEN_FAN_STEPS);
+    std::iter::once(want)
+        .chain((1..=OPEN_FAN_STEPS * 2).map(|k| {
+            let n = f64::from(k.div_ceil(2));
+            want + if k % 2 == 1 { side } else { -side } * n * step
+        }))
+        .find(|&h| clear(h))
 }
 
 /// **LS-CALM: the hound it keeps off** ([`Defence::keep_m`]): the nearest threat it sees within
@@ -616,7 +653,7 @@ pub(crate) fn plans<L: crate::own::Layer + ?Sized>(fauna: &L, view: &VoxelView<'
     if s.young && s.adults.is_empty() {
         return Vec::new();
     }
-    [go_to_adults(fauna, view, d, s, ring), go_to_calf(fauna, d, s, ring), guard(fauna, view, d, s, ring), move_off(fauna, d, s, ring), watch(fauna, d, s, ring)]
+    [go_to_adults(fauna, view, d, s, ring), go_to_calf(fauna, d, s, ring), guard(fauna, view, d, s, ring), move_off(fauna, view, d, s, ring), watch(fauna, d, s, ring)]
         .into_iter()
         .flatten()
         .collect()

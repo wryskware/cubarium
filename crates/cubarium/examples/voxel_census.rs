@@ -2608,8 +2608,18 @@ fn print_header() {
     }
     header.push_str(",seed");
     header.push_str(&colony_manager::Driver::header());
+    // SEED1-STUCK: per lineage, the bodies whose motor has refused the forward they held, and
+    // that have stood still, for `STUCK_PRESSED_S` (`Fauna::stuck_by_founder`). Last, so no
+    // column before it moves.
+    for f in Founder::ALL {
+        header.push_str(&format!(",pressed_stuck_{}", f.name()));
+    }
     println!("{header}");
 }
+
+/// SEED1-STUCK: how long a body must have pressed a refusing motor and stood still to count
+/// in `pressed_stuck_*` (one sim minute). A readout's window, not a knob.
+const STUCK_PRESSED_S: f64 = 60.0;
 
 /// BLOOMCROWN-FRUIT: the stand species whose fruit the census lines out one by one.
 const FRUIT_SPECIES: [Plant; 3] = [Plant::Bloomcrown, Plant::Lanternberry, Plant::Vaulttree];
@@ -3259,6 +3269,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
     // Read the kept world's seed, including fallback and loaded-world starts.
     row.push(sim.world().config().seed.to_string());
     row.extend(colony_run.row(sim));
+    row.extend(sim.fauna().stuck_by_founder(STUCK_PRESSED_S).iter().map(|n| n.to_string()));
     println!("{}", row.join(","));
 }
 

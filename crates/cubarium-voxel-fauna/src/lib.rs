@@ -7994,6 +7994,24 @@ impl Fauna {
         self.side().steer.get(&id).copied()
     }
 
+    /// **SEED1-STUCK, a readout**: per lineage, the bodies stuck now — on the ground, its motor
+    /// has refused the forward it held for at least `min_s` (EDGE's pressed run: each
+    /// controller interval it asked forward and got under `teachers.motor_refused` of what it
+    /// attempted) and it has been still ([`Animal::still_ticks`]) as long. Read from state the
+    /// step keeps anyway; nothing on the sim path.
+    pub fn stuck_by_founder(&self, min_s: f64) -> [u32; Founder::COUNT] {
+        let mut out = [0; Founder::COUNT];
+        let min = cubarium_voxel::ticks_at_least_one(min_s.max(0.0));
+        let side = self.side();
+        for a in self.animals() {
+            let Some(f) = a.founder else { continue };
+            if a.still_ticks >= min && side.pressed.get(&a.id).is_some_and(|&t| t >= min) {
+                out[f.index()] += 1;
+            }
+        }
+        out
+    }
+
     /// NUTS: body `id`'s tree-check memory, if it has one ([`treecheck::TreeChecks`]).
     pub fn tree_checks_of(&self, id: u64) -> Option<&treecheck::TreeChecks> {
         self.side().tree_checks.get(&id)
