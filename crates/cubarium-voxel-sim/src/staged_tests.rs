@@ -950,3 +950,6 @@ fn rolling_verdict_records_extinction_between_movement_windows() {
     assert!(std::fs::read_to_string(cfg.dir.join("notes")).unwrap().contains("biological_loss"));
     std::fs::remove_dir_all(cfg.dir).unwrap();
 }
+
+#[path = "held_still_contract_tests.rs"]
+mod held_still_contract_tests;

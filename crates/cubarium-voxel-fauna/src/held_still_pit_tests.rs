@@ -107,3 +107,6 @@ fn a_way_out_from_beside_the_graph_holds_through_its_turn_until_a_node_face() {
     stand(&mut fauna, id, beside, 1.0);
     assert!(fauna.lane(|cx| out_of_pit(cx, i, &view, walk)).is_none(), "a way out not walked lapses");
 }
+
+#[path = "held_still_contract_tests.rs"]
+mod held_still_contract_tests;
