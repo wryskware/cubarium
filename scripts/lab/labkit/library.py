@@ -90,6 +90,11 @@ def select(manifest, generation, seeds, ages, tolerance_min=10):
             save = dict(best, age=age, dir=str(generation / best["dir"]))
             if not (Path(save["dir"]) / "minute").is_file():
                 raise LibraryError(f"library save missing on disk: {save['dir']}")
+            twin = next((u for u, s in chosen.items() if s["dir"] == save["dir"]), None)
+            if twin is not None:
+                # Two age units on one world would count one world twice.
+                raise LibraryError(f"ages {chosen[twin]['age']} and {age} both map to seed {seed}'s m{best['minute']} "
+                                   f"save; drop one or narrow tolerance_min")
             chosen[f"{seed}a{age}"] = save
     if missing:
         listed = sorted({(s["seed"], s["minute"]) for s in manifest["saves"]})
@@ -140,6 +145,16 @@ def census_row(path, minute):
         for row in csv.DictReader(stream):
             if row.get("sim_min") == str(minute):
                 return row
+    return None
+
+
+def first_census_row(path, minute):
+    """A fork run's first census row, if it is at `minute`: a load's first row is the save's own
+    state, so a run whose first row is elsewhere (it founded fresh, or loaded another minute) has
+    none, even if a later row happens to match."""
+    with open(path, newline="") as stream:
+        for row in csv.DictReader(stream):
+            return row if row.get("sim_min") == str(minute) else None
     return None
 
 
@@ -356,9 +371,9 @@ def identity(run_root, arm_name, arm, save, expected_values, resolved_values, un
             problems.append(f"loaded {path}, not the library save {save['dir']}")
         if minute != save["minute"]:
             problems.append(f"loaded minute {minute}, the save is m{save['minute']}")
-    row = census_row(root / "census.csv", save["minute"]) if (root / "census.csv").is_file() else None
+    row = first_census_row(root / "census.csv", save["minute"]) if (root / "census.csv").is_file() else None
     if row is None:
-        problems.append(f"no census row at the save's minute m{save['minute']}")
+        problems.append(f"the first census row is not at the save's minute m{save['minute']}")
     else:
         state = state_columns(row)
         wrong = sorted(k for k in save.get("state", {}) if state.get(k) != save["state"][k])
