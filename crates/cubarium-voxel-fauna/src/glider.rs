@@ -162,6 +162,8 @@ pub(super) fn hand_fruit_feed(
     phys: &crate::FounderPhysiology,
     effort: f64,
 ) -> bool {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::HandFeed);
     if !fauna.animals[i].eating || !hand_picker(phys) {
         return false;
     }
@@ -483,6 +485,8 @@ fn ground_tick(
     i: usize,
     hits: &mut Vec<Hit>,
 ) {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderGround);
     let founder = fauna.animals[i].founder.expect("a founder body");
     let phys = *fauna.config.founder(founder);
     let manifest = fauna.config.body_manifest(founder, fauna.animals[i].body);
@@ -826,6 +830,8 @@ fn glide_tick(
     held: Actions,
     i: usize,
 ) {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderGlide);
     let v = view.config.voxel_m;
     // An introduced glider's perch is resolved on its first tick: a crown top its base
     // rests on at its centre column holds it.
@@ -954,6 +960,8 @@ fn climb_tick(
     due: bool,
     i: usize,
 ) {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderClimb);
     let v = view.config.voxel_m;
     let down = fauna.animals[i].mobility.falling;
     let effort = if down { 1.0 } else { held.forward.clamp(0.0, 1.0) };
@@ -1121,6 +1129,8 @@ fn perched_tick(
     asleep: bool,
     i: usize,
 ) {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderPerched);
     let s = shape(phys, fauna.animals[i].body);
     let puddle = phys.drown_depth_m(&phys.body_at(fauna.animals[i].body));
     let a = fauna.animals[i];
@@ -1240,6 +1250,8 @@ fn glider_feed(
     phys: &crate::FounderPhysiology,
     effort: f64,
 ) -> bool {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderFeed);
     if !fauna.animals[i].eating {
         return false;
     }
@@ -1436,6 +1448,8 @@ fn glider_larva_feed(
     phys: &crate::FounderPhysiology,
     effort: f64,
 ) -> bool {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::EatLarva);
     if !fauna.animals[i].eating {
         return false;
     }
@@ -1830,6 +1844,8 @@ pub(crate) fn better_roost<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
 }
 
 pub(crate) fn roost_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, budget: f64, reserve_guard: bool, keep: impl Fn(Site) -> bool) -> Option<Roost> {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::RouteRoost);
     let a = fauna.animal(i);
     let founder = a.founder?;
     let phys = *fauna.layer().core().config.founder(founder);
@@ -2810,6 +2826,8 @@ pub(crate) enum OffGraph {
 /// [`OffGraph`] for body `a`, wanting to go along `(want_x, want_z)` (any length; zero for
 /// no preference).
 pub(crate) fn off_graph_exit(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::RouteExit);
     let Some(founder) = a.founder else { return OffGraph::On };
     let graph = fauna.routes(view, founder);
     off_graph_exit_on(fauna, &graph, view, fv, a, want)
@@ -2817,6 +2835,8 @@ pub(crate) fn off_graph_exit(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
 
 /// [`off_graph_exit`] for the deciding body's write side ([`crate::own`]).
 pub(crate) fn off_graph_exit_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, want: (f64, f64)) -> OffGraph {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::RouteExit);
     let Some(founder) = a.founder else { return OffGraph::On };
     let graph = fauna.routes(view, founder);
     off_graph_exit_on(fauna, &graph, view, fv, a, want)
@@ -2900,6 +2920,8 @@ pub(crate) fn walk_target<L: crate::own::Rules + ?Sized>(
     search_m: f64,
     feed: f64,
 ) -> Option<(Actions, usize)> {
+    #[cfg(feature = "profile")]
+    let _act_part = crate::act_profile::nested(crate::act_profile::Stage::RouteWalk);
     let a = fauna.animal(i);
     let founder = a.founder?;
     let open = crate::passage_view(view, founder.passes_doors());

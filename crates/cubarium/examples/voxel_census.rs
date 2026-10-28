@@ -2069,6 +2069,7 @@ fn load_run(
 /// total on the overlapped one. Measurement only.
 #[derive(Default)]
 struct PhaseWindow {
+    act: cubarium_voxel_fauna::act_profile::Window,
     nanos: Vec<u64>,
     cone: [u64; 3],
     /// FAUNA-PAR: the per-rule counters at the last report (`profile::rules::read`).
@@ -2078,6 +2079,7 @@ struct PhaseWindow {
 impl PhaseWindow {
     fn report(&mut self, minute: u64, sim: &Sim, tick_ms: f64) {
         use cubarium_voxel::profile::{Phase, nanos};
+        self.act.report(minute, TICKS_PER_MIN);
         let now: Vec<u64> = Phase::ALL.iter().map(|p| nanos(*p)).collect();
         if self.nanos.len() != now.len() {
             self.nanos = vec![0; now.len()];

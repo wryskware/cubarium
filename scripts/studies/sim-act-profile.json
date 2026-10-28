@@ -1,0 +1,45 @@
+{
+  "kind": "command",
+  "name": "sim-act-timers-180m",
+  "out": "/home/wrysk/wryskware/cubarium-sim-act-timers/runs/sim-act-timers-2026-10-27",
+  "hosts": [
+    "eidolon"
+  ],
+  "threads": 12,
+  "mem_gb": 12,
+  "l3": true,
+  "est_h": 14,
+  "timeout_h": 24,
+  "gpu": false,
+  "binary": {
+    "tree": "/home/wrysk/wryskware/cubarium-sim-act-timers",
+    "commit": "HEAD",
+    "name": "voxel_census"
+  },
+  "files": {
+    "/home/wrysk/wryskware/cubarium-sim-act-timers/scripts/studies/sim-act-run.py": "{job}/inputs/sim-act-run.py",
+    "/home/wrysk/wryskware/cubarium-sim-act-timers/scripts/run-study.py": "{job}/inputs/run-study.py",
+    "/home/wrysk/wryskware/cubarium/runs/fauna-grow-3-2026-10-25/torus/seed1/full/main/s1/run/ckpt/m000090": "{job}/inputs/seed1",
+    "/home/wrysk/wryskware/cubarium/runs/fauna-grow-3-2026-10-25/torus/seed2/full/main/s2/run/ckpt/m000090": "{job}/inputs/seed2"
+  },
+  "argv": [
+    "python3",
+    "/home/wrysk/wryskware/cubarium-sim-act-timers/scripts/studies/sim-act-run.py",
+    "--binary",
+    "{bin}",
+    "--pin",
+    "/home/wrysk/wryskware/cubarium-sim-act-timers/scripts/run-study.py",
+    "--out",
+    "{out}",
+    "/home/wrysk/wryskware/cubarium/runs/fauna-grow-3-2026-10-25/torus/seed1/full/main/s1/run/ckpt/m000090",
+    "/home/wrysk/wryskware/cubarium/runs/fauna-grow-3-2026-10-25/torus/seed2/full/main/s2/run/ckpt/m000090"
+  ],
+  "liveness": {
+    "stall_min": 30,
+    "paths": [
+      "seed1/err.log",
+      "seed2/err.log"
+    ]
+  },
+  "done_marker": "DONE"
+}

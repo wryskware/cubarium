@@ -339,6 +339,8 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         // The balance measures: a free founder awake with its eating latch on wants
         // food this tick (a counter only).
         // ECS-S8b: an apply over the frozen view (the books are written only in one).
+        #[cfg(feature = "profile")]
+        let balance_timer = crate::act_profile::wall(crate::act_profile::Stage::Balance);
         let mut books = bodies.apply(fauna);
         for a in bodies.roster().iter() {
             if let Some(f) = a.founder
@@ -363,7 +365,11 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
             }
         }
         // ECS-S4: the act's motion pass runs in component mode, its serial pass in a lane.
+        #[cfg(feature = "profile")]
+        drop(balance_timer);
         act(fauna, bodies, &view, flora, seed, tick, &sky, &mut hits);
+        #[cfg(feature = "profile")]
+        let _finish = crate::act_profile::wall(crate::act_profile::Stage::Finish);
         // ECS-S8a: the kicks, the pack's work on hunkered prey, the hits and grooming, one lane.
         bodies.lane(fauna, |fauna| {
             // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
