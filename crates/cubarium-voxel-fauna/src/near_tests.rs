@@ -683,8 +683,8 @@ fn grow2_fruit_queries_equal_scan_after_crop_growth_and_removal() {
 /// fixture, no pond column and no dry-band column is listed.
 #[test]
 fn grow4_roam_faces_reach_first_equal_the_old_scan() {
-    #[cfg(feature = "profile")]
-    cubarium_voxel::profile::oracle::set(true);
+    // No profile oracle here: it books in `roam_reflex`, and this test calls `roam_faces`
+    // directly and compares both orders itself.
     // Pore fill 0.6 in each wet face voxel (free water put into it as air, which turned
     // back to soil keeps as pore water); the pond one cell deep; with `flooded`, a strip
     // (columns 0..=3 and 44..=47, across the seam) under a cell of water as well.
@@ -735,8 +735,6 @@ fn grow4_roam_faces_reach_first_equal_the_old_scan() {
         }
     }
     assert!(films > 0, "fixture: some listed face holds film");
-    #[cfg(feature = "profile")]
-    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::RoamFaces]);
 }
 
 #[cfg(feature = "profile")]

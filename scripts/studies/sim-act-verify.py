@@ -19,7 +19,7 @@ def main():
 
     run(["cargo", "check", "--workspace", "--all-targets"], "check-workspace")
     run(["cargo", "check", "-p", "cubarium-gpu", "-p", "cubarium", "--features", "cubarium/rtx", "--all-targets"], "check-rtx")
-    run(["cargo", "nextest", "run", "-p", "cubarium-voxel-fauna", "--features", "profile"], "fauna-tests")
+    run(["cargo", "nextest", "run", "--no-fail-fast", "-p", "cubarium-voxel-fauna", "--features", "profile"], "fauna-tests")
     for mode, features in [("off", []), ("on", ["--features", "profile"])]:
         run(["cargo", "build", "-p", "cubarium-voxel-fauna", "--example", "act_profile_fixture", *features], f"build-{mode}")
         run(["python3", root / "scripts/run-study.py", "--slot", "1", "--",
