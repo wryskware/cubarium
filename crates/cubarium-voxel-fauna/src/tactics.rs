@@ -194,12 +194,13 @@ pub struct Tactics {
     pub lie_up_wound: f64,
     pub hunt_again_wound: f64,
     /// **VH-MEND, hunger gets it up** (Wrysk 2026-10-28, "yeah go ahead with C"): a hound lying
-    /// up that has been starving — its emergency latch on ([`crate::Animal::emergency`]) with
-    /// nothing in its stomach — for this long gets up despite the wound: it tests and commits
-    /// again, and its own wound (`give_up_wound`) no longer breaks its chase; every other hunt
-    /// term (value, the kick risk its wound raises, hunger relief) stands. Fed (food in its
-    /// stomach) or out of the emergency, the clock starts again, and out of the emergency the
-    /// lie-up rule applies again. Seconds (infinite: never).
+    /// up whose emergency latch ([`crate::Animal::emergency`]) stays on for this long without
+    /// intake gets up despite the wound: it tests and commits again, and its own wound
+    /// (`give_up_wound`) no longer breaks its chase; every other hunt term (value, the kick
+    /// risk its wound raises, hunger relief) stands. Before desperation, intake resets the
+    /// clock. Once desperate, it stays so through intake until the emergency latch goes off,
+    /// clearing desperation and the clock; the lie-up rule then applies again.
+    /// Seconds (infinite: never becomes desperate).
     pub desperate_s: f64,
     /// **Encircle** (Escobedo et al. 2014): approach to `dc` (a kicker's reach as judged plus
     /// `dc_margin_m`), and inside `da = da_factor × dc` of the target move away from the
@@ -505,7 +506,8 @@ pub struct Hound {
     #[serde(skip)]
     pub trail: [u64; 2],
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
-    /// latch started running since the last intake or latch-off sample (0: clock reset).
+    /// latch started running (0: clock reset). Intake resets it before desperation only;
+    /// the latch going off always resets it.
     /// Saved by name; a world saved before it loads with no clock running.
     #[serde(default)]
     pub starving_tick: u64,
@@ -513,6 +515,10 @@ pub struct Hound {
     /// digesting residue as a new meal. Older saves start without a sample.
     #[serde(default)]
     pub starving_sample: Option<[f64; 2]>,
+    /// **VH-MEND:** the starving clock expired; stays desperate through intake until the
+    /// emergency latch goes off. Older saves start without this latch set.
+    #[serde(default)]
+    pub desperate: bool,
 }
 
 impl Hound {
@@ -1026,8 +1032,10 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
 /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]) of hound `a`, kept in its memory
 /// ([`Hound::starving_tick`]): running while its emergency latch is on. Intake (a rise in
 /// stomach organic or stomach + reserve since its last sample, by more than 1e-12 organic
-/// units to ignore rounding) or the latch going off resets it. Digestion transferring
-/// residue into reserve is not intake. Whether it has run `desperate_s`. Its own body only.
+/// units to ignore rounding) resets it before desperation. Once it has run `desperate_s`,
+/// desperation persists through intake until the emergency latch goes off, clearing both
+/// desperation and the clock. Digestion transferring residue into reserve is not intake.
+/// Whether it is desperate. Its own body only.
 fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> bool {
     let now = fauna.tick;
     let sample = [a.stomach.organic(), a.reserve];
@@ -1038,14 +1046,21 @@ fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> 
             || (sample[0] + sample[1]) - (last[0] + last[1]) > INTAKE_EPS
     });
     mem.starving_sample = Some(sample);
-    mem.starving_tick = if !a.emergency || intake {
-        0
-    } else if mem.starving_tick == 0 {
-        now.max(1)
-    } else {
-        mem.starving_tick
-    };
-    mem.starving_tick > 0 && now.saturating_sub(mem.starving_tick) as f64 * DT >= tac.desperate_s
+    if !a.emergency {
+        mem.starving_tick = 0;
+        mem.desperate = false;
+    } else if !mem.desperate {
+        mem.starving_tick = if intake {
+            0
+        } else if mem.starving_tick == 0 {
+            now.max(1)
+        } else {
+            mem.starving_tick
+        };
+        mem.desperate = mem.starving_tick > 0
+            && now.saturating_sub(mem.starving_tick) as f64 * DT >= tac.desperate_s;
+    }
+    mem.desperate
 }
 
 /// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every

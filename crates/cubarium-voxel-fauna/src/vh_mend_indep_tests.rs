@@ -376,6 +376,30 @@ fn configured_desperation() {
 }
 
 #[test]
+fn desperation_survives_a_bite() {
+    // Stomach intake and a reserve fallback must both leave a desperate hound hunting.
+    for stomach in [true, false] {
+        let (w, mut f, h, prey) = hunting_scene();
+        sample(&mut f, &w, h, &[prey]);
+        let start = f.side().hounds[&h].starving_tick;
+        f.tick += cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
+        sample(&mut f, &w, h, &[prey]);
+        assert!(committed(&f, h, prey), "fixture: desperate hunt");
+        if stomach {
+            meal_in(&mut f, h, 0.01);
+        } else {
+            animal_mut(&mut f, h).reserve += 0.01;
+        }
+        assert!(animal(&f, h).emergency, "a bite leaves the latch on");
+        f.tick += 1;
+        sample(&mut f, &w, h, &[prey]);
+        assert!(f.side().hounds[&h].desperate, "intake cannot clear desperation");
+        assert_eq!(f.side().hounds[&h].starving_tick, start);
+        assert!(committed(&f, h, prey), "still hunting, not barred by its wound");
+    }
+}
+
+#[test]
 fn desperate_chase() {
     let (w, mut f, h, prey) = hunting_scene();
     edit_tac(&mut f, |t| t.desperate_s = 0.0);
@@ -398,6 +422,20 @@ fn desperate_chase() {
         "out of emergency wound ends chase"
     );
     assert_eq!(f.side().hounds[&h].starving_tick, 0);
+    assert!(!f.side().hounds[&h].desperate, "latch-off clears desperation");
+    animal_mut(&mut f, h).wound = tac(&f).hunt_again_wound;
+    f.tick += 1;
+    sample(&mut f, &w, h, &[prey]);
+    assert!(f.side().lying_up.contains_key(&h));
+    assert_eq!(f.side().hounds[&h].target, None, "barred at hunt-again level");
+    // A new emergency needs the full configured delay again.
+    edit_tac(&mut f, |t| t.desperate_s = 2.0);
+    starve(&mut f, h);
+    f.tick += 1;
+    sample(&mut f, &w, h, &[prey]);
+    assert_eq!(f.side().hounds[&h].starving_tick, f.tick);
+    assert!(!f.side().hounds[&h].desperate);
+    assert_eq!(f.side().hounds[&h].target, None);
 }
 
 #[test]
@@ -624,6 +662,14 @@ fn saved_clock() {
         "load must not restart elapsed clock"
     );
 
+    let mut desperate_loaded = Fauna::load(&loaded.save()).expect("desperate save loads");
+    assert!(desperate_loaded.side().hounds[&h].desperate);
+    meal_in(&mut desperate_loaded, h, 0.04);
+    desperate_loaded.tick += 1;
+    sample(&mut desperate_loaded, &w, h, &[prey]);
+    assert!(desperate_loaded.side().hounds[&h].desperate);
+    assert!(committed(&desperate_loaded, h, prey), "saved desperation survives intake");
+
     fn remove_field(v: &mut ciborium::Value, name: &str) -> usize {
         match v {
             ciborium::Value::Map(fields) => {
@@ -642,6 +688,11 @@ fn saved_clock() {
     let (mut old, rest): (ciborium::Value, &[u8]) =
         cubarium_voxel::statecodec::decode_prefix(&bytes).unwrap();
     assert!(rest.is_empty());
+    assert!(remove_field(&mut old, "desperate") > 0, "fixture removes desperation latch");
+    let without_desperation = Fauna::load(&cubarium_voxel::statecodec::encode(&old))
+        .expect("save without desperation latch loads");
+    assert!(!without_desperation.side().hounds[&h].desperate);
+    assert_eq!(without_desperation.side().hounds[&h].starving_tick, start);
     assert!(
         remove_field(&mut old, "starving_sample") > 0,
         "fixture removes sample"
