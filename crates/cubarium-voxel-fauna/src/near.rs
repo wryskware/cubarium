@@ -16,6 +16,23 @@ use cubarium_voxel_flora::{Face, FloraView, Stand, WALL_CELL};
 /// lies farther than the bound less this.
 const BOUND_EPS_M: f64 = 1e-6;
 
+/// A nearest-first heap entry. Building the heap is linear; a nest query usually
+/// reads just a few nearby cells rather than sorting every cell in its wide radius.
+struct WallCell(f64, u32, u32);
+
+impl PartialEq for WallCell {
+    fn eq(&self, other: &Self) -> bool { self.cmp(other).is_eq() }
+}
+impl Eq for WallCell {}
+impl PartialOrd for WallCell {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+impl Ord for WallCell {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.0.total_cmp(&self.0).then((other.1, other.2).cmp(&(self.1, self.2)))
+    }
+}
+
 /// The order a vine nest search ranks faces in: distance, then face.
 fn by_distance(p: &(f64, Face), q: &(f64, Face)) -> std::cmp::Ordering {
     p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))
@@ -91,20 +108,20 @@ fn nearest_wall_faces_cells(c: &Config, fv: &FloraView<'_>, px: f64, pz: f64, lo
     let bound_z = |k: u32| cell_bound(k, c.depth, cells_z, v, pz, wrap.z_m);
     let xs: Vec<(u32, f64)> = (0..cells_x).map(|k| (k, bound_x(k))).filter(|&(_, b)| !(b - BOUND_EPS_M > reach)).collect();
     let zs: Vec<(u32, f64)> = (0..cells_z).map(|k| (k, bound_z(k))).filter(|&(_, b)| !(b - BOUND_EPS_M > reach)).collect();
-    let mut cells: Vec<(f64, u32, u32)> = Vec::with_capacity(xs.len() * zs.len());
+    let mut cells = Vec::with_capacity(xs.len() * zs.len());
     for &(cx, bx) in &xs {
         for &(cz, bz) in &zs {
             let b = (bx * bx + bz * bz).sqrt() - BOUND_EPS_M;
             if !(b > reach) {
-                cells.push((b, cx, cz));
+                cells.push(WallCell(b, cx, cz));
             }
         }
     }
-    cells.sort_unstable_by(|p, q| p.0.total_cmp(&q.0).then((p.1, p.2).cmp(&(q.1, q.2))));
+    let mut cells = std::collections::BinaryHeap::from(cells);
     let mut found: Vec<(f64, Face)> = Vec::new();
     // The `n`th nearest found so far once there are `n` (`found` then holds just the `n`).
     let mut nth = f64::INFINITY;
-    for (b, cx, cz) in cells {
+    while let Some(WallCell(b, cx, cz)) = cells.pop() {
         if found.len() >= n && b > nth {
             break;
         }

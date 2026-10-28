@@ -42,6 +42,11 @@ class FakeSession extends RefCounted:
 		live = false
 	func query(kind: String, _args):
 		return rows if kind == "saves" else {}
+	## The menu asks for summon readiness by ticket (SUMMON-READY); this fake answers none.
+	func query_send(_kind: String, _args) -> int:
+		return 1
+	func take_reply(_ticket: int) -> Dictionary:
+		return {"state": "lost", "why": "fake session"}
 	func take_notices() -> Array:
 		var result := notices
 		notices = []

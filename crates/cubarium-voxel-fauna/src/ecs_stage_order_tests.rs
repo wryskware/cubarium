@@ -5,7 +5,7 @@
 //!
 //! The oracles are the slices' stated rules and hand-worked cases, never today's output:
 //! - **riders**: each host gives to its riders in rider-id order, each take read off the host
-//!   as the riders before it left it (fuel first, then reserve);
+//!   as the riders before it left it (reserve first, then structure; never the host's fuel);
 //! - **nursing**: a mother's give is split between her young in reach by their reserve room;
 //!   her young are hers alone;
 //! - **face sky**: a miss is read from the terrain and cached; a terrain version change drops
@@ -79,17 +79,22 @@ fn rider_config() -> FaunaConfig {
 }
 
 /// **Two riders on one host take in rider-id order** (ECS-S2 drain_riders pass 2). The host
-/// holds fuel for the lower-id rider's whole take and half the other's. Hand-worked: the
-/// lower id takes its whole want as fuel and no tissue; the higher id gets the fuel that is
-/// left and the rest of its want out of the host's reserve; the host ends with no fuel. The
-/// lower-id rider is the smaller, so a host giving by size, or in reverse id order, hands
-/// the fuel to the other one. One thread and four agree.
+/// has no reserve and a structure of the lower-id rider's whole take and half the other's,
+/// and bears any take. Hand-worked: the lower id takes its whole want; the higher id gets
+/// the structure that is left, and the host ends at nothing. The lower-id rider is the
+/// smaller, so a host giving by size, or in reverse id order, gives the bigger one all it
+/// has (less than its want) and the smaller none. The host's fuel is never part of a take
+/// (LJ-RIDER). One thread and four agree.
 #[test]
 fn two_riders_on_one_host_take_in_rider_id_order() {
     let world = clock_off(71);
-    let mut f = Fauna::new(rider_config());
+    let mut c = rider_config();
+    // The host bears any take here: each take is the rider's own, bounded only by what the
+    // host has left.
+    c.parasite_host_bear_per_day = c.life.ecological_day_s * 1e9;
+    let mut f = Fauna::new(c);
     f.set_births_enabled(false);
-    let host = introduce(&mut f, &world, BR, StartingStores { body: 1.0, reserve: 0.5 });
+    let host = introduce(&mut f, &world, BR, StartingStores { body: 1.0, reserve: 0.0 });
     let small = introduce(&mut f, &world, LJ, StartingStores { body: 0.1, reserve: 0.0 });
     let big = introduce(&mut f, &world, LJ, StartingStores { body: 0.25, reserve: 0.0 });
     assert!(host < small && small < big, "fixture: ids host < small < big");
@@ -100,30 +105,30 @@ fn two_riders_on_one_host_take_in_rider_id_order() {
     let c = *f.config;
     let want = |id: u64| crate::rider_take_per_s(&c, animal(&f, id).body) * crate::DT;
     let (want_small, want_big) = (want(small), want(big));
-    assert!(want_small > 0.0 && want_big > want_small, "fixture: the bigger rider wants more ({want_small}, {want_big})");
-    let fuel = want_small + 0.5 * want_big;
+    assert!(want_small > 0.0 && want_big > 2.0 * want_small, "fixture: the bigger rider wants more than twice the smaller ({want_small}, {want_big})");
+    let structure = want_small + 0.5 * want_big;
     {
         let mut h = animal_mut(&mut f, host);
-        h.fuel = fuel;
-        h.fuel_energy = 7.0 * fuel;
+        assert_eq!(h.reserve, 0.0, "fixture: the host has no reserve");
+        h.body = structure;
+        h.fuel = 10.0 * structure;
+        h.fuel_energy = 7.0 * h.fuel;
     }
     let (h0, s0, b0, taken0) = (animal(&f, host), animal(&f, small), animal(&f, big), f.ledger.parasite_taken_organic);
-    assert!(h0.reserve > want_big, "fixture: the host's reserve pays the rest");
+    assert!(structure < want_big, "fixture: the host holds less than the bigger rider's want");
 
     let f = one_and_four(&f, |f, t| f.in_stage(|c, b| drain_riders(c, b, t)));
 
     let (h1, s1, b1) = (animal(&f, host), animal(&f, small), animal(&f, big));
-    close(s1.fuel - s0.fuel, want_small, "the lower id's whole take is fuel");
-    assert_eq!(s1.reserve, s0.reserve, "the lower id took no tissue");
-    let left = fuel - want_small;
-    close(b1.fuel - b0.fuel, left, "the higher id gets the fuel the lower id left");
-    close(b1.reserve - b0.reserve, want_big - left, "and the rest of its take as tissue");
-    assert_eq!(h1.fuel, 0.0, "the host's fuel is gone");
-    // A difference of two stored reserves: rounding at the reserve's own scale.
-    let paid = h0.reserve - h1.reserve;
-    assert!((paid - (want_big - left)).abs() <= 1e-12 * h0.reserve, "the host's reserve paid the higher id's rest: {paid}");
-    assert_eq!(h1.body, h0.body, "no structure was taken");
-    close(f.ledger.parasite_taken_organic - taken0, want_small + want_big, "both takes booked");
+    close(s1.reserve - s0.reserve, want_small, "the lower id takes its whole want");
+    // A difference of two stored stocks: rounding at the host's structure's scale.
+    let rest = b1.reserve - b0.reserve;
+    assert!((rest - 0.5 * want_big).abs() <= 1e-12 * structure, "the higher id gets the structure the lower id left: {rest}");
+    assert_eq!((h1.body, h1.reserve), (0.0, 0.0), "the host is taken down to nothing");
+    assert_eq!((h1.fuel, h1.fuel_energy), (h0.fuel, h0.fuel_energy), "the host's fuel is not taken");
+    assert_eq!((s1.fuel, b1.fuel), (s0.fuel, b0.fuel), "no rider's fuel fills");
+    let taken = f.ledger.parasite_taken_organic - taken0;
+    assert!((taken - structure).abs() <= 1e-12 * structure, "both takes booked: {taken} against {structure}");
 }
 
 // ------------------------------------------------------------------------- nursing
@@ -356,6 +361,7 @@ fn a_body_dispersing_on_its_seed_void_tick_banks_the_seeds_before_it_leaves() {
     p.herding.young_only = true;
     p.herding.comfort_m = 0.75;
     p.core.growth_max_per_s = p.core.birth_body / crate::DT;
+    p.core.growth_reserve_floor = 0.0;
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     let mut flora = Flora::new(FloraConfig { litter_energy_cap: 1000.0, ..FloraConfig::default() });

@@ -587,10 +587,42 @@ pub(crate) fn drawn_site(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Sta
     fallback.unwrap_or(stand.site)
 }
 
-/// `stand` as it is drawn ([`drawn_site`]): itself, or a copy on the face it is drawn on.
-pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Option<Stand> {
+/// How a stand is drawn ([`as_drawn`]).
+pub(crate) enum Drawn {
+    /// Not at all: a fungus with no caps to show ([`cap_wood`]).
+    Hidden,
+    /// As it is.
+    Same,
+    /// As this copy: on another face ([`drawn_site`]), or a fungus sized by its caps.
+    As(Stand),
+}
+
+/// **The mycelium a saprotroph is drawn at** (GLOWCAP-3-DRAW): the wood whose full cap set
+/// is the caps the stand holds, `foliage / α`, or `None` when that is under `alive_min`
+/// (caps fewer than the smallest living stand's full set) and nothing is drawn. Most of a
+/// fungus is its mycelium, hidden in the litter and soil, and only the caps show; since
+/// `foliage ≤ α · wood` this is never more than the stand's own wood, and a stand at full
+/// caps draws exactly as its wood did. Every plant draws by its own wood (`Some(wood)`).
+pub fn cap_wood(stand: &Stand, sc: &cubarium_voxel_flora::SpeciesConfig) -> Option<f64> {
+    if sc.trophic != cubarium_voxel_flora::Trophic::Saprotroph {
+        return Some(stand.wood);
+    }
+    let wood = if sc.alpha > 0.0 { stand.foliage.max(0.0) / sc.alpha } else { 0.0 };
+    (wood >= sc.alive_min && wood > 0.0).then_some(wood.min(stand.wood.max(0.0)))
+}
+
+/// `stand` as it is drawn: on the face [`drawn_site`] picks, and a saprotroph at the size of
+/// its caps ([`cap_wood`]) or not at all.
+pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Drawn {
+    let sc = flora.config.species(stand.species);
+    let Some(wood) = cap_wood(stand, sc) else {
+        return Drawn::Hidden;
+    };
     let site = drawn_site(view, flora, stand);
-    (site != stand.site).then_some(Stand { site, ..*stand })
+    if site == stand.site && wood == stand.wood {
+        return Drawn::Same;
+    }
+    Drawn::As(Stand { site, wood, ..*stand })
 }
 
 /// The model cells of the plant **over** `stand`, when `stand` is the plant beneath on its
@@ -927,8 +959,12 @@ impl Stands {
         // the grid is a pure function of the view and not of any iteration accident.
         for (k, stand) in flora.stands.iter().enumerate() {
             self.placing = k as u32 + 1;
-            let moved = as_drawn(view, flora, stand);
-            let stand = moved.as_ref().unwrap_or(stand);
+            let drawn = as_drawn(view, flora, stand);
+            let stand = match &drawn {
+                Drawn::Hidden => continue,
+                Drawn::Same => stand,
+                Drawn::As(s) => s,
+            };
             if let Some((lib, cells)) = lib.and_then(|lib| model_cells(lib, flora, stand).map(|c| (lib, c))) {
                 let over = over_cells(lib, flora, stand);
                 if !self.stamp_model(view, lib, flora, stand, cells, over) {
@@ -3055,6 +3091,11 @@ mod tests {
 #[cfg(test)]
 #[path = "stand_dig_tests.rs"]
 mod dig_tests;
+
+/// GLOWCAP-3-DRAW: a saprotroph drawn by its caps; a capless one not at all.
+#[cfg(test)]
+#[path = "stand_capdraw_tests.rs"]
+mod capdraw_tests;
 
 /// R3-PACKER-TESTS: the sparse grid's parts and owners through plants and removals.
 #[cfg(test)]

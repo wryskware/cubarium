@@ -38,7 +38,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("free_transfer_cap", "fraction of a cell per substep", nonneg, "cap on one cell's free-water change per substep (0: none)")
             .grade("N")
             .prov("numerics"),
-        p("free_flow_deadband", "cells of head", nonneg, "the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero")
+        p("free_flow_deadband", "cells of head", nonneg, "head difference required for a horizontal free-water offer or virtual-pipe head drive (0: any); 12.5 micrometres at 0.125 m cells with the default; level water is an exact fixed point above zero")
             .grade("N")
             .prov("numerics"),
         p("film_retention_rock_m", "m", nonneg, "free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none)")
@@ -50,7 +50,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("film_hold_m", "m", nonneg, "free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none)")
             .grade("C")
             .prov("placeholder"),
-        p("water_sleep.eps", "cells of water", nonneg, "sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes")
+        p("water_sleep.eps", "cells of water", nonneg, "sleeping water (enabled by default): how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes")
             .grade("N")
             .prov("numerics"),
         p("water_sleep.rest_substeps", "substeps", Range::at_least(1.0), "sleeping water: substeps in a row a column stays at rest before it sleeps")

@@ -449,9 +449,12 @@ fn a_small_finite_log_empties_and_then_the_reserve_falls() {
         let reserve = flora.view().fungus_at(site).map_or(f64::NAN, |s| s.reserve);
         windows.push((pool, gained, reserve));
     }
+    // Once the log is empty the uptake is the steady trickle of the fungus's own shed caps,
+    // which its reserve keeps flushing (GLOWCAP-3's `reflush_below` 1): steady, not rising,
+    // within a hundredth of what the log paid.
     for w in windows.windows(2) {
         assert!(w[1].0 <= w[0].0, "the pool rose: {:?}", windows);
-        assert!(w[1].1 <= w[0].1, "the uptake rose: {:?}", windows);
+        assert!(w[1].1 <= w[0].1 + 0.01 * windows[0].1, "the uptake rose: {:?}", windows);
     }
     assert_eq!(
         windows[3].0, 0.0,

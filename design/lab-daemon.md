@@ -306,8 +306,9 @@ charged too: on the local host every tick, on a remote host at each probe. A tas
 cannot fit on any host even when idle aborts its job at plan time. Otherwise it waits
 (priority, then FIFO, with backfill).
 Among eligible hosts that fit, prefer the most free threads: usable threads minus all
-running labd tasks and external load. `hosts = ["desktop"]` or `["eidolon"]` pins run/test
-tasks; without a pin every enabled non-EC2 host is eligible. EC2 remains opt-in and approved.
+running labd tasks and external load. Eligible means the host has what the task needs (tools such
+as nextest, local files, the GPU, one machine for a timing job; `scripts/lab/README.md`, Needs, not
+hosts); a `hosts` pin is rare and explicit (Wrysk 2026-10-28). EC2 remains opt-in and approved.
 
 Lanes. Normal tasks need every charged thread inside usable. Two lanes may go above it,
 each into its own pool, so neither takes the other's threads:
@@ -614,6 +615,7 @@ One JSON object per line, appended by the daemon only:
 | `started` | `task`, `host`, `group`, `unit`, `launcher` |
 | `task-done` / `task-failed` / `task-lost` / `task-stalled` / `requeued` / `spawned` | `task`, `rc`, `reason` |
 | `aborting`, then `done` / `aborted` / `cancelled` | `reason` (the DONE text), `out` |
+| `revived` | `tasks` (an aborted job's lost and skipped tasks requeued by `lab revive`) |
 | `host-up` / `host-down` | `host`, `launcher`, `detail`; for EC2 `instance`, `hours`, `est_usd` |
 | `approval-needed` | `approval`, `jobs`, `instance_type`, `price_usd_h`, `local_eta_h`, `ec2_eta_h`, `est_usd`, `command` |
 | `approval-granted` / `approval-withdrawn` | `instance_type`, `max_hours`, `max_usd` |
@@ -682,6 +684,11 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
 4. **While up:**
    - When elapsed hours reach H, or hours × price reach D, labd emits `ec2-limit` and runs
      `down`. The tasks there become lost or requeued.
+   - A spot loss is the host's fault, not the task's: its tasks always requeue and the lost
+     attempt is not counted against their retries (2026-10-27: a second loss of the morning had
+     dropped 12 runs as lost and aborted their jobs with their checkpoints in S3). `lab revive
+     JOB` runs an aborted job's lost and skipped tasks again, each from its newest checkpoint at
+     home or in S3.
    - Native builds use the existing source-archive recipe, Cargo thread budget and host
      `max_cpu_fraction`. Completed binaries and simulation outputs are fetched into the
      artifact cache and job directory through the same transport as eidolon.

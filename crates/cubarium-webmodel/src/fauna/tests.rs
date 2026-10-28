@@ -299,6 +299,90 @@ fn hatchling_budget_matches_the_sim() {
     assert!(close(b.reserve, s.end_reserve, 0.05), "reserve model {} sim {}", b.reserve, s.end_reserve);
 }
 
+/// Above the growth buffer, a young body both builds tissue and reads its appetite from
+/// the unheld reserve. Keep the floor explicit so this anchor survives default retuning.
+#[test]
+fn hatchling_above_growth_floor_matches_the_sim() {
+    let mut cfg = FaunaConfig::default();
+    let f = Founder::Blind;
+    cfg.founders[f.index()].core.growth_reserve_floor = 0.4;
+    let sc = cfg.founder(f).core;
+    let stores = StartingStores {
+        body: sc.body_min / sc.body_max * 1.5,
+        reserve: (sc.growth_reserve_floor + 1.0) / 2.0,
+    };
+    let ticks = 300;
+    let s = sim_run(&cfg, f, stores, ticks);
+    let (m, b) = model_run(&cfg, f, s.start, ticks);
+    let l = &m.ledger[f.index()];
+    assert!(s.growth > 0.0, "fixture must exercise growth above its buffer");
+    assert!(close(b.stomach_total(), s.end_stomach, 0.05), "stomach model {} sim {}", b.stomach_total(), s.end_stomach);
+    assert!(close(l.flows.assimilated, s.assimilated, 0.05), "assimilated model {} sim {}", l.flows.assimilated, s.assimilated);
+    assert!(close(l.flows.upkeep, s.upkeep, 0.02), "upkeep model {} sim {}", l.flows.upkeep, s.upkeep);
+    assert!(close(l.flows.growth, s.growth, 0.05), "growth model {} sim {}", l.flows.growth, s.growth);
+    assert!(close(b.body, s.end_body, 0.01), "body model {} sim {}", b.body, s.end_body);
+    assert!(close(b.reserve, s.end_reserve, 0.05), "reserve model {} sim {}", b.reserve, s.end_reserve);
+}
+
+#[test]
+fn growth_keeps_the_final_bodys_buffer_and_overlaps_brood() {
+    let mut sc = FaunaConfig::default().founder(Founder::Blind).core;
+    sc.body_max = 10.0;
+    sc.reserve_cap = 0.5;
+    sc.growth_reserve_floor = 0.5;
+    sc.growth_max_per_s = 100.0;
+    // Initial body 2 has cap 1. With reserve 0.75, growth is limited to 0.2:
+    // body 2.2 then holds reserve 0.55, exactly half its new cap of 1.1.
+    for (reserve, brood, want) in [
+        (0.3, 0.0, 0.0),
+        (0.5, 0.0, 0.0),
+        (0.75, 0.0, 0.2),
+        (0.75, 0.2, 0.2),
+        (0.75, 0.7, 0.05),
+    ] {
+        let mut b = Body { body: 2.0, reserve, brood, ..Body::default() };
+        let organic = b.organic();
+        let grown = laws::grow(&sc, &mut b, 1.0);
+        assert!((grown - want).abs() < 1e-12, "reserve {reserve}, brood {brood}: grew {grown}, want {want}");
+        assert!((b.organic() - organic).abs() < 1e-12);
+        if grown > 0.0 {
+            assert!(b.reserve + 1e-12 >= sc.growth_reserve_floor * sc.reserve_of(b.body));
+            assert!(b.reserve + 1e-12 >= brood);
+        }
+    }
+    // Below the carry limit, the growth rate interpolates from zero at the floor
+    // to the configured maximum at full reserve; zero floor keeps the old law.
+    sc.growth_max_per_s = 0.2;
+    for (floor, want) in [(0.5, 0.1), (0.0, 0.15), (1.0, 0.0)] {
+        sc.growth_reserve_floor = floor;
+        let mut b = Body { body: 2.0, reserve: 0.75, ..Body::default() };
+        assert!((laws::grow(&sc, &mut b, 1.0) - want).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn young_growth_buffer_does_not_sate_and_overlaps_brood() {
+    let mut sc = FaunaConfig::default().founder(Founder::Blind).core;
+    sc.body_max = 10.0;
+    sc.reserve_cap = 0.5;
+    for (floor, reserve, brood, adult, want) in [
+        (0.5, 0.3, 0.0, false, 1.0),
+        (0.5, 0.5, 0.0, false, 1.0),
+        (0.5, 0.75, 0.0, false, 0.75),
+        (0.5, 1.0, 0.0, false, 0.5),
+        (0.5, 0.8, 0.7, false, 0.9),
+        (0.5, 0.8, 0.2, false, 0.7),
+        (0.0, 0.5, 0.0, false, 0.5),
+        (0.5, 0.5, 0.0, true, 0.5),
+    ] {
+        sc.growth_reserve_floor = floor;
+        sc.birth_body = if adult { 2.0 } else { 5.0 };
+        let b = Body { body: 2.0, reserve, brood, ..Body::default() };
+        let got = laws::hunger(&sc, &b);
+        assert!((got - want).abs() < 1e-12, "floor {floor}, reserve {reserve}, brood {brood}, adult {adult}: hunger {got}, want {want}");
+    }
+}
+
 /// **Law anchor: a mature body's brood** (the κ-rule) and the full reserve's room limit, from
 /// an adult with a full reserve: digestion is capped by the room, the brood takes
 /// `brood_share` of what is placed.
@@ -514,6 +598,9 @@ fn brood_share_diverts_growth() {
         // The patch preset's shredder: a laying size below its body_max.
         let mut cfg = super::config::scenario("config/scenarios/patch.toml", &[]).unwrap().fauna;
         cfg.founders[Founder::Blind.index()].core.reproduction.brood_share = share;
+        // Isolate the brood law: from an empty reserve the young growth floor would hold
+        // growth at zero in both arms over this run.
+        cfg.founders[Founder::Blind.index()].core.growth_reserve_floor = 0.0;
         let sc = cfg.founder(Founder::Blind).core;
         assert!(sc.birth_body < sc.body_max);
         let body = sc.birth_body + 0.25 * (sc.body_max - sc.birth_body);

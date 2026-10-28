@@ -118,6 +118,11 @@ fn species_rows() -> Vec<Row> {
         r("sun_cap_loss_per_s", "/s of cap tissue at full exposure", nonneg, "saprotroph: caps dried to litter in full sun and daylight").optional(),
         r("sun_mycelium_loss_per_s", "/s of mycelial capacity at full exposure", nonneg, "saprotroph: exposed footprint dried to litter, capped by remaining mycelium").optional(),
         r("sun_dark_shelter", "fraction of the drying", fraction, "saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness))").optional(),
+        r("sun_cap_wet_shelter", "fraction of the cap drying", fraction, "saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture))").optional(),
+        r("cap_flush_dry", "moisture (0..1)", fraction, "saprotroph: moisture at and below which no cap grows").optional(),
+        r("cap_flush_wet", "moisture (0..1)", fraction, "saprotroph: moisture from which caps flush at the full rate (0: off)").optional(),
+        r("wood_max_per_substrate", "org of mycelium per org in the box", nonneg, "saprotroph: mycelium capacity added per unit of dead wood + litter in reach").optional(),
+        r("wood_max_ceiling", "org-units", nonneg, "saprotroph: absolute ceiling on the food-grown mycelium").optional(),
         r("substrate_yield", "fraction", fraction, "saprotroph: share of the substrate taken that becomes tissue")
             .search(0.2, 0.7).grade("A"),
         r("establish_substrate_min", "org-units", nonneg, "saprotroph: substrate a spore cohort needs in its box").grade("C"),
@@ -456,6 +461,8 @@ fn rows() -> Vec<Row> {
         r("flora.voxel_m", "m", Range::positive(), "the world's cell size, recorded (set from world.voxel_m)").prov("derived"),
         r("flora.film_max_depth_m", "m", nonneg, "glassfilm: deepest standing water a site is wet-eligible under"),
         r("flora.film_extinction_per_m", "/m", nonneg, "glassfilm: light extinction per metre of water"),
+        r("flora.film_light_half", "fraction of full light", Range::closed(0.0, 0.5), "glassfilm: light share at which film grows at half its full-light rate (0.5 = linear)")
+            .search(0.05, 0.5),
         r("flora.film_growth_per_s", "/s", nonneg, "glassfilm: logistic growth rate at full light"),
         r("flora.film_capacity_per_m2", "org-units per m2", nonneg, "glassfilm: carrying capacity per square metre"),
         r("flora.film_graze_refuge", "fraction of capacity", Range::fraction(), "glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from)")

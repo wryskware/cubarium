@@ -129,6 +129,26 @@ exit 0
         self.assertEqual(daemon.ec2.s["state"], "idle")
         self.assertAlmostEqual(self.remaining(daemon), 10 - self.price, places=6)
 
+    def test_a_spot_loss_never_spends_a_retry(self):
+        """The host went away, not the task (2026-10-27: two Veilhound jobs were dropped on their
+        second spot loss of the day): a task past its retries still requeues, its count not raised."""
+        daemon = self.daemon_at()
+        budget.grant(daemon.store, 10, "test grant", self.now[0])
+        daemon.ec2.approve(self.request(daemon), max_hours=100, max_usd=5)
+        daemon.ec2.s["state"] = "up"
+        row = daemon.store.one("SELECT * FROM tasks")
+        spent = json.loads(row["spec"]).get("retries", 0) + 3
+        daemon.store.update("tasks", dict(job=row["job"], name=row["name"]), state="running", host="ec2",
+                            attempts=spent)
+        (self.root / "instance").unlink()
+        self.now[0] += 3600
+        daemon.ec2.tick()
+        after = daemon.store.one("SELECT state, attempts FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
+        self.assertEqual(after["state"], "pending")
+        self.assertLess(after["attempts"], spent)
+        self.assertFalse(self.events("task-lost"))
+        self.assertEqual(self.events("requeued")[-1]["reason"], "spot loss")
+
     # 3 ---------------------------------------------------------------------------------
     def test_running_approval_is_committed_and_its_dollars_cannot_be_reused(self):
         daemon = self.daemon_at()

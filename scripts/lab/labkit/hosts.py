@@ -50,6 +50,30 @@ included) once labd's other work there has ended (`gpu_lane_ok`). GPU work there
 starves a reserved CPU task: it starts at the latest once the CPU work ahead of it has run,
 outside load aside. A reservation held by a waiting GPU task blocks the lane as before.
 
+Needs, not host names (Wrysk 2026-10-28: "jobs should be pinned by resource requirements, not by
+hostname ... pinning to machine explicitly should be rare"). `allowed` derives what a task needs from
+the task itself, every pass, so queued tasks follow the rules too:
+  - tools: `cargo nextest` anywhere in argv/remote_argv (a `bash -c` string included) needs
+    "nextest"; Task.needs adds names labd cannot see (a script that runs one). A host serves the
+    names in its `tools` (hosts.toml); a local host without the key is probed (`local_tools`); a
+    remote one without it has none. EC2 hosts have none. A remote host also serves what the probe
+    finds under its root (Host.probed_tools: labkit/toolchain.py, installed by `lab bootstrap`).
+  - toolchain (Wrysk 2026-10-28: eidolon's newer system rustc failed `cargo check` on a
+    deprecation): a cargo task (build or cargo-test kind, an argv that runs cargo, needs "rust",
+    any nextest task) needs `rust-<version>` off a local host: the version its wrapped argv pins
+    (RUSTUP_TOOLCHAIN=), else the desktop's current rustc. A local host always meets it (the task
+    runs the local cargo). So a remote host is barred until bootstrap and again when the desktop's
+    rustc changes, until the next bootstrap. The build kind's EC2 path installs its own
+    (meta toolchain = "self") and needs none. `toolchain_note` names hosts barred only by this.
+  - local files: local_only, hidden (scripts/hidden.sh is local), and meta.local_inputs (the
+    command kind: argv/cwd naming local paths that `files` does not stage) run on a local host only.
+  - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true is the 5090; the
+    5080 and 3070 only when a spec names them).
+  - same host: a job with `timing`, or `same_host = true`, keeps its tasks on the host of its first
+    placed task and, for L3 tasks, in groups of that task's L3 size class (`same_host_bind`, set by
+    the scheduler as transient Task.l3_classes; Host.l3_mb, sysfs on a local host).
+Host names stay a rare explicit pin; `pin_note` says when a spec names hosts its needs don't require.
+
 Idle overcommit is a separate, per-host opt-in for short GPU tasks when charged CPU
 capacity is full. It borrows cpus minus measured busy cores (loadavg fallback), less
 new launches and a configured margin. Memory, GPU guards and L3 placement stay in
@@ -59,11 +83,16 @@ runtime at the estimate; it never freezes another task to make this lane fit.
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+import functools
 import json
 import math
 import os
 from pathlib import Path
+import re
+import shutil
 import tomllib
+
+from . import toolchain
 
 
 @dataclass
@@ -101,6 +130,9 @@ class Host:
     gpu_lanes: list | None = None    # named devices; true always requests 5090
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
+    tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote
+    probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
+    l3_mb: list | None = None        # L3 size per group (same order as groups); None: sysfs locally, else unknown
 
     @property
     def gpu_names(self):
@@ -213,6 +245,17 @@ class Usage:
     def release(self, task, group):
         """A frozen or paused task gives its threads back; its memory and GPU slot stay charged."""
         self._threads(task, group, -1)
+
+    def remove(self, task, group):
+        """Undo `add` for a task projected to have ended: its threads, memory and GPU slot are free."""
+        self._threads(task, group, -1)
+        self.mem -= task.mem_gb
+        if getattr(task, "gpu", False):
+            for index, (held, held_group) in enumerate(self.gpu_tasks):
+                if held == task and held_group == group:
+                    del self.gpu_tasks[index]
+                    self.gpu -= 1
+                    break
 
     def _threads(self, task, group, sign):
         charged = charges(task, group)
@@ -368,13 +411,117 @@ def mem_available_gb():
     return math.inf
 
 
+NEXTEST = re.compile(r"\bcargo[\s-]+nextest\b")
+# A command word `cargo` (a path ending in /cargo included), not `.cargo/` or `cargo-foo`.
+CARGO = re.compile(r"(?:^|[\s;&|(/])cargo(?=\s|$)")
+PINNED = re.compile(r"RUSTUP_TOOLCHAIN=(\d+\.\d+\.\d+)\b")
+
+
+@functools.lru_cache(maxsize=1)
+def local_tools():
+    """Tools this machine has, for a local host whose `tools` hosts.toml leaves out."""
+    found = []
+    if shutil.which("cargo-nextest") or Path("~/.cargo/bin/cargo-nextest").expanduser().exists():
+        found.append("nextest")
+    return tuple(found)
+
+
+def host_tools(host):
+    if host.tools is not None:
+        tools = set(host.tools)
+    else:
+        tools = set(local_tools()) if host.kind == "local" else set()
+    return tools | set(host.probed_tools or ())
+
+
+def task_text(task):
+    return " ".join([*task.argv, *(task.remote_argv or ())])
+
+
+def task_toolchain(task):
+    """The rust version a cargo task needs off a local host, or None when it needs none."""
+    if task.meta.get("toolchain") == "self":
+        return None
+    text = task_text(task)
+    needs = set(task.needs or ())
+    if not ({"rust", "nextest"} & needs or task.meta.get("kind") in BUILD_KINDS
+            or CARGO.search(text) or NEXTEST.search(text)):
+        return None
+    pinned = PINNED.search(text)
+    return pinned.group(1) if pinned else toolchain.local_toolchain()
+
+
+def launch_argv(task, host, argv):
+    """argv as `host` launches it: a cargo task off a local host runs under labd's toolchain there, at
+    the desktop's version at launch (toolchain.env_script), never the host's own rustc."""
+    version = task_toolchain(task) if host.kind != "local" and host.root else None
+    if version and not toolchain.wrapped(argv):
+        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+    return argv
+
+
+def task_tools(task):
+    """Tool names the task needs: its own `needs` plus what its command shows (cargo nextest) and
+    its rust toolchain (`rust-<version>`; a local host always has it, `needs_met`)."""
+    tools = set(task.needs or ()) - {"rust"}
+    if NEXTEST.search(task_text(task)):
+        tools.add("nextest")
+    version = task_toolchain(task)
+    if version:
+        tools.add(toolchain.rust_tool(version))
+    return tools
+
+
+def missing_tools(task, host):
+    """Needed tools the host lacks. A local host always has the rust (the task runs the local cargo)."""
+    need = task_tools(task)
+    if host.kind == "local":
+        need = {t for t in need if not t.startswith(toolchain.RUST_PREFIX)}
+    return need - host_tools(host)
+
+
+def unprobed_benefit(task, host):
+    """For plan-time checks only (Daemon.placeable): an ssh host not probed since labd started is
+    assumed to have the labd toolchain the task needs, so a job pinned there survives planning before
+    the first probe. It is placed only once the host is up, and so probed."""
+    if host.kind != "ssh" or host.up or host.probed_tools is not None:
+        return host
+    return replace(host, probed_tools=sorted(t for t in task_tools(task) if toolchain.is_toolchain_tool(t)))
+
+
+def local_need(task):
+    """Why the task can only run on a local host, or None."""
+    if task.local_only:
+        return "local_only"
+    if task.hidden:
+        return "a hidden window (scripts/hidden.sh)"
+    if task.meta.get("local_inputs"):
+        return "local files its argv or cwd names"
+    return None
+
+
+def needs_met(task, host):
+    """Does the host have what the task needs (tools, a local tree or files)?"""
+    if local_need(task) and host.kind != "local":
+        return False
+    return not missing_tools(task, host)
+
+
+def needs_label(task):
+    """The task's derived needs for messages: "nextest, local files ...", or ""."""
+    parts = sorted(toolchain.tool_label(t) for t in task_tools(task))
+    if local_need(task):
+        parts.append(local_need(task))
+    return ", ".join(parts)
+
+
 def allowed(task, host):
-    """Static constraints only (arch, names, local_only)."""
+    """Static constraints only (arch, names, needs)."""
     if not host.enabled:
         return False
     if task.arch and task.arch != host.arch:
         return False
-    if task.local_only and host.kind != "local":
+    if not needs_met(task, host):
         return False
     names = task.hosts
     if names is None:
@@ -413,11 +560,53 @@ def group_room(host, usage, index, threads, external=0):
     return usage.l3.get(index, 0) + threads + share <= host.group_cap(index)
 
 
+def group_class(host, index):
+    """A group's L3 class: its size when known, else the group itself (comparable only with itself)."""
+    sizes = host.l3_mb
+    if sizes and index < len(sizes) and sizes[index]:
+        return float(sizes[index])
+    return ("group", index)
+
+
+def l3_order(task, host):
+    """host.order(), kept to the task's L3 classes when the scheduler bound them (same_host_bind)."""
+    classes = getattr(task, "l3_classes", None)
+    order = host.order()
+    return order if classes is None else [g for g in order if group_class(host, g) in classes]
+
+
+def same_host(task, job_spec):
+    """Must the job's tasks share one host and L3 class? A job with `timing` (its numbers must come
+    from one machine) or an explicit same_host = true (a CPU comparison labd can't recognise)."""
+    return bool(job_spec.get("same_host") or "timing" in job_spec or task.meta.get("same_host"))
+
+
+def same_host_bind(task, placed, hosts):
+    """Bind a same-host task to where its job already runs. `placed`: (host name, stored group) of
+    the job's other tasks that run or ran (running, done, staging). Returns the host name to keep
+    it on, or None when nothing is placed yet; sets task.l3_classes to the L3 classes of the placed
+    tasks' groups on that host (None when they floated), which `place_l3` honours."""
+    if not placed:
+        task.l3_classes = None
+        return None
+    name = placed[0][0]
+    host = hosts.get(name)
+    classes = set()
+    for other, group in placed:
+        if other != name or host is None or not host.groups:
+            continue
+        group = decode_group(group)
+        indices = group if isinstance(group, list) else [group] if isinstance(group, int) and group >= 0 else []
+        classes.update(group_class(host, index) for index in indices if index < len(host.groups))
+    task.l3_classes = classes or None
+    return name
+
+
 def place_l3(task, host, usage, external=0):
     """One group with room for the whole task (today's rule, and the only one for a single
     instance); else, for several instances, first-fit over the groups in preference order, as many
     instances per group as its room takes (exact for equal instances). None when they do not fit."""
-    order = host.order()
+    order = l3_order(task, host)
     for index in order:
         if group_room(host, usage, index, task.threads, external):
             return index
@@ -433,6 +622,18 @@ def place_l3(task, host, usage, external=0):
         if len(placed) == task.instances:
             return placed
     return None
+
+
+def placements(task, host, usage, group):
+    """Where a task that `fits` at `group` could start now: that placement first, then, for a task
+    placed in one L3 group, every other group with room for all of it (host preference order). A
+    backfill may take another group so a reserved task keeps the one it needs."""
+    group = decode_group(group)
+    if not task.l3 or not isinstance(group, int) or group < 0:
+        return [group]
+    external = math.floor(host.external_threads) if host.external_load else 0
+    return [group] + [index for index in l3_order(task, host)
+                      if index != group and group_room(host, usage, index, task.threads, external)]
 
 
 def refits(task, host, usage, group, external=0):
@@ -481,14 +682,16 @@ def gpu_lane_ok(task, host, group, usage, blockers, max_threads):
 
 
 def idle_overcommit_fit(task, host, usage, live_mem, *, max_threads, max_h, margin,
-                        now, max_age, unmeasured=0):
+                        now, max_age, unmeasured=0, hours=None):
     """Borrow measured idle CPU, never memory, GPU slots or L3 room. The caller keeps
     reservations and debits tasks launched/staged since the sample began. A whole-host
     sample cannot establish idle room inside a particular L3 group.
+    `hours`: the length admission uses (Daemon.idle_h: est_h, or a learned bound); default est_h.
     Returns (placement, admission/wait reason); None reason means not in this lane.
     """
+    hours = task.est_h if hours is None else hours
     if (not host.idle_overcommit or not task.gpu or task.threads > max_threads
-            or not task.est_h or not math.isfinite(task.est_h) or not 0 < task.est_h <= max_h):
+            or not hours or not math.isfinite(hours) or not 0 < hours <= max_h):
         return None, None
     prefix = "idle overcommit"
     if (host.cpu_busy is None or not math.isfinite(host.cpu_busy) or host.cpu_busy < 0
@@ -529,6 +732,64 @@ def could_ever_fit(task, host):
     return True
 
 
+def toolchain_note(task, hosts):
+    """Remote hosts that could take the task but for labd's toolchain there: "eidolon lacks labd
+    rust 1.98.1, nextest (lab bootstrap eidolon)", joined by "; ", or None. Up, enabled ssh hosts only."""
+    parts = []
+    for host in hosts:
+        if host.kind != "ssh" or not host.enabled or not host.up:
+            continue
+        gap = missing_tools(task, host)
+        if not gap or not all(toolchain.is_toolchain_tool(t) for t in gap):
+            continue
+        if could_ever_fit(task, replace(host, probed_tools=sorted(set(host.probed_tools or ()) | gap))):
+            labels = ", ".join(toolchain.tool_label(t) for t in sorted(gap))
+            parts.append(f"{host.name} lacks labd {labels} (lab bootstrap {host.name})")
+    return "; ".join(parts) or None
+
+
+def pin_note(spec, tasks, hosts):
+    """A one-line note when a spec names hosts its needs don't require, else None. `tasks`: the
+    job's planned tasks; `hosts`: the owned (non-EC2) inventory hosts. EC2 is opt-in by name, so
+    naming it is never a habit; only the owned hosts a pin leaves out count."""
+    names = spec.get("hosts")
+    if not names or not tasks:
+        return None
+    owned = [h for h in hosts if h.kind != "ec2" and h.enabled]
+    pinned = {h.name for h in owned if h.name in names or h.kind in names}
+    if not pinned and "ec2" in names:
+        return None
+    fit = None   # hosts that could take every task: a prebuild follows its GPU phase, so intersect
+    for task in tasks:
+        free = replace(task, hosts=None, meta=dict(task.meta))
+        here = {h.name for h in owned if could_ever_fit(free, h)}
+        fit = here if fit is None else fit & here
+    extra = sorted(fit - pinned)
+    if not extra:
+        return None
+    shown = ", ".join(str(n) for n in names)
+    need = sorted({needs_label(t) for t in tasks} - {""})
+    if need:
+        why = f"its needs ({'; '.join(need)}) are met on {', '.join(extra)} too"
+    else:
+        why = f"nothing in this job needs {' or '.join(sorted(pinned)) or 'it'}; {', '.join(extra)} fits too"
+    return (f"hosts = {shown}: {why}. labd places by needs; drop `hosts` unless the pin is meant "
+            "(scripts/lab/README.md, Needs, not hosts)")
+
+
+def local_l3_mb(groups):
+    """Each local group's L3 size in MB from sysfs (its first CPU's index3), None when unreadable."""
+    sizes = []
+    for group in groups:
+        try:
+            text = Path(f"/sys/devices/system/cpu/cpu{group[0]}/cache/index3/size").read_text().strip()
+            value = float(text.rstrip("KkMm"))
+            sizes.append(value / 1024 if text[-1:] in "Kk" else value)
+        except (OSError, ValueError, IndexError):
+            return None
+    return sizes
+
+
 def local_groups(run_study):
     import importlib.util
     spec = importlib.util.spec_from_file_location("lab_run_study", run_study)
@@ -554,6 +815,8 @@ class Inventory:
                 host.groups = [list(range(g)) if isinstance(g, int) else list(g) for g in groups]
             if host.kind == "local" and host.groups and item.get("cpus") is None:
                 host.cpus = sum(map(len, host.groups))
+            if host.kind == "local" and host.groups and host.l3_mb is None and groups in (None, "auto", "live"):
+                host.l3_mb = local_l3_mb(host.groups)
             if host.kind != "local":
                 host.up = False       # until a probe says otherwise
             self.hosts[name] = host

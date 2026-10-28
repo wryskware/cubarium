@@ -76,12 +76,102 @@ Browsing reads the database without writing it or contacting remote hosts.
 Confirmed cancellation uses labd's existing control queue; it never edits job
 state directly. Other CLI commands remain available through `lab --help`.
 
+## Needs, not hosts
+
+Wrysk, 2026-10-28: "jobs should be pinned by resource requirements, not by hostname. needs fast gpu
+or bigger vram, gets assigned to desktop automatically. pinning to machine explicitly should be
+rare." Leave `hosts` out: labd works out each task's needs and places it on any owned host that has
+them (EC2 still only when a spec names `"ec2"`). Code: `labkit/hosts.py` (`allowed`, `same_host_bind`);
+tests: `tests/test_needs.py`.
+
+| Need | How labd sees it | When it can't, the spec writes |
+| --- | --- | --- |
+| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds what `lab bootstrap` installed under its root | `needs = ["nextest"]` |
+| the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
+| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
+| repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
+| GPU | `gpu = true` is the 5090; the 5080 and 3070 only when a spec names them | `gpu = "5080"` / `"3070"` |
+| one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
+| threads, memory, arch | `fits` as before | — |
+
+A spec that names hosts its needs don't require still runs; `lab submit` prints a note (`lab: note: hosts =
+desktop: nothing in this job needs desktop; eidolon fits too ...`). `lab unpin JOB [--to HOST ...]` widens
+a queued job: its pending tasks (and its later ones) go wherever their needs allow; running tasks keep
+their host, and a job with nothing pending is refused. Event `unpinned` (or `control-error`).
+Host speed is 1.0 on both machines for now; placement takes the first host that fits.
+
+## Toolchain
+
+Cargo off the desktop builds with exactly the desktop's rustc: the workspace denies warnings, and
+eidolon's newer Arch rustc (1.99.1) failed `cargo check` on a deprecation (2026-10-28). Code:
+`labkit/toolchain.py`; tests: `tests/test_toolchain.py`, `tests/test_toolchain_independent.py`.
+
+- `lab bootstrap HOST` (owned ssh hosts only; refused for local and EC2) installs, once and idempotently,
+  under the host's `root` only: `rustup/` (RUSTUP_HOME), `cargo/` (CARGO_HOME: rustup and its proxies),
+  `tmp/` (installer scratch) and `logs/bootstrap.log`, with this machine's `rustc --version`. rustup-init
+  runs with `--no-modify-path`: no sudo, no shell profile changes, and the host's own Rust package is
+  untouched. `--print` shows the script without running it.
+- cargo-nextest is the host's own (eidolon: the system package; Wrysk 2026-10-28, eidolon is a build
+  server). It runs the first `cargo` on PATH, which under the wrapper is labd's, with RUSTUP_TOOLCHAIN set.
+- Every remote cargo command runs under one wrapper (`env_script`), applied at launch (`hosts.launch_argv`)
+  with the desktop's version then, so a task queued across an upgrade runs the new one: RUSTUP_HOME /
+  CARGO_HOME under root, RUSTUP_TOOLCHAIN pinned, no auto-install; a missing toolchain exits 78. The build kind's EC2 path
+  uses the same wrapper in its install-on-demand form.
+- The remote probe lists labd's toolchains under root and the cargo-nextest it can run (labd's `cargo/bin`, else PATH). A cargo task needs `rust-<version>`
+  there, nextest tasks `nextest` too, so a host is barred until bootstrap and again after the desktop's
+  rustc changes (labd re-reads it every 5 min), until the next bootstrap. `lab status` shows it on the
+  host line and on a cargo task kept home (`on desktop: eidolon lacks labd rust 1.98.1 (lab bootstrap eidolon)`).
+
+## Forks from the saved-start library
+
+Wrysk, 2026-10-28 ("go with A"): ecology checks start both arms from the same grown save of main
+and read the first 1–3 h; the overnight soak of main after merging refreshes the saves
+(WORKING_POLICY "Verification runs"; design: `design/7_Research/run-speed-opus-2026-10-28.md` §2 A).
+Code: `labkit/library.py`, `labkit/kinds/library.py`, `labkit/kinds/ab.py`; tests:
+`tests/test_fork_library.py`.
+
+- **The library** lives in `<main checkout>/runs/checkpoints/library/<config stem>/`, one generation per
+  soak or import, `current` the newest. `library.json` and each save's `save.json` hold the commit, the
+  expanded-config hash, seed, minute, the liveness verdict and the census counts at that minute. Only
+  saves whose staged run passed liveness through their minute are listed; the rest are under `refused`.
+- **Growing it:** `kind = "library"` (`config/lab/specs/library-terrarium-wide.toml`) founds the config at a
+  pinned commit per seed, checkpoints every gcd(ages) minutes and publishes the saves nearest each age.
+  `lab library import --from-ab JOBDIR --arm NAME --ages 240,720` publishes an earlier ab job's saves.
+- **Listing:** `lab library` (read-only).
+- **Forking:** an `ab` spec with `start_library = { ages = [240, 720] }` (optional `path`, `tolerance_min`)
+  gives every (arm, seed, age) the same save; `hours` is the window after it, and `seeds` defaults to every
+  seed the library lists. The generation is pinned at submit. Units are named `<seed>a<age>`
+  (`early-tip-s1a240`).
+  - *The code-default trap.* Preflight loads each save with each arm's binary and dumps its parameters; the
+    arm gets `set=` lines for every plant and animal value where the save differs from the arm's own fresh
+    resolution (a default the tip changed would otherwise run main's saved value), and a second probe
+    proves the result equals the fresh resolution. The lines go in `<arm>/fork/<unit>.json`, which
+    `census_resume.py` expands from `@args=`.
+  - *World config* can't be set beside `load=`: arms that differ in world config are refused ("found
+    fresh"), and so is main's world drift since the library grew ("library needs a regrow"), except the
+    two water numerics a load can set (`water_sleep=`, `water_deadband=`), which both arms then get.
+  - *A save the binary refuses* aborts preflight with "library needs a regrow".
+  - *The identity tripwire* ends the early stage (`early_minute`, default 5): each run's `loaded` line
+    names its save and minute, its first census row has the save's counts, it ran its arm's binary, and
+    its `params.toml` equals the proved resolution. Then the usual `expect_metric` early read.
+  - An arm's `threads` overrides the spec's; arms that differ only in threads are an allowed A/A (the
+    fork noise band, `config/lab/specs/fork-noise.toml`).
+- A fork reads transients: a readout whose relaxation time is longer than about half the window is read as
+  a rate and confirmed by the soak (Opus §2 A, guards).
+
 ## Scheduling
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
 
-Ordinary backfill must have a positive `est_h` that finishes by every reserved start on its host.
+Ordinary backfill may start on a reserved host only where it cannot delay a reserved start (EASY
+backfill). For every reservation on the host, either its positive span (the learned bound once
+earned, else `est_h`; Learned run times below) finishes by the reserved start, or the reserved task would still fit at that start with the backfill still running (threads,
+L3 group room, memory and GPU slots, counting only the running tasks estimated to end by then as
+gone). To keep a reserved task's group free, a backfill may take another L3 group than first fit.
+A reservation with no known start blocks every backfill that does not end by it. Idle-overcommit
+tasks keep the first rule only. (2026-10-28: on eidolon a 12-thread reservation behind an overdue
+batch kept every 3-thread 20 h task off 15 free threads for 10 h.)
 For an estimated running task at or past its finish estimate, labd uses `now + overdue_grace_min`
 minutes as its estimated end, recalculated each scheduling pass. Set `overdue_grace_min`
 under `[lab]` in the host inventory (default **30 minutes**: the usual 0.4–0.5 h test job fits). This sliding window lets short
@@ -89,7 +179,7 @@ backfills use spare capacity while an overdue task still runs. For example, a 30
 grace admits a 0.4-hour backfill but blocks a 2-hour one.
 
 The reserved task keeps priority/FIFO admission when the overdue tasks finish; new backfill
-must still fit before its reserved start. A backfill already admitted in the sliding window
+must still end before its reserved start or leave it room. A backfill already admitted in the sliding window
 may run past a start that later turns real, delaying the reservation until it frees enough
 resources. Estimates are admission hints, not runtime limits.
 
@@ -97,6 +187,64 @@ Unestimated running tasks (`est_h` missing or zero) keep an unknown end and stay
 reservation forecasts: without a finish estimate, repeatedly admitting backfill could keep
 estimated work waiting indefinitely. Frozen tasks also keep an unknown end; paused tasks
 free their threads but retain memory and GPU slots with no estimated release.
+
+## History
+
+labd records one row per **execution** (each start of a task) in the `executions` table of
+`labd.sqlite` (labkit/history.py). It only records; labkit/learn.py (below) reads it. Each row
+holds raw facts, NULL when unknown: identity and placement, what was asked (threads, instances,
+memory, `est_h`), workload features read from the argv (program, source commit, numeric arguments,
+config basename and content hash, `set=` overrides hash), eligible/start/host-end/recorded times,
+preemption-freeze and pause seconds kept apart (`spans` has each one), sim minutes at start and end,
+memory peak and child CPU seconds from `rc.json`, released instances with the time each was seen,
+the seconds the wait before it spent in each wait class (from the pending reason), and an outcome:
+`done`, `failed`, `cancelled`, `stopped-early`, `spot-loss`, `tail-move`, `limit` or `lost`. A
+requeued task that later finishes has two rows; the execution id is independent of `attempts`.
+
+`lab history [--source live|replay|all] [--kind K]` summarises executions per kind and per job-name
+stem: count, median active wall hours, actual/`est_h` and overruns. `lab history --idle [--hours N]`
+gives idle thread-hours per host by the clipped-pool method (allocation accounting, not measured
+CPU; its caveats are printed). `lab history-import [--replace]` replays `events.jsonl` once into
+the same table as `source=replay` rows, for what ended before live recording began; the event log
+cannot say everything, so those rows have no wait, progress or release history and take asked
+resources from the task's current spec (`spec_source=current`).
+
+## Learned run times
+
+labkit/learn.py turns the executions into **two numbers, never one** (Wrysk chose the review's
+plan B on 2026-10-28; review finding 5: a few samples' p90 is no safe admission bound):
+
+- **eta**, a typical duration: `lab status` shows it as `left ~X`, `lab top` plans with it, and a
+  running task's predicted end for reservations uses it (an earlier end is the safe side there),
+  with sim progress when the task reports minutes; past it, `overdue_grace_min` slides as before. It
+  may use replay rows and falls back from the key on that host, to the key on any host, to the
+  job/task name stem (median of the newest `learn_eta_window`, a lone sample beyond
+  `learn_outlier_factor` of it left out). A kind-wide figure is only a hint (`?X`), never an end.
+- **bound**, a conservative upper bound, used only where an underestimate harms someone: the
+  backfill span, the idle-overcommit `max_h` and preemption's `preempt_max_est_h`. Until it is
+  earned these use `est_h` exactly as before. It is earned from **live** rows only, on the most
+  specific key on the same host, after `learn_bound_min_samples` (5) clean runs: their maximum times
+  `learn_bound_margin` (1.25). A clean run above it, or a censored one (spot loss, tail move,
+  lost, limit, cancelled, stopped early, timeout) that outlasted it, raises it at once to that
+  time times the margin; it comes down only after 5 new clean runs. Build, cargo-test, prebuild
+  and build-slot work (and `cargo`/`snaprun.py` programs) never get one: their length hinges on
+  cache state the record lacks. `lab status` marks `OVERRUN` past the bound (or past the
+  `learn_high_quantile` of the eta's samples when there is none).
+- The key is the recorded workload (program, numeric arguments without seeds, config basename and
+  hash, `set=` hash, world size), kind, threads and host; a bare program adds the job-name stem. A
+  commit is not part of it: the overrun raise is the regime-change guard. Simulations that report
+  minutes are learned as speed (hours per sim minute, without length arguments), so another
+  `hours` or a resumed attempt predicts from its remaining minutes; their bound scales a run's
+  hours up for longer runs, never down, so a fixed load time stays inside it. Stopped-early runs
+  are learned apart and never shorten a bound.
+- `timeout_h` is never learned. Idle overcommit caps a task's timeout from its admission hours, so
+  there a bound only raises est_h, never lowers it: a task whose est_h doesn't qualify never enters
+  on a learned bound, and one whose bound runs past the lane's limit stays out.
+  EC2 sizing and placement order still read `est_h` and configured speed.
+
+`lab history --learned [--job ID] [--limit N]` lists, per key and host, closed executions (live,
+replay), the eta, the bound or why there is none, and learned host speed against the host with the
+most samples (shown only; placement does not use it). The `learn_*` settings live under `[lab]`.
 
 ## GPU
 
@@ -188,7 +336,7 @@ phases. Liveness and `resume_argv` apply to the work phase. Prebuild keeps its o
 ```json
 {
   "kind": "command", "gpu": "5090", "vram_gb": 4,
-  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "cwd": "/path/to/your/worktree",
   "threads": 4, "mem_gb": 8,
   "prebuild": ["cargo", "build", "--release", "--example", "my_probe"],
   "argv": ["target/release/examples/my_probe", "prepare", "{out}"],
@@ -205,7 +353,7 @@ Declare `gpu` explicitly. For example (JSON):
 ```json
 {
   "kind": "command", "gpu": "5090", "gpu_share": true, "vram_gb": 4,
-  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "cwd": "/path/to/your/worktree",
   "threads": 4, "mem_gb": 8, "timeout_h": 1,
   "prebuild": ["cargo", "build", "-p", "cubarium-godot"],
   "argv": ["godot", "--headless", "--path", "game", "--quit-after", "2"]

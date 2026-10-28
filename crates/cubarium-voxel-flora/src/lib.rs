@@ -73,6 +73,10 @@ mod testpass4_glowcap_tests;
 #[cfg(test)]
 mod glowcap_sun_tests;
 #[cfg(test)]
+mod glowcap3_tests;
+#[cfg(test)]
+mod glowcap3_independent_tests;
+#[cfg(test)]
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;
@@ -90,7 +94,7 @@ mod groundcover_tests;
 mod groundcover_consumer_tests;
 #[cfg(test)]
 mod groundcover_parity_tests;
-pub use film::{FilmWet, film_wet, land_capacity_per_m2, land_census, shore_band};
+pub use film::{FilmWet, film_light_response, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
 mod seeds;
@@ -1136,6 +1140,34 @@ pub struct SpeciesConfig {
     /// (the exposure alone decides).
     #[serde(default)]
     pub sun_dark_shelter: f64,
+    /// **Saprotroph only. Wet caps keep in the sun** (GLOWCAP-3): the sun's cap loss
+    /// ([`SpeciesConfig::sun_cap_loss_per_s`]) is multiplied by `1 − sun_cap_wet_shelter · μ`,
+    /// `μ` the stand's moisture, so a cap on wet ground outlasts a sunny morning and one on
+    /// drying ground shrivels. Fraction; 0 is off (the exposure alone decides).
+    #[serde(default)]
+    pub sun_cap_wet_shelter: f64,
+    /// **Saprotroph only. Caps flush on damp ground** (GLOWCAP-3): the moisture `μ` at and
+    /// below which no cap grows. Between it and [`SpeciesConfig::cap_flush_wet`] the cap
+    /// growth (income- and reserve-paid alike) scales linearly; at and above that, full.
+    /// Moisture (0..1); inert while `cap_flush_wet` is 0.
+    #[serde(default)]
+    pub cap_flush_dry: f64,
+    /// **Saprotroph only.** The moisture `μ` from which caps flush at their full
+    /// `foliage_rate` ([`SpeciesConfig::cap_flush_dry`]). Moisture (0..1); 0 is off (caps grow
+    /// whatever the ground's moisture).
+    #[serde(default)]
+    pub cap_flush_wet: f64,
+    /// **Saprotroph only. The mycelium grows with the food in reach** (GLOWCAP-3): the most
+    /// mycelium a stand can hold is `wood_max + wood_max_per_substrate · S`, `S` the dead
+    /// wood and litter in its mycelium box at this tick's read, bounded by
+    /// [`SpeciesConfig::wood_max_ceiling`]. Mycelium (org) per unit of organic matter in the
+    /// box; 0 is off (`wood_max` alone).
+    #[serde(default)]
+    pub wood_max_per_substrate: f64,
+    /// **Saprotroph only.** The absolute ceiling on the food-grown mycelium
+    /// ([`SpeciesConfig::wood_max_per_substrate`]), never below `wood_max`. Org.
+    #[serde(default)]
+    pub wood_max_ceiling: f64,
     /// **Saprotroph only.** The fraction of the organic matter taken that becomes tissue;
     /// the rest is respired at once (`respired_out`, heat). The brief's `yield`, spelled out
     /// because `yield` is a reserved word. **Placeholder**; inert on a `Photo` species.
@@ -1945,6 +1977,33 @@ impl SpeciesConfig {
         (mean, shape)
     }
 
+    /// **The most mycelium a saprotroph's stand can hold** with `held` organic matter (dead
+    /// wood and litter) in its mycelium box (GLOWCAP-3,
+    /// [`SpeciesConfig::wood_max_per_substrate`]): `wood_max + k · held`, at most
+    /// `max(wood_max_ceiling, wood_max)`. `wood_max` itself while `k` is 0, and for every plant.
+    pub fn wood_capacity(&self, held: f64) -> f64 {
+        if !(self.wood_max_per_substrate > 0.0) || self.trophic != Trophic::Saprotroph {
+            return self.wood_max;
+        }
+        (self.wood_max + self.wood_max_per_substrate * held.max(0.0)).min(self.wood_max_ceiling.max(self.wood_max))
+    }
+
+    /// **The share of its cap growth a saprotroph makes at moisture `mu`** (GLOWCAP-3,
+    /// [`SpeciesConfig::cap_flush_dry`]): 0 at and below `cap_flush_dry`, rising linearly to
+    /// 1 at `cap_flush_wet`. 1 while `cap_flush_wet` is 0, and for every plant.
+    pub fn cap_flush_share(&self, mu: f64) -> f64 {
+        if !(self.cap_flush_wet > 0.0) || self.trophic != Trophic::Saprotroph {
+            return 1.0;
+        }
+        if !(mu > self.cap_flush_dry) {
+            return 0.0;
+        }
+        if self.cap_flush_wet <= self.cap_flush_dry {
+            return 1.0;
+        }
+        ((mu - self.cap_flush_dry) / (self.cap_flush_wet - self.cap_flush_dry)).clamp(0.0, 1.0)
+    }
+
     /// Height of the crown top above the support face, **in metres**, seedling cap and
     /// growth rule applied ([`SpeciesConfig::crown_dimension_m`]).
     pub fn crown_height_m_at(&self, wood: f64) -> f64 {
@@ -2074,6 +2133,11 @@ impl SpeciesConfig {
             sun_cap_loss_per_s: 0.0,
             sun_mycelium_loss_per_s: 0.0,
             sun_dark_shelter: 0.0,
+            sun_cap_wet_shelter: 0.0,
+            cap_flush_dry: 0.0,
+            cap_flush_wet: 0.0,
+            wood_max_per_substrate: 0.0,
+            wood_max_ceiling: 0.0,
             substrate_yield: 0.0,
             establish_substrate_min: 0.0,
             // One row up and one down, for a species that ever walks the box. Inert here:
@@ -2863,7 +2927,8 @@ impl SpeciesConfig {
     ///   the **dead wood and the litter** of its box together, and `substrate_yield` 0.4:
     ///   a fungus at full moisture earns `0.4 · 0.02 · W = 0.008 · W`
     ///   of tissue per second against maintenance plus cap replacement
-    ///   `0.0002 · W + 1.2 · 0.001 · 2 · W = 0.0026 · W`, a **3.08× margin** — solvent on a
+    ///   `0.0002 · W + 1.2 · 0.00014 · 0.6 · W ≈ 0.0003 · W` at full caps (GLOWCAP-3's caps;
+    ///   the original placeholders' `0.0026 · W` gave 3.08×), a wide margin — solvent on a
     ///   log with wood in it, and starving the moment the log or the moisture runs out,
     ///   which is the whole of what the role claims. The yield is the one number with a
     ///   literature shape to it (a microbial growth yield is a fraction, not a fifth and not
@@ -2908,20 +2973,29 @@ impl SpeciesConfig {
     ///   exception to the two rules above. There the cave damp stands in for soil water and
     ///   the seep for wood (`dark_*`, [`SpeciesConfig::darkness`]), so a bare dark rock
     ///   face is habitat and a lit one is not.
-    /// - **The sun** (GLOWCAP-2, 2026-10-07): a shade and cave fungus. Light earns it
-    ///   nothing and costs it its tissue: exposure above `sun_shade_max` (the open sun
-    ///   reaching the cap, the face's own plant included, `Stand::light`) dries the caps
-    ///   (`sun_cap_loss_per_s`) and the surface mycelium (`sun_mycelium_loss_per_s`) to the
-    ///   face's litter, in proportion to the ramp to full sun and to the daylight. Where it
-    ///   outruns regrowth the stand dies (`DeathCause::Desiccated`); in shade and in the dark
-    ///   it costs nothing, and at night nothing, so an open face can carry a night flush
-    ///   that the morning takes. Fruiting bodies form and persist in damp shade and dry
-    ///   out in sun, and solar UV-B inhibits fungal growth (Boddy et al. 2014, Fungal
-    ///   Ecology 10:20; Hughes, Lawley & Newsham 2003, Appl. Environ. Microbiol. 69:1488).
-    ///   Before it, a spore had no light gate and no light cost, so every litter-bearing
-    ///   lit face under the plants filled with stands that nothing removed.
-    /// - **Small and cheap.** `wood_max` 0.1, `alive_min` 0.01, `donor_min` 0.05 —
-    ///   stonecushion's body; `foliage_rate` 0.004 and `wood_rate` 0.002 are twice the base,
+    /// - **The sun dries caps, not mycelium** (GLOWCAP-3, 2026-10-27, replacing GLOWCAP-2's
+    ///   rule). The red dwarf's light is red-shifted with little UV (Wrysk 2026-10-26,
+    ///   `design/direction.md` Flora), so the UV-B harm GLOWCAP-2 cited for Earth's sun does
+    ///   not apply; what light does is dry. The mycelium lives in the litter and soil and
+    ///   takes no harm from light (`sun_mycelium_loss_per_s` 0); it dies back only when its
+    ///   ground dries, through its income (`∝ μ`) falling under its upkeep. The caps are what
+    ///   stands in the sun: above `sun_shade_max` they dry at `sun_cap_loss_per_s` times the
+    ///   ramp to full sun, the daylight and the ground's dryness (`1 − sun_cap_wet_shelter ·
+    ///   μ`), so caps on a wet face survive a sunny morning and caps on drying ground in sun
+    ///   go. GLOWCAP-2's mycelium loss dried 97–98 % of every stand that started on the
+    ///   83–91 % of the litter lying on lit faces (ROT-WHY, 2026-10-26).
+    /// - **Mostly mycelium; caps flush on damp ground** (GLOWCAP-3; Wrysk 2026-10-26: "most of
+    ///   a fungus's body is its mycelium"; 2026-10-27: caps come up fast, at night too, after
+    ///   a wet spell). `alpha` 0.6: caps are a small share of the body. They flush only where
+    ///   the ground is damp (`cap_flush_dry` 0.3 to `cap_flush_wet` 0.7 of `μ`), by day or
+    ///   night, from none to full in about one game night, paid from the reserve
+    ///   (`reflush_below` 1), and last about a game day (`senescence`).
+    /// - **The mycelium grows with the food in reach** (GLOWCAP-3): its capacity is
+    ///   `wood_max + wood_max_per_substrate · S` up to `wood_max_ceiling`, `S` the dead wood
+    ///   and litter in its box ([`SpeciesConfig::wood_capacity`]), so a deep litter pile grows
+    ///   a big hidden mycelium and a bare face a small one. One fungus per face stays.
+    /// - **Small and cheap.** `wood_max` 0.1 (the bare-face mycelium), `alive_min` 0.01,
+    ///   `donor_min` 0.05 — stonecushion's body; `wood_rate` 0.002 is twice the base,
     ///   a mycelium that fills a log fairly quickly; `propagule_rate` 0.0005 is two and a
     ///   half times the base, so one 0.025 package is **60 s** of a fully funded donor's
     ///   saving — the fastest of the six, because a fruiting body's whole job is spores.
@@ -2965,18 +3039,35 @@ impl SpeciesConfig {
             substrate_budgeted: true,
             substrate_required: true,
             mycelium_graze_fraction: 0.5,
-            // The sun (GLOWCAP-2): a shade and cave fungus. Above an exposure of 0.2 of open
-            // sun — understorey shade is the few to twenty per cent of open sky that reaches
-            // a forest floor — the caps dry at up to 0.0006/s (ten times their senescence in
-            // the presets) and the surface mycelium at up to 0.01/s (about three times the
-            // presets' best regrowth, `wood_rate` 0.0033), in proportion to the ramp to full
-            // sun and to the daylight, so by day a stand dies above an exposure of about
-            // 0.5. On the desktop terrarium at minute 70 the dark habitat's stands sat almost
-            // all below 0.2 and three quarters of the lit-face stands above 0.5
-            // (`hunter_study`'s `glowsite` readout, seed 1, the sun off).
+            // The sun (GLOWCAP-3, after GLOWCAP-2): it dries the caps, not the mycelium. Above
+            // an exposure of 0.2 of open sun the caps dry at up to 0.0006/s (about a 20-minute
+            // half-life in full sun on bone-dry ground), in proportion to the ramp to full sun
+            // and to the daylight, and times `1 − μ` (`sun_cap_wet_shelter` 1): a cap on wet
+            // ground keeps, one on drying ground goes. The mycelium in the litter and soil
+            // takes no harm from light (`sun_mycelium_loss_per_s` 0; GLOWCAP-2's 0.01 dried
+            // 97–98 % of every stand that ever started, ROT-WHY 2026-10-26). It dies back only
+            // when its ground dries: income is `∝ μ`, and on dry ground its maintenance
+            // (0.0002/s) burns the reserve (0.5 · W, ~0.35 game day) and then the mycelium
+            // (dieback 1 per unit unpaid: e-folding 0.7 game day), ~2 game days from full to
+            // dead, slow enough to read and fast enough to see, so no separate drying loss.
             sun_shade_max: 0.2,
             sun_cap_loss_per_s: 0.0006,
-            sun_mycelium_loss_per_s: 0.01,
+            sun_mycelium_loss_per_s: 0.0,
+            sun_cap_wet_shelter: 1.0,
+            // Caps flush on damp ground (GLOWCAP-3, Wrysk 2026-10-26/27: "caps can come up
+            // fast, at night too, after a wet spell"): none at and below μ 0.3, full rate from
+            // μ 0.7, by day or night (a saprotroph's income has no daylight term).
+            cap_flush_dry: 0.3,
+            cap_flush_wet: 0.7,
+            // The mycelium grows with the food in reach (GLOWCAP-3): 0.005 of mycelium per unit
+            // of dead wood + litter in its box. Each face lies in about nine boxes on the
+            // reference 0.25 m grid and ~24 on the 0.125 m strip (ROT-ECO day 8: box sums
+            // 8.6–9.1× and 23.4–23.6× the litter), so with a stand on every face the mycelium
+            // around a pile is ~4 % of the pile's mass on the reference grid and ~10 % on the
+            // strip: the per-cent order fungal mass in decaying litter takes. A bare face keeps
+            // `wood_max` 0.1; the ceiling 1.0 (ten bare-face mycelia) needs ~180 org in the box.
+            wood_max_per_substrate: 0.005,
+            wood_max_ceiling: 1.0,
             // Its own dark habitat shelters it fully: BASELINE-2 (2026-10-07) found the
             // exposure threshold alone dried half the dark-face stands (sky 0.2-0.45) or, at
             // 0.45, spared the understorey on lit faces.
@@ -3008,6 +3099,20 @@ impl SpeciesConfig {
             wood_max: 0.1,
             alive_min: 0.01,
             donor_min: 0.05,
+            // Caps are a small share of the body (GLOWCAP-3, Wrysk 2026-10-26: "most of a
+            // fungus is its mycelium"): `alpha` 0.6 (the base 2.0 made the caps two thirds of a
+            // full stand), so a full cap is a third of mycelium + caps and about a fifth of the
+            // body with its reserve at the expected fullness. 0.5 left the capgnawer's edible
+            // caps −46 % in a first mean-field pass (`runs/glowcap-3-2026-10-27/budget.md`);
+            // 0.6 leaves −18 to −32 % (central), and its caps plus offered mycelium rise.
+            alpha: 0.6,
+            // Short-lived caps that come up within a night (GLOWCAP-3): `foliage_rate` 0.00025
+            // grows a full 0.6 · W of cap in 2,400 s (one game night at the strip's 0.67
+            // daylight), `senescence` 0.00014 gives a cap a mean life of about one game day,
+            // and `reflush_below` 1 lets the reserve pay the whole flush, not only its first
+            // quarter. Ungrazed caps on damp ground stand full (`foliage_rate · W` over
+            // `senescence · alpha · W` is 3). Replaces GLOWCAP-2's 0.00015 / 0.0000375 (below).
+            reflush_below: 1.0,
             // Cap turnover (2026-10-05, the capgnawer package): a fruiting body takes about
             // a world day to come back and lasts about as long, not minutes. The earlier
             // 0.004 (the presets' 0.00656) regrew a grazed cap in about 260 s, so one
@@ -3019,8 +3124,9 @@ impl SpeciesConfig {
             // On `patch` (8 seeds, founded under each config): edible caps 0.15 with
             // regrowth alone, 164 with the old rates, 145 and still filling at minute 240
             // with both slowed, grazed by capgnawers from minute 180.
-            foliage_rate: 0.00015,
-            senescence: 0.0000375,
+            // GLOWCAP-3 replaces both (above): a flush in a night, caps a game day old.
+            foliage_rate: 0.00025,
+            senescence: 0.00014,
             wood_rate: 0.002,
             propagule_rate: 0.0005,
             // The fruiting body is the spore source (the capgnawer package, 2026-10-05):
@@ -3647,10 +3753,18 @@ pub struct FloraConfig {
     /// [`FloraConfig::for_voxel_size`]; the reference 0.25 m by default.
     pub voxel_m: f64,
     /// **Glassfilm** (R2a): a site is wet-eligible while its standing water is at least
-    /// `film_wet_min_depth_m` and at most this deep, metres.
+    /// `film_wet_min_depth_m` and at most this deep, metres. Deeper, it dies as a dried
+    /// site does. Within it, depth acts through light alone (`film_extinction_per_m`), as
+    /// real periphyton's lower edge is set by light, not by a depth (FILM-BUDGET).
     pub film_max_depth_m: f64,
     /// Glassfilm: light under water is the sky light times `exp(-this · depth)`, per metre.
     pub film_extinction_per_m: f64,
+    /// Glassfilm: the share of full light at which film grows at half its full-light rate.
+    /// Growth follows `L / (κ + (1 − κ) · L)` of the light `L`, `κ = this / (1 − this)`
+    /// ([`film_light_response`]), so it levels off in bright light as real periphyton does;
+    /// 0.5 is a straight line, the rule before FILM-BUDGET.
+    #[serde(default = "default_film_light_half")]
+    pub film_light_half: f64,
     /// Glassfilm: logistic growth rate per second at full light,
     /// `rate · light · film · (1 − film / capacity)`, with no construction cost.
     pub film_growth_per_s: f64,
@@ -3829,8 +3943,18 @@ impl Default for FloraConfig {
             founder_log_organic: 0.4,
             founder_patch_spacing_m: 1.5,
             voxel_m: 0.25,
-            film_max_depth_m: 0.6,
-            film_extinction_per_m: 0.8,
+            // FILM-BUDGET (2026-10-27): a backstop where a tenth of a percent of the light
+            // reaches the bed (ln 1000 / 2.0 = 3.5 m). Above it depth acts through light
+            // alone, so the film's lower edge is where growth no longer pays its upkeep
+            // (about 2.2 m in open water). It was 0.6 m, which left a lit lake bed barren
+            // and killed the film on a rising pool in minutes.
+            film_max_depth_m: 3.5,
+            // FILM-BUDGET (Wrysk 2026-10-27, "yeah B."): the red dwarf's light is mostly
+            // 700-1000 nm, which water takes fast (pure water absorbs about 0.6 /m at
+            // 700 nm, 2.5 /m at 750 nm and 6-7 /m at 900 nm; Pope & Fry 1997, Kou et al.
+            // 1993), so a blend of about 2 /m, against Earth-like red at 0.8.
+            film_extinction_per_m: 2.0,
+            film_light_half: default_film_light_half(),
             // Plausible, untuned (brief R2a): a fresh film at 5 % of capacity fills to 90 % in
             // about an hour of full light (net 1.4e-3 /s), a dried film is 95 % gone in
             // about ten minutes (ln 20 / 0.005 s), dark upkeep halves it in about two
@@ -7426,6 +7550,14 @@ impl Flora {
 /// caller books nothing.
 fn default_film_graze_refuge() -> f64 {
     FILM_GRAZE_REFUGE
+}
+
+/// FILM-BUDGET (Wrysk 2026-10-27, "yeah B."): real periphyton reaches full speed at about
+/// 5-20 % of full sun, and growers under a dim red sun would sit at the low end; half
+/// speed at 15 % of full light grows a film under trees letting through 30 % at 0.71 of
+/// its full rate, not 0.30.
+fn default_film_light_half() -> f64 {
+    0.15
 }
 
 /// The shipped [`FloraConfig::film_land_moisture_min`] (SNAIL-FIX): soaked ground, well

@@ -81,6 +81,241 @@ fn stage(dir: &std::path::Path, extra: &[&str]) -> (StageConfig, Vec<String>) {
     (cfg, args)
 }
 
+// Explicit liveness fixtures: no simulated minutes and no dependence on tuned ecology.
+fn verdict_fixture(name: &str, bodies: usize) -> (Sim, StageConfig, Vec<String>) {
+    let mut counts = [0; Founder::COUNT];
+    counts[Founder::Blind.index()] = bodies;
+    let (world, flora, fauna, _) = seeded(32, Some(counts), 0.0);
+    let sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
+    assert_eq!(founder_bodies(sim.fauna()).len(), bodies);
+    let (mut cfg, args) = stage(&scratch(name), &[]);
+    cfg.segment_min = 4;
+    cfg.small_lineage_max = 2;
+    cfg.resume_grace_min = 2;
+    cfg.awake_share_min = 0.25;
+    cfg.moved_min_voxels = 0.75;
+    cfg.moved_bodies_min = 2;
+    cfg.frozen_samples_min = 2;
+    cfg.fed_rest_hungry_max = 0.5;
+    cfg.residual_tol = 1e-6;
+    (sim, cfg, args)
+}
+
+fn exposed(window: &mut Window, cfg: &StageConfig) {
+    for (&id, &(f, _)) in &window.start {
+        window.awake[f.index()] = true;
+        window.states[f.index()].insert("Resting".into(), cfg.frozen_samples_min);
+        window.resting_hungry[f.index()] = cfg.frozen_samples_min;
+        window
+            .held
+            .insert(id, (f, cfg.frozen_samples_min, cfg.frozen_samples_min, 0));
+    }
+}
+
+fn moving(window: &mut Window, cfg: &StageConfig) {
+    exposed(window, cfg);
+    for (&id, &(f, _)) in &window.start {
+        window.moved.insert(id, cfg.moved_min_voxels * 2.0);
+        window.path_m[f.index()] += 1.0;
+        window.held.remove(&id);
+    }
+}
+
+#[test]
+fn rolling_verdict_catches_a_world_frozen_after_the_first_segment() {
+    let (mut sim, cfg, args) = verdict_fixture("rolling-late-freeze", 4);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 9).unwrap();
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 1), None);
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 2), None);
+    assert!(
+        runner.window.is_none(),
+        "the short window closes between boundaries"
+    );
+    assert_eq!(runner.minute(&sim, 5), None);
+    exposed(
+        runner
+            .window
+            .as_mut()
+            .expect("next boundary reopens the window"),
+        &cfg,
+    );
+    let Some(Ended::Failed(why)) = runner.minute(&sim, 6) else {
+        panic!("late freeze must stop")
+    };
+    assert!(why.contains("invalid:") && why.contains("frozen"), "{why}");
+    assert!(cfg.dir.join("FAILED").exists());
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_notes_a_resting_two_body_lineage_and_preserves_the_note() {
+    let (mut sim, cfg, args) = verdict_fixture("rolling-small", 2);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 3).unwrap();
+    exposed(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 1), None);
+    assert!(
+        runner.last_pass_minute.is_none(),
+        "a movement note is not a strict pass"
+    );
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 2), None);
+    assert_eq!(runner.minute(&sim, 3), Some(Ended::Done));
+    for file in ["notes", "summary.json"] {
+        let text = std::fs::read_to_string(cfg.dir.join(file)).unwrap();
+        assert!(text.contains("movement note (small lineage)"), "{text}");
+    }
+    assert!(!cfg.dir.join("FAILED").exists());
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_dropped_controllers_fail_at_load_even_with_grace() {
+    let (mut sim, cfg, mut args) = verdict_fixture("rolling-no-drivers", 2);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 6).unwrap();
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 1), None);
+    for (id, _) in founder_bodies(sim.fauna()) {
+        sim.fauna_mut().take_controller(id);
+    }
+    args.push("resumed=1".into());
+    let why = Runner::start(cfg.clone(), &args, &mut sim, 1, 6)
+        .err()
+        .expect("load defect fails immediately");
+    assert!(
+        why.contains("invalid:") && why.contains("no controller"),
+        "{why}"
+    );
+    let summary = std::fs::read_to_string(cfg.dir.join("summary.json")).unwrap();
+    assert!(summary.contains("\"invalid\": true"), "{summary}");
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_ledger_break_stays_hard_in_a_small_lineage_window() {
+    let (mut sim, cfg, args) = verdict_fixture("rolling-ledger", 2);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 3).unwrap();
+    exposed(runner.window.as_mut().unwrap(), &cfg);
+    // A missing colony-to-fauna transfer: no stepping or ecological tuning involved.
+    sim.fauna_mut()
+        .ecs_mut()
+        .resource_mut::<cubarium_voxel_colony::ColonyState>()
+        .ledger
+        .eaten_out
+        .organic += 1.0;
+    let Some(Ended::Failed(why)) = runner.minute(&sim, 1) else {
+        panic!("ledger defect must stop")
+    };
+    assert!(why.contains("invalid:") && why.contains("organic"), "{why}");
+    assert!(
+        std::fs::read_to_string(cfg.dir.join("notes"))
+            .unwrap()
+            .contains("movement note")
+    );
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_resume_grace_is_recent_first_window_only_and_does_not_renew() {
+    let (mut sim, cfg, mut args) = verdict_fixture("rolling-resume", 4);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 8).unwrap();
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 1), None);
+    args.push("resumed=1".into());
+    let mut resumed = Runner::start(cfg.clone(), &args, &mut sim, 1, 8).unwrap();
+    assert!(resumed.window.as_ref().unwrap().resume_after_pass);
+    exposed(resumed.window.as_mut().unwrap(), &cfg);
+    assert_eq!(resumed.minute(&sim, 2), None);
+    assert_eq!(
+        resumed.last_pass_minute,
+        Some(1),
+        "notes do not renew the pass"
+    );
+    assert!(
+        std::fs::read_to_string(cfg.dir.join("notes"))
+            .unwrap()
+            .contains("resume after recent pass")
+    );
+    exposed(resumed.window.as_mut().unwrap(), &cfg);
+    assert!(
+        matches!(resumed.minute(&sim, 3), Some(Ended::Failed(_))),
+        "later windows remain strict"
+    );
+    // A checkpoint whose strict pass is too old, and a plain load, have no grace.
+    let late = cfg.resume_grace_min + 2;
+    runner.checkpoint(&sim, late).unwrap();
+    let stale = Runner::start(cfg.clone(), &args, &mut sim, late, 8).unwrap();
+    assert!(!stale.window.as_ref().unwrap().resume_after_pass);
+    args.pop();
+    let load = Runner::start(cfg.clone(), &args, &mut sim, 1, 8).unwrap();
+    assert!(!load.window.as_ref().unwrap().resume_after_pass);
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_extinction_is_a_result_but_required_counters_stay_hard() {
+    let (mut sim, mut cfg, args) = verdict_fixture("rolling-loss", 4);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 1).unwrap();
+    exposed(runner.window.as_mut().unwrap(), &cfg);
+    for (id, _) in founder_bodies(sim.fauna()) {
+        sim.fauna_mut().remove_body(id).unwrap();
+    }
+    cfg.expect = vec!["burrs_picked".into()];
+    let why = runner
+        .window
+        .as_ref()
+        .unwrap()
+        .verdict(&sim, &cfg)
+        .expect_err("required counter still checked after loss");
+    assert!(why.contains("burrs_picked did not move"), "{why}");
+    assert_eq!(runner.minute(&sim, 1), Some(Ended::Done));
+    let summary: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(cfg.dir.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["invalid"], false);
+    assert_eq!(summary["biological_loss"], true);
+    std::fs::remove_dir_all(cfg.dir).unwrap();
+}
+
+#[test]
+fn rolling_verdict_thresholds_parse_validate_and_round_trip() {
+    let args: Vec<String> = [
+        "run=unused",
+        "check_min=2",
+        "small_lineage_max=4",
+        "resume_grace_min=5",
+        "awake_share_min=0.3",
+        "moved_min_voxels=0.8",
+        "moved_bodies_min=3",
+        "frozen_samples_min=4",
+        "fed_rest_hungry_max=0.4",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let cfg = StageConfig::from_args(&args).unwrap().unwrap();
+    assert_eq!(cfg.small_lineage_max, 4);
+    assert_eq!(cfg.resume_grace_min, 5);
+    assert_eq!(cfg.moved_min_voxels, 0.8);
+    assert_eq!(
+        serde_json::from_str::<StageConfig>(&serde_json::to_string(&cfg).unwrap()).unwrap(),
+        cfg
+    );
+    for bad in [
+        "awake_share_min=NaN",
+        "fed_rest_hungry_max=2",
+        "moved_min_voxels=0",
+        "residual_tol=-1",
+        "frozen_samples_min=0",
+    ] {
+        assert!(
+            StageConfig::from_args(&["run=unused".into(), bad.into()]).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(StageConfig::from_args(&["small_lineage_max=4".into()]).is_err());
+}
+
 /// A failed save stops before continuing, pausing or declaring completion. A file
 /// obstructs the checkpoint's temporary directory, including when tests run as root.
 #[test]
@@ -118,7 +353,7 @@ fn a_checkpoint_write_failure_fails_the_run() {
         assert!(
             std::fs::read_to_string(dir.join("status"))
                 .unwrap()
-                .contains("state=failed")
+                .contains("state=invalid")
         );
         assert!(!dir.join("PAUSED").exists() && !dir.join("DONE").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -336,7 +571,6 @@ fn the_founding_table_scales_with_land_area() {
     assert_eq!(as_written.wanted, counts);
 }
 
-
 /// **Hungry and held still** (FROZEN-PREY): an awake body with its eating or emergency latch
 /// on, still for a second, not biting and not resting by choice is held; each of those
 /// conditions undone lets it go.
@@ -354,7 +588,9 @@ fn a_hungry_still_awake_body_is_held_and_a_fed_or_moving_one_is_not() {
     a.pack = None;
     a.mobility.retract_ticks = 0;
     a.still_ticks = u64::from(cubarium_voxel_fauna::TICK_HZ);
-    let held = |a: &cubarium_voxel_fauna::Animal| super::hungry_held(a, cubarium_voxel_fauna::still_reason_of(a, None, false));
+    let held = |a: &cubarium_voxel_fauna::Animal| {
+        super::hungry_held(a, cubarium_voxel_fauna::still_reason_of(a, None, false))
+    };
     assert!(held(&a), "hungry, awake and still: held");
     let mut b = a;
     b.eating = false;
@@ -652,7 +888,7 @@ fn an_ambusher_unread_at_the_load_is_still_by_choice_and_an_exposed_one_is_froze
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 0, 30)), "the unread reading is not counted; every other is excused");
     assert!(w.chosen_still(f, sim.fauna()) >= 1, "still by choice");
-    assert_eq!(w.frozen_bodies(f), 0, "not frozen");
+    assert_eq!(w.frozen_bodies(f, &StageConfig { frozen_samples_min: 2, ..Default::default() }), 0, "not frozen");
 
     let mut w = Window::open(&sim);
     w.read(f, &a, None, false);
@@ -661,5 +897,24 @@ fn an_ambusher_unread_at_the_load_is_still_by_choice_and_an_exposed_one_is_froze
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 30, 0)), "exposed at every read sample");
     assert_eq!(w.chosen_still(f, sim.fauna()), 0, "not still by choice");
-    assert_eq!(w.frozen_bodies(f), 1, "hungry and held still all window: frozen");
+    assert_eq!(w.frozen_bodies(f, &StageConfig { frozen_samples_min: 2, ..Default::default() }), 1, "hungry and held still all window: frozen");
+}
+
+#[test]
+fn rolling_verdict_records_extinction_between_movement_windows() {
+    let (mut sim, cfg, args) = verdict_fixture("rolling-loss-between", 4);
+    let mut runner = Runner::start(cfg.clone(), &args, &mut sim, 0, 5).unwrap();
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 1), None);
+    moving(runner.window.as_mut().unwrap(), &cfg);
+    assert_eq!(runner.minute(&sim, 2), None);
+    assert!(runner.window.is_none());
+    for (id, _) in founder_bodies(sim.fauna()) { sim.fauna_mut().remove_body(id).unwrap(); }
+    assert_eq!(runner.minute(&sim, 3), None);
+    assert_eq!(runner.minute(&sim, 5), Some(Ended::Done));
+    let summary: serde_json::Value = serde_json::from_slice(&std::fs::read(cfg.dir.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["invalid"], false);
+    assert_eq!(summary["biological_loss"], true);
+    assert!(std::fs::read_to_string(cfg.dir.join("notes")).unwrap().contains("biological_loss"));
+    std::fs::remove_dir_all(cfg.dir).unwrap();
 }

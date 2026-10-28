@@ -136,6 +136,8 @@ fn species_rows() -> Vec<Row> {
         r("growth_max_per_s", "org-units/s", nonneg, "fastest structure grows from the reserve")
             // Includes shipped mass-scaled ceilings and cotrain's x4 maturity box.
             .search(1e-6, 1e-2).log().grade("B").prov("derived"),
+        r("growth_reserve_floor", "fraction of reserve cap", Range::closed(0.0, 1.0), "reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood")
+            .search(0.0, 1.0).grade("D"),
         r("body_min", "org-units", Range::positive(), "death threshold, and a newborn's body").evolve().grade("B"),
         r("birth_body", "org-units", nonneg, "structure at which it can pay for a birth").evolve().grade("B"),
         r("birth_cost", "org-units", nonneg, "a gestation's package: the newborn's body_min plus its reserve")
@@ -213,7 +215,7 @@ fn founder_rows() -> Vec<Row> {
         // LARVA (design/larva-nuts-plan-2026-10-12.md §3-§4): the larva field's table (the bellwing's).
         r("larva_bite_half_stock", "org-units of visible larvae", nonneg, "larva-only K override for a larva eater's bite; absent uses core.bite_half_stock").optional().prov("decision"),
         r("larva_sight_m", "m", nonneg, "LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae)").prov("decision"),
-        r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5)").optional().prov("decision"),
+        r("larva.vaulttree_share", "chance", fraction, "LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten)").optional().prov("decision"),
         r("larva.period_s", "s", Range::positive(), "LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h)").optional().log().prov("decision"),
         r("larva.death_per_s", "1/s", nonneg, "LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest").optional().log(),
         r("larva.crowd_death_per_s", "1/s", nonneg, "BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers").optional().log(),
@@ -228,7 +230,7 @@ fn founder_rows() -> Vec<Row> {
         r("larva.founding_emerge_per_h", "adults/h", nonneg, "LARVA: founding cohorts are sized for this many adults emerging an hour").optional(),
         r("larva.founding_hosts", "hosts", nonneg, "LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf").optional(),
         r("larva.starve_s", "s", nonneg, "LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled)").optional(),
-        r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count"),
+        r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
         r("dispersal.at", "transition", nonneg, "closed-world dispersal transition: adult (breeding size) or independent (pack pup age)").optional(),
         r("motor_respiration_per_s", "org-units/s per unit body at full cruise", nonneg, "paid motion")
@@ -697,6 +699,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.retreat_m", "m", nonneg, "VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home").optional(),
         r("pack.tactics.lie_up_wound", "wound", fraction, "HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off)").optional(),
         r("pack.tactics.hunt_again_wound", "wound", fraction, "HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis)").optional(),
+        r("pack.tactics.desperate_s", "s", nonneg, "VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never)").optional(),
         r("pack.tactics.dc_margin_m", "m", nonneg, "VH-TACTICS: encircle: dc is a kicker's reach as judged plus this").optional(),
         r("pack.tactics.da_factor", "x dc", nonneg, "VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5)").optional(),
         r("pack.tactics.dc_lame_factor", "x dc", nonneg, "VH-TACTICS: encircle: dc x this for a lame target").optional(),
@@ -766,7 +769,7 @@ fn rows() -> Vec<Row> {
     rows.extend([
         r("fauna.hatch_chance_per_dusk", "probability per dusk", Range::fraction(), "a dormant egg past its footfall gate hatches at one dusk"),
         r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.25, 2.0).grade("N"),
-        r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: dormant eggs never hatch)")
+        r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch)")
             .search(0.0, 4.0).grade("N"),
         r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take from its host, into its reserve; grows with the rider")
             .search(0.5, 8.0).log().grade("N"),
@@ -781,6 +784,9 @@ fn rows() -> Vec<Row> {
             .search(1.0, 8.0).grade("N"),
         r("fauna.parasite_switch_give_up_s", "s", Range::nonneg(), "LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free")
             .search(60.0, 3600.0).log().grade("N"),
+        // LJ-QUEST (Wrysk 2026-10-27, "yes do A": a hostless hatchling looks for a host, then lives free).
+        r("fauna.hatch_quest", "switch", Range::fraction(), "LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank)")
+            .grade("N").prov("decision").optional(),
         r("fauna.lineage_body_ceiling", "bodies", Range::nonneg(), "COMPUTE GUARD, not ecology: living bodies a lineage may hold before breeding is refused and logged (0 off)")
             .grade("N").prov("decision"),
         // ROUTE-WALK: the live walking route graph (pack routes, the patrol, hunting).
@@ -991,7 +997,12 @@ fn knob_rows() -> Vec<Row> {
         p("still_threat_near_m", "m", nonneg, "a still threat reads as a threat inside this distance").search(0.1, 2.0).prov("decision"),
         p("tremor_radius_m", "m", nonneg, "tremor is summed over bodies within this radius").search(0.5, 4.0).prov("decision"),
         p("footfall_radius_m", "m", nonneg, "an egg hears prey that pass within this radius").search(0.5, 5.0).prov("decision"),
-        p("hatch_suppress_m", "m", nonneg, "an adult of the egg's lineage this near suppresses its hatching").search(1.0, 10.0).prov("decision"),
+        p("hatch_suppress_m", "m", nonneg, "an adult of the egg's lineage this near suppresses its hatching (while hatch_suppress is on)").search(1.0, 10.0).prov("decision"),
+        // LJ-QUEST (Wrysk 2026-10-27: try without the adult-nearby block; back on, or max-of-N, if it explodes).
+        p("hatch_suppress", "switch", Range::fraction(), "LJ-QUEST: the adult-nearby hatch block on (false, the default: no adult blocks a hatch)")
+            .prov("decision").optional(),
+        p("hatch_suppress_max_adults", "adults", nonneg, "LJ-QUEST: with the block on, a hatch is blocked only while more than this many adults of the lineage are within hatch_suppress_m (0: any adult blocks)")
+            .search(0.0, 6.0),
         p("footfall_tremor_min", "organic x m/s / m^2", nonneg, "the tremor a footstep must make at an egg to be heard")
             .search(1e-5, 1e-2).log(),
         p("tremor_near_m", "m", pos, "distances below this are read as this in the tremor's 1/d^2"),

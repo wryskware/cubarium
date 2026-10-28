@@ -210,6 +210,7 @@ mod maintenance;
 mod field;
 mod windows;
 mod controllers;
+mod reflex_scan;
 mod act;
 mod births;
 mod deaths;
@@ -544,6 +545,9 @@ mod gut_tests;
 #[cfg(test)]
 #[path = "../fuel_tests.rs"]
 mod fuel_tests;
+#[cfg(test)]
+#[path = "../lj_rider_independent_tests.rs"]
+mod lj_rider_independent_tests;
 #[cfg(test)]
 #[path = "../hunt_tests.rs"]
 mod hunt_tests;

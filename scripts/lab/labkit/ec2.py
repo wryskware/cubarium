@@ -688,7 +688,7 @@ class Ec2Pool:
                                        hours=round(hours, 3), est_usd=round(usd, 2))
                     self.d.drop_stages(host="ec2", reason="spot loss")
                     for row in self.on_ec2():
-                        self.d.task_lost(row, "spot loss")
+                        self.d.task_lost(row, "spot loss", blameless=True)
                     self.host = None
                     self.s = dict(state="idle")
                     self.save()

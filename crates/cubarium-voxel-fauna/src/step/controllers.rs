@@ -331,6 +331,12 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
     fauna.warm_routes(view, &walking);
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    if Founder::ALL.iter().any(|&f| {
+        let t = fauna.config.founder(f).senses;
+        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0)
+    }) {
+        fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
+    }
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -563,8 +569,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // SP-FOLLOW (`crate::nurse::mother_goal`): a dependent young goes to its mother as to
     // food, over its own heuristic, the fruit walk, the herd and the roost (it roosts where
     // she does), and holds still beside her to nurse; flight wins, as do the reflexes
-    // below (deep water, thirst, a trapped body's way out), but not its catch.
-    if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
+    // below (deep water, thirst, a trapped body's way out), but not its catch. LS-NURSE: any
+    // nursing lineage, a ground one (the loftstrider calf) by the ground walk alone.
+    if driven && prey && !fled && fauna.config.founder(founder).nursing.on() {
         let go = timed!(Nurse, match crate::nurse::mother_goal_own(fauna, view) {
             Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
             Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
@@ -1659,15 +1666,18 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
         return None;
     }
     let reach = am.roam_search_m;
-    let (mut film_faces, mut near) = roam_faces(view, fv, a, &am, phys.water_margin_m, true);
+    let water_margin = phys.water_margin_m;
+    let ashore = m.ashore;
+    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::new(view, fv)
+        .candidates(view, a, &am, water_margin, !ashore);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
-        let old = roam_faces(view, fv, a, &am, phys.water_margin_m, false);
-        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces, old == (film_faces.clone(), near.clone()));
+        let old = roam_faces(view, fv, a, &am, water_margin, false);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces,
+            old.0 == film_faces && (ashore || old.1 == near));
     }
     // SNAIL-STUCK: to the first of them it can walk to (best first, ties in scan order); in
     // water with no land film it can walk to, to the nearest wet land it can.
-    let ashore = m.ashore;
     film_faces.sort_by(|p, q| q.0.total_cmp(&p.0));
     let film: Vec<Site> = film_faces.into_iter().map(|(_, s)| s).collect();
     if let Some(go) = walk_to_face(fauna, i, view, fv, &film, reach, 0.0) {
@@ -1691,6 +1701,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
 /// column's support, water and moisture reads, so the square's corners outside the reach cost
 /// nothing; every test is a pure read, so the order changes only the work, not the answer.
 /// `false` is the old order, kept for the `CUB_ORACLE` check.
+#[cfg(any(test, feature = "profile"))]
 pub(crate) fn roam_faces(
     view: &VoxelView<'_>,
     fv: &cubarium_voxel_flora::FloraView<'_>,
@@ -1890,3 +1901,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
     }
     best.map(|(_, _, _, face)| face)
 }
+
+#[cfg(test)]
+#[path = "reflex_independent_tests.rs"]
+mod reflex_independent_tests;

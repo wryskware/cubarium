@@ -2634,6 +2634,9 @@ fn fruit_by_sight(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_
 /// - **Gliding**, it steers toward her.
 ///
 /// `None` when it can reach neither her stand nor her face.
+///
+/// LS-NURSE: a body of a lineage that does not climb (no glider table, the loftstrider calf)
+/// takes the ground walk alone, her face as its target.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
     fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>,
@@ -2641,7 +2644,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
 ) -> Option<Actions> {
     let a = fauna.animal(i);
     let phys = *fauna.layer().core().config.founder(a.founder?);
-    let glider = phys.glider?;
+    let glider = phys.glider;
     let c = view.config;
     let v = c.voxel_m;
     let ring = c.wrap_m();
@@ -2649,7 +2652,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
     let dg = dx.hypot(dz);
     // The stand she is up: a climbable one whose stem or crown holds her at her height.
-    let her_stand: Option<(f64, u64, Site)> = if lift_m > 0.5 * v {
+    let her_stand: Option<(f64, u64, Site)> = if let Some(glider) = glider.filter(|_| lift_m > 0.5 * v) {
         let mut best: Option<(f64, u64, Site)> = None;
         let mut consider = |st: &cubarium_voxel_flora::Stand| {
             if !climbable(fv, st, &glider) {

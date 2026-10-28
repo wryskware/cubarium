@@ -172,7 +172,7 @@ class Batch(Kind):
         argv = resume if spec.get("resume") else ["{python}", script, out, "--bin", binary,
                                                    "--max-parallel", str(parallel), *args]
         return [Task(name="batch", argv=argv, threads=parallel * threads, mem_gb=spec.get("mem_gb", 3 * parallel),
-                     l3=True, instances=parallel, arch=arch, hosts=spec.get("hosts"), inputs=inputs, files=files,
+                     l3=True, instances=parallel, arch=arch, hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), inputs=inputs, files=files,
                      outputs=str(output), retries=1, resume_argv=resume,
                      liveness=dict(paths=["batch/*/s*/census.csv", "batch/STATE.tsv"],
                                    stall_min=spec.get("stall_min", 30)),

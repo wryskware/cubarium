@@ -525,6 +525,9 @@ struct Runtime {
     wall_cells: std::sync::OnceLock<FxHashMap<(u32, u32), Vec<u32>>>,
     /// Live flowers in storage order; patched with spur changes and slot swaps.
     flower_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
+    /// All faces in the flower phase, including drained members of a bloom.
+    /// Beacon geometry reads those too; nectar withdrawals do not move them.
+    flower_phase_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
     /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
@@ -615,6 +618,13 @@ impl Cover {
             cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::BeaconFlowers,
                 slots.iter().copied().eq(scan));
         }
+        slots.iter().map(|&i| (i as usize, &self.faces[i as usize]))
+    }
+
+    /// Flower-phase faces in storage order, including those holding no nectar.
+    pub fn flower_phase_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
+        let slots = self.rt.flower_phase_slots.get_or_init(|| self.faces.iter().enumerate()
+            .filter(|(_, c)| c.spur == SpurPhase::Flower).map(|(i, _)| i as u32).collect());
         slots.iter().map(|&i| (i as usize, &self.faces[i as usize]))
     }
 
@@ -852,6 +862,9 @@ impl Cover {
         if let Some(flowers) = self.rt.flower_slots.get_mut() {
             if cf.in_flower() { flowers.insert(slot); }
         }
+        if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
+            if cf.spur == SpurPhase::Flower { flowers.insert(slot); }
+        }
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
         let faces = &self.faces;
@@ -883,6 +896,10 @@ impl Cover {
             }
         }
         if let Some(flowers) = self.rt.flower_slots.get_mut() {
+            flowers.remove(&(slot as u32));
+            if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
+        }
+        if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
             flowers.remove(&(slot as u32));
             if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
         }
@@ -1924,6 +1941,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             }
 
             let was_flower = f.in_flower();
+            let was_flower_phase = f.spur == SpurPhase::Flower;
             // Spurs.
             match f.spur {
                 SpurPhase::Bare => {
@@ -2055,6 +2073,11 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             if was_flower != f.in_flower() {
                 if let Some(flowers) = rt.flower_slots.get_mut() {
                     if f.in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+                }
+            }
+            if was_flower_phase != (f.spur == SpurPhase::Flower) {
+                if let Some(flowers) = rt.flower_phase_slots.get_mut() {
+                    if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
                 }
             }
 
@@ -2712,6 +2735,9 @@ impl Flora {
         f.fruit = if phase == SpurPhase::Fruit { stock } else { 0.0 };
         if let Some(flowers) = cover.rt.flower_slots.get_mut() {
             if f.in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+        }
+        if let Some(flowers) = cover.rt.flower_phase_slots.get_mut() {
+            if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
         }
         let net = stock - old;
         self.ledger.seeded_organic_in += net;

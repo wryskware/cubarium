@@ -87,6 +87,35 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     Letting life go above the grid locally: open.
   - All six concepts wanted (2026-10-27): "i remember liking all of them; we just started with that
     one". The stacked masses go in the New World picker and the Map Editor ("yeah we should add it").
+  - Caldera: a big fall, about 200 L/s against the terrarium spring's 1.6–8 L/s (2026-10-27): "i like the
+    idea of a massive flow, if we can make that happen".
+  - Karst round 1 is the right direction; round 2 goes after the tower shapes first (2026-10-28, on
+    uneven setbacks, rubbly soft towers, no stripes, broader channels, fewer slimmer towers): "k go on
+    to round 2".
+  - Caldera redesign (2026-10-28, after round 1): the crater lake on top is the spring source, and a
+    waterfall out of the caldera feeds a river through the valley around it: "what if the top is a
+    lake and also the spring source, and then theres a waterfall out of the caldera the goes down to
+    a river that runs through the valley area around it". With round 2's look fixes ("you can do
+    option 1 but with my feedback as well").
+  - Caldera round 2 "looks really good" (2026-10-28). A wish, not a requirement: more flat ground along
+    the crater lake's shores, or a softer outer slope, so that "you progress tech enough to build stairs
+    up to the top and its like a perfect safe habitat and theres room there to build homes and
+    workshops ... but anyway it looks good as it is too. lets worry about water cost later."
+    Chosen the same day, from the topographic maps (rim top about 44–74 m² flat, a 4–6 m cliff ring all
+    round): a flat shore bench just above the lake inside the rim, keeping the outer cliff so the top stays
+    safe and needs stairs: "yeah B, go with the shore bench". Not chosen: softening the outer slope.
+  - Karst round 2 (2026-10-28): "looks really bad. everything is flat and the karsts are tiny and sparse
+    and nothing could use them. the first round looked better. i think the agents are taking the flux
+    illustrations too literally rather than taking their general idea." Next round close to option 1
+    (raise the islands, rough the towers): "keep the number of karsts but make them bigger".
+  - Natural terrain, not vector shapes (2026-10-28): "the waterways look programitically drawn in a
+    vector drawing tool... what happened to like using natural fractal land algorithms? im sure there
+    are all sorts of different variants for base terrain and then we can add features on and then do a
+    blending step". A shared pipeline (base terrain → add features → blend) is the leaning; Astra
+    xhigh reviews the process and proposes it.
+  - Map views (2026-10-28): full-size 2D topographic maps (height heat map, water shaded), from "a
+    small tool / library that reads a map file and generates a 2d topographic map from it".
+- **Water sleep** (2026-10-28): built but untested at scale → ship it on: "if so, just use it anyway".
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
   that changes how a founded world looks is still Wrysk's call.
@@ -96,6 +125,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   decides drawing only** ("yeah go with A"): ecology runs the same watched or not. Groundcover
   becomes a per-face carpet, trees and glowcaps stay stands; chunked HPA* pathfinding ("i like the
   suggestions"); vine as a rock-seep drinker later.
+- **Sim speed** (2026-10-27): "the biggest idea i think would be reducing the sim voxel size, and making
+  the finer details more cosmetic, or use some LoD system"; water "i want the local detail, but maybe its
+  possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
+  roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
+  same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
 
 ## Water and weather
 
@@ -292,6 +326,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   need to be confined to the den."
 - **Veilhounds drag kills home** (2026-10-26): "veilhounds should maybe bring their kills back within 10m
   of the den too. unless its like a giant loftstrider they couldnt reasonably move."
+- **The pack feeds a wounded hound; hunger gets it up** (2026-10-28, on the lie-up trap: a wounded hound
+  heals only from its reserve, so a starving one never healed or hunted): "in the wild i guess itd either
+  have to or rely on the pack to bring it food (which i think might be cooler)", then "yeah go ahead with C"
+  = a lying-up hound lies up at the den and packmates feed it as they feed pups; if it is still starving
+  (alone, or the pack lean), hunger gets it up to hunt despite the wound.
 - **Littershredders go for carrion** (2026-10-27, after the slow-rot test found them taking the biggest pile, not
   the best food): "yah do A" (eat by what a bite builds) and "are they able to smell? cuz yeah if so then carrion
   should draw them more than litter".

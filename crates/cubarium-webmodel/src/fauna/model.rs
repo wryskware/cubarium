@@ -891,7 +891,11 @@ impl FaunaModel {
     /// **The parasite riders** (`drain_riders`, `drop_off_grown`, LANTERNJAW-LIFE): each rider
     /// takes `parasite_take_body_per_day / ecological_day_s` of its **own** body per second
     /// into its reserve, at most `parasite_host_bear_per_day` of its host's mean body (from the
-    /// host's reserve, then structure, spread over the host lineage's cohorts), and drops off
+    /// host's reserve, then structure, spread over the host lineage's cohorts). All taken
+    /// tissue enters the rider's reserve: neither body's fuel moves and nothing is respired.
+    /// Mineral stays in the shared animal inventory; this model infers tissue mineral from
+    /// each lineage's `n_tissue` and has no tissue energy stock, so it cannot retain a different
+    /// host density in the rider's reserve. A rider drops off
     /// free at `parasite_detach_body_fraction · body_max` or once its host no longer bears it
     /// (`cubarium_voxel_fauna::host_bears`). A rider whose host lineage is gone is freed.
     fn riders(&mut self, dt: f64) {
@@ -917,30 +921,24 @@ impl FaunaModel {
                 // From the host lineage pro rata to its bodies.
                 let hsc = self.phys(host).core;
                 let mut got = 0.0;
-                let mut fuel_taken = 0.0;
                 for h in self.pops[host.index()].iter_mut() {
                     let share = h.n / hc.n;
                     let each = want * share / h.n.max(1e-12);
-                    let fuel_before = h.b.fuel;
-                    let (paid, _) = laws::respire(&hsc, &mut h.b, each);
-                    fuel_taken += (fuel_before - h.b.fuel) * h.n;
-                    got += paid * h.n;
+                    if !(each > 0.0) { continue; }
+                    let from_reserve = each.min(h.b.reserve.max(0.0));
+                    let from_body = (each - from_reserve).min(h.b.body.max(0.0));
+                    h.b.reserve -= from_reserve;
+                    h.b.body -= from_body;
+                    // Preserve the host's brood earmark within its remaining reserve.
+                    h.b.brood = (h.b.brood - hsc.reproduction.brood_share * from_reserve)
+                        .max(0.0).min(h.b.reserve.max(0.0));
+                    got += (from_reserve + from_body) * h.n;
                 }
                 self.ledger[host.index()].rider_loss += got;
                 self.ledger[f.index()].rider_take += got;
-                let rsc = self.phys(f).core;
                 let r = &mut self.pops[f.index()][k];
                 let each = got / riders.max(1e-12);
-                let mineral = (got - fuel_taken).max(0.0) * hsc.n_tissue / riders.max(1e-12);
-                let funded = if rsc.n_tissue > 0.0 {
-                    (mineral / rsc.n_tissue).min(each)
-                } else {
-                    each
-                };
-                let fuel = (each - funded).min((rsc.fuel_cap * r.b.body - r.b.fuel).max(0.0));
-                r.b.reserve += funded;
-                r.b.fuel += fuel;
-                self.ledger[f.index()].flows.digestion_heat += (each - funded - fuel) * riders;
+                r.b.reserve += each;
                 if r.b.body >= detach || !cubarium_voxel_fauna::host_bears(&self.config, r.b.body, hc.mean_body) {
                     r.host = None;
                     self.ledger[f.index()].dropoffs += r.n;
@@ -1744,6 +1742,10 @@ impl FaunaModel {
         s
     }
 }
+
+#[cfg(test)]
+#[path = "tests_riders.rs"]
+mod tests_riders;
 
 /// `P(X > k)` for `X ~ Poisson(mean)`.
 pub fn poisson_above(mean: f64, k: u32) -> f64 {

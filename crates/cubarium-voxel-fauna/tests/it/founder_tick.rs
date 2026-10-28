@@ -55,6 +55,8 @@ fn exact_bites() -> FaunaConfig {
     let mut c = FaunaConfig::placeholder();
     for f in Founder::ALL {
         c.founders[f.index()].core.bite_half_stock = 0.0;
+        // Stock debit and controller timing use an explicit per-mass mouth.
+        c.founders[f.index()].gut.mass_exponent = 1.0;
     }
     c
 }

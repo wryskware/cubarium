@@ -188,6 +188,8 @@ struct Scene {
     t: u64,
     /// Lanternjaw controller consultations (the lineage's factory hands out [`Counting`]).
     consults: Arc<AtomicUsize>,
+    /// The fauna step's pool size (1 unless a case sets it).
+    threads: usize,
 }
 
 impl Scene {
@@ -218,6 +220,7 @@ impl Scene {
             dusk,
             t: 0,
             consults,
+            threads: 1,
         }
     }
 
@@ -232,7 +235,7 @@ impl Scene {
 
     fn step(&mut self) {
         self.world.step();
-        self.fauna.step_with(&self.world, &mut self.flora, 1);
+        self.fauna.step_with(&self.world, &mut self.flora, self.threads);
         self.t += 1;
     }
 
@@ -350,10 +353,11 @@ fn an_egg_hatches_onto_a_host_within_the_radius() {
 }
 
 /// With no host in reach the egg stays dormant through the dusk — no free hatchling, its
-/// viability and threshold unchanged — and hatches onto a host at a later dusk.
+/// viability and threshold unchanged — and hatches onto a host at a later dusk (the quest
+/// off, LJ-QUEST's earlier rule).
 #[test]
 fn with_no_host_in_reach_the_egg_stays_dormant_and_tries_again_at_a_later_dusk() {
-    let mut s = Scene::new(config(), 1);
+    let mut s = Scene::new(FaunaConfig { hatch_quest: false, ..config() }, 1);
     let r = s.fauna.config.parasite_attach_radius_m;
     let host = s.add(Founder::Browser, StartingStores::FULL, 2.0 * r + 0.5);
     let before = s.fauna.clutches[0].dormancy.expect("dormant");
@@ -384,11 +388,11 @@ fn with_no_host_in_reach_the_egg_stays_dormant_and_tries_again_at_a_later_dusk()
 /// the nearer is taken.
 #[test]
 fn only_a_non_lanternjaw_is_a_host_and_the_nearest_is_taken() {
-    let mut s = Scene::new(config(), 1);
     let young = StartingStores {
         body: 0.15,
         reserve: 0.5,
     };
+    let mut s = Scene::new(FaunaConfig { hatch_quest: false, ..config() }, 1);
     let juvenile = s.add(Founder::Lanternjaw, young, 0.0);
     s.past_next_dusk();
     assert_eq!(eggs(&s.fauna), 1, "a lanternjaw is no host");
@@ -408,12 +412,14 @@ fn only_a_non_lanternjaw_is_a_host_and_the_nearest_is_taken() {
 }
 
 /// A host carries at most `parasite_max_per_host` riders: at 1, of two eggs under one
-/// grazer one hatches onto it and the other stays in the bank; at 2 both ride.
+/// grazer one hatches onto it and the other stays in the bank (the quest off); at 2 both
+/// ride.
 #[test]
 fn a_host_carries_at_most_its_max_riders() {
     let mut s = Scene::new(
         FaunaConfig {
             parasite_max_per_host: 1,
+            hatch_quest: false,
             ..config()
         },
         2,
@@ -789,11 +795,17 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
     ] {
         // No take: a host starved below what it bears would otherwise shed its riders as
         // outgrown (LANTERNJAW-LIFE) before it dies; this case is about the departure.
+        let mut fixture = config();
+        for p in &mut fixture.founders {
+            // Host departure is independent of juvenile growth and gut scaling.
+            p.core.growth_reserve_floor = 0.0;
+            p.gut.mass_exponent = 1.0;
+        }
         let mut s = Scene::new(
             FaunaConfig {
                 parasite_max_per_host: 2,
                 parasite_take_body_per_day: 0.0,
-                ..config()
+                ..fixture
             },
             2,
         );
@@ -1439,3 +1451,297 @@ fn a_higher_hatch_chance_hatches_more_of_the_same_egg_bank() {
     }
     assert!(n_hi > n_lo, "{n_hi} hatches at {hi}, {n_lo} at {lo}");
 }
+
+// ------------------------------------------------------------------ LJ-QUEST
+
+/// LJ-QUEST's knobs at the values each case states, apart from [`config`]'s.
+fn quest_config(quest: bool, block: Option<u32>) -> FaunaConfig {
+    let mut c = FaunaConfig {
+        hatch_quest: quest,
+        ..config()
+    };
+    c.predation.hatch_suppress_m = 4.0;
+    c.predation.hatch_suppress = block.is_some();
+    c.predation.hatch_suppress_max_adults = block.unwrap_or(0);
+    c
+}
+
+/// An adult lanternjaw standing still `dx_m` east of the egg.
+fn adult_lanternjaw(s: &mut Scene, dx_m: f64) -> u64 {
+    let id = s.add(Founder::Lanternjaw, StartingStores::FULL, dx_m);
+    let c = *s.fauna.config;
+    assert!(animal(&s.fauna, id).body >= c.founder(Founder::Lanternjaw).core.birth_body, "fixture: an adult");
+    id
+}
+
+/// The one lanternjaw hatchling in the scene (fixtures with no other lanternjaw).
+fn the_hatchling(s: &Scene) -> u64 {
+    let ids = lanternjaw_ids(&s.fauna);
+    assert_eq!(ids.len(), 1, "one hatchling");
+    ids[0]
+}
+
+/// Its controller swapped for the lineage's own heuristic (the quest's walk is the
+/// heuristic's, as LJ-HOSTSWITCH's is).
+fn on_heuristic(s: &mut Scene, id: u64) {
+    let teachers = s.fauna.config.teachers;
+    s.fauna.controllers.set(id, crate::controller::heuristic(Founder::Lanternjaw, teachers));
+}
+
+/// The new knobs are serde config fields with registry rows' defaults: the quest on, the
+/// adult-nearby block off and tolerating none.
+#[test]
+fn lj_quest_knobs_are_config_fields_quest_on_block_off() {
+    let c = FaunaConfig::default();
+    let v = serde_json::to_value(c).expect("the config serializes");
+    assert_eq!(v.get("hatch_quest"), Some(&serde_json::Value::Bool(true)));
+    let p = v.get("predation").expect("predation");
+    assert_eq!(p.get("hatch_suppress"), Some(&serde_json::Value::Bool(false)));
+    assert_eq!(p.get("hatch_suppress_max_adults").and_then(|n| n.as_u64()), Some(0));
+    c.validate().expect("the default validates");
+}
+
+/// LJ-QUEST: an egg past its gates at dusk with no host in contact hatches free on its own
+/// face, a `body_min` hatchling looking for a host; on its heuristic it walks to a grazer
+/// that bears it inside `parasite_switch_radius_m` and rides it. Its first host is booked
+/// as a hatchling's (`riders_attached`), not as a switch, and the books close.
+#[test]
+fn a_hostless_hatchling_walks_to_a_host_within_the_radius_and_rides_it() {
+    let c = quest_config(true, None);
+    let dx = 0.5 * (c.parasite_attach_radius_m + c.parasite_switch_radius_m);
+    assert!(dx > c.parasite_attach_radius_m + 0.25 && dx < c.parasite_switch_radius_m, "fixture: sensed, out of contact");
+    let mut s = Scene::new(c, 1);
+    let grazer = s.add(Founder::Browser, StartingStores::FULL, dx);
+    s.past_next_dusk();
+    assert_eq!(eggs(&s.fauna), 0, "the egg hatched with no host in contact");
+    let young = the_hatchling(&s);
+    let a = animal(&s.fauna, young);
+    assert_eq!(a.attached, None, "it hatched free");
+    assert_eq!(a.site, EGG_SITE, "on its egg's face");
+    let phys = s.fauna.config.founder(Founder::Lanternjaw);
+    assert!(a.body <= phys.core.body_min * (1.0 + 1e-3), "a hatchling: body {}", a.body);
+    assert_eq!(s.fauna.hatch_seekers(), 1, "looking for a host");
+    assert_eq!(s.fauna.hatch_quests().set_out, 1);
+    assert_eq!(s.fauna.ledger.riders_attached, 0);
+    on_heuristic(&mut s, young);
+    let mut took = false;
+    for _ in 0..300 {
+        s.step();
+        if animal(&s.fauna, young).attached == Some(Attachment { host: grazer }) {
+            took = true;
+            break;
+        }
+    }
+    assert!(took, "it walked to the grazer and took it");
+    let q = s.fauna.hatch_quests();
+    assert_eq!((q.set_out, q.hosted, q.gave_up), (1, 1, 0));
+    assert_eq!(q.by_host[Founder::Browser.index()], 1);
+    assert_eq!(s.fauna.ledger.riders_attached, 1, "its first host is a hatchling's");
+    assert_eq!(s.fauna.host_switches(), crate::HostSwitchTally::default(), "not a switch");
+    assert_eq!(s.fauna.hatch_seekers(), 0);
+    assert_eq!(s.fauna.host_seekers(), 0);
+    s.assert_closes("a quest that found its host");
+}
+
+/// With no host anywhere, a hostless hatchling looks for the give-up time and then goes on
+/// as a free juvenile, alive and unattached.
+#[test]
+fn a_hostless_hatchling_with_none_in_reach_goes_free_after_the_give_up_time() {
+    let c = FaunaConfig {
+        parasite_switch_give_up_s: 2.0,
+        ..quest_config(true, None)
+    };
+    let give_up = cubarium_voxel::ticks_at_least_one(c.parasite_switch_give_up_s);
+    let mut s = Scene::new(c, 1);
+    s.past_next_dusk();
+    let young = the_hatchling(&s);
+    assert_eq!(s.fauna.hatch_seekers(), 1, "looking");
+    s.steps(give_up / 2);
+    assert_eq!(s.fauna.hatch_seekers(), 1, "still looking");
+    s.steps(give_up);
+    assert_eq!(s.fauna.hatch_seekers(), 0, "it gave up");
+    assert_eq!(s.fauna.host_seekers(), 0);
+    let q = s.fauna.hatch_quests();
+    assert_eq!((q.set_out, q.hosted, q.gave_up), (1, 0, 1));
+    let a = animal(&s.fauna, young);
+    assert_eq!(a.attached, None, "a free juvenile");
+    assert_eq!(s.fauna.ledger.riders_attached, 0);
+    s.assert_closes("a quest given up");
+}
+
+/// A host beyond `parasite_switch_radius_m` is not sought: while the grazer is farther than
+/// that, the hatchling's steering is never the host walk, and it takes no host.
+#[test]
+fn a_host_beyond_the_switch_radius_is_not_sought() {
+    let c = quest_config(true, None);
+    let dx = c.parasite_switch_radius_m + 1.0;
+    let mut s = Scene::new(c, 1);
+    let grazer = s.add(Founder::Browser, StartingStores::FULL, dx);
+    s.past_next_dusk();
+    let young = the_hatchling(&s);
+    on_heuristic(&mut s, young);
+    let radius = s.fauna.config.parasite_switch_radius_m;
+    let mut far_steps = 0;
+    for _ in 0..120 {
+        let far = distance(&s.fauna, young, grazer) > radius + 0.05;
+        s.step();
+        if far {
+            far_steps += 1;
+            assert_ne!(s.fauna.steer_of(young), Some(crate::Steer::Host), "no host walk to a host out of range");
+        }
+    }
+    assert_eq!(far_steps, 120, "fixture: the grazer stayed out of range");
+    assert!(riders_of(&s.fauna, grazer).is_empty(), "and was not taken");
+    assert_eq!(s.fauna.hatch_quests().hosted, 0);
+}
+
+/// Off, a hatchling with no host in contact stays in the egg (the earlier rule): no free
+/// hatchling, no quest.
+#[test]
+fn with_the_quest_off_a_hostless_egg_stays_in_the_bank() {
+    let mut s = Scene::new(quest_config(false, None), 1);
+    s.past_next_dusk();
+    assert_eq!(eggs(&s.fauna), 1, "it stays in the bank");
+    assert!(lanternjaw_ids(&s.fauna).is_empty());
+    assert_eq!(s.fauna.hatch_quests(), crate::HatchQuestTally::default());
+}
+
+/// The adult-nearby block off (the default): an egg with an adult of its lineage beside it
+/// hatches onto a grazer in contact.
+#[test]
+fn with_the_block_off_an_egg_hatches_with_an_adult_beside_it() {
+    let mut s = Scene::new(quest_config(true, None), 1);
+    let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
+    adult_lanternjaw(&mut s, 0.5);
+    s.past_next_dusk();
+    assert_eq!(eggs(&s.fauna), 0, "it hatched");
+    assert_eq!(riders_of(&s.fauna, host).len(), 1, "onto the grazer");
+}
+
+/// The block on at a count of 0 is the earlier rule: one adult within `hatch_suppress_m`
+/// holds the egg, and the same adult just beyond it does not.
+#[test]
+fn with_the_block_on_at_zero_any_adult_within_the_radius_blocks() {
+    let mut s = Scene::new(quest_config(true, Some(0)), 1);
+    let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
+    adult_lanternjaw(&mut s, 3.9);
+    s.past_next_dusk();
+    assert_eq!(eggs(&s.fauna), 1, "an adult at 3.9 m blocks");
+    assert!(riders_of(&s.fauna, host).is_empty());
+    assert!(lanternjaw_ids(&s.fauna).len() == 1, "and no hatchling, free or riding");
+
+    let mut s = Scene::new(quest_config(true, Some(0)), 1);
+    let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
+    adult_lanternjaw(&mut s, 4.1);
+    s.past_next_dusk();
+    assert_eq!(eggs(&s.fauna), 0, "one at 4.1 m does not");
+    assert_eq!(riders_of(&s.fauna, host).len(), 1);
+}
+
+/// The block on at N = 2: three adults within the radius hold the egg, two do not.
+#[test]
+fn with_the_block_on_at_two_three_adults_block_and_two_do_not() {
+    for (adults, hatches) in [(3usize, false), (2, true)] {
+        let mut s = Scene::new(quest_config(true, Some(2)), 1);
+        let host = s.add(Founder::Browser, StartingStores::FULL, 0.0);
+        for k in 0..adults {
+            adult_lanternjaw(&mut s, 1.0 + k as f64);
+        }
+        s.past_next_dusk();
+        assert_eq!(eggs(&s.fauna) == 0, hatches, "{adults} adults within 4 m");
+        assert_eq!(riders_of(&s.fauna, host).len(), usize::from(hatches));
+    }
+}
+
+/// The trigger's block, rule by rule: off nothing blocks; on, more than N adults within the
+/// radius block, ones beyond it do not count, and at N = 0 any one blocks (`None`, no adult,
+/// never does).
+#[test]
+fn the_hatch_block_counts_adults_within_its_radius_against_its_max() {
+    let on = |n: u32| crate::PredationConfig {
+        hatch_suppress: true,
+        hatch_suppress_m: 4.0,
+        hatch_suppress_max_adults: n,
+        ..crate::PredationConfig::default()
+    };
+    let off = crate::PredationConfig { hatch_suppress: false, ..on(0) };
+    assert!(!crate::hatch_blocked(&off, [0.0, 0.1, 0.2, 0.3]));
+    assert!(crate::hatch_blocked(&on(0), Some(3.9)));
+    assert!(!crate::hatch_blocked(&on(0), Some(4.1)));
+    assert!(!crate::hatch_blocked(&on(0), None));
+    assert!(crate::hatch_blocked(&on(0), [4.0]), "at the radius counts");
+    assert!(crate::hatch_blocked(&on(2), [1.0, 2.0, 3.0]));
+    assert!(!crate::hatch_blocked(&on(2), [1.0, 2.0]));
+    assert!(!crate::hatch_blocked(&on(2), [1.0, 2.0, 4.5]), "one beyond the radius does not count");
+    assert!(crate::egg_hatches(&on(2), 3, 3, true, [1.0, 2.0]));
+    assert!(!crate::egg_hatches(&on(2), 3, 3, true, [1.0, 2.0, 3.0]));
+}
+
+/// A hatchling saved mid-quest loads as a free juvenile: the quest is session state, so it
+/// is not looking after the load, takes no host by it, and steps on; the egg bank beside it
+/// keeps every egg's state.
+#[test]
+fn a_hatchling_saved_mid_quest_loads_free_and_the_eggs_keep_their_state() {
+    let c = quest_config(true, None);
+    let mut s = Scene::new(c, 2);
+    // One egg left in the bank: its footfall forgotten, so it does not hatch.
+    s.fauna.clutches[1].dormancy.as_mut().expect("dormant").threshold = 12;
+    s.past_next_dusk();
+    let young = the_hatchling(&s);
+    assert_eq!(s.fauna.hatch_seekers(), 1, "fixture: mid-quest");
+    assert_eq!(eggs(&s.fauna), 1, "fixture: one egg still dormant");
+    let bank: Vec<_> = s.fauna.clutches.clone();
+    let mut loaded = Fauna::load(&s.fauna.save()).expect("the save loads");
+    assert_eq!(loaded.clutches, bank, "the eggs keep their state");
+    assert_eq!(loaded.hatch_seekers(), 0, "not looking after a load");
+    assert_eq!(loaded.host_seekers(), 0);
+    assert_eq!(animal(&loaded, young).attached, None, "a free juvenile");
+    for _ in 0..30 {
+        s.world.step();
+        loaded.step_with(&s.world, &mut s.flora, 1);
+    }
+    assert!(loaded.animals().iter().any(|a| a.id == young), "it lives on");
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally::default());
+    assert_closes(&loaded, "loaded mid-quest");
+}
+
+/// 1 thread equals 4: a scene with a quest that finds its host, a quest that gives up and
+/// adults beside the bank steps to the same bodies, bank, ledger and quest tallies.
+#[test]
+fn hatch_quests_step_the_same_on_one_thread_and_four() {
+    let run = |threads: usize| {
+        let c = FaunaConfig {
+            parasite_switch_give_up_s: 10.0,
+            ..quest_config(true, None)
+        };
+        let dx = 0.5 * (c.parasite_attach_radius_m + c.parasite_switch_radius_m);
+        let mut s = Scene::new(c, 3);
+        s.threads = threads;
+        s.add(Founder::Browser, StartingStores::FULL, dx);
+        adult_lanternjaw(&mut s, -1.0);
+        s.past_next_dusk();
+        let young: Vec<u64> = lanternjaw_ids(&s.fauna)
+            .into_iter()
+            .filter(|&id| animal(&s.fauna, id).body < 0.5 * StartingStores::FULL.body)
+            .collect();
+        assert!(young.len() >= 2, "fixture: hatchlings questing");
+        for &id in &young {
+            on_heuristic(&mut s, id);
+        }
+        s.steps(260);
+        (
+            format!("{:?}", s.fauna.animals()),
+            format!("{:?}", s.fauna.clutches),
+            format!("{:?}", s.fauna.ledger),
+            s.fauna.hatch_quests(),
+        )
+    };
+    let (one, four) = (run(1), run(4));
+    assert!(one.3.set_out >= 2, "fixture: quests set out");
+    assert!(one.3.hosted >= 1 && one.3.gave_up >= 1, "fixture: a quest hosted and one given up: {:?}", one.3);
+    assert_eq!(one, four);
+}
+
+// Independent requirement-derived LJ-QUEST examples, with their own fixtures.
+#[path = "lj_quest_independent_tests.rs"]
+mod lj_quest_independent_tests;

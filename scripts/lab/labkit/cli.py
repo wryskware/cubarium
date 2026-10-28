@@ -1,22 +1,28 @@
-"""lab: submit, quick, status, top, hosts, cancel, priority, share, gpu, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, share, unpin, gpu, approve, budget, wait, events, kinds,
+history, history-import, bootstrap, install, daemon."""
 
 import argparse
+import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
+import statistics
 import subprocess
 import sys
+import textwrap
 import time
 import tomllib
+from types import SimpleNamespace
 
-from . import budget
+from . import budget, history, learn, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
-from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, read_released, released_indices
+from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -76,9 +82,42 @@ def submit_spec(spec, paths):
     note = apply_spec(spec, ctx)   # every GPU job flagged (labkit/gpuguard.py); stdout stays the job id
     if note:
         print(f"lab: {note}", file=sys.stderr)
+    if "same_host" in spec and not isinstance(spec["same_host"], bool):
+        raise SpecError("same_host must be true or false")
+    note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
+    if note:
+        print(f"lab: note: {note}", file=sys.stderr)
     job_id = new_id(spec["kind"], spec.get("name"))
     spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
     return job_id
+
+
+PLANNED_AT_SUBMIT = ("command", "cargo-test")   # kinds whose plan is pure (no preflight, no files)
+
+
+def submit_pin_note(spec, kind, ctx):
+    """hosts.pin_note for a spec at submit: its tasks from a dry plan where the kind's plan is pure,
+    else one task standing for the spec's resources. None when it names no hosts or can't tell."""
+    if not spec.get("hosts") or ctx.inventory is None:
+        return None
+    tasks = []
+    if spec.get("kind") in PLANNED_AT_SUBMIT:
+        job = SimpleNamespace(id="pin-note", spec=json.loads(json.dumps(spec)), state={}, tasks={}, inputs={},
+                              out=Path(ctx.paths.runs) / "pin-note")
+        try:
+            tasks = kind.plan(job, ctx) or []
+        except Exception:  # noqa: BLE001 - the note is advice; labd plans for real
+            tasks = []
+    if not tasks:
+        try:
+            tasks = [Task(name="probe", argv=[str(a) for a in spec.get("argv") or spec.get("command") or ["true"]],
+                          threads=int(spec.get("threads", 1)), mem_gb=float(spec.get("mem_gb", 1)),
+                          gpu=spec.get("gpu", False), gpu_share=spec.get("gpu_share", False),
+                          vram_gb=spec.get("vram_gb"), hosts=spec["hosts"], needs=list(spec.get("needs", [])),
+                          local_only=bool(spec.get("local_only")), hidden=bool(spec.get("hidden")))]
+        except (TypeError, ValueError):
+            return None
+    return pin_note(spec, tasks, list(ctx.inventory.hosts.values()))
 
 
 def fmt_h(hours):
@@ -145,27 +184,32 @@ def cmd_status(args, paths):
             print(f"  {label}")
     for stem in spooled:
         print(f"{stem[:34]:34} {'?':10} {'spooled':10} {'-':17} {'':>6}  waiting for labd")
-    running = store.q("SELECT job, name, host, grp, started, spec, live FROM tasks WHERE state='running' ORDER BY started")
+    running = store.q("SELECT job, name, state, host, grp, started, spec, live, exec_id FROM tasks WHERE state='running' "
+                      "ORDER BY started")
     if running:
         print("\nrunning tasks:")
         now = time.time()
         local = local_hosts(paths)
+        learner, jobs = status_learner(store, paths), {}
         for row in running:
             spec = json.loads(row["spec"])
             est = spec.get("est_h")
             elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
-            eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
+            # `~` learned eta, `?` a kind-level hint, plain from est_h (labkit/learn.py).
+            learned = learn.for_task_row(learner, store, row, Task.from_dict(spec), jobs)
+            eta, note = learn.left_label(learned, est, elapsed, fmt_h)
             frozen = frozen_info(row)
-            note = ""
             if frozen and frozen.get("paused"):
                 paused = frozen["paused"]
-                note = f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
+                note += f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
             elif frozen:
                 by = frozen.get("by") or ["?", "?"]
-                note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
+                note += f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             note += released_note(running_task(store, row, local))
             if spec.get("meta", {}).get("idle_overcommit"):
                 note += "  " + spec["meta"]["idle_overcommit"]
+            if spec.get("meta", {}).get("toolchain_note"):
+                note += "  " + spec["meta"]["toolchain_note"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
@@ -197,6 +241,17 @@ def cmd_status(args, paths):
     if tail:
         print(f"  EC2 tail: {tail['moved']} tasks moved home; ~{tail['est_h_saved']:.2f} task h saved, "
               f"~${tail['usd_saved']:.2f} instance cost saved")
+
+
+def status_learner(store, paths):
+    """A Learner over the store's executions with hosts.toml's [lab] learn_* settings."""
+    try:
+        get = Inventory.load(paths.hosts).get
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        get = None
+    learner = learn.Learner(store, get, clock=time.time)
+    learner.refresh()
+    return learner
 
 
 def budget_summary(store, paths):
@@ -289,6 +344,13 @@ def print_hosts(store, paths, brief=False):
             borrowed = sum(json.loads(r["spec"])["threads"] for r in mine
                            if json.loads(r["spec"]).get("meta", {}).get("idle_overcommit"))
             notes += f"; idle overcommit: {idle}, {borrowed:g} borrowed threads"
+        if host.kind == "ssh" and host.root and probe.get("up"):
+            have = toolchain.probe_summary(probe)
+            want = toolchain.local_toolchain()
+            if toolchain.rust_tool(want) not in toolchain.probe_tools(probe):
+                notes += f"; labd rust {want} missing{f' (has {have})' if have else ''}: cargo jobs stay home (lab bootstrap {name})"
+            else:
+                notes += f"; labd {have}"
         if not host.enabled:
             notes += "; disabled"
         state = "up" if up else "down"
@@ -417,9 +479,52 @@ def cmd_hosts(args, paths):
     print_hosts(Store(paths, readonly=True), paths)
 
 
+def cmd_bootstrap(args, paths, transport=None):
+    """`lab bootstrap HOST`: install labd's own rustup and the desktop's rustc under the host's root
+    (labkit/toolchain.py bootstrap_script), so cargo jobs may run there; nextest is the host's own.
+    Idempotent; owned ssh hosts only (local hosts use their own cargo, EC2 installs per launch)."""
+    inventory = Inventory.load(paths.hosts)
+    host = inventory.hosts.get(args.host)
+    if host is None and args.host == "ec2":
+        raise ValueError("lab bootstrap is for owned ssh hosts; EC2 installs its toolchain per launch")
+    if host is None:
+        raise ValueError(f"no host {args.host!r} in {paths.hosts}")
+    if host.kind != "ssh" or host.address in (None, "local"):
+        raise ValueError(f"lab bootstrap is for owned ssh hosts; {args.host} is {host.kind}"
+                         + (" (EC2 installs its toolchain per launch)" if host.kind == "ec2" else
+                            " (local cargo runs as is)" if host.kind == "local" else ""))
+    if not host.root:
+        raise ValueError(f"host {args.host} has no root: labd writes only under it")
+    rust = args.toolchain or toolchain.local_toolchain(max_age_s=0)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", rust):
+        raise ValueError(f"local rustc version unreadable ({rust!r}); give --toolchain X.Y.Z")
+    script = toolchain.bootstrap_script(host.root, rust)
+    if args.print:
+        print(script, end="")
+        return 0
+    if transport is None:
+        from .launch import SshTransport
+        transport = SshTransport(host.address, host.ssh_options)
+    print(f"lab bootstrap {args.host}: rust {rust} under {host.root} "
+          f"(log {host.root}/logs/bootstrap.log)", flush=True)
+    done = transport.run(script, timeout=args.timeout)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    if done.returncode:
+        print(f"lab bootstrap {args.host}: FAILED (exit {done.returncode})", file=sys.stderr)
+        return done.returncode
+    print(f"lab bootstrap {args.host}: done; labd's next probe of {args.host} (probe_s) admits cargo jobs there")
+    return 0
+
+
 def cmd_cancel(args, paths):
     spool(paths, "control", dict(op="cancel", job=args.job), f"{time.time():.6f}-cancel")
     print(f"cancel queued for {args.job}")
+
+
+def cmd_revive(args, paths):
+    spool(paths, "control", dict(op="revive", job=args.job), f"{time.time():.6f}-revive")
+    print(f"revive queued for {args.job}")
 
 
 def cmd_pause(args, paths):
@@ -461,6 +566,35 @@ def cmd_share(args, paths):
     spool(paths, "control", dict(op="share", job=args.job, vram_gb=args.vram),
           f"{time.time():.6f}-share")
     print(f"sharing change queued for {args.job}: pending 5090 tasks, {args.vram:g} GiB each")
+
+
+def cmd_unpin(args, paths):
+    """Queue widening a job's host pin; labd changes its pending tasks only (Daemon.unpin_job)."""
+    store = Store(paths, readonly=True)
+    try:
+        row = store.one("SELECT state FROM jobs WHERE id=?", args.job)
+        if row is None:
+            raise SpecError(f"no job {args.job}" + (" (still in incoming; try after labd takes it)"
+                                                    if (paths.state / "incoming" / f"{args.job}.json").exists() else ""))
+        if row["state"] in TERMINAL:
+            raise SpecError(f"job {args.job} already ended ({row['state']})")
+        counts = {r["state"]: r["n"] for r in store.q(
+            "SELECT state, COUNT(*) AS n FROM tasks WHERE job=? GROUP BY state", args.job)}
+    finally:
+        store.db.close()
+    if not counts.get("pending") and counts.get("running"):
+        raise SpecError(f"job {args.job} has no pending tasks; its {counts['running']} running task(s) keep their host")
+    if args.to:
+        try:
+            known = set(Inventory.load(paths.hosts).hosts) | {"ec2"}
+        except OSError:
+            known = None
+        unknown = [h for h in args.to if known is not None and h not in known]
+        if unknown:
+            raise SpecError(f"unknown host(s) {', '.join(unknown)}; known: {', '.join(sorted(known))}")
+    spool(paths, "control", dict(op="unpin", job=args.job, hosts=args.to or None), f"{time.time():.6f}-unpin")
+    print(f"unpin queued for {args.job}: pending tasks may run on " + (", ".join(args.to) if args.to else
+          "any host their needs allow") + "; running tasks keep their host (lab events: unpinned / control-error)")
 
 
 def cmd_priority(args, paths):
@@ -537,6 +671,180 @@ def cmd_events(args, paths):
         if args.job and record.get("job") != args.job:
             continue
         print(json.dumps(record))
+
+
+def history_rows(store, source="all"):
+    """Execution rows as dicts; an open live row carries its task's current spans and releases."""
+    try:
+        rows = [dict(r) for r in store.q("SELECT * FROM executions" + ("" if source == "all" else " WHERE source=?"),
+                                         *(() if source == "all" else (source,)))]
+    except sqlite3.OperationalError:
+        return None
+    for row in rows:
+        if row["outcome"] is None and row["source"] == "live":
+            task = store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["task"])
+            live = json.loads((task and task["live"]) or "{}")
+            spans = list(live.get("spans", []))
+            info = live.get("frozen")
+            if isinstance(info, dict):
+                spans.append(["open", info.get("at"), time.time()])
+            row["spans"] = json.dumps(spans)
+    return rows
+
+
+def cmd_history(args, paths):
+    """`lab history [--idle [--hours N]]`: read-only summaries of the execution history."""
+    store = Store(paths, readonly=True)
+    rows = history_rows(store, args.source)
+    if rows is None:
+        print("no execution history in this store yet (labd records it from LAB-HISTORY on)")
+        return 0
+    if args.kind:
+        rows = [r for r in rows if r["kind"] == args.kind]
+    if getattr(args, "learned", False):
+        return learned_report(store, paths, args)
+    if not args.idle:
+        closed = [r for r in rows if r["outcome"] is not None or r["source"] == "replay"]
+        print(f"{len(closed)} executions ({args.source}); {len(rows) - len(closed)} still running\n")
+        history.report(closed)
+        return 0
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+    except OSError as error:
+        raise SpecError(f"cannot read {paths.hosts}: {error}")
+    capacity = {name: host.usable for name, host in inventory.hosts.items() if host.kind != "ec2"}
+    now = time.time()
+    t0 = now - args.hours * 3600
+    print(f"idle thread-hours, last {args.hours:g} h ({datetime.datetime.fromtimestamp(t0):%m-%d %H:%M} to now)")
+    print(f"{'HOST':10} {'CAP':>4} {'CAP H':>9} {'CHARGED H':>10} {'RAW H':>9} {'IDLE H':>9} {'ROWS':>5} {'NO SPEC':>7}")
+    for name, item in history.idle_hours(rows, capacity, t0, now, now).items():
+        print(f"{name:10} {capacity[name]:4d} {item['capacity_h']:9.1f} {item['charged_h']:10.1f} {item['raw_h']:9.1f} "
+              f"{item['idle_h']:9.1f} {item['rows']:5d} {item['skipped']:7d}")
+    print()
+    for caveat in history.IDLE_CAVEATS:
+        print(textwrap.fill(caveat, 110, initial_indent="- ", subsequent_indent="  "))
+    first = min((r["started"] for r in rows if r["started"] is not None), default=None)
+    if first is None or first > t0:
+        print(f"- History starts {'nowhere' if first is None else f'{datetime.datetime.fromtimestamp(first):%m-%d %H:%M}'}: "
+              "time before it counts as idle. Run lab history-import once to replay the event log.")
+    return 0
+
+
+def learned_report(store, paths, args):
+    """`lab history --learned [--job ID]`: per key and host, closed executions (live, replay), the
+    eta, the bound or why there is none, and learned host speed (shown, not acted on)."""
+    learner = status_learner(store, paths)
+    model = learner.model
+    cfg = model.cfg
+
+    def eta_text(estimate):
+        if estimate.eta_h is None:
+            return "-"
+        return f"{estimate.mark() or ''}{fmt_h(estimate.eta_h)} [{estimate.level}{' speed' if estimate.model == 'speed' else ''}, n={estimate.n}]"
+
+    def bound_text(estimate):
+        return fmt_h(estimate.bound_h) if estimate.bound_h is not None else f"none: {estimate.bound_why}"
+
+    print(f"learned run times from {model.rows} closed executions (eta: typical, for forecasts and running ends; "
+          f"bound: max of >= {cfg['learn_bound_min_samples']:g} clean live samples x {cfg['learn_bound_margin']:g}, "
+          "for admission)")
+    if args.job:
+        job = store.one("SELECT kind, name, spec, out FROM jobs WHERE id=?", args.job)
+        if job is None:
+            raise SpecError(f"no job {args.job}")
+        spec = json.loads(job["spec"] or "{}")
+        hosts = sorted({h for (_, h) in model.counts} | set(Inventory.load(paths.hosts).hosts) - {None})
+        for row in store.q("SELECT * FROM tasks WHERE job=? ORDER BY seq", args.job):
+            task = Task.from_dict(json.loads(row["spec"]))
+            keys = learner.keys(task, spec, job["name"], job["kind"])
+            print(f"\n{row['name']} ({row['state']}; est_h {task.est_h if task.est_h is not None else '-'}): "
+                  f"{learn.label(keys)}")
+            for host in hosts:
+                estimate = learner.estimate(task, host, spec, job["name"], job["kind"],
+                                            learn.task_out(task, job["out"]))
+                live, replay = model.counts.get((keys.full, host), (0, 0))
+                print(f"  {host:10} live {live:3d} replay {replay:4d}  eta {eta_text(estimate)}  "
+                      f"bound {bound_text(estimate)}")
+    else:
+        items = sorted(model.counts.items(), key=lambda item: -sum(item[1]))
+        print(f"\n{'LIVE':>4} {'REPL':>5} {'HOST':10} {'ETA':28} {'BOUND':34} KEY")
+        for (full, host), (live, replay) in items[:args.limit]:
+            keys = model.keys[full]
+            estimate = model.estimate(keys, host)
+            speed = model.speed_host.get((keys.speed, host))
+            extra = ""
+            if speed:
+                extra = f"  speed {1 / statistics.median(speed):.0f} sim min/h (n={len(speed)})"
+            early = model.early.get(full)
+            if early:
+                extra += f"  stopped-early n={len(early)} (learned apart)"
+            state = model.bounds.get(("dur", full, host))
+            if state is not None and state.raises:
+                extra += f"  raised {state.raises}x (last: {state.last_raise})"
+            print(f"{live:4d} {replay:5d} {str(host)[:10]:10} {eta_text(estimate)[:28]:28} {bound_text(estimate)[:34]:34} "
+                  f"{learn.label(keys)}{extra}")
+        if len(items) > args.limit:
+            print(f"... {len(items) - args.limit} more keys (--limit N)")
+    reference, speeds = model.host_speeds()
+    if reference:
+        print(f"\nhost speed vs {reference} (median over keys run on both; shown only, placement does not use it):")
+        for host, (speed, n) in sorted(speeds.items(), key=lambda item: str(item[0])):
+            print(f"  {host}: {speed:.2f}x" + (f" ({n} keys)" if n else " (reference)"))
+    return 0
+
+
+def cmd_history_import(args, paths):
+    """`lab history-import [--events PATH] [--replace]`: one-off replay of events.jsonl."""
+    if not paths.db.exists():
+        raise SpecError(f"no store at {paths.db}")
+    probe = Store(paths, readonly=True)
+    try:
+        since = probe.kv_get("history_live_since")
+    finally:
+        probe.db.close()
+    if since is None:
+        raise SpecError("this store has no execution history yet: restart labd with LAB-HISTORY first")
+    try:
+        inventory = Inventory.load(paths.hosts, paths.repo / "scripts/run-study.py")
+        arches = {name: host.arch for name, host in inventory.hosts.items() if host.kind != "ec2"}
+    except OSError:
+        arches = {}
+    store = Store(paths)
+    count = history.import_events(store, Path(args.events).expanduser() if args.events else paths.events,
+                                  replace=args.replace, arch_of=arches.get)
+    print(f"imported {count} replay executions (before {datetime.datetime.fromtimestamp(since):%Y-%m-%d %H:%M})")
+    return 0
+
+
+def cmd_library(args, paths):
+    """lab library: list the saved-start libraries (read-only); `import` publishes an ab job's saves."""
+    from . import library
+    root = Path(args.root).expanduser() if args.root else library.default_root(paths.repo)
+    if args.action == "list":
+        sys.stdout.write(library.listing(root))
+        return 0
+    if not (args.from_ab and args.arm and args.ages):
+        raise SpecError("lab library import needs --from-ab, --arm and --ages")
+    source = Path(args.from_ab).expanduser().resolve(strict=True)
+    record = json.loads((source / "ab.json").read_text())
+    arm = record["arms"][args.arm]
+    seeds = sorted({int(p.name[1:]) for p in (source / "continuation" / args.arm).glob("s*") if p.name[1:].isdigit()})
+    sources = [dict(seed=seed, runs=[source / stage / args.arm / f"s{seed}" / "run"
+                                    for stage in ("early", "continuation")
+                                    if (source / stage / args.arm / f"s{seed}" / "run").is_dir()],
+                    census=source / "continuation" / args.arm / f"s{seed}" / "census.csv") for seed in seeds]
+    config_path = Path(arm["config_path"]).relative_to(arm["tree"]).as_posix()
+    name = args.name or library.default_name(config_path)
+    generation = args.generation or f"{source.name}-{args.arm}-{arm['commit'][:8]}"
+    ages = [int(a) for a in args.ages.split(",")]
+    target, manifest = library.publish(root, name, generation, sources, ages, arm["commit"], config_path,
+                                       arm.get("config_sha256"), source / args.arm / "expanded.toml",
+                                       f"imported from {source} arm {args.arm}", args.tolerance_min,
+                                       make_current=not args.no_current)
+    print(f"published {len(manifest['saves'])} saves to {target}; refused {len(manifest['refused'])}")
+    for refusal in manifest["refused"]:
+        print(f"  refused s{refusal['seed']} age {refusal['age']}: {refusal['reason'][:200]}")
+    return 0
 
 
 def cmd_kinds(args, paths):
@@ -630,11 +938,24 @@ def main(argv=None):
     p = sub.add_parser("top", help="interactive jobs, tasks, logs and events (default command)")
     p.add_argument("--once", action="store_true", help="print one plain-text frame and exit")
     sub.add_parser("hosts")
+    p = sub.add_parser("bootstrap", help="lab bootstrap HOST: install labd's rustup and the local rustc under an ssh "
+                       "host's root (idempotent; never local or EC2; nextest is the host's own)")
+    p.add_argument("host")
+    p.add_argument("--toolchain", help="rust version (default: this machine's rustc)")
+    p.add_argument("--timeout", type=float, default=1800, help="seconds for the remote script (default 1800)")
+    p.add_argument("--print", action="store_true", help="print the script, run nothing")
     p = sub.add_parser("cancel")
+    p.add_argument("job")
+    p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks again, "
+                       "each from its newest checkpoint (home or S3)")
     p.add_argument("job")
     p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
     p.add_argument("job")
     p.add_argument("--vram", type=float, required=True, help="peak GiB per task (required)")
+    p = sub.add_parser("unpin", help="lab unpin JOB [--to HOST ...]: widen a queued job's host pin to whatever "
+                       "its needs allow (or to the named hosts); pending tasks only, running ones are refused")
+    p.add_argument("job")
+    p.add_argument("--to", nargs="+", metavar="HOST", help="the hosts to allow instead (default: by needs)")
     p = sub.add_parser("priority", help="lab priority JOB N [--preempt|--no-preempt]: set a job's priority; "
                        "--preempt lets its waiting tasks (est_h within [lab] preempt_max_est_h) freeze running "
                        "tasks of strictly lower priority until they finish")
@@ -676,6 +997,34 @@ def main(argv=None):
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--job")
     sub.add_parser("kinds")
+    p = sub.add_parser("library", help="lab library [list]: the saved-start libraries ab forks load "
+                       "(start_library); lab library import --from-ab JOBDIR --arm NAME --ages 240,720: publish "
+                       "an ab job's saves that passed liveness as a generation")
+    p.add_argument("action", nargs="?", choices=["list", "import"], default="list")
+    p.add_argument("--root", help="library root (default <main checkout>/runs/checkpoints/library)")
+    p.add_argument("--from-ab", help="import: an ab job's out dir (ab.json, early/, continuation/)")
+    p.add_argument("--arm", help="import: the arm that ran main as shipped")
+    p.add_argument("--ages", help="import: comma-separated sim minutes")
+    p.add_argument("--name", help="import: library name (default the config's stem)")
+    p.add_argument("--generation", help="import: generation name")
+    p.add_argument("--tolerance-min", type=int, default=10)
+    p.add_argument("--no-current", action="store_true", help="import: do not point current at it")
+    p = sub.add_parser("history", help="lab history [--source live|replay|all] [--kind K]: executions per kind and "
+                       "job-name stem (n, median wall, actual/est_h, overruns); --idle [--hours N]: idle "
+                       "thread-hours per host; --learned [--job ID]: learned eta and bound per key and host")
+    p.add_argument("--source", choices=["live", "replay", "all"], default="all")
+    p.add_argument("--kind")
+    p.add_argument("--idle", action="store_true")
+    p.add_argument("--hours", type=float, default=168)
+    p.add_argument("--learned", action="store_true", help="per key and host: n live/replay, eta, bound (or why "
+                   "none), learned host speed (labkit/learn.py)")
+    p.add_argument("--job", help="--learned: the estimates for this job's tasks on each host")
+    p.add_argument("--limit", type=int, default=40, help="--learned: keys shown")
+    p = sub.add_parser("history-import", help="one-off: replay events.jsonl into the execution history "
+                       "(source=replay; only what ended before live recording began)")
+    p.set_defaults(command="history_import")
+    p.add_argument("--events", help="events file (default: the state dir's events.jsonl)")
+    p.add_argument("--replace", action="store_true", help="drop earlier replay rows first")
     p = sub.add_parser("install", help="write ~/.config/systemd/user/labd.service and start it")
     p.add_argument("--no-start", action="store_true")
     p.add_argument("--print", action="store_true")

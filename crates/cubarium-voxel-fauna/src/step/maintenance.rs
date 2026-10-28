@@ -81,22 +81,34 @@ pub(super) fn withdraw(a: &mut Animal, want: f64) -> (Taken, f64) {
 }
 
 /// [`withdraw`] with its two parts kept apart: the fuel that left, the reserve and
-/// structure tissue that left, and the structure's share of that tissue. A receiver that
-/// books the parts into different stocks (a rider's fuel and reserve) takes each as it
-/// left, so no part is a difference of two rounded totals and none can come out negative.
+/// structure tissue that left, and the structure's share of that tissue.
 pub(super) fn withdraw_parts(a: &mut Animal, want: f64) -> (Taken, Taken, f64) {
     if !(want > 0.0) {
         return (Taken::default(), Taken::default(), 0.0);
     }
     let fuel = take_fuel(a, want);
+    let (tissue, from_body) = withdraw_tissue(a, (want - fuel.organic).max(0.0));
+    (fuel, tissue, from_body)
+}
+
+/// **Tissue out of a body, its fuel untouched**: `want` organic matter from the reserve
+/// first, then the structure, the mineral and energy pro rata over reserve and structure
+/// (the tissue density). Returns what left and the structure's share of it. A rider's take
+/// ([`drain_riders`]) is this: LJ-RIDER, the documented rule ("reserve first, then
+/// structure, all three currencies at the host's density"), so a host's fuel is never
+/// part of it.
+pub(super) fn withdraw_tissue(a: &mut Animal, want: f64) -> (Taken, f64) {
+    if !(want > 0.0) {
+        return (Taken::default(), 0.0);
+    }
     let before = a.body + a.reserve;
     // The organism budget's upkeep with no income at this point of the tick: the reserve
     // first, and what it cannot pay is the body's dieback, respired out of the structure.
-    let up = Budget::default().upkeep(&mut a.reserve, (want - fuel.organic).max(0.0));
+    let up = Budget::default().upkeep(&mut a.reserve, want);
     let from_body = up.unpaid.min(a.body);
     let paid = up.from_reserve + from_body;
     if !(paid > 0.0) {
-        return (fuel, Taken::default(), 0.0);
+        return (Taken::default(), 0.0);
     }
     a.body -= from_body;
     let share = |stock: f64| {
@@ -111,7 +123,6 @@ pub(super) fn withdraw_parts(a: &mut Animal, want: f64) -> (Taken, Taken, f64) {
     a.energy -= e;
     a.mineral -= m;
     (
-        fuel,
         Taken {
             organic: paid,
             mineral: m,
@@ -174,7 +185,8 @@ pub(crate) fn take_from_reserve(a: &mut Animal, organic: f64) -> Taken {
 /// Step 2: **the parasites' take** (`design/handoffs/voxel-predation-parasite-2026-10-01.md`
 /// §3, re-tied by LANTERNJAW-LIFE). Each rider takes [`crate::rider_take_per_s`] — its own
 /// body × `parasite_take_body_per_day` per ecological day, so more the bigger it is — out of
-/// its host by [`withdraw`]'s pro-rata rule, into its own reserve, mineral and energy, never
+/// its host's reserve, then structure, at the host's tissue density ([`withdraw_tissue`]:
+/// the host's fuel is not part of it, LJ-RIDER), into its own reserve, mineral and energy, never
 /// more than the host bears (`parasite_host_bear_per_day` × the host's body; one that wants
 /// more drops off this tick, [`drop_off_grown`]). A transfer inside this layer, so no
 /// boundary flow moves; the host's structural share is its `Self` channel's loss, as an
@@ -212,45 +224,32 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
             for &(_, rider, rider_body) in riders[start..].iter().take_while(|&&(h, _, _)| h == id) {
                 let rate = crate::rider_take_per_s(config, rider_body).min(bear_per_s * host.body);
                 let want = rate * DT;
-                // RESERVE-DUST: the fuel and the tissue are taken as the host gave them. The
-                // reserve's share used to be `taken − (fuel before − fuel after)`, a difference
-                // of rounded totals: on a host holding far more fuel than the take, each tick's
-                // share was a hair off zero, the same way every tick, and a rider whose reserve
-                // its growth had spent to zero drifted below it.
-                let (fuel, tissue, from_body) = withdraw_parts(host, want);
+                // LJ-RIDER: tissue only, the host's fuel untouched. The take used to go through
+                // `withdraw_parts`, fuel first: on a fed host nearly all of it was fuel, which
+                // the rider kept only up to its fuel cap and respired past it, so its reserve
+                // got next to nothing and young riders on well-fed hosts starved.
+                let (tissue, from_body) = withdraw_tissue(host, want);
                 if host.founder.is_some() && from_body > 0.0 {
                     host.founder_state.feedback.structural_loss += from_body;
                 }
-                out.push(Drained { rider, fuel, tissue, host_founder: host.founder });
+                out.push(Drained { rider, tissue, host_founder: host.founder });
             }
         })
         .into_iter()
         .map(|(_, d)| (d.rider, d))
         .collect();
     given.sort_unstable_by_key(|&(rider, _)| rider);
-    // 3. each rider keeps what fits its fuel cap; the rest is respired.
+    // 3. each rider takes it into its reserve, mineral and energy, as the host gave it.
     let given = &given;
     let kept = bodies.each_body(fauna, threads, |_, rider, out: &mut Emit<'_, Kept>| {
         let Ok(k) = given.binary_search_by_key(&rider.id, |&(r, _)| r) else {
             return;
         };
         let d = &given[k].1;
-        let (fuel_taken, fuel_energy) = (d.fuel.organic, d.fuel.energy);
-        let taken_organic = fuel_taken + d.tissue.organic;
-        let fuel_cap = body::effective_config(config, rider).fuel_cap;
-        let fuel_kept = fuel_taken.min((fuel_cap * rider.body - rider.fuel).max(0.0));
-        let kept_energy = pro_rata(fuel_energy, fuel_kept, fuel_taken);
-        rider.fuel += fuel_kept;
-        rider.fuel_energy += kept_energy;
         rider.reserve += d.tissue.organic;
         rider.mineral += d.tissue.mineral;
         rider.energy += d.tissue.energy;
-        out.push(Kept {
-            taken_organic,
-            host_founder: d.host_founder,
-            respired: fuel_taken - fuel_kept,
-            heat: fuel_energy - kept_energy,
-        });
+        out.push(Kept { taken_organic: d.tissue.organic, host_founder: d.host_founder });
     });
     // The serial apply, in rider id order: the roster loop's bookings in its order.
     let mut fauna = bodies.apply(fauna);
@@ -259,25 +258,20 @@ pub(super) fn drain_riders(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, t
         if let Some(f) = k.host_founder {
             fauna.ledger_mut().rider_take_lost_by_founder[f.index()] += k.taken_organic;
         }
-        book_respired(fauna.ledger_mut(), k.respired, Respiration::Digestion);
-        fauna.ledger_mut().heat_out += k.heat;
     }
 }
 
 /// What a host gave one rider ([`drain_riders`], pass 2).
 pub(super) struct Drained {
     rider: u64,
-    fuel: Taken,
     tissue: Taken,
     host_founder: Option<crate::Founder>,
 }
 
-/// What a rider kept and what the ledger books for it ([`drain_riders`], pass 3).
+/// What a rider took and what the ledger books for it ([`drain_riders`], pass 3).
 pub(super) struct Kept {
     taken_organic: f64,
     host_founder: Option<crate::Founder>,
-    respired: f64,
-    heat: f64,
 }
 
 /// Step 2, after growth: **a rider drops off** (§4) where its host stands, a free juvenile
@@ -320,7 +314,9 @@ pub(super) fn drop_off_grown(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'
 /// takes the nearest host that bears it within `parasite_attach_radius_m` — the hatchlings'
 /// rule, [`bearing_host`] — onto its back as a hatchling does. One at or past its detach
 /// size needs none and stops looking; one past its give-up tick goes on free. The walk to a
-/// host farther off is its heuristic's ([`host_seek`]).
+/// host farther off is its heuristic's ([`host_seek`]). LJ-QUEST: a hostless hatchling
+/// (`side.hatch_quests`) looks by the same rule; its first host is booked as a hatchling's
+/// (`riders_attached`) and its quest in [`crate::HatchQuestTally`], not as a switch.
 pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     if fauna.side.host_quests.is_empty() {
         return;
@@ -332,23 +328,41 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
     let mut quests: Vec<(u64, u64)> = fauna.side.host_quests.iter().map(|(&id, &until)| (id, until)).collect();
     quests.sort_unstable();
     for (id, until) in quests {
+        // LJ-QUEST: a hatchling's first quest, not an outgrown rider's.
+        let hatchling = fauna.side.hatch_quests.contains_key(&id);
+        let end = |fauna: &mut crate::live::Cx<'_>| end_quest(fauna, id);
         let Ok(r) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
             // Gone (eaten, starved): nothing to tally.
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         };
         let a = fauna.animals[r];
         let Some(lineage) = a.founder else {
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         };
         if a.attached.is_some() {
-            fauna.side.host_quests.remove(&id);
+            end(fauna);
             continue;
         }
         if a.body >= fraction * body::effective_config(&fauna.config, &a).body_max {
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.grew += 1;
+            end(fauna);
+            if hatchling {
+                fauna.hatch_quest_tally.grew += 1;
+            } else {
+                fauna.host_switch.grew += 1;
+            }
+            continue;
+        }
+        // Past its give-up tick it goes on free, even if a host has just come into reach
+        // (LJ-QUEST-TESTS: the deadline is checked before contact).
+        if tick >= until {
+            end(fauna);
+            if hatchling {
+                fauna.hatch_quest_tally.gave_up += 1;
+            } else {
+                fauna.host_switch.gave_up += 1;
+            }
             continue;
         }
         let at = (a.pose.x, a.pose.z);
@@ -363,18 +377,28 @@ pub(super) fn seek_hosts(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) 
             fauna.side.drop_plans.remove(&id);
             fauna.side.wading.remove(&id);
             fauna.side.trapped.remove(&id);
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.made += 1;
-            if let Some(f) = host.founder {
-                fauna.host_switch.by_host[f.index()] += 1;
+            end(fauna);
+            if hatchling {
+                fauna.ledger_mut().riders_attached += 1;
+                fauna.hatch_quest_tally.hosted += 1;
+                if let Some(f) = host.founder {
+                    fauna.hatch_quest_tally.by_host[f.index()] += 1;
+                }
+            } else {
+                fauna.host_switch.made += 1;
+                if let Some(f) = host.founder {
+                    fauna.host_switch.by_host[f.index()] += 1;
+                }
             }
             continue;
         }
-        if tick >= until {
-            fauna.side.host_quests.remove(&id);
-            fauna.host_switch.gave_up += 1;
-        }
     }
+}
+
+/// A quest's end: the body is no longer looking (and, LJ-QUEST, no longer a hatchling's).
+fn end_quest(fauna: &mut crate::live::Cx<'_>, id: u64) {
+    fauna.side.host_quests.remove(&id);
+    fauna.side.hatch_quests.remove(&id);
 }
 
 /// The write side's **host seek** (LJ-HOSTSWITCH): an outgrown rider looking for a new host,
@@ -1375,9 +1399,9 @@ pub(super) fn egg_upkeep(fauna: &mut crate::live::Apply<'_>) {
 
 /// Step 2, second half: **growth on plant time**. New structure is
 /// paid out of the reserve — a relabelling inside the body, so mineral and energy stay
-/// where they are and no ledger moves — at `growth_max_per_s · DT · fullness`, where
-/// `fullness` is the reserve over `reserve_cap · body`, at most one, and never past
-/// `body_max` or what the reserve holds.
+/// where they are and no ledger moves — at `growth_max_per_s · DT · clamp((fullness − floor) / (1 − floor), 0, 1)`,
+/// where `fullness` is reserve / capacity. Growth preserves both brood and the
+/// reserve floor, including the capacity added by the new structure.
 ///
 /// So however much a juvenile eats it cannot outgrow the cap, and one short of food slows
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
@@ -1402,12 +1426,25 @@ pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         } else {
             1.0
         };
+        let floor = sc.growth_reserve_floor;
+        let rate = if floor < 1.0 {
+            ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // New structure also raises reserve capacity. Holding the floor at the final
+        // body size requires reserve - built >= floor * reserve_cap * (body + built).
+        // The brood and floor overlap: neither may be spent, but they are not summed.
+        let above_floor = ((a.reserve - floor * cap) / (1.0 + floor * sc.reserve_cap)).max(0.0);
         // The organism budget's build out of a held reserve, at par: a body's structure
         // costs no construction respiration and its mineral is already in it.
         let before = a.body;
         a.body += build_from(
             &mut a.reserve,
-            (sc.growth_max_per_s * DT * fullness).min(room).min(free),
+            (sc.growth_max_per_s * DT * rate)
+                .min(room)
+                .min(free)
+                .min(above_floor),
             1.0,
         );
         // The measured maturation: the tick it grows through its breeding size.
@@ -1445,7 +1482,8 @@ pub(super) struct Grown {
 /// Only this tick's transition candidates can leave. A candidate leaves when its group's
 /// **established** members plus itself exceed `group_max`:
 /// - a pack's group is its record; established is every member past independence (not a
-///   pup), so pups at the den never count; the breeder never leaves;
+///   pup), so pups at the den never count; at `adult` only the grown ones among them (body at
+///   or past `birth_body`), so a young still growing holds no place; the breeder never leaves;
 /// - a herding lineage's group is its herd ([`crate::herd_labels`]: chains within
 ///   `herding.comfort_m`, x wrapping), whatever `herding.young_only`; established is every
 ///   adult.
@@ -1480,6 +1518,11 @@ pub(super) fn disperse(
             if pack.breeder == Some(id) {
                 continue;
             }
+            // VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack
+            // counts only its grown members, so an independent sibling still growing does not
+            // hold a place against one that matures first, and a grown young waits at the den
+            // for a death to open a place before it is judged.
+            let grown_only = at == crate::DispersalAt::Adult;
             fauna
                 .animals
                 .iter()
@@ -1487,6 +1530,7 @@ pub(super) fn disperse(
                     o.id != id
                         && !pending.contains(&o.id)
                         && o.pack.is_some_and(|p| p.pack == m.pack && !p.pup)
+                        && (!grown_only || o.body >= phys.core.birth_body)
                 })
                 .count()
         } else {
@@ -1556,14 +1600,23 @@ pub(super) fn disperse(
 
 /// **Hunger**: how far the reserve is short of its cap `reserve_cap · body`, from 0 (full)
 /// to 1 (empty). A newborn's paid endowment above the cap reads as sated.
+///
+/// What a body holds back does not sate: the brood (D1b), and for a young body (under
+/// `birth_body`) the growth buffer, `growth_reserve_floor · cap`, which [`grow`] never
+/// spends (YOUNG-GROWTH, 2026-10-27). The two overlap as they do in [`grow`]. Without
+/// this, a young at its buffer read half sated: it slept through every off-phase hour
+/// and waited for an empty stomach before eating again, where the same young under the
+/// old rule (reserve spent to near zero) fed round the clock.
 pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
     let cap = sc.reserve_of(a.body);
     if !(cap > 0.0) {
         return 0.0;
     }
-    // The brood does not sate (D1b): a body saving for eggs is as hungry as the reserve
-    // above its brood says.
-    let fed = a.reserve - a.reproduction.brood_held(a.reserve);
+    let mut held = a.reproduction.brood_held(a.reserve);
+    if a.body < sc.birth_body && a.body < sc.body_max {
+        held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
+    }
+    let fed = a.reserve - held.min(a.reserve);
     (1.0 - fed / cap).clamp(0.0, 1.0)
 }
 
@@ -1600,3 +1653,9 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         book_assimilated_n(fauna.ledger_mut(), founder, 0.0, built);
     }
 }
+
+#[cfg(test)]
+mod growth_tests;
+
+#[cfg(test)]
+mod young_maturation_tests;
