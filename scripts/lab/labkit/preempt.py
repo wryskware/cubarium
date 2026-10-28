@@ -167,15 +167,19 @@ class Preemption:
                 self.frozen.setdefault(row["host"], []).append(
                     (self.priority(row, task), task, row["grp"], (row["job"], row["name"])))
 
-    def refusal(self, job_spec, task):
+    def refusal(self, job_spec, task, hours=None):
         """None when this waiting task may preempt; a short reason when its job opted in but the
-        task may not; False when its job did not opt in."""
+        task may not; False when its job did not opt in. `hours`: its learned bound where earned
+        (Daemon.preempt_h), else its est_h."""
         if not job_spec.get("preempt"):
             return False
-        if not isinstance(task.est_h, (int, float)) or task.est_h <= 0:
+        learned = hours is not None and hours != task.est_h
+        hours = task.est_h if hours is None else hours
+        what = "learned bound" if learned else "est_h"
+        if not isinstance(hours, (int, float)) or hours <= 0:
             return "preempt refused: the task has no est_h"
-        if task.est_h > self.max_est_h:
-            return f"preempt refused: est_h {task.est_h:g} > [lab] preempt_max_est_h {self.max_est_h:g}"
+        if hours > self.max_est_h:
+            return f"preempt refused: {what} {hours:g} > [lab] preempt_max_est_h {self.max_est_h:g}"
         return None
 
     def view(self, usage, host, priority):

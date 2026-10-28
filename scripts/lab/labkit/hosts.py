@@ -682,14 +682,16 @@ def gpu_lane_ok(task, host, group, usage, blockers, max_threads):
 
 
 def idle_overcommit_fit(task, host, usage, live_mem, *, max_threads, max_h, margin,
-                        now, max_age, unmeasured=0):
+                        now, max_age, unmeasured=0, hours=None):
     """Borrow measured idle CPU, never memory, GPU slots or L3 room. The caller keeps
     reservations and debits tasks launched/staged since the sample began. A whole-host
     sample cannot establish idle room inside a particular L3 group.
+    `hours`: the length admission uses (Daemon.idle_h: est_h, or a learned bound); default est_h.
     Returns (placement, admission/wait reason); None reason means not in this lane.
     """
+    hours = task.est_h if hours is None else hours
     if (not host.idle_overcommit or not task.gpu or task.threads > max_threads
-            or not task.est_h or not math.isfinite(task.est_h) or not 0 < task.est_h <= max_h):
+            or not hours or not math.isfinite(hours) or not 0 < hours <= max_h):
         return None, None
     prefix = "idle overcommit"
     if (host.cpu_busy is None or not math.isfinite(host.cpu_busy) or host.cpu_busy < 0
