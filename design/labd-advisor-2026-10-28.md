@@ -13,7 +13,24 @@ run. (maybe it keeps little port-mortems.) ... i have 200 api credits a month th
 keep it light i dont think we'll hit any significant amount of usage". The parent's sketch (learned
 history without the API, an event-triggered advisor with a fixed action menu, no money, advise-only for
 about two days first) was answered "k sounds legit". This document is that sketch written out. It is a
-proposal; nothing here is built. Code references are to `main` at 81d9a7f6 unless marked `lab-backfill`.
+proposal; nothing here is built.
+
+**Wrysk's call, 2026-10-28: the review's smaller plan.** After the independent review
+(`design/7_Research/astra-labd-advisor-2026-10-28.md`) Wrysk said "lets do advisor plan B". In order:
+1. deterministic fixes: EASY backfill (merged e8136422), reliable run and wait history, conservative learned
+   estimates, deterministic EC2 tail and host-flexibility rules;
+2. then measure what's still lost;
+3. then a Claude advisor limited to notes and suggestions;
+4. acting only if its record shows it would pay, and only on Wrysk's go.
+
+The two-day advise-only period collects evidence; it is not an automatic promotion deadline.
+
+**Wrysk's call, 2026-10-28, on host pins (§9 question 2):** "jobs should be pinned by resource requirements, not by
+hostname. needs fast gpu or bigger vram, gets assigned to desktop automatically. pinning to machine explicitly should
+be rare. we happen to be in a spot where the cores on eidolon are essentially the same as the ones on here, although i
+guess that may not be true generally." So `flex_hosts` is dropped. labd derives each job's needs (GPU, tools, local
+files, same-machine timing) and treats a host name as a rare explicit pin. Per-host speed is learned from the run
+record, not assumed. Code references are to `main` at 81d9a7f6 unless marked `lab-backfill`.
 
 ## 1. The problem, with numbers
 

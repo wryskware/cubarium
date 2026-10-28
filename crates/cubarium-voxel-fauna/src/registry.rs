@@ -769,7 +769,7 @@ fn rows() -> Vec<Row> {
     rows.extend([
         r("fauna.hatch_chance_per_dusk", "probability per dusk", Range::fraction(), "a dormant egg past its footfall gate hatches at one dusk"),
         r("fauna.parasite_attach_radius_m", "m", Range::nonneg(), "host search radius from a hatching egg").search(0.25, 2.0).grade("N"),
-        r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: dormant eggs never hatch)")
+        r("fauna.parasite_max_per_host", "count", Range::nonneg(), "riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch)")
             .search(0.0, 4.0).grade("N"),
         r("fauna.parasite_take_body_per_day", "rider's own body per ecological day", Range::nonneg(), "LANTERNJAW-LIFE: a rider's take from its host, into its reserve; grows with the rider")
             .search(0.5, 8.0).log().grade("N"),
@@ -784,6 +784,9 @@ fn rows() -> Vec<Row> {
             .search(1.0, 8.0).grade("N"),
         r("fauna.parasite_switch_give_up_s", "s", Range::nonneg(), "LJ-HOSTSWITCH: how long an outgrown rider looks for a new host before going free")
             .search(60.0, 3600.0).log().grade("N"),
+        // LJ-QUEST (Wrysk 2026-10-27, "yes do A": a hostless hatchling looks for a host, then lives free).
+        r("fauna.hatch_quest", "switch", Range::fraction(), "LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank)")
+            .grade("N").prov("decision").optional(),
         r("fauna.lineage_body_ceiling", "bodies", Range::nonneg(), "COMPUTE GUARD, not ecology: living bodies a lineage may hold before breeding is refused and logged (0 off)")
             .grade("N").prov("decision"),
         // ROUTE-WALK: the live walking route graph (pack routes, the patrol, hunting).
@@ -994,7 +997,12 @@ fn knob_rows() -> Vec<Row> {
         p("still_threat_near_m", "m", nonneg, "a still threat reads as a threat inside this distance").search(0.1, 2.0).prov("decision"),
         p("tremor_radius_m", "m", nonneg, "tremor is summed over bodies within this radius").search(0.5, 4.0).prov("decision"),
         p("footfall_radius_m", "m", nonneg, "an egg hears prey that pass within this radius").search(0.5, 5.0).prov("decision"),
-        p("hatch_suppress_m", "m", nonneg, "an adult of the egg's lineage this near suppresses its hatching").search(1.0, 10.0).prov("decision"),
+        p("hatch_suppress_m", "m", nonneg, "an adult of the egg's lineage this near suppresses its hatching (while hatch_suppress is on)").search(1.0, 10.0).prov("decision"),
+        // LJ-QUEST (Wrysk 2026-10-27: try without the adult-nearby block; back on, or max-of-N, if it explodes).
+        p("hatch_suppress", "switch", Range::fraction(), "LJ-QUEST: the adult-nearby hatch block on (false, the default: no adult blocks a hatch)")
+            .prov("decision").optional(),
+        p("hatch_suppress_max_adults", "adults", nonneg, "LJ-QUEST: with the block on, a hatch is blocked only while more than this many adults of the lineage are within hatch_suppress_m (0: any adult blocks)")
+            .search(0.0, 6.0),
         p("footfall_tremor_min", "organic x m/s / m^2", nonneg, "the tremor a footstep must make at an egg to be heard")
             .search(1e-5, 1e-2).log(),
         p("tremor_near_m", "m", pos, "distances below this are read as this in the tremor's 1/d^2"),

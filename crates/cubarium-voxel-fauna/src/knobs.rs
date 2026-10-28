@@ -31,8 +31,21 @@ pub struct PredationConfig {
     /// §2.13: an egg hears prey that pass within this radius, metres.
     pub footfall_radius_m: f64,
     /// §2.13: an adult of the egg's lineage within this distance suppresses its hatching,
-    /// metres.
+    /// metres, while [`PredationConfig::hatch_suppress`] is on.
     pub hatch_suppress_m: f64,
+    /// **The adult-nearby hatch block** (§2.13's trigger), on or off. LJ-QUEST (Wrysk
+    /// 2026-10-27: "im not sure adult nearby is something we still need tbh. seems like the
+    /// population is already fairly self limiting. try without that and if it explodes, we
+    /// can turn it back on, or instead of "any" its a max-of-N"): default off, a regulator
+    /// held in reserve. On, an egg does not hatch while more than
+    /// [`PredationConfig::hatch_suppress_max_adults`] adults of its lineage stand within
+    /// [`PredationConfig::hatch_suppress_m`]; on with that at 0 is the earlier rule, any
+    /// adult blocks.
+    pub hatch_suppress: bool,
+    /// The block's max-of-N (LJ-QUEST): while [`PredationConfig::hatch_suppress`] is on, the
+    /// adults of the egg's lineage within `hatch_suppress_m` it tolerates, count. Default 0:
+    /// any adult blocks.
+    pub hatch_suppress_max_adults: u32,
     /// The tremor a footstep must make at an egg to be heard (§2.13 pins the rule, not
     /// the number), in the tremor's own units, organic matter × m/s / m². 5e-4 is a
     /// walking littershredder at a quarter of its cruise, 2 m off.
@@ -119,6 +132,8 @@ impl Default for PredationConfig {
             tremor_radius_m: 1.5,
             footfall_radius_m: 2.0,
             hatch_suppress_m: 4.0,
+            hatch_suppress: false,
+            hatch_suppress_max_adults: 0,
             footfall_tremor_min: 5.0e-4,
             tremor_near_m: 0.1,
             awareness_walking: 1.0,

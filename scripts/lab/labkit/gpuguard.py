@@ -1044,6 +1044,7 @@ class GpuGuard:
         for row in rows:
             self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), state="failed",
                                 reason=reason, finished=self.d.clock())
+            self.d.history.close(row["job"], row["name"], "failed", reason, state="failed")
             if frozen_info(row):
                 self.d.events.emit("task-thawed", job=row["job"], task=row["name"], host=host_name,
                                    reason=f"stopped while frozen: {reason}")
