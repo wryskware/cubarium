@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import shlex
 import statistics
 import subprocess
 import sys
@@ -25,10 +24,9 @@ def write(path, value):
 def build(args):
     snapshot = [sys.executable, str(args.snaprun), "--repo", str(args.repo),
                 "--slots", str(args.slots), "--slot-count", "4", "--seed", str(args.repo / "target")]
-    alias = "!bash scripts/studies/sim-propagate/checks.sh " + shlex.quote(str(args.out / "verify"))
+    # Cargo cannot run a shell alias; snaprun runs the checks script in the tip's slot directly.
     subprocess.run([*snapshot, "--commit", args.tip, "--profile", "debug", "--out", str(args.out / "checks"),
-                    "--", "cargo", "--config", "alias.sim-propagate-checks=" + json.dumps(alias),
-                    "sim-propagate-checks"], check=True)
+                    "--", "bash", "scripts/studies/sim-propagate/checks.sh", str(args.out / "verify")], check=True)
     # Use labd's existing leased snapshot slots. Never build either arm in a live tree,
     # and never run two task-owned cargo builds together.
     for arm, commit in [("base", args.base), ("tip", args.tip)]:
