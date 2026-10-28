@@ -598,6 +598,9 @@ fn brood_share_diverts_growth() {
         // The patch preset's shredder: a laying size below its body_max.
         let mut cfg = super::config::scenario("config/scenarios/patch.toml", &[]).unwrap().fauna;
         cfg.founders[Founder::Blind.index()].core.reproduction.brood_share = share;
+        // Isolate the brood law: from an empty reserve the young growth floor would hold
+        // growth at zero in both arms over this run.
+        cfg.founders[Founder::Blind.index()].core.growth_reserve_floor = 0.0;
         let sc = cfg.founder(Founder::Blind).core;
         assert!(sc.birth_body < sc.body_max);
         let body = sc.birth_body + 0.25 * (sc.body_max - sc.birth_body);
