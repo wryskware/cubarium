@@ -311,16 +311,19 @@ mycelium_graze_fraction = 0.5
 # fifth of open sun, an understorey's light. Plausible, untuned.
 sun_shade_max = 0.2
 sun_cap_loss_per_s = 0.0006
-sun_mycelium_loss_per_s = 0.01
+# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/direction.md Flora): the sun dries the
+# caps, by the ground's dryness, not the mycelium, which dies back only as its ground dries;
+# caps flush on damp ground, by day or night, and the mycelium grows with the food in its box.
+# alpha, the cap rates and the new knobs are the preset's own (SpeciesConfig::glowcap): C2's
+# foliage_rate 0.00024 and senescence 0.00006 are dropped below.
+sun_mycelium_loss_per_s = 0.0
 # Its own dark habitat (darkness of its sky) shelters it from that drying, in proportion.
 sun_dark_shelter = 1.0
 defence_half_life_s = 731.8835772795675
-foliage_rate = 0.00024
 maintenance = 0.0003279210074532441
 propagule_rate = 0.0008198025186331102
 seed_attrition_per_s = 0.00022772292184253064
 seed_max_age_s = 4391.301463677405
-senescence = 0.00006
 substrate_uptake_per_s = 0.032792100745324404
 wood_rate = 0.003279210074532441
 

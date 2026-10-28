@@ -794,7 +794,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1218 rows)
+**`flora.*`** (1263 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -806,6 +806,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.bloomcrown.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.bloomcrown.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.bloomcrown.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.bloomcrown.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.bloomcrown.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.bloomcrown.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.bloomcrown.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.bloomcrown.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.bloomcrown.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.bloomcrown.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -930,6 +935,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.umbrellafrond.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.umbrellafrond.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.umbrellafrond.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.umbrellafrond.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.umbrellafrond.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.umbrellafrond.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.umbrellafrond.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.umbrellafrond.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.umbrellafrond.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.umbrellafrond.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1054,6 +1064,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.springturf.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.springturf.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.springturf.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.springturf.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.springturf.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.springturf.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.springturf.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.springturf.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.springturf.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.springturf.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1178,6 +1193,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.stonecushion.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.stonecushion.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.stonecushion.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.stonecushion.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.stonecushion.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.stonecushion.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.stonecushion.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.stonecushion.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.stonecushion.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1302,6 +1322,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.velvetpad.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.velvetpad.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.velvetpad.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.velvetpad.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.velvetpad.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.velvetpad.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.velvetpad.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.velvetpad.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.velvetpad.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.velvetpad.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1424,17 +1449,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.mycelium_graze_fraction` | 0.5 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
 | `flora.glowcap.sun_shade_max` | 0.2 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
 | `flora.glowcap.sun_cap_loss_per_s` | 0.0006 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.glowcap.sun_mycelium_loss_per_s` | 0.01 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
+| `flora.glowcap.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.glowcap.sun_dark_shelter` | 1.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.glowcap.sun_cap_wet_shelter` | 1.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.glowcap.cap_flush_dry` | 0.3 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.glowcap.cap_flush_wet` | 0.7 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.glowcap.wood_max_per_substrate` | 0.005 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.glowcap.wood_max_ceiling` | 1.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.glowcap.substrate_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.glowcap.establish_substrate_min` | 0.02 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.glowcap.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
-| `flora.glowcap.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
+| `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.glowcap.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.glowcap.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.glowcap.senescence` | 0.0000375 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.glowcap.foliage_rate` | 0.00015 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.glowcap.senescence` | 0.00014 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.glowcap.foliage_rate` | 0.00025 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.glowcap.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.glowcap.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.glowcap.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
@@ -1450,7 +1480,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
 | `flora.glowcap.n_tissue` | 0.04 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.glowcap.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
-| `flora.glowcap.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
+| `flora.glowcap.reflush_below` | 1.0 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.glowcap.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
 | `flora.glowcap.assimilation` | 0.0 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.glowcap.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
@@ -1550,6 +1580,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.vaulttree.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.vaulttree.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.vaulttree.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.vaulttree.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.vaulttree.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.vaulttree.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.vaulttree.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.vaulttree.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.vaulttree.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.vaulttree.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1674,6 +1709,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.lanternberry.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.lanternberry.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.lanternberry.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.lanternberry.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.lanternberry.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.lanternberry.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.lanternberry.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.lanternberry.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.lanternberry.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.lanternberry.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1798,6 +1838,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.siphonreed.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.siphonreed.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.siphonreed.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.siphonreed.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.siphonreed.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.siphonreed.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.siphonreed.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.siphonreed.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.siphonreed.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.siphonreed.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |

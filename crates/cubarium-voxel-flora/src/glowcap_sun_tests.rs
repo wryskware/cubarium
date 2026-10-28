@@ -87,6 +87,10 @@ fn config(cap: f64, myc: f64, shade: f64) -> FloraConfig {
     s.sun_cap_loss_per_s = cap;
     s.sun_mycelium_loss_per_s = myc;
     s.sun_shade_max = shade;
+    // GLOWCAP-2's rule, which these tests are about: the exposure alone sets the cap loss.
+    s.sun_cap_wet_shelter = 0.0;
+    s.cap_flush_wet = 0.0;
+    s.wood_max_per_substrate = 0.0;
     c.litter_energy_cap = c.glowcap.energy_density;
     c
 }
