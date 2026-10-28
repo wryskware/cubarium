@@ -447,7 +447,13 @@ pub fn column_heads_words<L: Layout>(
 /// from its deep cells up into its lower columns in every direction, every substep, and
 /// never came to rest. `void` and `full` are one column's words; `out` gets the mask.
 #[inline]
-pub fn confined_words<L: Layout>(grid: Grid, layout: L, void: &[u128], full: &[u128], out: &mut [u128]) {
+pub fn confined_words<L: Layout>(
+    grid: Grid,
+    layout: L,
+    void: &[u128],
+    full: &[u128],
+    out: &mut [u128],
+) {
     if layout.words() == 1 || full[1..].iter().all(|&m| m == 0) {
         let f = full[0];
         let mut c = 0u128;
@@ -684,6 +690,49 @@ fn row_offers<L: Layout>(
     o
 }
 
+// Conservative eligibility checks only: every retained offer still uses row_offers.
+#[inline]
+fn downward_room<L: Layout>(f: &Field<L>, col: usize, y: usize) -> bool {
+    if y == 0 || !f.layout.has(f.layout.column(f.void, col), y - 1) {
+        return false;
+    }
+    let below = (y - 1) * f.grid.plane() + col;
+    f.free[below] < 1.0 && f.drive[y * f.grid.plane() + col] > f.head[below]
+}
+
+#[inline]
+fn has_local_face<L: Layout>(
+    f: &Field<L>,
+    col: usize,
+    nb: &[usize; 4],
+    lo: usize,
+    hi: usize,
+) -> bool {
+    // With pipes off, preserve the unfiltered path.
+    if f.sky.is_empty() {
+        return true;
+    }
+    for &n in nb {
+        if n == NONE {
+            continue;
+        }
+        let end = (hi + 1).min(f.sky[col].max(f.sky[n]) as usize);
+        if end <= lo {
+            continue;
+        }
+        let void = f.layout.column(f.void, n);
+        for k in lo / MASK_ROWS..=(end - 1) / MASK_ROWS {
+            let a = lo.saturating_sub(k * MASK_ROWS);
+            let b = (end - k * MASK_ROWS).min(MASK_ROWS);
+            let mask = (u128::MAX << a) & (u128::MAX >> (MASK_ROWS - b));
+            if void[k] & mask != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// **Phase B**, one column: every proposal its wet cells make this substep, after package
 /// P's caps — a stack sends across one face at most what its best single row would, its
 /// rows sharing that in proportion to their offers — the Jacobi division by the number
@@ -696,8 +745,20 @@ pub fn column_edges<L: Layout>(
     col: usize,
     mut emit: impl FnMut(usize, usize, usize, f64),
 ) {
+    column_edges_inner(f, p, col, &mut emit, true);
+}
+
+#[inline]
+fn column_edges_inner<L: Layout>(
+    f: &Field<L>,
+    p: &Params,
+    col: usize,
+    mut emit: impl FnMut(usize, usize, usize, f64),
+    skip_pipe_owned: bool,
+) {
     let plane = f.grid.plane();
     let nb = f.grid.neighbours(col);
+    let can_skip = skip_pipe_owned && !f.sky.is_empty();
     let wet = f.layout.column(f.wet, col);
     let mut k = 0;
     let mut m = wet[0];
@@ -712,11 +773,13 @@ pub fn column_edges<L: Layout>(
         // One stack: from its lowest row, up while the next row is wet and shares the head.
         let s0 = k * MASK_ROWS + m.trailing_zeros() as usize;
         let mut s1 = s0;
+        let mut down_room = can_skip && downward_room(f, col, s0);
         while s1 + 1 < f.grid.height
             && f.layout.has(wet, s1 + 1)
             && f.head[(s1 + 1) * plane + col] == f.head[s1 * plane + col]
         {
             s1 += 1;
+            down_room |= can_skip && downward_room(f, col, s1);
         }
         k = s1 / MASK_ROWS;
         let next = s1 % MASK_ROWS + 1;
@@ -725,6 +788,13 @@ pub fn column_edges<L: Layout>(
         } else {
             wet[k] >> next << next
         };
+
+        // Pipes own the open surface faces. A supported stack with no cave face
+        // cannot make a local proposal, even when its surface is moving. Avoid two
+        // per-cell offer passes through the whole depth of such a lake.
+        if can_skip && !down_room && !has_local_face(f, col, &nb, s0, s1) {
+            continue;
+        }
 
         // The stack's totals per face, and whether its bottom cell offers down out of it.
         // Each row's offers are kept for the emitting pass while the stack is short, and
@@ -925,3 +995,6 @@ pub fn column_delta_words<L: Layout>(
 pub fn commit(free: f64, delta: f64) -> f64 {
     (free + delta).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod pipe_owned_tests;
