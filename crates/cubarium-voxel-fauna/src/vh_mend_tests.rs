@@ -426,3 +426,6 @@ fn a_loner_starving_lying_up_gets_up_after_desperate_s_and_hunts_despite_the_wou
     assert_eq!(m.target, None, "out of the emergency the wound ends the chase: {m:?}");
     assert_eq!((m.starving_tick, f.ledger.hound_give_ups), (0, 1));
 }
+
+#[path = "vh_mend_indep_tests.rs"]
+mod vh_mend_indep_tests;
