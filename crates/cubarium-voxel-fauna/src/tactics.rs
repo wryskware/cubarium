@@ -505,10 +505,14 @@ pub struct Hound {
     #[serde(skip)]
     pub trail: [u64; 2],
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
-    /// latch was last found on with its stomach empty after it was not (0: not starving).
+    /// latch started running since the last intake or latch-off sample (0: clock reset).
     /// Saved by name; a world saved before it loads with no clock running.
     #[serde(default)]
     pub starving_tick: u64,
+    /// Last sampled stomach organic and reserve, to notice intake without treating a
+    /// digesting residue as a new meal. Older saves start without a sample.
+    #[serde(default)]
+    pub starving_sample: Option<[f64; 2]>,
 }
 
 impl Hound {
@@ -1020,22 +1024,23 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
 }
 
 /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]) of hound `a`, kept in its memory
-/// ([`Hound::starving_tick`]): running while its emergency latch is on and its stomach holds
-/// nothing, started again by any food in its stomach or the latch going off. Whether it has
-/// run `desperate_s`. Its own body only.
+/// ([`Hound::starving_tick`]): running while its emergency latch is on. Intake (a rise in
+/// stomach organic or reserve since its last sample) or the latch going off resets it;
+/// a digesting stomach residue does not. Whether it has run `desperate_s`. Its own body only.
 fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> bool {
     let now = fauna.tick;
-    let starving = a.emergency && !(a.stomach.organic() > 0.0);
-    let was = memory(fauna, a.id).starving_tick;
-    let since = match (starving, was) {
-        (false, _) => 0,
-        (true, 0) => now.max(1),
-        (true, t) => t,
+    let sample = [a.stomach.organic(), a.reserve];
+    let mem = fauna.side.hounds.entry(a.id).or_default();
+    let intake = mem.starving_sample.is_some_and(|last| sample[0] > last[0] || sample[1] > last[1]);
+    mem.starving_sample = Some(sample);
+    mem.starving_tick = if !a.emergency || intake {
+        0
+    } else if mem.starving_tick == 0 {
+        now.max(1)
+    } else {
+        mem.starving_tick
     };
-    if since != was {
-        fauna.side.hounds.entry(a.id).or_default().starving_tick = since;
-    }
-    since > 0 && now.saturating_sub(since) as f64 * DT >= tac.desperate_s
+    mem.starving_tick > 0 && now.saturating_sub(mem.starving_tick) as f64 * DT >= tac.desperate_s
 }
 
 /// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every

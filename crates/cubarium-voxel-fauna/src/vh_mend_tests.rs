@@ -358,7 +358,7 @@ fn the_reserve_fallback_feeds_the_wounded_and_a_lean_giver_keeps_its_food() {
 /// **A lone hound starving lying up gets up after `desperate_s`, not before**, and commits
 /// despite its wound; on the chase its wound at `give_up_wound` does not give it up while it
 /// is desperate; fed out of the emergency it lies up again and that wound gives the chase up.
-/// Food in its stomach starts the clock again.
+/// New food starts the clock again, even if residue remains afterward.
 #[test]
 fn a_loner_starving_lying_up_gets_up_after_desperate_s_and_hunts_despite_the_wound() {
     let w = arena(11);
@@ -387,18 +387,18 @@ fn a_loner_starving_lying_up_gets_up_after_desperate_s_and_hunts_despite_the_wou
     decide(&mut f, &w, &flora, h);
     assert_eq!(f.side().hounds[&h].target, None, "not before desperate_s");
 
-    // Food in its stomach starts the clock again.
+    // New food starts the clock again.
     meal_in(&mut f, h, 1.0);
     f.tick += 1;
     sees(&mut f, h, &[c]);
     decide(&mut f, &w, &flora, h);
-    assert_eq!(f.side().hounds[&h].starving_tick, 0, "fed: the clock stops");
-    animal_mut(&mut f, h).stomach = crate::Stomach::default();
+    assert_eq!(f.side().hounds[&h].starving_tick, 0, "new intake resets the clock");
+    meal_in(&mut f, h, 0.5);
     f.tick += 1;
     sees(&mut f, h, &[c]);
     decide(&mut f, &w, &flora, h);
     let t1 = f.side().hounds[&h].starving_tick;
-    assert_eq!(t1, f.tick, "starving again: the clock starts afresh");
+    assert_eq!(t1, f.tick, "residue remaining: the clock starts afresh");
     assert_eq!(f.side().hounds[&h].target, None);
 
     // At `desperate_s`: it commits to the calf, wounded as it is.

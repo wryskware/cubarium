@@ -439,14 +439,12 @@ fn clock_resets() {
         sample(&mut f, &w, h, &[prey]);
         assert!(committed(&f, h, prey), "hunts after full restarted delay");
     }
-    // A reserve fallback transfer is not stomach food. While emergency stays on it must
-    // retain its elapsed starvation time, exactly as requirement 5 defines the reset.
+    // A reserve fallback transfer resets the clock even with the emergency latch on.
     let (w, mut f, ids, _) = scene(2, 0);
     let (g, h) = (ids[0], ids[1]);
     wounded(&mut f, h);
     starve(&mut f, h);
     sample(&mut f, &w, h, &[]);
-    let start = f.side().hounds[&h].starving_tick;
     animal_mut(&mut f, g).reserve = cap(&f, g);
     let amount = cap(&f, h) * 1e-6;
     ration(&mut f, g, amount);
@@ -457,14 +455,90 @@ fn clock_resets() {
     sample(&mut f, &w, h, &[]);
     assert_eq!(
         f.side().hounds[&h].starving_tick,
+        0,
+        "reserve fallback leaving emergency on resets clock"
+    );
+    f.tick += 1;
+    sample(&mut f, &w, h, &[]);
+    assert_eq!(
+        f.side().hounds[&h].starving_tick,
+        f.tick,
+        "unchanged reserve restarts clock"
+    );
+}
+
+#[test]
+fn digesting_residue_does_not_delay_desperation() {
+    let (w, mut f, h, prey) = hunting_scene();
+    meal_in(&mut f, h, 0.03);
+    sample(&mut f, &w, h, &[prey]);
+    let start = f.side().hounds[&h].starving_tick;
+    assert_eq!(
+        start, f.tick,
+        "existing residue does not prevent the clock starting"
+    );
+    let duration = cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
+    f.tick = start + duration - 1;
+    meal_in(&mut f, h, 0.02);
+    sample(&mut f, &w, h, &[prey]);
+    assert_eq!(
+        f.side().hounds[&h].starving_tick,
         start,
-        "reserve fallback leaving emergency on does not reset clock"
+        "digestion does not reset clock"
+    );
+    assert!(!committed(&f, h, prey), "waits for configured deadline");
+    f.tick += 1;
+    meal_in(&mut f, h, 0.01);
+    sample(&mut f, &w, h, &[prey]);
+    assert!(animal(&f, h).emergency && animal(&f, h).stomach.organic() > 0.0);
+    assert!(
+        committed(&f, h, prey),
+        "hunts at deadline with residue still digesting"
+    );
+}
+
+#[test]
+fn regurgitated_feed_resets_clock() {
+    let (w, mut f, ids, _) = scene(2, 0);
+    let (giver, h) = (ids[0], ids[1]);
+    wounded(&mut f, h);
+    starve(&mut f, h);
+    meal_in(&mut f, h, 0.01);
+    sample(&mut f, &w, h, &[]);
+    let duration = cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
+    f.tick += duration - 1;
+    animal_mut(&mut f, giver).reserve = cap(&f, giver);
+    meal_in(&mut f, giver, 1.0);
+    ration(&mut f, giver, 0.02);
+    provision_once(&mut f, &w);
+    assert!(
+        animal(&f, h).stomach.organic() > 0.01,
+        "fixture: regurgitation adds to residue"
+    );
+    assert!(
+        animal(&f, h).emergency,
+        "fixture: emergency latch remains on"
+    );
+    sample(&mut f, &w, h, &[]);
+    assert_eq!(
+        f.side().hounds[&h].starving_tick,
+        0,
+        "regurgitation resets clock"
+    );
+    f.tick += 1;
+    sample(&mut f, &w, h, &[]);
+    assert_eq!(
+        f.side().hounds[&h].starving_tick,
+        f.tick,
+        "remaining meal does not hold clock off"
     );
 }
 
 #[test]
 fn saved_clock() {
     let (w, mut f, h, prey) = hunting_scene();
+    meal_in(&mut f, h, 0.03);
+    animal_mut(&mut f, h).reserve = 0.01;
     sample(&mut f, &w, h, &[prey]);
     let start = f.side().hounds[&h].starving_tick;
     f.tick += cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s) - 1;
@@ -474,6 +548,10 @@ fn saved_clock() {
         loaded.side().hounds[&h].starving_tick,
         start,
         "save retains running clock"
+    );
+    assert_eq!(
+        loaded.side().hounds[&h].starving_sample,
+        f.side().hounds[&h].starving_sample
     );
     sample(&mut loaded, &w, h, &[prey]);
     assert_eq!(
@@ -488,25 +566,41 @@ fn saved_clock() {
         "load must not restart elapsed clock"
     );
 
-    fn remove_clock(v: &mut ciborium::Value) -> usize {
+    fn remove_field(v: &mut ciborium::Value, name: &str) -> usize {
         match v {
             ciborium::Value::Map(fields) => {
                 let before = fields.len();
-                fields.retain(|(k, _)| k.as_text() != Some("starving_tick"));
+                fields.retain(|(k, _)| k.as_text() != Some(name));
                 before - fields.len()
                     + fields
                         .iter_mut()
-                        .map(|(_, v)| remove_clock(v))
+                        .map(|(_, v)| remove_field(v, name))
                         .sum::<usize>()
             }
-            ciborium::Value::Array(vs) => vs.iter_mut().map(remove_clock).sum(),
+            ciborium::Value::Array(vs) => vs.iter_mut().map(|v| remove_field(v, name)).sum(),
             _ => 0,
         }
     }
     let (mut old, rest): (ciborium::Value, &[u8]) =
         cubarium_voxel::statecodec::decode_prefix(&bytes).unwrap();
     assert!(rest.is_empty());
-    assert!(remove_clock(&mut old) > 0, "fixture removes saved field");
+    assert!(
+        remove_field(&mut old, "starving_sample") > 0,
+        "fixture removes sample"
+    );
+    let mut no_sample = Fauna::load(&cubarium_voxel::statecodec::encode(&old))
+        .expect("save without intake sample loads");
+    assert_eq!(no_sample.side().hounds[&h].starving_sample, None);
+    sample(&mut no_sample, &w, h, &[prey]);
+    assert_eq!(
+        no_sample.side().hounds[&h].starving_tick,
+        start,
+        "missing sample preserves elapsed clock"
+    );
+    assert!(
+        remove_field(&mut old, "starving_tick") > 0,
+        "fixture removes clock"
+    );
     let mut old_loaded = Fauna::load(&cubarium_voxel::statecodec::encode(&old))
         .expect("old save without clock loads");
     assert_eq!(
