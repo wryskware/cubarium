@@ -4,6 +4,7 @@ mod bloomcrown_fruit_eaters;
 mod body_anchors;
 mod breeding_window;
 mod built_door_solid;
+mod clearance_scan;
 mod contract_v2;
 mod death_cause;
 mod defence_readable;
@@ -31,3 +32,5 @@ mod reproduction;
 mod shared_face;
 mod shipped_mass;
 mod voxel_scale_mouth_contact;
+
+mod clear_disc_indep;

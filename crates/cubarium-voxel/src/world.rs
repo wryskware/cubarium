@@ -401,18 +401,6 @@ fn wrap_x(x: i64, width: u32) -> usize {
     }
 }
 
-/// The support faces of one column's solid mask: a solid row with a non-solid row over
-/// it, below the top row of a `height`-row world.
-#[inline]
-fn support_bits(solid: u128, height: u32) -> u128 {
-    let below_top = match height {
-        0 | 1 => 0,
-        h if h - 1 >= 128 => u128::MAX,
-        h => (1u128 << (h - 1)) - 1,
-    };
-    solid & !(solid >> 1) & below_top
-}
-
 /// Support bits with the next word carried across the upper edge.
 #[inline]
 fn support_word(words: &[u128], j: usize, height: u32) -> u128 {
@@ -663,15 +651,22 @@ impl<'a> VoxelView<'a> {
         if lo > hi {
             return None;
         }
-        if let Some(&[m]) = self.solid_column(x, z) {
-            // One mask: the column's faces in range, split at `standing`.
+        if let Some(masks) = self.solid_column(x, z) {
+            // Most steps fit in one word, even in a tall world. Select that word
+            // once instead of repeating the column lookup for the two searches.
             let top = hi.min(c.height.saturating_sub(2));
             if c.height < 2 || lo > top {
                 return None;
             }
-            let s = support_bits(m, c.height) & row_range(lo, top);
-            let at_or_above = s & (u128::MAX << standing.min(127));
-            let at_or_above = if standing > 127 { 0 } else { at_or_above };
+            let word = lo / 128;
+            if top / 128 != word {
+                return self.nearest_support_direct(x, z, standing, down, up);
+            }
+            let base = word * 128;
+            let local_standing = standing.saturating_sub(base);
+            let s = support_word(masks, word as usize, c.height) & row_range(lo - base, top - base);
+            let at_or_above = s & (u128::MAX << local_standing.min(127));
+            let at_or_above = if local_standing > 127 { 0 } else { at_or_above };
             let below = s & !at_or_above;
             let found = match (at_or_above != 0, below != 0) {
                 (false, false) => None,
@@ -679,9 +674,9 @@ impl<'a> VoxelView<'a> {
                 (false, true) => Some(127 - below.leading_zeros()),
                 (true, true) => {
                     let (a, b) = (at_or_above.trailing_zeros(), 127 - below.leading_zeros());
-                    Some(if a - standing <= standing - b { a } else { b })
+                    Some(if a - local_standing <= local_standing - b { a } else { b })
                 }
-            };
+            }.map(|y| base + y);
             debug_assert_eq!(found, self.nearest_support_direct(x, z, standing, down, up));
             return found;
         }
@@ -1720,6 +1715,16 @@ pub struct Settle {
 }
 
 impl World {
+    /// Make the read-only snapshot used by an overlapped simulation tick.
+    /// Unlike an independent clone, it belongs to this world's cache identity:
+    /// its terrain and water initially agree exactly. Only `take_readable_from`
+    /// may update it afterwards; never step or edit this snapshot independently.
+    pub fn clone_for_read(&self) -> World {
+        let mut copy = self.clone();
+        copy.sky_memo.id = self.sky_memo.id;
+        copy
+    }
+
     /// Generate a world from its config. Deterministic in `config.seed`. Panics on a
     /// config [`Config::validate`] refuses.
     pub fn new(config: Config) -> World {

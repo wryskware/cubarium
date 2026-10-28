@@ -2253,3 +2253,6 @@ fn a_flyer_on_rising_water_rides_it_and_still_flies_on() {
     }
     assert!(path >= 2.0 * V, "it flew on over the rising water: {path:.3} m in {t} ticks (bound {bound:.0})");
 }
+
+#[path = "sim_tall_3_air_indep_tests.rs"]
+mod sim_tall_3_air_indep;

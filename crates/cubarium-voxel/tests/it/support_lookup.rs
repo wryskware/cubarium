@@ -17,7 +17,7 @@ use cubarium_voxel::{Command, Config, Material, VoxelView, World};
 /// world), ties to the higher.
 fn nearest_by_walk(v: &VoxelView<'_>, x: i64, z: u32, s: u32, down: u32, up: u32) -> Option<u32> {
     let lo = s.saturating_sub(down);
-    let hi = (s + up).min(v.config.height.saturating_sub(1));
+    let hi = s.saturating_add(up).min(v.config.height.saturating_sub(1));
     let mut best: Option<u32> = None;
     for y in lo..=hi {
         if !v.is_support_direct(x, y, z) {
@@ -31,6 +31,26 @@ fn nearest_by_walk(v: &VoxelView<'_>, x: i64, z: u32, s: u32, down: u32, up: u32
         };
     }
     best
+}
+
+#[test]
+fn nearest_support_matches_walk_in_upper_words_and_across_boundaries() {
+    let mut world = World::empty(Config { width: 2, height: 387, depth: 1, ..Config::default() });
+    for y in [0, 123, 127, 129, 131, 253, 255, 257, 259, 383, 385, 386] {
+        set(&mut world, 0, y, 0, Material::Rock);
+    }
+    set(&mut world, 0, 258, 0, Material::Door);
+    for view in [world.view(), world.view().doors_open()] {
+        for standing in (0..390).chain([u32::MAX]) {
+            for (down, up) in [(0, 0), (2, 2), (7, 3), (3, 7), (130, 130), (u32::MAX, 0), (0, u32::MAX)] {
+                for x in [-2, 0, 2, 1] {
+                    assert_eq!(view.nearest_support(x, 0, standing, down, up),
+                        nearest_by_walk(&view, x, 0, standing, down, up),
+                        "standing={standing} down={down} up={up} x={x}");
+                }
+            }
+        }
+    }
 }
 
 /// The definition, spelled out once more from `material` so the direct test is checked

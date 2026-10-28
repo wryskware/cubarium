@@ -4213,6 +4213,12 @@ pub(crate) fn pose_clear(
         return true;
     }
     let cells = disc_box(view.config.voxel_m, cx, cz, r);
+    // With no solid above the feet through either the step band or the headroom,
+    // no column can lift the ground and nothing can hit the body. This is the same
+    // clearance test, without a nearest-support query for every disc column.
+    if !disc_hits_solid(view, cells, cx, cz, standing_y + 1, standing_y.saturating_add(headroom.max(step.up)), r) {
+        return true;
+    }
     let ground = disc_ground_layer(view, cells, cx, cz, r, standing_y, step).max(standing_y);
     !disc_hits_solid(view, cells, cx, cz, ground + 1, ground + headroom, r)
 }
