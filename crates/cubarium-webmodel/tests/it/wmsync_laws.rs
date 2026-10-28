@@ -406,3 +406,32 @@ fn film_growth_uses_separate_land_rate_and_shared_upkeep_without_growing_above_c
         0.0
     );
 }
+
+#[test]
+fn film_mean_field_growth_matches_hand_worked_light_responses() {
+    for (h, light, response) in [
+        (0.2, 0.0, 0.0),
+        (0.2, 0.2, 0.5),
+        (0.2, 0.5, 0.8),
+        (0.2, 1.0, 1.0),
+        (0.5, 0.2, 0.2),
+        (0.5, 0.5, 0.5),
+    ] {
+        let c = FloraConfig {
+            film_light_half: h,
+            film_growth_per_s: 0.08,
+            film_land_growth_per_s: 0.04,
+            film_maintenance_per_s: 0.01,
+            ..FloraConfig::default()
+        };
+        // h=1/5 gives kappa=1/4, hence s(1/5)=1/2 and s(1/2)=4/5.
+        // Stock 1/4, cap 1, dt 2: growth is rate * s * 3/8;
+        // upkeep is 0.01 * 1/4 * 2 = 0.005, independent of light and land.
+        for (land, full_light_growth) in [(false, 0.03), (true, 0.015)] {
+            let (grown, respired) = film::growth(&c, 0.25, 1.0, light, land, 2.0);
+            assert!((grown - full_light_growth * response).abs() < 1e-12,
+                "h={h}, L={light}, land={land}: growth {grown}");
+            assert!((respired - 0.005).abs() < 1e-12);
+        }
+    }
+}

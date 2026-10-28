@@ -1,6 +1,6 @@
 ---
 design_status: leaning
-last_reviewed: 2026-10-26
+last_reviewed: 2026-10-27
 ---
 
 # Cubarium — game-design direction
@@ -14,6 +14,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## Principles
 
+- **Colonists can enrich the world** (2026-10-27): "the world shouldnt necessarily be better off
+  without the colonists. colonists can enrich and create a fuller world thats more fun to watch."
+  Stewardship should offer positive possibilities for the living world as well as consequences
+  for extraction. Specific mechanics remain open.
+- **Art, species attachment and local stories are selling points** (2026-10-27): "a big selling
+  point for Cubarium would be the artwork and relatability to the alien species, as well as story
+  building in an isolated world. another reason why real arists is a must-have."
+  Wrysk intends commissioned art to replace generated assets; the existing art direction remains
+  his. Funding context is recorded in `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Balance through roles** (2026-10-05): "too many nutrients locked in a mushroom infestation?
   something should be thiving that eats them because theyre so abundant. this idea should go for
   everything. ... numbers arent always enough." Ask what should thrive on a runaway stock; rates
@@ -76,6 +85,37 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     Headroom: "we gotta leave room at the tallest map point so that plants and animals can still fit
     ... itd be okay if its just enough height for colonists and maybe some of their buildings".
     Letting life go above the grid locally: open.
+  - All six concepts wanted (2026-10-27): "i remember liking all of them; we just started with that
+    one". The stacked masses go in the New World picker and the Map Editor ("yeah we should add it").
+  - Caldera: a big fall, about 200 L/s against the terrarium spring's 1.6–8 L/s (2026-10-27): "i like the
+    idea of a massive flow, if we can make that happen".
+  - Karst round 1 is the right direction; round 2 goes after the tower shapes first (2026-10-28, on
+    uneven setbacks, rubbly soft towers, no stripes, broader channels, fewer slimmer towers): "k go on
+    to round 2".
+  - Caldera redesign (2026-10-28, after round 1): the crater lake on top is the spring source, and a
+    waterfall out of the caldera feeds a river through the valley around it: "what if the top is a
+    lake and also the spring source, and then theres a waterfall out of the caldera the goes down to
+    a river that runs through the valley area around it". With round 2's look fixes ("you can do
+    option 1 but with my feedback as well").
+  - Caldera round 2 "looks really good" (2026-10-28). A wish, not a requirement: more flat ground along
+    the crater lake's shores, or a softer outer slope, so that "you progress tech enough to build stairs
+    up to the top and its like a perfect safe habitat and theres room there to build homes and
+    workshops ... but anyway it looks good as it is too. lets worry about water cost later."
+    Chosen the same day, from the topographic maps (rim top about 44–74 m² flat, a 4–6 m cliff ring all
+    round): a flat shore bench just above the lake inside the rim, keeping the outer cliff so the top stays
+    safe and needs stairs: "yeah B, go with the shore bench". Not chosen: softening the outer slope.
+  - Karst round 2 (2026-10-28): "looks really bad. everything is flat and the karsts are tiny and sparse
+    and nothing could use them. the first round looked better. i think the agents are taking the flux
+    illustrations too literally rather than taking their general idea." Next round close to option 1
+    (raise the islands, rough the towers): "keep the number of karsts but make them bigger".
+  - Natural terrain, not vector shapes (2026-10-28): "the waterways look programitically drawn in a
+    vector drawing tool... what happened to like using natural fractal land algorithms? im sure there
+    are all sorts of different variants for base terrain and then we can add features on and then do a
+    blending step". A shared pipeline (base terrain → add features → blend) is the leaning; Astra
+    xhigh reviews the process and proposes it.
+  - Map views (2026-10-28): full-size 2D topographic maps (height heat map, water shaded), from "a
+    small tool / library that reads a map file and generates a 2d topographic map from it".
+- **Water sleep** (2026-10-28): built but untested at scale → ship it on: "if so, just use it anyway".
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
   that changes how a founded world looks is still Wrysk's call.
@@ -85,6 +125,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   decides drawing only** ("yeah go with A"): ecology runs the same watched or not. Groundcover
   becomes a per-face carpet, trees and glowcaps stay stands; chunked HPA* pathfinding ("i like the
   suggestions"); vine as a rock-seep drinker later.
+- **Sim speed** (2026-10-27): "the biggest idea i think would be reducing the sim voxel size, and making
+  the finer details more cosmetic, or use some LoD system"; water "i want the local detail, but maybe its
+  possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
+  roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
+  same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
 
 ## Water and weather
 
@@ -151,6 +196,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   visited; chain lanternjaw → bellwing → berries → seedporter → seed spread. 2026-10-22: bloomcrown
   nectar cut to a quarter, vine flowers in clusters, the bloomcrown's "swelling heart" fruit for
   seedporters and colonists.
+- **Glassfilm light under a red sun** (2026-10-27): on letting the film live deeper, "we could lift it a
+  bit at least. on the other hand, we're dealing with a much redder spectrum. doesnt IR get readily
+  absorbed by water?"; then "yeah B.": water takes the red dwarf's light fast (about 2 /m, against
+  0.8 for Earth-like red), and film growth levels off in bright light (half speed at about 15 % of
+  full light). So the film's lower edge is set by light, about 2 m in open water and shallower
+  under cover, not by a fixed depth; the deep middle of a lake stays bare.
 - **Other**: "drained soil should still hold water" (2026-09-23); glassfilm "should definitely die
   when it dries out" (2026-10-02).
 
@@ -180,7 +231,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   (though it should)"). "sure do A": in a boom the larvae can strip their host plants, then starve
   and crash (boom and bust); crops become a larva host once farming exists. Check whether booms
   follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
-  because the veilhounds dissapeared").
+  because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
+  larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
+  once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
+  (most eggs die unhatched). "yes do A": a hatchling with no host in reach at dusk goes looking
+  for one nearby, and lives free as a scavenger if it finds none. The adult-nearby hatch block goes
+  off: "im not sure adult nearby is something we still need tbh. seems like the population is
+  already fairly self limiting. try without that and if it explodes, we can turn it back on, or
+  instead of "any" its a max-of-N." Snail and capgnawer young dying of old age before they grow
+  up: "we really need to fix growth for those other species." Not by a longer life: "48h snails
+  seems too long. id prefer they grow faster if possible."
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
@@ -266,6 +326,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   need to be confined to the den."
 - **Veilhounds drag kills home** (2026-10-26): "veilhounds should maybe bring their kills back within 10m
   of the den too. unless its like a giant loftstrider they couldnt reasonably move."
+- **The pack feeds a wounded hound; hunger gets it up** (2026-10-28, on the lie-up trap: a wounded hound
+  heals only from its reserve, so a starving one never healed or hunted): "in the wild i guess itd either
+  have to or rely on the pack to bring it food (which i think might be cooler)", then "yeah go ahead with C"
+  = a lying-up hound lies up at the den and packmates feed it as they feed pups; if it is still starving
+  (alone, or the pack lean), hunger gets it up to hunt despite the wound.
 - **Littershredders go for carrion** (2026-10-27, after the slow-rot test found them taking the biggest pile, not
   the best food): "yah do A" (eat by what a bite builds) and "are they able to smell? cuz yeah if so then carrion
   should draw them more than litter".

@@ -1,0 +1,53 @@
+# 5 simulated hours: enough to see juvenile growth and the first Veilhound litter.
+# est_h is wall-hours PER RUN, conservatively scaled from eco-health's 2h/1.6h estimate.
+# Early runs finish 20 sim-min first; ab.py checks differences before continuation.
+# Input commits and configs are frozen by labd at submit; juv-growth resolves to the committed tip.
+kind = "ab"
+name = "juv-growth-5h"
+out = "/home/wrysk/wryskware/cubarium/runs/juv-growth-2026-10-26/lab-ec2"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 5
+threads = 3
+mem_gb = 4
+segment_min = 20
+early_minute = 20
+stall_min = 15
+est_h = 4.0
+hosts = ["ec2"]
+expect = [
+  "fauna.frondgrazer.growth_reserve_floor",
+  "fauna.founders.littershredder.core.growth_reserve_floor",
+  "fauna.founders.frondgrazer.core.growth_reserve_floor",
+  "fauna.founders.lanternjaw.core.growth_reserve_floor",
+  "fauna.founders.capgnawer.core.growth_reserve_floor",
+  "fauna.founders.loftstrider.core.growth_reserve_floor",
+  "fauna.founders.ripple-snail.core.growth_reserve_floor",
+  "fauna.founders.bellwing.core.growth_reserve_floor",
+  "fauna.founders.seedporter.core.growth_reserve_floor",
+  "fauna.founders.chorister.core.growth_reserve_floor",
+  "fauna.founders.colony.core.growth_reserve_floor",
+  "fauna.founders.colonist.core.growth_reserve_floor",
+  "fauna.founders.frondgrazer.gut.mass_exponent",
+  "fauna.founders.lanternjaw.gut.mass_exponent",
+  "fauna.founders.loftstrider.gut.mass_exponent",
+  "fauna.founders.bellwing.gut.mass_exponent",
+  "fauna.founders.seedporter.gut.mass_exponent",
+  "fauna.founders.chorister.gut.mass_exponent",
+  "fauna.founders.colony.gut.mass_exponent",
+  "fauna.founders.colonist.gut.mass_exponent"
+]
+expect_metric = ["body_frondgrazer", "body_lanternjaw", "body_littershredder", "fauna_births"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/juv-growth"
+commit = "0b986afd2859a0687cace6f831b90bb549075a9a"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/juv-growth"
+commit = "328b031b6d1df86241e048872900b955cd4ca50d"
+
+# Read-only analysis hook: refreshes locked reports before labd publishes DONE.
+[[stop]]
+hook = "/home/wrysk/wryskware/cubarium/.claude/worktrees/juv-growth/scripts/studies/juv-growth-read.py"
+every_min = 0.000001

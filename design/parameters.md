@@ -18,11 +18,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.noise_seed` | 0 | - | [0, inf) |  | - | structural | seed for the landform's final wobble alone (0: from `seed`) |
 | `world.water_substeps` | 4 | substeps per tick | [1, inf) |  | N | numerics | free-water solver substeps per tick |
 | `world.free_transfer_cap` | 0.0 | fraction of a cell per substep | [0, inf) |  | N | numerics | cap on one cell's free-water change per substep (0: none) |
-| `world.free_flow_deadband` | 0.000001 | cells of head | [0, inf) |  | N | numerics | the head difference a horizontal free-water offer must exceed (0: any); level water is an exact fixed point above zero |
+| `world.free_flow_deadband` | 0.0001 | cells of head | [0, inf) |  | N | numerics | head difference required for a horizontal free-water offer or virtual-pipe head drive (0: any); 12.5 micrometres at 0.125 m cells with the default; level water is an exact fixed point above zero |
 | `world.film_retention_rock_m` | 0.002 | m | [0, inf) |  | B | measured | free water a cell on rock or bedrock keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.film_retention_soil_m` | 0.004 | m | [0, inf) |  | B | measured | free water a cell on soil keeps against horizontal flow; only the excess spreads (0: none) |
 | `world.film_hold_m` | 0.0005 | m | [0, inf) |  | C | placeholder | free water over open sky standing above its retention by no more than this does not conduct (surface tension pins the film), so a drained slope comes to rest (0: none) |
-| `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water: how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
+| `world.water_sleep.eps` | 0.000001 | cells of water | [0, inf) |  | N | numerics | sleeping water (enabled by default): how far changes from outside the exchange and the fall (rain, seeps, drains, drinks) may move a sleeper's water before it wakes |
 | `world.water_sleep.rest_substeps` | 8 | substeps | [1, inf) |  | N | numerics | sleeping water: substeps in a row a column stays at rest before it sleeps |
 | `world.water_sleep.still_head_cells` | 0.0001 | cells of head | [0, inf) |  | N | numerics | sleeping water: a sky-open face whose surfaces differ by no more than this (and no faster than still_speed_m_per_s) is still; water across it neither keeps a column awake nor wakes a sleeper (0 with the speed 0: every flow stirs) |
 | `world.water_sleep.still_speed_m_per_s` | 0.001 | m/s | [0, inf) |  | N | numerics | sleeping water: the fastest depth-averaged flow a still face carries |
@@ -794,7 +794,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1217 rows)
+**`flora.*`** (1263 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -806,6 +806,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.bloomcrown.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.bloomcrown.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.bloomcrown.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.bloomcrown.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.bloomcrown.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.bloomcrown.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.bloomcrown.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.bloomcrown.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.bloomcrown.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.bloomcrown.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -930,6 +935,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.umbrellafrond.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.umbrellafrond.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.umbrellafrond.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.umbrellafrond.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.umbrellafrond.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.umbrellafrond.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.umbrellafrond.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.umbrellafrond.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.umbrellafrond.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.umbrellafrond.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1054,6 +1064,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.springturf.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.springturf.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.springturf.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.springturf.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.springturf.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.springturf.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.springturf.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.springturf.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.springturf.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.springturf.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1178,6 +1193,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.stonecushion.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.stonecushion.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.stonecushion.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.stonecushion.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.stonecushion.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.stonecushion.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.stonecushion.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.stonecushion.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.stonecushion.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1302,6 +1322,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.velvetpad.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.velvetpad.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.velvetpad.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.velvetpad.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.velvetpad.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.velvetpad.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.velvetpad.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.velvetpad.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.velvetpad.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.velvetpad.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1424,17 +1449,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.mycelium_graze_fraction` | 0.5 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
 | `flora.glowcap.sun_shade_max` | 0.2 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
 | `flora.glowcap.sun_cap_loss_per_s` | 0.0006 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.glowcap.sun_mycelium_loss_per_s` | 0.01 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
+| `flora.glowcap.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.glowcap.sun_dark_shelter` | 1.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.glowcap.sun_cap_wet_shelter` | 1.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.glowcap.cap_flush_dry` | 0.3 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.glowcap.cap_flush_wet` | 0.7 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.glowcap.wood_max_per_substrate` | 0.005 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.glowcap.wood_max_ceiling` | 1.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.glowcap.substrate_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.glowcap.establish_substrate_min` | 0.02 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.glowcap.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
-| `flora.glowcap.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
+| `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.glowcap.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.glowcap.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.glowcap.senescence` | 0.0000375 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.glowcap.foliage_rate` | 0.00015 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.glowcap.senescence` | 0.00014 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.glowcap.foliage_rate` | 0.00025 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.glowcap.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.glowcap.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.glowcap.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
@@ -1450,7 +1480,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
 | `flora.glowcap.n_tissue` | 0.04 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.glowcap.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
-| `flora.glowcap.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
+| `flora.glowcap.reflush_below` | 1.0 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.glowcap.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
 | `flora.glowcap.assimilation` | 0.0 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.glowcap.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
@@ -1550,6 +1580,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.vaulttree.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.vaulttree.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.vaulttree.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.vaulttree.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.vaulttree.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.vaulttree.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.vaulttree.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.vaulttree.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.vaulttree.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.vaulttree.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1674,6 +1709,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.lanternberry.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.lanternberry.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.lanternberry.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.lanternberry.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.lanternberry.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.lanternberry.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.lanternberry.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.lanternberry.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.lanternberry.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.lanternberry.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1798,6 +1838,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
 | `flora.siphonreed.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
 | `flora.siphonreed.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
+| `flora.siphonreed.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
+| `flora.siphonreed.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
+| `flora.siphonreed.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
+| `flora.siphonreed.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
+| `flora.siphonreed.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.siphonreed.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
 | `flora.siphonreed.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.siphonreed.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
@@ -1992,8 +2037,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.founder_log_organic` | 0.4 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
 | `flora.founder_patch_spacing_m` | 1.5 | m | [0, inf) | 0.5–4 | - | placeholder | founding: least distance between two patch centres |
 | `flora.voxel_m` | 0.25 | m | (0, inf) |  | - | derived | the world's cell size, recorded (set from world.voxel_m) |
-| `flora.film_max_depth_m` | 0.6 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
-| `flora.film_extinction_per_m` | 0.8 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
+| `flora.film_max_depth_m` | 3.5 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
+| `flora.film_extinction_per_m` | 2.0 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
+| `flora.film_light_half` | 0.15 | fraction of full light | [0, 0.5] | 0.05–0.5 | - | placeholder | glassfilm: light share at which film grows at half its full-light rate (0.5 = linear) |
 | `flora.film_growth_per_s` | 0.0015 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
 | `flora.film_capacity_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
 | `flora.film_graze_refuge` | 0.1 | fraction of capacity | [0, 1] | 0–0.5 | - | placeholder | glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from) |
@@ -2016,7 +2062,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6083 rows)
+**`fauna.*`** (6106 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2025,6 +2071,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.frondgrazer.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.frondgrazer.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.frondgrazer.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.frondgrazer.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.frondgrazer.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.frondgrazer.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -2065,6 +2112,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.littershredder.core.body_max` | 0.75 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.littershredder.core.growth_max_per_s` | 0.000204 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.littershredder.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.littershredder.core.body_min` | 0.1875 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.littershredder.core.birth_body` | 0.75 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.littershredder.core.birth_cost` | 0.375 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -2107,7 +2155,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.littershredder.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.littershredder.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.littershredder.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.littershredder.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.littershredder.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.littershredder.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.littershredder.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -2122,7 +2170,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.littershredder.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.littershredder.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.littershredder.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.littershredder.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.littershredder.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.littershredder.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.littershredder.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -2203,7 +2251,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.littershredder.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.littershredder.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.littershredder.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.littershredder.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.littershredder.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.littershredder.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.littershredder.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -2522,6 +2570,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.littershredder.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.littershredder.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.littershredder.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.littershredder.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.littershredder.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.littershredder.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -2583,6 +2632,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.frondgrazer.core.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.frondgrazer.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.frondgrazer.core.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.frondgrazer.core.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.frondgrazer.core.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -2625,7 +2675,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.frondgrazer.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.frondgrazer.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.frondgrazer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.frondgrazer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.frondgrazer.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.frondgrazer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.frondgrazer.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -2640,7 +2690,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.frondgrazer.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.frondgrazer.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.frondgrazer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.frondgrazer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.frondgrazer.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.frondgrazer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.000008333333333333334 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -2721,7 +2771,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.frondgrazer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.frondgrazer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.frondgrazer.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.frondgrazer.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.frondgrazer.armour` | 0.25 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.frondgrazer.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.frondgrazer.burr_coat` | 0.6 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -3040,6 +3090,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.frondgrazer.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.frondgrazer.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.frondgrazer.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.frondgrazer.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.frondgrazer.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.frondgrazer.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -3101,6 +3152,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.lanternjaw.core.body_max` | 2.1 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.0006000000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.lanternjaw.core.body_min` | 0.105 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.lanternjaw.core.birth_body` | 0.735 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.lanternjaw.core.birth_cost` | 0.3 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -3143,7 +3195,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.lanternjaw.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.lanternjaw.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.lanternjaw.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.lanternjaw.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.lanternjaw.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.lanternjaw.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.lanternjaw.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -3158,7 +3210,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.lanternjaw.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.lanternjaw.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.lanternjaw.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.lanternjaw.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.lanternjaw.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.lanternjaw.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.lanternjaw.motor_respiration_per_s` | 0.000009722222222222223 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -3239,7 +3291,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.lanternjaw.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.lanternjaw.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.lanternjaw.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.lanternjaw.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.lanternjaw.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.lanternjaw.adult_size_window_factor` | 12.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.lanternjaw.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -3558,6 +3610,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.lanternjaw.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.lanternjaw.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.lanternjaw.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.lanternjaw.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.lanternjaw.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.lanternjaw.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -3619,6 +3672,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.capgnawer.core.body_max` | 1.2768 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.capgnawer.core.growth_max_per_s` | 0.00034728959999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.capgnawer.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.capgnawer.core.body_min` | 0.3192 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.capgnawer.core.birth_body` | 1.2768 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.capgnawer.core.birth_cost` | 0.6384 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -3661,7 +3715,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.capgnawer.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.capgnawer.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.capgnawer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.capgnawer.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.capgnawer.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.capgnawer.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.capgnawer.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -3676,7 +3730,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.capgnawer.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.capgnawer.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.capgnawer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.capgnawer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.capgnawer.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.capgnawer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.capgnawer.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -3757,7 +3811,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.capgnawer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.capgnawer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.capgnawer.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.capgnawer.gut.mass_exponent` | 0.5 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.capgnawer.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.capgnawer.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.capgnawer.burr_coat` | 0.8 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -4076,6 +4130,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.capgnawer.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.capgnawer.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.capgnawer.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.capgnawer.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.capgnawer.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.capgnawer.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -4137,6 +4192,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.loftstrider.core.body_max` | 1584.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.loftstrider.core.growth_max_per_s` | 0.30096 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.loftstrider.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.loftstrider.core.body_min` | 158.4 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.loftstrider.core.birth_body` | 950.4000000000001 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.loftstrider.core.birth_cost` | 316.8 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -4179,7 +4235,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.loftstrider.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.loftstrider.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.loftstrider.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.loftstrider.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.loftstrider.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.loftstrider.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.loftstrider.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -4194,7 +4250,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.loftstrider.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.loftstrider.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.loftstrider.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.loftstrider.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.loftstrider.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.loftstrider.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.loftstrider.motor_respiration_per_s` | 0.000005555555555555556 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -4275,7 +4331,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.loftstrider.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.loftstrider.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.loftstrider.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.loftstrider.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.loftstrider.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.loftstrider.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.loftstrider.burr_coat` | 0.4 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -4594,6 +4650,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.loftstrider.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.loftstrider.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.loftstrider.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.loftstrider.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.loftstrider.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.loftstrider.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -4655,6 +4712,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.ripple-snail.core.body_max` | 0.2911104 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.0000791820288 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.ripple-snail.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.ripple-snail.core.body_min` | 0.0727776 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.ripple-snail.core.birth_body` | 0.2911104 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.ripple-snail.core.birth_cost` | 0.1455552 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -4697,7 +4755,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.ripple-snail.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.ripple-snail.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.ripple-snail.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.ripple-snail.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.ripple-snail.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.ripple-snail.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.ripple-snail.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -4712,7 +4770,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.ripple-snail.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.ripple-snail.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.ripple-snail.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.ripple-snail.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.ripple-snail.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.ripple-snail.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.ripple-snail.motor_respiration_per_s` | 0.000002777777777777778 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -4793,7 +4851,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.ripple-snail.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.ripple-snail.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.ripple-snail.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.ripple-snail.gut.mass_exponent` | 0.5 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.ripple-snail.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.ripple-snail.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.ripple-snail.burr_coat` | 0.1 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -5112,6 +5170,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.ripple-snail.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.ripple-snail.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.ripple-snail.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.ripple-snail.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.ripple-snail.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.ripple-snail.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -5173,6 +5232,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.bellwing.core.body_max` | 0.06 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.bellwing.core.growth_max_per_s` | 0.00001632 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.bellwing.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.bellwing.core.body_min` | 0.006 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.bellwing.core.birth_body` | 0.03 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.bellwing.core.birth_cost` | 0.03 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -5215,14 +5275,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.bellwing.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.bellwing.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.bellwing.larva.vaulttree_share` | 0.5 | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.bellwing.larva.vaulttree_share` | 1.0 | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.bellwing.larva.period_s` | 14400.0 | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.bellwing.larva.death_per_s` | 0.000083 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.bellwing.larva.crowd_death_per_s` | 0.00011111111111111112 | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
 | `fauna.founders.bellwing.larva.crowd_per_m2` | 0.0 | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h) |
 | `fauna.founders.bellwing.larva.emerge_body_fraction` | 1.0 | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.bellwing.larva.emerge_reserve_fraction` | 0.16666666666666666 | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
-| `fauna.founders.bellwing.larva.foliage_yield` | 0.4 | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
+| `fauna.founders.bellwing.larva.foliage_yield` | 0.15 | fraction | [0, 1] |  | - | placeholder | LARVA: tissue built per unit of leaf at most (caterpillar ECI 0.1-0.2); the leaf's mineral may bind lower |
 | `fauna.founders.bellwing.larva.cohorts_max` | 3 | cohorts | [0, inf) |  | - | placeholder | LARVA: cohorts a host holds; a new clutch merges the two oldest |
 | `fauna.founders.bellwing.larva.visible_count` | 1.0 | larvae | [0, inf) |  | - | placeholder | LARVA: a host is food in sight with at least this many hatched larvae |
 | `fauna.founders.bellwing.larva.step_s` | 10.0 | s | (0, inf) |  | - | placeholder | LARVA: the field's clock (deaths, growth, emergence run this often) |
@@ -5230,7 +5290,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva.founding_emerge_per_h` | 15.0 | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.bellwing.larva.founding_hosts` | 12 | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.bellwing.larva.starve_s` | 1800.0 | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.bellwing.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.bellwing.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.bellwing.motor_respiration_per_s` | 0.000020833333333333333 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -5311,7 +5371,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.bellwing.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.bellwing.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.bellwing.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.bellwing.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.bellwing.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.bellwing.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.bellwing.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -5630,6 +5690,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.bellwing.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.bellwing.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.bellwing.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.bellwing.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.bellwing.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.bellwing.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -5691,6 +5752,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.seedporter.core.body_max` | 0.7111111111111111 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.seedporter.core.growth_max_per_s` | 0.00013511111111111113 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.seedporter.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.seedporter.core.body_min` | 0.07111111111111111 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.seedporter.core.birth_body` | 0.4266666666666667 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.seedporter.core.birth_cost` | 0.14222222222222222 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -5733,7 +5795,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.seedporter.larva_bite_half_stock` | 0.01 | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.seedporter.larva_sight_m` | 2.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.seedporter.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.seedporter.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.seedporter.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.seedporter.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.seedporter.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -5748,7 +5810,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.seedporter.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.seedporter.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.seedporter.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.seedporter.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.seedporter.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.seedporter.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.seedporter.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -5829,7 +5891,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.seedporter.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.seedporter.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.seedporter.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.seedporter.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.seedporter.armour` | 0.25 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.seedporter.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.seedporter.burr_coat` | 0.5 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -6148,6 +6210,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.seedporter.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.seedporter.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.seedporter.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.seedporter.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.seedporter.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.seedporter.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -6209,6 +6272,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.chorister.core.body_max` | 411.59999999999997 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.chorister.core.growth_max_per_s` | 0.029399999999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.chorister.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.chorister.core.body_min` | 39.983999999999995 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.chorister.core.birth_body` | 246.95999999999995 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.chorister.core.birth_cost` | 79.96799999999999 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -6251,7 +6315,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.chorister.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.chorister.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.chorister.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.chorister.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.chorister.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.chorister.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.chorister.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -6266,7 +6330,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.chorister.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.chorister.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.chorister.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.chorister.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.chorister.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.chorister.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.chorister.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -6347,7 +6411,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.chorister.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.chorister.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.chorister.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.chorister.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.chorister.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.chorister.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.chorister.burr_coat` | 0.5 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -6666,6 +6730,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.retreat_m` | 8.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.chorister.pack.tactics.lie_up_wound` | 0.25 | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.chorister.pack.tactics.hunt_again_wound` | 0.1 | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.chorister.pack.tactics.desperate_s` | 3600.0 | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.chorister.pack.tactics.dc_margin_m` | 0.5 | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.chorister.pack.tactics.da_factor` | 1.5 | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.chorister.pack.tactics.dc_lame_factor` | 0.7 | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -6727,6 +6792,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.colony.core.body_max` | 0.039 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.colony.core.growth_max_per_s` | 0.0000034 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colony.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.colony.core.body_min` | 0.00065 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.colony.core.birth_body` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.colony.core.birth_cost` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -6769,7 +6835,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.colony.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.colony.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.colony.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.colony.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.colony.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.colony.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.colony.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -6784,7 +6850,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.colony.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.colony.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.colony.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.colony.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.colony.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.colony.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.colony.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -6865,7 +6931,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.colony.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.colony.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.colony.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.colony.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.colony.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.colony.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.colony.burr_coat` | 0.0 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -7184,6 +7250,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.colony.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.colony.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.colony.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.colony.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.colony.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.colony.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |
@@ -7245,6 +7312,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.colonist.core.body_max` | 292.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.colonist.core.growth_max_per_s` | 0.055575 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colonist.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.colonist.core.body_min` | 29.25 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.colonist.core.birth_body` | 175.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.colonist.core.birth_cost` | 58.5 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -7287,7 +7355,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
 | `fauna.founders.colonist.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.colonist.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
-| `fauna.founders.colonist.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split: 0.5) |
+| `fauna.founders.colonist.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.colonist.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
 | `fauna.founders.colonist.larva.death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
 | `fauna.founders.colonist.larva.crowd_death_per_s` | (absent) | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
@@ -7302,7 +7370,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.larva.founding_emerge_per_h` | (absent) | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.colonist.larva.founding_hosts` | (absent) | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
 | `fauna.founders.colonist.larva.starve_s` | (absent) | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
-| `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count |
+| `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.colonist.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.colonist.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
 | `fauna.founders.colonist.motor_respiration_per_s` | 0.000009305555555555555 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
@@ -7383,7 +7451,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.colonist.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.colonist.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.colonist.gut.mass_exponent` | 1.0 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.colonist.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.colonist.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.colonist.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.colonist.burr_coat` | 0.5 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -7702,6 +7770,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.retreat_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home |
 | `fauna.founders.colonist.pack.tactics.lie_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off) |
 | `fauna.founders.colonist.pack.tactics.hunt_again_wound` | (absent) | wound | [0, 1] |  | - | placeholder | HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis) |
+| `fauna.founders.colonist.pack.tactics.desperate_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never) |
 | `fauna.founders.colonist.pack.tactics.dc_margin_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc is a kicker's reach as judged plus this |
 | `fauna.founders.colonist.pack.tactics.da_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5) |
 | `fauna.founders.colonist.pack.tactics.dc_lame_factor` | (absent) | x dc | [0, inf) |  | - | placeholder | VH-TACTICS: encircle: dc x this for a lame target |

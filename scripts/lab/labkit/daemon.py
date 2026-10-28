@@ -30,7 +30,7 @@ import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    instance_groups, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
@@ -271,6 +271,41 @@ class Daemon:
     PROBE_CPU_S = 3    # remote probe's busy-CPU sample
     PROC_STAT = "/proc/stat"
     LAB_CGROUPS = "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/lab-*.service/cpu.stat"
+    # Transient scopes (`systemd-run --scope`, named run-*.scope) leave the unit that started them.
+    SCOPES = ("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/run-*.scope",
+              "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/*/*/run-*.scope")
+    PROC = "/proc"
+
+    def task_scopes(self):
+        """Transient scopes a labd task started: a `systemd-run --scope` inside a task (a memory cap,
+        an IO slice) moves its command out of the `lab-*` unit's cgroup, and its CPU read as outside
+        load; two timing jobs waited 8 h behind one task's own sims (2026-10-27, caldera cap.sh). A
+        scope is the task's when its first process's parent runs in a `lab-*.service` cgroup. The
+        verdict is kept per scope, so the scope stays the task's after that parent exits."""
+        seen = getattr(self, "_task_scope", None)
+        if seen is None:
+            seen = self._task_scope = {}
+        found = set()
+        uid = os.getuid()
+        for scope in (d for pattern in self.SCOPES for d in glob.glob(pattern.format(uid=uid))):
+            found.add(scope)
+            if scope in seen:
+                continue
+            try:
+                with open(os.path.join(scope, "cgroup.procs")) as f:
+                    pid = f.readline().strip()
+                if not pid:
+                    continue
+                with open(os.path.join(self.PROC, pid, "stat")) as f:
+                    ppid = f.read().rsplit(")", 1)[1].split()[1]
+                with open(os.path.join(self.PROC, ppid, "cgroup")) as f:
+                    cgroup = f.read()
+            except (OSError, IndexError):
+                continue
+            seen[scope] = bool(re.search(r"/lab-[^/\s]*\.service(/|$)", cgroup, re.M))
+        for gone in set(seen) - found:
+            del seen[gone]
+        return sorted(s for s in found if seen.get(s))
 
     def local_load(self):
         for host in self.inv.hosts.values():
@@ -294,8 +329,9 @@ class Daemon:
 
     def external_cpu(self):
         """Cores busy outside labd's task units, smoothed: total busy CPU (/proc/stat) minus the CPU
-        the `lab-*` units used (their cgroups' cpu.stat). Loadavg counts runnable threads, so idle-class
-        sims queueing for CPU read as outside load and starved every build (2026-10-10)."""
+        the `lab-*` units and the scopes their tasks started (`task_scopes`) used (their cgroups'
+        cpu.stat). Loadavg counts runnable threads, so idle-class sims queueing for CPU read as
+        outside load and starved every build (2026-10-10)."""
         try:
             with open(self.PROC_STAT) as f:
                 fields = [int(x) for x in f.readline().split()[1:]]
@@ -308,6 +344,15 @@ class Daemon:
                             units[path] = int(line.split()[1])
         except (OSError, ValueError, IndexError):
             return None
+        for scope in self.task_scopes():
+            path = os.path.join(scope, "cpu.stat")
+            try:  # a scope can end between the listing and the read
+                with open(path) as f:
+                    for line in f:
+                        if line.startswith("usage_usec"):
+                            units[path] = int(line.split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
         now = time.monotonic()
         prev = getattr(self, "_cpu_sample", None)
         self._cpu_sample = (now, busy, units)
@@ -392,6 +437,8 @@ class Daemon:
                 command = json.loads(file.read_text())
                 if command["op"] == "cancel":
                     self.cancel(command["job"])
+                elif command["op"] == "revive":
+                    self.revive(command["job"])
                 elif command["op"] == "grant":
                     budget.grant(self.store, float(command["usd"]), command.get("note"),
                                  float(command.get("at") or self.clock()))
@@ -534,6 +581,31 @@ class Daemon:
         if row["state"] in TERMINAL:
             return
         self.abort(job_id, "cancelled", final="cancelled")
+
+    def revive(self, job_id):
+        """Run an aborted job again from where its runs stopped (2026-10-27: a spot loss marked
+        12 runs lost and aborted their jobs while their checkpoints sat in S3). Its lost and
+        skipped tasks requeue, a lost one on its resume path, so it starts from its newest
+        checkpoint at home or in S3 as a spot-loss requeue does; finished tasks stay finished."""
+        row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
+        if not row:
+            raise ValueError(f"no job {job_id}")
+        if row["state"] != "aborted":
+            raise ValueError(f"{job_id} is {row['state']}; only an aborted job revives")
+        rows = self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('lost', 'skipped')", job_id)
+        if not rows:
+            raise ValueError(f"{job_id} has no lost or skipped task to run again")
+        for task_row in rows:
+            task = Task.from_dict(json.loads(task_row["spec"]))
+            if task_row["state"] == "lost" and task.resume_argv:
+                task.argv = task.resume_argv
+            self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
+                              spec=json.dumps(task.to_dict()), reason="requeued: revived", attempts=0,
+                              finished=None, rc=None)
+            self.events.emit("requeued", job=job_id, task=task_row["name"], host=task_row["host"], reason="revived")
+        (Path(row["out"]) / "DONE").unlink(missing_ok=True)
+        self.store.update("jobs", dict(id=job_id), state="running", reason=None, finished=None, summary=None)
+        self.events.emit("revived", job=job_id, tasks=len(rows))
 
     def abort(self, job_id, reason, final="aborted"):
         self.store.update("jobs", dict(id=job_id), state="aborting", reason=reason,
@@ -853,7 +925,9 @@ class Daemon:
                          mem_gb=task.mem_gb, mem_peak_gb=rc.get("mem_peak_gb"))
         self.after_task(job.id, row["name"])
 
-    def task_lost(self, row, reason, *, replacement=None):
+    def task_lost(self, row, reason, *, replacement=None, blameless=False):
+        """A running task lost its host. `blameless` (a spot loss): the host went away, not the
+        task, so it requeues whatever its retries, and the attempt it lost is not counted."""
         moving, fetched = replacement is not None, True
         task = Task.from_dict(json.loads(row["spec"]))
         host = self.host(row["host"])
@@ -873,10 +947,10 @@ class Daemon:
                 fetched = False
         if moving and fetched:
             task = replacement
-        if moving or row["attempts"] <= task.retries:
+        if moving or blameless or row["attempts"] <= task.retries:
             if task.resume_argv:
                 task.argv = task.resume_argv
-            changes = dict(attempts=max(0, row["attempts"] - 1), finished=None) if moving else {}
+            changes = dict(attempts=max(0, row["attempts"] - 1), finished=None) if moving or blameless else {}
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {reason}", **changes)
             self.events.emit("requeued", job=row["job"], task=row["name"], host=row["host"], reason=reason)
@@ -1373,6 +1447,7 @@ class Daemon:
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
         states = {}
         reservations = {}
+        ends = {}  # host -> running_ends, read once per pass for the backfill rule
         exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
         now = self.clock()
         idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
@@ -1469,14 +1544,30 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
                 # A quick task never waits behind a reservation (its own pool is above usable).
-                # Other backfill, including equal priority, must finish by every reserved start;
-                # a small GPU task may pass CPU-only reservations it cannot delay (the GPU lane).
+                # Other backfill, including equal priority, may start on a reserved host only where
+                # it cannot delay any reserved start (EASY backfill): it ends by that start, or the
+                # reserved task still fits then with this one still running. It may take another L3
+                # group for that. A small GPU task may pass CPU-only reservations (the GPU lane).
                 if host.name in reservations and (idle_reason or not task.quick):
                     # An idle-overcommit task may run to its capped timeout, so it must end by then.
                     span_h = task.est_h * (idle_factor if idle_reason else 1.0) if task.est_h else task.est_h
-                    blockers = [other for _, deadline, other in reservations[host.name]
-                                if deadline is None or span_h is None
-                                or span_h <= 0 or now + span_h * 3600 > deadline]
+                    late = [(deadline, other) for _, deadline, other in reservations[host.name]
+                            if deadline is None or span_h is None
+                            or span_h <= 0 or now + span_h * 3600 > deadline]
+                    blockers = [other for _, other in late]
+                    if late and not idle_reason:
+                        # Idle-overcommit tasks borrow unmeasured CPU, so they keep the first rule only.
+                        if host.name not in ends:
+                            ends[host.name] = self.running_ends(host, now)
+                        memory = live_mem if host.kind == "local" else None
+                        for choice in placements(task, host, view, group):
+                            left = [other for deadline, other in late if not self.still_fits_at(
+                                other, deadline, task, choice, host, usage[host.name], ends[host.name], memory)]
+                            if not left:
+                                group, blockers = choice, []
+                                break
+                            if choice == group:
+                                blockers = left
                     if blockers and (idle_reason or not gpu_lane_ok(
                             task, host, group, usage[host.name], blockers,
                             int(self.inv.get("gpu_lane_max_threads", 8)))):
@@ -1580,10 +1671,13 @@ class Daemon:
                     commits.add(slot)
         return cap, commits
 
-    def reservation_start(self, task, host, live_mem, now):
-        """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
+    def running_ends(self, host, now):
+        """([(task, stored group, estimated end or None)] for labd's running tasks on `host`, the Usage
+        of its paused ones). Overdue estimates slide to now + overdue_grace_min; a frozen task's end
+        is unknown (None), as is an unestimated one's. Paused tasks hold memory and GPU slots but no
+        threads, with no known end."""
         running = []
-        paused = Usage()   # paused tasks hold memory and GPU slots but no threads, with no known end
+        paused = Usage()
         for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live FROM tasks "
                                 "WHERE state='running' AND host=?", host.name):
             other = self.running_task(row)
@@ -1597,6 +1691,32 @@ class Daemon:
             if end is not None and end <= now:
                 end = now + float(self.inv.get("overdue_grace_min", 30)) * 60
             running.append((other, row["grp"], end))
+        return running, paused
+
+    @staticmethod
+    def still_fits_at(reserved, start, task, group, host, usage, ends, live_mem):
+        """Would `reserved` still fit `host` at its reserved `start` with `task` running at `group`
+        then? Everything charged now stays charged except the running tasks estimated to end by
+        `start` (the same estimates that set it); a local host's live memory gains theirs back and
+        loses the backfill's. An unknown start is never safe."""
+        if start is None:
+            return False
+        running, _ = ends
+        then = usage.copy()
+        memory = live_mem
+        for other, other_group, end in running:
+            if end is not None and end <= start:
+                then.remove(other, other_group)
+                if memory is not None:
+                    memory += other.mem_gb
+        then.add(task, group)
+        if memory is not None:
+            memory -= task.mem_gb
+        return fits(reserved, host, then, memory) is not None
+
+    def reservation_start(self, task, host, live_mem, now):
+        """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
+        running, paused = self.running_ends(host, now)
         for end in sorted({end for _, _, end in running if end is not None}):
             remaining = paused.copy()
             freed_mem = 0

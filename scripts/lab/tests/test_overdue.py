@@ -38,7 +38,9 @@ class OverdueTests(unittest.TestCase):
 
     def test_overdue_backfill_window_and_reserved_task_starts_first_when_room_frees(self):
         reserved = self.overdue_pair()
-        self.task("later", "long", submitted=3, threads=4, est_h=2)
+        # Seven threads in one group would leave neither group room for an 8-thread instance at the
+        # reserved start, so the long task may start only if it ends by then (the window).
+        self.task("later", "long", submitted=3, threads=7, l3=True, est_h=2)
         self.task("later", "short", threads=4, est_h=.4)
         self.assertEqual(self.deadline(reserved), self.now + self.grace_min * 60)
 
@@ -51,10 +53,12 @@ class OverdueTests(unittest.TestCase):
         self.task("new", "long", submitted=4, threads=4, est_h=2)
         self.launched.clear()
         self.d.schedule()
-        self.assertEqual(self.launched[0], ("first", "reserved", "desktop"))
-        # Both long tasks fit once the reservation has started, so their ordering is observable.
-        self.assertEqual(self.launched[1:], [("later", "long", "desktop"),
-                                             ("new", "long", "desktop")])
+        # The reserved task starts first. Beside its instances (8 + 8) and short's 4 floating no
+        # group has 7 more, so later/long now reserves; with the reserved task unestimated that
+        # start is unknown, and the newcomer may not backfill past an unknown start.
+        self.assertEqual(self.launched, [("first", "reserved", "desktop")])
+        self.assertIn("(reserved)", self.d.store.one(
+            "SELECT reason FROM tasks WHERE job='later' AND name='long'")["reason"])
 
     def test_deadline_slides_each_pass_and_estimate_at_now_is_overdue(self):
         reserved = self.overdue_pair()
@@ -73,7 +77,7 @@ class OverdueTests(unittest.TestCase):
         self.assertTrue(math.isfinite(deadline))
         self.assertGreater(deadline, self.now)
         window_h = (deadline - self.now) / 3600
-        self.task("later", "long", submitted=3, threads=4, est_h=window_h * 2)
+        self.task("later", "long", submitted=3, threads=7, l3=True, est_h=window_h * 2)
         self.task("later", "short", threads=4, est_h=window_h / 2)
         self.d.schedule()
         self.assertEqual(self.launched, [("later", "short", "desktop")])

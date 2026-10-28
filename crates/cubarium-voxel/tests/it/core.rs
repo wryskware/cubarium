@@ -38,6 +38,8 @@ fn cfg(width: u32, height: u32) -> Config {
 /// the overfull bowl, the crest) and `tests/pipes.rs` (mirror symmetry).
 fn exchange_only(mut config: Config) -> Config {
     config.pipes.enabled = false;
+    // These level and dry-sill oracles need their own sub-microcell head resolution.
+    config.free_flow_deadband = 1.0 / (1u64 << 20) as f64;
     config
 }
 

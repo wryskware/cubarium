@@ -2640,11 +2640,14 @@ pub struct SpeciesConfig {
     pub body_max: f64,
     /// **The fastest structure can grow**, organic matter per second (package G,
     /// decision 4). Intake goes to the reserve; each tick the reserve pays for
-    /// `growth_max_per_s · DT · fullness` of new structure, `fullness` being the reserve
-    /// over `reserve_cap · body` (at most 1), until `body_max`. A juvenile cannot outgrow
-    /// it however much it eats, and a hungry one grows slower rather than spending the
-    /// buffer it needs to live on.
+    /// `growth_max_per_s · DT` of new structure at a full reserve, until `body_max`.
+    /// Below full, its rate scales with the fraction above `growth_reserve_floor`.
     pub growth_max_per_s: f64,
+    /// Fraction of reserve capacity held back from structural growth (dimensionless,
+    /// 0..=1). Growth scales from zero at this floor to full speed at a full reserve;
+    /// 1 disables growth. Brood and this buffer overlap rather than adding.
+    #[serde(default = "default_growth_reserve_floor")]
+    pub growth_reserve_floor: f64,
     /// Structure below which it is dead. Also a newborn's body.
     pub body_min: f64,
     /// Structure at which it can pay for a birth.
@@ -2717,6 +2720,10 @@ pub struct SpeciesConfig {
     pub lifespan_median_s: f64,
 }
 
+pub(crate) fn default_growth_reserve_floor() -> f64 {
+    0.5
+}
+
 pub(crate) fn default_fuel_cap() -> f64 {
     0.2
 }
@@ -2754,6 +2761,7 @@ impl SpeciesConfig {
             // and 180 s gestation a newborn's first birth is ≥ 3,712 s — the brief's "no
             // sooner than ~1 h after being born".
             growth_max_per_s: 9.5e-6,
+            growth_reserve_floor: default_growth_reserve_floor(),
             body_min: 0.005,
             birth_body: 0.03,
             birth_cost: 0.01,
@@ -3552,7 +3560,8 @@ impl From<Diet> for Vec<Food> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DispersalAt {
-    /// Growth through the lineage's breeding body size.
+    /// Growth through the lineage's breeding body size. A pack young judged here stays while a
+    /// grown member's place is free (VH-STAY), so pups wait at the den for a death to open one.
     #[default]
     Adult,
     /// A pack pup reaching its configured independence age.
@@ -3566,7 +3575,8 @@ pub struct Dispersal {
     /// Switch: enable leaving an oversized group. Off for old configs and training.
     pub enabled: bool,
     /// Bodies: a transitioning young leaves when its group's established members plus
-    /// itself exceed this. Dependent young (pack pups, not-yet-adult young) never count.
+    /// itself exceed this. Dependent young (pack pups, not-yet-adult young) never count; at
+    /// `adult` a pack counts only its grown members (body at or past `birth_body`).
     /// Zero has no special meaning; while enabled it allows no arriving young to stay.
     pub group_max: u32,
     /// Transition: `adult` (breeding size) or `independent` (pack pup age).
@@ -5044,6 +5054,32 @@ impl Fauna {
         self.driven(true, |p| p.step_with(world, flora, threads));
     }
 
+    /// Prepare present walkers' terrain graphs and vine nesters' air before the schedule.
+    /// These session caches are absent after founding/loading; their first full-world
+    /// clearance tests belong to startup. Each tick still reads its own water, and
+    /// terrain edits still invalidate the graphs normally. No animal or clock advances.
+    pub fn prepare_routes(&mut self, view: &VoxelView<'_>, threads: usize) {
+        let mut seen = [false; Founder::COUNT];
+        for a in self.animals().iter().filter(|a| !anchored(a)) {
+            if let Some(f) = a.founder {
+                seen[f.index()] = true;
+            }
+        }
+        let walking: Vec<Founder> = Founder::ALL.into_iter()
+            .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
+            .collect();
+        self.set_pool_threads(threads);
+        self.warm_routes(view, &walking);
+        for f in Founder::ALL {
+            if seen[f.index()] {
+                let phys = self.config.founder(f);
+                if let Some(flight) = phys.flight.filter(|_| phys.egg_site == EggSite::Vine) {
+                    let _ = self.open_air(view, &flight);
+                }
+            }
+        }
+    }
+
     /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
     /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
     /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
@@ -5405,6 +5441,8 @@ pub struct FaunaCore {
     /// plant clock. Not saved.
     #[serde(skip)]
     pub(crate) beacons: light::Beacons,
+    #[serde(skip)]
+    pub(crate) light_bodies: light::BodyLights,
     /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
@@ -6438,7 +6476,11 @@ impl FaunaCore {
                 return graph;
             }
         }
+        #[cfg(feature = "profile")]
+        let shared_at = std::time::Instant::now();
         let mut terrain = self.walking_terrain_on_l0(view, founder, key);
+        #[cfg(feature = "profile")]
+        let shared_ms = shared_at.elapsed().as_secs_f64() * 1000.0;
         let t = std::time::Instant::now();
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
@@ -6487,6 +6529,11 @@ impl FaunaCore {
         stats.terrain_builds += 1;
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
+        #[cfg(feature = "profile")]
+        if std::env::var_os("CUBARIUM_ROUTE_BUILD_TRACE").is_some() {
+            eprintln!("route-build tick={} world_tick={} lineage_index={} nodes={} deep={} total_ms={:.3} terrain_ms={shared_ms:.3}",
+                self.tick, view.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
@@ -7098,6 +7145,7 @@ impl FaunaCore {
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
+            light_bodies: light::BodyLights::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
@@ -7992,6 +8040,24 @@ impl Fauna {
     /// controller sample, `None` before its first.
     pub fn steer_of(&self, id: u64) -> Option<Steer> {
         self.side().steer.get(&id).copied()
+    }
+
+    /// **SEED1-STUCK, a readout**: per lineage, the bodies stuck now — on the ground, its motor
+    /// has refused the forward it held for at least `min_s` (EDGE's pressed run: each
+    /// controller interval it asked forward and got under `teachers.motor_refused` of what it
+    /// attempted) and it has been still ([`Animal::still_ticks`]) as long. Read from state the
+    /// step keeps anyway; nothing on the sim path.
+    pub fn stuck_by_founder(&self, min_s: f64) -> [u32; Founder::COUNT] {
+        let mut out = [0; Founder::COUNT];
+        let min = cubarium_voxel::ticks_at_least_one(min_s.max(0.0));
+        let side = self.side();
+        for a in self.animals() {
+            let Some(f) = a.founder else { continue };
+            if a.still_ticks >= min && side.pressed.get(&a.id).is_some_and(|&t| t >= min) {
+                out[f.index()] += 1;
+            }
+        }
+        out
     }
 
     /// NUTS: body `id`'s tree-check memory, if it has one ([`treecheck::TreeChecks`]).
@@ -8902,3 +8968,6 @@ cubarium_voxel::heap_struct!(Ledge {});
 
 #[cfg(test)]
 mod wrap_port_tests;
+
+#[cfg(test)]
+mod reflex_test_support;

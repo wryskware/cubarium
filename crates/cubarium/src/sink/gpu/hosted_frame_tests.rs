@@ -4,8 +4,9 @@
 //! terrain, and the core pipelines' claim given up at shutdown (`warm::release_core`).
 //! Oracles: the synchronous path (`free_frame`, the app's fallback) drawing the same view;
 //! a fresh sink drawing the edited world from scratch; the terrain's column tops read off the
-//! world by hand; the store's own states. GPU tests skip without a device; pictures are at
-//! most 96 x 64. Waits poll a condition against a deadline (the hosted presenter runs on its
+//! world by hand; the store's own states. GPU tests need a device; most skip without one.
+//! Viewer-control pictures are 256 x 128, the rest at most 96 x 64. Waits poll a condition
+//! against a deadline (the hosted presenter runs on its
 //! own thread), never a guessed sleep.
 #![forbid(unsafe_code)]
 
@@ -534,3 +535,253 @@ fn hovering_while_the_free_camera_turns_waits_on_no_gpu_work() {
 // ASTRA-RENDER-TESTS-1: D4 picks paired with their frames (independent pass).
 #[path = "hosted_pick_tests.rs"]
 mod pick_tests;
+
+// These go through the viewer's public Hosted API, rather than setting the sink
+// directly: forwarding the controls is the mechanism under test.
+mod figure_controls_indep {
+    use super::super::{Hosted, HostedFrame, HostedOptions, StillLighting};
+    use crate::voxel::effects::ParticleLevel;
+    use crate::voxel::figure::{FigureMotion, Movement};
+    use cubarium_session::Prepared;
+    use cubarium_voxel::{Command, Config, Material, Topology, World};
+    use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+    use std::sync::Arc;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    const FIRST: FigureMotion = FigureMotion {
+        movement: Movement::Stepped,
+        subpixel: false,
+    };
+
+    fn fixture(name: &str, core_only: bool, topology: Topology) -> (Hosted, u64) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = root.join("target").join(format!(
+            "figure-controls-{}-{name}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &config,
+            r#"tilt_degrees = 30.0
+px_per_voxel = 4
+lighting = "lit"
+textures = false
+vine_tiles = false
+
+[light]
+sky_fade_s = 0.0
+volumetric = false
+ao = 0.0
+ambient_floor = 1.0
+ambient_tint = 0.0
+sun = [0.0, 0.0, -1.0]
+
+[figures]
+animals = "models"
+movement = "smooth"
+subpixel = true
+supersample = 1
+plants = "stamped"
+rig = "off"
+"#,
+        )
+        .unwrap();
+        let opened = Hosted::new(HostedOptions {
+            config: config.clone(),
+            root,
+            screen: (256, 128),
+            fps: 120.0,
+            highlight_mix: 1.0,
+        });
+        std::fs::remove_file(config).unwrap();
+        let host = opened.expect("headless hosted renderer");
+        host.set_still_lighting(StillLighting::Fast);
+        host.set_core_only(core_only);
+        host.set_fine_enabled(false);
+        host.set_particle_level(ParticleLevel::Off);
+        assert_eq!(
+            host.figure_motion().1,
+            None,
+            "nothing drawn before installing a world"
+        );
+        host.set_figure_motion(FIRST);
+        assert_eq!(
+            host.figure_motion(),
+            (Some(FIRST), None),
+            "asking is distinct from drawing"
+        );
+
+        let c = Config {
+            width: 32,
+            height: 8,
+            depth: 4,
+            topology,
+            ..Config::default()
+        };
+        let mut world = World::empty(c.clone());
+        for x in 0..i64::from(c.width) {
+            for z in 0..c.depth {
+                world.apply(Command::SetMaterial {
+                    x,
+                    y: 0,
+                    z,
+                    material: Material::Rock,
+                });
+            }
+        }
+        let flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        assert!(fauna.apply(
+            &world,
+            FaunaCommand::IntroduceFounder {
+                x: 8,
+                z: 1,
+                founder: Founder::Browser,
+                stores: StartingStores::FULL,
+                heading_rad: 0.0,
+            }
+        ));
+        let id = fauna.view().animals[0].id;
+        // Install exactly once and never step or post another snapshot. All later
+        // pictures must come from changes to the viewer's controls alone.
+        let prepared = Arc::new(Prepared {
+            world, flora, fauna, label: String::new(), exec: Default::default(),
+        });
+        host.show_still(move || Some(prepared), 0, false);
+        (host, id)
+    }
+
+    fn next_frame(host: &Hosted) -> HostedFrame {
+        // A cold driver compiles the core on the first picture. Control changes
+        // after that must still deliver promptly, without advancing the world.
+        let within = if host.stats().frames == 0 { 90 } else { 10 };
+        let deadline = Instant::now() + Duration::from_secs(within);
+        loop {
+            assert_eq!(host.error(), None, "the headless renderer failed");
+            if let Some(frame) = host.take_frame() {
+                assert!(
+                    !frame.rgba.is_empty(),
+                    "a picture was delivered, not just a settings echo"
+                );
+                return frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "a still view must deliver a frame after a control changes"
+            );
+            std::thread::park_timeout(Duration::from_millis(2));
+        }
+    }
+
+    fn motion_round_trip(name: &str, core_only: bool, topology: Topology) {
+        let (host, _) = fixture(name, core_only, topology);
+        let core = core_only || topology == Topology::Torus;
+        let first = next_frame(&host);
+        assert_eq!(first.free, core, "exercise the intended drawing path");
+        assert_eq!(
+            host.figure_motion(),
+            (Some(FIRST), Some(FIRST)),
+            "the first frame uses the viewer's motion"
+        );
+        let stats = host.stats();
+        // Change one field at a time: forwarding just movement or just subpixel
+        // cannot satisfy this contract. Expected values come from each request.
+        for motion in [
+            FigureMotion {
+                movement: Movement::Stepped,
+                subpixel: true,
+            },
+            FigureMotion {
+                movement: Movement::Smooth,
+                subpixel: true,
+            },
+            FigureMotion {
+                movement: Movement::Smooth,
+                subpixel: false,
+            },
+        ] {
+            host.set_figure_motion(motion);
+            let frame = next_frame(&host);
+            assert_eq!(
+                host.figure_motion(),
+                (Some(motion), Some(motion)),
+                "the next frame uses {motion:?}"
+            );
+            assert_eq!(
+                (frame.free, frame.generation, frame.tick),
+                (core, first.generation, first.tick)
+            );
+            host.recycle(frame);
+        }
+        assert_eq!(
+            host.stats().snapshots,
+            stats.snapshots,
+            "no world change caused the redraws"
+        );
+        assert_eq!(
+            host.stats().packs,
+            stats.packs,
+            "no restaging caused the redraws"
+        );
+    }
+
+    #[test]
+    fn core_only_motion_reaches_drawn_frames_and_redraws_a_still_view() {
+        motion_round_trip("core", true, Topology::Ring);
+    }
+
+    #[test]
+    fn torus_motion_reaches_drawn_frames_without_asking_for_the_core() {
+        motion_round_trip("torus", false, Topology::Torus);
+    }
+
+    #[test]
+    fn fixed_view_motion_still_reaches_drawn_frames() {
+        let (host, _) = fixture("fixed", false, Topology::Ring);
+        assert!(!next_frame(&host).free, "exercise the fixed view");
+        assert_eq!(host.figure_motion(), (Some(FIRST), Some(FIRST)));
+        let changed = FigureMotion { movement: Movement::Smooth, subpixel: true };
+        host.set_figure_motion(changed);
+        assert!(!next_frame(&host).free);
+        assert_eq!(host.figure_motion(), (Some(changed), Some(changed)));
+    }
+
+    #[test]
+    fn core_highlight_reaches_pixels_and_clears_on_a_still_view() {
+        let (host, id) = fixture("highlight", true, Topology::Ring);
+        let plain = next_frame(&host);
+        assert!(plain.free, "exercise the core path");
+        let stats = host.stats();
+        // A selection outside this world's single animal changes no model data.
+        // It still owes a frame: this isolates the highlight in the redraw key
+        // from a content-version change caused by brightening a real figure.
+        host.set_highlight(Some(id.checked_add(1).unwrap()));
+        let absent = next_frame(&host);
+        assert_eq!(absent.rgba, plain.rgba, "an absent animal changes no pixels");
+        host.set_highlight(Some(id));
+        let highlighted = next_frame(&host);
+        assert_eq!(highlighted.generation, plain.generation);
+        assert_eq!(highlighted.tick, plain.tick);
+        assert_eq!(
+            (highlighted.width, highlighted.height),
+            (plain.width, plain.height)
+        );
+        assert!(
+            highlighted
+                .rgba
+                .chunks_exact(4)
+                .zip(plain.rgba.chunks_exact(4))
+                .any(|(lit, unlit)| (0..3).any(|c| lit[c] > unlit[c])),
+            "highlight_mix = 1 must brighten some animal pixels"
+        );
+        host.set_highlight(None);
+        let cleared = next_frame(&host);
+        assert_eq!(
+            cleared.rgba, plain.rgba,
+            "clearing restores the same still picture"
+        );
+        assert_eq!(host.stats().snapshots, stats.snapshots);
+        assert_eq!(host.stats().packs, stats.packs);
+    }
+}

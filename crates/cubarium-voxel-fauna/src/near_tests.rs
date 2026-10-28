@@ -593,6 +593,9 @@ fn grow2_wall_and_flower_indices_follow_growth_withdrawal_removal_and_terrain_ed
         let indexed: Vec<_> = fv.cover.flowers_in_slots().map(|(i, c)| (i, c.face)).collect();
         let scan: Vec<_> = fv.cover.iter().enumerate().filter(|(_, c)| c.in_flower()).map(|(i, c)| (i, c.face)).collect();
         assert_eq!(indexed, scan);
+        let indexed: Vec<_> = fv.cover.flower_phase_in_slots().map(|(i, c)| (i, c.face)).collect();
+        let scan: Vec<_> = fv.cover.iter().enumerate().filter(|(_, c)| c.spur == SpurPhase::Flower).map(|(i, c)| (i, c.face)).collect();
+        assert_eq!(indexed, scan);
     };
     check(&world, &flora); // Warm the indices before each kind of mutation.
     let faces: Vec<_> = flora.view().cover.iter().map(|c| c.face).collect();
@@ -748,4 +751,55 @@ fn grow2_oracle_report(checks: &[cubarium_voxel::profile::oracle::Check]) {
         assert!(checked > 0, "fixture must exercise {}", check.name());
         assert_eq!(diffs, 0, "{} oracle", check.name());
     }
+}
+
+
+#[test]
+fn local_nest_heap_equals_scan_at_torus_seams_and_radius_edges() {
+    let mut world = World::empty(VoxelConfig { topology: cubarium_voxel::Topology::Torus,
+        ..voxel_config(19, H, 17) });
+    for x in 0..19 {
+        for z in 0..17 {
+            for y in 1..=2 {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let mut flora = Flora::new(FloraConfig::default());
+    for (x, z) in [(1, 16), (17, 1)] {
+        for y in 3..=6 {
+            world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Rock });
+        }
+        let first = Face::new(x as u32, 3, z, FaceDir::NegX);
+        let id = flora.seed_vine(&world, cubarium_voxel_flora::VineSeed {
+            root: Site { x: x as u32 - 1, y: 2, z }, first, reserve: 100.0, lineage: None }).unwrap();
+        for y in 4..=6 { assert!(flora.cover_face(&world, id, Face::new(x as u32, y, z, FaceDir::NegX), 1.0)); }
+    }
+    let check = |world: &World, flora: &Flora| {
+        let c = world.config();
+        let fv = flora.view();
+        for (px, pz) in [(0.125, 0.125), (4.625, 4.125)] {
+            for face in fv.cover.iter().map(|cf| cf.face) {
+                let (dx, dz) = c.wrap_m().delta((px, pz),
+                    ((f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V));
+                let edge = (dx * dx + dz * dz).sqrt();
+                for reach in [edge - 1e-12, edge, edge + 1e-12, 10.0] {
+                    for n in [1, 4, 24] {
+                        assert_eq!(crate::near::nearest_wall_faces(c, &fv, px, pz, 0.0, 10.0, reach, n),
+                            crate::near::nearest_wall_faces_scan(c, &fv, px, pz, 0.0, 10.0, reach, n));
+                    }
+                }
+            }
+        }
+    };
+    check(&world, &flora);
+    let face = Face::new(1, 6, 16, FaceDir::NegX);
+    let _ = flora.crop(face, 100.0);
+    check(&world, &flora);
+    world.apply(WorldCommand::SetMaterial { x: 1, y: 6, z: 16, material: Material::Air });
+    flora.step(&mut world);
+    check(&world, &flora);
+    let root = flora.view().cover.vines()[0].root;
+    flora.clear_vines_at(root);
+    check(&world, &flora);
 }

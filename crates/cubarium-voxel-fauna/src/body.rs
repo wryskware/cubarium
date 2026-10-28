@@ -180,6 +180,29 @@ const LIFE_LOFTSTRIDER_DAYS: f64 = 24.0;
 /// rule (its colony's people are the colony layer's), so its life is the colony's horizon.
 const LIFE_COLONIST_DAYS: f64 = 24.0;
 
+/// **The small invertebrates' young: their growth buffer** (YOUNG-GROWTH-2; Wrysk 2026-10-27,
+/// "48h snails seems too long. id prefer they grow faster if possible", lifespans kept).
+/// The capgnawer's and the ripple-snail's `growth_reserve_floor`, a quarter of the reserve
+/// cap where the shared default holds half: an eighth of the young's own body (cap 0.5 x
+/// body), 8-12 h of its upkeep, still four to six of its two-hour days without a bite. Each
+/// unit of structure carries `1 + floor x reserve_cap` of income (the buffer grows with the
+/// cap), so this alone cuts the young's time to breeding size by about a tenth and lets a
+/// hatchling's endowment (0.4 of its cap) grow from the first tick instead of first filling
+/// to half. Plausible, untuned.
+pub const SMALL_YOUNG_GROWTH_RESERVE_FLOOR: f64 = 0.25;
+/// **The small invertebrates' young: their gut's mass exponent** (YOUNG-GROWTH-2): intake at
+/// a full stomach goes as `body^0.5` for the capgnawer and the ripple-snail, where the shared
+/// default is Kleiber's 0.75, so a hatchling at 0.12 of the adult digests and bites 2.9x the
+/// adult's per unit of itself (1.7x at 0.75) and eats a third of what an adult eats. The adult
+/// at `body_max` is unchanged. Small grazers and detritivores grow up in a quarter to a half
+/// of their lives because a juvenile's intake per unit of body runs far above an adult's;
+/// 0.5 is the bottom of this knob's plausible band (`design/parameters.md`). With the floor
+/// above, the mean-field time from hatchling (0.12) to breeding size (0.4) at nine tenths of
+/// the gut ceiling falls from about 13 h to 7.4 h for the capgnawer and from 20 h to 11.4 h
+/// for the snail, against their 24 h median life
+/// (`runs/young-growth-2-2026-10-27/prediction.md`). Plausible, untuned.
+pub const SMALL_YOUNG_GUT_MASS_EXPONENT: f64 = 0.5;
+
 /// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
 const LITTER_YIELD: f64 = 0.5;
 
@@ -2168,7 +2191,7 @@ fn default_refill_gap() -> f64 {
 }
 
 fn default_mass_exponent() -> f64 {
-    1.0
+    0.75
 }
 
 impl Gut {
@@ -2182,7 +2205,7 @@ impl Gut {
             s0: APPETITE_FLOOR,
             full_tolerance: FULL_TOLERANCE,
             refill_gap: REFILL_GAP,
-            mass_exponent: 1.0,
+            mass_exponent: default_mass_exponent(),
         }
     }
 
@@ -2380,6 +2403,7 @@ impl FounderPhysiology {
                     // From body_min to birth_body (0.009375) in ≥ 2,757 s, so that with the
                     // 900 s hold a hatchling's first clutch is ≥ 3,657 s after it hatched.
                     growth_max_per_s: 3.4e-6,
+                    growth_reserve_floor: crate::default_growth_reserve_floor(),
                     body_min: 0.003125,
                     birth_body: 0.0125,
                     birth_cost: 0.00625,
@@ -2661,6 +2685,7 @@ impl FounderPhysiology {
                     // their take, and kept a free juvenile's meal in the reserve. It still
                     // builds only out of the reserve, which only food fills.
                     growth_max_per_s: LANTERNJAW_GROWTH_MAX_PER_S,
+                    growth_reserve_floor: crate::default_growth_reserve_floor(),
                     // LANTERNJAW-LIFE (many offspring, low survival): a hatchling is 0.05 of
                     // the adult's body (0.37 of its length; was 0.0034, 0.46 of its length),
                     // so its egg is cheap and a clutch large.
@@ -2815,6 +2840,7 @@ impl FounderPhysiology {
                 let mut core = shredder.core;
                 core.scale_mass(CAPGNAWER_VOLUME_RATIO);
                 core.maintenance_per_s = DAILY_CAPGNAWER / DAY_S;
+                core.growth_reserve_floor = SMALL_YOUNG_GROWTH_RESERVE_FLOOR;
                 // Its eggs go at the fungus (the capgnawer package, 2026-10-05): within
                 // half a metre of a glowcap holding caps, so the young hatch at their food.
                 core.reproduction.egg_fungus_radius_m = CAPGNAWER_EGG_FUNGUS_RADIUS_M;
@@ -2842,8 +2868,9 @@ impl FounderPhysiology {
                     // ROLES5 (role call 5A): caps are worth their yield, litter its own weak
                     // one, so litter tastes weak and the fungal scent leads it to the caps.
                     taste_by_yield: true,
-                    // Caps: k 0.02, τ 120 s; the shredder's daily need (its own row).
-                    gut: Gut::of(0.02, 120.0),
+                    // Caps: k 0.02, τ 120 s; the shredder's daily need (its own row). The young's
+                    // gut runs faster per unit of body (YOUNG-GROWTH-2).
+                    gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.02, 120.0) },
                     // Near glowcap stands: a face from which its mouth reaches a stocked cap
                     // (the diet-driven food filter).
                     founding: Founding::Bodies,
@@ -3376,6 +3403,7 @@ impl FounderPhysiology {
                 let mut core = shredder.core;
                 core.scale_mass(RIPPLE_SNAIL_VOLUME_RATIO);
                 core.maintenance_per_s = DAILY_RIPPLE_SNAIL / DAY_S;
+                core.growth_reserve_floor = SMALL_YOUNG_GROWTH_RESERVE_FLOOR;
                 // Film is fresh tissue: the browser's foliage yield. The other foods are
                 // not its diet and carry the same number so none is a silent zero.
                 let film_yield = grazer.yield_by_food[crate::Food::Foliage.index()];
@@ -3407,8 +3435,9 @@ impl FounderPhysiology {
                     founding_site: FoundingSite::AtFood,
                     founding_count: 0,
                     motor_respiration_per_s: DAILY_RIPPLE_SNAIL / DAY_S,
-                    // Film: k 0.012, τ 120 s.
-                    gut: Gut::of(0.012, 120.0),
+                    // Film: k 0.012, τ 120 s. The young's gut runs faster per unit of body
+                    // (YOUNG-GROWTH-2).
+                    gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.012, 120.0) },
                     ..shredder
                 }
             }
@@ -4213,6 +4242,12 @@ pub(crate) fn pose_clear(
         return true;
     }
     let cells = disc_box(view.config.voxel_m, cx, cz, r);
+    // With no solid above the feet through either the step band or the headroom,
+    // no column can lift the ground and nothing can hit the body. This is the same
+    // clearance test, without a nearest-support query for every disc column.
+    if !disc_hits_solid(view, cells, cx, cz, standing_y + 1, standing_y.saturating_add(headroom.max(step.up)), r) {
+        return true;
+    }
     let ground = disc_ground_layer(view, cells, cx, cz, r, standing_y, step).max(standing_y);
     !disc_hits_solid(view, cells, cx, cz, ground + 1, ground + headroom, r)
 }

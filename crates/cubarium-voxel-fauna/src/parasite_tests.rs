@@ -795,11 +795,17 @@ fn a_hosts_departure_of_any_cause_frees_every_rider() {
     ] {
         // No take: a host starved below what it bears would otherwise shed its riders as
         // outgrown (LANTERNJAW-LIFE) before it dies; this case is about the departure.
+        let mut fixture = config();
+        for p in &mut fixture.founders {
+            // Host departure is independent of juvenile growth and gut scaling.
+            p.core.growth_reserve_floor = 0.0;
+            p.gut.mass_exponent = 1.0;
+        }
         let mut s = Scene::new(
             FaunaConfig {
                 parasite_max_per_host: 2,
                 parasite_take_body_per_day: 0.0,
-                ..config()
+                ..fixture
             },
             2,
         );

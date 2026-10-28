@@ -606,6 +606,10 @@ func _map(spec: Dictionary, op: String) -> Dictionary:
 	var catalog: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://data/catalog.json"))
 	var choices: Array = catalog["sizes"].filter(func(s): return s["id"] == spec["size"])
 	var dims: Array = choices[0]["size"]
+	# A preset with its own extent (the stacked square) is generated at it.
+	for t in catalog["terrain"]:
+		if op != "blank" and t["name"] == spec.get("preset", "") and t.has("size"):
+			dims = t["size"]
 	return {"name": "", "size": spec["size"], "width": dims[0], "height": dims[1], "depth": dims[2],
 		"voxel_m": 0.125, "topology": "torus" if spec["size"] == "w512" else "ring",
 		"provenance": {"generator": "flat" if op == "blank" else spec["preset"], "seed": str(spec.get("seed", ""))}}

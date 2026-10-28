@@ -214,6 +214,17 @@ class Usage:
         """A frozen or paused task gives its threads back; its memory and GPU slot stay charged."""
         self._threads(task, group, -1)
 
+    def remove(self, task, group):
+        """Undo `add` for a task projected to have ended: its threads, memory and GPU slot are free."""
+        self._threads(task, group, -1)
+        self.mem -= task.mem_gb
+        if getattr(task, "gpu", False):
+            for index, (held, held_group) in enumerate(self.gpu_tasks):
+                if held == task and held_group == group:
+                    del self.gpu_tasks[index]
+                    self.gpu -= 1
+                    break
+
     def _threads(self, task, group, sign):
         charged = charges(task, group)
         # task.threads less any released instances' shares
@@ -433,6 +444,18 @@ def place_l3(task, host, usage, external=0):
         if len(placed) == task.instances:
             return placed
     return None
+
+
+def placements(task, host, usage, group):
+    """Where a task that `fits` at `group` could start now: that placement first, then, for a task
+    placed in one L3 group, every other group with room for all of it (host preference order). A
+    backfill may take another group so a reserved task keeps the one it needs."""
+    group = decode_group(group)
+    if not task.l3 or not isinstance(group, int) or group < 0:
+        return [group]
+    external = math.floor(host.external_threads) if host.external_load else 0
+    return [group] + [index for index in host.order()
+                      if index != group and group_room(host, usage, index, task.threads, external)]
 
 
 def refits(task, host, usage, group, external=0):

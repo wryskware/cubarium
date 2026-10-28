@@ -45,6 +45,9 @@ struct Args {
     load_save: Option<PathBuf>,
     #[arg(long, default_value = "8")]
     threads: NonZeroUsize,
+    /// Study control: append dry air after founding, preserving the original contents.
+    #[arg(long, conflicts_with_all = ["found_save", "load_save", "founding_only"])]
+    pad_height: Option<u32>,
     /// Full ticks before the measured windows; founding has its own normal pre-roll.
     #[arg(long, default_value = "5")]
     warmup: u64,
@@ -97,6 +100,29 @@ fn roster(sim: &Sim) -> Value {
         "stands": flora.stands.len(), "stands_by_species": plants,
         "clutches": fauna.clutches.len(), "ground_sites": flora.ground.len(),
     })
+}
+
+/// Water workload counts, sampled outside the timed windows.
+fn water_contents(sim: &Sim) -> Value {
+    let world = sim.world();
+    let view = world.view();
+    let plane = view.config.width as usize * view.config.depth as usize;
+    let mut wet = Vec::new();
+    if !view.wet_cells(&mut wet) {
+        wet.extend(view.free.iter().enumerate().filter_map(|(i, &w)| (w > 0.0).then_some(i)));
+    }
+    let mut columns = vec![false; plane];
+    for &i in &wet { columns[i % plane] = true; }
+    let wet_columns = columns.iter().filter(|&&v| v).count();
+    let awake_columns = columns.iter().enumerate()
+        .filter(|&(i, &v)| v && !world.water_column_asleep(i)).count();
+    let mut faces = Vec::new();
+    let masks = view.wet_over_solid(&mut faces);
+    json!({"wet_cells": wet.len(), "wet_columns": wet_columns,
+        "awake_wet_columns": awake_columns,
+        "wet_support_faces": masks.then_some(faces.len()),
+        "lake_drain_cells": world.lake_drain().len(),
+        "solid_mask_bytes": view.wet_solid_masks().map(|(_, solid)| std::mem::size_of_val(solid))})
 }
 
 /// The inputs file written beside each snapshot.
@@ -222,6 +248,7 @@ fn main() -> Result<()> {
         }
         let label = prepared.label;
         let mut world = prepared.world;
+        if let Some(height) = args.pad_height { world.profile_pad_height(height)?; }
         world.set_water_every(1);
         let mut sim = Sim::ambient(world, prepared.flora, prepared.fauna, params.sim_config());
         let (water_threads, bio_threads) = sim.config().overlap_split();
@@ -236,6 +263,7 @@ fn main() -> Result<()> {
                 "cells": u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]),
                 "founding_s": founding_s, "loading_s": loading_s, "startup_s": startup_s,
                 "tick": sim.world().tick(), "roster": start_roster,
+                "water_contents": water_contents(&sim), "pad_height": args.pad_height,
                 "resolved_config": params,
                 "threads": sim.config().threads, "overlap": sim.config().overlap,
                 "water_threads": water_threads, "bio_threads": bio_threads,
@@ -281,6 +309,12 @@ fn main() -> Result<()> {
                     "ms_per_tick": wall_s * 1e3 / args.ticks.get() as f64,
                     "realtime_x": args.ticks.get() as f64 / f64::from(TICK_HZ) / wall_s,
                     "roster_start": roster_start, "roster_end": roster(&sim), "phases": phases,
+                    "rules": (window < 80 || (window + 1) % 1200 == 0).then(|| {
+                        profile::rules::Rule::ALL.iter().map(|&rule| {
+                            let [nanos, ran, took] = profile::rules::read(rule);
+                            json!({"rule": rule.name(), "nanos": nanos, "ran": ran, "took": took})
+                        }).collect::<Vec<_>>()
+                    }),
                 }),
             )?;
         }
@@ -292,6 +326,7 @@ fn main() -> Result<()> {
                 "measured_s": measured_s, "ms_per_tick": measured_s * 1e3 / measured_ticks as f64,
                 "all_round_wall_s": round_start.elapsed().as_secs_f64(),
                 "roster_start": start_roster, "roster_end": roster(&sim),
+                "water_contents": water_contents(&sim),
             }),
         )?;
     }

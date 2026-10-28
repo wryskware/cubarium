@@ -127,7 +127,8 @@ class FairTests(unittest.TestCase):
         host.reserve_mem_gb = 2
         self.task("busy", "busy", state="running", threads=4, mem_gb=8, est_h=1)
         self.task("first", "large", threads=4, mem_gb=12)
-        self.task("later", "small", submitted=2, threads=2, mem_gb=2, est_h=2)
+        # 3 GB: at the reserved start (busy's 8 GB back, 16 live) it would leave large 13 - 2 < 12.
+        self.task("later", "small", submitted=2, threads=2, mem_gb=3, est_h=2)
         with patch("labkit.daemon.mem_available_gb", return_value=8):
             self.d.schedule()
         self.assertEqual(self.launched, [])

@@ -70,6 +70,7 @@ pub mod raised;
 pub mod ledger;
 pub mod material;
 pub mod map;
+pub mod topo;
 /// Periodic noise in physical units. Generation only.
 pub mod noise;
 /// Per-phase timings and work counts, with the `profile` feature only. Never a rule.

@@ -356,6 +356,7 @@ fn a_body_dispersing_on_its_seed_void_tick_banks_the_seeds_before_it_leaves() {
     p.herding.young_only = true;
     p.herding.comfort_m = 0.75;
     p.core.growth_max_per_s = p.core.birth_body / crate::DT;
+    p.core.growth_reserve_floor = 0.0;
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     let mut flora = Flora::new(FloraConfig { litter_energy_cap: 1000.0, ..FloraConfig::default() });

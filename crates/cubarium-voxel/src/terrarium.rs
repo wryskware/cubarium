@@ -5125,7 +5125,9 @@ mod creek_tests {
     /// and the overflow leaving its west bank, running west over the seam and back east to
     /// a lake of its own at x 22..=26: 21 columns, over twice the original's.
     fn flood_fixture_round_the_seam() -> (World, Vec<(i64, i32)>, i32, f64) {
-        let c = Config { water_substeps: 1, ..cfg(32, 18, 8) };
+        // Its own free-flow band: this long flat ditch tests the sill's design, and at the
+        // shipped 1e-4-cell band its thinnest sheet flow slows (2x spill 1.16% -> 0.93%).
+        let c = Config { water_substeps: 1, free_flow_deadband: 1e-6, ..cfg(32, 18, 8) };
         let design = channel_capacity_m3_per_s(5.0, 0.75, 0.75 * VM, Material::Rock, &c);
         let mut t = Terrarium {
             water: crate::recipe::Water { reentry_m3_per_s: design / 2.0, ..Terrarium::SMALL.water },

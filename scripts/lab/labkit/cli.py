@@ -422,6 +422,11 @@ def cmd_cancel(args, paths):
     print(f"cancel queued for {args.job}")
 
 
+def cmd_revive(args, paths):
+    spool(paths, "control", dict(op="revive", job=args.job), f"{time.time():.6f}-revive")
+    print(f"revive queued for {args.job}")
+
+
 def cmd_pause(args, paths):
     """Freeze a job's running tasks (and hold its pending ones) or one task; their threads go back
     to other work, their memory and GPU stay held. `lab resume` runs them again at once."""
@@ -631,6 +636,9 @@ def main(argv=None):
     p.add_argument("--once", action="store_true", help="print one plain-text frame and exit")
     sub.add_parser("hosts")
     p = sub.add_parser("cancel")
+    p.add_argument("job")
+    p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks again, "
+                       "each from its newest checkpoint (home or S3)")
     p.add_argument("job")
     p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
     p.add_argument("job")

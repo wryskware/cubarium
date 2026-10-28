@@ -184,6 +184,8 @@ fn fuel_never_borrows_mineral_and_tissue_stays_within_the_food_mineral_budget() 
     let world = clock_off(42);
     let mut c = config(Founder::Browser, 0.5);
     c.founders[Founder::Browser.index()].core.growth_max_per_s = 1.0;
+    // This fixture tests mineral funding, without holding a growth reserve buffer.
+    c.founders[Founder::Browser.index()].core.growth_reserve_floor = 0.0;
     let mut fauna = Fauna::new(c);
     introduce(
         &mut fauna,

@@ -1405,9 +1405,9 @@ pub(super) fn egg_upkeep(fauna: &mut crate::live::Apply<'_>) {
 
 /// Step 2, second half: **growth on plant time**. New structure is
 /// paid out of the reserve — a relabelling inside the body, so mineral and energy stay
-/// where they are and no ledger moves — at `growth_max_per_s · DT · fullness`, where
-/// `fullness` is the reserve over `reserve_cap · body`, at most one, and never past
-/// `body_max` or what the reserve holds.
+/// where they are and no ledger moves — at `growth_max_per_s · DT · clamp((fullness − floor) / (1 − floor), 0, 1)`,
+/// where `fullness` is reserve / capacity. Growth preserves both brood and the
+/// reserve floor, including the capacity added by the new structure.
 ///
 /// So however much a juvenile eats it cannot outgrow the cap, and one short of food slows
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
@@ -1432,12 +1432,25 @@ pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         } else {
             1.0
         };
+        let floor = sc.growth_reserve_floor;
+        let rate = if floor < 1.0 {
+            ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // New structure also raises reserve capacity. Holding the floor at the final
+        // body size requires reserve - built >= floor * reserve_cap * (body + built).
+        // The brood and floor overlap: neither may be spent, but they are not summed.
+        let above_floor = ((a.reserve - floor * cap) / (1.0 + floor * sc.reserve_cap)).max(0.0);
         // The organism budget's build out of a held reserve, at par: a body's structure
         // costs no construction respiration and its mineral is already in it.
         let before = a.body;
         a.body += build_from(
             &mut a.reserve,
-            (sc.growth_max_per_s * DT * fullness).min(room).min(free),
+            (sc.growth_max_per_s * DT * rate)
+                .min(room)
+                .min(free)
+                .min(above_floor),
             1.0,
         );
         // The measured maturation: the tick it grows through its breeding size.
@@ -1475,7 +1488,8 @@ pub(super) struct Grown {
 /// Only this tick's transition candidates can leave. A candidate leaves when its group's
 /// **established** members plus itself exceed `group_max`:
 /// - a pack's group is its record; established is every member past independence (not a
-///   pup), so pups at the den never count; the breeder never leaves;
+///   pup), so pups at the den never count; at `adult` only the grown ones among them (body at
+///   or past `birth_body`), so a young still growing holds no place; the breeder never leaves;
 /// - a herding lineage's group is its herd ([`crate::herd_labels`]: chains within
 ///   `herding.comfort_m`, x wrapping), whatever `herding.young_only`; established is every
 ///   adult.
@@ -1510,6 +1524,11 @@ pub(super) fn disperse(
             if pack.breeder == Some(id) {
                 continue;
             }
+            // VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack
+            // counts only its grown members, so an independent sibling still growing does not
+            // hold a place against one that matures first, and a grown young waits at the den
+            // for a death to open a place before it is judged.
+            let grown_only = at == crate::DispersalAt::Adult;
             fauna
                 .animals
                 .iter()
@@ -1517,6 +1536,7 @@ pub(super) fn disperse(
                     o.id != id
                         && !pending.contains(&o.id)
                         && o.pack.is_some_and(|p| p.pack == m.pack && !p.pup)
+                        && (!grown_only || o.body >= phys.core.birth_body)
                 })
                 .count()
         } else {
@@ -1586,14 +1606,23 @@ pub(super) fn disperse(
 
 /// **Hunger**: how far the reserve is short of its cap `reserve_cap · body`, from 0 (full)
 /// to 1 (empty). A newborn's paid endowment above the cap reads as sated.
+///
+/// What a body holds back does not sate: the brood (D1b), and for a young body (under
+/// `birth_body`) the growth buffer, `growth_reserve_floor · cap`, which [`grow`] never
+/// spends (YOUNG-GROWTH, 2026-10-27). The two overlap as they do in [`grow`]. Without
+/// this, a young at its buffer read half sated: it slept through every off-phase hour
+/// and waited for an empty stomach before eating again, where the same young under the
+/// old rule (reserve spent to near zero) fed round the clock.
 pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
     let cap = sc.reserve_of(a.body);
     if !(cap > 0.0) {
         return 0.0;
     }
-    // The brood does not sate (D1b): a body saving for eggs is as hungry as the reserve
-    // above its brood says.
-    let fed = a.reserve - a.reproduction.brood_held(a.reserve);
+    let mut held = a.reproduction.brood_held(a.reserve);
+    if a.body < sc.birth_body && a.body < sc.body_max {
+        held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
+    }
+    let fed = a.reserve - held.min(a.reserve);
     (1.0 - fed / cap).clamp(0.0, 1.0)
 }
 
@@ -1630,3 +1659,9 @@ pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         book_assimilated_n(fauna.ledger_mut(), founder, 0.0, built);
     }
 }
+
+#[cfg(test)]
+mod growth_tests;
+
+#[cfg(test)]
+mod young_maturation_tests;
