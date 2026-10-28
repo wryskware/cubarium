@@ -97,6 +97,21 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     lake and also the spring source, and then theres a waterfall out of the caldera the goes down to
     a river that runs through the valley area around it". With round 2's look fixes ("you can do
     option 1 but with my feedback as well").
+  - Caldera round 2 "looks really good" (2026-10-28). A wish, not a requirement: more flat ground along
+    the crater lake's shores, or a softer outer slope, so that "you progress tech enough to build stairs
+    up to the top and its like a perfect safe habitat and theres room there to build homes and
+    workshops ... but anyway it looks good as it is too. lets worry about water cost later."
+  - Karst round 2 (2026-10-28): "looks really bad. everything is flat and the karsts are tiny and sparse
+    and nothing could use them. the first round looked better. i think the agents are taking the flux
+    illustrations too literally rather than taking their general idea." Next round close to option 1
+    (raise the islands, rough the towers): "keep the number of karsts but make them bigger".
+  - Natural terrain, not vector shapes (2026-10-28): "the waterways look programitically drawn in a
+    vector drawing tool... what happened to like using natural fractal land algorithms? im sure there
+    are all sorts of different variants for base terrain and then we can add features on and then do a
+    blending step". A shared pipeline (base terrain → add features → blend) is the leaning; Astra
+    xhigh reviews the process and proposes it.
+  - Map views (2026-10-28): full-size 2D topographic maps (height heat map, water shaded), from "a
+    small tool / library that reads a map file and generates a 2d topographic map from it".
 - **Water sleep** (2026-10-28): built but untested at scale → ship it on: "if so, just use it anyway".
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
