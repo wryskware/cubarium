@@ -146,8 +146,12 @@ class Ec2TailTests(unittest.TestCase):
         self.assertNotIn("tail_since", self.pool.s)
 
     def test_near_end_or_excess_checkpoint_replay_stays(self):
-        for current, checkpoint in ((119, 118), (75, 20)):
+        # The benefit rule (ec2.tail_plan): a near-end task saves under tail_min_benefit_usd; an
+        # excess replay (55% of the work) costs more local thread-hours than the instance hours
+        # it saves once a local thread-hour is worth $0.25.
+        for current, checkpoint, local_usd in ((119, 118, None), (75, 20, 0.25)):
             with self.subTest(current=current):
+                self.pool.cfg["tail_local_usd_thread_h"] = local_usd
                 name = f"continuation-a-s{current}"
                 self.task(name, current=current, checkpoint=checkpoint)
                 self.held()
@@ -193,8 +197,9 @@ class Ec2TailTests(unittest.TestCase):
         self.assertEqual(self.row()["state"], "running")
 
     def test_local_capacity_is_charged_between_moves(self):
-        for name in ("continuation-a-s1", "continuation-b-s1"):
-            self.task(name)
+        # b ends sooner, so moving a alone drains the instance earlier (the marginal drain).
+        for name, current in (("continuation-a-s1", 50), ("continuation-b-s1", 80)):
+            self.task(name, current=current)
         host = self.d.inv.hosts["home"]
         host.cpus, host.groups = 2, [[0, 1]]
         self.held()

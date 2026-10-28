@@ -224,6 +224,8 @@ def cmd_status(args, paths):
     line = f"ec2: {ec2.get('state')}"
     if ec2.get("approval"):
         line += f" (request {ec2['approval']})"
+    if ec2.get("type_note") and ec2.get("state") in ("approved", "launching", "up"):
+        line += f"; {ec2.get('type')}: {ec2['type_note']}"
     open_requests = store.q("SELECT id, request FROM approvals WHERE state='open'")
     for request in open_requests:
         details = json.loads(request["request"])
@@ -232,6 +234,9 @@ def cmd_status(args, paths):
                  f" ~${details.get('est_usd')}  {fill_label(details)}"
                  + (f"  (transfer now ${details['transfer_usd_gb_now']:g}/GB, {details.get('transfer_month_gb', 0):g} GB"
                     " out this month)" if details.get("transfer_usd_gb_now") is not None else "")
+                 + (f"  sizing {details['sizing']}" if details.get("sizing") else "")
+                 + (f"\n    type: {details['type_note']} (second choice {details.get('fallback')})"
+                    if details.get("type_note") else "")
                  + f"  ->  lab approve ec2 {request['id']} --max-hours H --max-usd D"
                  f" (ec2 budget left ${left['remaining']:.2f})")
     print(line)
@@ -241,6 +246,14 @@ def cmd_status(args, paths):
     if tail:
         print(f"  EC2 tail: {tail['moved']} tasks moved home; ~{tail['est_h_saved']:.2f} task h saved, "
               f"~${tail['usd_saved']:.2f} instance cost saved")
+    plan = store.kv_get("ec2-tail-plan", {})
+    if plan and ec2.get("state") == "up":
+        when = time.strftime("%H:%M", time.localtime(plan.get("t", 0)))
+        if plan.get("moves"):
+            print(f"  EC2 tail plan {when}: moved {', '.join(plan['moves'])}; saves {plan['saved_h']:.2f} h, "
+                  f"costs ${plan['cost_usd']:.2f}, benefit ${plan['benefit_usd']:.2f}")
+        else:
+            print(f"  EC2 tail plan {when}: no move ({plan.get('why')})")
 
 
 def status_learner(store, paths):
