@@ -1,6 +1,11 @@
-"""Resume a census and append its stdout as one continuous CSV series."""
+"""Resume a census and append its stdout as one continuous CSV series.
+
+An `@args=FILE` argument stands for the JSON list of arguments in FILE (a library fork's
+set= lines, written at preflight: labkit/kinds/ab.py); a resume reads them back from run/args.
+"""
 
 import csv
+import json
 import math
 from pathlib import Path
 import subprocess
@@ -44,8 +49,23 @@ def prepare_census(path, minute):
     return header, boundary
 
 
+def expand(arguments):
+    """Replace each `@args=FILE` with the arguments listed in FILE (a JSON list of strings)."""
+    result = []
+    for argument in arguments:
+        if argument.startswith("@args="):
+            listed = json.loads(Path(argument[len("@args="):]).read_text())
+            if not isinstance(listed, list) or not all(isinstance(a, str) for a in listed):
+                raise ValueError(f"{argument}: not a JSON list of strings")
+            result.extend(listed)
+        else:
+            result.append(argument)
+    return result
+
+
 def main():
     binary, root, threads, *original = sys.argv[1:]
+    original = expand(original)
     root = Path(root)
     minute, checkpoint = latest_checkpoint(root / "run")
     header, boundary = prepare_census(root / "census.csv", minute)
