@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -251,7 +252,8 @@ cp "$source" "$CARGO_TARGET_DIR/release/examples/voxel_census"
             view = build.tasks["build"]
             self.assertEqual(view.host, "ec2")
             self.assertEqual(view.task.arch, "aarch64")
-            self.assertEqual(view.task.inputs, [f"source:{build.spec['commit']}"])
+            from labkit.kinds.build import source_key
+            self.assertEqual(view.task.inputs, [source_key(SimpleNamespace(store=None), "", build.spec["commit"])])
             self.assertIn("--source-tar", view.task.argv)
             # The same rustc as the local build: a newer one's deprecations fail `warnings = "deny"`.
             from labkit.kinds.build import local_toolchain

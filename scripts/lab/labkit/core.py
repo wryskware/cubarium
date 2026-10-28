@@ -64,7 +64,10 @@ class Task:
     instances: int = 1               # independent processes sharing `threads` equally (batch worlds);
                                      # with l3, each instance gets a group, possibly different ones
     arch: str | None = None          # None: any; else x86_64 / aarch64
-    hosts: list | None = None        # allowed host names (None: non-EC2 hosts; "ec2" opts in)
+    hosts: list | None = None        # allowed host names (None: non-EC2 hosts; "ec2" opts in). A rare
+                                     # explicit pin: placement follows needs (labkit/hosts.py, allowed)
+    needs: list = field(default_factory=list)       # tools labd can't see in argv, e.g. ["nextest"]
+                                     # (hosts.toml `tools`); `cargo nextest` in argv is found by itself
     local_only: bool = False
     inputs: list = field(default_factory=list)      # artifact keys; argv may use {input:KEY}
     files: dict = field(default_factory=dict)       # local file/dir -> execution-host path (placeholders allowed)
@@ -107,6 +110,8 @@ class Task:
             raise ValueError(f"task {self.name}: argv must be a nonempty list of strings")
         if self.threads < 1 or self.mem_gb < 0:
             raise ValueError(f"task {self.name}: threads >= 1 and mem_gb >= 0")
+        if not isinstance(self.needs, list) or not all(isinstance(n, str) and n for n in self.needs):
+            raise ValueError(f"task {self.name}: needs must be a list of tool names")
         if self.instances < 1 or self.threads % self.instances:
             raise ValueError(f"task {self.name}: instances >= 1 and threads a multiple of instances")
 

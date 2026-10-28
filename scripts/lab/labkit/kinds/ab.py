@@ -133,7 +133,7 @@ class AB(Kind):
                 resume = ["{python}", "{lab}/census_resume.py", binaries[name], "{out}", str(spec["threads"]), *argv[1:]]
                 tasks.append(Task(name=f"{stage}-{name}-s{seed}", argv=argv, threads=spec["threads"],
                                   mem_gb=spec["mem_gb"], l3=True, arch=job.state.get("arch", ctx.arch),
-                                  hosts=spec.get("hosts"), files=files,
+                                  hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), files=files,
                                   outputs=str(root),
                                   stdout=str(root / "census.csv"), stderr=str(root / "err.log"),
                                   inputs=[binaries[name][7:-1]] if binaries[name].startswith("{input:") else [],

@@ -306,8 +306,9 @@ charged too: on the local host every tick, on a remote host at each probe. A tas
 cannot fit on any host even when idle aborts its job at plan time. Otherwise it waits
 (priority, then FIFO, with backfill).
 Among eligible hosts that fit, prefer the most free threads: usable threads minus all
-running labd tasks and external load. `hosts = ["desktop"]` or `["eidolon"]` pins run/test
-tasks; without a pin every enabled non-EC2 host is eligible. EC2 remains opt-in and approved.
+running labd tasks and external load. Eligible means the host has what the task needs (tools such
+as nextest, local files, the GPU, one machine for a timing job; `scripts/lab/README.md`, Needs, not
+hosts); a `hosts` pin is rare and explicit (Wrysk 2026-10-28). EC2 remains opt-in and approved.
 
 Lanes. Normal tasks need every charged thread inside usable. Two lanes may go above it,
 each into its own pool, so neither takes the other's threads:

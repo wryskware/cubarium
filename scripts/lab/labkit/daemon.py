@@ -29,7 +29,7 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices)
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
@@ -463,6 +463,8 @@ class Daemon:
                     self.pause_control(command["op"], command["target"])
                 elif command["op"] == "share":
                     self.share_job(command["job"], command["vram_gb"])
+                elif command["op"] == "unpin":
+                    self.unpin_job(command["job"], command.get("hosts"))
                 elif command["op"] == "gpu-resume":
                     self.gpu.resume(command.get("host"))
                 elif command["op"] == "approve" and command.get("what") == "ec2":
@@ -500,6 +502,53 @@ class Daemon:
         for task in updates:
             self.store.update("tasks", dict(job=job_id, name=task.name), spec=json.dumps(task.to_dict()), reason=None)
         self.events.emit("gpu-sharing-changed", job=job_id, tasks=[t.name for t in updates], vram_gb=vram_gb)
+
+    def unpin_job(self, job_id, hosts=None):
+        """`lab unpin JOB [--to HOST ...]`: widen a queued job's host pin to its needs (or to `hosts`).
+        Pending tasks only; running ones keep their host, and a job with nothing pending is refused.
+        EC2 is never granted or revoked here: each task (and the job, for tasks it plans later) keeps
+        exactly the EC2 opt-in it had, whatever `hosts` says. Its needs are worked out again first."""
+        from .kinds.command import refresh_local_inputs
+        row = self.store.one("SELECT state, kind, spec FROM jobs WHERE id=?", job_id)
+        if row is None or row["state"] in TERMINAL:
+            raise ValueError(f"no active job {job_id}")
+        spec = json.loads(row["spec"])
+        hosts = [h for h in hosts if h != "ec2"] if hosts else None
+
+        def widened(had):
+            """`hosts` (None: any owned host) plus EC2 only where `had` already named it."""
+            if "ec2" not in (had or []):
+                return hosts
+            return [*(hosts if hosts is not None else self.inv.hosts), "ec2"]
+        pending = self.store.q("SELECT name, spec, reason FROM tasks WHERE job=? AND state='pending'", job_id)
+        running = [r["name"] for r in self.store.q("SELECT name FROM tasks WHERE job=? AND state='running'", job_id)]
+        if not pending:
+            raise ValueError(f"job {job_id} has no pending tasks" + (f" ({len(running)} running keep their host)"
+                                                                       if running else ""))
+        updates = []
+        for item in pending:
+            if (job_id, item["name"]) in self.staging or (item["reason"] or "").startswith(UNCERTAIN_START):
+                raise ValueError(f"{job_id}/{item['name']} already launching; try again after it starts")
+            task = Task.from_dict(json.loads(item["spec"]))
+            was = task.hosts
+            task.hosts = widened(was)
+            if row["kind"] == "command":
+                refresh_local_inputs(task, self.ctx.repo)
+            if not self.placeable(task):
+                raise ValueError(f"{job_id}/{task.name} could never be placed on {task.hosts or 'its needs'}"
+                                 + (f" (needs {needs_label(task)})" if needs_label(task) else ""))
+            updates.append((task, was))
+        job_hosts = widened(spec.get("hosts"))
+        if job_hosts is None:
+            spec.pop("hosts", None)
+        else:
+            spec["hosts"] = job_hosts
+        self.store.update("jobs", dict(id=job_id), spec=json.dumps(spec))
+        for task, _ in updates:
+            self.store.update("tasks", dict(job=job_id, name=task.name), spec=json.dumps(task.to_dict()), reason=None)
+        self.events.emit("unpinned", job=job_id, hosts=job_hosts, tasks=[t.name for t, _ in updates],
+                         was=sorted({str(w) for _, w in updates}), running=running,
+                         needs={t.name: needs_label(t) for t, _ in updates if needs_label(t)})
 
     def set_priority(self, job_id, priority, preempt=None):
         """`lab priority JOB N [--preempt|--no-preempt]`: a queued or running job's priority, and
@@ -694,7 +743,8 @@ class Daemon:
             if not self.placeable(task):
                 raise ValueError(f"task {task.name} can never be placed ({task.threads} threads, "
                                  f"{task.mem_gb} GB, l3={task.l3}, arch={task.arch}, hosts={task.hosts}"
-                                 + (", gpu=True" if task.gpu else "") + ")")
+                                 + (", gpu=True" if task.gpu else "")
+                                 + (f", needs {needs_label(task)}" if needs_label(task) else "") + ")")
             names.add(task.name)
             self.store.x("INSERT INTO tasks(job, name, seq, state, spec) VALUES(?, ?, ?, 'pending', ?)",
                          job.id, task.name, seq, json.dumps(task.to_dict()))
@@ -1532,6 +1582,10 @@ class Daemon:
                 candidates = [h for h in candidates if h.name == built["host"]]
                 phase = "timing phase" if task.meta.get("timing_for") else "GPU phase"
                 self.store.update("tasks", key, reason=f"{phase}: waiting for admission on {built['host']}")
+            if same_host(task, specs[row["job"]]):
+                bound = same_host_bind(task, self.job_places(row["job"], row["name"]), self.inv.hosts)
+                if bound:
+                    candidates = [h for h in candidates if h.name == bound]
             closed = []
             guard_reasons = {}
             idle_reasons = {}
@@ -1698,6 +1752,15 @@ class Daemon:
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
+
+    def job_places(self, job_id, name):
+        """(host, group) of a job's other tasks that run, ran or are staging: a same-host job's anchor."""
+        rows = self.store.q("SELECT name, host, grp FROM tasks WHERE job=? AND name!=? AND host IS NOT NULL AND "
+                            "(state IN ('running', 'done') OR (state='pending' AND reason LIKE ?)) ORDER BY started",
+                            job_id, name, UNCERTAIN_START + "%")
+        places = [(r["host"], r["grp"]) for r in rows]
+        return places + [(stage.host, stage.group) for key, stage in self.staging.items()
+                         if key[0] == job_id and key[1] != name]
 
     def slot_use(self):
         """([build] slots, the commits of running local tasks that hold a build slot)."""
@@ -2132,7 +2195,10 @@ class Daemon:
             wrapper = transfer.s3_build_wrapper(bucket, region, safe_key(build_key),
                                                 "{out}/" + task.produces[build_key])
             argv = ["bash", "-c", wrapper, "labd-s3-build", *argv]
-        spec = dict(argv=[subst(a) for a in argv], cwd=subst(task.cwd) if task.cwd else out,
+        cwd = task.cwd
+        if host.kind != "local" and cwd == str(self.ctx.repo) and not task.meta.get("local_inputs"):
+            cwd = None   # the command kind's default cwd; a task naming local paths never gets here
+        spec = dict(argv=[subst(a) for a in argv], cwd=subst(cwd) if cwd else out,
                     env=env, stdout=subst(task.stdout or "{out}/stdout.log"),
                     stderr=subst(task.stderr or "{out}/stderr.log"), lab_dir=lab,
                     group=group if isinstance(group, int) and group >= 0 else None,

@@ -5,7 +5,9 @@
     threads = 1          mem_gb = 2         l3 = true       est_h = 1.5
     instances = 1        # independent processes splitting threads; with l3 each gets one group
                          # (they may differ); LABD_INSTANCE_CPUS lists each one's CPUs, `;`-separated
-    hosts = ["desktop"]  # or ["eidolon"], ["ec2"]; default: local hosts
+    # hosts: leave it out. labd places by needs (local files, nextest, GPU, memory, threads); a
+    #   name is a rare explicit pin, and ["ec2"] opts in to paid hosts. needs = ["nextest"] names a
+    #   tool argv doesn't show; same_host = true keeps a CPU comparison's tasks on one host and L3 class.
     binary = { commit = "HEAD", name = "voxel_census" }   # optional: {bin} in argv
     liveness = { stall_min = 30, paths = ["run/status"] }
     done_marker = "run/DONE"     fail_marker = "run/FAILED"    hidden = false    timeout_h = 3
@@ -25,13 +27,15 @@ task; a window needs hidden = true (scripts/hidden.sh, local host only).
 
 import math
 from pathlib import Path
+import re
 
 from ..core import Kind, SpecError, Task, gpu_lane, needs_pin
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
-          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "gpu_share", "vram_gb", "files")
+          "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "gpu_share", "vram_gb", "files",
+          "needs")
 WINDOWED = ("window",)
 
 
@@ -82,26 +86,58 @@ def stage_files(spec, ctx):
             spec[key] = [point(a) for a in spec[key]]
 
 
+CODE_SPLIT = re.compile(r"[\s'\"`;&|()<>,]+")
+SHELLS = ("bash", "sh", "fish", "zsh", "python", "python3")
+
+
+def code_strings(argv):
+    """The code of `bash -c CODE` / `python3 -c CODE` style arguments."""
+    return [code for flag, code in zip(argv, argv[1:])
+            if flag == "-c" and argv and Path(argv[0]).name.startswith(SHELLS)]
+
+
 def local_paths(argv, cwd, files):
     """argv tokens (or the value of key=value / --flag=value) naming an existing local file:
     relative to the task's local cwd, or absolute under $HOME (a worktree binary, local data).
-    Placeholders and staged `files` are portable, and system paths exist on every host."""
+    Words inside `-c` code count too. Placeholders and staged `files` are portable, and system
+    paths exist on every host."""
     home = Path.home()
     found = []
-    for arg in argv:
+    words = list(argv) + [w for code in code_strings(argv) for w in CODE_SPLIT.split(code)]
+    for arg in words:
         for token in {arg, arg.partition("=")[2]}:
-            if not token or "{" in token or token in files:
+            if not token or "{" in token or token in files or token.startswith("-"):
                 continue
             path = Path(token)
             if not path.is_absolute():
-                if not cwd or "/" not in token:   # bare words (true, python3, seed=3) are not paths
+                if not cwd:
                     continue
                 path = Path(cwd) / path
             elif not path.is_relative_to(home):
                 continue
-            if path.exists():
-                found.append(token)
+            try:
+                if path.exists():
+                    found.append(token)
+            except OSError:
+                continue
     return found
+
+
+def runs_cargo(argv):
+    """A cargo command needs the source tree it runs in."""
+    if not argv:
+        return False
+    return Path(argv[0]).name == "cargo" or any("cargo" in CODE_SPLIT.split(code) for code in code_strings(argv))
+
+
+def refresh_local_inputs(task, repo):
+    """Mark a planned command task's local need with today's rules (`lab unpin` widens tasks planned
+    before them). Only ever adds the mark."""
+    if task.meta.get("local_inputs"):
+        return
+    literal = task.cwd and "{" not in task.cwd and task.cwd != str(repo)
+    if literal or local_paths(task.argv, task.cwd, task.files) or ("{" not in (task.cwd or "{") and runs_cargo(task.argv)):
+        task.meta = dict(task.meta, local_inputs=True)
 
 
 class Command(Kind):
@@ -182,8 +218,11 @@ class Command(Kind):
             fields["cwd"] = str(ctx.path(spec, cwd))
         elif not cwd:
             fields["cwd"] = str(ctx.repo) if local else None   # remote default: {out}
-        if (cwd and "{" not in cwd) or local_paths(argv + (prebuild or []) + (timing or []), fields.get("cwd"), fields.get("files", {})):
-            fields["meta"] = dict(fields.get("meta", {}), local_inputs=True)   # placement: local hosts first
+        commands = [argv] + [c for c in (prebuild, timing) if c]
+        if (cwd and "{" not in cwd) or local_paths([a for c in commands for a in c], fields.get("cwd"), fields.get("files", {})) \
+                or ("{" not in (fields.get("cwd") or "{") and any(runs_cargo(c) for c in commands)):
+            # A need, not a preference: these paths exist only here (labkit/hosts.py, local_need).
+            fields["meta"] = dict(fields.get("meta", {}), local_inputs=True)
         if timing is not None:
             fields["gpu_share"] = True
         run = Task(name=spec.get("task", "run"), argv=argv, **fields)

@@ -76,6 +76,29 @@ Browsing reads the database without writing it or contacting remote hosts.
 Confirmed cancellation uses labd's existing control queue; it never edits job
 state directly. Other CLI commands remain available through `lab --help`.
 
+## Needs, not hosts
+
+Wrysk, 2026-10-28: "jobs should be pinned by resource requirements, not by hostname. needs fast gpu
+or bigger vram, gets assigned to desktop automatically. pinning to machine explicitly should be
+rare." Leave `hosts` out: labd works out each task's needs and places it on any owned host that has
+them (EC2 still only when a spec names `"ec2"`). Code: `labkit/hosts.py` (`allowed`, `same_host_bind`);
+tests: `tests/test_needs.py`.
+
+| Need | How labd sees it | When it can't, the spec writes |
+| --- | --- | --- |
+| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml` (only the desktop has nextest) | `needs = ["nextest"]` |
+| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
+| repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
+| GPU | `gpu = true` is the 5090; the 5080 and 3070 only when a spec names them | `gpu = "5080"` / `"3070"` |
+| one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
+| threads, memory, arch | `fits` as before | — |
+
+A spec that names hosts its needs don't require still runs; `lab submit` prints a note (`lab: note: hosts =
+desktop: nothing in this job needs desktop; eidolon fits too ...`). `lab unpin JOB [--to HOST ...]` widens
+a queued job: its pending tasks (and its later ones) go wherever their needs allow; running tasks keep
+their host, and a job with nothing pending is refused. Event `unpinned` (or `control-error`).
+Host speed is 1.0 on both machines for now; placement takes the first host that fits.
+
 ## Scheduling
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
@@ -216,7 +239,7 @@ phases. Liveness and `resume_argv` apply to the work phase. Prebuild keeps its o
 ```json
 {
   "kind": "command", "gpu": "5090", "vram_gb": 4,
-  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "cwd": "/path/to/your/worktree",
   "threads": 4, "mem_gb": 8,
   "prebuild": ["cargo", "build", "--release", "--example", "my_probe"],
   "argv": ["target/release/examples/my_probe", "prepare", "{out}"],
@@ -233,7 +256,7 @@ Declare `gpu` explicitly. For example (JSON):
 ```json
 {
   "kind": "command", "gpu": "5090", "gpu_share": true, "vram_gb": 4,
-  "hosts": ["desktop"], "cwd": "/path/to/your/worktree",
+  "cwd": "/path/to/your/worktree",
   "threads": 4, "mem_gb": 8, "timeout_h": 1,
   "prebuild": ["cargo", "build", "-p", "cubarium-godot"],
   "argv": ["godot", "--headless", "--path", "game", "--quit-after", "2"]
