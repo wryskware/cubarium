@@ -893,3 +893,8 @@ fn ls_calm_a_calf_goes_to_its_adult_from_a_resting_hound_within_keep_m() {
 
 #[path = "ls_calm_tests.rs"]
 mod ls_calm_tests;
+
+// ------------------------------------------------------------------ SEED1-STUCK: the regression
+
+#[path = "seed1_stuck_tests.rs"]
+mod seed1_stuck_tests;
