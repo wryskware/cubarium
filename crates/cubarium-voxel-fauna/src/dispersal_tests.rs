@@ -1,6 +1,9 @@
 //! Independent mechanism tests: hand-built groups and a compressed breeding clock.
 //! None of the assertions depend on shipped ecological tuning.
 
+#[path = "vh_stay_tests.rs"]
+mod independent_vh_stay;
+
 use super::predation_fixture::*;
 use super::{disperse, grow};
 use crate::{
@@ -603,4 +606,125 @@ fn dispersal_still_happens_with_all_age_herding_on() {
         assert!(!alive(&f, calf), "young_only {young_only}: over its limit, the new adult leaves");
         assert_eq!(f.ledger.dispersed_by_founder[L.index()], 1);
     }
+}
+
+// VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack counts only its
+// grown members, so a grown young stays while a place is free and leaves only into a full pack.
+
+/// A Veilhound pack of `adults` founded adults judged at `adult` against `maximum`, and a
+/// litter of `pups` made independent and still growing (each below `birth_body`, with no
+/// reserve to build from, so none grows until a test feeds it).
+fn adult_judged_pack(seed: u64, adults: usize, maximum: u32, pups: u32) -> (World, Fauna, u64, Vec<u64>) {
+    let world = clock_off(seed);
+    let mut c = configuration(V, maximum, DispersalAt::Adult);
+    c.founders[V.index()].core.reserve_cap = 100.0;
+    c.founders[V.index()].pack.as_mut().unwrap().pack_size = adults;
+    let mut f = Fauna::new(c);
+    assert!(f.apply(
+        &world,
+        crate::Command::FoundPack {
+            den: Site { x: 8, y: SURFACE_Y, z: 6 },
+            founder: V,
+            stores: StartingStores::FULL,
+            heading_rad: EAST
+        }
+    ));
+    let pack = f.packs()[0].id;
+    assert_eq!(f.animals().len(), adults);
+    let birth = f.config.founder(V).core.birth_body;
+    assert!(
+        f.animals().iter().all(|a| a.body >= birth),
+        "founded adults are grown"
+    );
+    let breeder = f.pack(pack).unwrap().breeder.unwrap();
+    f.set_reserve_fraction(breeder, 1.0);
+    let young = f.whelp(&world.view(), pack, pups).unwrap();
+    assert_eq!(young.len(), pups as usize);
+    for &id in &young {
+        let mut a = animal_mut(&mut f, id);
+        if let Some(m) = a.pack.as_mut() {
+            m.pup = false;
+        }
+        a.body = birth * 0.5;
+        a.reserve = 0.0;
+    }
+    (world, f, pack, young)
+}
+
+/// Feed `id` so this tick's growth carries it through `birth_body`.
+fn ready_to_mature(f: &mut Fauna, id: u64) {
+    let birth = f.config.founder(V).core.birth_body;
+    let mut a = animal_mut(f, id);
+    a.body = birth * 0.9;
+    // A full reserve (the fixture's `reserve_cap` is 100 x body), so it grows at full pace.
+    a.reserve = birth * 100.0;
+}
+
+/// A founded adult other than the breeder dies (its body taken out, the pack's succession run).
+fn a_member_dies(f: &mut Fauna, pack: u64, adults: &[u64]) {
+    let breeder = f.pack(pack).unwrap().breeder;
+    let dead = *adults.iter().find(|&&id| Some(id) != breeder).unwrap();
+    f.lane(|cx| {
+        cx.animals.retain(|a| a.id != dead);
+        cx.controllers.take(dead);
+        crate::pack::succession(cx);
+    });
+    assert!(!alive(f, dead));
+}
+
+#[test]
+fn a_young_maturing_into_a_full_pack_leaves() {
+    let (world, mut f, _, young) = adult_judged_pack(601, 3, 3, 2);
+    let mut plants = flora();
+    ready_to_mature(&mut f, young[0]);
+    let crossed = grow_and_disperse(&mut f, &world, &mut plants);
+    assert_eq!(crossed, vec![young[0]]);
+    assert!(!alive(&f, young[0]), "3 grown members plus itself exceed 3");
+    assert!(alive(&f, young[1]), "a sibling still growing is not judged");
+    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 1);
+}
+
+#[test]
+fn a_young_maturing_after_a_death_stays() {
+    let (world, mut f, pack, young) = adult_judged_pack(602, 3, 3, 2);
+    let adults: Vec<u64> = f
+        .animals()
+        .iter()
+        .filter(|a| !young.contains(&a.id))
+        .map(|a| a.id)
+        .collect();
+    a_member_dies(&mut f, pack, &adults);
+    let mut plants = flora();
+    ready_to_mature(&mut f, young[0]);
+    let crossed = grow_and_disperse(&mut f, &world, &mut plants);
+    assert_eq!(crossed, vec![young[0]]);
+    assert!(alive(&f, young[0]), "2 grown members plus itself fit 3");
+    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 0);
+}
+
+#[test]
+fn the_first_young_to_mature_takes_the_single_open_place() {
+    // 2 grown members against 3: one place. Neither independent sibling holds it while
+    // growing; the first to mature takes it and the next, maturing into the full pack, leaves.
+    let (world, mut f, _, young) = adult_judged_pack(603, 2, 3, 2);
+    let mut plants = flora();
+    ready_to_mature(&mut f, young[1]);
+    assert_eq!(grow_and_disperse(&mut f, &world, &mut plants), vec![young[1]]);
+    assert!(alive(&f, young[1]), "the still-growing sibling does not count against it");
+    assert!(alive(&f, young[0]));
+    ready_to_mature(&mut f, young[0]);
+    assert_eq!(grow_and_disperse(&mut f, &world, &mut plants), vec![young[0]]);
+    assert!(!alive(&f, young[0]), "the place is taken: 3 grown plus itself exceed 3");
+    assert!(alive(&f, young[1]));
+}
+
+#[test]
+fn the_breeder_never_leaves_when_judged_at_adult() {
+    let (world, mut f, pack, _) = adult_judged_pack(604, 3, 1, 1);
+    let breeder = f.pack(pack).unwrap().breeder.unwrap();
+    let mut plants = flora();
+    ready_to_mature(&mut f, breeder);
+    assert_eq!(grow_and_disperse(&mut f, &world, &mut plants), vec![breeder]);
+    assert!(alive(&f, breeder), "the breeder is never judged");
+    assert_eq!(f.pack(pack).unwrap().breeder, Some(breeder));
 }

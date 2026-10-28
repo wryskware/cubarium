@@ -3540,7 +3540,8 @@ impl From<Diet> for Vec<Food> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DispersalAt {
-    /// Growth through the lineage's breeding body size.
+    /// Growth through the lineage's breeding body size. A pack young judged here stays while a
+    /// grown member's place is free (VH-STAY), so pups wait at the den for a death to open one.
     #[default]
     Adult,
     /// A pack pup reaching its configured independence age.
@@ -3554,7 +3555,8 @@ pub struct Dispersal {
     /// Switch: enable leaving an oversized group. Off for old configs and training.
     pub enabled: bool,
     /// Bodies: a transitioning young leaves when its group's established members plus
-    /// itself exceed this. Dependent young (pack pups, not-yet-adult young) never count.
+    /// itself exceed this. Dependent young (pack pups, not-yet-adult young) never count; at
+    /// `adult` a pack counts only its grown members (body at or past `birth_body`).
     /// Zero has no special meaning; while enabled it allows no arriving young to stay.
     pub group_max: u32,
     /// Transition: `adult` (breeding size) or `independent` (pack pup age).
