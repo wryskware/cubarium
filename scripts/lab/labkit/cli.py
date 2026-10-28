@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+import statistics
 import subprocess
 import sys
 import textwrap
@@ -16,7 +17,7 @@ import time
 import tomllib
 from types import SimpleNamespace
 
-from . import budget, history, toolchain
+from . import budget, history, learn, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
@@ -183,24 +184,27 @@ def cmd_status(args, paths):
             print(f"  {label}")
     for stem in spooled:
         print(f"{stem[:34]:34} {'?':10} {'spooled':10} {'-':17} {'':>6}  waiting for labd")
-    running = store.q("SELECT job, name, host, grp, started, spec, live FROM tasks WHERE state='running' ORDER BY started")
+    running = store.q("SELECT job, name, state, host, grp, started, spec, live, exec_id FROM tasks WHERE state='running' "
+                      "ORDER BY started")
     if running:
         print("\nrunning tasks:")
         now = time.time()
         local = local_hosts(paths)
+        learner, jobs = status_learner(store, paths), {}
         for row in running:
             spec = json.loads(row["spec"])
             est = spec.get("est_h")
             elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
-            eta = fmt_h(max(0.0, est - elapsed)) if est else "?"
+            # `~` learned eta, `?` a kind-level hint, plain from est_h (labkit/learn.py).
+            learned = learn.for_task_row(learner, store, row, Task.from_dict(spec), jobs)
+            eta, note = learn.left_label(learned, est, elapsed, fmt_h)
             frozen = frozen_info(row)
-            note = ""
             if frozen and frozen.get("paused"):
                 paused = frozen["paused"]
-                note = f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
+                note += f"  PAUSED {fmt_h((now - paused['at']) / 3600)} ({paused.get('by')}; threads freed)"
             elif frozen:
                 by = frozen.get("by") or ["?", "?"]
-                note = f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
+                note += f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             note += released_note(running_task(store, row, local))
             if spec.get("meta", {}).get("idle_overcommit"):
                 note += "  " + spec["meta"]["idle_overcommit"]
@@ -237,6 +241,17 @@ def cmd_status(args, paths):
     if tail:
         print(f"  EC2 tail: {tail['moved']} tasks moved home; ~{tail['est_h_saved']:.2f} task h saved, "
               f"~${tail['usd_saved']:.2f} instance cost saved")
+
+
+def status_learner(store, paths):
+    """A Learner over the store's executions with hosts.toml's [lab] learn_* settings."""
+    try:
+        get = Inventory.load(paths.hosts).get
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        get = None
+    learner = learn.Learner(store, get, clock=time.time)
+    learner.refresh()
+    return learner
 
 
 def budget_summary(store, paths):
@@ -686,6 +701,8 @@ def cmd_history(args, paths):
         return 0
     if args.kind:
         rows = [r for r in rows if r["kind"] == args.kind]
+    if getattr(args, "learned", False):
+        return learned_report(store, paths, args)
     if not args.idle:
         closed = [r for r in rows if r["outcome"] is not None or r["source"] == "replay"]
         print(f"{len(closed)} executions ({args.source}); {len(rows) - len(closed)} still running\n")
@@ -710,6 +727,69 @@ def cmd_history(args, paths):
     if first is None or first > t0:
         print(f"- History starts {'nowhere' if first is None else f'{datetime.datetime.fromtimestamp(first):%m-%d %H:%M}'}: "
               "time before it counts as idle. Run lab history-import once to replay the event log.")
+    return 0
+
+
+def learned_report(store, paths, args):
+    """`lab history --learned [--job ID]`: per key and host, closed executions (live, replay), the
+    eta, the bound or why there is none, and learned host speed (shown, not acted on)."""
+    learner = status_learner(store, paths)
+    model = learner.model
+    cfg = model.cfg
+
+    def eta_text(estimate):
+        if estimate.eta_h is None:
+            return "-"
+        return f"{estimate.mark() or ''}{fmt_h(estimate.eta_h)} [{estimate.level}{' speed' if estimate.model == 'speed' else ''}, n={estimate.n}]"
+
+    def bound_text(estimate):
+        return fmt_h(estimate.bound_h) if estimate.bound_h is not None else f"none: {estimate.bound_why}"
+
+    print(f"learned run times from {model.rows} closed executions (eta: typical, for forecasts and running ends; "
+          f"bound: max of >= {cfg['learn_bound_min_samples']:g} clean live samples x {cfg['learn_bound_margin']:g}, "
+          "for admission)")
+    if args.job:
+        job = store.one("SELECT kind, name, spec, out FROM jobs WHERE id=?", args.job)
+        if job is None:
+            raise SpecError(f"no job {args.job}")
+        spec = json.loads(job["spec"] or "{}")
+        hosts = sorted({h for (_, h) in model.counts} | set(Inventory.load(paths.hosts).hosts) - {None})
+        for row in store.q("SELECT * FROM tasks WHERE job=? ORDER BY seq", args.job):
+            task = Task.from_dict(json.loads(row["spec"]))
+            keys = learner.keys(task, spec, job["name"], job["kind"])
+            print(f"\n{row['name']} ({row['state']}; est_h {task.est_h if task.est_h is not None else '-'}): "
+                  f"{learn.label(keys)}")
+            for host in hosts:
+                estimate = learner.estimate(task, host, spec, job["name"], job["kind"],
+                                            learn.task_out(task, job["out"]))
+                live, replay = model.counts.get((keys.full, host), (0, 0))
+                print(f"  {host:10} live {live:3d} replay {replay:4d}  eta {eta_text(estimate)}  "
+                      f"bound {bound_text(estimate)}")
+    else:
+        items = sorted(model.counts.items(), key=lambda item: -sum(item[1]))
+        print(f"\n{'LIVE':>4} {'REPL':>5} {'HOST':10} {'ETA':28} {'BOUND':34} KEY")
+        for (full, host), (live, replay) in items[:args.limit]:
+            keys = model.keys[full]
+            estimate = model.estimate(keys, host)
+            speed = model.speed_host.get((keys.speed, host))
+            extra = ""
+            if speed:
+                extra = f"  speed {1 / statistics.median(speed):.0f} sim min/h (n={len(speed)})"
+            early = model.early.get(full)
+            if early:
+                extra += f"  stopped-early n={len(early)} (learned apart)"
+            state = model.bounds.get(("dur", full, host))
+            if state is not None and state.raises:
+                extra += f"  raised {state.raises}x (last: {state.last_raise})"
+            print(f"{live:4d} {replay:5d} {str(host)[:10]:10} {eta_text(estimate)[:28]:28} {bound_text(estimate)[:34]:34} "
+                  f"{learn.label(keys)}{extra}")
+        if len(items) > args.limit:
+            print(f"... {len(items) - args.limit} more keys (--limit N)")
+    reference, speeds = model.host_speeds()
+    if reference:
+        print(f"\nhost speed vs {reference} (median over keys run on both; shown only, placement does not use it):")
+        for host, (speed, n) in sorted(speeds.items(), key=lambda item: str(item[0])):
+            print(f"  {host}: {speed:.2f}x" + (f" ({n} keys)" if n else " (reference)"))
     return 0
 
 
@@ -931,11 +1011,15 @@ def main(argv=None):
     p.add_argument("--no-current", action="store_true", help="import: do not point current at it")
     p = sub.add_parser("history", help="lab history [--source live|replay|all] [--kind K]: executions per kind and "
                        "job-name stem (n, median wall, actual/est_h, overruns); --idle [--hours N]: idle "
-                       "thread-hours per host")
+                       "thread-hours per host; --learned [--job ID]: learned eta and bound per key and host")
     p.add_argument("--source", choices=["live", "replay", "all"], default="all")
     p.add_argument("--kind")
     p.add_argument("--idle", action="store_true")
     p.add_argument("--hours", type=float, default=168)
+    p.add_argument("--learned", action="store_true", help="per key and host: n live/replay, eta, bound (or why "
+                   "none), learned host speed (labkit/learn.py)")
+    p.add_argument("--job", help="--learned: the estimates for this job's tasks on each host")
+    p.add_argument("--limit", type=int, default=40, help="--learned: keys shown")
     p = sub.add_parser("history-import", help="one-off: replay events.jsonl into the execution history "
                        "(source=replay; only what ended before live recording began)")
     p.set_defaults(command="history_import")

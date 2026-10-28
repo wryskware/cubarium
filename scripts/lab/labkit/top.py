@@ -10,6 +10,7 @@ import sys
 import textwrap
 import time
 
+from . import learn
 from .core import Task, gpu_lane
 from .gpuguard import HOLD_KEY, WATCH_KEY
 from .hosts import Host, Inventory, group_label, lane, local_groups
@@ -120,6 +121,9 @@ class Dashboard:
         self.paths = paths
         self.store = Store(paths, readonly=True)
         self.inventory = Inventory.load(paths.hosts)   # no topology subprocess or remote probes
+        # Learned eta and bound (labkit/learn.py), rebuilt when executions close.
+        self.learner = learn.Learner(self.store, self.inventory.get, clock=time.time)
+        self.learn_jobs = {}
         self.samples = {}
         self.cpu_sample = None
         self.local_topology = None
@@ -196,6 +200,14 @@ class Dashboard:
             rate = (total - done) / eta if eta else rate
         return Progress(done, total, rate)
 
+    def learned(self, row, task=None):
+        """The learned Estimate for a task row: on its host when running, any host when pending."""
+        task = task or Task.from_dict(dict(json.loads(row['spec']), name=row['name']))
+        view = dict(row)
+        if view['state'] != 'running':
+            view['host'] = None
+        return learn.for_task_row(self.learner, self.store, view, task, self.learn_jobs)
+
     def task(self, job, row, now):
         spec = json.loads(row['spec'])
         root = Path(spec.get('outputs') or Path(job['out']) / row['name'])
@@ -212,6 +224,9 @@ class Dashboard:
                      else job_spec['hours'] * 60 - start)
             return self.sim(root, start, total, row['state'], now)
         est = number(spec.get('est_h'))
+        learned = self.learned(row)
+        if learned.usable and not learned.from_now:
+            est = learned.eta_h    # a learned whole-run eta replaces est_h here (still marked ~)
         if est and est > 0:
             total = est * 3600
             elapsed = max(0, now - row['started']) if row['started'] is not None else 0
@@ -312,13 +327,24 @@ class Dashboard:
             task.quick = bool(task.quick or js.get('quick'))
             hours = number(task.est_h)
             hours = hours if hours is not None and hours > 0 else None
+            learned = self.learned(row, task)
+            if learned.usable and row['state'] == 'pending':
+                hours = learned.eta_h   # the learned eta (labkit/learn.py), not est_h
             problem, suspended = '', bool(frozen_info(row))
             if suspended or js.get('paused'):
                 problem = 'paused/frozen'
             elif row['state'] == 'running':
                 progress = self.task(job, row, now)
+                elapsed_h = max(0, now - row['started'] - frozen_seconds(row, now)) / 3600 \
+                    if row['started'] is not None else 0
                 if not progress.estimate and progress.eta is not None and progress.eta > 0:
                     hours = progress.eta / 3600
+                elif learned.usable and row['started'] is not None:
+                    hours = learned.eta_h if learned.from_now else learned.eta_h - elapsed_h
+                    if learned.overrun_h is not None and elapsed_h > learned.overrun_h:
+                        hours, problem = None, 'overrun'
+                    elif hours <= 0:
+                        hours, problem = None, 'over estimate'
                 elif hours is not None and row['started'] is not None:
                     speed = hosts[row['host']].speed if row['host'] in hosts else 1
                     hours = hours / speed - max(0, now - row['started'] - frozen_seconds(row, now)) / 3600
@@ -378,6 +404,8 @@ class Dashboard:
     def frame(self, width=80, now=None):
         now = time.time() if now is None else now
         cpu = self.cpu()
+        self.learner.refresh()
+        self.learn_jobs.clear()
         jobs = self.store.q('SELECT * FROM jobs ORDER BY submitted DESC')
         tasks = self.store.q('SELECT * FROM tasks ORDER BY seq, name')
         outlook = self.outlook(jobs, tasks, now)

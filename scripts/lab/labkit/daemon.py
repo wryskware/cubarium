@@ -15,6 +15,7 @@ import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -41,6 +42,7 @@ from . import budget
 from .ec2 import Ec2Pool, estimate
 from .gpuguard import GpuGuard, apply_spec, task_signals
 from .history import History
+from .learn import Learner, task_out
 from . import providers
 from . import transfer
 from .stops import evaluate, run_hook, validate_rules
@@ -182,6 +184,10 @@ class Daemon:
         self.preempt = Preemption(self)
         self.gpu = GpuGuard(self)   # GPU faults: stop GPU work, hold the lane (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
+        # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
+        self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())
+        self.job_facts_cache = {}
+        self.learn_memo = {}
         for host in self.inv.hosts.values():
             self._connect(host)
 
@@ -1519,6 +1525,8 @@ class Daemon:
 
     def schedule(self):
         self.local_load()
+        self.learner.refresh()
+        self.learn_memo.clear()
         usage = self.usage()
         live_mem = mem_available_gb()
         rows = self.store.q(
@@ -1555,7 +1563,8 @@ class Daemon:
                 continue
             priority = row["jp"] + task.priority
             # None: this task may freeze lower-priority work; False: its job did not opt in.
-            refusal = self.preempt.refusal(specs[row["job"]], task)
+            refusal = self.preempt.refusal(specs[row["job"]], task,
+                                           self.preempt_h(task, row["job"]) if specs[row["job"]].get("preempt") else None)
             key = dict(job=row["job"], name=row["name"])
             self.store.update("tasks", key, reason=None)
             if specs[row["job"]].get("paused"):
@@ -1628,10 +1637,13 @@ class Daemon:
                 idle_reason = None
                 if group is None:
                     # This path sees full charges, never the preemptor's discounted view.
+                    idle_max_h = float(self.inv.get("idle_overcommit_max_h", 1))
+                    idle_h = (self.idle_h(task, host, row["job"], idle_max_h)
+                              if task.gpu and host.idle_overcommit else task.est_h)
                     group, idle_reason = idle_overcommit_fit(
                         task, host, usage[host.name], live_mem if host.kind == "local" else None,
                         max_threads=int(self.inv.get("gpu_lane_max_threads", 8)),
-                        max_h=float(self.inv.get("idle_overcommit_max_h", 1)),
+                        max_h=idle_max_h, hours=idle_h,
                         margin=float(self.inv.get("idle_overcommit_margin_threads", 1)),
                         now=now, max_age=float(self.inv.get("probe_s", 300)),
                         unmeasured=idle_spent[host.name])
@@ -1651,7 +1663,9 @@ class Daemon:
                 # group for that. A small GPU task may pass CPU-only reservations (the GPU lane).
                 if host.name in reservations and (idle_reason or not task.quick):
                     # An idle-overcommit task may run to its capped timeout, so it must end by then.
-                    span_h = task.est_h * (idle_factor if idle_reason else 1.0) if task.est_h else task.est_h
+                    # Otherwise the span is the learned bound once earned, else est_h (labkit/learn.py).
+                    hours = idle_h if idle_reason else self.admission_h(task, host, row["job"])
+                    span_h = hours * (idle_factor if idle_reason else 1.0) if hours else hours
                     late = [(deadline, other) for _, deadline, other in reservations[host.name]
                             if deadline is None or span_h is None
                             or span_h <= 0 or now + span_h * 3600 > deadline]
@@ -1677,7 +1691,9 @@ class Daemon:
                         continue
                 if idle_reason:
                     task.meta["idle_overcommit"] = idle_reason
-                    task.timeout_h = min(task.timeout_h or task.est_h * idle_factor, task.est_h * idle_factor)
+                    # The cap is the span admission used (idle_h: est_h, raised to a longer
+                    # learned bound, never lowered), so the task ends by that span.
+                    task.timeout_h = min(task.timeout_h or idle_h * idle_factor, idle_h * idle_factor)
                 # A cargo task kept home because a remote host lacks labd's toolchain says so (lab status).
                 barred = toolchain_note(task, self.hosts()) if host.kind == "local" and task_toolchain(task) else None
                 if barred:
@@ -1799,7 +1815,7 @@ class Daemon:
         threads, with no known end."""
         running = []
         paused = Usage()
-        for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live FROM tasks "
+        for row in self.store.q("SELECT job, name, state, host, spec, grp, started, live, exec_id FROM tasks "
                                 "WHERE state='running' AND host=?", host.name):
             other = self.running_task(row)
             if paused_info(row):
@@ -1807,12 +1823,87 @@ class Daemon:
                 paused.release(other, row["grp"])
                 continue
             # A frozen task's end is unknown (it holds its threads for everyone but a preemptor).
-            end = (row["started"] + other.est_h * 3600 + frozen_seconds(row, now)
-                   if row["started"] is not None and other.est_h and not frozen_info(row) else None)
+            end = self.predicted_end(row, other, host, now) if not frozen_info(row) else None
             if end is not None and end <= now:
                 end = now + float(self.inv.get("overdue_grace_min", 30)) * 60
             running.append((other, row["grp"], end))
         return running, paused
+
+    # ------------------------------------------------------------------ learned run times
+    def job_facts(self, job_id):
+        """(kind, name, spec dict, out) of a job, cached (none of them change once planned)."""
+        facts = self.job_facts_cache.get(job_id)
+        if facts is None:
+            row = self.store.one("SELECT kind, name, spec, out FROM jobs WHERE id=?", job_id)
+            try:
+                spec = json.loads(row["spec"] or "{}") if row else {}
+            except ValueError:
+                spec = {}
+            facts = (row["kind"], row["name"], spec, row["out"]) if row else (None, None, {}, None)
+            if len(self.job_facts_cache) > 2000:
+                self.job_facts_cache.clear()
+            self.job_facts_cache[job_id] = facts
+        return facts
+
+    def learned(self, task, host, job_id, running=None):
+        """labkit/learn.py's Estimate for `task` on `host` (a Host or its name): the eta (typical,
+        for forecasts and running ends) and the bound (conservative, for admission; None until
+        earned). `running`: the task's open execution row (or True), for a running task.
+        Memoized per schedule pass."""
+        name = host if isinstance(host, str) else host.name
+        # A running simulation's eta counts from now: memoize it for 10 s at most.
+        memo = (job_id, task.name, name, task.est_h, int(self.clock() // 10) if running is not None else None)
+        found = self.learn_memo.get(memo)
+        if found is None:
+            if self.learner.version is None:
+                self.learner.refresh()
+            kind, job_name, spec, out = self.job_facts(job_id)
+            found = self.learner.estimate(task, name, spec, job_name, kind, task_out(task, out), running)
+            self.learn_memo[memo] = found
+        return found
+
+    def predicted_end(self, row, task, host, now):
+        """A running task's estimated end: the learned eta (from now when a simulation reports
+        its minute, else from its start, frozen time added), else started + est_h, else None.
+        The caller slides an end at or before now (overdue_grace_min)."""
+        if row["started"] is None:
+            return None
+        execution = None
+        if row["exec_id"] is not None:
+            execution = self.store.one("SELECT progress_start FROM executions WHERE id=?", row["exec_id"])
+        learned = self.learned(task, host, row["job"], running=execution or True)
+        if learned.usable:
+            if learned.from_now:
+                return now + learned.eta_h * 3600
+            return row["started"] + learned.eta_h * 3600 + frozen_seconds(row, now)
+        if task.est_h:
+            return row["started"] + task.est_h * 3600 + frozen_seconds(row, now)
+        return None
+
+    def admission_h(self, task, host, job_id):
+        """Backfill span: the learned bound on this host once earned, else est_h as given."""
+        bound = self.learned(task, host, job_id).bound_h
+        return bound if bound is not None else task.est_h
+
+    def idle_h(self, task, host, job_id, max_h):
+        """Idle-overcommit hours: est_h, raised to the bound when one is earned and longer. This
+        lane caps the task's timeout from these hours, so a bound only ever raises them: a task
+        whose est_h doesn't qualify never enters on a learned number, and one the bound shows
+        longer than max_h stays out (nothing learned shortens a timeout)."""
+        bound = self.learned(task, host, job_id).bound_h
+        est = task.est_h
+        if bound is None or not isinstance(est, (int, float)) or not math.isfinite(est) or est <= 0:
+            return est
+        return max(bound, est)
+
+    def preempt_h(self, task, job_id):
+        """Preemption's hours: the largest bound over every host the task could run on, when
+        each has one; else est_h as given."""
+        hosts = [h for h in self.hosts() if could_ever_fit(task, h)]
+        bounds = [self.learned(task, h, job_id).bound_h for h in hosts]
+        if hosts and all(b is not None for b in bounds):
+            return max(bounds)
+        return task.est_h
 
     @staticmethod
     def still_fits_at(reserved, start, task, group, host, usage, ends, live_mem):

@@ -165,8 +165,8 @@ Tasks blocked by outside CPU load (including L3 group room) hold no reservation,
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
 
 Ordinary backfill may start on a reserved host only where it cannot delay a reserved start (EASY
-backfill). For every reservation on the host, either its positive `est_h` finishes by the reserved
-start, or the reserved task would still fit at that start with the backfill still running (threads,
+backfill). For every reservation on the host, either its positive span (the learned bound once
+earned, else `est_h`; Learned run times below) finishes by the reserved start, or the reserved task would still fit at that start with the backfill still running (threads,
 L3 group room, memory and GPU slots, counting only the running tasks estimated to end by then as
 gone). To keep a reserved task's group free, a backfill may take another L3 group than first fit.
 A reservation with no known start blocks every backfill that does not end by it. Idle-overcommit
@@ -191,7 +191,7 @@ free their threads but retain memory and GPU slots with no estimated release.
 ## History
 
 labd records one row per **execution** (each start of a task) in the `executions` table of
-`labd.sqlite` (labkit/history.py). It only records; no scheduling decision reads it yet. Each row
+`labd.sqlite` (labkit/history.py). It only records; labkit/learn.py (below) reads it. Each row
 holds raw facts, NULL when unknown: identity and placement, what was asked (threads, instances,
 memory, `est_h`), workload features read from the argv (program, source commit, numeric arguments,
 config basename and content hash, `set=` overrides hash), eligible/start/host-end/recorded times,
@@ -208,6 +208,43 @@ CPU; its caveats are printed). `lab history-import [--replace]` replays `events.
 the same table as `source=replay` rows, for what ended before live recording began; the event log
 cannot say everything, so those rows have no wait, progress or release history and take asked
 resources from the task's current spec (`spec_source=current`).
+
+## Learned run times
+
+labkit/learn.py turns the executions into **two numbers, never one** (Wrysk chose the review's
+plan B on 2026-10-28; review finding 5: a few samples' p90 is no safe admission bound):
+
+- **eta**, a typical duration: `lab status` shows it as `left ~X`, `lab top` plans with it, and a
+  running task's predicted end for reservations uses it (an earlier end is the safe side there),
+  with sim progress when the task reports minutes; past it, `overdue_grace_min` slides as before. It
+  may use replay rows and falls back from the key on that host, to the key on any host, to the
+  job/task name stem (median of the newest `learn_eta_window`, a lone sample beyond
+  `learn_outlier_factor` of it left out). A kind-wide figure is only a hint (`?X`), never an end.
+- **bound**, a conservative upper bound, used only where an underestimate harms someone: the
+  backfill span, the idle-overcommit `max_h` and preemption's `preempt_max_est_h`. Until it is
+  earned these use `est_h` exactly as before. It is earned from **live** rows only, on the most
+  specific key on the same host, after `learn_bound_min_samples` (5) clean runs: their maximum times
+  `learn_bound_margin` (1.25). A clean run above it, or a censored one (spot loss, tail move,
+  lost, limit, cancelled, stopped early, timeout) that outlasted it, raises it at once to that
+  time times the margin; it comes down only after 5 new clean runs. Build, cargo-test, prebuild
+  and build-slot work (and `cargo`/`snaprun.py` programs) never get one: their length hinges on
+  cache state the record lacks. `lab status` marks `OVERRUN` past the bound (or past the
+  `learn_high_quantile` of the eta's samples when there is none).
+- The key is the recorded workload (program, numeric arguments without seeds, config basename and
+  hash, `set=` hash, world size), kind, threads and host; a bare program adds the job-name stem. A
+  commit is not part of it: the overrun raise is the regime-change guard. Simulations that report
+  minutes are learned as speed (hours per sim minute, without length arguments), so another
+  `hours` or a resumed attempt predicts from its remaining minutes; their bound scales a run's
+  hours up for longer runs, never down, so a fixed load time stays inside it. Stopped-early runs
+  are learned apart and never shorten a bound.
+- `timeout_h` is never learned. Idle overcommit caps a task's timeout from its admission hours, so
+  there a bound only raises est_h, never lowers it: a task whose est_h doesn't qualify never enters
+  on a learned bound, and one whose bound runs past the lane's limit stays out.
+  EC2 sizing and placement order still read `est_h` and configured speed.
+
+`lab history --learned [--job ID] [--limit N]` lists, per key and host, closed executions (live,
+replay), the eta, the bound or why there is none, and learned host speed against the host with the
+most samples (shown only; placement does not use it). The `learn_*` settings live under `[lab]`.
 
 ## GPU
 
