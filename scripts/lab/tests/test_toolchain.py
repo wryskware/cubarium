@@ -20,7 +20,7 @@ import test_fair
 from labkit import cli, toolchain
 from labkit.core import Context, Task
 from labkit.daemon import parse_probe
-from labkit.hosts import could_ever_fit
+from labkit.hosts import could_ever_fit, launch_argv
 from labkit.kinds.build import Build
 from labkit.kinds.cargo_test import CargoTest
 from labkit.store import Paths
@@ -54,11 +54,13 @@ class WrapperTests(unittest.TestCase):
         ctx = Context(self.paths)
         CargoTest().validate(spec, ctx)
         (task,) = CargoTest().plan(SimpleNamespace(spec=spec), ctx)
+        # What the daemon launches on a remote host whose lab root is self.root.
+        task.remote_argv = launch_argv(task, SimpleNamespace(kind="ssh", root=str(self.root)), task.remote_argv)
         return task
 
     def run_wrapper(self, remote):
-        """The planned remote argv with the daemon's {lab} substitution, its command swapped for `env`."""
-        script = remote[2].replace("{root}", str(self.root))   # the daemon's substitution (launch subst)
+        """The launched remote argv, its command swapped for `env`."""
+        script = remote[2]
         return subprocess.run(["bash", "-c", script, remote[3], "env"], capture_output=True, text=True,
                               timeout=30, env=dict(PATH="/usr/bin:/bin", HOME=str(self.base / "home")))
 

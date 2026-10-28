@@ -451,6 +451,15 @@ def task_toolchain(task):
     return pinned.group(1) if pinned else toolchain.local_toolchain()
 
 
+def launch_argv(task, host, argv):
+    """argv as `host` launches it: a cargo task off a local host runs under labd's toolchain there, at
+    the desktop's version at launch (toolchain.env_script), never the host's own rustc."""
+    version = task_toolchain(task) if host.kind != "local" and host.root else None
+    if version and not toolchain.wrapped(argv):
+        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+    return argv
+
+
 def task_tools(task):
     """Tool names the task needs: its own `needs` plus what its command shows (cargo nextest) and
     its rust toolchain (`rust-<version>`; a local host always has it, `needs_met`)."""

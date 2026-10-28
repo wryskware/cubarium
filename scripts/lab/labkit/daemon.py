@@ -30,7 +30,7 @@ import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
                     unprobed_benefit)
 from . import toolchain
@@ -2207,10 +2207,7 @@ class Daemon:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
-        version = task_toolchain(task) if host.kind != "local" and host.root else None
-        if version and not toolchain.wrapped(argv):
-            # A cargo command off the desktop runs labd's toolchain there, never the host's own.
-            argv = toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+        argv = launch_argv(task, host, argv)   # cargo off the desktop: labd's toolchain there
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
         if s3 and build_key in task.produces:
             # A capable instance takes a checksum-matched binary from S3 instead of building.
