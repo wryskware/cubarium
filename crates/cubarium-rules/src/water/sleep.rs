@@ -201,6 +201,9 @@ pub struct Sleep {
     /// Per column, this substep: awake and wet; drifted (asleep, its signature off its anchor
     /// by more than `eps`); heads computed (looked at, if asleep); the exchange's outputs.
     run: Vec<u8>,
+    /// Wet membership at the previous check, including sleepers. A drying column must
+    /// still make its neighbours look after it has disappeared from the current wet set.
+    wet: Vec<u8>,
     drifted: Vec<u8>,
     heads: Vec<u8>,
     woke: Vec<u8>,
@@ -329,6 +332,7 @@ impl Sleep {
             anchor: vec![0.0; plane],
             pending: Vec::new(),
             run: vec![0; plane],
+            wet: vec![0; plane],
             drifted: vec![0; plane],
             heads: vec![0; plane],
             woke: vec![0; plane],
@@ -409,7 +413,8 @@ impl Sleep {
     }
 
     /// **After the fall**: the sleepers the fall woke wake, and the ones that drifted are
-    /// marked; then which columns are awake and wet, and which have their heads computed (and
+    /// marked, including any column that lost its last wet row; then which columns are awake
+    /// and wet, and which have their heads computed (and
     /// are looked at, if asleep): awake wet columns, and sleepers beside one or beside or at a
     /// drifted one. Per column, on `exec`'s pool.
     pub fn after_fall<L: Layout>(
@@ -445,12 +450,21 @@ impl Sleep {
         }
         let asleep: &[u8] = &self.asleep;
         let run = AtomicU8::from_mut_slice(&mut self.run);
+        let previous_wet = AtomicU8::from_mut_slice(&mut self.wet);
+        let drying = AtomicU8::from_mut_slice(&mut self.drifted);
         let counts = exec.columns(plane, |cols| {
             let (mut wet_n, mut asleep_n, mut cells) = (0u64, 0u64, 0u64);
             for col in cols {
                 let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
                 cells += u64::from(n);
                 let (is_wet, a) = (n != 0, asleep[col] != 0);
+                // Losing the last wet row changes a neighbour's receiving room even
+                // though this column can no longer enter `run`. Keep that disturbance
+                // for this exchange, whether the column was asleep or awake.
+                if !is_wet && previous_wet[col].load(Relaxed) != 0 {
+                    put_u8(&drying[col], 1);
+                }
+                put_u8(&previous_wet[col], u8::from(is_wet));
                 wet_n += u64::from(is_wet);
                 asleep_n += u64::from(is_wet && a);
                 put_u8(&run[col], u8::from(is_wet && !a));
@@ -468,7 +482,8 @@ impl Sleep {
         // Asleep and dry columns alike count here: a dried sleeper woke in the fall.
         self.any_asleep = asleep_n > 0;
         // A sleeper beside an awake wet column is looked at, since that neighbour may have
-        // changed; so is a drifted sleeper and every sleeper beside it.
+        // changed; so is a drifted sleeper and every sleeper beside a drifted or newly dry
+        // column. Drying is a one-check disturbance, cleared by `update`.
         if self.any_asleep {
             let (run, drifted, asleep) = (&self.run[..], &self.drifted[..], &self.asleep[..]);
             let heads = AtomicU8::from_mut_slice(&mut self.heads);
@@ -1067,6 +1082,9 @@ fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free
 }
 
 #[cfg(test)]
+mod dry_wake_tests;
+
+#[cfg(test)]
 mod lake_sleep_edge_tests {
     use super::*;
 
@@ -1197,13 +1215,14 @@ fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: us
 #[cfg(not(target_arch = "nvptx64"))]
 impl Sleep {
     /// Retained and live bytes per buffer, for host diagnostics.
-    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 10] {
+    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 11] {
         [
             ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
             ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
             ("anchor", self.anchor.capacity() * core::mem::size_of::<f64>(), self.anchor.len() * core::mem::size_of::<f64>()),
             ("pending", self.pending.capacity() * core::mem::size_of::<u32>(), self.pending.len() * core::mem::size_of::<u32>()),
             ("run", self.run.capacity() * core::mem::size_of::<u8>(), self.run.len() * core::mem::size_of::<u8>()),
+            ("wet", self.wet.capacity() * core::mem::size_of::<u8>(), self.wet.len() * core::mem::size_of::<u8>()),
             ("drifted", self.drifted.capacity() * core::mem::size_of::<u8>(), self.drifted.len() * core::mem::size_of::<u8>()),
             ("heads", self.heads.capacity() * core::mem::size_of::<u8>(), self.heads.len() * core::mem::size_of::<u8>()),
             ("woke", self.woke.capacity() * core::mem::size_of::<u8>(), self.woke.len() * core::mem::size_of::<u8>()),

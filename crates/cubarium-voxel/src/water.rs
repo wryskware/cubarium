@@ -621,7 +621,8 @@ pub fn evaporate(w: &mut World) {
 /// broken by its own draw when it and every wet neighbour column took the whole draw this
 /// tick. Its sleep anchor moves by what it lost and it sleeps on. Anywhere else — a
 /// neighbour under a roof, a draw that emptied a cell — the loss counts against the anchor
-/// like any other change and wakes the column once it passes `eps`. `drawn` is per column
+/// like any other change and wakes the column once it passes `eps`. A neighbour that just
+/// dried is still part of that comparison, even though its wet mask is now empty. `drawn` is per column
 /// `(cells taken off the surface cell, whether that was the whole draw)`.
 fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
     let grid = w.config.water_grid();
@@ -639,7 +640,7 @@ fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
         let level = grid
             .neighbours(col)
             .iter()
-            .all(|&n| n == cubarium_rules::water::NONE || !wet(n) || drawn[n].1);
+            .all(|&n| n == cubarium_rules::water::NONE || drawn[n].1 || (!wet(n) && drawn[n].0 == 0.0));
         if level {
             state.discount(col, taken);
         }
