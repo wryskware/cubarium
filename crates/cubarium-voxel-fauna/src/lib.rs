@@ -2640,11 +2640,14 @@ pub struct SpeciesConfig {
     pub body_max: f64,
     /// **The fastest structure can grow**, organic matter per second (package G,
     /// decision 4). Intake goes to the reserve; each tick the reserve pays for
-    /// `growth_max_per_s · DT · fullness` of new structure, `fullness` being the reserve
-    /// over `reserve_cap · body` (at most 1), until `body_max`. A juvenile cannot outgrow
-    /// it however much it eats, and a hungry one grows slower rather than spending the
-    /// buffer it needs to live on.
+    /// `growth_max_per_s · DT` of new structure at a full reserve, until `body_max`.
+    /// Below full, its rate scales with the fraction above `growth_reserve_floor`.
     pub growth_max_per_s: f64,
+    /// Fraction of reserve capacity held back from structural growth (dimensionless,
+    /// 0..=1). Growth scales from zero at this floor to full speed at a full reserve;
+    /// 1 disables growth. Brood and this buffer overlap rather than adding.
+    #[serde(default = "default_growth_reserve_floor")]
+    pub growth_reserve_floor: f64,
     /// Structure below which it is dead. Also a newborn's body.
     pub body_min: f64,
     /// Structure at which it can pay for a birth.
@@ -2717,6 +2720,10 @@ pub struct SpeciesConfig {
     pub lifespan_median_s: f64,
 }
 
+pub(crate) fn default_growth_reserve_floor() -> f64 {
+    0.5
+}
+
 pub(crate) fn default_fuel_cap() -> f64 {
     0.2
 }
@@ -2754,6 +2761,7 @@ impl SpeciesConfig {
             // and 180 s gestation a newborn's first birth is ≥ 3,712 s — the brief's "no
             // sooner than ~1 h after being born".
             growth_max_per_s: 9.5e-6,
+            growth_reserve_floor: default_growth_reserve_floor(),
             body_min: 0.005,
             birth_body: 0.03,
             birth_cost: 0.01,

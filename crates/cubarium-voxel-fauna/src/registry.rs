@@ -136,6 +136,8 @@ fn species_rows() -> Vec<Row> {
         r("growth_max_per_s", "org-units/s", nonneg, "fastest structure grows from the reserve")
             // Includes shipped mass-scaled ceilings and cotrain's x4 maturity box.
             .search(1e-6, 1e-2).log().grade("B").prov("derived"),
+        r("growth_reserve_floor", "fraction of reserve cap", Range::closed(0.0, 1.0), "reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood")
+            .search(0.0, 1.0).grade("D"),
         r("body_min", "org-units", Range::positive(), "death threshold, and a newborn's body").evolve().grade("B"),
         r("birth_body", "org-units", nonneg, "structure at which it can pay for a birth").evolve().grade("B"),
         r("birth_cost", "org-units", nonneg, "a gestation's package: the newborn's body_min plus its reserve")

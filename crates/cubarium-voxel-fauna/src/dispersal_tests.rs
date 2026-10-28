@@ -28,6 +28,7 @@ fn configuration(founder: Founder, maximum: u32, at: DispersalAt) -> FaunaConfig
     p.herding.young_only = true;
     p.herding.comfort_m = 0.75;
     p.core.growth_max_per_s = p.core.birth_body / super::DT;
+    p.core.growth_reserve_floor = 0.0;
     c
 }
 
