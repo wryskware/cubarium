@@ -28,8 +28,10 @@ RECIPES = {
     "cubarium": dict(package="cubarium", bin="cubarium"),
     "cubarium-search": dict(package="cubarium-search", bin="cubarium-search"),
 }
-SOURCE_EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes", "assets/atelier",
-                   "assets/voxel-textures")
+# Tests read assets/atelier (the 60 KB baked art pack: `-p cubarium --lib`), so it ships (2026-10-28);
+# SOURCE_VERSION names archives made with this list, so an older cached archive is never reused.
+SOURCE_EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes", "assets/voxel-textures")
+SOURCE_VERSION = 2
 
 
 @functools.lru_cache(maxsize=1)
@@ -110,7 +112,7 @@ def cargo_args(spec):
 
 
 def source_key(ctx, repo, commit):
-    key = f"source:{commit}"
+    key = f"source:{commit}:v{SOURCE_VERSION}"
     if ctx.store:
         ctx.store.x("INSERT INTO recipes(key, spec) VALUES(?, ?) ON CONFLICT(key) DO NOTHING", key,
                     json.dumps(dict(provider="source", repo=repo, commit=commit)))

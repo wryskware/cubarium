@@ -1,4 +1,4 @@
-"""lab: submit, quick, status, top, hosts, cancel, priority, share, gpu, approve, budget, wait, events, kinds, install, daemon."""
+"""lab: submit, quick, status, top, hosts, cancel, priority, share, unpin, gpu, approve, budget, wait, events, kinds, install, daemon."""
 
 import argparse
 import json
@@ -10,13 +10,14 @@ import subprocess
 import sys
 import time
 import tomllib
+from types import SimpleNamespace
 
 from . import budget
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
-from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, read_released, released_indices
+from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
 from .preempt import frozen_info, frozen_seconds, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
@@ -76,9 +77,42 @@ def submit_spec(spec, paths):
     note = apply_spec(spec, ctx)   # every GPU job flagged (labkit/gpuguard.py); stdout stays the job id
     if note:
         print(f"lab: {note}", file=sys.stderr)
+    if "same_host" in spec and not isinstance(spec["same_host"], bool):
+        raise SpecError("same_host must be true or false")
+    note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
+    if note:
+        print(f"lab: note: {note}", file=sys.stderr)
     job_id = new_id(spec["kind"], spec.get("name"))
     spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
     return job_id
+
+
+PLANNED_AT_SUBMIT = ("command", "cargo-test")   # kinds whose plan is pure (no preflight, no files)
+
+
+def submit_pin_note(spec, kind, ctx):
+    """hosts.pin_note for a spec at submit: its tasks from a dry plan where the kind's plan is pure,
+    else one task standing for the spec's resources. None when it names no hosts or can't tell."""
+    if not spec.get("hosts") or ctx.inventory is None:
+        return None
+    tasks = []
+    if spec.get("kind") in PLANNED_AT_SUBMIT:
+        job = SimpleNamespace(id="pin-note", spec=json.loads(json.dumps(spec)), state={}, tasks={}, inputs={},
+                              out=Path(ctx.paths.runs) / "pin-note")
+        try:
+            tasks = kind.plan(job, ctx) or []
+        except Exception:  # noqa: BLE001 - the note is advice; labd plans for real
+            tasks = []
+    if not tasks:
+        try:
+            tasks = [Task(name="probe", argv=[str(a) for a in spec.get("argv") or spec.get("command") or ["true"]],
+                          threads=int(spec.get("threads", 1)), mem_gb=float(spec.get("mem_gb", 1)),
+                          gpu=spec.get("gpu", False), gpu_share=spec.get("gpu_share", False),
+                          vram_gb=spec.get("vram_gb"), hosts=spec["hosts"], needs=list(spec.get("needs", [])),
+                          local_only=bool(spec.get("local_only")), hidden=bool(spec.get("hidden")))]
+        except (TypeError, ValueError):
+            return None
+    return pin_note(spec, tasks, list(ctx.inventory.hosts.values()))
 
 
 def fmt_h(hours):
@@ -468,6 +502,35 @@ def cmd_share(args, paths):
     print(f"sharing change queued for {args.job}: pending 5090 tasks, {args.vram:g} GiB each")
 
 
+def cmd_unpin(args, paths):
+    """Queue widening a job's host pin; labd changes its pending tasks only (Daemon.unpin_job)."""
+    store = Store(paths, readonly=True)
+    try:
+        row = store.one("SELECT state FROM jobs WHERE id=?", args.job)
+        if row is None:
+            raise SpecError(f"no job {args.job}" + (" (still in incoming; try after labd takes it)"
+                                                    if (paths.state / "incoming" / f"{args.job}.json").exists() else ""))
+        if row["state"] in TERMINAL:
+            raise SpecError(f"job {args.job} already ended ({row['state']})")
+        counts = {r["state"]: r["n"] for r in store.q(
+            "SELECT state, COUNT(*) AS n FROM tasks WHERE job=? GROUP BY state", args.job)}
+    finally:
+        store.db.close()
+    if not counts.get("pending") and counts.get("running"):
+        raise SpecError(f"job {args.job} has no pending tasks; its {counts['running']} running task(s) keep their host")
+    if args.to:
+        try:
+            known = set(Inventory.load(paths.hosts).hosts) | {"ec2"}
+        except OSError:
+            known = None
+        unknown = [h for h in args.to if known is not None and h not in known]
+        if unknown:
+            raise SpecError(f"unknown host(s) {', '.join(unknown)}; known: {', '.join(sorted(known))}")
+    spool(paths, "control", dict(op="unpin", job=args.job, hosts=args.to or None), f"{time.time():.6f}-unpin")
+    print(f"unpin queued for {args.job}: pending tasks may run on " + (", ".join(args.to) if args.to else
+          "any host their needs allow") + "; running tasks keep their host (lab events: unpinned / control-error)")
+
+
 def cmd_priority(args, paths):
     """Raise (or lower) a job's priority; --preempt lets its waiting tasks freeze lower-priority work."""
     store = Store(paths, readonly=True)
@@ -643,6 +706,10 @@ def main(argv=None):
     p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
     p.add_argument("job")
     p.add_argument("--vram", type=float, required=True, help="peak GiB per task (required)")
+    p = sub.add_parser("unpin", help="lab unpin JOB [--to HOST ...]: widen a queued job's host pin to whatever "
+                       "its needs allow (or to the named hosts); pending tasks only, running ones are refused")
+    p.add_argument("job")
+    p.add_argument("--to", nargs="+", metavar="HOST", help="the hosts to allow instead (default: by needs)")
     p = sub.add_parser("priority", help="lab priority JOB N [--preempt|--no-preempt]: set a job's priority; "
                        "--preempt lets its waiting tasks (est_h within [lab] preempt_max_est_h) freeze running "
                        "tasks of strictly lower priority until they finish")
