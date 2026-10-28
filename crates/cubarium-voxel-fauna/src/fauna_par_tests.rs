@@ -314,6 +314,10 @@ fn stage_scene() -> (World, Flora, Fauna) {
         config.founders[f.index()].active = crate::Activity::Always;
     }
     config.founders[Founder::Bellwing.index()].core.reproduction.surplus_share = 0.0;
+    // The vine is the site query under test: the shipped share lays on crowns only (BW-CROWNS).
+    if let Some(t) = config.founders[Founder::Bellwing.index()].larva.as_mut() {
+        t.vaulttree_share = 0.0;
+    }
     let mut fauna = Fauna::new(config);
     let mut put = |f: Founder, x: i64, z: u32, full: bool| {
         let stores = if full { StartingStores { body: 1.0, reserve: 1.0 } } else { StartingStores { body: 0.8, reserve: 0.6 } };

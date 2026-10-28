@@ -1947,6 +1947,10 @@ fn nesting(incubation_ticks: f64) -> FaunaConfig {
         ..core.reproduction
     };
     assert_eq!(config.founders[BW.index()].egg_site, crate::EggSite::Vine, "the bellwing nests in the vines");
+    // These tests are about the vine nest: the shipped share lays on crowns only (BW-CROWNS).
+    if let Some(t) = config.founders[BW.index()].larva.as_mut() {
+        t.vaulttree_share = 0.0;
+    }
     config
 }
 
