@@ -601,6 +601,8 @@ class Ec2Pool:
     def launch(self):
         name, info = self.type_info(self.s["type"])
         second = self.s.get("second_type") or info.get("fallback")
+        if second not in self.approved_types():
+            second = None   # an unpriced or unlisted fallback is never requested
         types = ",".join(filter(None, [name, second if second != name else None]))
         profile = ["--iam-instance-profile", self.cfg["instance_profile"]] if self.cfg.get("instance_profile") else []
         done = self.script("up", "-n", "1", "-t", types, "--hours", str(math.ceil(self.s["max_hours"])), *profile)
@@ -726,14 +728,19 @@ class Ec2Pool:
             self.d.events.emit("tail-claim-released", job=job, task=name, host=claim["host"], reason=why)
 
     def charge_claims(self, usage, skip=None):
-        """Charge each claim's room on its host while its task waits to start there. A staging,
-        running or start-uncertain task is charged already; `skip` (job, task) is left out."""
+        """Charge each claim's room on its host from the decision until its task starts there:
+        still running on EC2 through the stop and fetch, then pending. A task staging, running on
+        the claim's host, or start-uncertain is charged already; `skip` (job, task) is left out."""
         for claim in self.claims.values():
             key = (claim["job"], claim["name"])
             if key == skip or key in self.d.staging or claim["host"] not in usage:
                 continue
-            row = self.d.store.one("SELECT state, reason FROM tasks WHERE job=? AND name=?", *key)
-            if row is None or row["state"] != "pending" or (row["reason"] or "").startswith("start uncertain:"):
+            row = self.d.store.one("SELECT state, host, reason FROM tasks WHERE job=? AND name=?", *key)
+            if row is None or row["state"] not in ("pending", "running"):
+                continue
+            if row["state"] == "running" and row["host"] == claim["host"]:
+                continue
+            if row["state"] == "pending" and (row["reason"] or "").startswith("start uncertain:"):
                 continue
             usage[claim["host"]].add(Task.from_dict(claim["task"]), decode_group(claim["group"]))
 
@@ -1078,7 +1085,9 @@ class Ec2Pool:
             self.release(*key, "no longer running on ec2")
             return False
         if not self.d.task_lost(current, "EC2 tail move", replacement=home):
-            self.release(*key, "stop or fetch failed")
+            reason = "EC2 tail move aborted: stop or fetch failed"
+            self.release(*key, reason)
+            self.d.events.emit("tail-move-aborted", job=key[0], task=key[1], host=host.name, reason=reason)
             return False
         # The fetch brought each run's newest checkpoint: validate at home before starting here.
         try:
