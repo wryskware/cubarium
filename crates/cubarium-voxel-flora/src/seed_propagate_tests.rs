@@ -459,7 +459,8 @@ fn parallel_runner_plans_preserve_claims_and_canopy_refusals() {
 
 #[test]
 fn wrapped_runner_candidates_keep_the_serial_duplicate_order() {
-    let (world, mut serial) = fixture(Dispersal::Drop, 1.0, 2, 2);
+    // A torus needs depth >= 4; reach 4 still revisits sites through wrapped x offsets.
+    let (world, mut serial) = fixture(Dispersal::Drop, 1.0, 4, 4);
     for species in [Species::Springturf, Species::Bloomcrown, Species::Glowcap] {
         serial.config.species_mut(species).runner_reach = 4;
     }
@@ -471,4 +472,5 @@ fn wrapped_runner_candidates_keep_the_serial_duplicate_order() {
         propagate(&mut planned, &world, 1.0, 4);
         assert_same(&serial, &planned);
     }
+    assert!(planned.ledger.clonal_births.iter().sum::<u64>() > 0);
 }

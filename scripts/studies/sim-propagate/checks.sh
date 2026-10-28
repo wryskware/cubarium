@@ -14,7 +14,7 @@ check() {
 }
 : >"$out/results.tsv"
 for part in 1 2 3 4; do
-    check "flora-$part" cargo nextest run -p cubarium-voxel-flora --test-threads 4 --partition "count:$part/4"
+    check "flora-$part" cargo nextest run -p cubarium-voxel-flora --no-fail-fast --test-threads 4 --partition "count:$part/4"
 done
 check workspace cargo check --workspace --all-targets
 check rtx cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets
