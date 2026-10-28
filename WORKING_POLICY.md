@@ -182,7 +182,8 @@ finish that short checkpoint stage before continuation. Real runs detach through
 `systemd-run --user --unit=NAME --collect` (`--unit NAME`), retain the study-slot
 and idle-priority discipline, and write a reason in `DONE`; `--preflight-only`
 checks inputs without launching a study. External saved-start libraries and SSH
-launch orchestration are not supported by this launcher yet.
+launch orchestration are not supported by this launcher; the lab `ab` kind forks from the
+library (`start_library`).
 
 Wrysk authorizes explicitly launched offline training and parameter-search runs
 to use up to 90% of the machine's logical CPUs and 64 GiB of memory. Determine
@@ -324,6 +325,17 @@ edit", so future workers must not start with them. The audit
   the same save. Don't found fresh and wait out the founders' lives.
 - **Long runs are soaks, off the critical path.** 8 seeds × 8 h on eidolon, overnight
   or per merge batch. A soak never blocks an edit.
+- **Ecology checks fork from grown saves by default** (Wrysk, 2026-10-28: "go with A").
+  This follows the three run-speed analyses (`design/7_Research/run-speed-{opus,astra,argon}-2026-10-28.md`).
+  - Both arms load the same library save of main (world ages around 4 h and 12 h, several seeds), run 1–3 h, and
+    read rates and fluxes against a measured noise band. Stop once the answer is clear.
+  - Questions that need generations (pack persistence, settled adult numbers, woody establishment) are projected
+    from the rates and confirmed by the overnight soak of main after merging. That soak also refreshes the library.
+  - Founding and world-shape changes still start fresh.
+  - Only saves that passed liveness enter the library.
+  - The `ab` kind's `start_library = { ages = [240, 720] }` runs this fork (`kind = "library"` grows the saves,
+    `lab library` lists them; `scripts/lab/README.md`, Forks from the saved-start library).
+  - Count differences at 12 h between 2 seeds are inside the ±30–50 % A/A noise and are never read as effects.
 
 ## Staged runs and scenario maps — Wrysk, 2026-10-04
 

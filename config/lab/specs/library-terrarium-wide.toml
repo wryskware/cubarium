@@ -1,0 +1,14 @@
+# FORK-LIB library soak (Wrysk 2026-10-28, "go with A"): main as shipped (colony on) founds
+# terrarium-wide per seed and keeps the saves ecology A/Bs fork from (ab start_library). Run it
+# overnight after each merge batch; it publishes a new generation and points `current` at it.
+# Ages from design/7_Research/run-speed-opus-2026-10-28.md §2 A; checkpoints every gcd = 40 min.
+kind = "library"
+name = "library-terrarium-wide"
+config_path = "config/desktop/terrarium-wide.toml"
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "HEAD"
+seeds = "1-4"
+ages = [200, 240, 600, 720]
+threads = 3
+# 12 h of sim: eco-health 24h went at 0.76-1.3x on eidolon and the desktop.
+est_h = 14

@@ -736,6 +736,37 @@ def cmd_history_import(args, paths):
     return 0
 
 
+def cmd_library(args, paths):
+    """lab library: list the saved-start libraries (read-only); `import` publishes an ab job's saves."""
+    from . import library
+    root = Path(args.root).expanduser() if args.root else library.default_root(paths.repo)
+    if args.action == "list":
+        sys.stdout.write(library.listing(root))
+        return 0
+    if not (args.from_ab and args.arm and args.ages):
+        raise SpecError("lab library import needs --from-ab, --arm and --ages")
+    source = Path(args.from_ab).expanduser().resolve(strict=True)
+    record = json.loads((source / "ab.json").read_text())
+    arm = record["arms"][args.arm]
+    seeds = sorted({int(p.name[1:]) for p in (source / "continuation" / args.arm).glob("s*") if p.name[1:].isdigit()})
+    sources = [dict(seed=seed, runs=[source / stage / args.arm / f"s{seed}" / "run"
+                                    for stage in ("early", "continuation")
+                                    if (source / stage / args.arm / f"s{seed}" / "run").is_dir()],
+                    census=source / "continuation" / args.arm / f"s{seed}" / "census.csv") for seed in seeds]
+    config_path = Path(arm["config_path"]).relative_to(arm["tree"]).as_posix()
+    name = args.name or library.default_name(config_path)
+    generation = args.generation or f"{source.name}-{args.arm}-{arm['commit'][:8]}"
+    ages = [int(a) for a in args.ages.split(",")]
+    target, manifest = library.publish(root, name, generation, sources, ages, arm["commit"], config_path,
+                                       arm.get("config_sha256"), source / args.arm / "expanded.toml",
+                                       f"imported from {source} arm {args.arm}", args.tolerance_min,
+                                       make_current=not args.no_current)
+    print(f"published {len(manifest['saves'])} saves to {target}; refused {len(manifest['refused'])}")
+    for refusal in manifest["refused"]:
+        print(f"  refused s{refusal['seed']} age {refusal['age']}: {refusal['reason'][:200]}")
+    return 0
+
+
 def cmd_kinds(args, paths):
     for name, kind in sorted(load_kinds().items()):
         print(f"{name:12} {kind.description}")
@@ -886,6 +917,18 @@ def main(argv=None):
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--job")
     sub.add_parser("kinds")
+    p = sub.add_parser("library", help="lab library [list]: the saved-start libraries ab forks load "
+                       "(start_library); lab library import --from-ab JOBDIR --arm NAME --ages 240,720: publish "
+                       "an ab job's saves that passed liveness as a generation")
+    p.add_argument("action", nargs="?", choices=["list", "import"], default="list")
+    p.add_argument("--root", help="library root (default <main checkout>/runs/checkpoints/library)")
+    p.add_argument("--from-ab", help="import: an ab job's out dir (ab.json, early/, continuation/)")
+    p.add_argument("--arm", help="import: the arm that ran main as shipped")
+    p.add_argument("--ages", help="import: comma-separated sim minutes")
+    p.add_argument("--name", help="import: library name (default the config's stem)")
+    p.add_argument("--generation", help="import: generation name")
+    p.add_argument("--tolerance-min", type=int, default=10)
+    p.add_argument("--no-current", action="store_true", help="import: do not point current at it")
     p = sub.add_parser("history", help="lab history [--source live|replay|all] [--kind K]: executions per kind and "
                        "job-name stem (n, median wall, actual/est_h, overruns); --idle [--hours N]: idle "
                        "thread-hours per host")
