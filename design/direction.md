@@ -101,6 +101,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     the crater lake's shores, or a softer outer slope, so that "you progress tech enough to build stairs
     up to the top and its like a perfect safe habitat and theres room there to build homes and
     workshops ... but anyway it looks good as it is too. lets worry about water cost later."
+    Chosen the same day, from the topographic maps (rim top about 44–74 m² flat, a 4–6 m cliff ring all
+    round): a flat shore bench just above the lake inside the rim, keeping the outer cliff so the top stays
+    safe and needs stairs: "yeah B, go with the shore bench". Not chosen: softening the outer slope.
   - Karst round 2 (2026-10-28): "looks really bad. everything is flat and the karsts are tiny and sparse
     and nothing could use them. the first round looked better. i think the agents are taking the flux
     illustrations too literally rather than taking their general idea." Next round close to option 1
