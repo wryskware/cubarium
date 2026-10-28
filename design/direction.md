@@ -299,6 +299,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   need to be confined to the den."
 - **Veilhounds drag kills home** (2026-10-26): "veilhounds should maybe bring their kills back within 10m
   of the den too. unless its like a giant loftstrider they couldnt reasonably move."
+- **The pack feeds a wounded hound; hunger gets it up** (2026-10-28, on the lie-up trap: a wounded hound
+  heals only from its reserve, so a starving one never healed or hunted): "in the wild i guess itd either
+  have to or rely on the pack to bring it food (which i think might be cooler)", then "yeah go ahead with C"
+  = a lying-up hound lies up at the den and packmates feed it as they feed pups; if it is still starving
+  (alone, or the pack lean), hunger gets it up to hunt despite the wound.
 - **Littershredders go for carrion** (2026-10-27, after the slow-rot test found them taking the biggest pile, not
   the best food): "yah do A" (eat by what a bite builds) and "are they able to smell? cuz yeah if so then carrion
   should draw them more than litter".
