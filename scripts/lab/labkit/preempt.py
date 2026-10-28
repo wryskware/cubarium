@@ -25,6 +25,9 @@ Pause (`lab pause JOB|JOB/TASK`, `lab resume ...`; Wrysk 2026-10-20: a unit he f
 applies unchanged:
   live.frozen.paused = {"at": epoch, "by": "lab pause" | "external"}   while paused
   live.paused_s      = seconds paused in earlier pauses of this attempt
+  live.spans         = [[kind, start, end], ...] each ended freeze ("freeze": a preemption
+                       freeze record) and pause ("pause"), for the execution history
+                       (labkit/history.py); a pause inside a freeze overlaps it
 A paused task gives its threads back to every task (memory and GPU slot stay charged), is never
 thawed by the thaw pass and never expires at max_freeze_h; its paused time does not count towards
 max_freeze_h. A unit frozen from outside (FreezerState, `Daemon.watch_freezer`) is recorded as
@@ -370,8 +373,11 @@ class Preemption:
         info = live.pop("frozen", None)
         seconds = max(0.0, now - info["at"]) if info else 0.0
         live["frozen_s"] = float(live.get("frozen_s", 0) or 0) + seconds
+        if info and info.get("by"):
+            live.setdefault("spans", []).append(["freeze", info["at"], now])
         if info and info.get("paused"):
             live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - info["paused"]["at"])
+            live.setdefault("spans", []).append(["pause", info["paused"]["at"], now])
         if "since" in live:
             live["since"] += seconds  # the stall timer did not run while frozen
         if current:
@@ -439,6 +445,7 @@ class Preemption:
             live = live_of(row)
             paused = live["frozen"].pop("paused")
             live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - paused["at"])
+            live.setdefault("spans", []).append(["pause", paused["at"], now])
             self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
             by_task = info["by"]
             note = f"still frozen by {by_task[0]}/{by_task[1]}; it thaws when that task's room returns"

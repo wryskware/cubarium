@@ -122,7 +122,19 @@ CREATE TABLE IF NOT EXISTS ec2_spend(key TEXT PRIMARY KEY, instance TEXT, approv
   hours REAL, usd REAL, reason TEXT);
 CREATE TABLE IF NOT EXISTS ec2_egress(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, instance TEXT, bytes REAL,
   what TEXT);
+CREATE TABLE IF NOT EXISTS executions(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, opened TEXT,
+  job TEXT, task TEXT, job_name TEXT, kind TEXT, host TEXT, arch TEXT, grp TEXT, attempt INTEGER,
+  threads INTEGER, instances INTEGER, mem_gb REAL, est_h REAL, timeout_h REAL, quick INTEGER, gpu TEXT,
+  spec_source TEXT, program TEXT, src_commit TEXT, args TEXT, config TEXT, config_sha TEXT, overrides_sha TEXT,
+  world_size REAL, eligible_at REAL, started REAL, ended REAL, recorded REAL, wait TEXT, wait_partial INTEGER,
+  frozen_s REAL, paused_s REAL, spans TEXT, progress_start REAL, progress_end REAL, progress_total REAL,
+  mem_peak_gb REAL, cpu_s REAL, released TEXT, outcome TEXT, state TEXT, rc INTEGER, reason TEXT);
+CREATE INDEX IF NOT EXISTS executions_task ON executions(job, task);
 """
+
+# Columns added to existing tables after their first release: (table, column, declaration).
+# Store() adds any that an older labd.sqlite lacks, so old rows keep working (NULL there).
+MIGRATIONS = (("tasks", "exec_id", "INTEGER"), ("tasks", "wait", "TEXT"))
 
 
 class Store:
@@ -147,7 +159,28 @@ class Store:
                 self.db.execute(f"PRAGMA synchronous={sync}")
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+            self.migrate()
         self.db.row_factory = sqlite3.Row
+
+    def migrate(self):
+        """Add the columns an older store lacks, and note when execution history began
+        (kv history_live_since: `lab history-import` replays only what ran before it)."""
+        for table, column, declaration in MIGRATIONS:
+            have = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            if column not in have:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        self.db.execute("INSERT OR IGNORE INTO kv(key, value) VALUES('history_live_since', ?)",
+                        (json.dumps(time.time()),))
+
+    def insert(self, sql, *args):
+        """Run an INSERT; returns the new rowid."""
+        with self.lock:
+            return self.db.execute(sql, args).lastrowid
+
+    def changed(self, sql, *args):
+        """Run a write; returns the number of rows it changed."""
+        with self.lock:
+            return self.db.execute(sql, args).rowcount
 
     def q(self, sql, *args):
         with self.lock:

@@ -38,6 +38,7 @@ from .store import TERMINAL, Events, Store, atomic_write, new_id
 from . import budget
 from .ec2 import Ec2Pool, estimate
 from .gpuguard import GpuGuard, apply_spec, task_signals
+from .history import History
 from . import providers
 from . import transfer
 from .stops import evaluate, run_hook, validate_rules
@@ -111,6 +112,11 @@ def unit_name(job, task):
     return re.sub(r"[^A-Za-z0-9_.-]", "-", f"lab-{job}-{task}")[:200]
 
 
+def current_row(store, row):
+    """The task row as stored now (a caller's row may predate a column or a write)."""
+    return store.one("SELECT * FROM tasks WHERE job=? AND name=?", row["job"], row["name"]) or row
+
+
 def safe_key(key):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:180]
 
@@ -171,6 +177,7 @@ class Daemon:
         self.ec2 = Ec2Pool(self)
         self.preempt = Preemption(self)
         self.gpu = GpuGuard(self)   # GPU faults: stop GPU work, hold the lane (labkit/gpuguard.py)
+        self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
         for host in self.inv.hosts.values():
             self._connect(host)
 
@@ -607,19 +614,22 @@ class Daemon:
         self.store.update("jobs", dict(id=job_id), state="running", reason=None, finished=None, summary=None)
         self.events.emit("revived", job=job_id, tasks=len(rows))
 
-    def abort(self, job_id, reason, final="aborted"):
+    def abort(self, job_id, reason, final="aborted", outcome="cancelled"):
+        """`outcome`: what the executions it stops record (a [[stop]] rule: stopped-early)."""
         self.store.update("jobs", dict(id=job_id), state="aborting", reason=reason,
                           summary=json.dumps(dict(final=final)))
         self.preflights.pop(job_id, None)
         self.drop_stages(job=job_id)
         for row in self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('pending', 'running')", job_id):
             if row["state"] == "running" or (row["reason"] or "").startswith(UNCERTAIN_START):
-                self.stop_task(row, "cancelled", reason)
+                self.stop_task(row, "cancelled", reason, outcome=outcome)
             else:
                 self.store.update("tasks", dict(job=job_id, name=row["name"]), state="skipped", reason=reason)
         self.events.emit("aborting", job=job_id, reason=reason)
 
-    def stop_task(self, row, state, reason):
+    def stop_task(self, row, state, reason, outcome=None):
+        """Stop a running task and record `state`; its execution closes with `outcome` (by default
+        cancelled for `cancelled`, limit for a quick or timing cap, else failed)."""
         launcher = self.launchers.get(row["host"])
         if launcher:
             try:
@@ -628,6 +638,10 @@ class Daemon:
                 reason = f"{reason}; stop failed: {error}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state,
                           reason=reason, finished=self.clock())
+        if outcome is None:
+            outcome = ("cancelled" if state == "cancelled" else
+                       "limit" if reason.startswith((QUICK_LIMIT, "timing phase exceeded")) else "failed")
+        self.history.close(row["job"], row["name"], outcome, reason, state=state)
         if frozen_info(row):
             self.events.emit("task-thawed", job=row["job"], task=row["name"], host=row["host"],
                              reason=f"stopped while frozen: {reason}")
@@ -871,6 +885,20 @@ class Daemon:
             return
         live["released"] = sorted(known | found)
         self.store.update("tasks", key, live=json.dumps(live))
+        self.history.released(current_row(self.store, row), found)
+
+    def track_releases(self):
+        """Note when each instance of a local multi-instance task is first seen released (its
+        RELEASE_FILE); remote ones come through note_released."""
+        if not self._due("releases", float(self.inv.get("release_poll_s", 5))):
+            return
+        for row in self.store.q("SELECT * FROM tasks WHERE state='running' AND exec_id IS NOT NULL"):
+            host = self.host(row["host"])
+            if host is None or host.kind != "local":
+                continue
+            count = Task.from_dict(json.loads(row["spec"])).instances
+            if count > 1:
+                self.history.released(row, read_released(Path(self.lab_dir(row), RELEASE_FILE), count))
 
     def task_ended(self, row, rc):
         job = self.job(row["job"])
@@ -917,6 +945,9 @@ class Daemon:
             reason = f"exit {code}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state, rc=code,
                           finished=rc.get("ended", self.clock()), reason=reason)
+        outcome = state if state in ("done", "cancelled") else (
+            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded")) else "failed")
+        self.history.close(row["job"], row["name"], outcome, reason, rc=rc, state=state)
         if host and host.kind != "local":
             self.cleanup_task(row)
         # Measured peak beside the ask, so kind defaults (`[build] mem_gb`) can follow real use.
@@ -938,6 +969,7 @@ class Daemon:
             except Exception as error:  # noqa: BLE001
                 self.log(f"tail stop {row['job']}/{row['name']}: {error}")
                 return False
+        fetch_error = None
         if host and host.kind != "local" and host.up:
             try:
                 self.fetch_task(row)  # Retain the latest checkpoint before a retry changes hosts.
@@ -945,6 +977,8 @@ class Daemon:
             except Exception as error:  # noqa: BLE001
                 self.log(f"lost task fetch {row['job']}/{row['name']}: {error}")
                 fetched = False
+                fetch_error = f"; fetch failed: {error}"[:300]
+        outcome = "tail-move" if moving else "spot-loss" if blameless else "lost"
         if moving and fetched:
             task = replacement
         if moving or blameless or row["attempts"] <= task.retries:
@@ -953,10 +987,13 @@ class Daemon:
             changes = dict(attempts=max(0, row["attempts"] - 1), finished=None) if moving or blameless else {}
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {reason}", **changes)
+            self.history.close(row["job"], row["name"], outcome, f"requeued: {reason}{fetch_error or ''}",
+                               state="pending")
             self.events.emit("requeued", job=row["job"], task=row["name"], host=row["host"], reason=reason)
             return fetched
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state="lost",
                           finished=self.clock(), reason=reason)
+        self.history.close(row["job"], row["name"], outcome, f"{reason}{fetch_error or ''}", state="lost")
         self.events.emit("task-lost", job=row["job"], task=row["name"], host=row["host"], reason=reason)
         self.after_task(row["job"], row["name"])
         return False
@@ -973,7 +1010,8 @@ class Daemon:
         job.state.setdefault("_lab_stop", {})["fired"] = result
         self.save_kstate(job)
         self.events.emit("stopped", job=job.id, **result)
-        self.abort(job.id, result["reason"], final="done" if result["action"] == "finish" else "aborted")
+        self.abort(job.id, result["reason"], final="done" if result["action"] == "finish" else "aborted",
+                   outcome="stopped-early")
 
     def check_stops(self, job):
         """Evaluate mirrored census output, and schedule due local hooks off the loop."""
@@ -1080,7 +1118,7 @@ class Daemon:
             if elapsed < task.timeout_h * 3600:
                 continue
             reason = timing_limit_reason(task) if task.meta.get("timing_for") else quick_limit_reason(task, elapsed)
-            self.stop_task(row, "failed", reason)
+            self.stop_task(row, "failed", reason)   # stop_task closes its execution as a limit
             self.events.emit("task-failed", job=row["job"], task=row["name"], host=row["host"], reason=reason)
             self.after_task(row["job"], row["name"])
 
@@ -1454,6 +1492,7 @@ class Daemon:
         idle_factor = float(self.inv.get("idle_overcommit_timeout_factor", 1.5))
         slot_cap, slot_commits = self.slot_use()
         self.preempt.begin()
+        self.history.dep_wait.clear()
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
@@ -1469,6 +1508,7 @@ class Daemon:
                 states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
                     "SELECT name, state FROM tasks WHERE job=?", row["job"])}
             if any(states[row["job"]].get(d) != "done" for d in task.deps):
+                self.history.dep_wait.add((row["job"], row["name"]))
                 if task.meta.get("timing_for"):
                     self.store.update("tasks", key, reason=f"timing phase: waiting for {task.meta['timing_for']}")
                 elif task.meta.get("prebuild"):
@@ -1656,6 +1696,7 @@ class Daemon:
             phase = ("prebuild phase" if task.meta.get("prebuild_for") else
                      "timing phase" if task.meta.get("timing_for") else "GPU phase")
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
+        self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
 
     def slot_use(self):
@@ -1862,6 +1903,7 @@ class Daemon:
     def launch_failed(self, job_id, name, host, reason):
         self.store.update("tasks", dict(job=job_id, name=name), state="failed", host=host,
                           reason=reason, finished=self.clock())
+        self.history.close(job_id, name, "failed", reason, state="failed", adopt=False)
         self.events.emit("task-failed", job=job_id, task=name, host=host, reason=reason)
         self.after_task(job_id, name)
 
@@ -1885,10 +1927,12 @@ class Daemon:
         launcher = self.launchers[host.name]
         unit = unit_name(job_id, task.name)
         key = dict(job=job_id, name=task.name)
+        now = self.clock()
+        exec_id = self.history.open(job_id, task, host.name, group, attempts + 1, now)
         self.store.update("tasks", key, state="running", host=host.name, grp=group, unit=unit,
-                          launcher=launcher.name, started=self.clock(), attempts=attempts + 1,
-                          reason=running_phase_reason(task),
-                          live=json.dumps(dict(since=self.clock())), spec=json.dumps(task.to_dict()))
+                          launcher=launcher.name, started=now, attempts=attempts + 1,
+                          reason=running_phase_reason(task), exec_id=exec_id, wait=None,
+                          live=json.dumps(dict(since=now)), spec=json.dumps(task.to_dict()))
         if task.gpu and host.kind == "local":
             job_out = self.store.one("SELECT out FROM jobs WHERE id=?", job_id)["out"]
             self.gpu.launched(job_id, task.name, spec, task.outputs or f"{job_out}/{task.name}")
@@ -1925,6 +1969,7 @@ class Daemon:
             return True
         self.store.update("tasks", key, state="pending", started=None, unit=None,
                           reason="requeued: uncertain start absent on host")
+        self.history.close(row["job"], row["name"], "lost", "uncertain start absent on host", state="pending")
         self.events.emit("requeued", job=row["job"], task=row["name"], host=row["host"],
                          reason="uncertain start absent on host")
         return False
@@ -2142,6 +2187,7 @@ class Daemon:
                         fetching = True
                         continue
                     self.store.update("tasks", dict(job=job.id, name=view.name), rc=(rc or {}).get("rc", 1))
+                    self.history.late_rc(job.id, view.name, (rc or {}).get("rc", 1))
                     self.cleanup_task(stopped)
                 except Exception as error:  # noqa: BLE001
                     self.log(f"stopped task fetch {job.id}/{view.name}: {error}")
@@ -2299,6 +2345,7 @@ class Daemon:
         self.collect_preflights()
         self.probe_hosts()
         self.poll_tasks()
+        self.track_releases()
         self.gpu.tick()
         self.watch_freezer()
         self.quick_timeouts()
@@ -2307,11 +2354,14 @@ class Daemon:
         self.schedule()
         self.ec2.tick()
         self.finish_jobs()
+        self.history.sweep()   # any execution its task left by a path that did not close it
         self.janitor()
 
     def start(self):
         running = self.store.one("SELECT COUNT(*) AS n FROM tasks WHERE state='running'")["n"]
         self.events.emit("daemon-start", pid=os.getpid(), running_tasks=running)
+        self.history.adopt_running()                 # tasks started by a labd that kept no history
+        self.history.mark_preexisting(self.clock())  # their waits began at an unknown time
         # Jobs left mid-preflight by a previous daemon preflight again (seconds-long).
         self.store.x("UPDATE jobs SET state='inputs' WHERE state='preflight'")
         self.probe_hosts(force=True)
