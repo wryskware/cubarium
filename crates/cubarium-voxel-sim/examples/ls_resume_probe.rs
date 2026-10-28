@@ -48,6 +48,29 @@ fn main() -> Result<(), String> {
             }
         }
     }
+    if get("motor=").is_some() {
+        // motor=1: each traced body's held actions, geometry and the motor's verdict on a
+        // quarter-radius sub-step along 16 headings (`motor_probe`: step ok, pose clear).
+        let v = s.world.view();
+        for a in s.fauna.view().animals.iter().filter(|a| a.founder == Some(who)) {
+            let phys = s.fauna.config().founder(who);
+            let g = phys.body_at(a.body);
+            let lim = phys.step_limits(v.config.voxel_m);
+            let r = g.footprint_radius();
+            eprintln!(
+                "MOTOR id {} held {:?} fb {:?} site {:?} body {:.3} r {:.3} headroom {} height {:.3} lim {:?} retract {} hunk {} pose ({:.3},{:.3}) heading {:.3}",
+                a.id, a.founder_state.held, a.founder_state.feedback, a.site, a.body, r, g.headroom_voxels(v.config.voxel_m), g.height_m, lim,
+                a.mobility.retract_ticks, a.hunkered, a.pose.x, a.pose.z, a.pose.heading_rad
+            );
+            let mut line = String::new();
+            for k in 0..16 {
+                let h = k as f64 * std::f64::consts::TAU / 16.0;
+                let (ok, clear) = cubarium_voxel_fauna::motor_probe(&v, a.pose.x, a.pose.z, (h.sin(), h.cos()), a.site.y, r / 4.0, &g, phys.wade_depth_m(&g), lim);
+                line.push_str(&format!(" {k}:{}{}", if ok { "ok" } else { "NO" }, if clear { "" } else { "*" }));
+            }
+            eprintln!("MOTOR id {} headings{line}", a.id);
+        }
+    }
     let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::experiment());
     let hz = u64::from(TICK_HZ);
     let win: u64 = get("win=").unwrap_or("120").parse().map_err(|e| format!("{e}"))?;
@@ -67,6 +90,16 @@ fn main() -> Result<(), String> {
             window = Window::open(&sim);
             b0 = bites(&sim);
         }
+        if get("den=").is_some() && n == seconds * hz {
+            // den=1: DEN-REACH's readouts at the end (the route graph is built by then).
+            let fauna = sim.fauna();
+            for c in cubarium_voxel_fauna::den_reach_census(fauna, &sim.world().view()) {
+                eprintln!("DENCENSUS {c:?}");
+            }
+            for line in cubarium_voxel_fauna::den_reach_components(fauna, &sim.world().view()) {
+                eprintln!("DENCOMP {line}");
+            }
+        }
         if n % (every * hz) != 0 && n > 3 {
             continue;
         }
@@ -74,7 +107,7 @@ fn main() -> Result<(), String> {
             let fauna = sim.fauna();
             for a in fauna.view().animals.iter().filter(|a| a.founder == Some(who)) {
                 println!(
-                    "t {:.2} ctl {} pack {:?} age {} id {} state {:?} steer {:?} intent {} subj {:?} eat {} emerg {} still {} speed {:.3} mob {:?} reason {} rest {} bout {:?} hunk {} yield {} pose ({:.2},{:.2},{:.2})",
+                    "t {:.2} ctl {} pack {:?} age {} id {} state {:?} steer {:?} intent {} subj {:?} eat {} emerg {} still {} speed {:.3} mob {:?} reason {} rest {} bout {:?} hunk {} yield {} pose ({:.2},{:.2},{:.2}) hdg {:.3} held {:?} fb_att {:.4} fb_del {:.4}",
                     n as f64 / hz as f64,
                     fauna.has_controller(a.id),
                     a.pack,
@@ -97,6 +130,10 @@ fn main() -> Result<(), String> {
                     a.pose.x,
                     a.pose.y_m,
                     a.pose.z,
+                    a.pose.heading_rad,
+                    a.founder_state.held,
+                    a.founder_state.feedback.attempted_equivalent,
+                    a.founder_state.feedback.delivered_equivalent,
                 );
             }
         }
