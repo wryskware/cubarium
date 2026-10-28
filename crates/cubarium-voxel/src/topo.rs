@@ -701,24 +701,31 @@ mod tests {
         assert_eq!(c.ground_m, Some(0.25));
     }
     #[test]
-    fn torus_slope_and_flat_footprint_cross_both_seams() {
+    fn torus_slope_crosses_both_seams() {
+        // A 3.5 m wall just past each seam (x 9..12 on every row, z 9..12 on every
+        // column); the 1 m slope baseline reaches 2 columns each way at 0.25 m voxels.
         let mut w = fixture();
-        w.apply(Command::SetMaterial {
-            x: 11,
-            y: 5,
-            z: 0,
-            material: Material::Rock,
-        });
-        w.apply(Command::SetMaterial {
-            x: 0,
-            y: 5,
-            z: 11,
-            material: Material::Rock,
-        });
+        for a in 0..12u32 {
+            for b in 9..12u32 {
+                for (x, z) in [(b, a), (a, b)] {
+                    w.apply(Command::SetMaterial {
+                        x: x.into(),
+                        y: 15,
+                        z,
+                        material: Material::Rock,
+                    });
+                }
+            }
+        }
         let t = Topo::from_world(&w, Options::default()).unwrap();
-        let c = t.columns[0];
-        assert!(c.slope_degrees > 60.0);
-        assert_eq!(c.class, Class::Cliff);
+        // (0, 6) sees the wall only across the x seam; (6, 0) only across the z seam.
+        for (x, z) in [(0, 6), (6, 0)] {
+            let c = t.columns[t.index(x, z)];
+            assert!(c.slope_degrees > 60.0, "({x}, {z}) {}", c.slope_degrees);
+            assert_eq!(c.class, Class::Cliff);
+        }
+        // Mid-map, out of the baseline's reach of either wall: level ground.
+        assert_eq!(t.columns[t.index(4, 4)].slope_degrees, 0.0);
     }
     #[test]
     fn arrays_reject_malformed_inputs_and_render_a_small_map() {
