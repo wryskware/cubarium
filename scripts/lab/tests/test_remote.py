@@ -15,6 +15,7 @@ from labkit.core import Abort, Kind, Task, register
 from labkit.hosts import fits, Usage
 from labkit.kinds.staging import pinned_config
 from labkit.launch import SshTransport
+from labkit.toolchain import local_toolchain
 
 
 @register
@@ -193,15 +194,22 @@ class RemoteTests(test_lab.LabCase):
         self.assertEqual((root / "config/payload.bin").read_bytes(), b"pinned payload")
 
     def test_cargo_test_uses_pinned_archive_warm_target_and_reports_exit(self):
-        daemon = self.daemon(self.data)
-        bindir = self.root / "bin"
-        bindir.mkdir()
+        # A remote cargo-test runs labd's own toolchain under the host's root (labkit/toolchain.py):
+        # the probe sees it there, and the wrapper's PATH runs this cargo, not the one on PATH.
+        (self.root / "far/rustup/toolchains" / f"{local_toolchain()}-x86_64-unknown-linux-gnu").mkdir(parents=True)
+        bindir = self.root / "far/cargo/bin"
+        bindir.mkdir(parents=True)
+        decoy = self.root / "bin"
+        decoy.mkdir()
+        (decoy / "cargo").write_text("#!/bin/sh\necho host-cargo >&2\nexit 9\n")
+        (decoy / "cargo").chmod(0o755)
         cargo = bindir / "cargo"
         cargo.write_text('#!/bin/sh\nmkdir -p "$CARGO_TARGET_DIR"\ncat config/input.toml\n'
                          'test ! -f "$CARGO_TARGET_DIR/warm" || echo warm\ntouch "$CARGO_TARGET_DIR/warm"\n'
                          'echo test-log >&2\ntest "$1" != fail\n')
         cargo.chmod(0o755)
-        with patch.dict(os.environ, {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}):
+        daemon = self.daemon(self.data)
+        with patch.dict(os.environ, {"PATH": str(decoy) + os.pathsep + os.environ["PATH"]}):
             jobs = []
             for command in (["cargo", "test"], ["cargo", "fail"]):
                 jobs.append(self.submit(dict(kind="cargo-test", repo=str(self.trees["main"]), commit="HEAD",

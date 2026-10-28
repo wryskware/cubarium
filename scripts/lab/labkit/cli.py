@@ -1,5 +1,5 @@
 """lab: submit, quick, status, top, hosts, cancel, priority, share, unpin, gpu, approve, budget, wait, events, kinds,
-history, history-import, install, daemon."""
+history, history-import, bootstrap, install, daemon."""
 
 import argparse
 import datetime
@@ -16,7 +16,7 @@ import time
 import tomllib
 from types import SimpleNamespace
 
-from . import budget, history
+from . import budget, history, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
@@ -204,6 +204,8 @@ def cmd_status(args, paths):
             note += released_note(running_task(store, row, local))
             if spec.get("meta", {}).get("idle_overcommit"):
                 note += "  " + spec["meta"]["idle_overcommit"]
+            if spec.get("meta", {}).get("toolchain_note"):
+                note += "  " + spec["meta"]["toolchain_note"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
@@ -327,6 +329,13 @@ def print_hosts(store, paths, brief=False):
             borrowed = sum(json.loads(r["spec"])["threads"] for r in mine
                            if json.loads(r["spec"]).get("meta", {}).get("idle_overcommit"))
             notes += f"; idle overcommit: {idle}, {borrowed:g} borrowed threads"
+        if host.kind == "ssh" and host.root and probe.get("up"):
+            have = toolchain.probe_summary(probe)
+            want = toolchain.local_toolchain()
+            if toolchain.rust_tool(want) not in toolchain.probe_tools(probe):
+                notes += f"; labd rust {want} missing{f' (has {have})' if have else ''}: cargo jobs stay home (lab bootstrap {name})"
+            else:
+                notes += f"; labd {have}"
         if not host.enabled:
             notes += "; disabled"
         state = "up" if up else "down"
@@ -453,6 +462,44 @@ def print_gpu_lanes(store, paths):
 
 def cmd_hosts(args, paths):
     print_hosts(Store(paths, readonly=True), paths)
+
+
+def cmd_bootstrap(args, paths, transport=None):
+    """`lab bootstrap HOST`: install labd's own rustup and the desktop's rustc under the host's root
+    (labkit/toolchain.py bootstrap_script), so cargo jobs may run there; nextest is the host's own.
+    Idempotent; owned ssh hosts only (local hosts use their own cargo, EC2 installs per launch)."""
+    inventory = Inventory.load(paths.hosts)
+    host = inventory.hosts.get(args.host)
+    if host is None and args.host == "ec2":
+        raise ValueError("lab bootstrap is for owned ssh hosts; EC2 installs its toolchain per launch")
+    if host is None:
+        raise ValueError(f"no host {args.host!r} in {paths.hosts}")
+    if host.kind != "ssh" or host.address in (None, "local"):
+        raise ValueError(f"lab bootstrap is for owned ssh hosts; {args.host} is {host.kind}"
+                         + (" (EC2 installs its toolchain per launch)" if host.kind == "ec2" else
+                            " (local cargo runs as is)" if host.kind == "local" else ""))
+    if not host.root:
+        raise ValueError(f"host {args.host} has no root: labd writes only under it")
+    rust = args.toolchain or toolchain.local_toolchain(max_age_s=0)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", rust):
+        raise ValueError(f"local rustc version unreadable ({rust!r}); give --toolchain X.Y.Z")
+    script = toolchain.bootstrap_script(host.root, rust)
+    if args.print:
+        print(script, end="")
+        return 0
+    if transport is None:
+        from .launch import SshTransport
+        transport = SshTransport(host.address, host.ssh_options)
+    print(f"lab bootstrap {args.host}: rust {rust} under {host.root} "
+          f"(log {host.root}/logs/bootstrap.log)", flush=True)
+    done = transport.run(script, timeout=args.timeout)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    if done.returncode:
+        print(f"lab bootstrap {args.host}: FAILED (exit {done.returncode})", file=sys.stderr)
+        return done.returncode
+    print(f"lab bootstrap {args.host}: done; labd's next probe of {args.host} (probe_s) admits cargo jobs there")
+    return 0
 
 
 def cmd_cancel(args, paths):
@@ -811,6 +858,12 @@ def main(argv=None):
     p = sub.add_parser("top", help="interactive jobs, tasks, logs and events (default command)")
     p.add_argument("--once", action="store_true", help="print one plain-text frame and exit")
     sub.add_parser("hosts")
+    p = sub.add_parser("bootstrap", help="lab bootstrap HOST: install labd's rustup and the local rustc under an ssh "
+                       "host's root (idempotent; never local or EC2; nextest is the host's own)")
+    p.add_argument("host")
+    p.add_argument("--toolchain", help="rust version (default: this machine's rustc)")
+    p.add_argument("--timeout", type=float, default=1800, help="seconds for the remote script (default 1800)")
+    p.add_argument("--print", action="store_true", help="print the script, run nothing")
     p = sub.add_parser("cancel")
     p.add_argument("job")
     p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks again, "

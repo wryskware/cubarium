@@ -56,7 +56,15 @@ the task itself, every pass, so queued tasks follow the rules too:
   - tools: `cargo nextest` anywhere in argv/remote_argv (a `bash -c` string included) needs
     "nextest"; Task.needs adds names labd cannot see (a script that runs one). A host serves the
     names in its `tools` (hosts.toml); a local host without the key is probed (`local_tools`); a
-    remote one without it has none. EC2 hosts have none.
+    remote one without it has none. EC2 hosts have none. A remote host also serves what the probe
+    finds under its root (Host.probed_tools: labkit/toolchain.py, installed by `lab bootstrap`).
+  - toolchain (Wrysk 2026-10-28: eidolon's newer system rustc failed `cargo check` on a
+    deprecation): a cargo task (build or cargo-test kind, an argv that runs cargo, needs "rust",
+    any nextest task) needs `rust-<version>` off a local host: the version its wrapped argv pins
+    (RUSTUP_TOOLCHAIN=), else the desktop's current rustc. A local host always meets it (the task
+    runs the local cargo). So a remote host is barred until bootstrap and again when the desktop's
+    rustc changes, until the next bootstrap. The build kind's EC2 path installs its own
+    (meta toolchain = "self") and needs none. `toolchain_note` names hosts barred only by this.
   - local files: local_only, hidden (scripts/hidden.sh is local), and meta.local_inputs (the
     command kind: argv/cwd naming local paths that `files` does not stage) run on a local host only.
   - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true is the 5090; the
@@ -83,6 +91,8 @@ from pathlib import Path
 import re
 import shutil
 import tomllib
+
+from . import toolchain
 
 
 @dataclass
@@ -121,6 +131,7 @@ class Host:
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
     tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote
+    probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
     l3_mb: list | None = None        # L3 size per group (same order as groups); None: sysfs locally, else unknown
 
     @property
@@ -401,6 +412,9 @@ def mem_available_gb():
 
 
 NEXTEST = re.compile(r"\bcargo[\s-]+nextest\b")
+# A command word `cargo` (a path ending in /cargo included), not `.cargo/` or `cargo-foo`.
+CARGO = re.compile(r"(?:^|[\s;&|(/])cargo(?=\s|$)")
+PINNED = re.compile(r"RUSTUP_TOOLCHAIN=(\d+\.\d+\.\d+)\b")
 
 
 @functools.lru_cache(maxsize=1)
@@ -414,16 +428,65 @@ def local_tools():
 
 def host_tools(host):
     if host.tools is not None:
-        return set(host.tools)
-    return set(local_tools()) if host.kind == "local" else set()
+        tools = set(host.tools)
+    else:
+        tools = set(local_tools()) if host.kind == "local" else set()
+    return tools | set(host.probed_tools or ())
+
+
+def task_text(task):
+    return " ".join([*task.argv, *(task.remote_argv or ())])
+
+
+def task_toolchain(task):
+    """The rust version a cargo task needs off a local host, or None when it needs none."""
+    if task.meta.get("toolchain") == "self":
+        return None
+    text = task_text(task)
+    needs = set(task.needs or ())
+    if not ({"rust", "nextest"} & needs or task.meta.get("kind") in BUILD_KINDS
+            or CARGO.search(text) or NEXTEST.search(text)):
+        return None
+    pinned = PINNED.search(text)
+    return pinned.group(1) if pinned else toolchain.local_toolchain()
+
+
+def launch_argv(task, host, argv):
+    """argv as `host` launches it: a cargo task off a local host runs under labd's toolchain there, at
+    the desktop's version at launch (toolchain.env_script), never the host's own rustc."""
+    version = task_toolchain(task) if host.kind != "local" and host.root else None
+    if version and not toolchain.wrapped(argv):
+        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+    return argv
 
 
 def task_tools(task):
-    """Tool names the task needs: its own `needs` plus what its command shows (cargo nextest)."""
-    tools = set(task.needs or ())
-    if NEXTEST.search(" ".join([*task.argv, *(task.remote_argv or ())])):
+    """Tool names the task needs: its own `needs` plus what its command shows (cargo nextest) and
+    its rust toolchain (`rust-<version>`; a local host always has it, `needs_met`)."""
+    tools = set(task.needs or ()) - {"rust"}
+    if NEXTEST.search(task_text(task)):
         tools.add("nextest")
+    version = task_toolchain(task)
+    if version:
+        tools.add(toolchain.rust_tool(version))
     return tools
+
+
+def missing_tools(task, host):
+    """Needed tools the host lacks. A local host always has the rust (the task runs the local cargo)."""
+    need = task_tools(task)
+    if host.kind == "local":
+        need = {t for t in need if not t.startswith(toolchain.RUST_PREFIX)}
+    return need - host_tools(host)
+
+
+def unprobed_benefit(task, host):
+    """For plan-time checks only (Daemon.placeable): an ssh host not probed since labd started is
+    assumed to have the labd toolchain the task needs, so a job pinned there survives planning before
+    the first probe. It is placed only once the host is up, and so probed."""
+    if host.kind != "ssh" or host.up or host.probed_tools is not None:
+        return host
+    return replace(host, probed_tools=sorted(t for t in task_tools(task) if toolchain.is_toolchain_tool(t)))
 
 
 def local_need(task):
@@ -441,12 +504,12 @@ def needs_met(task, host):
     """Does the host have what the task needs (tools, a local tree or files)?"""
     if local_need(task) and host.kind != "local":
         return False
-    return task_tools(task) <= host_tools(host)
+    return not missing_tools(task, host)
 
 
 def needs_label(task):
     """The task's derived needs for messages: "nextest, local files ...", or ""."""
-    parts = sorted(task_tools(task))
+    parts = sorted(toolchain.tool_label(t) for t in task_tools(task))
     if local_need(task):
         parts.append(local_need(task))
     return ", ".join(parts)
@@ -665,6 +728,22 @@ def could_ever_fit(task, host):
         per = task.threads // task.instances
         return task.instances > 1 and sum(host.group_cap(g) // per for g in range(len(host.groups))) >= task.instances
     return True
+
+
+def toolchain_note(task, hosts):
+    """Remote hosts that could take the task but for labd's toolchain there: "eidolon lacks labd
+    rust 1.98.1, nextest (lab bootstrap eidolon)", joined by "; ", or None. Up, enabled ssh hosts only."""
+    parts = []
+    for host in hosts:
+        if host.kind != "ssh" or not host.enabled or not host.up:
+            continue
+        gap = missing_tools(task, host)
+        if not gap or not all(toolchain.is_toolchain_tool(t) for t in gap):
+            continue
+        if could_ever_fit(task, replace(host, probed_tools=sorted(set(host.probed_tools or ()) | gap))):
+            labels = ", ".join(toolchain.tool_label(t) for t in sorted(gap))
+            parts.append(f"{host.name} lacks labd {labels} (lab bootstrap {host.name})")
+    return "; ".join(parts) or None
 
 
 def pin_note(spec, tasks, hosts):

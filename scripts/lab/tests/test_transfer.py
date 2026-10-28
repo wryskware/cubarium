@@ -92,7 +92,8 @@ class FakeBuild(Kind):
         key = job.spec["key"]
         script = f'echo built >> {job.spec["log"]}; mkdir -p {{out}}/artifact; printf %s {job.spec["content"]} > {{out}}/artifact/tool'
         return [Task(name="build", argv=["sh", "-c", script], hosts=["ec2"], produces={key: "artifact/tool"},
-                     meta=dict(kind="build", key=key))]
+                     # As the build kind's EC2 path: it installs its own rust (labkit/toolchain.py).
+                     meta=dict(kind="build", key=key, toolchain="self"))]
 
 
 def checkpoint(run, minute, layers=True):
