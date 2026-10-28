@@ -69,6 +69,9 @@
 //! refused: the save fixes the world, climate and day clock included. A rate changed on a
 //! branch from a save shows a transient away from the save's state first, not the new
 //! rate's equilibrium — an arm about the equilibrium is founded under its own config.
+//! Saved-start water probes alone may use `water_sleep=on|off` and
+//! `water_deadband=CELLS`: these call the existing numerics setters and wake all columns.
+//! Both settings are written into the resolved parameter set and subsequent checkpoints.
 //!
 //! ```text
 //! cargo run --release -p cubarium --example voxel_census -- 6 preset=default save=runs/h6
@@ -276,6 +279,11 @@ fn main() {
     // `resume=DIR` continues a staged run from its latest checkpoint
     // (`cubarium_voxel_sim::staged`).
     let args = staged::resume_args(&raw, FOUNDING_ONLY).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        !args.iter().any(|a| a.starts_with("water_sleep=") || a.starts_with("water_deadband="))
+            || args.iter().any(|a| a.starts_with("load=")),
+        "water_sleep= and water_deadband= require load=; fresh arms use config= or set="
+    );
     // Training, search and experiment runs take the coarse water (`water_every=`).
     cubarium_voxel_sim::experiment_args(&args);
     let stage = staged::StageConfig::from_args(&args).unwrap_or_else(|e| panic!("{e}"));
@@ -1989,7 +1997,22 @@ fn load_run(
         flora: saved.flora.view().ledger.clone(),
         loaded: true,
     };
-    let (world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
+    let (mut world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
+    for arg in args {
+        if let Some(value) = arg.strip_prefix("water_sleep=") {
+            let enabled = match value {
+                "on" => true,
+                "off" => false,
+                _ => panic!("water_sleep= needs on or off"),
+            };
+            world.set_water_sleep(cubarium_voxel::WaterSleep { enabled, ..world.config().water_sleep });
+        }
+        if let Some(value) = arg.strip_prefix("water_deadband=") {
+            let cells: f64 = value.parse().expect("water_deadband= needs a number");
+            assert!(cells.is_finite() && cells >= 0.0, "water_deadband= needs finite nonnegative cells");
+            world.set_free_flow_deadband(cells);
+        }
+    }
     eprintln!(
         "loaded {} at minute {minute}: {}x{}x{} stands {} animals {}",
         dir.display(),
@@ -2614,6 +2637,9 @@ fn print_header() {
     for f in Founder::ALL {
         header.push_str(&format!(",pressed_stuck_{}", f.name()));
     }
+    // Whole water budget (including the sky), in-world closure, and the complete books.
+    header.push_str(",total_water_m3,water_ledger_error_m3");
+    header.push_str(",table_head_m,water_expected_m3,water_sky_error_m3,water_cloud_error_m3,water_core_error_m3,water_cloud_m3,water_core_m3,water_ledger_json");
     println!("{header}");
 }
 
@@ -2704,7 +2730,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
             .sum::<f64>()
             / lake.surface_cells.len() as f64
     };
-    row.push(format!("{level:.3}"));
+    row.push(format!("{level:.9}"));
     row.push(format!("{:.4}", lake.volume_m3));
     row.push(format!("{:.2}", lake.visible_m2));
     row.push(format!("{:.4}", world.pooled_m3()));
@@ -3270,6 +3296,18 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
     row.push(sim.world().config().seed.to_string());
     row.extend(colony_run.row(sim));
     row.extend(sim.fauna().stuck_by_founder(STUCK_PRESSED_S).iter().map(|n| n.to_string()));
+    row.push(format!("{:.9}", w.total_water_m3()));
+    row.push(format!("{:.9e}", w.water_residual()));
+    row.extend([
+        format!("{:.9}", world.aquifer_head_m()),
+        format!("{:.9}", w.ledger.expected_total()),
+        format!("{:.9e}", w.atmosphere_residual()),
+        format!("{:.9e}", w.cloud_residual()),
+        format!("{:.9e}", w.reservoir_residual()),
+        format!("{:.9}", w.cloud_m3),
+        format!("{:.9}", w.reservoir_m3),
+        format!("\"{}\"", serde_json::to_string(w.ledger).expect("water ledger").replace('"', "\"\"")),
+    ]);
     println!("{}", row.join(","));
 }
 
