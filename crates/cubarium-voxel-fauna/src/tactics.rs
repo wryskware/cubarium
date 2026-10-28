@@ -2332,13 +2332,15 @@ fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac
     if let Some((act, _)) = keep_clear(fauna, i, view, tac, None, ring) {
         return act;
     }
-    let off = |from: [f64; 2]| {
-        let (dx, dz, d) = gap(a.pose.x, a.pose.z, from[0], from[1], ring);
-        // At the strip's end, along it (HOUND-KICKS, as [`keep_clear`]).
-        (d < tac.retreat_m && d > 1e-9).then(|| head(&a, crate::vigil::along_end(view, &a, geometry.footprint_radius(), (-dx).atan2(-dz), dx), 1.0, 0.0))
+    let off = |fauna: &mut crate::live::Cx<'_>, from: [f64; 2]| {
+        let (_, _, d) = gap(a.pose.x, a.pose.z, from[0], from[1], ring);
+        if !(d < tac.retreat_m && d > 1e-9) {
+            return None;
+        }
+        walk_off(fauna, view, founder, &a, from, ring)
     };
     if let Some(k) = retreat_from(fauna, i, tac, ring) {
-        return off([k.x, k.z]).unwrap_or(Actions::REST);
+        return off(fauna, [k.x, k.z]).unwrap_or(Actions::REST);
     }
     if must_walk_home(fauna, i, view) {
         let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
@@ -2347,7 +2349,49 @@ fn rest_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac
         }
         return go_to(&a, to.0, to.1, ring, 0.0, 0.0);
     }
-    off(mem.gave_up_at).unwrap_or(Actions::REST)
+    off(fauna, mem.gave_up_at).unwrap_or(Actions::REST)
+}
+
+/// **VH-WAYHOME, a walk off a point** (`from`, the kicker it retreats from or where it gave
+/// up, [`rest_off`]) by pack body `a`'s route graph: toward the neighbouring node of the one
+/// it stands on ([`crate::pack::stand_node`]) whose centre is farthest from the point, if
+/// any is farther than its own node's (as a cornered flight's walk off, [`crate::vigil`]);
+/// on its graph with none, no walk (`None`: it rests). Off its graph, toward the first face
+/// of its own body's way back on ([`crate::encounter::RouteGraph::way_on_path`], out to
+/// `pit_search_m`); with none, no walk. Each step is one its motor walks, and each takes it
+/// farther from the point, so the walk ends. The straight walk off held its heading into
+/// whatever stood in the way: in seed 1's terrarium-wide world a starving Veilhound lying up
+/// 5 m from where it gave up faced a cliff and pressed it for two hours, never the 8 m
+/// (`retreat_m`) off that would end the walk.
+fn walk_off(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, from: [f64; 2], ring: cubarium_voxel::WrapM) -> Option<Actions> {
+    let phys = *fauna.config.founder(founder);
+    let graph = fauna.pack_routes(view, founder);
+    let v = view.config.voxel_m;
+    let toward = |a: &Animal, (x, z): (f64, f64)| {
+        let (dx, dz, _) = gap(a.pose.x, a.pose.z, x, z, ring);
+        head(a, dx.atan2(dz), 1.0, 0.0)
+    };
+    let Some(at) = crate::pack::stand_node(view, &graph, &phys, a) else {
+        let t = phys.pack?;
+        let g = phys.body_at(a.body);
+        let r = g.footprint_radius();
+        let cols = if r.is_finite() && v > 0.0 { (r / v).ceil().max(0.0) as u32 } else { 0 };
+        let reach = (t.pit_search_m / v).ceil().min(f64::from(u32::MAX)) as u32;
+        let (step, _, _) = graph.way_on_path(view, a.site, (a.pose.x, a.pose.z), r, g.headroom_voxels(v), phys.step_limits(v), phys.wade_depth_m(&g), cols, reach)?;
+        return Some(toward(a, ((f64::from(step.x) + 0.5) * v, (f64::from(step.z) + 0.5) * v)));
+    };
+    let far = |j: usize| {
+        let (x, z) = graph.centre(j);
+        gap(x, z, from[0], from[1], ring).2
+    };
+    let here = far(at);
+    let best = graph
+        .neighbours(at)
+        .map(|j| (far(j), graph.node_key(j), j))
+        .filter(|&(d, _, _)| d > here)
+        // PATH-S0: a tie goes to the lower key, not the lower index.
+        .max_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)))?;
+    Some(toward(a, graph.centre(best.2)))
 }
 
 /// **HOUND-WOUND, the kicker a hound walks off from** after a give-up or as it lies up: of the

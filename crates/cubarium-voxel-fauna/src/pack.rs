@@ -430,7 +430,7 @@ fn home_node(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, phys: &
     let geometry = phys.body_at(a.body);
     let h = phys.active_hunter()?;
     let (radius, _) = node_radii(&geometry, &h, v);
-    match graph.node_near(a.site, (a.pose.x, a.pose.z), radius) {
+    match stand_node(view, graph, phys, a) {
         Some(from) => Some((from, 0)),
         None => {
             let reach = (t.pit_search_m / v).ceil().min(f64::from(u32::MAX)) as u32;
@@ -543,15 +543,30 @@ pub(crate) fn flooded(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, t: 
     view.water_depth_m(i64::from(site.x), site.y, site.z) > limit
 }
 
-/// The node adult `a` is on in `graph`: its own face, else the nearest within its disc's
-/// radius, as the trip home finds it ([`must_walk_home`]). A body lying against a wall stands
-/// on a face the disc rule leaves out of the graph; it is still on its range.
-fn anchor_node(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::encounter::RouteGraph, a: &Animal, v: f64) -> Option<usize> {
+/// The node adult `a` is on in `graph`, as the trip home finds it ([`must_walk_home`]):
+/// [`stand_node`]. A body lying against a wall stands on a face the disc rule leaves out of
+/// the graph; it is still on its range.
+fn anchor_node(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::encounter::RouteGraph, a: &Animal, view: &VoxelView<'_>) -> Option<usize> {
     let fauna = &fauna.see();
-    let phys = fauna.config.founder(a.founder?);
-    let r = phys.body_at(a.body).footprint_radius();
+    stand_node(view, graph, fauna.config.founder(a.founder?), a)
+}
+
+/// **VH-WAYHOME, the node pack body `a` stands on** in its lineage's `graph`, for every
+/// question of its way home (the trip home, its den's reach, its litter's way, the way home
+/// itself): [`crate::encounter::RouteGraph::node_under`] for its own body — its own face's
+/// node, else the nearest within its disc's radius that its motor walks to — never a node on
+/// an island ([`crate::encounter::RouteGraph::island`]). The plain
+/// [`crate::encounter::RouteGraph::node_near`] took its own face whenever that was a node:
+/// in seed 1's terrarium-wide world both grown Veilhounds and the four pups each stood on a
+/// node with no edge (a face its disc stands clear on, no step from it passing), a voxel off
+/// the den's own component, so each read a walking component of one face holding no den:
+/// no way home, the pups stood for good and a starving hound pressed a wall for two hours.
+pub(crate) fn stand_node(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, phys: &crate::FounderPhysiology, a: &Animal) -> Option<usize> {
+    let v = view.config.voxel_m;
+    let g = phys.body_at(a.body);
+    let r = g.footprint_radius();
     let cols = if r.is_finite() && v > 0.0 { (r / v).ceil().max(0.0) as u32 } else { 0 };
-    graph.node_near(a.site, (a.pose.x, a.pose.z), cols)
+    graph.node_under(view, a.site, (a.pose.x, a.pose.z), r, g.headroom_voxels(v), phys.step_limits(v), phys.wade_depth_m(&g), cols)
 }
 
 /// **DEN-REACH, a diagnostic**: each pack's grown members as `(pack, member, on its
@@ -560,13 +575,12 @@ fn anchor_node(fauna: &(impl crate::live::AsSee + ?Sized), graph: &crate::encoun
 /// (neither built yet reads off the graph and no way); it changes nothing a run does.
 pub fn den_reach_census(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<(u64, u64, bool, bool, bool)> {
     let fauna = &fauna.see();
-    let v = view.config.voxel_m;
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
         let m = a.pack.expect("a pack member");
         let Some(rec) = fauna.pack(m.pack) else { continue };
         let graph = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone());
-        let node = graph.as_ref().and_then(|g| anchor_node(fauna, g, a, v));
+        let node = graph.as_ref().and_then(|g| anchor_node(fauna, g, a, view));
         let with_den = match (&graph, node) {
             (Some(g), Some(n)) => g.face(rec.den).is_some_and(|d| g.components[d] == g.components[n]),
             _ => false,
@@ -594,7 +608,7 @@ pub fn den_reach_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &V
             .filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && !m.pup)).copied().collect();
         adults.sort_by_key(|a| (Some(a.id) != rec.breeder, a.id));
         let pups = fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && m.pup)).count();
-        let on: Vec<(Animal, usize)> = adults.iter().filter_map(|a| anchor_node(fauna, &graph, a, v).map(|i| (*a, i))).collect();
+        let on: Vec<(Animal, usize)> = adults.iter().filter_map(|a| anchor_node(fauna, &graph, a, view).map(|i| (*a, i))).collect();
         let den_k = graph.face(rec.den).map(|i| graph.components[i]);
         let mut line = format!("pack={} den=({},{},{}) den_k={:?} wet={} pups={pups} on={}",
             rec.id, rec.den.x, rec.den.y, rec.den.z, den_k, flooded(view, &phys, &t, rec.den), on.len());
@@ -626,7 +640,6 @@ pub fn den_reach_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &V
 /// marks a flooded face), and where each grown member stands. Read only.
 pub fn den_reach_map(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, cols: u32) -> Vec<String> {
     let fauna = &fauna.see();
-    let v = view.config.voxel_m;
     let w = i64::from(view.config.width);
     let mut out = Vec::new();
     for rec in fauna.packs() {
@@ -648,7 +661,7 @@ pub fn den_reach_map(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelVie
             out.push(format!("  x={} z={}: {}", (i64::from(rec.den.x) + dx).rem_euclid(w), i64::from(rec.den.z) + dz, fs.join(" ")));
         }
         for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id && !m.pup)) {
-            let n = anchor_node(fauna, &graph, a, v);
+            let n = anchor_node(fauna, &graph, a, view);
             out.push(format!("  member {} site=({},{},{}) pose=({:.2},{:.2}) node_k={:?}", a.id, a.site.x, a.site.y, a.site.z,
                 a.pose.x, a.pose.z, n.map(|n| graph.components[n])));
         }
@@ -660,12 +673,11 @@ pub fn den_reach_map(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelVie
 /// route graph as last built (`None` off it), with its site, centre and mobility. Read only.
 pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<(u64, Option<crate::encounter::ComponentId>, Site, (f64, f64), String)> {
     let fauna = &fauna.see();
-    let v = view.config.voxel_m;
     let mut out = Vec::new();
     for a in fauna.animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)) {
         let Some(rec) = fauna.pack(a.pack.expect("a member").pack) else { continue };
         let Some(graph) = fauna.pack_routes.get(&rec.lineage.index()).map(|c| c.graph().clone()) else { continue };
-        let k = anchor_node(fauna, &graph, a, v).map(|n| graph.components[n]);
+        let k = anchor_node(fauna, &graph, a, view).map(|n| graph.components[n]);
         out.push((a.id, k, a.site, (a.pose.x, a.pose.z), format!("{:?}/{:?}", a.mobility, a.state)));
     }
     out
@@ -702,7 +714,7 @@ pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
             continue;
         }
         let on_graph = |fauna: &crate::live::Cx<'_>, graph: &crate::encounter::RouteGraph| -> Vec<(Animal, usize)> {
-            adults.iter().filter_map(|a| anchor_node(fauna, graph, a, v).map(|i| (*a, i))).collect()
+            adults.iter().filter_map(|a| anchor_node(fauna, graph, a, view).map(|i| (*a, i))).collect()
         };
         let on = on_graph(fauna, &graph);
         // With no adult on the graph there is no replacement search to run. The graph is
@@ -829,15 +841,7 @@ fn litter_den(
 fn litter_walks_home(view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, den: Site, pups: &[&Animal], phys: &crate::FounderPhysiology) -> bool {
     let Some(to) = graph.face(den) else { return false };
     let Some(wade) = litter_wade_m(phys, pups.iter().copied()) else { return false };
-    let v = view.config.voxel_m;
-    let starts: Vec<usize> = pups
-        .iter()
-        .filter_map(|p| {
-            let r = phys.body_at(p.body).footprint_radius();
-            let cols = if r.is_finite() && v > 0.0 { (r / v).ceil().max(0.0) as u32 } else { 0 };
-            graph.node_near(p.site, (p.pose.x, p.pose.z), cols)
-        })
-        .collect();
+    let starts: Vec<usize> = pups.iter().filter_map(|p| stand_node(view, graph, phys, p)).collect();
     if starts.is_empty() {
         return false;
     }
@@ -1980,7 +1984,7 @@ pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fo
     let (own_r, _) = node_radii(geometry, h, v);
     let graph = fauna.pack_routes(view, founder);
     let Some(to) = graph.face(den) else { return (goal, false) };
-    let Some(from) = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r) else {
+    let Some(from) = stand_node(view, &graph, fauna.config.founder(founder), a) else {
         let Some(t) = fauna.config.founder(founder).pack else { return (goal, false) };
         let phys = fauna.config.founder(founder);
         let reach = (t.pit_search_m / v).ceil().min(f64::from(u32::MAX)) as u32;
@@ -2016,16 +2020,15 @@ pub(crate) fn way_home(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fo
 /// means it cannot walk there; a feast then yields to its ordinary den behaviour.
 fn pup_way_to(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, goal: Site) -> Option<(f64, f64)> {
     let own = a.pack?.pack;
-    let phys = fauna.config.founder(founder);
-    let wade = pack_pup_wade_m(fauna, own, phys)?;
-    let (own_r, _) = node_radii(&phys.body_at(a.body), &phys.active_hunter()?, view.config.voxel_m);
+    let phys = *fauna.config.founder(founder);
+    let wade = pack_pup_wade_m(fauna, own, &phys)?;
     let graph = fauna.pack_routes(view, founder);
     let to = graph.face(goal)?;
     // The field admits its goal unconditionally, so check the destination itself too.
     if !face_wades(view, &graph, to, wade) {
         return None;
     }
-    let from = graph.node_near(a.site, (a.pose.x, a.pose.z), own_r)?;
+    let from = stand_node(view, &graph, &phys, a)?;
     let goal = centre(goal, view.config.voxel_m);
     let xz = (a.pose.x, a.pose.z);
     if from == to || (graph.walk_line_to(from, xz, goal, to) && line_wades(view, &graph, from, xz, goal, wade)) {
@@ -2827,3 +2830,7 @@ mod herding_pack_tests;
 #[cfg(test)]
 #[path = "path_s67_pack_tests.rs"]
 mod path_s67_pack_tests;
+
+#[cfg(test)]
+#[path = "vh_wayhome_tests.rs"]
+mod vh_wayhome_tests;
