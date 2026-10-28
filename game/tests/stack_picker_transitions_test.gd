@@ -46,8 +46,22 @@ func index_named(entries: Array, key: String, value: String) -> int:
 func selected(picker) -> String:
 	return picker.terrains[picker._terrain.index]["name"]
 
+func terrain_dimensions(size: Dictionary, terrain: Dictionary) -> Array:
+	return terrain.get("size", size["size"])
+
+func check_editor_default(editor, square: int, message: String):
+	var size = editor.sizes[square]
+	var terrain = editor.terrains[editor.preset_choice.index]
+	check(terrain["name"] == size["default_terrain"], message + ": catalog default")
+	var dims = terrain_dimensions(size, terrain)
+	check(editor.size_note.text.contains("%d × %d × %d" % dims)
+		and editor.size_note.text.contains("256") == (dims[1] == 256), message + ": default terrain extent note")
+
 func check_stack(picker, message: String):
-	check(selected(picker) == "terrarium" and picker.world_dimensions() == [512, 128, 512], message + ": terrarium default")
+	var size = picker.sizes[picker._size.index]
+	var terrain = picker.terrains[picker._terrain.index]
+	check(selected(picker) == size["default_terrain"]
+		and picker.world_dimensions() == terrain_dimensions(size, terrain), message + ": catalog default and its extent")
 	var stack = index_named(picker.terrains, "name", "terrain-stack")
 	check(stack >= 0, message + ": stack offered")
 	picker._terrain.choose(stack)
@@ -114,7 +128,7 @@ func editor_transitions():
 		for returning in [false, true]:
 			editor.size_choice.choose(next)
 			editor.size_choice.choose(square)
-			check(editor.terrains[editor.preset_choice.index]["name"] == "terrarium", "editor returns to the terrarium default")
+			check_editor_default(editor, square, "editor returns to the square")
 			var terrarium = index_named(editor.terrains, "name", "terrarium")
 			editor.preset_choice.choose(terrarium)
 			check(not editor.size_note.text.contains("256"), "editor Terrarium note has no stale stack height")
@@ -123,19 +137,22 @@ func editor_transitions():
 			editor.size_choice.choose(next)
 			check(index_named(editor.terrains, "name", "terrain-stack") < 0, "editor excludes stack on " + editor.sizes[next]["id"])
 			editor.size_choice.choose(square)
-			check(editor.terrains[editor.preset_choice.index]["name"] == "terrarium"
-				and not editor.size_note.text.contains("256"), "editor returns without a stale stack extent")
-			editor.preset_choice.choose(index_named(editor.terrains, "name", "terrain-stack"))
-			check(editor.size_note.text.contains("256"), "editor restores the tall extent note")
-			# Inspect the actual Generate command, without the fake ever completing it.
-			editor.seed.text = "59"
-			backend.calls.clear()
-			editor.generate()
-			var sent = backend.calls.filter(func(c): return c["method"] == "generate")
-			check(sent.size() == 1 and sent[0]["args"] == [{"size": "w512", "preset": "terrain-stack", "seed": 59}], "editor Generate has no stale size or terrain")
-			# End the fake Generate through the same Cancel action as the viewer.
-			editor.cancel_operation()
-			editor.refresh()
+			check_editor_default(editor, square, "editor returns without a stale extent")
+			for name in ["terrarium", "terrain-stack"]:
+				editor.preset_choice.choose(index_named(editor.terrains, "name", name))
+				var terrain = editor.terrains[editor.preset_choice.index]
+				var dims = terrain_dimensions(editor.sizes[square], terrain)
+				check(editor.size_note.text.contains("%d × %d × %d" % dims)
+					and editor.size_note.text.contains("256") == (dims[1] == 256), "editor selected terrain extent note")
+				# Inspect the actual Generate command, without the fake ever completing it.
+				editor.seed.text = "59"
+				backend.calls.clear()
+				editor.generate()
+				var sent = backend.calls.filter(func(c): return c["method"] == "generate")
+				check(sent.size() == 1 and sent[0]["args"] == [{"size": editor.sizes[square]["id"], "preset": name, "seed": 59}], "editor Generate has no stale size or terrain")
+				# End the fake Generate through the same Cancel action as the viewer.
+				editor.cancel_operation()
+				editor.refresh()
 	editor.free()
 
 func run():
