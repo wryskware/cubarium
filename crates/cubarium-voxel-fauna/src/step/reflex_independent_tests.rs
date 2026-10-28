@@ -709,7 +709,12 @@ mod local_queries {
         bevy_tasks::ComputeTaskPool::get_or_init(|| {
             bevy_tasks::TaskPoolBuilder::new().num_threads(4).build()
         });
-        assert_eq!(bevy_tasks::ComputeTaskPool::get().thread_num(), 4);
+        // The pool is process-wide: under nextest (a process per test) it is this test's 4
+        // threads; under `cargo test` another test may have sized it first, and the answers
+        // must match the wide scan on whatever pool runs them.
+        if std::env::var_os("NEXTEST").is_some() {
+            assert_eq!(bevy_tasks::ComputeTaskPool::get().thread_num(), 4);
+        }
         let initial = crate::snapshot::encode(&fauna);
         for ground in [
             film(&[
