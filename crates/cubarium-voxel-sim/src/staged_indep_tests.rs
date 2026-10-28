@@ -348,3 +348,34 @@ fn indep_loss_and_invalid_are_reported_apart() {
     assert_eq!((s["invalid"].clone(), s["biological_loss"].clone()), (true.into(), false.into()), "{s}");
     std::fs::remove_dir_all(&cfg.dir).unwrap();
 }
+
+/// Parent's call (2026-10-28): a whole-world freeze right after a resume is the broken
+/// load path (controllers dropped on load), so resume grace never hides it: two lineages,
+/// both frozen in the resumed window, fail at that window's own check.
+#[test]
+fn a_whole_world_freeze_inside_resume_grace_stays_hard() {
+    let mut sim = world(&[(BIG, 4), (SMALL, 3)]);
+    let (mut cfg, args) = config("grace-world-freeze", 2, 2);
+    cfg.resume_grace_min = 2;
+    let samples = cfg.frozen_samples_min;
+    let end = 12;
+    let mut first = Runner::start(cfg.clone(), &args, &mut sim, 0, end).unwrap();
+    let walk = |_: u64, w: &mut _| {
+        walked(w, BIG, 3.0);
+        walked(w, SMALL, 3.0);
+    };
+    assert_eq!(drive(&mut first, &sim, 0, 4, walk), None);
+    drop(first);
+    let (at, _) = *super::checkpoints(&cfg.dir).last().expect("a checkpoint");
+    let mut resumed = Runner::start(cfg.clone(), &resumed_args(&args), &mut sim, at, end).unwrap();
+    let ended = drive(&mut resumed, &sim, at, end, |_, w| {
+        frozen(w, BIG, samples);
+        frozen(w, SMALL, samples);
+    });
+    let _ = std::fs::remove_dir_all(&cfg.dir);
+    let Some((failed_at, Ended::Failed(why))) = ended else {
+        panic!("a whole world frozen after a resume must fail: {ended:?}")
+    };
+    assert_eq!(failed_at, at + cfg.check_min, "grace does not cover a whole-world freeze");
+    assert!(why.contains("whole world frozen"), "{why}");
+}

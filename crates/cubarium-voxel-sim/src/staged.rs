@@ -698,6 +698,11 @@ impl Window {
                 moved[f.index()] += 1;
             }
         }
+        // A whole-world freeze (two or more lineages judged, every one frozen, none moved or
+        // fed) is the broken load path or dropped controllers: it fails even when each lineage
+        // alone would be a small-lineage or resume-grace note, unless the whole world is itself
+        // that small. One judged lineage can't tell a freeze from a rest, so it keeps its note.
+        let (mut judged, mut frozen_lineages, mut world_frozen_noted) = (0usize, 0usize, Vec::new());
         for f in Founder::ALL {
             let n = bodies[f.index()];
             if lost[f.index()] > 0 {
@@ -743,6 +748,7 @@ impl Window {
                 ));
                 continue;
             }
+            judged += 1;
             let need = (n - chosen).min(cfg.moved_bodies_min);
             let path = self.path_m[f.index()];
             let ate: u64 = Food::ALL
@@ -780,7 +786,9 @@ impl Window {
                 );
                 // Pair-aware classification belongs to the A/B reducer, which has
                 // both arms. Keep the lineage and evidence in this movement note.
+                frozen_lineages += 1;
                 if alive[f.index()] <= cfg.small_lineage_max || self.resume_after_pass {
+                    world_frozen_noted.push(issue.clone());
                     report.movement_noted = true;
                     let reason = if alive[f.index()] <= cfg.small_lineage_max {
                         "small lineage"
@@ -792,6 +800,17 @@ impl Window {
                     fail.push(issue);
                 }
             }
+        }
+        let world_alive: usize = alive.iter().sum();
+        if judged >= 2
+            && frozen_lineages == judged
+            && !world_frozen_noted.is_empty()
+            && world_alive > cfg.small_lineage_max
+        {
+            fail.push(format!(
+                "whole world frozen ({frozen_lineages} lineages, {world_alive} bodies): {}",
+                world_frozen_noted.join("; ")
+            ));
         }
         // Grazing: the lineages that take stand tissue, together.
         let stand_foods: Vec<Food> = Food::ALL.into_iter().filter(|f| !f.is_pool()).collect();
