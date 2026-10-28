@@ -3,7 +3,7 @@
 use super::*;
 use cubarium_voxel_sim::params::Params;
 
-const HOST: Founder = Founder::Frondgrazer;
+const HOST: Founder = Founder::Browser; // the frondgrazer
 const RIDER: Founder = Founder::Lanternjaw;
 
 fn fixture() -> FaunaModel {
