@@ -1233,6 +1233,42 @@ pub(crate) fn prey_in_capsule(
     chosen.or(best).map(|(_, id)| id)
 }
 
+/// **STILL-REST: the strike a turn in place would give** body `a` at `prey`: whether, faced
+/// straight at it where it stands, its strike capsule meets the prey now and the lunge it
+/// would then deliver ([`prey_in_capsule`]'s projected sweep, [`advance_lunge`] over the
+/// terrain) still meets it. A catch that waits for a prey turns in place until the capsule
+/// takes it; a prey this refuses no turn ever brings into a strike (a seedporter on a ledge's
+/// lip faced at a bellwing hanging under the overhang beyond it: the lunge cannot step off).
+pub(crate) fn faced_lunge_meets(
+    config: &crate::FaunaConfig,
+    view: &VoxelView<'_>,
+    a: &Animal,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+    prey: &Animal,
+) -> bool {
+    let Some(founder) = a.founder else { return false };
+    let ring = view.config.wrap_m();
+    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (prey.pose.x, prey.pose.z));
+    let mut faced = *a;
+    faced.pose.heading_rad = dx.atan2(dz).rem_euclid(std::f64::consts::TAU);
+    let heading = faced.pose.heading_rad;
+    let jaw = jaw_of(faced.pose.x, faced.pose.z, heading, geometry.length_m, h.jaw_forward_length_fraction);
+    let reach = h.strike_reach_length_fraction * geometry.length_m;
+    let tip = (jaw.0 + reach * heading.sin(), jaw.1 + reach * heading.cos());
+    if !meets_capsule(config, view, &faced, geometry, h, jaw, tip, prey) {
+        return false;
+    }
+    let phys = config.founder(founder);
+    let mut end = faced;
+    end.strike = Some(Strike { phase: StrikePhase::Lunge, ticks_left: crate::Hunter::ticks(h.lunge_s), prey: prey.id, from_x: a.pose.x, from_z: a.pose.z, lure: false });
+    for _ in 0..crate::Hunter::ticks(h.lunge_s) {
+        advance_lunge(config, view, &mut end, phys, h, geometry);
+    }
+    let (from, to) = lunge_jaws(&end, geometry, h, (a.pose.x, a.pose.z));
+    meets_capsule(config, view, &end, geometry, h, from, to, prey)
+}
+
 /// **Bodies block** (VH-TACTICS, §11.4): the first body a lunge's jaw sweep from `from` to
 /// `to` meets, if it is not `prey` and lies before it along the sweep — an adult standing
 /// between a hound and a calf. `None`: nothing comes before the prey.

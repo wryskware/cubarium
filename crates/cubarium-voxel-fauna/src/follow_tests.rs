@@ -470,6 +470,45 @@ fn a_dependent_young_in_contact_feels_its_unseen_mother_and_stays_to_nurse() {
     assert!(far <= LEASH, "and, fed, keeps within its leash of where it last felt her ({far:.2} m)");
 }
 
+/// STILL-REST: a hungry young (reserve at 0.1 of its cap) in contact with its held mother,
+/// her reserve at `fill` of her cap and her milk slow, stepped `ticks`: `(the ticks it was held beside her, its
+/// follow steering it to stand still in contact, the milk it received)`.
+fn dry_scene(fill: f64, ticks: u32) -> (u32, f64) {
+    let w = world(false);
+    let mut flora = Flora::new(FloraConfig::default());
+    // A slow milk, so a young it reaches stays hungry over the scene.
+    let mut f = Fauna::new(config(|n| n.nurse_rate_per_s = 1e-4));
+    f.set_births_enabled(false);
+    let m = introduce(&mut f, &w, SP, StartingStores { body: 1.0, reserve: fill });
+    place(&mut f, m, 6.0, LANE_Z, EAST);
+    drive(&mut f, m, 0.0, false);
+    let y = young(&mut f, &w, 5.7, LANE_Z, WEST, Some(m), 0.1);
+    assert!(apart(&f, &w, y, m) <= RADIUS, "fixture: in contact");
+    let before = received(&f);
+    let mut held = 0;
+    for _ in 0..ticks {
+        f.step_with(&w, &mut flora, 1);
+        let a = animal(&f, y);
+        held += u32::from(f.steer_of(y) == Some(Steer::Nurse) && a.founder_state.held.forward == 0.0 && apart(&f, &w, y, m) <= RADIUS);
+    }
+    (held, received(&f) - before)
+}
+
+/// **STILL-REST: a hungry young is held beside its mother only while she has milk.** In
+/// contact with a mother whose reserve is over her nursing floor it holds still and nurses; with
+/// her under the floor she gives nothing, and it is not held there (the probe: a young on its
+/// mother's stem, in contact, fourteen minutes still and starving while she sat at her floor).
+#[test]
+fn a_hungry_young_beside_a_mother_with_no_milk_is_not_held_there() {
+    let floor = nursing().nurse_reserve_floor;
+    let (held, milk) = dry_scene(0.9, 400);
+    assert!(milk > 0.0, "fixture: a mother over her floor nurses it");
+    assert!(held > 0, "fixture: and it holds still beside her");
+    let (held, milk) = dry_scene(0.5 * floor, 400);
+    assert_eq!(milk, 0.0, "fixture: a mother under her floor gives nothing");
+    assert_eq!(held, 0, "it was held {held} ticks beside a mother with no milk");
+}
+
 /// LS-NURSE: a hungry loftstrider calf 8 m west of its held mother on a plain wide and tall
 /// enough for her (24 x 8 m, 6 m of air), facing away, a full-grown lanternberry at its own
 /// column to browse, its lineage nursing with the leash at `leash_m` (contact 2.2 m, a rate

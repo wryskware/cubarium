@@ -940,8 +940,52 @@ fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
     }
 }
 
+/// **The nearest pose clear of the rock** for an emerging flyer of `body` at `pose`
+/// ([`emerge`]): `pose` itself when a flyer may be put there ([`crate::flight::placement`]),
+/// else the nearest such pose no lower and no further than its radius and a voxel, on a
+/// quarter-voxel lattice (nearest first; ties lowest, then by x and z), else `None`.
+///
+/// STILL-REST: an adult emerged at its host's centre over the stem, or on the ground at the
+/// root of a host with no crown left, with no check that it fits there: its disc reached into
+/// the higher ground beside a slope's foot (or past the world's edge), and the air refuses
+/// every move from such a pose ([`crate::flight::move_through_air`]); five bellwings flew in
+/// place from emergence until they starved.
+fn clear_pose(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, flight: &crate::Flight, body: f64, pose: crate::Pose) -> Option<crate::Pose> {
+    let fits = |p: &crate::Pose| crate::flight::placement(view, phys, flight, body, p).is_some();
+    if fits(&pose) {
+        return Some(pose);
+    }
+    let v = view.config.voxel_m;
+    let q = 0.25 * v;
+    let reach = crate::flight::Shape::of(phys, flight, body).r + v;
+    let n = (reach / q).floor() as i64;
+    let mut steps: Vec<(i64, i64, i64)> = Vec::new();
+    for dy in 0..=n {
+        for dx in -n..=n {
+            for dz in -n..=n {
+                if (dx * dx + dy * dy + dz * dz) as f64 * q * q <= reach * reach + crate::flight::EPS {
+                    steps.push((dy, dx, dz));
+                }
+            }
+        }
+    }
+    steps.sort_by_key(|&(dy, dx, dz)| (dx * dx + dy * dy + dz * dz, dy, dx, dz));
+    let c = view.config;
+    let width_m = f64::from(c.width) * v;
+    steps
+        .into_iter()
+        .filter_map(|(dy, dx, dz)| {
+            let (x, z) = ((pose.x + dx as f64 * q).rem_euclid(width_m), pose.z + dz as f64 * q);
+            // Across a torus's seam in z; off a strip's front or back it does not fit.
+            let (x, z) = if c.topology.wraps_z() { c.wrap_m().canon(x, z)? } else { (x, z) };
+            Some(crate::Pose { x, z, y_m: pose.y_m + dy as f64 * q, ..pose })
+        })
+        .find(|p| fits(p))
+}
+
 /// One emerging adult: on its vine where it clings ([`crate::flight::vine_cling`]),
-/// flying in the crown of its vaulttree, else perched on the face below.
+/// flying in the crown of its vaulttree, else perched on the face below; off a cling, at the
+/// nearest pose clear of the rock ([`clear_pose`]).
 #[allow(clippy::too_many_arguments)]
 fn emerge(
     fauna: &mut crate::live::Cx<'_>,
@@ -984,6 +1028,18 @@ fn emerge(
                 aloft = y > ground + crate::flight::EPS;
             }
         }
+    }
+    // STILL-REST: clear of the rock ([`clear_pose`]); a cling is placed already.
+    if cling.is_none()
+        && let Some(flight) = phys.flight
+        && let Some(p) = clear_pose(view, &phys, &flight, body, pose)
+        && p != pose
+    {
+        if let Some(below) = crate::flight::support_below(view, p.x, p.z, p.y_m) {
+            site = below;
+            aloft = p.y_m > crate::surface_m(below.y, v) + crate::flight::EPS;
+        }
+        pose = p;
     }
     let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan, mother);
     if let Some(face) = cling {
