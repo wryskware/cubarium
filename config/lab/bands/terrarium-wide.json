@@ -1,0 +1,5722 @@
+{
+ "verdict": "NO NOISE MEASURED: every paired difference is zero in all 804 cells (the arms are byte-identical in every readout); the A/A perturbation did not perturb, so this file holds no usable band",
+ "zero_cells": 804,
+ "cells": 804,
+ "world_config": "config/desktop/terrarium-wide.toml",
+ "source_job": "1028-115028-fork-noise-8114",
+ "source_out": "/home/wrysk/wryskware/cubarium/runs/lab/1028-115028-fork-noise-8114",
+ "source_spec": "config/lab/specs/fork-noise.toml",
+ "arms": [
+  "t3",
+  "t4"
+ ],
+ "estimator": "sigma = 1.25 x mean |tip - base| over the pairs that reached the horizon (for a normal difference sqrt(pi/2) = 1.2533); sigma_rel uses (tip - base) / base over pairs with a nonzero base",
+ "created": "2026-10-28",
+ "pair_count": {
+  "complete": 5,
+  "partial": 3,
+  "total": 8
+ },
+ "note": "Partial pairs (both arms stopped early by the run check) count at every horizon they reached (pairs: last_minute); n is each cell's pair count. A cell with sigma 0 saw no difference: no band.",
+ "pairs": {
+  "1a240": {
+   "age": 240,
+   "fork_minute": 243.0,
+   "last_minute": 423.0,
+   "complete": true
+  },
+  "1a720": {
+   "age": 720,
+   "fork_minute": 723.0,
+   "last_minute": 874.0,
+   "complete": false
+  },
+  "2a240": {
+   "age": 240,
+   "fork_minute": 243.0,
+   "last_minute": 414.0,
+   "complete": false
+  },
+  "2a720": {
+   "age": 720,
+   "fork_minute": 723.0,
+   "last_minute": 903.0,
+   "complete": true
+  },
+  "3a240": {
+   "age": 240,
+   "fork_minute": 243.0,
+   "last_minute": 423.0,
+   "complete": true
+  },
+  "3a720": {
+   "age": 720,
+   "fork_minute": 723.0,
+   "last_minute": 903.0,
+   "complete": true
+  },
+  "4a240": {
+   "age": 240,
+   "fork_minute": 243.0,
+   "last_minute": 423.0,
+   "complete": true
+  },
+  "4a720": {
+   "age": 720,
+   "fork_minute": 723.0,
+   "last_minute": 794.0,
+   "complete": false
+  }
+ },
+ "horizons_min": [
+  60,
+  120,
+  180
+ ],
+ "bands": {
+  "240": {
+   "60": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.680085
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.101099
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.163019
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0141509
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 31.5937
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.282332
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.04068
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.056225
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.43675
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.014825
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 212.84
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.358575
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.257625
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1584.0
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.098725
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.368175
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 243.853
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0964127
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0236025
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0165198
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0261391
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00363548
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.012575
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0344828
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.011893
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0549447
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0386598
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0216901
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.038735
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0104348
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0103661
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0428622
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0598376
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0386598
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0596602
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0128889
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0044991
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.120414
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.219915
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0623375
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0165198
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0306382
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0773196
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0737304
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0229411
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.218221
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0344828
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.017193
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 16.1247
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13614.2
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 90.75
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 52.25
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 18.0
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 49.0
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13.0
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 71.0
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.0
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 73.5
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 20.5
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 7.25
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 18909.6
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2230.25
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 8572.75
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2121.75
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1171.5
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 27015.8
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 751.5
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 151.0
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 314.0
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 10738.8
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.141927
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.24816
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.487863
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.512445
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.200386
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1.0
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.211129
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.421573
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.550705
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.264499
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.51156
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.501301
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.158256
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.258376
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.50519
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 85.25
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.0
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13.25
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 14.5
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 3.75
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 14.25
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.0
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 15.25
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 7.75
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 3.25
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 5.5
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 40.25
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 4.75
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 34.5
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.75
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 56.75
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 58.25
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.75
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.610774
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.819712
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.15819
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.740218
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.271932
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.908526
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.629395
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.767372
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.439284
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.368237
+    }
+   },
+   "120": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.482533
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.116798
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.262986
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.390076
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.05132
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.159822
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1.04529
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.05265
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.45395
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0134
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 194.883
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.535725
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.2565
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1584.0
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.100725
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.378725
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 244.124
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0685912
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0142744
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0151628
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0246028
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.00362361
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0100899
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00550055
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0360168
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00539035
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0340084
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0382875
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0217221
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0299009
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00217297
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0297638
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0139873
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0274211
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.027729
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0361446
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0434519
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0270847
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0190591
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.116959
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0624383
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.179581
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0441753
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0151628
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0458349
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.191391
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0768393
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0240772
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.129368
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0360168
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0290639
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 15.4726
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13818.8
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 105.0
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 52.5
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 22.5
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 56.5
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 11.0
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 66.0
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.0
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 71.75
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 19.75
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 7.0
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 14964.8
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2339.0
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13628.5
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2238.5
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1180.25
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 26943.2
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 961.75
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 163.5
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 430.75
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 10963.2
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.11161
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.25662
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.499055
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.569619
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.312366
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1.0
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.222914
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.42881
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.492803
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.00290949
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.266288
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.530693
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.504858
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.303705
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.259092
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.508452
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 92.25
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 11.75
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.75
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13.0
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 4.0
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13.5
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.0
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 14.75
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 7.5
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 3.0
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.75
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 40.75
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 9.75
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 43.5
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 2.0
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 52.5
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 57.0
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.25
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.41972
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.823694
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.07108
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.750809
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.307919
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.907125
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.594034
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.665188
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.646512
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.167944
+    }
+   },
+   "180": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.40936
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.150446
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.274308
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.302885
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.31448
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.20302
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0226898
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.699227
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0487333
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.4581
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.00903333
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 206.412
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.455033
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.2467
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1584.0
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0991667
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.388633
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 248.768
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0670027
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.01465
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0228986
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0241057
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.00660031
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0578035
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0147936
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00481696
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0327511
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00446977
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0157729
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0331256
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0200804
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0242562
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0284253
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0208055
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0199288
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0296614
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0323974
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0309199
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0460791
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0219566
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.300556
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0630735
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.201762
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0389062
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0228986
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0460623
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.366079
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0659455
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0578035
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0355991
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.103592
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0327511
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0344682
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 19.4988
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 14945.7
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 102.333
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 54.0
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 25.3333
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 53.3333
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 8.33333
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 66.0
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.66667
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 70.0
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 18.3333
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 7.0
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 11729.3
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2424.0
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 21460.7
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2225.33
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1107.0
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 26805.0
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1520.0
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 143.667
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 572.333
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 11175.7
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0890512
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.255977
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.512298
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.50339
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.419129
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.0
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.238107
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.463509
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.456912
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0124485
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.26708
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.535001
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.465366
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.464185
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.260415
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.50647
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 83.0
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 10.6667
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 12.0
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 11.3333
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 2.0
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 12.6667
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.66667
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 12.6667
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 7.0
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 3.0
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 19.3333
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 43.3333
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 13.3333
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 42.0
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 4.33333
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 53.3333
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 57.3333
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 11.3333
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.496642
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.797068
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.12089
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.764058
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.279707
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.901147
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.561615
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.765163
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.723348
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.180955
+    }
+   }
+  },
+  "720": {
+   "60": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.164563
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.308576
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.133296
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.47222
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.206677
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.032538
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.41656
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0491
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.373425
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0069
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 272.587
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.383575
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.2645
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1063.32
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.087775
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.351025
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 317.436
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0262283
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0205755
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00314994
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0638298
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0261122
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0293331
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00360924
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0253807
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.00512913
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00506415
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00470662
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.00361446
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0387295
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.00430944
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.0298063
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0200407
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0442871
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0769231
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0634249
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.064617
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0256397
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0549525
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0489937
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 1,
+     "base_mean": 0.0253807
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0365707
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 2,
+     "base_mean": 0.140753
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0684509
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.0927581
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.00890932
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.0549525
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 6.66197
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13849.2
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 249.0
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 50.0
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 37.75
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 51.75
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.0
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 66.75
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.5
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 57.0
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 15.5
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 3.5
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 10473.5
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2937.0
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 31222.2
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 4172.25
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1469.25
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 23592.8
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 4383.75
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 244.75
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1396.5
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 13414.5
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.113413
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.251739
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.33974
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.371716
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.211299
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.484105
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.119755
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.239027
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.286904
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.162758
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.264817
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.446468
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.40121
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.155822
+    },
+    "vitals_fullness_p50_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.527738
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.112673
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.177257
+    },
+    "vitals_fullness_p50_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.333754
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 207.75
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 6.75
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 16.5
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 27.0
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 4.0
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 10.0
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1.25
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 6.0
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 3.0
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.5
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 41.25
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 43.25
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 4,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 21.25
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 24.75
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.5
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 56.75
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 1.25
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 51.0
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 12.5
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 1.0
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.530551
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.776169
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 2.41722
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.640807
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 3,
+     "base_mean": 0.285183
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.913317
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.590447
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.465034
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.680627
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 4,
+     "n_rel": 4,
+     "base_mean": 0.490937
+    }
+   },
+   "120": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.184602
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.203867
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.09156
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0181204
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.979167
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.203061
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0235018
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.452034
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0474667
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.406867
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.00616667
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 268.492
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.4634
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.2615
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1132.11
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0886333
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.341333
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 286.137
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0207974
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0229501
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0100827
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00419199
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0249367
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0186907
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.000750694
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0294118
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.00292147
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00336984
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00320513
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00236072
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0370302
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.00146073
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0147319
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0103878
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0459665
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.00980392
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0533333
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0552871
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.02632
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0526454
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0491716
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0392157
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0212846
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 1,
+     "base_mean": 0.0533333
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.061967
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 0.0186907
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0189691
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.0425628
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 8.52367
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 13817.0
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 278.0
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 46.6667
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 35.3333
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 52.6667
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 13.3333
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 69.6667
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.33333
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 51.0
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 16.3333
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 3.66667
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 6010.26
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2985.0
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 37863.7
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 4496.67
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1152.33
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 23419.3
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 5125.0
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 200.667
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1548.33
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 13946.3
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.120457
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.263766
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.430886
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.56396
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.358408
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.506227
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.150276
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.351681
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.444479
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.212769
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.266632
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.535015
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.490877
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.327391
+    },
+    "vitals_fullness_p50_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.508435
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.160761
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.337402
+    },
+    "vitals_fullness_p50_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.489701
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 227.0
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 7.0
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 15.3333
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 28.0
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 2,
+     "base_mean": 4.66667
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 11.3333
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.33333
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 5.0
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.66667
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.33333
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 51.0
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 39.6667
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 3,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 20.0
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 24.6667
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.66667
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 58.3333
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.0
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 46.0
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 13.6667
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 1.33333
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.590883
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.816064
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 2.21845
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.586093
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.301862
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.8924
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.544626
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.417949
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.739479
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 3,
+     "n_rel": 3,
+     "base_mean": 0.691955
+    }
+   },
+   "180": {
+    "births_per_adult_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.21312
+    },
+    "births_per_adult_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.131943
+    },
+    "births_per_adult_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0485568
+    },
+    "births_per_adult_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0219698
+    },
+    "births_per_adult_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 1,
+     "n_rel": 1,
+     "base_mean": 1.25
+    },
+    "births_per_adult_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.205585
+    },
+    "births_per_adult_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "births_per_adult_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.166436
+    },
+    "births_per_adult_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.04705
+    },
+    "body_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.4205
+    },
+    "body_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "body_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.00685
+    },
+    "body_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 274.18
+    },
+    "body_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.32605
+    },
+    "body_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.25465
+    },
+    "body_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1163.87
+    },
+    "body_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.08505
+    },
+    "body_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.3492
+    },
+    "body_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 283.982
+    },
+    "deaths_aged_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0262486
+    },
+    "deaths_aged_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0261046
+    },
+    "deaths_aged_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0201381
+    },
+    "deaths_aged_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.012126
+    },
+    "deaths_aged_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.00832466
+    },
+    "deaths_aged_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_aged_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0317149
+    },
+    "deaths_aged_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.00789474
+    },
+    "deaths_aged_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_desiccated_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_drowned_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0007086
+    },
+    "deaths_drowned_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_groomed_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0261324
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.00862317
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0100536
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.00586568
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0578911
+    },
+    "deaths_killed_by_lanternjaw_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.00429159
+    },
+    "deaths_killed_by_seedporter_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_killed_by_seedporter_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0196782
+    },
+    "deaths_killed_by_veilhound_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.00996039
+    },
+    "deaths_killed_by_veilhound_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0396578
+    },
+    "deaths_killed_by_veilhound_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0174216
+    },
+    "deaths_killed_by_veilhound_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0540541
+    },
+    "deaths_killed_by_veilhound_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.00789474
+    },
+    "deaths_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0734161
+    },
+    "deaths_per_body_h_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0361582
+    },
+    "deaths_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0604142
+    },
+    "deaths_per_body_h_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0517838
+    },
+    "deaths_per_body_h_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.043554
+    },
+    "deaths_per_body_h_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0338685
+    },
+    "deaths_per_body_h_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0540541
+    },
+    "deaths_per_body_h_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.089606
+    },
+    "deaths_per_body_h_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 0.0157895
+    },
+    "deaths_per_body_h_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "deaths_starved_per_body_h_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0235837
+    },
+    "deaths_starved_per_body_h_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.0402761
+    },
+    "film_organic": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 12.7508
+    },
+    "film_sites": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 12940.0
+    },
+    "founders_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 240.0
+    },
+    "founders_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 49.5
+    },
+    "founders_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "founders_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 33.5
+    },
+    "founders_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 52.0
+    },
+    "founders_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 17.5
+    },
+    "founders_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 69.0
+    },
+    "founders_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 2.5
+    },
+    "founders_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 47.5
+    },
+    "founders_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 15.5
+    },
+    "founders_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 3.5
+    },
+    "litter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 22709.4
+    },
+    "stands_bloomcrown": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 2275.5
+    },
+    "stands_glowcap": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 42740.0
+    },
+    "stands_lanternberry": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 3895.5
+    },
+    "stands_siphonreed": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1262.0
+    },
+    "stands_springturf": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 22113.5
+    },
+    "stands_stonecushion": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 4839.0
+    },
+    "stands_umbrellafrond": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 81.5
+    },
+    "stands_vaulttree": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1707.5
+    },
+    "stands_velvetpad": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 14721.5
+    },
+    "vitals_fullness_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.134266
+    },
+    "vitals_fullness_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.266756
+    },
+    "vitals_fullness_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.454106
+    },
+    "vitals_fullness_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.507656
+    },
+    "vitals_fullness_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.44788
+    },
+    "vitals_fullness_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.578157
+    },
+    "vitals_fullness_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.169328
+    },
+    "vitals_fullness_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.397127
+    },
+    "vitals_fullness_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.433504
+    },
+    "vitals_fullness_p50_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.210269
+    },
+    "vitals_fullness_p50_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.26765
+    },
+    "vitals_fullness_p50_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_fullness_p50_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.534124
+    },
+    "vitals_fullness_p50_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.495672
+    },
+    "vitals_fullness_p50_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.479142
+    },
+    "vitals_fullness_p50_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.511417
+    },
+    "vitals_fullness_p50_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.227862
+    },
+    "vitals_fullness_p50_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.410351
+    },
+    "vitals_fullness_p50_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.454407
+    },
+    "vitals_n_adult_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 188.5
+    },
+    "vitals_n_adult_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 6.5
+    },
+    "vitals_n_adult_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_adult_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 14.5
+    },
+    "vitals_n_adult_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 28.5
+    },
+    "vitals_n_adult_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 1,
+     "base_mean": 4.0
+    },
+    "vitals_n_adult_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 13.5
+    },
+    "vitals_n_adult_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1.5
+    },
+    "vitals_n_adult_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 3.5
+    },
+    "vitals_n_adult_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 3.0
+    },
+    "vitals_n_adult_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 2.0
+    },
+    "vitals_n_juvenile_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 51.5
+    },
+    "vitals_n_juvenile_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 43.0
+    },
+    "vitals_n_juvenile_colonist": {
+     "sigma_abs": 0.0,
+     "sigma_rel": null,
+     "n": 2,
+     "n_rel": 0,
+     "base_mean": 0.0
+    },
+    "vitals_n_juvenile_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 19.0
+    },
+    "vitals_n_juvenile_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 23.5
+    },
+    "vitals_n_juvenile_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 10.0
+    },
+    "vitals_n_juvenile_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 55.5
+    },
+    "vitals_n_juvenile_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1.0
+    },
+    "vitals_n_juvenile_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 44.0
+    },
+    "vitals_n_juvenile_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 12.5
+    },
+    "vitals_n_juvenile_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1.5
+    },
+    "vitals_stomach_fill_mean_bellwing": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.568934
+    },
+    "vitals_stomach_fill_mean_capgnawer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.835199
+    },
+    "vitals_stomach_fill_mean_colony": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 1.65822
+    },
+    "vitals_stomach_fill_mean_frondgrazer": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.505132
+    },
+    "vitals_stomach_fill_mean_lanternjaw": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.558446
+    },
+    "vitals_stomach_fill_mean_littershredder": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.899164
+    },
+    "vitals_stomach_fill_mean_loftstrider": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.748901
+    },
+    "vitals_stomach_fill_mean_ripple-snail": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.491542
+    },
+    "vitals_stomach_fill_mean_seedporter": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.772408
+    },
+    "vitals_stomach_fill_mean_veilhound": {
+     "sigma_abs": 0.0,
+     "sigma_rel": 0.0,
+     "n": 2,
+     "n_rel": 2,
+     "base_mean": 0.467433
+    }
+   }
+  }
+ }
+}

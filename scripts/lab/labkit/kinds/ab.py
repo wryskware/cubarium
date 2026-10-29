@@ -50,6 +50,7 @@ import tomllib
 
 from ..core import Abort, Kind, Spawn, SpecError, Task
 from .. import library
+from ..stops import BAND_STOP
 
 STUDIES = Path(__file__).resolve().parents[4] / "scripts/studies"
 if str(STUDIES) not in sys.path:
@@ -349,16 +350,22 @@ class AB(Kind):
         return problems
 
     @staticmethod
-    def complete_seeds(job, views):
+    def band_stopped(view):
+        """A run a band stop rule ended early (its pair was decided): finished, not missing."""
+        return view.state in ("cancelled", "skipped") and (getattr(view, "reason", None) or "").startswith(BAND_STOP)
+
+    @classmethod
+    def complete_seeds(cls, job, views):
         """Seeds whose every arm finished this stage; a lost or failed run leaves its seed unpaired."""
         arms = list(job.spec["arms"])
-        done = {(v.task.meta.get("arm"), str(v.task.meta.get("seed"))) for v in views if v.state == "done"}
+        done = {(v.task.meta.get("arm"), str(v.task.meta.get("seed"))) for v in views
+                if v.state == "done" or cls.band_stopped(v)}
         seeds = {str(v.task.meta.get("seed")) for v in views}
         return [s for s in job.spec["seed_list"] if str(s) in seeds and all((a, str(s)) in done for a in arms)]
 
-    @staticmethod
-    def missing(views):
-        return [v for v in views if v.state != "done"]
+    @classmethod
+    def missing(cls, views):
+        return [v for v in views if v.state != "done" and not cls.band_stopped(v)]
 
     def progress(self, job, task, ctx):
         # A lost or failed run no longer aborts the job: the stage waits for its other runs, then
@@ -384,6 +391,11 @@ class AB(Kind):
             with open(job.out / "early.log", "a") as log:
                 for seed, why in job.state["dropped_seeds"].items():
                     log.write(f"dropped seed {seed} from every arm's continuation: {'; '.join(why)}\n")
+        # A pair a band stop rule already decided has no continuation.
+        decided = job.state.get("_lab_stop", {}).get("band", {})
+        seeds = [s for s in seeds if str(s) not in decided]
+        if not seeds:
+            return None
         spec = job.spec
         arms = job.state["arms"]
         lib = spec.get("start_library")
@@ -452,5 +464,7 @@ class AB(Kind):
                              f"reason={getattr(view, 'reason', None) or '-'}")
                 for seed, why in job.state.get("dropped_seeds", {}).items():
                     head += f"\ndropped seed {seed} from continuations: {'; '.join(why)}"
+            for unit, verdict in job.state.get("_lab_stop", {}).get("band", {}).items():
+                head += f"\n{verdict['reason']}"
         diffs = ", ".join(f"{n}: {k} changed keys" for n, k in job.state.get("diff_keys", {}).items())
         return f"{head}\npreflight diff: {diffs or '-'}\n{job.state.get('preflight_log', '')}"
