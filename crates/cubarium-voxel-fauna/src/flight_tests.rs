@@ -2254,5 +2254,77 @@ fn a_flyer_on_rising_water_rides_it_and_still_flies_on() {
     assert!(path >= 2.0 * V, "it flew on over the rising water: {path:.3} m in {t} ticks (bound {bound:.0})");
 }
 
+// ------------------------------------------------------------------ STILL-REST-2
+
+/// **STILL-REST-2: a flyer already in the rock is put clear of it and flies.** A bellwing
+/// placed aloft with its base a little over a row's foot; then a rock slab fills that row over
+/// the whole plain, so its body is in the rock whatever way it turns (the air refuses every
+/// horizontal step from there: five bellwings in the fork-noise s2 save flew in place from
+/// emergence until they starved). Held at full forward west, on the first tick it moves to a
+/// pose a flyer may be put at ([`crate::flight::placement`]) no further than its radius, a
+/// voxel and a tick's cruise off; it is clear at every tick after; and in 40 ticks it covers
+/// at least half its cruise path.
+#[test]
+fn a_flyer_in_the_rock_is_put_clear_and_flies() {
+    let mut world = plain(16, 20, 8);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let (x, z) = centre(8, 4);
+    let row = 5u32;
+    let y = f64::from(row) * V + 0.03;
+    let id = aloft(&mut fauna, &world, x, z, y, -EAST, StartingStores::FULL);
+    fly(&mut fauna, id, 1.0, 0.0, 0.0);
+    for zz in 0..8 {
+        for xx in 0..16 {
+            world.apply(WorldCommand::SetMaterial { x: xx, y: row, z: zz, material: Material::Rock });
+        }
+    }
+    let phys = *fauna.config().founder(BW);
+    let flight = bellwing_flight(&fauna);
+    let body = animal(&fauna, id).body;
+    let start = animal(&fauna, id).pose;
+    assert!(crate::flight::placement(&world.view(), &phys, &flight, body, &start).is_none(), "fixture: its body is in the rock");
+    let cruise = fauna.config().body_manifest(BW, body).cruise_m_per_s;
+    let r = flight.span_m / 2.0;
+
+    fauna.step(&world, &mut flora);
+    let a = animal(&fauna, id);
+    let shift = ((a.pose.x - start.x).powi(2) + (a.pose.y_m - start.y_m).powi(2) + (a.pose.z - start.z).powi(2)).sqrt();
+    assert!(shift <= r + V + cruise * DT + 1e-9, "put clear nearby: {shift:.3} m off");
+    for t in 0..40 {
+        let a = animal(&fauna, id);
+        assert!(crate::flight::placement(&world.view(), &phys, &flight, a.body, &a.pose).is_some(), "tick {t}: clear of the rock at {:?}", a.pose);
+        fauna.step(&world, &mut flora);
+    }
+    let a = animal(&fauna, id);
+    let west = start.x - a.pose.x;
+    assert!(west >= 0.5 * cruise * 40.0 * DT, "it flew west: {west:.3} m of {:.3}", cruise * 41.0 * DT);
+}
+
+/// **STILL-REST-2: a clear flyer is left alone; one with no clear pose near stays.** A pose a
+/// flyer may be put at is not moved ([`crate::flight::free_from_rock`] says so). A pose deep in
+/// a block of rock, with no clear pose within its radius and a voxel above or below, is left
+/// where it is (the air refuses its moves as before).
+#[test]
+fn a_clear_flyer_is_left_alone_and_one_with_no_clear_pose_near_stays() {
+    let mut world = plain(16, 20, 8);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let phys = *fauna.config().founder(BW);
+    let flight = bellwing_flight(&fauna);
+    let body = phys.core.body_max;
+    let (x, z) = centre(8, 4);
+    let clear = Pose { x, z, heading_rad: EAST, y_m: SURFACE + 1.0 };
+    assert!(crate::flight::placement(&world.view(), &phys, &flight, body, &clear).is_some(), "fixture: clear");
+    let mut p = clear;
+    assert!(!crate::flight::free_from_rock(&world.view(), &phys, &flight, body, &mut p), "a clear pose is not moved");
+    assert_eq!(p, clear);
+
+    rock(&mut world, 0..=15, 3..=14);
+    let deep = Pose { y_m: 8.0 * V, ..clear };
+    let mut p = deep;
+    assert!(!crate::flight::free_from_rock(&world.view(), &phys, &flight, body, &mut p), "no clear pose near: not moved");
+    assert_eq!(p, deep, "it stays where it is");
+}
+
 #[path = "sim_tall_3_air_indep_tests.rs"]
 mod sim_tall_3_air_indep;

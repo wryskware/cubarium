@@ -568,6 +568,74 @@ pub(crate) fn float_on_water(view: &VoxelView<'_>, shape: Shape, pose: &mut crat
     }
 }
 
+/// **The nearest pose clear of the rock** for a flyer of `body` at `pose`: `pose` itself when
+/// a flyer may be put there ([`placement`]), else the nearest such pose no further than its
+/// radius and a voxel (`down`: above or below; else none lower), on a quarter-voxel lattice
+/// (nearest first; ties level or up before down, then the least rise, then by x and z), else
+/// `None`. The bound is the body's own size and the grid's, not a tuned number.
+///
+/// STILL-REST: an adult emerged at its host's centre over the stem, or on the ground at the
+/// root of a host with no crown left, with no check that it fits there: its disc reached into
+/// the higher ground beside a slope's foot (or past the world's edge), and the air refuses
+/// every move from such a pose ([`move_through_air`]); five bellwings flew in place from
+/// emergence until they starved. Emergence takes this pose, none lower
+/// ([`crate::larva`]); STILL-REST-2: a flyer already in the rock is moved to it, above or
+/// below ([`free_from_rock`]).
+pub(crate) fn clear_pose(view: &VoxelView<'_>, phys: &FounderPhysiology, flight: &Flight, body: f64, pose: crate::Pose, down: bool) -> Option<crate::Pose> {
+    let fits = |p: &crate::Pose| placement(view, phys, flight, body, p).is_some();
+    if fits(&pose) {
+        return Some(pose);
+    }
+    let v = view.config.voxel_m;
+    let q = 0.25 * v;
+    let reach = Shape::of(phys, flight, body).r + v;
+    let n = (reach / q).floor() as i64;
+    let mut steps: Vec<(i64, i64, i64)> = Vec::new();
+    for dy in if down { -n } else { 0 }..=n {
+        for dx in -n..=n {
+            for dz in -n..=n {
+                if (dx * dx + dy * dy + dz * dz) as f64 * q * q <= reach * reach + EPS {
+                    steps.push((dy, dx, dz));
+                }
+            }
+        }
+    }
+    steps.sort_by_key(|&(dy, dx, dz)| (dx * dx + dy * dy + dz * dz, dy < 0, dy.abs(), dx, dz));
+    let c = view.config;
+    let width_m = f64::from(c.width) * v;
+    steps
+        .into_iter()
+        .filter_map(|(dy, dx, dz)| {
+            let (x, z) = ((pose.x + dx as f64 * q).rem_euclid(width_m), pose.z + dz as f64 * q);
+            // Across a torus's seam in z; off a strip's front or back it does not fit.
+            let (x, z) = if c.topology.wraps_z() { c.wrap_m().canon(x, z)? } else { (x, z) };
+            Some(crate::Pose { x, z, y_m: pose.y_m + dy as f64 * q, ..pose })
+        })
+        .find(|p| fits(p))
+}
+
+/// **A flyer in the rock is put clear of it** (STILL-REST-2): a flyer aloft whose body
+/// overlaps solid, water it is under, or the world's edge ([`blocked`]) moves to the nearest
+/// pose a flyer may be put at ([`clear_pose`], above or below), as [`float_on_water`] lifts a
+/// body the water rose over. From a blocked pose [`move_through_air`] refused every
+/// horizontal step, whatever put it there: five bellwings emerged into the rock flew in place
+/// until they starved (fork-noise s2, m411). With no such pose within its radius and a voxel
+/// it stays where it is (the air as before) and is tried again next tick. A clear pose is
+/// left alone. Whether it moved.
+pub(crate) fn free_from_rock(view: &VoxelView<'_>, phys: &FounderPhysiology, flight: &Flight, body: f64, pose: &mut crate::Pose) -> bool {
+    let shape = Shape::of(phys, flight, body);
+    if !blocked(view, shape, pose.x, pose.z, pose.y_m) {
+        return false;
+    }
+    match clear_pose(view, phys, flight, body, *pose, true) {
+        Some(p) => {
+            *pose = p;
+            true
+        }
+        None => false,
+    }
+}
+
 /// Move a flyer's pose through the air (§3.2): turn, then `distance` along its heading in
 /// bounded sub-steps (sliding along a blocking wall, never into it, never over the
 /// ceiling of the column it moves over), then `dy` up or down against the floor, the

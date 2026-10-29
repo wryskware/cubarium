@@ -864,6 +864,8 @@ fn flyer_motion_in(
         let distance = forward * speed * cruise * slow * DT;
         let dy = lift * climb * cruise * DT;
         flight::float_on_water(view, shape, &mut a.pose);
+        // STILL-REST-2: a body in the rock is first put clear of it.
+        flight::free_from_rock(view, &phys, &flight, a.body, &mut a.pose);
         let moved = flight::move_through_air(view, &fv, shape, flight.band_max_m, puddle, &mut a.pose, distance, dy);
         if let Some(site) = flight::support_below(view, a.pose.x, a.pose.z, a.pose.y_m) {
             a.site = site;

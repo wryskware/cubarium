@@ -1586,7 +1586,7 @@ mod tests {
         hungry.mobility.retract_ticks = 0;
         hungry.pack = None;
         hungry.hunt.mode = HuntMode::Idle;
-        let reason = |a: &Animal, steer: Option<Steer>, freezes: bool| still_reason_of(a, steer, freezes);
+        let reason = |a: &Animal, steer: Option<Steer>, freezes: bool| still_reason_of(a, steer, freezes, false);
         // A hungry blocked body, Walking or Resting, driven by its heuristic or fleeing
         // (a lineage that runs, not freezes): exposed.
         for state in [State::Walking, State::Resting, State::Cropping] {
