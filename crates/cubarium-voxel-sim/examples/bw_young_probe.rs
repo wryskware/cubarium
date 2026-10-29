@@ -50,6 +50,7 @@ fn main() -> Result<(), String> {
         let bw = fauna.config().founder(Founder::Bellwing);
         eprintln!("run bellwing: floor {} exponent {}", bw.core.growth_reserve_floor, bw.gut.mass_exponent);
     }
+    eprintln!("world {}x{}x{} voxels of {} m", world.config().width, world.config().height, world.config().depth, world.config().voxel_m);
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
     let hz = u64::from(TICK_HZ);
     let per_min = 60 * hz;
@@ -102,9 +103,22 @@ fn main() -> Result<(), String> {
                         a.reproduction.escrow.is_some(), a.state, a.mobility.mode, u8::from(a.eating)
                     );
                     eprintln!(
-                        "POSE {n} x {:.4} y {:.4} z {:.4} speed {:.3} held {:?} steer {:?} perch {:?} lift {:?}",
-                        a.pose.x, a.pose.y_m, a.pose.z, a.speed_m_s, a.founder_state.held, fauna.steer_of(a.id), a.mobility.perch, a.founder_state.lift
+                        "POSE {n} x {:.4} y {:.4} z {:.4} speed {:.3} held {:?} steer {:?} perch {:?} lift {:?} heading {:.4} site {:?}",
+                        a.pose.x, a.pose.y_m, a.pose.z, a.speed_m_s, a.founder_state.held, fauna.steer_of(a.id), a.mobility.perch, a.founder_state.lift,
+                        a.pose.heading_rad, a.site
                     );
+                    // The stands on a stand perch's site, each foliage layer's index, cell and stock.
+                    if let Some(cubarium_voxel_fauna::Perch { anchor: cubarium_voxel_fauna::PerchAnchor::Stand { site, .. }, .. }) = a.mobility.perch {
+                        let fv = sim.flora().view();
+                        for s in fv.stands_on(site) {
+                            let layers: Vec<String> = fv
+                                .profile_layers(s)
+                                .iter()
+                                .filter_map(|l| l.foliage_index.map(|f| format!("f{f}@{}:{:.5}", l.cell, l.stock)))
+                                .collect();
+                            eprintln!("STAND {n} heading {:.4} {:?} {:?} {}", a.pose.heading_rad, s.species, s.place, layers.join(" "));
+                        }
+                    }
                 }
             }
         }
