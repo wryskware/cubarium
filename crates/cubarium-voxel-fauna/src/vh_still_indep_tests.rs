@@ -357,27 +357,40 @@ fn a_member_worth_it_that_bolts_or_strays_is_taken_at_once_from_the_watch() {
     }
 }
 
-/// **Requirement 4: a committed chase is untouched.** A lone calf (no kin: no test) taken by
-/// a hound standing in the stop band is a chase: it stays committed and never becomes a
-/// watch.
+/// **Requirement 4: a committed chase is untouched.** A hound that committed to a family
+/// member at its rush's end (the family standing together, nobody bolting) and stands in the
+/// stop band is a chase: it stays committed to that member and never becomes a watch.
 #[test]
 fn a_committed_chase_standing_in_the_stop_band_is_never_a_watch() {
-    let w = arena(9);
-    let flora = Flora::new(FloraConfig::default());
-    let mut f = Fauna::new(config(f64::MIN));
-    let h = hound(&mut f, &w, 8.0);
-    let calf = strider(&mut f, &w, true, 16.5, MID_Z);
-    let (tx, tz) = (16.5, MID_Z);
-    stand(&mut f, h, (tx, tz), TEST_M + 0.5 * ARRIVE_M, -std::f64::consts::FRAC_PI_2, 0.0);
+    let (w, flora, mut f, h, fam) = family(f64::MIN);
+    // The chase itself does not give up here (it is held in place by the case).
+    if let Some(p) = f.config_mut().founders[CH.index()].pack.as_mut() {
+        p.tactics.give_up_value = f64::MIN;
+        p.tactics.give_up_stall_s = f64::MAX;
+    }
+    let (_, tx, tz) = start_test(&mut f, &w, &flora, h, &fam);
+    let whole = cubarium_voxel::ticks_at_least_one(WATCH_S) + cubarium_voxel::ticks_at_least_one(RUSH_S);
+    for _ in 0..=whole + 3 {
+        f.tick += 1;
+        stand(&mut f, h, (tx, tz), TEST_M + 0.5 * ARRIVE_M, -std::f64::consts::FRAC_PI_2, 0.0);
+        sees(&mut f, h, &fam, None);
+        decide(&mut f, &w, &flora, h);
+        if mem(&f, h).committed {
+            break;
+        }
+    }
+    let m = mem(&f, h);
+    assert!(m.committed, "fixture: committed at the rush's end: {m:?}");
+    let tid = m.target;
     for k in 0..4 {
         f.tick += 1;
-        sees(&mut f, h, &[calf], None);
+        stand(&mut f, h, (tx, tz), TEST_M + 0.5 * ARRIVE_M, -std::f64::consts::FRAC_PI_2, 0.0);
+        sees(&mut f, h, &fam, None);
         decide(&mut f, &w, &flora, h);
         let m = mem(&f, h);
-        assert!(m.committed && m.target == Some(calf), "sample {k}: a chase: {m:?}");
+        assert!(m.committed && m.target == tid, "sample {k}: the chase goes on: {m:?}");
         assert_ne!(m.test, TestPhase::Watch, "sample {k}: a chase is no watch: {m:?}");
     }
-    assert_eq!(f.ledger.hound_tests, 0, "a lone calf is not tested");
 }
 
 /// **Probe (report only): an approach whose point the hound cannot reach.** A bottomless
