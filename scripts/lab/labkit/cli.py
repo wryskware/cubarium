@@ -959,8 +959,8 @@ def main(argv=None):
     p.add_argument("--print", action="store_true", help="print the script, run nothing")
     p = sub.add_parser("cancel")
     p.add_argument("job")
-    p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks again, "
-                       "each from its newest checkpoint (home or S3)")
+    p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks, and an aborted "
+                       "or done job's runs its host's shutdown killed, again, each from its newest checkpoint (home or S3)")
     p.add_argument("job")
     p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
     p.add_argument("job")
