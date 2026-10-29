@@ -45,6 +45,10 @@ use crate::{
 
 #[path = "tall_air_indep_tests.rs"]
 mod tall_air_indep;
+#[path = "underside_loop_tests.rs"]
+mod underside_loop;
+#[path = "bw_starve_indep_tests.rs"]
+mod bw_starve_indep;
 
 const V: f64 = 0.25;
 const BW: Founder = Founder::Bellwing;

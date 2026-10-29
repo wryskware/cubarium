@@ -116,7 +116,7 @@ pub fn hunger(sc: &SpeciesConfig, b: &Body) -> f64 {
         return 0.0;
     }
     let mut held = b.brood.min(b.reserve).max(0.0);
-    if b.body < sc.birth_body && b.body < sc.body_max {
+    if sc.holds_growth_floor(b.body) {
         held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
     }
     let fed = b.reserve - held.min(b.reserve);
@@ -301,8 +301,10 @@ fn n_pool(sc: &SpeciesConfig, b: &mut Body, dt: f64) {
     b.n_pool = (b.n_pool * kept).min((sc.n_pool_cap * sc.n_tissue * b.body).max(0.0)).max(0.0);
 }
 
-/// **Growth** over `dt` (`step/maintenance.rs`, `grow`): the rate rises from zero at
-/// `growth_reserve_floor` to `growth_max_per_s` at a full reserve. Structure preserves
+/// **Growth** over `dt` (`step/maintenance.rs`, `grow`): for a young body
+/// ([`SpeciesConfig::holds_growth_floor`]) the rate rises from zero at
+/// `growth_reserve_floor` to `growth_max_per_s` at a full reserve; any other body's floor
+/// is zero. Structure preserves
 /// the overlapping brood and floor, including the capacity it adds, and never exceeds
 /// `body_max`. Returns what was built.
 pub fn grow(sc: &SpeciesConfig, b: &mut Body, dt: f64) -> f64 {
@@ -314,7 +316,7 @@ pub fn grow(sc: &SpeciesConfig, b: &mut Body, dt: f64) -> f64 {
     }
     let cap = sc.reserve_of(b.body);
     let fullness = if cap > 0.0 { (b.reserve / cap).min(1.0) } else { 1.0 };
-    let floor = sc.growth_reserve_floor;
+    let floor = if sc.holds_growth_floor(b.body) { sc.growth_reserve_floor } else { 0.0 };
     let rate = if floor < 1.0 {
         ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
     } else {

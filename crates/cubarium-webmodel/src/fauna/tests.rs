@@ -328,6 +328,8 @@ fn hatchling_above_growth_floor_matches_the_sim() {
 fn growth_keeps_the_final_bodys_buffer_and_overlaps_brood() {
     let mut sc = FaunaConfig::default().founder(Founder::Blind).core;
     sc.body_max = 10.0;
+    // A young body (BW-STARVE-FIX: only a body under birth_body holds the floor).
+    sc.birth_body = 10.0;
     sc.reserve_cap = 0.5;
     sc.growth_reserve_floor = 0.5;
     sc.growth_max_per_s = 100.0;
@@ -875,3 +877,7 @@ fn a_kill_splits_by_its_reach() {
         assert!(held <= m.carcass_laid * (1.0 + 1e-12));
     }
 }
+
+// BW-STARVE-FIX: independent checks that the model's growth floor is a young body's.
+#[path = "tests_growth_floor_indep.rs"]
+mod growth_floor_indep;

@@ -2071,7 +2071,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.frondgrazer.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.frondgrazer.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.frondgrazer.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.frondgrazer.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.frondgrazer.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.frondgrazer.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.frondgrazer.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -2113,7 +2113,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.littershredder.core.body_max` | 0.75 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.littershredder.core.growth_max_per_s` | 0.000204 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.littershredder.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.littershredder.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.littershredder.core.body_min` | 0.1875 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.littershredder.core.birth_body` | 0.75 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.littershredder.core.birth_cost` | 0.375 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -2638,7 +2638,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.frondgrazer.core.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.frondgrazer.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.frondgrazer.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.frondgrazer.core.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.frondgrazer.core.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.frondgrazer.core.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -3163,7 +3163,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.lanternjaw.core.body_max` | 2.1 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.0006000000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.lanternjaw.core.body_min` | 0.105 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.lanternjaw.core.birth_body` | 0.735 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.lanternjaw.core.birth_cost` | 0.3 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -3688,7 +3688,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.capgnawer.core.body_max` | 1.2768 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.capgnawer.core.growth_max_per_s` | 0.00034728959999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.capgnawer.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.capgnawer.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.capgnawer.core.body_min` | 0.3192 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.capgnawer.core.birth_body` | 1.2768 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.capgnawer.core.birth_cost` | 0.6384 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -4213,7 +4213,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.loftstrider.core.body_max` | 1584.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.loftstrider.core.growth_max_per_s` | 0.30096 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.loftstrider.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.loftstrider.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.loftstrider.core.body_min` | 158.4 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.loftstrider.core.birth_body` | 950.4000000000001 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.loftstrider.core.birth_cost` | 316.8 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -4738,7 +4738,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.ripple-snail.core.body_max` | 0.2911104 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.0000791820288 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.ripple-snail.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.ripple-snail.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.ripple-snail.core.body_min` | 0.0727776 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.ripple-snail.core.birth_body` | 0.2911104 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.ripple-snail.core.birth_cost` | 0.1455552 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -5263,7 +5263,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.bellwing.core.body_max` | 0.06 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.bellwing.core.growth_max_per_s` | 0.00001632 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.bellwing.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.bellwing.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.bellwing.core.body_min` | 0.006 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.bellwing.core.birth_body` | 0.03 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.bellwing.core.birth_cost` | 0.03 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -5788,7 +5788,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.seedporter.core.body_max` | 0.7111111111111111 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.seedporter.core.growth_max_per_s` | 0.00013511111111111113 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.seedporter.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.seedporter.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.seedporter.core.body_min` | 0.07111111111111111 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.seedporter.core.birth_body` | 0.4266666666666667 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.seedporter.core.birth_cost` | 0.14222222222222222 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -6313,7 +6313,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.chorister.core.body_max` | 411.59999999999997 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.chorister.core.growth_max_per_s` | 0.029399999999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.chorister.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.chorister.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.chorister.core.body_min` | 39.983999999999995 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.chorister.core.birth_body` | 246.95999999999995 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.chorister.core.birth_cost` | 79.96799999999999 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -6838,7 +6838,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.colony.core.body_max` | 0.039 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.colony.core.growth_max_per_s` | 0.0000034 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.colony.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.colony.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.colony.core.body_min` | 0.00065 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.colony.core.birth_body` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.colony.core.birth_cost` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
@@ -7363,7 +7363,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
 | `fauna.founders.colonist.core.body_max` | 292.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
 | `fauna.founders.colonist.core.growth_max_per_s` | 0.055575 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.colonist.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | reserve buffer held back from growth; rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.colonist.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
 | `fauna.founders.colonist.core.body_min` | 29.25 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
 | `fauna.founders.colonist.core.birth_body` | 175.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
 | `fauna.founders.colonist.core.birth_cost` | 58.5 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |

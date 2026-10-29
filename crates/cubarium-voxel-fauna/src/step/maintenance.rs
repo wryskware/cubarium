@@ -1400,8 +1400,10 @@ pub(super) fn egg_upkeep(fauna: &mut crate::live::Apply<'_>) {
 /// Step 2, second half: **growth on plant time**. New structure is
 /// paid out of the reserve — a relabelling inside the body, so mineral and energy stay
 /// where they are and no ledger moves — at `growth_max_per_s · DT · clamp((fullness − floor) / (1 − floor), 0, 1)`,
-/// where `fullness` is reserve / capacity. Growth preserves both brood and the
-/// reserve floor, including the capacity added by the new structure.
+/// where `fullness` is reserve / capacity and `floor` is `growth_reserve_floor` for a
+/// young body ([`SpeciesConfig::holds_growth_floor`], the bodies [`hunger`] holds it for)
+/// and zero for any other. Growth preserves both brood and the reserve floor, including
+/// the capacity added by the new structure.
 ///
 /// So however much a juvenile eats it cannot outgrow the cap, and one short of food slows
 /// its growth instead of spending the reserve it lives on. Intake never builds structure
@@ -1426,7 +1428,9 @@ pub(super) fn grow(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: 
         } else {
             1.0
         };
-        let floor = sc.growth_reserve_floor;
+        // Only a young body holds the buffer (BW-STARVE-FIX: an adult that shrank by
+        // starving regrows from any reserve, as `hunger` already read it).
+        let floor = if sc.holds_growth_floor(a.body) { sc.growth_reserve_floor } else { 0.0 };
         let rate = if floor < 1.0 {
             ((fullness - floor) / (1.0 - floor)).clamp(0.0, 1.0)
         } else {
@@ -1613,7 +1617,7 @@ pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
         return 0.0;
     }
     let mut held = a.reproduction.brood_held(a.reserve);
-    if a.body < sc.birth_body && a.body < sc.body_max {
+    if sc.holds_growth_floor(a.body) {
         held = held.max(sc.growth_reserve_floor.clamp(0.0, 1.0) * cap);
     }
     let fed = a.reserve - held.min(a.reserve);

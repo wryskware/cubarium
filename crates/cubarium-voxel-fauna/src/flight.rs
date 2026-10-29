@@ -32,7 +32,10 @@ pub(crate) const CLING_M: f64 = 0.01;
 pub(crate) const PRESSED_M: f64 = 0.02;
 /// How far a perch's height may drift from the body's before the perch is gone, metres
 /// (a crown that grew a stage, a face that changed): a millimetre.
-const PERCH_SLACK_M: f64 = 1e-3;
+pub(crate) const PERCH_SLACK_M: f64 = 1e-3;
+/// A horizontal move shorter than this went nowhere, metres: float dust from a slide's
+/// bisection against a wall (BW-STARVE-FIX's unmoved takeoff).
+pub(crate) const STILL_M: f64 = 1e-6;
 
 /// A flyer's body for collision: the disc's radius and the body's height, metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
