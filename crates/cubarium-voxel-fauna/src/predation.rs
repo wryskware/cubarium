@@ -281,16 +281,31 @@ pub fn dodges(chance: f64, seed: u64, striker: u64, prey: u64, tick: u64) -> boo
 }
 
 /// **The hatching trigger** (§2.13, Wrysk's choice, behind one function): the egg's
-/// footfall over the last clock-day has reached its threshold, it is dusk, and no adult of
-/// its lineage is within `hatch_suppress_m` ([`PredationConfig`]).
+/// footfall over the last clock-day has reached its threshold, it is dusk, and the
+/// adult-nearby block ([`hatch_blocked`]) does not hold it. `adults_m` are the distances
+/// from the egg to adults of its lineage, metres (any order; ones beyond
+/// `hatch_suppress_m` may be left out).
 pub fn egg_hatches(
     cfg: &PredationConfig,
     threshold: u32,
     footfall: u32,
     dusk: bool,
-    nearest_adult_m: Option<f64>,
+    adults_m: impl IntoIterator<Item = f64>,
 ) -> bool {
-    footfall >= threshold && dusk && nearest_adult_m.is_none_or(|d| d > cfg.hatch_suppress_m)
+    footfall >= threshold && dusk && !hatch_blocked(cfg, adults_m)
+}
+
+/// **The adult-nearby hatch block** (§2.13; LJ-QUEST, Wrysk 2026-10-27, off by default):
+/// with [`PredationConfig::hatch_suppress`] on, more than
+/// [`PredationConfig::hatch_suppress_max_adults`] of the adults at `adults_m` metres are
+/// within `hatch_suppress_m`. At a count of 0 that is "any adult within it blocks", the
+/// earlier rule exactly. Off, nothing blocks.
+pub fn hatch_blocked(cfg: &PredationConfig, adults_m: impl IntoIterator<Item = f64>) -> bool {
+    if !cfg.hatch_suppress {
+        return false;
+    }
+    let near = adults_m.into_iter().filter(|&d| d <= cfg.hatch_suppress_m).count();
+    near > cfg.hatch_suppress_max_adults as usize
 }
 
 /// Stream key for the per-dusk hatch draw.

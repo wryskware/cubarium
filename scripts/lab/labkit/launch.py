@@ -125,6 +125,15 @@ class LaunchError(RuntimeError):
         self.returncode = returncode
 
 
+class PollResult(dict):
+    """Launcher.poll's {unit: (rc dict or None, alive bool)}, plus `released`: {unit: raw text of
+    the unit's RELEASE_FILE} for each unit whose lab dir has one (hosts.py header)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.released = {}
+
+
 class Launcher:
     name = "?"
 
@@ -145,15 +154,19 @@ class Launcher:
                  '  if [ -f "$d/gpu-failure.json" ]; then echo "$u GPUFAIL $(tr -d "\\n" < "$d/gpu-failure.json")"; continue; fi',
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
                  '  echo "$a"',
+                 # hosts.RELEASE_FILE: a running batch's given-back instances (hosts.py header)
+                 '  if [ -f "$d/released.json" ]; then echo "$u REL $(tr -d "\\n" < "$d/released.json")"; fi',
                  "done"]
         done = self.transport.run("\n".join(lines) + "\n", timeout=60)
         if done.returncode:
             raise RuntimeError(f"poll failed: {done.stderr.strip()[-300:]}")
-        result = {}
+        result = PollResult()
         for line in done.stdout.splitlines():
             unit, _, rest = line.partition(" ")
             word, _, payload = rest.partition(" ")
-            if word in ("RC", "GPUFAIL"):
+            if word == "REL":
+                result.released[unit] = payload   # raw text; the daemon validates it
+            elif word in ("RC", "GPUFAIL"):
                 try:
                     rc = json.loads(payload)
                     if word == "GPUFAIL":

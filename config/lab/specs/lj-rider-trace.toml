@@ -1,0 +1,23 @@
+# LJ-RIDER trace: lj_young_probe built from main (rider fix 14929c3c merged) from the same LJ-QUEST
+# early m75 checkpoint as the pre-fix probe (runs/lj-young-2026-10-28/s1, binary from d3817ee2), to
+# m265: the first cohort rides and matures (pre-fix s1 matured m184-261). Read riders' gain and
+# maturing minutes against the pre-fix s1:
+#   cd <out> && python3 -I /home/wrysk/wryskware/cubarium/runs/lj-young-2026-10-28/read.py s1
+name = "lj-rider-trace"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium", commit = "HEAD", name = "lj_young_probe", package = "cubarium-voxel-sim", example = "lj_young_probe" }
+argv = [
+  "{bin}",
+  "load=/home/wrysk/wryskware/cubarium/runs/lj-quest-2026-10-27/lab/early/tip/s1/run/ckpt/m000075",
+  "190",
+  "{out}/s1",
+  "every=5",
+  "threads=4",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+threads = 4
+mem_gb = 4
+est_h = 1.3
+timeout_h = 3
+liveness = { stall_min = 30, paths = ["s1/ticks.csv"] }
+done_marker = "s1/DONE"

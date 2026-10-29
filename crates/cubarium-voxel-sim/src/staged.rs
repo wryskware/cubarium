@@ -9,7 +9,8 @@
 //! - `run=DIR`: the run directory. Without it a tool runs unstaged, as before.
 //! - `segment_min=N` (30): sim minutes between checkpoints.
 //! - `check_min=N` (3): the first segment after any load or founding, at whose end the
-//!   full liveness check runs.
+//!   full liveness check runs. Reopened at every later segment boundary; clipped to
+//!   that segment or the end of the run when shorter.
 //! - `keep=N` (3): checkpoints kept; older ones are deleted.
 //! - `expect=a,b`: ledger counters the arm's mechanisms must move during the check, by
 //!   field name in the plant or animal ledger (`burrs_picked`, `seeds_landed`, ...), or
@@ -17,20 +18,37 @@
 //! - `still=lineage,..`: lineages exempt from the movement check (an ambusher that may
 //!   sit a whole check out).
 //! - `residual_tol=X` (1e-6): the largest relative ledger residual accepted.
+//! - `small_lineage_max=N` (2 bodies): movement failures become notes at this size.
+//! - `resume_grace_min=N` (3 sim-minutes; 0 disables): a resume within this interval
+//!   after a strict checkpointed pass makes its first window's movement failures notes.
+//!   Notes never renew that pass; a plain `load=` has no grace.
+//! - `awake_share_min=X` (0.25): awake fraction of body-seconds needed to test motion.
+//! - `moved_min_voxels=X` (0.5): displacement threshold for a moved body.
+//! - `moved_bodies_min=N` (2): required moved bodies, capped by eligible survivors.
+//! - `frozen_samples_min=N` (2): samples before an always held body is called frozen.
+//! - `fed_rest_hungry_max=X` (0.5): maximum hungry fraction of resting samples.
+//!
 //! - The water step is the tool's [`crate::SimConfig::experiment`] (`water_every=` on
 //!   the run line, 4 by default); the status line reports the world's.
 //! - `resume=DIR`: continue `DIR` from its latest checkpoint with its own arguments
 //!   ([`resume_args`]). Branching from any checkpoint is `load=DIR/ckpt/mNNNNNN`.
 //!
+//! These harness thresholds live in [`StageConfig`] (also serde-visible), outside
+//! the ecological world/flora/fauna registry dumped to `design/parameters.md`.
+//!
 //! Files in `DIR`: `args` (the arguments, one a line), `end_minute`, `status` (one line,
 //! rewritten every sim minute: minute, end, wall speed, ms/tick, the last check and the
 //! state), `ckpt/mNNNNNN/` (the checkpoints, [`crate::saved`]'s layout), and at most one
 //! of `DONE`, `PAUSED` or `FAILED` (its reason inside) once the run ends. `STOP` in `DIR`,
-//! made by anyone, pauses the run at its next boundary.
+//! made by anyone, pauses the run at its next boundary. `notes` retains timestamped
+//! check observations; `summary.json` retains those notes and independent `invalid`
+//! and `biological_loss` flags. A defect keeps the compatible `FAILED` marker and
+//! reports `state=invalid`. Extinction alone does not invalidate a run. Each checkpoint
+//! carries `liveness.json`, the minute of its most recent strict pass (or null).
 //!
 //! **The liveness check.** Right after the load: every founder body has a controller and
 //! every lineage with a body a birth factory ([`crate::saved::driven`]), and the ledgers
-//! conserve ([`Residuals`]). At the end of the first segment, over that segment:
+//! conserve ([`Residuals`]). At the end of each window, over that window:
 //! - each lineage present moved (not in `still=`, and awake for at least a quarter of
 //!   the window's body-seconds):
 //!   its bodies' summed path > 0 and at least two bodies (one, for a lineage of one)
@@ -47,7 +65,11 @@
 //! - every `expect=` counter moved;
 //! - the ledgers conserve, and every body is still driven.
 //!
-//! At every later boundary the ledgers and the drivers are checked again.
+//! At every later boundary the ledgers and drivers are checked and another movement
+//! window opens. Small-lineage and recent-resume movement failures are retained as
+//! notes; driver, ledger, grazing and required-counter failures stay hard. Only living
+//! bodies are asked to move. Pairing the same failure across A/B arms belongs to the
+//! caller that knows both arms, and is not implemented here.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -110,7 +132,9 @@ pub struct Residuals {
 
 impl Residuals {
     pub fn of(world: &World, flora: &Flora, fauna: &Fauna) -> Residuals {
-        let rel = |stock: f64, expected: f64| (stock - expected) / stock.abs().max(expected.abs()).max(1.0);
+        let rel = |stock: f64, expected: f64| {
+            (stock - expected) / stock.abs().max(expected.abs()).max(1.0)
+        };
         let w = world.view();
         let fl = flora.view();
         let fa = fauna.view();
@@ -121,7 +145,11 @@ impl Residuals {
         let (to_colony, from_colony) = flows::flora(&fl);
         let solid = 1..cubarium_voxel_colony::ledger::MATERIAL_SLOTS;
         let cells = solid
-            .map(|m| (held.cells[m] - books.expected_cells(m)).abs().max((books.world_delta[m] - books.flows_world_delta(m)).abs()))
+            .map(|m| {
+                (held.cells[m] - books.expected_cells(m))
+                    .abs()
+                    .max((books.world_delta[m] - books.flows_world_delta(m)).abs())
+            })
             .max()
             .unwrap_or(0);
         Residuals {
@@ -194,18 +222,56 @@ impl Residuals {
 }
 
 /// How a run is staged: the `run=`-family arguments.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StageConfig {
     pub dir: PathBuf,
     pub segment_min: u64,
+    /// Sim minutes per liveness window, clipped to the segment/end after start.
     pub check_min: u64,
     pub keep: usize,
     pub expect: Vec<String>,
     pub still: Vec<Founder>,
     pub residual_tol: f64,
+    /// Bodies: movement failures at or below this living lineage size are notes.
+    pub small_lineage_max: usize,
+    /// Sim minutes since a strict pass in the resumed checkpoint; 0 disables grace.
+    pub resume_grace_min: u64,
+    /// Fraction of sampled body-seconds awake required for a movement check.
+    pub awake_share_min: f64,
+    /// Voxels of displacement from the starting pose needed to count a moved body.
+    pub moved_min_voxels: f64,
+    /// Bodies required to move, capped by the number not still by choice.
+    pub moved_bodies_min: usize,
+    /// Samples required before an always hungry, held body is called frozen.
+    pub frozen_samples_min: u64,
+    /// Maximum fraction of resting samples hungry and unexcused for chosen rest.
+    pub fed_rest_hungry_max: f64,
     /// Ticks in one of the run's minutes: [`TICKS_PER_MIN`]; a test shortens it so a
     /// staged run fits in a few hundred ticks. Not an argument.
     pub ticks_per_min: u64,
+}
+
+impl Default for StageConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            segment_min: 30,
+            check_min: 3,
+            keep: 3,
+            expect: Vec::new(),
+            still: Vec::new(),
+            residual_tol: 1e-6,
+            small_lineage_max: 2,
+            resume_grace_min: 3,
+            awake_share_min: 0.25,
+            moved_min_voxels: 0.5,
+            moved_bodies_min: 2,
+            frozen_samples_min: 2,
+            fed_rest_hungry_max: 0.5,
+            ticks_per_min: TICKS_PER_MIN,
+        }
+    }
 }
 
 fn arg<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
@@ -216,35 +282,96 @@ impl StageConfig {
     /// The staging arguments, or `None` with no `run=` (an unstaged run).
     pub fn from_args(args: &[String]) -> Result<Option<StageConfig>, String> {
         let Some(dir) = arg(args, "run=") else {
-            for k in ["segment_min=", "check_min=", "keep=", "expect=", "still=", "residual_tol="] {
+            for k in [
+                "segment_min=",
+                "check_min=",
+                "keep=",
+                "expect=",
+                "still=",
+                "residual_tol=",
+                "small_lineage_max=",
+                "resume_grace_min=",
+                "awake_share_min=",
+                "moved_min_voxels=",
+                "moved_bodies_min=",
+                "frozen_samples_min=",
+                "fed_rest_hungry_max=",
+            ] {
                 if arg(args, k).is_some() {
                     return Err(format!("{k} stages a run: it needs run=DIR"));
                 }
             }
             return Ok(None);
         };
-        let num = |k: &str, d: u64| -> Result<u64, String> { arg(args, k).map_or(Ok(d), |v| v.parse().map_err(|e| format!("{k}{v}: {e}"))) };
+        let num = |k: &str, d: u64| -> Result<u64, String> {
+            arg(args, k).map_or(Ok(d), |v| v.parse().map_err(|e| format!("{k}{v}: {e}")))
+        };
+        let float = |k: &str, d: f64| -> Result<f64, String> {
+            arg(args, k).map_or(Ok(d), |v| v.parse().map_err(|e| format!("{k}{v}: {e}")))
+        };
+        let defaults = Self::default();
         let list = |k: &str| -> Vec<String> {
-            arg(args, k).map_or(Vec::new(), |v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+            arg(args, k).map_or(Vec::new(), |v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
         };
         let mut still = Vec::new();
         for name in list("still=") {
-            still.push(Founder::ALL.into_iter().find(|f| f.name() == name).ok_or_else(|| format!("still={name}: no such lineage"))?);
+            still.push(
+                Founder::ALL
+                    .into_iter()
+                    .find(|f| f.name() == name)
+                    .ok_or_else(|| format!("still={name}: no such lineage"))?,
+            );
         }
         let cfg = StageConfig {
             dir: PathBuf::from(dir),
-            segment_min: num("segment_min=", 30)?,
-            check_min: num("check_min=", 3)?,
-            keep: num("keep=", 3)? as usize,
+            segment_min: num("segment_min=", defaults.segment_min)?,
+            check_min: num("check_min=", defaults.check_min)?,
+            keep: num("keep=", defaults.keep as u64)? as usize,
             expect: list("expect="),
             still,
-            residual_tol: arg(args, "residual_tol=").map_or(Ok(1e-6), |v| v.parse().map_err(|e| format!("residual_tol={v}: {e}")))?,
+            residual_tol: float("residual_tol=", defaults.residual_tol)?,
+            small_lineage_max: num("small_lineage_max=", defaults.small_lineage_max as u64)?
+                as usize,
+            resume_grace_min: num("resume_grace_min=", defaults.resume_grace_min)?,
+            awake_share_min: float("awake_share_min=", defaults.awake_share_min)?,
+            moved_min_voxels: float("moved_min_voxels=", defaults.moved_min_voxels)?,
+            moved_bodies_min: num("moved_bodies_min=", defaults.moved_bodies_min as u64)? as usize,
+            frozen_samples_min: num("frozen_samples_min=", defaults.frozen_samples_min)?,
+            fed_rest_hungry_max: float("fed_rest_hungry_max=", defaults.fed_rest_hungry_max)?,
             ticks_per_min: TICKS_PER_MIN,
         };
-        if cfg.segment_min == 0 || cfg.check_min == 0 || cfg.keep == 0 {
-            return Err("segment_min=, check_min= and keep= must be positive".into());
-        }
+        cfg.validate()?;
         Ok(Some(cfg))
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.segment_min == 0
+            || self.check_min == 0
+            || self.keep == 0
+            || self.ticks_per_min == 0
+            || self.moved_bodies_min == 0
+            || self.frozen_samples_min == 0
+        {
+            return Err("segment_min, check_min, keep, ticks_per_min, moved_bodies_min and frozen_samples_min must be positive".into());
+        }
+        if !self.residual_tol.is_finite()
+            || self.residual_tol <= 0.0
+            || !self.moved_min_voxels.is_finite()
+            || self.moved_min_voxels <= 0.0
+            || !self.awake_share_min.is_finite()
+            || !(0.0..=1.0).contains(&self.awake_share_min)
+            || !self.fed_rest_hungry_max.is_finite()
+            || !(0.0..=1.0).contains(&self.fed_rest_hungry_max)
+        {
+            return Err("residual_tol and moved_min_voxels must be finite and positive; awake_share_min and fed_rest_hungry_max must be fractions in [0, 1]".into());
+        }
+        Ok(())
     }
 }
 
@@ -317,16 +444,17 @@ pub enum Ended {
     Done,
     /// A `STOP` file paused it at a boundary (`PAUSED`); `resume=DIR` continues it.
     Paused,
-    /// A check failed (`FAILED`, with the reason).
+    /// A setup/world check failed (`FAILED`, reason prefixed `invalid:`).
     Failed(String),
 }
 
-/// What one check window watches: the first segment after a load.
+/// What one check window watches after a load or segment boundary.
 pub struct Window {
     start: HashMap<u64, (Founder, Pose)>,
     last: HashMap<u64, Pose>,
     path_m: [f64; Founder::COUNT],
-    moved: HashMap<u64, ()>,
+    moved: HashMap<u64, f64>,
+    resume_after_pass: bool,
     awake: [bool; Founder::COUNT],
     flora: serde_json::Value,
     fauna: serde_json::Value,
@@ -346,6 +474,12 @@ pub struct Window {
     /// those in which it had a chosen reason to stand still
     /// ([`cubarium_voxel_fauna::still_reason`]; at every one, still by choice).
     held: HashMap<u64, (Founder, u64, u64, u64)>,
+    /// HELD-STILL: the founder bodies that bit since their last sample. `State::Cropping` is
+    /// set only on the tick of a bite (a controller period's due tick) and reads `Resting`
+    /// on every other, so a 1 Hz sample whose phase misses a body's due tick never saw it
+    /// crop: capgnawers and littershredders biting at nearly every due tick were counted
+    /// hungry and held still all window.
+    bit: std::collections::HashSet<u64>,
     ticks: u64,
 }
 
@@ -375,6 +509,7 @@ impl Window {
             last,
             path_m: [0.0; Founder::COUNT],
             moved: HashMap::new(),
+            resume_after_pass: false,
             awake: [false; Founder::COUNT],
             flora: counters_of(sim.flora().view().ledger),
             fauna: counters_of(v.ledger),
@@ -383,6 +518,7 @@ impl Window {
             states: std::array::from_fn(|_| std::collections::BTreeMap::new()),
             resting_hungry: [0; Founder::COUNT],
             held: HashMap::new(),
+            bit: std::collections::HashSet::new(),
             ticks: 0,
         };
         // BW-STUCK: no sample at the open. Right after a load no body has its steer source
@@ -402,8 +538,12 @@ impl Window {
         let fauna = sim.fauna();
         for a in fauna.view().animals {
             let Some(f) = a.founder else { continue };
+            if a.state == State::Cropping {
+                self.bit.insert(a.id);
+            }
             if sample {
-                let freezes = fauna.config().founder(f).vigilance.mode == cubarium_voxel_fauna::VigilMode::Freeze;
+                let freezes = fauna.config().founder(f).vigilance.mode
+                    == cubarium_voxel_fauna::VigilMode::Freeze;
                 self.read(f, a, fauna.steer_of(a.id), freezes);
             }
             if a.state != State::Asleep {
@@ -412,10 +552,10 @@ impl Window {
             if let Some(prev) = self.last.insert(a.id, a.pose) {
                 self.path_m[f.index()] += pose_distance(prev, a.pose, ring_m);
             }
-            if let Some((_, p0)) = self.start.get(&a.id)
-                && pose_distance(*p0, a.pose, ring_m) > MOVED_MIN_VOXELS * voxel_m
-            {
-                self.moved.insert(a.id, ());
+            if let Some((_, p0)) = self.start.get(&a.id) {
+                let displacement = pose_distance(*p0, a.pose, ring_m) / voxel_m;
+                let furthest = self.moved.entry(a.id).or_default();
+                *furthest = furthest.max(displacement);
             }
         }
     }
@@ -445,15 +585,18 @@ impl Window {
     /// [`hungry_held`] takes (asleep or den-resting, carried, hunkered, perched — a
     /// rain-grounded flyer included — sated, in ambush, roosting, under a threat, a pup,
     /// held by its pack while not starving). A pack hold on a starving body is no excuse
-    /// and still counts.
+    /// and still counts. HELD-STILL: a body that bit on any tick since its last sample
+    /// ([`Window::watch`]) was feeding: neither held nor a hungry rest.
     pub(crate) fn sample(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, reason: Option<&str>) {
         *self.states[f.index()].entry(format!("{:?}", a.state)).or_default() += 1;
-        if a.state == State::Resting && (a.eating || a.emergency) && reason.is_none() {
+        // HELD-STILL: a body that bit since its last sample was feeding, not resting or held.
+        let bit = self.bit.remove(&a.id);
+        if a.state == State::Resting && (a.eating || a.emergency) && reason.is_none() && !bit {
             self.resting_hungry[f.index()] += 1;
         }
         let h = self.held.entry(a.id).or_insert((f, 0, 0, 0));
         h.1 += 1;
-        h.2 += u64::from(hungry_held(a, reason));
+        h.2 += u64::from(hungry_held(a, reason) && !bit);
         h.3 += u64::from(reason.is_some());
     }
 
@@ -478,8 +621,11 @@ impl Window {
 
     /// FROZEN-PREY: the lineage's bodies that were [`hungry_held`] at every sample of the
     /// window (two at least): frozen by a behaviour, whatever their state says.
-    fn frozen_bodies(&self, f: Founder) -> usize {
-        self.held.values().filter(|&&(g, n, h, _)| g == f && n >= 2 && h == n).count()
+    fn frozen_bodies(&self, f: Founder, cfg: &StageConfig) -> usize {
+        self.held
+            .values()
+            .filter(|&&(g, n, h, _)| g == f && n >= cfg.frozen_samples_min && h == n)
+            .count()
     }
 
     /// The lineage's bodies still by choice all window: sampled at least once, with a
@@ -493,12 +639,17 @@ impl Window {
             .count()
     }
 
-    /// Idle by choice: asleep or resting for all but [`AWAKE_SHARE_MIN`] of the window
+    /// Idle by choice: asleep or resting for all but [`StageConfig::awake_share_min`] of the window
     /// (a pack lying up at its den by day) with every body of the lineage still driven. A
     /// body with no controller is never idle: it is the frozen-world failure. FROZEN-PREY:
     /// nor is a lineage whose resting bodies were hungry (eating or emergency latch on) and
     /// unexcused (BW-STUCK: [`Window::sample`]) for most of their resting samples, or with a body hungry and held still the whole window.
-    fn idle_by_choice(&self, f: Founder, fauna: &cubarium_voxel_fauna::Fauna) -> Option<f64> {
+    fn idle_by_choice(
+        &self,
+        f: Founder,
+        fauna: &cubarium_voxel_fauna::Fauna,
+        cfg: &StageConfig,
+    ) -> Option<f64> {
         let idle = self.idle_share(f);
         let driven = fauna
             .view()
@@ -507,29 +658,75 @@ impl Window {
             .filter(|a| a.founder == Some(f))
             .all(|a| fauna.has_controller(a.id));
         let resting = self.states[f.index()].get("Resting").copied().unwrap_or(0);
-        let fed_rest = 2 * self.resting_hungry[f.index()] <= resting;
-        (idle > 1.0 - AWAKE_SHARE_MIN && driven && fed_rest && self.frozen_bodies(f) == 0).then_some(idle)
+        let fed_rest =
+            self.resting_hungry[f.index()] as f64 <= cfg.fed_rest_hungry_max * resting as f64;
+        (idle > 1.0 - cfg.awake_share_min && driven && fed_rest && self.frozen_bodies(f, cfg) == 0)
+            .then_some(idle)
     }
 
     /// The full check over the window, as one verdict per item; `Err` lists the failures.
     pub fn verdict(&self, sim: &Sim, cfg: &StageConfig) -> Result<String, String> {
+        let report = self.evaluate(sim, cfg);
+        if report.failures.is_empty() {
+            Ok(report.notes.join("; "))
+        } else {
+            Err(report.failures.join("; "))
+        }
+    }
+
+    fn evaluate(&self, sim: &Sim, cfg: &StageConfig) -> CheckReport {
+        let mut report = CheckReport::default();
         let mut fail = Vec::new();
         let mut notes = Vec::new();
         let fauna = sim.fauna();
         let phys = |f: Founder| fauna.config().founder(f).diet;
         let now = fauna.view().ledger.bites_by_founder_food;
         let wanting_now = fauna.view().ledger.wanting_ticks_by_founder;
-        // Movement, per lineage present at the window's start: it moved, or (still) it fed.
+        if let Err(why) = instant_check(sim, cfg.residual_tol) {
+            fail.push(format!("world defect (possibly frozen): {why}"));
+        }
+        // Dead bodies cannot demonstrate movement. Loss is an ecological result, even
+        // if an independent required counter or ledger check invalidates the run.
+        let mut alive = [0usize; Founder::COUNT];
+        for a in fauna.view().animals {
+            if let Some(f) = a.founder {
+                alive[f.index()] += 1;
+            }
+        }
+        let mut lost = [0usize; Founder::COUNT];
+        // Movement, per surviving body present at the window's start.
         let mut bodies = [0usize; Founder::COUNT];
         let mut moved = [0usize; Founder::COUNT];
         for (id, (f, _)) in &self.start {
+            if fauna.view().animal(*id).is_none() {
+                lost[f.index()] += 1;
+                continue;
+            }
             bodies[f.index()] += 1;
-            if self.moved.contains_key(id) {
+            if self
+                .moved
+                .get(id)
+                .is_some_and(|d| *d > cfg.moved_min_voxels)
+            {
                 moved[f.index()] += 1;
             }
         }
+        // A whole-world freeze (two or more lineages judged, every one frozen, none moved or
+        // fed) is the broken load path or dropped controllers: it fails even when each lineage
+        // alone would be a small-lineage or resume-grace note, unless the whole world is itself
+        // that small. One judged lineage can't tell a freeze from a rest, so it keeps its note.
+        let (mut judged, mut frozen_lineages, mut world_frozen_noted) = (0usize, 0usize, Vec::new());
         for f in Founder::ALL {
             let n = bodies[f.index()];
+            if lost[f.index()] > 0 {
+                report.biological_loss = true;
+                notes.push(format!(
+                    "biological_loss: {} lost {} window-start bodies; {} alive",
+                    f.name(),
+                    lost[f.index()],
+                    alive[f.index()]
+                ));
+            }
             if n == 0 {
                 continue;
             }
@@ -538,30 +735,52 @@ impl Window {
                 continue;
             }
             let awake_share = self.awake_share(f);
-            if awake_share < AWAKE_SHARE_MIN {
-                notes.push(format!("{} asleep ({:.0}% awake)", f.name(), 100.0 * awake_share));
+            if awake_share < cfg.awake_share_min {
+                notes.push(format!(
+                    "{} asleep ({:.0}% awake)",
+                    f.name(),
+                    100.0 * awake_share
+                ));
                 continue;
             }
-            if let Some(idle) = self.idle_by_choice(f, fauna) {
-                notes.push(format!("{} idle ({:.0}% asleep or resting), driven", f.name(), 100.0 * idle));
+            if let Some(idle) = self.idle_by_choice(f, fauna, cfg) {
+                notes.push(format!(
+                    "{} idle ({:.0}% asleep or resting), driven",
+                    f.name(),
+                    100.0 * idle
+                ));
                 continue;
             }
             // Bodies still by choice all window are not asked to have moved; a lineage
             // made only of them passes this item.
             let chosen = self.chosen_still(f, fauna);
             if chosen >= n {
-                notes.push(format!("{} still by choice ({chosen}/{n} bodies asleep, resting or held)", f.name()));
+                notes.push(format!(
+                    "{} still by choice ({chosen}/{n} bodies asleep, resting or held)",
+                    f.name()
+                ));
                 continue;
             }
-            let need = (n - chosen).min(2);
+            judged += 1;
+            let need = (n - chosen).min(cfg.moved_bodies_min);
             let path = self.path_m[f.index()];
-            let ate: u64 = Food::ALL.iter().map(|food| now[f.index()][food.index()] - self.bites[f.index()][food.index()]).sum();
-            let frozen = self.frozen_bodies(f);
+            let ate: u64 = Food::ALL
+                .iter()
+                .map(|food| now[f.index()][food.index()] - self.bites[f.index()][food.index()])
+                .sum();
+            let frozen = self.frozen_bodies(f, cfg);
             if frozen > 0 {
-                notes.push(format!("{} {frozen}/{n} bodies frozen (hungry and held still all window)", f.name()));
+                notes.push(format!(
+                    "{} {frozen}/{n} bodies frozen (hungry and held still all window)",
+                    f.name()
+                ));
             }
             if path > 0.0 && moved[f.index()] >= need {
-                notes.push(format!("{} moved {path:.1} m, {}/{n} bodies off their start", f.name(), moved[f.index()]));
+                notes.push(format!(
+                    "{} moved {path:.1} m, {}/{n} bodies off their start",
+                    f.name(),
+                    moved[f.index()]
+                ));
             } else if ate > 0 {
                 // Still but feeding: a sated browser cropping one crown. A body with no
                 // controller cannot feed, so this is not the frozen-world failure.
@@ -572,13 +791,39 @@ impl Window {
                     .iter()
                     .map(|(k, c)| format!("{k} {:.0}%", 100.0 * *c as f64 / seen.max(1) as f64))
                     .collect();
-                fail.push(format!(
+                let issue = format!(
                     "{} frozen: {path:.2} m walked, {}/{n} bodies off their start (need {need}), no bites; states {}",
                     f.name(),
                     moved[f.index()],
                     states.join(" ")
-                ));
+                );
+                // Pair-aware classification belongs to the A/B reducer, which has
+                // both arms. Keep the lineage and evidence in this movement note.
+                frozen_lineages += 1;
+                if alive[f.index()] <= cfg.small_lineage_max || self.resume_after_pass {
+                    world_frozen_noted.push(issue.clone());
+                    report.movement_noted = true;
+                    let reason = if alive[f.index()] <= cfg.small_lineage_max {
+                        "small lineage"
+                    } else {
+                        "resume after recent pass"
+                    };
+                    notes.push(format!("movement note ({reason}): {issue}"));
+                } else {
+                    fail.push(issue);
+                }
             }
+        }
+        let world_alive: usize = alive.iter().sum();
+        if judged >= 2
+            && frozen_lineages == judged
+            && !world_frozen_noted.is_empty()
+            && world_alive > cfg.small_lineage_max
+        {
+            fail.push(format!(
+                "whole world frozen ({frozen_lineages} lineages, {world_alive} bodies): {}",
+                world_frozen_noted.join("; ")
+            ));
         }
         // Grazing: the lineages that take stand tissue, together.
         let stand_foods: Vec<Food> = Food::ALL.into_iter().filter(|f| !f.is_pool()).collect();
@@ -587,8 +832,8 @@ impl Window {
         for f in Founder::ALL {
             if bodies[f.index()] == 0
                 || !phys(f).eats_stands()
-                || self.awake_share(f) < AWAKE_SHARE_MIN
-                || self.idle_by_choice(f, fauna).is_some()
+                || self.awake_share(f) < cfg.awake_share_min
+                || self.idle_by_choice(f, fauna, cfg).is_some()
             {
                 continue;
             }
@@ -596,7 +841,10 @@ impl Window {
                 notes.push(format!("{} sated (never wanted food)", f.name()));
                 continue;
             }
-            let b: u64 = stand_foods.iter().map(|food| now[f.index()][food.index()] - self.bites[f.index()][food.index()]).sum();
+            let b: u64 = stand_foods
+                .iter()
+                .map(|food| now[f.index()][food.index()] - self.bites[f.index()][food.index()])
+                .sum();
             grazers.push(format!("{} {b}", f.name()));
             grazed += b;
         }
@@ -617,20 +865,21 @@ impl Window {
                 Err(e) => fail.push(e),
             }
         }
-        if fail.is_empty() { Ok(notes.join("; ")) } else { Err(fail.join("; ")) }
+        report.notes = notes;
+        report.failures = fail;
+        report
     }
 }
 
-/// A lineage awake for less of the window than this (body-seconds) is not asked to have
-/// moved: a diurnal lineage checked at night. A check threshold, not a model number; a
-/// body with no controller is caught by [`crate::saved::driven`] whatever its phase.
-const AWAKE_SHARE_MIN: f64 = 0.25;
+#[derive(Default)]
+struct CheckReport {
+    notes: Vec<String>,
+    failures: Vec<String>,
+    biological_loss: bool,
+    movement_noted: bool,
+}
 
-/// A body counts as having moved once it stands this many voxels from where the window
-/// found it. A check threshold, not a model number.
-const MOVED_MIN_VOXELS: f64 = 0.5;
-
-/// The distance between two poses, metres, the ring (`ring_m` around) wrapped in `x`.
+/// The distance between two poses, metres, with `x` wrapped around `ring_m`.
 fn pose_distance(a: Pose, b: Pose, ring_m: f64) -> f64 {
     let dx = (a.x - b.x).abs();
     let dx = dx.min(ring_m - dx);
@@ -696,6 +945,12 @@ pub struct Runner {
     start_minute: u64,
     end_minute: u64,
     check_end: u64,
+    window_start: u64,
+    next_boundary: u64,
+    last_pass_minute: Option<u64>,
+    notes: Vec<String>,
+    biological_loss: bool,
+    previous_bodies: HashMap<u64, Founder>,
     window: Option<Window>,
     last_check: String,
     wall: Instant,
@@ -709,17 +964,59 @@ impl Runner {
     /// `minute`. `args` are recorded for [`resume_args`]; `end_minute` is the run's end,
     /// unless the directory already records one (a resumed run keeps its own). Runs the
     /// load check; `Err` (with `FAILED` written) when it fails.
-    pub fn start(cfg: StageConfig, args: &[String], sim: &mut Sim, minute: u64, end_minute: u64) -> Result<Runner, String> {
+    pub fn start(
+        cfg: StageConfig,
+        args: &[String],
+        sim: &mut Sim,
+        minute: u64,
+        end_minute: u64,
+    ) -> Result<Runner, String> {
         let sim: &Sim = sim;
-        std::fs::create_dir_all(cfg.dir.join("ckpt")).map_err(|e| format!("{}: {e}", cfg.dir.display()))?;
+        std::fs::create_dir_all(cfg.dir.join("ckpt"))
+            .map_err(|e| format!("{}: {e}", cfg.dir.display()))?;
+        let prior: serde_json::Value = if resumed(args) {
+            std::fs::read(cfg.dir.join("summary.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        } else {
+            let _ = std::fs::remove_file(cfg.dir.join("notes"));
+            serde_json::Value::Null
+        };
+        // Grace must be backed by the actual resumed checkpoint, not a later status
+        // line or an arbitrary load. Old checkpoints without this metadata are strict.
+        let last_pass_minute = if resumed(args) {
+            std::fs::read(
+                cfg.dir
+                    .join("ckpt")
+                    .join(format!("m{minute:06}"))
+                    .join("liveness.json"),
+            )
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Option<u64>>(&b).ok())
+            .flatten()
+            .filter(|passed| *passed <= minute)
+        } else {
+            None
+        };
+        let resume_after_pass = cfg.resume_grace_min > 0
+            && last_pass_minute.is_some_and(|passed| minute - passed <= cfg.resume_grace_min);
         for f in ["DONE", "PAUSED", "FAILED"] {
             let _ = std::fs::remove_file(cfg.dir.join(f));
         }
         let end_file = cfg.dir.join("end_minute");
         let end_minute = if resumed(args) {
-            std::fs::read_to_string(&end_file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(end_minute)
+            std::fs::read_to_string(&end_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(end_minute)
         } else {
-            let keep: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| !a.starts_with("resumed=")).collect();
+            let keep: Vec<&str> = args
+                .iter()
+                .skip(1)
+                .map(String::as_str)
+                .filter(|a| !a.starts_with("resumed="))
+                .collect();
             let mut text = args.first().cloned().unwrap_or_default();
             for a in keep {
                 text.push('\n');
@@ -729,11 +1026,24 @@ impl Runner {
             std::fs::write(&end_file, end_minute.to_string()).map_err(|e| e.to_string())?;
             end_minute
         };
-        let check_end = (minute + cfg.check_min).min(end_minute);
+        let check_end = minute.saturating_add(cfg.check_min).min(end_minute);
         let mut runner = Runner {
             start_minute: minute,
             end_minute,
             check_end,
+            window_start: minute,
+            next_boundary: check_end,
+            last_pass_minute,
+            notes: prior
+                .get("notes")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
+            biological_loss: prior
+                .get("biological_loss")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            previous_bodies: sim.fauna().view().animals.iter().filter_map(|a| a.founder.map(|f| (a.id, f))).collect(),
             window: None,
             last_check: "load: pending".into(),
             wall: Instant::now(),
@@ -742,15 +1052,21 @@ impl Runner {
             water_every: sim.world().water_every(),
             cfg,
         };
+        if let Err(why) = runner.cfg.validate() {
+            runner.fail(minute, &why);
+            return Err(format!("invalid: {why}"));
+        }
         match instant_check(sim, runner.cfg.residual_tol) {
             Ok(()) => runner.last_check = format!("load m{minute}: driven, ledgers conserve"),
             Err(why) => {
                 let why = format!("load m{minute}: {why}");
                 runner.fail(minute, &why);
-                return Err(why);
+                return Err(format!("invalid: {why}"));
             }
         }
-        runner.window = Some(Window::open(sim));
+        let mut window = Window::open(sim);
+        window.resume_after_pass = resume_after_pass;
+        runner.window = Some(window);
         runner.status(minute, "running");
         Ok(runner)
     }
@@ -778,27 +1094,61 @@ impl Runner {
         self.ms_per_tick = elapsed * 1e3 / self.cfg.ticks_per_min as f64;
         self.minute_wall = Instant::now();
         let check_due = minute >= self.check_end && self.window.is_some();
-        let boundary = minute == self.check_end
-            || (minute > self.check_end && (minute - self.check_end) % self.cfg.segment_min == 0)
-            || minute >= self.end_minute;
+        let boundary = minute >= self.next_boundary || minute >= self.end_minute;
         let mut failure = None;
+        let current: HashMap<u64, Founder> = sim.fauna().view().animals.iter()
+            .filter_map(|a| a.founder.map(|f| (a.id, f))).collect();
+        let mut lost = [0usize; Founder::COUNT];
+        for (id, f) in &self.previous_bodies {
+            if !current.contains_key(id) { lost[f.index()] += 1; }
+        }
+        self.previous_bodies = current;
+        for f in Founder::ALL {
+            if lost[f.index()] > 0 {
+                self.biological_loss = true;
+                self.notes.push(format!("m{minute}: biological_loss: {} lost {} bodies", f.name(), lost[f.index()]));
+            }
+        }
         if check_due {
             let window = self.window.take().expect("a window is open");
-            let verdict = window
-                .verdict(sim, &self.cfg)
-                .and_then(|ok| instant_check(sim, self.cfg.residual_tol).map(|()| ok));
-            match verdict {
-                Ok(notes) => {
-                    self.last_check = format!("check m{}-{minute} ok: {notes}", self.start_minute)
+            let report = window.evaluate(sim, &self.cfg);
+            self.biological_loss |= report.biological_loss;
+            for note in report.notes.iter().filter(|note| !note.starts_with("biological_loss:")) {
+                self.notes
+                    .push(format!("m{}-{minute}: {note}", self.window_start));
+            }
+            if report.failures.is_empty() {
+                if !report.movement_noted {
+                    self.last_pass_minute = Some(minute);
                 }
-                Err(why) => {
-                    failure = Some(format!("check m{}-{minute}: {why}", self.start_minute));
-                }
+                self.last_check = format!(
+                    "check m{}-{minute} ok: {}",
+                    self.window_start,
+                    report.notes.join("; ")
+                );
+            } else {
+                self.last_pass_minute = None;
+                failure = Some(format!(
+                    "check m{}-{minute}: {}",
+                    self.window_start,
+                    report.failures.join("; ")
+                ));
             }
         } else if boundary {
             if let Err(why) = instant_check(sim, self.cfg.residual_tol) {
                 failure = Some(format!("boundary m{minute}: {why}"));
             }
+        }
+        if check_due || lost.iter().any(|n| *n > 0) {
+            if let Err(why) = std::fs::write(self.cfg.dir.join("notes"), self.notes.join("\n") + "\n") {
+                failure = Some(match failure {
+                    Some(previous) => format!("{previous}; cannot write run notes: {why}"),
+                    None => format!("cannot write run notes: {why}"),
+                });
+            }
+        }
+        if failure.is_some() {
+            self.last_pass_minute = None;
         }
         if (boundary || failure.is_some())
             && let Err(why) = self.checkpoint(sim, minute)
@@ -810,7 +1160,7 @@ impl Runner {
         }
         if let Some(why) = failure {
             self.fail(minute, &why);
-            return Some(Ended::Failed(why));
+            return Some(Ended::Failed(format!("invalid: {why}")));
         }
         if minute >= self.end_minute {
             self.status(minute, "done");
@@ -822,6 +1172,16 @@ impl Runner {
             let _ = std::fs::write(self.cfg.dir.join("PAUSED"), format!("{minute}\n"));
             return Some(Ended::Paused);
         }
+        if boundary {
+            self.next_boundary = minute
+                .saturating_add(self.cfg.segment_min)
+                .min(self.end_minute);
+            self.window_start = minute;
+            self.check_end = minute
+                .saturating_add(self.cfg.check_min)
+                .min(self.next_boundary);
+            self.window = Some(Window::open(sim));
+        }
         self.status(minute, "running");
         None
     }
@@ -831,6 +1191,11 @@ impl Runner {
         let (w, fl, fa) = sim.layers();
         crate::saved::save(&dir, w, fl, fa, minute)
             .map_err(|e| format!("checkpoint {} failed: {e}", dir.display()))?;
+        std::fs::write(
+            dir.join("liveness.json"),
+            serde_json::to_vec(&self.last_pass_minute).expect("serializable minute"),
+        )
+        .map_err(|e| format!("checkpoint {} liveness metadata failed: {e}", dir.display()))?;
         let all = checkpoints(&self.cfg.dir);
         for (_, old) in all.iter().take(all.len().saturating_sub(self.cfg.keep)) {
             let _ = std::fs::remove_dir_all(old);
@@ -839,14 +1204,15 @@ impl Runner {
     }
 
     fn fail(&mut self, minute: u64, why: &str) {
-        eprintln!("staged: FAILED {why}");
-        self.last_check = format!("FAILED {why}");
-        let _ = std::fs::write(self.cfg.dir.join("FAILED"), format!("{why}\n"));
-        self.status(minute, "failed");
+        eprintln!("staged: invalid {why}");
+        self.last_check = format!("invalid: {why}");
+        let _ = std::fs::write(self.cfg.dir.join("FAILED"), format!("invalid: {why}\n"));
+        self.status(minute, "invalid");
     }
 
     fn status(&self, minute: u64, state: &str) {
-        let sim_s = ((minute - self.start_minute) * self.cfg.ticks_per_min) as f64 / f64::from(TICK_HZ);
+        let sim_s =
+            ((minute - self.start_minute) * self.cfg.ticks_per_min) as f64 / f64::from(TICK_HZ);
         let wall_s = self.wall.elapsed().as_secs_f64().max(1e-9);
         let line = format!(
             "minute={minute} end={} speed={:.2}x ms_tick={:.2} water_every={} state={state} check={}\n",
@@ -859,6 +1225,20 @@ impl Runner {
         let tmp = self.cfg.dir.join("status.tmp");
         if std::fs::write(&tmp, line).is_ok() {
             let _ = std::fs::rename(&tmp, self.cfg.dir.join("status"));
+        }
+        let summary = serde_json::json!({
+            "minute": minute, "state": state, "invalid": state == "invalid",
+            "biological_loss": self.biological_loss, "last_check": self.last_check,
+            "notes": self.notes,
+        });
+        let tmp = self.cfg.dir.join("summary.json.tmp");
+        if std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(&summary).expect("serializable summary"),
+        )
+        .is_ok()
+        {
+            let _ = std::fs::rename(&tmp, self.cfg.dir.join("summary.json"));
         }
     }
 }
@@ -897,3 +1277,7 @@ pub fn drive(
 #[cfg(test)]
 #[path = "staged_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "staged_indep_tests.rs"]
+mod indep_tests;

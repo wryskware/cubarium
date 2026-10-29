@@ -198,6 +198,8 @@ fn a_lake_on_the_seam_levels_and_sleeps_like_awake_water() {
     let bowl = Bowl { centre: (4, 0), radius: 6.0, floor: 1, rim: 7 };
     let build = |sleep: bool| {
         let mut c = fixture::torus(w, h, d);
+        // This seam oracle uses its own head resolution, independent of default tuning.
+        c.free_flow_deadband = 1.0 / (1u64 << 20) as f64;
         c.water_sleep.enabled = sleep;
         let mut world = fixture::bowl(c, bowl);
         fixture::pour(&mut world, 4, 1, 6.0);

@@ -1,0 +1,24 @@
+# BW-OUTBREAK check: does a bellwing boom strip its crowns and crash? 14 sim-hours, colonies on (shipped).
+# Either host: eidolon has idle threads now; the desktop is full until about 13:30 on 10-27.
+kind = "ab"
+name = "bw-outbreak"
+out = "/home/wrysk/wryskware/cubarium/runs/bw-outbreak-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 14
+threads = 3
+mem_gb = 4
+segment_min = 20
+early_minute = 20
+stall_min = 30
+est_h = 16
+hosts = ["desktop", "eidolon"]
+expect = ["fauna.founders.bellwing.larva.vaulttree_share", "fauna.founders.bellwing.larva.foliage_yield"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-outbreak"
+commit = "0732d859"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-outbreak"
+commit = "5f446f4c"

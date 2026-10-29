@@ -7,6 +7,13 @@ host), with its exit status. The suite runs in the slot, so it holds the slot's 
     command = ["cargo", "nextest", "run", "--workspace", "--exclude", "cubarium-gpu"]
     profile = "debug"      # which target/<profile> to seed by reflink
     gpu = true             # the suite uses the GPU (one GPU task at a time per GPU; labkit/hosts.py)
+
+No `hosts` needed: the suite runs only where labd's rust at the desktop's version is (a remote host
+after `lab bootstrap HOST`), a `cargo nextest` command only where nextest is too (hosts.toml `tools`
+or the probe), a GPU suite on the 5090, and a remote host builds from the commit's source archive
+(kinds/build.py SOURCE_EXCLUDES; assets/atelier ships, so `-p cubarium --lib` runs there too). On a
+remote host the daemon runs the command under labkit/toolchain.py env_script with labd's homes under
+the host's root and the desktop's version at launch, never the host's own rustc.
 """
 
 from ..core import Kind, SpecError, Task
@@ -34,12 +41,14 @@ class CargoTest(Kind):
                 *workspace, *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
                 "--profile", spec["profile"], "--out", "{out}", "--", *spec["command"]]
         source = source_key(ctx, spec["repo"], spec["commit"])
+        # Left unwrapped: the daemon wraps it at launch with the desktop's version then, so a task queued
+        # across a desktop rust upgrade still runs (and places) at the desktop's current version.
         remote = ["{python}", "{lab}/snaprun.py", "--commit", spec["commit"], "--trees", "{lab}/../trees",
                   "--source-tar", "{input:" + source + "}", "--profile", spec["profile"], "--out", "{out}",
                   "--target-dir", "{lab}/../target",
                   "--", *spec["command"]]
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
-                     hosts=spec.get("hosts"), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
+                     hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],
                      est_h=spec.get("est_h", 0.25), timeout_h=spec.get("timeout_h", 1), gpu=spec.get("gpu", False), vram_gb=spec.get("vram_gb"),
                      gpu_share=spec.get("gpu_share", False),
                      env={"CARGO_BUILD_JOBS": str(spec["threads"])},

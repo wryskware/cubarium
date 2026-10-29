@@ -572,3 +572,232 @@ fn the_crowd_equals_the_count_over_every_mate() {
         assert_eq!(got, want, "seed {seed}: width {width} depth {depth} at ({hx}, {hz}) reach {reach} mates {others:?}");
     }
 }
+
+
+#[test]
+fn grow2_wall_and_flower_indices_follow_growth_withdrawal_removal_and_terrain_edit() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    use cubarium_voxel_flora::SpurPhase;
+    let mut rng = Mix(7);
+    let (mut world, mut flora) = covered(33, 9, &[
+        Pillar { x: 1, z: 3, top: 4, shelf: false },
+        Pillar { x: 31, z: 5, top: 4, shelf: false },
+    ], 1.0, &mut rng);
+    let check = |world: &World, flora: &Flora| {
+        let fv = flora.view();
+        for px in [0.0, 8.125] {
+            assert_eq!(crate::near::nearest_wall_faces(world.config(), &fv, px, 1.0, 0.0, 3.0, 2.0, 24),
+                crate::near::nearest_wall_faces_scan(world.config(), &fv, px, 1.0, 0.0, 3.0, 2.0, 24));
+        }
+        let indexed: Vec<_> = fv.cover.flowers_in_slots().map(|(i, c)| (i, c.face)).collect();
+        let scan: Vec<_> = fv.cover.iter().enumerate().filter(|(_, c)| c.in_flower()).map(|(i, c)| (i, c.face)).collect();
+        assert_eq!(indexed, scan);
+        let indexed: Vec<_> = fv.cover.flower_phase_in_slots().map(|(i, c)| (i, c.face)).collect();
+        let scan: Vec<_> = fv.cover.iter().enumerate().filter(|(_, c)| c.spur == SpurPhase::Flower).map(|(i, c)| (i, c.face)).collect();
+        assert_eq!(indexed, scan);
+    };
+    check(&world, &flora); // Warm the indices before each kind of mutation.
+    let faces: Vec<_> = flora.view().cover.iter().map(|c| c.face).collect();
+    assert!(faces.len() >= 3);
+    for &face in faces.iter().take(3) { assert!(flora.set_spur(face, SpurPhase::Flower, 0.01)); }
+    check(&world, &flora);
+    assert!(flora.take_nectar(faces[0], 1.0).is_some());
+    assert!(flora.set_spur(faces[1], SpurPhase::Fruit, 0.02));
+    check(&world, &flora);
+    let owner = flora.view().cover.iter().find(|c| c.face.x == 31).unwrap().owner;
+    world.apply(WorldCommand::SetMaterial { x: 31, y: 5, z: 5, material: Material::Rock });
+    assert!(flora.cover_face(&world, owner, Face::new(31, 5, 5, FaceDir::NegX), 1.0));
+    check(&world, &flora);
+    let root = flora.view().cover.vines()[0].root;
+    assert_eq!(flora.clear_vines_at(root), 1); // Swap-remove slots under another vine.
+    check(&world, &flora);
+    world.apply(WorldCommand::SetMaterial { x: 31, y: 5, z: 5, material: Material::Air });
+    flora.step(&mut world);
+    check(&world, &flora);
+    let roots: Vec<_> = flora.view().cover.vines().iter().map(|v| v.root).collect();
+    for root in roots { flora.clear_vines_at(root); }
+    check(&world, &flora);
+    assert_eq!(flora.view().cover.face_count(), 0);
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::NestNear, cubarium_voxel::profile::oracle::Check::BeaconFlowers]);
+}
+
+#[test]
+fn grow2_fruit_queries_equal_scan_after_crop_growth_and_removal() {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::oracle::set(true);
+    use cubarium_voxel_flora::FaceLayer;
+    let mut world = plain(40, 20, 8);
+    let mut flora = Flora::new(FloraConfig::default());
+    for (x, species) in [(0, Plant::Lanternberry), (39, Plant::Lanternberry), (12, Plant::Vaulttree)] {
+        let wood = flora.config().species(species).wood_max;
+        assert!(flora.apply(&world, FloraCommand::Seed { x, z: 3, species, wood }));
+    }
+    let check = |flora: &Flora, world: &World| {
+        let fv = flora.view();
+        for p in [(0.0, 1.0, 0.875), (9.875, 2.0, 0.875), (3.125, 1.5, 0.875)] {
+            for only in [None, Some(None), Some(Some(Site { x: 39, y: 2, z: 3 }))] {
+                let got = crate::flight::fruit_in_reach(&world.view(), &fv, p, 1.0, only);
+                let scan = crate::flight::fruit_in_reach_among(&world.view(), &fv, p, 1.0, only, fv.stands.iter());
+                assert_eq!(got, scan);
+            }
+        }
+    };
+    // A hand-built view lets the test put fruit on two overlapping, tied crowns without
+    // waiting for a reproductive clock. The production query reads the actual stocks.
+    let mut stands = flora.view().stands.to_vec();
+    for st in &mut stands { st.fruit = 0.02; }
+    for edit in 0..4 {
+        let fv = cubarium_voxel_flora::FloraView { stands: &stands, ..flora.view() };
+        for only in [Some(None), Some(Some(Site { x: 0, y: 2, z: 3 })), None] {
+            for p in [(0.125, 1.0, 0.875), (0.125, 2.0, 0.875)] {
+                let got = crate::flight::fruit_in_reach(&world.view(), &fv, p, 1.0, only);
+                let scan = crate::flight::fruit_in_reach_among(&world.view(), &fv, p, 1.0, only, fv.stands.iter());
+                assert_eq!(got, scan, "fruit edit {edit}");
+                if edit == 0 && only.is_some() { assert!(got.is_some(), "fixture: fruit within reach"); }
+            }
+        }
+        match edit {
+            0 => { stands[0].fruit = 0.0; }
+            1 => { stands[1].wood *= 0.7; stands[1].profile_stage = flora.config().species(stands[1].species).profile_index(stands[1].wood) as u8; }
+            2 => { stands.remove(0); }
+            _ => {}
+        }
+    }
+    check(&flora, &world);
+    flora.step(&mut world);
+    check(&flora, &world);
+    flora.remove_stands(&[(Site { x: 0, y: 2, z: 3 }, FaceLayer::Plant)]);
+    check(&flora, &world);
+    #[cfg(feature = "profile")]
+    grow2_oracle_report(&[cubarium_voxel::profile::oracle::Check::FruitReach]);
+}
+
+
+/// **FAUNA-GROW-4: the roam reflex's faces with the reach tested first are the old scan's.**
+/// A 12 × 4 m soil ring at 0.25 m, its face voxels at pore fill 0.6 except a dry band
+/// (`z >= 13`, no pore water), with standing water on a pond (columns 20..=23,
+/// rows 4..=7), film on the land faces of a strip across the seam (seeded on a flooded
+/// twin). A snail searching 1.6 m (a square of 15
+/// columns, wider than the disc) sits on the seam, mid-ring beside the pond, at the front
+/// edge and by the dry band. Each placement's two lists equal the old order's, entry for
+/// entry; every listed face is within the reach of the pose; and, hand-derived from the
+/// fixture, no pond column and no dry-band column is listed.
+#[test]
+fn grow4_roam_faces_reach_first_equal_the_old_scan() {
+    // No profile oracle here: it books in `roam_reflex`, and this test calls `roam_faces`
+    // directly and compares both orders itself.
+    // Pore fill 0.6 in each wet face voxel (free water put into it as air, which turned
+    // back to soil keeps as pore water); the pond one cell deep; with `flooded`, a strip
+    // (columns 0..=3 and 44..=47, across the seam) under a cell of water as well.
+    let build = |flooded: bool| {
+        let mut world = plain(48, 8, 16);
+        let pore = world.config().materials.pore_capacity(Material::Soil) * world.config().voxel_volume();
+        let cell = world.config().voxel_volume();
+        for z in 0..13 {
+            for x in 0..48 {
+                world.apply(WorldCommand::SetMaterial { x, y: 2, z, material: Material::Air });
+                world.apply(WorldCommand::AddWater { x, y: 2, z, volume_m3: 0.6 * pore });
+                world.apply(WorldCommand::SetMaterial { x, y: 2, z, material: Material::Soil });
+                let pond = (20..=23).contains(&x) && (4..=7).contains(&z);
+                if pond || (flooded && !(4..=43).contains(&x)) {
+                    world.apply(WorldCommand::AddWater { x, y: 3, z, volume_m3: cell });
+                }
+            }
+        }
+        world
+    };
+    let world = build(false);
+    assert!(world.view().standing_depth_m(21, 2, 5) > 0.0, "fixture: the pond stands on its faces");
+    // Film seeded on the flooded twin's wet faces, then read over the world whose strip is
+    // land: film on land faces by the seam (the film reads only the ground records).
+    let fcfg = FloraConfig { film_seed_per_m2: FloraConfig::default().film_capacity_per_m2, ..FloraConfig::default() };
+    let mut flora = Flora::new(fcfg);
+    assert!(flora.seed_film(&build(true)) > 0, "fixture: film seeded");
+    let config = FaunaConfig::default();
+    let phys = config.founder(SNAIL);
+    let mut am = phys.amphibious.expect("the ripple-snail is amphibious");
+    am.roam_search_m = 1.6;
+    let (view, fv) = (world.view(), flora.view());
+    let mut films = 0;
+    for (x, z) in [(0, 6), (47, 2), (18, 5), (30, 0), (10, 12), (25, 15)] {
+        let a = snail_at(&world, x, z);
+        let got = crate::step::roam_faces(&view, &fv, &a, &am, phys.water_margin_m, true);
+        let old = crate::step::roam_faces(&view, &fv, &a, &am, phys.water_margin_m, false);
+        assert_eq!(got, old, "snail at ({x}, {z})");
+        films += got.0.len();
+        for &(d, s) in &got.1 {
+            let (dx, dz) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, (f64::from(s.x) + 0.5) * V, (f64::from(s.z) + 0.5) * V, 48.0 * V);
+            assert!(d > 0.0 && d <= am.roam_search_m && (dx.hypot(dz) - d).abs() < 1e-9, "({x}, {z}): {s:?} at {d}");
+            assert!(!(20..=23).contains(&s.x) || !(4..=7).contains(&s.z), "({x}, {z}): pond face {s:?} listed");
+            assert!(s.z < 13, "({x}, {z}): dry face {s:?} listed");
+        }
+        if z <= 12 {
+            assert!(!got.1.is_empty(), "fixture: wet land within reach of ({x}, {z})");
+        }
+    }
+    assert!(films > 0, "fixture: some listed face holds film");
+}
+
+#[cfg(feature = "profile")]
+fn grow2_oracle_report(checks: &[cubarium_voxel::profile::oracle::Check]) {
+    use cubarium_voxel::profile::oracle::read;
+    for &check in checks {
+        let [checked, diffs] = read(check);
+        eprintln!("grow2 oracle {}={checked}/{diffs}", check.name());
+        assert!(checked > 0, "fixture must exercise {}", check.name());
+        assert_eq!(diffs, 0, "{} oracle", check.name());
+    }
+}
+
+
+#[test]
+fn local_nest_heap_equals_scan_at_torus_seams_and_radius_edges() {
+    let mut world = World::empty(VoxelConfig { topology: cubarium_voxel::Topology::Torus,
+        ..voxel_config(19, H, 17) });
+    for x in 0..19 {
+        for z in 0..17 {
+            for y in 1..=2 {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let mut flora = Flora::new(FloraConfig::default());
+    for (x, z) in [(1, 16), (17, 1)] {
+        for y in 3..=6 {
+            world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Rock });
+        }
+        let first = Face::new(x as u32, 3, z, FaceDir::NegX);
+        let id = flora.seed_vine(&world, cubarium_voxel_flora::VineSeed {
+            root: Site { x: x as u32 - 1, y: 2, z }, first, reserve: 100.0, lineage: None }).unwrap();
+        for y in 4..=6 { assert!(flora.cover_face(&world, id, Face::new(x as u32, y, z, FaceDir::NegX), 1.0)); }
+    }
+    let check = |world: &World, flora: &Flora| {
+        let c = world.config();
+        let fv = flora.view();
+        for (px, pz) in [(0.125, 0.125), (4.625, 4.125)] {
+            for face in fv.cover.iter().map(|cf| cf.face) {
+                let (dx, dz) = c.wrap_m().delta((px, pz),
+                    ((f64::from(face.x) + 0.5) * V, (f64::from(face.z) + 0.5) * V));
+                let edge = (dx * dx + dz * dz).sqrt();
+                for reach in [edge - 1e-12, edge, edge + 1e-12, 10.0] {
+                    for n in [1, 4, 24] {
+                        assert_eq!(crate::near::nearest_wall_faces(c, &fv, px, pz, 0.0, 10.0, reach, n),
+                            crate::near::nearest_wall_faces_scan(c, &fv, px, pz, 0.0, 10.0, reach, n));
+                    }
+                }
+            }
+        }
+    };
+    check(&world, &flora);
+    let face = Face::new(1, 6, 16, FaceDir::NegX);
+    let _ = flora.crop(face, 100.0);
+    check(&world, &flora);
+    world.apply(WorldCommand::SetMaterial { x: 1, y: 6, z: 16, material: Material::Air });
+    flora.step(&mut world);
+    check(&world, &flora);
+    let root = flora.view().cover.vines()[0].root;
+    flora.clear_vines_at(root);
+    check(&world, &flora);
+}

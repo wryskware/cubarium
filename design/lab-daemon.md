@@ -282,7 +282,18 @@ as its room takes. Each instance is charged to its own group (`tasks.grp` holds 
 per-instance list, e.g. `[0, 0, 1]`), the task's affinity is the union of those groups, and
 `taskwrap.py` exports `LABD_INSTANCE_CPUS` (one CPU list per instance, `;`-separated) so the
 task's launcher pins each instance inside its group: `batch.py` keeps each world in one group
-and never runs more worlds in a group than labd gave it. A single instance larger than every
+and never runs more worlds in a group than labd gave it. Finished worlds give their places
+back (Wrysk 2026-10-27: a batch's finished worlds held their threads until the last one ended):
+`taskwrap.py` also exports `LABD_RELEASE_FILE` (`<lab dir>/released.json`, removed when an
+attempt starts), and once no world is queued `batch.py` lists there, as
+`{"released": [instance index, ...], "instances": N}` written atomically, each instance whose
+group now runs fewer worlds than labd gave it. A released instance stays released. For local
+tasks labd reads the file whenever it computes usage (so a restart keeps it) and drops each
+released instance's share, threads/instances, from that instance's group; memory, GPU and the
+task's affinity are unchanged, and a missing or garbled file releases nothing. A remote task's file
+rides on the remote status poll (every `remote_poll_s`, default 30 s), and labd keeps the union of
+every set it has read in the task's `live` state, so a failed or garbled read keeps the last known
+set. `lab status` notes the freed threads. A single instance larger than every
 group still never fits. Other tasks float, and
 their threads count against every group in proportion. Memory is checked against
 `max_mem_gb`, and on the local host against live MemAvailable minus `reserve_mem_gb`.
@@ -295,8 +306,9 @@ charged too: on the local host every tick, on a remote host at each probe. A tas
 cannot fit on any host even when idle aborts its job at plan time. Otherwise it waits
 (priority, then FIFO, with backfill).
 Among eligible hosts that fit, prefer the most free threads: usable threads minus all
-running labd tasks and external load. `hosts = ["desktop"]` or `["eidolon"]` pins run/test
-tasks; without a pin every enabled non-EC2 host is eligible. EC2 remains opt-in and approved.
+running labd tasks and external load. Eligible means the host has what the task needs (tools such
+as nextest, local files, the GPU, one machine for a timing job; `scripts/lab/README.md`, Needs, not
+hosts); a `hosts` pin is rare and explicit (Wrysk 2026-10-28). EC2 remains opt-in and approved.
 
 Lanes. Normal tasks need every charged thread inside usable. Two lanes may go above it,
 each into its own pool, so neither takes the other's threads:
@@ -603,10 +615,12 @@ One JSON object per line, appended by the daemon only:
 | `started` | `task`, `host`, `group`, `unit`, `launcher` |
 | `task-done` / `task-failed` / `task-lost` / `task-stalled` / `requeued` / `spawned` | `task`, `rc`, `reason` |
 | `aborting`, then `done` / `aborted` / `cancelled` | `reason` (the DONE text), `out` |
+| `revived` | `tasks` (an aborted job's lost and skipped tasks requeued by `lab revive`) |
 | `host-up` / `host-down` | `host`, `launcher`, `detail`; for EC2 `instance`, `hours`, `est_usd` |
 | `approval-needed` | `approval`, `jobs`, `instance_type`, `price_usd_h`, `local_eta_h`, `ec2_eta_h`, `est_usd`, `command` |
 | `approval-granted` / `approval-withdrawn` | `instance_type`, `max_hours`, `max_usd` |
-| `ec2-launching`, `ec2-limit`, `ec2-auth-expired`, `ec2-down-failed`, `ec2-error`, `ec2-orphan` | details |
+| `ec2-launching`, `ec2-limit`, `ec2-auth-expired`, `ec2-down-failed`, `ec2-error`, `ec2-orphan` | details (`ec2-limit` adds `limit_h`, the hour it fired at) |
+| `ec2-down-home` / `ec2-down-stays` | `task`, `reason` (the down's), `from_minute` / `why` it stays EC2-only |
 | `ec2-s3` / `s3-checkpoint` | `instance`, `bucket`, `capable`, `detail` / `task`, `checkpoints` ({run: mNNNNNN}) |
 | `task-frozen` / `task-thawed` | `task`, `host`, `by_job`, `by_task`, `priority`, `reason` / `reason`, `frozen_s` |
 | `freeze-failed` / `thaw-failed` / `preempt-expired` | `task`, `host` / `reason` / (the freezer's `job`, `task`) `victim_job`, `victim_task`, `reason` |
@@ -662,34 +676,78 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
    `lab approve ec2 <id> --max-hours H --max-usd D`, and labd never calls `up` without
    it. The request is withdrawn if the eligible tasks go away.
 2. **Approve → launching.** labd runs `up -n 1 -t TYPE,FALLBACK --hours ceil(H)`, so the host's own
-   shutdown timer backs up the limit. One approval buys one launch.
+   shutdown timer backs up the limit. One approval buys one launch. The host starts that timer at
+   boot, during `up`; labd counts the instance's hours (and dollars) from the moment it asks, just
+   before `up` runs, so its clock never starts later than the host's. The launch timeout
+   (`launch_timeout_s`, 900) counts from `up` returning: a slow `up` is not "never became ready".
 3. **launching → up.** Once `status` shows the instance running with an IP and the host
    is bootstrapped, the instance becomes the schedulable host `ec2` over ssh (key
    `~/.ssh/cubarium-aws.pem`, `python3.11`, setsid launcher).
    Its L3 groups are probed on that host before scheduling simulations, again when
    restoring the daemon connection, and periodically while up.
 4. **While up:**
-   - When elapsed hours reach H, or hours × price reach D, labd emits `ec2-limit` and runs
-     `down`. The tasks there become lost or requeued.
+   - When elapsed hours reach H less `limit_margin_min` (15; `ec2.DEFAULTS`, `Ec2Pool.hour_limit`),
+     or hours × price plus the instance's transfer share reach D, labd emits `ec2-limit` and runs
+     `down`. The margin leaves the fetch home time to finish before the host's own timer halts it
+     (2026-10-28: the timer fired at 16:09, labd's check at 16:11, and every fetch failed). The
+     margin takes at most half the approval, so an approval under twice the margin runs half its
+     hours rather than downing at once. Tail-move drain caps (`limit_left_h`) use the same hour.
+   - **Every down labd decides** (limit, queue drained, launch timeout, a retry of a failed down)
+     fetches each task's results and newest checkpoint while the host is up, then requeues each
+     task blameless: no attempt is spent, so repeated limit downs never end a task `lost`. A task
+     whose fetch succeeded, with a resume command, a native binary recipe (`Daemon.home_task`, the
+     tail move's), a local host that could ever run it, and a complete checkpoint at home for every
+     unfinished run (`tail_progress` on the home task, the tail move's own check) is requeued on
+     its home spec from that checkpoint (`ec2-down-home`), so desktop or eidolon takes it. Any
+     other keeps its EC2 spec and resumes from S3 or home's checkpoint on the next instance, with
+     one `ec2-down-stays` saying why. A spot loss keeps today's EC2-spec requeue.
+   - A spot loss is the host's fault, not the task's: its tasks always requeue and the lost
+     attempt is not counted against their retries (2026-10-27: a second loss of the morning had
+     dropped 12 runs as lost and aborted their jobs with their checkpoints in S3). `lab revive
+     JOB` runs an aborted job's lost and skipped tasks again, each from its newest checkpoint at
+     home or in S3.
    - Native builds use the existing source-archive recipe, Cargo thread budget and host
      `max_cpu_fraction`. Completed binaries and simulation outputs are fetched into the
      artifact cache and job directory through the same transport as eidolon.
    - When the queue drains (nothing eligible pending, nothing running there), it runs
      `down`.
-   - With no eligible pending work, charged use ≤ `tail_fraction` (0.25) of usable
-     threads for `tail_hold_min` (10 wall minutes) moves checkpointed tails home only
-     when placement has room now. Remaining wall time from stage progress and `est_h`,
-     less checkpoint replay, must exceed `tail_min_remaining_h` (0.5). The same commit's
-     x86_64 binary is reused or built by the normal provider before stopping the task.
-     The loss/fetch/requeue path then launches it immediately on the selected local host;
-     A/B and batch children resume their own newest checkpoints and stitch census stdout
-     by minute. Each
-     `tail-moved` reports the checkpoint, estimated task hours and marginal instance
-     dollars saved (zero when drain progress is unknown); `lab status` summarizes moves.
-     The existing queue drain downs EC2.
+   - **Tail moves** (2026-10-28, review finding 3 of
+     `design/7_Research/astra-labd-advisor-2026-10-28.md`; `labkit/ec2.py` tail_plan, settings
+     and defaults in `ec2.DEFAULTS`). With no eligible pending work and charged use ≤
+     `tail_fraction` (0.5, a cheap pre-filter) for `tail_hold_min` (10 wall minutes), labd plans
+     every `tail_check_s` (120). A plan moves the k longest EC2 tasks (by learned eta there, else
+     checkpointed progress at `est_h`): only the longest work drains the instance earlier. Each
+     move needs a running, resumable task out of its `tail_task_cooldown_h` (6), a complete
+     checkpoint for every unfinished run (`transfer.checkpoint_minute`, at home or in the host's
+     own listing), the same commit's x86_64 binary already cached (else its build is requested
+     and the task stays), and a local host with room now whose reserved starts it cannot delay
+     (schedule()'s EASY rules at the move's pessimistic span there: est_h at the slower of the
+     configured and learned host speed, raised to the earned bound). A move never makes the result
+     later: its typical time at home (learned eta there, else est_h at the host's speed) must not
+     exceed its time left on EC2 by more than `tail_max_delay_frac` (0.1). The plan runs only when
+       benefit = price × (drain(all) − drain(the rest)) − Σ (transfer + replay + displaced)
+     exceeds `tail_min_benefit_usd` (0.05), where drain is capped by the approval's hour and
+     dollar limits, transfer is the fetch's checkpoint GB at this month's marginal egress price,
+     replay is threads × destination hours since the checkpoint, and displaced is
+     min(threads, waiting threads that could run there) × destination hours, both at
+     `tail_local_usd_thread_h` (default: the instance's price per vCPU-hour). A claim holds each
+     move's room (charged in `usage()`, its task left out of schedule()) from the decision
+     through stop, fetch and staging until the task starts on that host, or `tail_claim_ttl_min`
+     (60) passes. After the stop and fetch, home must hold a complete checkpoint for every run,
+     else the task goes back to its EC2 spec and nothing starts home (`tail-move-aborted`). An
+     instance waits `tail_instance_cooldown_min` (15) after a plan that moved something. Each
+     `tail-moved` reports the checkpoint, estimated task hours and marginal instance dollars
+     saved; `lab status` shows the last plan or why none ran. The queue drain downs EC2.
    - On spot loss (`status` no longer lists the instance), it emits `host-down`, requeues
      the lost tasks with `resume_argv` from fetched checkpoints, and opens a new request.
-     A replacement needs its own go.
+     A replacement needs its own go. Losses are counted per type: after `spot_loss_limit` (2)
+     losses of a type within `spot_loss_window_h` (24), the next request names that type's
+     configured, priced `fallback` (the reclaimed type second) and says why (`type_note` in the
+     request and `lab status`); approval, budget and dollar checks are unchanged, and nothing
+     outside the configured types and their fallbacks, or on-demand, is ever chosen.
+   - Sizing: once EC2's learned host speed (`lab history --learned`) rests on
+     `learned_speed_min_keys` (5) workload keys, a request's ETA and fill profile use each task's
+     learned eta on ec2 (else est_h at that speed) and its earned bound for the longest task.
 5. **AWS login problems are reported, never "fixed."** If `up` fails on an expired or
    missing login, labd emits `ec2-auth-expired` and moves to `blocked-auth`; a fresh
    approve is needed. If `down` fails, labd emits `ec2-down-failed` (the instance may be

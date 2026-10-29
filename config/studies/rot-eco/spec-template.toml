@@ -1,0 +1,28 @@
+# NOT SUBMITTED: existing labd/staged harness cannot disable quiet-counter aborts.
+# See launch-blocker.md. Do not assume unknown spec keys affect labd.
+kind = "ab"
+name = "rot-eco-16h"
+out = "/home/wrysk/wryskware/cubarium/runs/rot-eco-2026-10-26/lab"
+config_path = "config/studies/rot-eco/base.toml"
+seeds = "1-3"
+hours = 16
+threads = 3
+mem_gb = 3
+segment_min = 120
+early_minute = 20
+est_h = 16
+hosts = ["desktop", "eidolon"]
+priority = 0
+expect = ["flora.decomposition"]
+expect_metric = ["litter"]
+stop = []
+
+[arms.base]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/rot-eco"
+commit = "HEAD"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/rot-eco/config/studies/rot-eco/base.toml"
+
+[arms.slow_rot]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/rot-eco"
+commit = "HEAD"
+config = "/home/wrysk/wryskware/cubarium/.claude/worktrees/rot-eco/config/studies/rot-eco/slow_rot.toml"

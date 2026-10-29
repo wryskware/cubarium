@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cubarium UI round 5: the whole UI</title>
+<link rel="stylesheet" href="https://use.typekit.net/ctc3iah.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400..700&display=block">
+<style>
+/* ---------- page chrome: not part of the proposal ---------- */
+html,body{margin:0;background:#101014;color:#d8d8e0;font:14px/1.4 system-ui,sans-serif}
+body{display:flex;align-items:flex-start}
+.bar{position:sticky;top:0;flex:none;width:340px;height:100vh;overflow:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;padding:16px 18px 28px;background:#16161c;border-right:1px solid #2a2a34}
+.bar h1{font-size:15px;margin:0;font-weight:600;color:#fff}
+.bar h3{font-size:12px;margin:8px 0 0;font-weight:600;color:#c8c8d4;text-transform:uppercase;letter-spacing:.06em}
+.jump{display:flex;flex-wrap:wrap;gap:4px 10px}
+.jump a{color:#9a9aff;text-decoration:none;font-size:13px}
+.jump a:hover{text-decoration:underline}
+.ctl{display:flex;flex-direction:column;gap:6px;color:#8a8a99}
+.seg{display:flex;flex-wrap:wrap;gap:2px;background:#22222b;border-radius:8px;padding:2px}
+.seg button{all:unset;cursor:pointer;padding:5px 10px;border-radius:6px;color:#b8b8c6}
+.seg button.on{background:#3a3a48;color:#fff}
+.legend{color:#8a8a99;font-size:12px}
+.legend b{color:#c8c8d4;font-weight:600}
+main.page{flex:1;min-width:0;padding:24px 28px 60px;display:flex;flex-direction:column;gap:48px;overflow-x:auto}
+section.scr{display:flex;flex-direction:column;gap:6px;scroll-margin-top:16px}
+h2{margin:0;color:#fff;font-size:19px;font-weight:600}
+h4{margin:14px 0 0;color:#fff;font-size:15px;font-weight:600}
+.sub{color:#8a8a99;margin-top:2px;max-width:1300px}
+.sub ul{margin:6px 0 0;padding-left:18px}
+.sub b{color:#c8c8d4;font-weight:600}
+.kept{color:#7fd4a8}
+.frame{position:relative;overflow:hidden;border-radius:6px;box-shadow:0 0 0 1px #2a2a34;background:#0B0525;margin-top:10px;cursor:zoom-in}
+.frame.native{cursor:zoom-out}
+.frame>.screen{transform-origin:0 0;position:absolute;left:0;top:0}
+.shot .frame{margin:0;border-radius:0;box-shadow:none}
+.shot main.page{padding:0;gap:0}
+/* placeholder tags: page chrome too, drawn over the proposal */
+.showph .phx{outline:1px dashed rgba(255,255,255,.55);outline-offset:3px}
+.showph .phx::before{content:'placeholder: ' attr(data-ph);position:absolute;left:0;top:-22px;z-index:40;white-space:nowrap;
+  font:600 12px/16px system-ui,sans-serif;letter-spacing:0;text-transform:none;font-variation-settings:normal;color:#fff;background:rgba(10,10,14,.82);padding:1px 6px;border-radius:3px;pointer-events:none}
+.showph .phx.phb::before{top:auto;bottom:-22px}
+.showph .phx.phr::before{left:auto;right:0}
+/* option labels drawn on a frame (page chrome) */
+.optlbl{position:absolute;left:0;top:0;z-index:50;font:600 13px/18px system-ui,sans-serif;color:#fff;background:rgba(10,10,14,.85);padding:3px 10px;border-bottom-right-radius:6px;pointer-events:none}
+.shot .optlbl{display:none}
+
+/* ---------- decided in rounds 2–4 (design/ui/design-language.md, D-0006); copied from round 4 and the map editor page ---------- */
+.neon{--ink:#F7F0FF;--ink2:#DCD1F7;--accent:#42C5F8;--hot:#F25BDB;--warm:#FDA243;--line:rgba(176,55,196,.32);--panel:#C23FD3;
+  --lab:#A595D8;--tab:#E6DEFF;--kick:#F25BDB;--tabs-bg:rgba(11,5,37,.88);
+  --lf:'gridlite-pe-variable',monospace;--lfv:'wght' 691,'BACK' 135,'RECT' 71,'ELSH' 2.65;--neg:'wght' 1,'BACK' 700,'RECT' 700,'ELSH' 2.65;
+  --sec:'wght' 691,'BACK' 320,'RECT' 220,'ELSH' 2.65;
+  --hf:'gridlite-pe-variable',sans-serif;--hfv:'wght' 700,'BACK' 90,'RECT' 120,'ELSH' 3.5;
+  --tf:'Pixelify Sans',sans-serif;--t1:23px;--t2:21px;--t3:18px;
+  /* cyber model (design/art-direction/cyber-model.md): amber glow = pending, white = highlighted */
+  --pend:#FFB547;--hi:#FFFFFF;--bad:var(--hot);
+  color:var(--ink);font-family:var(--tf);font-variation-settings:'wght' 400;font-synthesis:none}
+.neon.mk-b{--bad:#FF4F6E}
+.neon.mk-c{--bad:var(--warm)}
+.neon *{box-sizing:border-box}
+.lt{font-family:var(--lf);font-variation-settings:var(--lfv);font-size:26px;letter-spacing:2px;text-transform:uppercase;line-height:1.15;font-weight:400}
+.lbl{color:var(--lab)}
+.kick{color:var(--kick)}
+.fill-dither{background-color:#1D0D50;background-size:100% 100%;image-rendering:pixelated}
+.btn{position:relative;top:0;white-space:nowrap;display:inline-flex;align-items:center;gap:12px;height:54px;padding:0 26px 0 14px;border:none;background:transparent;color:var(--ink2);cursor:pointer}
+.btn.primary{color:#FFD6F6}
+.btn.primary .bl{font-variation-settings:var(--neg);letter-spacing:0}
+.btn.secondary .bl{font-variation-settings:var(--sec);letter-spacing:0}
+.btn.pressed{top:3px}
+.btn.primary.pressed .bl{font-variation-settings:'wght' 900,'BACK' 240,'RECT' 240,'ELSH' 2.65}
+.key{position:relative;display:inline-flex;align-items:center;justify-content:center;height:38px;letter-spacing:0;text-transform:none;font-variation-settings:var(--neg)}
+.chip{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:4px 14px;font-size:var(--t2);color:var(--ink2);white-space:nowrap}
+.tabs{position:relative;display:flex;align-items:center;gap:6px;padding:6px;background:var(--tabs-bg)}
+.tab{position:relative;display:flex;align-items:center;padding:0 18px;height:52px;color:var(--tab);white-space:nowrap;cursor:pointer}
+.tab.on{padding:0 12px;color:var(--hot);font-variation-settings:var(--neg);letter-spacing:0}
+.tab.off{opacity:.4}
+.row{position:relative;display:flex;align-items:center;gap:14px;height:46px;padding:0 16px;font-size:var(--t2);color:var(--ink2);white-space:nowrap}
+.row .n{margin-left:auto}
+.grp{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 16px 8px}
+.note{font-size:var(--t3);color:var(--lab)}
+.small{font-size:var(--t3);color:var(--ink2)}
+.off{opacity:.4}
+.box{position:relative;background:rgba(11,5,37,.5)}
+.vl{font-size:var(--t2);color:var(--ink)}
+.ar{display:flex;color:var(--lab)}
+.cyc{position:relative;display:flex;align-items:center;width:420px;height:60px;padding:0 16px}
+.cyc .vl{flex:1;text-align:center;padding-bottom:12px}
+.pips{position:absolute;left:0;right:0;bottom:10px;display:flex;justify-content:center;gap:6px}
+.pips i{width:6px;height:6px;background:rgba(165,149,216,.3)}
+.pips i.on{background:var(--hot)}
+.sl{position:relative;padding:4px 0 0}
+.trk{position:relative;height:36px;display:flex;align-items:center;gap:3px}
+.trk i{width:6px;height:6px;flex:none;background:rgba(165,149,216,.25)}
+.trk i.on{background:var(--accent)}
+.knob{position:absolute;top:0;width:12px;height:36px}
+.tks{display:flex;justify-content:space-between;margin-top:8px}
+.tks span{color:var(--lab);font-size:26px}
+.tks span.on{color:var(--ink)}
+.cbw{position:relative;display:inline-flex;align-items:center;gap:16px;height:52px;padding:0 12px 0 9px;white-space:nowrap}
+.cb{position:relative;width:33px;height:33px;flex:none;display:flex;align-items:center;justify-content:center}
+.cbt{font-size:var(--t2);color:var(--ink2)}
+.pg{display:flex;align-items:center;gap:18px}
+.pg .pct{color:var(--ink2);min-width:78px;text-align:right}
+.pd{display:flex;gap:3px}
+.pd i{width:6px;height:6px;flex:none;background:rgba(165,149,216,.22)}
+.pd i.on{background:var(--accent)}
+.pd i.edge{background:#fff}
+.pd.sm i{width:3px;height:3px}
+.tf{position:relative;display:flex;align-items:center;height:52px;padding:0 16px;font-size:var(--t2);color:var(--ink)}
+.big{font-family:var(--hf);font-variation-settings:var(--hfv);font-size:52px;line-height:1;color:var(--accent)}
+.paused{color:var(--warm);padding:6px 10px;background:rgba(253,162,67,.12)}
+.screen{position:relative;width:1920px;height:1080px;overflow:hidden;background:#0B0525}
+.world{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;image-rendering:pixelated}
+.scrim{position:absolute;inset:0;background:repeating-conic-gradient(rgba(7,4,26,.88) 0 25%,rgba(7,4,26,.62) 0 50%) 0 0/6px 6px}
+.ptitle{font-family:var(--hf);font-variation-settings:var(--hfv);font-size:52px;line-height:1;color:var(--ink);text-shadow:4px 4px 0 #5A1D9D;white-space:nowrap}
+.htitle{font-family:var(--hf);font-variation-settings:var(--hfv);font-size:91px;line-height:1;color:var(--ink);text-shadow:7px 7px 0 #5A1D9D;white-space:nowrap}
+.hotrule{height:3px;background:repeating-linear-gradient(90deg,#F25BDB 0 3px,transparent 3px 6px)}
+.hsep{height:3px;flex:none;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px)}
+.vsep{width:3px;align-self:stretch;flex:none;margin:10px 0;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px)}
+.hints{position:absolute;left:96px;right:96px;bottom:34px;display:flex;justify-content:flex-end;gap:36px;color:var(--ink2)}
+.hints>span{display:inline-flex;align-items:center;gap:10px}
+.facts{display:grid;grid-template-columns:auto 1fr;column-gap:24px;margin:0}
+.facts dt,.facts dd{margin:0;padding:10px 0;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px) top/100% 3px no-repeat}
+.facts dt{color:var(--lab);padding-top:13px}
+.facts dd{font-size:var(--t2);color:var(--ink)}
+.facts.r dd{text-align:right}
+.dot{display:inline-block;width:10px;height:10px;flex:none;background:var(--c)}
+.abs{position:absolute}
+.panel{position:absolute;display:flex;flex-direction:column}
+.band{position:absolute;display:flex;align-items:center;gap:22px;background:var(--tabs-bg)}
+.fld{display:flex;flex-direction:column;gap:6px}
+.inl{display:flex;align-items:center;gap:16px}
+.chips{display:flex;flex-wrap:wrap;gap:10px}
+
+/* ---------- new shared parts (proposals, not decided) ---------- */
+/* tool buttons: three styles behind the bar's switch */
+.tset{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start}
+.tset.col{flex-direction:column}
+.tb{position:relative;cursor:pointer;color:var(--ink2)}
+.tb .g{display:flex;color:var(--lab)}
+.tb.on .g{color:#fff}
+.tb.off{opacity:.4}
+.tb .kk{font-family:var(--lf);font-variation-settings:var(--neg);font-size:26px;letter-spacing:0;line-height:1;text-transform:none}
+/* A: chip with a keycap */
+.ts-a .tb{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:2px 8px 2px 10px;font-size:var(--t2);white-space:nowrap}
+.ts-a .tb .kk{color:var(--lab)}
+.ts-a .tb.on{color:#fff}
+.ts-a.col .tb{width:100%}
+.ts-a.col .tb .kk{margin-left:auto}
+/* B: square tile, glyph over its name */
+.ts-b{gap:12px}
+.ts-b .tb{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:6px;width:116px;height:112px;padding:14px 4px 0;font-size:var(--t3);line-height:1.05;text-align:center;background:rgba(11,5,37,.5)}
+.ts-b .tb .kk{position:absolute;right:5px;top:5px;font-size:13px;color:var(--lab);font-variation-settings:var(--lfv)}
+.ts-b .tb.on{color:#fff}
+.ts-b.col{flex-direction:row;width:248px}
+/* C: list row with glyph and keycap */
+.ts-c{flex-direction:column;gap:2px}
+.ts-c .tb{display:flex;align-items:center;gap:14px;height:46px;width:300px;padding:0 12px 0 16px;font-size:var(--t2);white-space:nowrap}
+.ts-c .tb .kk{margin-left:auto;color:var(--lab)}
+.ts-c.hz{flex-direction:row;flex-wrap:wrap;max-width:none}
+.ts-c.hz .tb{width:auto;min-width:220px}
+/* corner-bracket frame (a proposed second frame, for instrument panels in the HUD and the plan view) */
+.brk{position:relative}
+/* tags pinned to things (plan view) */
+.tag{position:absolute;display:flex;flex-direction:column;gap:2px;padding:6px 10px 7px 12px;background:rgba(5,3,20,.82);white-space:nowrap;pointer-events:none}
+.tag .tk{font-family:var(--lf);font-variation-settings:var(--lfv);font-size:26px;letter-spacing:2px;text-transform:uppercase;line-height:1}
+.tag .tx{font-size:var(--t3);color:var(--ink2)}
+.tag.pend .tk{color:var(--pend)}
+.tag.hi .tk{color:#fff}
+.tag.bad .tk{color:var(--bad)}
+.tag.ok .tk{color:var(--accent)}
+.tag.unk{color:var(--lab)}
+.tag.unk .tk{color:var(--lab)}
+.tag .row2{display:flex;align-items:center;gap:12px}
+/* priority dots */
+.pri{display:inline-flex;gap:3px;align-items:center}
+.pri i{width:9px;height:9px;background:rgba(165,149,216,.25)}
+.pri i.on{background:var(--pend)}
+.pri.hot i.on{background:#FFD6F6}
+/* marks over the world */
+.mk{position:absolute;display:flex;align-items:center;justify-content:center;width:36px;height:36px;background:rgba(5,3,20,.78);color:var(--bad)}
+.mk.pend{color:var(--pend)}
+.mk.ok{color:var(--accent)}
+.mk.wait{color:var(--lab)}
+.hover{position:absolute;padding:8px 14px;font-size:var(--t3);color:var(--ink2);background:rgba(11,5,37,.92);white-space:nowrap}
+.colchip{display:inline-flex;align-items:center;gap:12px;height:44px;padding:0 12px;font-size:var(--t3);color:var(--ink2);white-space:nowrap}
+.colchip b{font-weight:400;color:var(--ink)}
+.mini3{display:inline-flex;align-items:center;gap:6px;color:var(--lab)}
+.mini3 .pd i{width:3px;height:6px}
+.logl{font-size:var(--t3);color:var(--ink2);line-height:1.35;padding:5px 0}
+.logl.new{color:var(--ink)}
+.logl .t{color:var(--lab);margin-right:10px}
+.scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(180deg,rgba(0,0,0,.22) 0 2px,transparent 2px 4px)}
+.vig{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 55%,rgba(2,1,10,.65))}
+svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;pointer-events:none}
+.tele{display:flex;flex-direction:column;gap:4px;padding:14px 18px 16px;background:rgba(5,3,20,.72)}
+.tele .k{display:flex;justify-content:space-between;gap:26px;font-size:var(--t3);color:var(--ink2)}
+.tele .k span:first-child{color:var(--lab)}
+.ck{position:absolute;font-size:var(--t3);color:var(--ink2);display:flex;align-items:center;gap:10px}
+</style>
+</head>
+<body>
+<aside class="bar">
+  <h1>Cubarium UI · round 5 · the whole UI in one language</h1>
+  <div class="jump" id="jump"></div>
+  <h3>Shared parts (every screen follows these)</h3>
+  <div class="ctl">Tool buttons <div class="seg" data-k="tool"><button data-v="a">A · Chip + key</button><button data-v="b">B · Glyph tile</button><button data-v="c">C · List row</button></div></div>
+  <div class="ctl">Blocked / refused mark <div class="seg" data-k="mark"><button data-v="a">A · Hot pink</button><button data-v="b">B · New red</button><button data-v="c">C · Warm</button></div></div>
+  <h3>Screens</h3>
+  <div class="ctl">Main screen <div class="seg" data-k="title"><button data-v="a">A · As built</button><button data-v="b">B · Hub + worlds</button><button data-v="c">C · Title on the world</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Tabbed page: tab <div class="seg" data-k="tabp"><button data-v="guide">Field guide</button><button data-v="pop">Populations</button><button data-v="settings">Settings</button></div></div>
+  <div class="ctl">Populations <div class="seg" data-k="pop"><button data-v="a">A · List + chart</button><button data-v="b">B · Cards</button><button data-v="c">C · One chart</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Colony HUD <div class="seg" data-k="hud"><button data-v="a">A · Edge strips</button><button data-v="b">B · Bottom dock</button><button data-v="c">C · Instrument corners</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Plan view: chrome <div class="seg" data-k="cy"><button data-v="a">A · Side panel</button><button data-v="b">B · Bottom bar</button><button data-v="c">C · Cyber-native</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Plan view: what you're doing <div class="seg" data-k="cym"><button data-v="build">Building</button><button data-v="beacon">Placing a beacon</button><button data-v="orders">Orders overview</button></div></div>
+  <div class="ctl">Map editor <div class="seg" data-k="me"><button data-v="a">A · Current (capture)</button><button data-v="b">B · Shared parts</button><button data-v="c">C · Floating pieces</button><button data-v="all">All</button></div></div>
+  <h3>Page</h3>
+  <div class="ctl">Placeholder tags <div class="seg" data-k="ph"><button data-v="on">Shown</button><button data-v="off">Hidden</button></div></div>
+  <div class="legend">Every screen is a 1920 × 1080 frame, scaled to fit; <b>click a frame for 1:1</b> (again to fit). Everything decided (D-0006, rounds 2–4: notched lines, dithered bands, scrim, lit dots, three type roles, palette tokens, focus glow, round 4's controls, the pause hub and the tabbed page, layout D for the map editor) is copied as it is. <b>Where no look is decided, or a style change might help, the screen shows labelled options; the look is yours.</b> Layout of function is a proposal too. Anything drawn plainly for the mockup is tagged <b>placeholder</b>. Sample words and numbers only. Choices stay in this browser.</div>
+</aside>
+<main class="page" id="page"></main>
+<script>
+// ======================================================================================
+// state
+// ======================================================================================
+let st={tool:'a',mark:'a',title:'all',tabp:'pop',pop:'all',hud:'all',cy:'all',cym:'build',me:'all',ph:'on'};
+const KEY='cub-ui-r5';
+try{Object.assign(st,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){}
+function save(){if(document.body.classList.contains('shot'))return;try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
+const D='·',M='-';
+
+// ======================================================================================
+// helpers (round 3/4's)
+// ======================================================================================
+const R=c=>`0 -3px 0 0 ${c},0 3px 0 0 ${c},-3px 0 0 0 ${c},3px 0 0 0 ${c}`;
+const DOTS=(c,p)=>`conic-gradient(from 270deg at 2px 2px,${c} 0 25%,transparent 0) 0 0/${p}px ${p}px`;
+const BR=(c,a)=>['0 0','100% 0','0 100%','100% 100%'].flatMap(p=>[`linear-gradient(${c},${c}) ${p}/${a} 3px no-repeat`,`linear-gradient(${c},${c}) ${p}/3px ${a} no-repeat`]).join(',');
+const RULES=`
+.fr{box-shadow:${R('var(--line)')}}
+.fr.main{box-shadow:${R('var(--panel)')},0 0 48px rgba(176,55,196,.30)}
+.fr.pop{box-shadow:${R('var(--panel)')},0 0 32px rgba(176,55,196,.40)}
+.focus::after{content:'';position:absolute;inset:-6px;pointer-events:none;box-shadow:${R('var(--accent)')},0 0 18px 2px rgba(66,197,248,.55)}
+.row.sel{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.row.focus::after{inset:-3px}
+.chip{background:${DOTS('rgba(194,63,211,.30)',4)}}
+.chip.on{color:#fff;background:${DOTS('rgba(242,91,219,.65)',4)}}
+.btn.secondary{box-shadow:${R('rgba(165,149,216,.35)')}}
+.cb{box-shadow:${R('var(--line)')};background:rgba(11,5,37,.5)}
+.cb.on{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.65)',4)}}
+.knob{background:${DOTS('#FFD6F6',3)};box-shadow:${R('var(--hot)')}}
+.ts-a .tb{background:${DOTS('rgba(194,63,211,.30)',4)}}
+.ts-a .tb.on{background:${DOTS('rgba(242,91,219,.65)',4)}}
+.ts-b .tb{box-shadow:${R('var(--line)')}}
+.ts-b .tb.on{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.55)',4)}}
+.ts-c .tb.on{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.brk{background:${BR('var(--accent)','18px')},rgba(5,3,20,.66)}
+.brk.dim{background:${BR('rgba(66,197,248,.55)','14px')},rgba(5,3,20,.62)}
+.tag{box-shadow:inset 3px 0 0 0 currentColor}
+.tag.pend{color:var(--pend)}.tag.hi{color:#fff}.tag.bad{color:var(--bad)}.tag.ok{color:var(--accent)}
+.mk{box-shadow:${R('currentColor')}}
+.hover{box-shadow:${R('var(--line)')}}
+.colchip{background:${DOTS('rgba(194,63,211,.30)',4)},rgba(11,5,37,.86)}
+.colchip.on{color:#fff;background:${DOTS('rgba(242,91,219,.55)',4)},rgba(11,5,37,.86)}
+`;
+const ruleTag=document.createElement('style');ruleTag.textContent=RULES;document.head.appendChild(ruleTag);
+
+// dithered bands (round 3)
+const BANDS=[['#2A1470',.18],['#24115F',.36],['#1D0D50',.56],['#160A41',.76],['#100632',1]];
+const BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+.5)/16);
+const ditherCache={};
+function ditherURL(w,h){
+  const cw=Math.max(1,Math.round(w/3)),ch=Math.max(1,Math.round(h/3)),k=cw+'x'+ch;
+  if(ditherCache[k])return ditherCache[k];
+  const c=document.createElement('canvas');c.width=cw;c.height=ch;const g=c.getContext('2d');
+  const rgb=BANDS.map(([hex])=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
+  const img=g.createImageData(cw,ch);const z=5;
+  for(let y=0;y<ch;y++){
+    let b=BANDS.findIndex(([,e])=>(y+.5)/ch<e);if(b<0)b=BANDS.length-1;
+    for(let x=0;x<cw;x++){
+      let col=b;
+      const eb=Math.round(BANDS[b][1]*ch),ea=b>0?Math.round(BANDS[b-1][1]*ch):-1e9;
+      const th=BAYER[(y%4)*4+(x%4)];
+      if(b<BANDS.length-1&&eb-y<=z){const t=(z-(eb-y)+.5)/(2*z);if(t>th)col=b+1;}
+      if(b>0&&y-ea<z){const t=(z-(y-ea)-.5)/(2*z);if(t>th)col=b-1;}
+      const o=(y*cw+x)*4;img.data[o]=rgb[col][0];img.data[o+1]=rgb[col][1];img.data[o+2]=rgb[col][2];img.data[o+3]=255;
+    }
+  }
+  g.putImageData(img,0,0);
+  return ditherCache[k]=`url(${c.toDataURL()})`;
+}
+function paintDither(){document.querySelectorAll('.fill-dither').forEach(el=>{if(el.offsetWidth)el.style.backgroundImage=ditherURL(el.offsetWidth,el.offsetHeight);});}
+
+// pixel glyphs
+const px=(w,h,cells,s=4)=>`<svg width="${w*s}" height="${h*s}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" fill="currentColor">${cells.map(([x,y])=>`<rect x="${x}" y="${y}" width="1" height="1"/>`).join('')}</svg>`;
+const CHR=px(3,5,[[0,0],[1,1],[2,2],[1,3],[0,4]]);
+const CHL=px(3,5,[[2,0],[1,1],[0,2],[1,3],[2,4]]);
+const CHD=px(5,3,[[0,0],[1,1],[2,2],[3,1],[4,0]],3);
+const TICK=`<span style="color:#fff;display:flex">${px(7,6,[[6,0],[5,1],[4,2],[0,2],[1,3],[3,3],[2,4]],3)}</span>`;
+const XMARK=s=>px(5,5,[[0,0],[4,0],[1,1],[3,1],[2,2],[1,3],[3,3],[0,4],[4,4]],s);
+const BANG=s=>px(1,5,[[0,0],[0,1],[0,2],[0,4]],s);
+const POINTER=`<svg class="abs" style="z-index:30" width="24" height="36" viewBox="0 0 12 18" shape-rendering="crispEdges"><path d="M0 0v15l4-4 3 6 2-1-3-6h5z" fill="#fff" stroke="#000" stroke-width="1"/></svg>`;
+// 9×9 tool glyphs: drawn for this mockup (placeholder)
+const G9={
+ brush:['......###','.....###.','....###..','...###...','..##.....','.###.....','####.....','###......','##.......'],
+ plan:['..#######','.#.....##','#######.#','#.....#.#','#.....#.#','#.....#.#','#.....##.','#######..','.........'],
+ build:['....#....','...###...','..#####..','.#######.','#########','.#.....#.','.#.###.#.','.#.#.#.#.','.#.#.#.#.'],
+ beacon:['....#....','..#####..','....#....','.#..#..#.','#...#...#','....#....','....#....','...###...','..#####..'],
+ store:['#########','#.......#','#.#...#.#','#..#.#..#','#...#...#','#..#.#..#','#.#...#.#','#.......#','#########'],
+ shelter:['....#....','...#.#...','..#...#..','..#.#.#..','.#..#..#.','.#.###.#.','#..###..#','#..###..#','#########'],
+ rack:['#.......#','#########','#.#.#.#.#','#.#.#.#.#','#.......#','#########','#.......#','#.......#','#.......#'],
+ latrine:['.........','.#######.','.#.....#.','.#######.','..#...#..','..#...#..','..#####..','..#...#..','#########'],
+ pile:['.........','.........','....#....','...###...','..##.##..','.###.###.','##.###.##','#########','.........'],
+ bench:['.........','.........','#########','#########','.#.....#.','.#.....#.','.#.....#.','.#.....#.','.........'],
+ wall:['#########','#...#...#','#########','#.#...#.#','#########','#...#...#','#########','#.#...#.#','#########'],
+ floor:['.........','.........','.........','.........','..#######','.#.#.#.#.','#.#.#.#..','#########','.........'],
+ fill:['..#######','.#.....##','#######.#','#######.#','#######.#','#######.#','#######.#','#######..','.........'],
+ door:['.#######.','.#.....#.','.#.....#.','.#.....#.','.#...#.#.','.#.....#.','.#.....#.','.#.....#.','#########'],
+ dig:['..#####..','.#..#..#.','#...#...#','....#....','....#....','....#....','....#....','....#....','....#....'],
+ fell:['..##.....','.####....','.#####...','..####...','...#.#...','.....#...','......#..','.......#.','........#'],
+ gather:['....#....','...#.....','.##.##...','####.###.','####.###.','.##..##..','.........','.........','.........'],
+ hunt:['.....####','.......##','......#.#','.....#..#','....#....','...#.....','.##......','.##......','#........'],
+ raise:['....#....','...###...','..#####..','....#....','....#....','.........','#########','#########','.........'],
+ smooth:['.........','.........','##.....##','..##.##..','....#....','.........','#########','#########','.........'],
+ paint:['...####..','..#####..','..#####..','...###...','....#....','....#....','....#....','...###...','...###...'],
+ hose:['....#....','...###...','..#####..','.#######.','.#######.','.#######.','..#####..','...###...','.........'],
+ drain:['....#....','....#....','....#....','.#..#..#.','..#.#.#..','...###...','....#....','.........','#########'],
+ spring:['....#....','...###...','..#.#.#..','....#....','..#.#.#..','.#..#..#.','.........','#########','.........'],
+ blocked:['#.......#','.#.....#.','..#...#..','...#.#...','....#....','...#.#...','..#...#..','.#.....#.','#.......#'],
+ crew:['...###...','...###...','....#....','.#######.','....#....','....#....','...#.#...','..#...#..','.........'],
+};
+const glyph=(n,s=3)=>{const g=G9[n];const cells=[];g.forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='#')cells.push([x,y]);}));return px(9,9,cells,s);};
+
+// markup pieces (round 4's)
+const lit=t=>`&nbsp;${t}&nbsp;`;
+const key=t=>`<span class="key lt">${lit(t)}</span>`;
+const btn=(kind,label,k,extra='')=>`<button class="btn ${kind} lt ${extra}" type="button">${k?key(k):''}<span class="bl">${lit(label)}</span></button>`;
+const PH=(t,pos)=>` phx${pos==='b'?' phb':pos==='r'?' phr':pos==='br'?' phb phr':''}" data-ph="${t}`;   // spliced into a class attribute
+const fd=(cls,style,inner,ph)=>`<div class="${cls}${ph?PH(...ph):''}" style="${style}">${inner}</div>`;
+function cycle(opts,cur,w=420,state=''){return `<div class="cyc box fr ${state}" style="width:${w}px"><span class="ar">${CHL}</span><span class="vl">${opts[cur]}</span><span class="ar">${CHR}</span><span class="pips">${opts.map((_,i)=>`<i class="${i===cur?'on':''}"></i>`).join('')}</span></div>`;}
+function slider(opts,cur,w=420,state=''){
+  const n=Math.floor((w+3)/9),at=Math.round(cur/(opts.length-1)*(n-1));
+  return `<div class="sl ${state}" style="width:${n*9-3}px"><div class="trk">${Array.from({length:n},(_,i)=>`<i class="${i<=at?'on':''}"></i>`).join('')}<span class="knob" style="left:${at*9-3}px"></span></div><div class="tks">${opts.map((o,i)=>`<span class="lt${i===cur?' on':''}">${o}</span>`).join('')}</div></div>`;
+}
+const checkbox=(on,text,state='')=>`<span class="cbw ${state}"><span class="cb${on?' on':''}">${on?TICK:''}</span><span class="cbt">${text}</span></span>`;
+function progress(p,w=420,small=false){const sz=small?6:9,n=Math.floor((w+3)/sz),k=Math.round(p*n);
+  const bar=`<div class="pd${small?' sm':''}">${Array.from({length:n},(_,i)=>`<i class="${i<k-1?'on':i===k-1?'edge':''}"></i>`).join('')}</div>`;
+  return small?bar:`<div class="pg">${bar}<span class="pct lt">${Math.round(p*100)}%</span></div>`;}
+const pri=(n,cls='')=>`<span class="pri ${cls}">${[1,2,3,4,5].map(i=>`<i class="${i<=n?'on':''}"></i>`).join('')}</span>`;
+const mini3=(l,v)=>`<span class="mini3">${l}<span class="pd">${Array.from({length:6},(_,i)=>`<i class="${i<v?'on':''}"></i>`).join('')}</span></span>`;
+
+// tool buttons in the chosen style
+function tb(g,label,k,state=''){
+  const s=st.tool;
+  if(s==='b')return `<span class="tb ${state}">${k?`<span class="kk">${k}</span>`:''}<span class="g">${glyph(g,5)}</span><span>${label}</span></span>`;
+  if(s==='c')return `<span class="tb ${state}"><span class="g">${glyph(g,3)}</span><span>${label}</span>${k?`<span class="kk">${lit(k)}</span>`:''}</span>`;
+  return `<span class="tb ${state}"><span class="g">${glyph(g,2)}</span><span>${label}</span>${k?`<span class="kk">${lit(k)}</span>`:''}</span>`;
+}
+const tset=(items,extra='',style='')=>`<div class="tset ts-${st.tool} ${extra}" style="${style}">${items.map(i=>tb(...i)).join('')}</div>`;
+// a blocked / refused mark in the chosen style
+const badMark=()=>st.mark==='c'?BANG(4):XMARK(4);
+
+// ======================================================================================
+// sample content
+// ======================================================================================
+const ANIMALS=[['Frondgrazer','#FB8162',42],['Littershredder','#FED24E',118],['Bellwing','#C19BFC',23],['Lanternjaw','#9168A1',7],['Veilhound','#6C55D5',4],['Loftstrider','#22B4D2',3],['Capgnawer','#A76982',31],['Ripple-snail','#5081F2',56],['Seedporter','#889335',19]];
+const PLANTS=[['Bloomcrown','#F25BDB',212],['Springturf','#7FE3B0',640],['Reedspire','#42C5F8',88]];
+const PREY=[['Littershredders','#FED24E'],['Frondgrazers','#FB8162'],['Capgnawers','#A76982'],['Ripple-snails','#5081F2'],['Resting bellwings','#C19BFC']];
+const SERIES=[4,4,5,5,5,6,6,6,5,5,6,7,7,7,8,8,7,7,7,6,6,7,7,8,8,8,7,7,7,7,8,7,7,7,7,7];
+function series(seed,len,base,amp){let v=base,out=[];let s=seed;for(let i=0;i<len;i++){s=(s*9301+49297)%233280;v+= (s/233280-.5)*amp;v=Math.max(base*.4,Math.min(base*1.6,v));out.push(v);}return out;}
+const COLONISTS=[[418,'fell','travel',4,5,1],[419,'haul','deliver',3,4,0],[420,'hunt','stalk',2,3,2],[421,'resting','',5,1,0],[422,'gather','working',4,4,3],[423,'dig','waiting',3,5,0]];
+const LOG=[['06:10','Marked 6 for felling. A drone is taking the mark out.'],['06:12','colonist 418 took the fell order.'],['06:15','The gather mark is down. It\'s open to anyone.'],
+  ['06:18','colonist 422 left the gather order: ran from danger.'],['06:21','Nobody can work the dig order: it\'s under water.'],['06:24','colonist 421 won\'t take the hunt order: it\'s too dangerous for them.']];
+const SHELL_BG='../round1/assets/world.png', LOCKED='assets/world-locked.jpg', CYBER='assets/cyber-standin.jpg', MAP='../map-editor/assets/map-512.png';
+const shellScreen=(inner,bg=SHELL_BG,scrim=true)=>`<div class="screen neon mk-${st.mark}"><img class="world" src="${bg}" alt="">${scrim?'<div class="scrim"></div>':''}${inner}</div>`;
+
+// ======================================================================================
+// 0 · shared parts
+// ======================================================================================
+function parts(){
+  const cap=t=>`<div class="note" style="margin-bottom:8px">${t}</div>`;
+  const col=(w,inner)=>`<div style="width:${w}px;display:flex;flex-direction:column;gap:26px">${inner}</div>`;
+  const toolsDemo=[['brush','Brush','B','on'],['plan','Plan view','Tab'],['store','Store','1'],['bench','Workbench','',`off`]];
+  const left=col(560,`
+    <div>${cap('Panel: notched line, dithered bands, title role (decided)')}
+      <div class="fr main fill-dither" style="position:relative;padding:22px 26px;height:150px"><div class="kick lt">Animal ${D} Predator</div><div class="ptitle" style="margin-top:12px">&nbsp;Lanternjaw&nbsp;</div></div></div>
+    <div>${cap('Buttons: main, main focused, second, disabled (decided)')}
+      <div class="inl" style="flex-wrap:wrap;gap:14px 18px">${btn('primary','Found','A')}${btn('primary','Found','A','focus')}${btn('secondary','Reroll','X')}${btn('secondary','Delete','Y','off')}</div></div>
+    <div>${cap('Tabs and keycaps (decided)')}
+      <nav class="tabs fr" style="display:inline-flex">${['Field guide','Populations','Settings'].map((t,i)=>`<span class="tab lt${i===0?' on':''}">${i===0?lit(t):t}</span>`).join('')}</nav>
+      <div class="lt inl" style="margin-top:14px;color:var(--ink2);gap:12px">${key('A')}Select ${key('B')}Back ${key('LB')}${key('RB')}Tab</div></div>
+    <div>${cap('List rows: normal, selected, focused (decided)')}
+      <div style="width:460px">${['Frondgrazer','Lanternjaw','Veilhound'].map((n,i)=>`<div class="row ${i===1?'sel':i===2?'focus':''}"><span class="dot" style="--c:${ANIMALS[[0,3,4][i]][1]}"></span>${n}<span class="n lt">${ANIMALS[[0,3,4][i]][2]}</span></div>`).join('')}</div></div>
+    <div>${cap('Notice and Paused badge (as built)')}<div class="inl"><span class="fr" style="position:relative;padding:10px 18px;background:var(--tabs-bg)"><span class="small">Saved "World 1".</span></span><span class="paused lt">Paused</span></div></div>`);
+  const mid=col(560,`
+    <div>${cap('Chips: normal, selected (decided)')}<div class="chips">${PREY.slice(0,3).map((p,i)=>`<span class="chip${i===1?' on':''}"><span class="dot" style="--c:${p[1]};width:8px;height:8px"></span>${p[0]}</span>`).join('')}</div></div>
+    <div>${cap('Round 4 controls: arrows, dot slider, checkbox, dot row (decided)')}
+      <div style="display:flex;flex-direction:column;gap:16px">${cycle(['Terrarium','Deep 1.5×','Wide'],0,420)}${slider(['Low','Medium','High'],1,420)}${checkbox(true,'Glide between pixels')}${progress(.62,330)}</div></div>
+    <div>${cap('Cards: terrain card, small dot row (decided)')}
+      <div class="inl" style="align-items:flex-start;gap:18px"><div class="fr" style="position:relative;padding:10px;width:250px;display:flex;flex-direction:column;gap:8px"><div style="height:110px;background:url(${SHELL_BG}) -900px -610px/1920px auto;image-rendering:pixelated"></div><div class="small" style="display:flex;justify-content:space-between"><span>Terrain 3</span><span class="lt lbl">Ready</span></div></div>
+      <div class="fr focus" style="position:relative;padding:10px;width:250px;display:flex;flex-direction:column;gap:8px"><div style="height:110px;background:url(${SHELL_BG}) -1200px -520px/1920px auto;opacity:.35"></div><div class="small" style="display:flex;justify-content:space-between"><span>Terrain 7</span><span class="lt lbl">Drawing</span></div>${progress(.5,230,true)}</div></div></div>
+    <div class="${PH('new part: a mark’s hover line, today’s interim box')}" style="position:relative">${cap('Hover line on a mark (new)')}<div style="position:relative;height:50px"><div class="hover" style="left:0;top:0">colonist 421 won't take the hunt order: it's too dangerous for them.</div></div></div>`);
+  const right=col(500,`
+    <div class="${PH('new part: tool button; style follows the bar’s switch')}" style="position:relative">${cap(`Tool buttons (new; ${({a:'A chip + key',b:'B glyph tile',c:'C list row'})[st.tool]}): selected, normal, locked`)}${tset(toolsDemo,st.tool==='c'?'col':'')}</div>
+    <div class="${PH('new parts: plan-view tags, priority dots, marks')}" style="position:relative">${cap('Tags pinned to things, priority dots, marks (new)')}
+      <div style="position:relative;height:190px">
+        <div class="tag pend" style="left:0;top:0;position:absolute"><span class="tk">Shelter</span><span class="row2"><span class="tx">Planned ${D} timber</span>${pri(3)}</span></div>
+        <div class="tag hi" style="left:250px;top:0;position:absolute"><span class="tk">Store</span><span class="tx">Highlighted</span></div>
+        <div class="tag bad" style="left:0;top:96px;position:absolute"><span class="tk">Blocked</span><span class="tx">It's under water.</span></div>
+        <div class="mk" style="left:250px;top:110px">${badMark()}</div><div class="mk pend" style="left:300px;top:110px">${px(3,3,[[1,0],[0,1],[1,1],[2,1],[1,2]],4)}</div><div class="mk wait" style="left:350px;top:110px">${px(5,1,[[0,0],[2,0],[4,0]],4)}</div>
+      </div></div>
+    <div>${cap('Instrument frame: corner brackets (new, for the plan view and option C’s HUD)')}
+      <div class="brk tele" style="width:330px"><div class="k"><span>Drones</span><span>3 of 4 out</span></div><div class="k"><span>Signal</span><span>84 m</span></div><div class="k"><span>Plan</span><span>6 pieces pending</span></div></div></div>`);
+  return shellScreen(`<div class="fr main fill-dither" style="position:absolute;left:48px;top:40px;width:1824px;height:1000px;padding:30px 40px;display:flex;gap:56px">${left}<div class="vsep" style="margin:0"></div>${mid}<div class="vsep" style="margin:0"></div>${right}</div>`,LOCKED);
+}
+
+// ======================================================================================
+// 1 · main screen, new world, load
+// ======================================================================================
+const HUB_TITLE=['Continue','Load','New world','Map editor','Settings','Quit'];
+function hubPanel(title,items,w,h,focus=0,extra=''){
+  return `<div class="fr main fill-dither" style="position:absolute;left:${960-w/2}px;top:${540-h/2}px;width:${w}px;height:${h}px;padding:48px 56px;display:flex;flex-direction:column;${extra}">
+    <div class="htitle">&nbsp;${title}&nbsp;</div><div style="height:22px"></div><div class="hotrule"></div><div style="height:32px"></div>
+    <div style="display:flex;flex-direction:column;gap:16px;align-items:flex-start">${items.map((t,i)=>btn('secondary',t,'',i===focus?'focus':'')).join('')}</div></div>`;
+}
+function saveRow(name,meta,anim,sel,thumbPos){
+  return `<div class="row ${sel?'sel':''}" style="height:auto;padding:12px 16px;align-items:flex-start;gap:18px;white-space:normal">
+    <div style="width:176px;height:99px;flex:none;background:url(${SHELL_BG}) ${thumbPos}/1100px auto;image-rendering:pixelated" class="fr"></div>
+    <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span style="color:${sel?'#fff':'var(--ink)'}">${name}</span><span class="note">${meta}</span><span class="note">${anim}</span></div></div>`;
+}
+const SAVES=[['Riverbank','Day 11, night · 224 × 64 × 224 · ring, wet season','61 animals · 341 plant stands · 6 colonists','-380px -520px'],
+  ['World 2','Day 3, afternoon · 160 × 64 × 160 · terrarium','38 animals · 227 plant stands','-600px -330px'],
+  ['Reed basin (map)','Map editor · 512 × 128 × 512 · water stage','Not founded yet','-100px -350px']];
+function titleA(){return shellScreen(hubPanel('Cubarium',HUB_TITLE,860,760));}
+function titleB(){
+  const hub=`<div class="fr main fill-dither" style="position:absolute;left:96px;top:96px;width:620px;height:888px;padding:48px 56px;display:flex;flex-direction:column">
+    <div class="htitle" style="font-size:78px;text-shadow:6px 6px 0 #5A1D9D">&nbsp;Cubarium&nbsp;</div><div style="height:22px"></div><div class="hotrule"></div><div style="height:32px"></div>
+    <div style="display:flex;flex-direction:column;gap:16px;align-items:flex-start">${['Continue','New world','Map editor','Settings','Quit'].map((t,i)=>btn(i===0?'primary':'secondary',t,i===0?'A':'',i===0?'focus':'')).join('')}</div></div>`;
+  const worlds=`<div class="fr main fill-dither${PH('proposal: the saves list moves onto the main screen (today it is the Load page)')}" style="position:absolute;left:764px;top:96px;width:1060px;height:888px;padding:40px 44px;display:flex;flex-direction:column;gap:14px">
+    <div class="inl" style="justify-content:space-between"><span class="lt lbl">Worlds and maps</span><span class="lt lbl">3</span></div>
+    ${SAVES.map((s,i)=>saveRow(s[0],s[1],s[2],i===0,s[3])).join('')}
+    <div class="inl" style="margin-top:auto;gap:20px">${btn('secondary','Load','A')}${btn('secondary','Rename','X')}${btn('secondary','Delete','Y')}</div></div>`;
+  return shellScreen(hub+worlds+`<footer class="hints lt" style="bottom:28px"><span>${key('A')}Select</span><span>${key('B')}Back</span></footer>`);
+}
+function titleC(){
+  const t=`<div class="htitle" style="position:absolute;left:96px;top:120px;font-size:130px;text-shadow:10px 10px 0 #5A1D9D">&nbsp;Cubarium&nbsp;</div>
+    <div class="kick lt${PH('sample tagline')}" style="position:absolute;left:130px;top:280px">A living world in a box</div>`;
+  const menu=`<div class="fr${PH('a tab-bar box holding the hub’s buttons')}" style="position:absolute;left:96px;top:420px;width:520px;padding:26px 30px;background:var(--tabs-bg);display:flex;flex-direction:column;gap:14px;align-items:flex-start">${HUB_TITLE.map((x,i)=>btn(i===0?'primary':'secondary',x,i===0?'A':'',i===0?'focus':'')).join('')}</div>`;
+  const last=`<div class="fr main fill-dither${PH('proposal: a card for the save Continue opens')}" style="position:absolute;right:96px;bottom:120px;width:560px;padding:20px;display:flex;flex-direction:column;gap:12px">
+    <div style="height:280px;background:url(${SHELL_BG}) -300px -300px/1100px auto;image-rendering:pixelated" class="fr"></div>
+    <div class="inl" style="justify-content:space-between"><span class="vl">Riverbank</span><span class="lt lbl">Continue</span></div><span class="note">Day 11, night · 6 colonists · saved 22:40</span></div>`;
+  return `<div class="screen neon"><img class="world" src="${SHELL_BG}" alt=""><div class="abs" style="inset:0;background:linear-gradient(90deg,rgba(7,4,26,.92) 0,rgba(7,4,26,.55) 40%,rgba(7,4,26,.15) 70%)"></div>${t}${menu}${last}</div>`;
+}
+// round 4's New world, as built, with the saved map card
+const SIZES=['Terrarium','Deep 1.5×','Deep 2×','Wide'];
+const TERRAINS=['Terrarium','Small terrarium','Staged ring, small','Staged ring, terraced','Saved maps'];
+const fieldR=(label,ctl,note='')=>`<div style="display:grid;grid-template-columns:200px auto;align-items:center;column-gap:24px;justify-content:start"><span class="lt lbl">${label}</span><div>${ctl}</div>${note?`<div class="note" style="grid-column:2;margin-top:8px;max-width:520px">${note}</div>`:''}</div>`;
+function pageShell(kick,title,inner,hints,bg=SHELL_BG){
+  return shellScreen(`<main class="fr main fill-dither" style="position:absolute;left:96px;top:96px;width:1728px;height:880px;display:flex;flex-direction:column;padding:48px 56px 28px">
+    <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:34px"><div class="kick lt">${kick}</div><div class="ptitle">&nbsp;${title}&nbsp;</div></div>${inner}</main>
+    <footer class="hints lt">${hints}</footer>`,bg);
+}
+function newWorld(){
+  const card=(name,pos,stt,p,label)=>`<div class="fr${stt==='focus'?' focus':''}" style="position:relative;display:flex;flex-direction:column;gap:10px;padding:12px">
+    <div style="width:336px;height:168px;background:url(${SHELL_BG}) ${pos}/1920px auto;image-rendering:pixelated;${stt==='drawing'?'opacity:.35':''}"></div>
+    <div class="small" style="display:flex;justify-content:space-between;align-items:center"><span>${name}</span><span class="lt lbl">${label||(stt==='drawing'?'Drawing':'Ready')}</span></div>${stt==='drawing'?progress(p,312,true):''}</div>`;
+  const form=`<div style="display:flex;flex-direction:column;gap:28px">
+    ${fieldR('Size',cycle(SIZES,0),'256 × 128 × 48 cells, the standard terrarium.')}
+    ${fieldR('Terrain',cycle(TERRAINS,3,420,'focus'),'A ring of terraces stepping down to a central lake.')}
+    ${fieldR('Climate',cycle(['Tropical jungle'],0),'')}
+    ${fieldR('Water',slider(['Low','Medium','High'],1),'Water table at 0.75 m.')}
+    ${fieldR('Seed','<span class="tf box fr" style="width:420px;color:var(--lab)">Random</span>','')}</div>`;
+  return pageShell('World','New world',`<div style="flex:1;display:flex;gap:64px;min-height:0"><div style="width:760px;flex:none">${form}</div>
+    <div style="flex:1;display:flex;flex-direction:column;gap:18px;padding-left:56px;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px) left/3px 100% no-repeat">
+    <div class="lt lbl">Terrains</div><div style="display:grid;grid-template-columns:repeat(2,360px);gap:28px 30px">${card('Terrain 1','-200px -560px')}${card('Terrain 3','-900px -610px','focus')}${card('Terrain 5','-1300px -520px')}${card('Terrain 7','-500px -700px','drawing',.55)}</div>
+    <div style="display:flex;gap:20px;padding:18px 0 0 12px;margin-top:auto">${btn('primary','Found this world','A')}${btn('secondary','Reroll','X')}</div></div></div>`,
+    `<span>${key('Y')}Open large</span><span>${key('A')}Found</span><span>${key('X')}Reroll</span><span>${key('B')}Back</span>`);
+}
+function loadPage(){
+  return pageShell('World','Load',`<div style="flex:1;display:flex;gap:56px;min-height:0">
+    <div style="width:1040px;display:flex;flex-direction:column;gap:10px">${SAVES.slice(0,2).map((s,i)=>saveRow(s[0],s[1],s[2],i===0,s[3])).join('')}
+      ${saveRow('Old','Day 5, morning · 160 × 64 × 160 · made by an older version','Can\'t be loaded.',false,'-900px -300px').replace('class="row ','class="row off ')}</div>
+    <div style="flex:1;display:flex;flex-direction:column;gap:20px;padding-left:48px;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px) left/3px 100% no-repeat;align-items:flex-start">
+      <div class="lt lbl">Riverbank</div>${btn('primary','Load','A','focus')}${btn('secondary','Overwrite','X')}${btn('secondary','Rename','R')}${btn('secondary','Delete','Y')}</div></div>`,
+    `<span>${key('A')}Load</span><span>${key('B')}Back</span>`);
+}
+
+// ======================================================================================
+// 2 · loading (decided: the capture as it is)
+// ======================================================================================
+function loading(){return `<div class="screen"><img class="world" src="assets/loading-decided.jpg" alt=""></div>`;}
+
+// ======================================================================================
+// 3 · pause hub and the tabbed page
+// ======================================================================================
+function pauseHub(){return shellScreen(hubPanel('Paused',['Resume','Summon colonists','Save','Load','New world','Field guide','Settings','Dev metrics','Quit'],572,880,0,'padding:40px 56px'),LOCKED);}
+function tabbedShell(tab,inner){
+  const tabs=`<nav class="tabs fr">${[['guide','Field guide'],['pop','Populations'],['settings','Settings']].map(([k,t])=>`<span class="tab lt${k===tab?' on':''}" data-tabp="${k}">${k===tab?lit(t):t}</span>`).join('')}</nav>`;
+  return shellScreen(`<header style="position:absolute;left:96px;right:96px;top:40px;height:64px;display:flex;align-items:center;justify-content:space-between">${tabs}
+    <div class="lt" style="display:flex;align-items:center;gap:12px;color:var(--ink2)"><span class="lbl">Day</span><span>3</span><span>14:20</span></div></header>
+    <main class="fr main fill-dither" style="position:absolute;left:96px;top:128px;width:1728px;height:848px;display:flex;overflow:hidden">${inner}</main>
+    <footer class="hints lt">${tab==='settings'?`<span>${key('A')}Change</span>`:`<span>${key('A')}Select</span>`}<span>${key('B')}Back</span><span>${key('LB')}${key('RB')}Switch tab</span></footer>`,LOCKED);
+}
+function speciesIndex(sel='Lanternjaw',w=400){
+  return `<aside style="position:relative;width:${w}px;flex:none;display:flex;flex-direction:column;padding:28px 0;border-right:1px solid var(--line)">
+    <label class="tf box fr" style="margin:0 28px 18px;height:46px;color:var(--lab);font-size:var(--t3)">Search species</label>
+    <div class="grp lt" style="padding:16px 28px 10px"><span class="lbl">Animals</span><span style="color:var(--ink2)">9</span></div>
+    <div style="margin:0 14px">${ANIMALS.map(a=>`<div class="row ${a[0]===sel?'sel':''}"><span class="dot" style="--c:${a[1]}"></span><span>${a[0]}</span><span class="n lt">${a[2]}</span></div>`).join('')}</div>
+    <div class="grp lt" style="margin-top:auto;padding:20px 28px 0;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px) top/100% 3px no-repeat"><span class="lbl">Plants</span><span style="color:var(--ink2)">10</span></div></aside>`;
+}
+function fieldGuide(){
+  const bars=SERIES.map(v=>`<i style="display:block;flex:1 1 0;min-width:3px;max-width:6px;background:var(--accent);opacity:.55;height:${(v-2)*8}px"></i>`).join('');
+  return speciesIndex()+`<section style="flex:1;display:flex;gap:56px;padding:48px 56px;min-width:0">
+    <div style="width:540px;flex:none;display:flex;flex-direction:column;gap:24px">
+      <figure class="fr" style="position:relative;margin:0;height:500px;display:flex;align-items:center;justify-content:center;overflow:hidden">
+        <img src="../round1/assets/lanternjaw-px.png" alt="" style="width:528px;image-rendering:pixelated"><figcaption class="lt" style="position:absolute;left:12px;top:10px;color:var(--ink2)">Plate 04 ${D} Adult</figcaption></figure>
+      <div class="fr" style="position:relative;flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:20px 24px">
+        <div class="lbl lt">In this world</div><div style="display:flex;align-items:flex-end;gap:28px"><div><div class="big">7</div><div class="small" style="margin-top:10px">5 adults ${D} 2 juveniles</div></div>
+        <div style="flex:1"><div style="display:flex;align-items:flex-end;justify-content:flex-end;gap:3px;height:64px">${bars}</div><div class="lt lbl" style="display:flex;justify-content:space-between;margin-top:8px"><span>${M}6 h</span><span>now</span></div></div></div></div></div>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0;padding-top:6px"><div style="flex:1;min-height:0;overflow:hidden;-webkit-mask:linear-gradient(180deg,#000 calc(100% - 36px),transparent);mask:linear-gradient(180deg,#000 calc(100% - 36px),transparent)">
+      <div class="kick lt">Animal ${D} Predator</div><div class="htitle" style="margin:14px 0 6px">&nbsp;Lanternjaw&nbsp;</div><div class="note">[binomial]</div><div class="hotrule" style="margin:22px 0"></div>
+      <p style="margin:0;font-size:var(--t1);line-height:1.5;color:var(--ink2)">A low violet scorpid that hunts by waiting. Its forked tail arches over its back and holds two cyan lures before its face, dead still, until prey comes within reach of its mantis striking arms.</p>
+      <dl class="facts" style="margin-top:24px;grid-template-columns:130px 1fr"><dt class="lt">Role</dt><dd>Ambush mesopredator</dd><dt class="lt">Body</dt><dd>1.0 m long ${D} 0.45 m tall</dd><dt class="lt">Eats</dt><dd><div class="chips">${PREY.slice(0,3).map(p=>`<span class="chip"><span class="dot" style="--c:${p[1]};width:8px;height:8px"></span>${p[0]}</span>`).join('')}</div></dd></dl></div>
+      <div style="display:flex;gap:20px;padding:18px 0 4px 12px">${btn('primary','Show in world','Y','focus')}${btn('secondary','Populations','X')}</div></div></section>`;
+}
+function settingsTab(){
+  const f=(l,c,n)=>`<div style="display:grid;grid-template-columns:240px 440px 1fr;align-items:center;column-gap:30px"><span class="lt lbl">${l}</span><div>${c}</div><div class="note">${n}</div></div>`;
+  return `<div style="flex:1;padding:44px 56px;display:flex;flex-direction:column;gap:26px">
+    <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:6px"><div class="kick lt">Settings</div><div class="ptitle">&nbsp;View&nbsp;</div></div>
+    ${f('Movement',slider(['Smooth','Stepped'],0,420),'Smooth: they glide between ticks. Stepped: they hop a voxel at a time.')}
+    ${f('Subpixel',checkbox(true,'Glide between pixels','focus'),'Smooth movement only. Off, they land on whole pixels.')}
+    ${f('Zoom scope',checkbox(true,'Edges and corners'),'Soft violet edges and notched pink corners fade in as you zoom.')}
+    ${f('Particle effects',slider(['Low','Medium','High'],1,420),'Low: short bursts and trails. Medium: swarms too. High: mist and motes too.')}
+    ${f('Fine models',checkbox(false,'Finer models'),'Try finer frondgrazer and bloomcrown models in the free camera.')}
+    ${f('Fine detail',slider(['Normal','Fine'],0,420,'off'),'How big a fine model’s voxels are. Fine is more work for the GPU.')}
+  </div>`;
+}
+// Populations: not designed yet (proposals)
+function popA(){
+  const s=series(7,72,7,2.2);const mx=Math.max(...s);
+  const bars=s.map((v,i)=>`<i style="display:block;flex:1 1 0;background:var(--accent);opacity:${i===s.length-1?1:.55};height:${Math.round(v/mx*240/3)*3}px"></i>`).join('');
+  return speciesIndex('Lanternjaw')+`<section style="flex:1;padding:44px 56px;display:flex;flex-direction:column;gap:26px;min-width:0">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end"><div><div class="kick lt">Animal ${D} Predator</div><div class="ptitle" style="margin-top:10px">&nbsp;Lanternjaw&nbsp;</div></div>
+      <div style="text-align:right"><div class="big" style="font-size:91px">7</div><div class="small">5 adults ${D} 2 juveniles</div></div></div>
+    <div class="fr${PH('chart: round 3’s live-count bars, made tall','b')}" style="position:relative;padding:20px 24px 16px"><div class="inl" style="justify-content:space-between"><span class="lt lbl">Count</span><div class="inl" style="gap:8px">${['6 h','1 day','10 days'].map((t,i)=>`<span class="chip${i===1?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div></div>
+      <div style="display:flex;align-items:flex-end;gap:3px;height:250px;margin-top:14px">${bars}</div><div class="lt lbl" style="display:flex;justify-content:space-between;margin-top:8px"><span>${M}1 day</span><span>now</span></div></div>
+    <dl class="facts r" style="grid-template-columns:1fr auto;width:100%"><dt class="lt">Born today</dt><dd>3</dd><dt class="lt">Died today</dt><dd>2 ${D} 1 old age, 1 starved</dd><dt class="lt">Eats most</dt><dd>Littershredders</dd><dt class="lt">Eaten by</dt><dd>Veilhounds</dd></dl></section>`;
+}
+function popB(){
+  const card=(a,i)=>{const s=series(i*13+3,30,a[2],a[2]*.2);const mx=Math.max(...s),mn=Math.min(...s);const d=Math.round(s[29]-s[0]);
+    return `<div class="fr${i===3?' focus':''}" style="position:relative;padding:18px 20px;display:flex;flex-direction:column;gap:14px;height:196px">
+      <div class="inl" style="justify-content:space-between"><span class="inl" style="gap:10px"><span class="dot" style="--c:${a[1]}"></span><span class="vl">${a[0]}</span></span><span class="lt" style="color:${d>=0?'var(--accent)':'var(--warm)'}">${d>=0?'+':M}${Math.abs(d)}</span></div>
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:18px"><span class="big">${a[2]}</span>
+      <div style="display:flex;align-items:flex-end;gap:3px;height:96px;width:220px">${s.map((v,j)=>`<i style="display:block;flex:1;background:var(--accent);opacity:${j===29?1:.5};height:${Math.round((12+(v-mn)/(mx-mn||1)*84)/3)*3}px"></i>`).join('')}</div></div></div>`;};
+  return `<section style="flex:1;padding:40px 56px;display:flex;flex-direction:column;gap:22px">
+    <div class="inl" style="justify-content:space-between"><div class="inl" style="gap:22px"><span class="kick lt">Populations</span><nav class="tabs fr">${['Animals','Plants','Colonists'].map((t,i)=>`<span class="tab lt${i===0?' on':''}">${i===0?lit(t):t}</span>`).join('')}</nav></div>
+      <div class="inl" style="gap:8px"><span class="lt lbl">Last</span>${['6 h','1 day','10 days'].map((t,i)=>`<span class="chip${i===1?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div></div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:24px 28px">${ANIMALS.map(card).join('')}</div></section>`;
+}
+function popC(){
+  const W=1060,H=560,len=60;const lines=ANIMALS.map((a,i)=>({a,s:series(i*31+5,len,a[2],a[2]*.08)}));
+  const mx=130;const path=s=>s.map((v,j)=>{const x=Math.round(j/(len-1)*W),y=Math.round(H-v/mx*H);return (j?'H':'M')+x+(j?'V'+y:' '+y);}).join('');
+  const svg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" shape-rendering="crispEdges" style="overflow:visible">${[0,.25,.5,.75,1].map(f=>`<line x1="0" x2="${W}" y1="${H*f}" y2="${H*f}" stroke="rgba(176,55,196,.32)" stroke-width="3" stroke-dasharray="3 3"/>`).join('')}
+    ${lines.map(({a,s},i)=>`<path d="${path(s)}" fill="none" stroke="${a[1]}" stroke-width="${a[0]==='Lanternjaw'?6:3}" opacity="${a[0]==='Lanternjaw'?1:.7}"/>`).join('')}</svg>`;
+  return `<section style="flex:1;padding:40px 56px;display:flex;gap:48px">
+    <div style="display:flex;flex-direction:column;gap:16px"><div class="inl" style="justify-content:space-between"><span class="kick lt">Animals over 1 day</span><div class="inl" style="gap:8px">${['6 h','1 day','10 days'].map((t,i)=>`<span class="chip${i===1?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div></div>
+      <div class="fr${PH('chart: stepped pixel lines in each species’ colour')}" style="position:relative;padding:24px 28px 18px">${svg}<div class="lt lbl" style="display:flex;justify-content:space-between;margin-top:10px"><span>${M}1 day</span><span>${M}12 h</span><span>now</span></div></div>
+      <div class="note">Lanternjaw is picked, so its line is drawn bold.</div></div>
+    <div style="flex:1;display:flex;flex-direction:column"><div class="grp lt"><span class="lbl">Species</span><span class="lbl">Now</span></div>${ANIMALS.map(a=>`<div class="row ${a[0]==='Lanternjaw'?'sel':''}"><span class="dot" style="--c:${a[1]}"></span>${a[0]}<span class="n lt">${a[2]}</span></div>`).join('')}</div></section>`;
+}
+const POP={a:['A · List + chart','The field guide’s species list on the left; the picked species’ count large, a tall bar chart over a chosen span, and births, deaths and who eats it.',popA],
+  b:['B · Cards','Every species as a card: name, count (big Gridlite number), change over the span, and a small bar chart; Animals, Plants and Colonists as tabs.',popB],
+  c:['C · One chart','All animals on one chart as stepped lines in their own colours, the picked one bold, with the species list and counts beside it.',popC]};
+
+// ======================================================================================
+// 4 · summon (as built)
+// ======================================================================================
+function summon(){
+  const row=(t,n,sel,focus)=>`<div class="row ${sel?'sel':''} ${focus?'focus':''}" style="height:auto;padding:16px 26px;flex-direction:column;align-items:flex-start;gap:6px"><span>${t}</span><span class="note">${n}</span></div>`;
+  return shellScreen(`<div class="fr main fill-dither" style="position:absolute;left:164px;top:170px;width:1592px;height:850px;padding:60px 90px;display:flex;flex-direction:column">
+    <div class="htitle" style="padding:20px 0">&nbsp;Summon colonists&nbsp;</div><div class="hotrule" style="margin:14px 0 34px"></div>
+    ${row('Young adults','Everyone starts with a full life.',true,true)}<div style="height:18px"></div>${row('Mixed ages','Some arrive older, and a few may die of old age early.',false)}
+    <div style="display:flex;gap:30px;justify-content:flex-end;margin-top:auto">${btn('secondary','Back','B')}${btn('primary','Summon','')}</div></div>`,LOCKED);
+}
+
+// ======================================================================================
+// 5 · colony HUD over the normal world view
+// ======================================================================================
+const HUD_TOOLS=()=>[['brush','Brush','B','on'],['plan','Plan view','Tab'],['build','Build','1'],['beacon','Beacon','2']];
+const colChip=([id,job,ph,h,r,f],on)=>`<span class="colchip ${on?'on':''}"><b>colonist ${id}</b><span>${job}${ph?` ${D} ${ph}`:''}</span>${mini3('H',h)}${mini3('R',r)}${mini3('F',f)}</span>`;
+function worldMarks(){
+  // the four cases on the locked-ortho capture: a refused colonist, an order not delivered (drone flying), an impossible one, a pinned card
+  return `
+  <div class="mk" style="left:92px;top:640px">${badMark()}</div>
+  <div class="hover" style="left:140px;top:640px">colonist 421 won't take the hunt order: it's too dangerous for them.</div>
+  <div class="mk pend" style="left:1180px;top:640px">${px(3,3,[[1,0],[0,1],[1,1],[2,1],[1,2]],4)}</div>
+  <div class="mk wait" style="left:470px;top:250px">${px(5,1,[[0,0],[2,0],[4,0]],4)}</div>
+  <div class="abs${PH('brush footprint: the colony’s interim amber circle','b')}" style="left:640px;top:470px;width:140px;height:76px;border:3px solid rgba(255,181,71,.7);border-radius:50%"></div>
+  <div style="position:absolute;left:712px;top:506px">${POINTER}</div>`;
+}
+function orderCard(x,y,w=440,cls='fr pop fill-dither'){
+  return `<div class="${cls}" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;padding:18px 22px;display:flex;flex-direction:column;gap:10px">
+    <div class="inl" style="justify-content:space-between"><span class="lt kick">Hunt order 54</span><span class="note">1 target</span></div>
+    <div class="small" style="white-space:normal">colonist 421 won't take the hunt order: it's too dangerous for them.</div>
+    <div class="inl" style="justify-content:space-between"><span class="lt lbl">Priority</span>${pri(3,'hot')}<span class="note">${key('-')} ${key('+')}</span></div>
+    <div>${btn('secondary','Cancel','X')}</div></div>`;
+}
+function inspect(x,y,w=440,cls='fr main fill-dither'){
+  return `<div class="${cls}" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;padding:22px 26px;display:flex;flex-direction:column;gap:8px">
+    <span class="lt lbl">Animal ${D} #1184</span><div class="ptitle">&nbsp;Lanternjaw&nbsp;</div><span class="note">adult, hunting</span>
+    <dl class="facts r" style="margin-top:8px"><dt class="lt">Age</dt><dd>38 min of 6.0 h</dd><dt class="lt">Energy</dt><dd>0.734</dd><dt class="lt">Last ate</dt><dd>4 min ago</dd></dl></div>`;
+}
+function logPanel(x,y,w,h,cls='fr main fill-dither'){
+  return `<div class="${cls}" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;padding:18px 22px;display:flex;flex-direction:column;gap:4px;overflow:hidden">
+    <span class="lt lbl" style="margin-bottom:6px">AI log</span>${LOG.slice(-5).map((l,i,a)=>`<div class="logl ${i===a.length-1?'new':''}"><span class="t">${l[0]}</span>${l[1]}</div>`).join('')}</div>`;
+}
+const notice=(x,y)=>`<div class="fr" style="position:absolute;left:${x}px;top:${y}px;padding:10px 18px;background:var(--tabs-bg)" ><span class="small">Saved "World 1".</span></div>`;
+const speed=(x,y,cls='fr')=>`<div class="${cls}" style="position:absolute;right:${x}px;top:${y}px;display:flex;align-items:center;gap:14px;padding:6px 10px;background:var(--tabs-bg);white-space:nowrap"><span class="lt lbl">Day 3</span><span class="lt" style="color:var(--ink2)">06:24</span><span class="lt" style="color:var(--ink2)">2×</span><span class="paused lt">Paused</span></div>`;
+function hudA(){
+  const tools=`<div class="fr${PH('a tab-bar box holding the tools column')}" style="position:absolute;left:24px;top:24px;padding:12px;background:var(--tabs-bg)">${tset(HUD_TOOLS(),'col')}</div>`;
+  const bar=`<div class="abs" style="left:${st.tool==='b'?330:360}px;top:24px;right:380px;display:flex;flex-wrap:wrap;gap:8px">${COLONISTS.map((c,i)=>colChip(c,i===3)).join('')}</div>`;
+  return shellScreen(worldMarks()+tools+bar+speed(24,24)+inspect(1456,110)+orderCard(150,720)+logPanel(1216,690,680,366)+notice(24,1010),LOCKED,false);
+}
+function hudB(){
+  const dh=st.tool==='b'?262:150;
+  const chip=([id,job,ph,h,r,f],on)=>`<span class="colchip ${on?'on':''}" style="width:330px"><b>${id}</b><span style="flex:1">${job}${ph?` ${D} ${ph}`:''}</span>${mini3('H',h)}${mini3('R',r)}${mini3('F',f)}</span>`;
+  const dock=`<div class="fr fill-dither${PH('proposal: one dock across the bottom (a dithered panel band)')}" style="position:absolute;left:0;right:0;bottom:0;height:${dh}px;padding:14px 24px;display:flex;gap:22px;align-items:center;box-shadow:0 -3px 0 0 var(--panel),0 0 48px rgba(176,55,196,.30)">
+    ${tset(HUD_TOOLS(),'',st.tool==='b'?'width:256px':'display:grid;grid-template-columns:auto auto;gap:6px')}<span class="vsep"></span>
+    <div style="flex:1;display:grid;grid-template-columns:repeat(3,330px);gap:8px 10px;align-content:center"><span class="lt lbl" style="grid-column:1/-1;font-size:26px">Colonists ${D} 6</span>${COLONISTS.map((c,i)=>chip(c,i===3)).join('')}</div><span class="vsep"></span>
+    <div style="display:flex;flex-direction:column;gap:10px;align-items:flex-end;white-space:nowrap"><span class="inl" style="gap:12px"><span class="lt lbl">Day 3</span><span class="lt">06:24</span><span class="lt">2×</span></span><span class="paused lt">Paused</span></div></div>`;
+  return shellScreen(worldMarks()+inspect(24,24)+logPanel(1216,1080-dh-24-400,680,400)+orderCard(150,400)+notice(24,1080-dh-70)+dock,LOCKED,false);
+}
+function hudC(){
+  const tools=`<div class="brk${PH('proposal: corner-bracket frames instead of notched panels, as the plan view')}" style="position:absolute;left:24px;top:24px;padding:16px">${tset(HUD_TOOLS(),'col')}</div>`;
+  const roster=`<div class="brk" style="position:absolute;right:24px;top:24px;width:520px;padding:16px 18px;display:flex;flex-direction:column;gap:2px">
+    <div class="inl" style="justify-content:space-between;margin-bottom:6px;white-space:nowrap"><span class="lt lbl">Colonists</span><span class="inl" style="gap:12px"><span class="lt" style="color:var(--ink2)">06:24</span><span class="lt" style="color:var(--ink2)">2×</span><span class="paused lt">Paused</span></span></div>
+    ${COLONISTS.map((c,i)=>`<div class="row ${i===3?'sel':''}" style="height:40px;font-size:var(--t3);gap:10px"><span style="width:118px">colonist ${c[0]}</span><span style="width:130px;color:var(--lab)">${c[1]}</span>${mini3('H',c[3])}${mini3('R',c[4])}${mini3('F',c[5])}</div>`).join('')}</div>`;
+  return shellScreen(worldMarks()+tools+roster+inspect(1376,410,520,'brk')+orderCard(150,720,440,'brk')+logPanel(1196,740,700,316,'brk')+notice(24,1010),LOCKED,false);
+}
+const HUD={a:['A · Edge strips','Closest to today: tools column top left in a tab-bar box, colonist chips along the top, AI log lower right; panels are the decided notched, dithered ones.',hudA],
+  b:['B · Bottom dock','Tools, colonists, time and Paused in one dithered dock along the bottom; the log and the animal panel float above the world.',hudB],
+  c:['C · Instrument corners','No notched panels over the world: corner-bracket frames (as proposed for the plan view), so the two views share one HUD language; colonists as a roster in the top right.',hudC]};
+
+// ======================================================================================
+// 6 · the cyber plan view
+// ======================================================================================
+// a ghost box: front face x,y,w,h and a top face d px deep (the locked ortho camera looks down at a slant)
+function ghost(x,y,w,h,d,kind,cells=true){
+  const col={pend:'#FFB547',hi:'#FFFFFF',bad:'var(--bad)',ok:'#42C5F8'}[kind];
+  const fill={pend:'rgba(255,181,71,.13)',hi:'rgba(255,255,255,.16)',bad:'rgba(255,79,110,.10)',ok:'rgba(66,197,248,.12)'}[kind];
+  let g=`<g style="filter:drop-shadow(0 0 6px ${col==='var(--bad)'?'rgba(255,90,140,.8)':col})" stroke="${col}" stroke-width="3" fill="${fill}" ${kind==='bad'?'stroke-dasharray="9 6"':''}>
+    <rect x="${x}" y="${y}" width="${w}" height="${h}"/><rect x="${x}" y="${y-d}" width="${w}" height="${d}" fill="${fill.replace(/[\d.]+\)$/,'.24)')}"/></g>`;
+  if(cells){let l='';for(let cx=x+18;cx<x+w;cx+=18)l+=`<line x1="${cx}" y1="${y-d}" x2="${cx}" y2="${y+h}"/>`;for(let cy=y-d+18;cy<y+h;cy+=18)if(Math.abs(cy-y)>3)l+=`<line x1="${x}" y1="${cy}" x2="${x+w}" y2="${cy}"/>`;
+    g+=`<g stroke="${col}" stroke-width="1" opacity=".35">${l}</g>`;}
+  return g;
+}
+const arc=(x1,y1,x2,y2,lift)=>`<path d="M${x1} ${y1} Q${(x1+x2)/2} ${Math.min(y1,y2)-lift} ${x2} ${y2}" fill="none" stroke="#42C5F8" stroke-width="3" stroke-dasharray="3 9" opacity=".85"/>`;
+const drone=(x,y)=>`<g fill="#fff" style="filter:drop-shadow(0 0 6px #42C5F8)"><rect x="${x-9}" y="${y-3}" width="18" height="6"/><rect x="${x-15}" y="${y-6}" width="6" height="3"/><rect x="${x+9}" y="${y-6}" width="6" height="3"/></g>`;
+// brackets round a thing on the model (white = highlighted)
+const brackets=(x,y,w,h,c='#fff')=>`<div class="abs" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:${BR(c,'16px')};filter:drop-shadow(0 0 4px ${c})"></div>`;
+const tagAt=(x,y,cls,k,tx,extra='')=>`<div class="tag ${cls}" style="left:${x}px;top:${y}px"><span class="tk">${k}</span><span class="row2"><span class="tx">${tx}</span>${extra}</span></div>`;
+const lead=(x1,y1,x2,y2,c)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="2" opacity=".8"/>`;
+
+// what is drawn on the model, per mode (positions on the stand-in capture)
+function model(mode,shiftX=0,opt={}){
+  const X=v=>v+shiftX;
+  let svg='',html='';
+  // placed, unbuilt plan: a store, a timber wall run and a dig, all amber (pending)
+  svg+=ghost(X(760),640,126,72,36,'pend')+ghost(X(910),700,216,54,22,'pend',true)+ghost(X(640),730,108,40,30,'pend');
+  html+=tagAt(X(700),548,'pend','Store','Planned',pri(3))+tagAt(X(1000),620,'pend','Wall','Timber ' + D + ' 12 m',pri(2))+tagAt(X(420),680,'pend','Dig','3 × 2, 2 deep',pri(4));
+  // a drone flying out to the wall with its mark
+  svg+=arc(X(150),700,X(1010),690,240)+drone(X(640),528);
+  // highlighted things (white), bracketed where they really are on the capture
+  if(!shiftX)html+=brackets(48,640,110,210,'#fff')+tagAt(170,780,'hi','colonist 418','fell '+D+' travel');
+  html+=brackets(1772,676,84,64,'#fff')+tagAt(1600,752,'hi','Frondgrazer','Life sign '+D+' studied');
+  if(mode==='build'){
+    // the ghost following the cursor (white: highlighted, under the pointer)
+    svg+=ghost(X(1230),610,162,90,46,'hi');
+    if(!opt.noCursorTag)html+=tagAt(X(1410),560,'hi','Shelter','Fits 4 ' + D + ' timber 18, soil 6');
+    html+=`<div style="position:absolute;left:${X(1300)}px;top:640px">${POINTER}</div>`;
+    // a blocked ghost on the river
+    svg+=ghost(X(1070),300,126,72,36,'bad');
+    html+=`<div class="mk" style="left:${X(1115)}px;top:310px">${badMark()}</div>`+tagAt(X(1060),390,'bad','Blocked','Latrine: it\'s under water.');
+  }
+  if(mode==='beacon'){
+    const cx=X(1300)-(opt.noCursorTag?120:0),cy=690,r=210;
+    svg+=`<ellipse cx="${cx}" cy="${cy}" rx="${r}" ry="${Math.round(r*.55)}" fill="rgba(255,181,71,.07)" stroke="#FFB547" stroke-width="3" stroke-dasharray="12 8" style="filter:drop-shadow(0 0 6px #FFB547)"/>`;
+    svg+=`<g stroke="#FFB547" stroke-width="3" fill="#FFB547" style="filter:drop-shadow(0 0 8px #FFB547)"><line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy-96}"/><rect x="${cx-9}" y="${cy-114}" width="18" height="18" fill="#fff"/></g>`;
+    // targets inside the ring the beacon would open, nearest first (white: highlighted)
+    [[-90,-30],[60,40],[-140,60],[130,-50]].forEach(([dx,dy],i)=>{svg+=`<rect x="${cx+dx-10}" y="${cy+dy-10}" width="20" height="20" fill="none" stroke="${i<3?'#fff':'rgba(255,255,255,.45)'}" stroke-width="2"/>`;});
+    html+=tagAt(cx-r,opt.ringTagAbove?cy-r*.55-86:cy+r*.55+12,'pend','Fell beacon','Radius 12 ' + D + ' crew 3 ' + D + ' until 20 wood',pri(3))+`<div style="position:absolute;left:${cx+16}px;top:${cy+10}px">${POINTER}</div>`;
+    // an existing beacon, working (cyan: live)
+    const bx=X(600),by=330;
+    svg+=`<ellipse cx="${bx}" cy="${by}" rx="150" ry="82" fill="none" stroke="#42C5F8" stroke-width="2" stroke-dasharray="6 8" opacity=".8"/><g fill="#42C5F8" style="filter:drop-shadow(0 0 6px #42C5F8)"><rect x="${bx-2}" y="${by-80}" width="4" height="80"/><rect x="${bx-8}" y="${by-94}" width="16" height="16"/></g>`;
+    html+=tagAt(bx+30,by-170,'ok','Gather beacon','Working ' + D + ' 2 of 3 crew ' + D + ' 14 done');
+  }
+  if(mode==='orders'){
+    // priority dots on every order, a refused order, an impossible one, unknown rock
+    svg+=ghost(X(1240),620,140,70,30,'pend');
+    html+=tagAt(X(1250),500,'pend','Shelter','Open ' + D + ' nobody yet',pri(5));
+    html+=`<div class="mk" style="left:${X(1292)}px;top:620px">${badMark()}</div>`+tagAt(opt.ringTagAbove?X(1150):X(1000),opt.ringTagAbove?706:772,'bad','Refused','colonist 421: too dangerous for them.');
+    svg+=ghost(X(1070),300,126,72,36,'bad');
+    html+=`<div class="mk" style="left:${X(1115)}px;top:310px">${badMark()}</div>`+tagAt(X(1060),390,'bad','Impossible','Dig: it\'s under water.');
+    html+=`<div class="abs${PH('unknown rock: the knowledge-limited model is not built','b')}" style="left:${X(420)}px;top:120px;width:300px;height:120px;background:repeating-linear-gradient(45deg,rgba(165,149,216,.22) 0 3px,transparent 3px 9px),rgba(5,3,20,.72)"></div>`+tagAt(X(440),140,'unk','Unknown','Rock not scanned yet');
+  }
+  return `<svg class="ov">${svg}</svg>${html}`;
+}
+function cyberBg(){return `<img class="world${PH('cyber view look not picked: an edge-detected, darkened locked-ortho capture')}" src="${CYBER}" alt="" style="position:absolute"><div class="scan"></div><div class="vig"></div>`;}
+// the build menu content, shared by the three chromes
+const BUILDINGS=()=>[['store','Store','1'],['shelter','Shelter','2','on'],['rack','Hunter\'s rack','3'],['latrine','Latrine','4'],['pile','Dirt pile','5'],['bench','Workbench','','off']];
+const PIECES=()=>[['wall','Wall','W'],['floor','Floor','F'],['fill','Fill','G'],['door','Door','D'],['dig','Dig','X']];
+const BEACONS=()=>[['fell','Fell','F','on'],['gather','Gather','G'],['hunt','Hunt','H']];
+function cyContent(mode,narrow,head=''){
+  if(mode==='beacon')return {title:'Beacons',tools:BEACONS(),detail:`
+    <div class="fld"><span class="lt lbl">Radius</span>${slider(['4','8','12','16','24'],2,narrow?380:340)}</div>
+    <div class="fld"><span class="lt lbl">Until</span>${cycle(['No end','20 wood stored','5 felled'],1,narrow?380:340)}</div>
+    <div class="fld"><span class="lt lbl">Crew</span>${slider(['1','2','3','4','6'],2,narrow?380:340)}</div>
+    <div class="inl" style="justify-content:space-between"><span class="lt lbl">Priority</span>${pri(3)}<span>${key('-')}${key('+')}</span></div>`};
+  if(mode==='orders')return {title:'Orders',tools:[['plan','All orders','','on'],['build','Plan pieces',''],['beacon','Beacons',''],['blocked','Stuck','']],detail:`
+    <div class="fld" style="gap:2px">${[['Shelter','open',5],['Store','drone out',3],['Wall','open',2],['Dig','impossible',4],['Gather beacon','working',3]].map(([n,s,p],i)=>`<div class="row ${i===0?'sel':''}" style="height:40px;font-size:var(--t3);padding:0 10px;gap:10px"><span style="width:130px">${n}</span><span style="flex:1;color:${s==='impossible'?'var(--bad)':'var(--lab)'}">${s}</span>${pri(p)}</div>`).join('')}</div>`};
+  return {title:'Build',tools:BUILDINGS(),pieces:PIECES(),detail:`
+    <div class="fld"><span class="lt lbl">Material</span>${cycle(['Soil','Timber','Stone','Packed earth'],1,narrow?380:340)}</div>
+    <div class="inl" style="justify-content:space-between"><span class="lt lbl">Priority</span>${pri(3)}<span>${key('-')}${key('+')}</span></div>
+    ${narrow?'':`<div class="note" style="white-space:normal">Sleeps 4. Needs timber 18 and soil 6. ${key('R')} turns it.</div>`}`};
+}
+const modeTabs=(mode,cls='tabs fr')=>`<nav class="${cls}">${[['build','Build'],['beacon','Beacons'],['orders','Orders']].map(([k,t])=>`<span class="tab lt${k===mode?' on':''}" data-cym="${k}">${k===mode?lit(t):t}</span>`).join('')}</nav>`;
+const tele=(cls='brk tele')=>`<div class="${cls}" style="width:340px"><div class="k"><span>Drones</span><span>3 of 4 out</span></div><div class="k"><span>Battery</span><span>71%</span></div><div class="k"><span>Signal</span><span>84 m</span></div><div class="k"><span>Plan</span><span>6 pieces pending</span></div><div class="k"><span>Known ground</span><span>38%</span></div></div>`;
+const leaveBtn=()=>btn('secondary','Leave plan view','Tab');
+function cyA(mode){
+  const c=cyContent(mode);
+  const panel=`<div class="fr main fill-dither" style="position:absolute;left:24px;top:24px;bottom:24px;width:476px;padding:22px 22px;display:flex;flex-direction:column;gap:14px">
+    <div class="inl" style="justify-content:space-between"><span class="kick lt">Plan view</span><span class="lt lbl">Tab</span></div>
+    ${modeTabs(mode)}
+    ${mode==='build'?`<span class="lt lbl">Buildings</span>${tset(c.tools,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}<span class="lt lbl">Plan pieces</span>${tset(c.pieces,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}`:tset(c.tools,st.tool==='c'?'col':'')}
+    <div class="hsep"></div>${c.detail}</div>`;
+  const top=`<div class="abs" style="right:24px;top:24px;display:flex;gap:18px;align-items:flex-start"><div class="fr" style="position:relative;background:var(--tabs-bg);padding:8px">${leaveBtn()}</div>${tele()}</div>`;
+  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,120)}${panel}${top}</div>`;
+}
+function cyB(mode){
+  const c=cyContent(mode,true);
+  const all=mode==='build'?[...c.tools,...c.pieces]:c.tools;
+  const barH=Math.max({a:214,b:276,c:222}[st.tool],mode==='beacon'?244:mode==='orders'?256:0);
+  const bar=`<div class="fr fill-dither${PH('proposal: a dithered bar along the bottom, as the map editor’s','')}" style="position:absolute;left:0;right:0;bottom:0;height:${barH}px;padding:14px 24px;display:flex;gap:22px;align-items:flex-start;box-shadow:0 -3px 0 0 var(--panel),0 0 48px rgba(176,55,196,.30)">
+    <div style="display:flex;flex-direction:column;gap:10px">${modeTabs(mode)}<span class="note">${mode==='build'?'Buildings 1–5 · plan pieces by letter':mode==='beacon'?'A beacon keeps a crew working round it':'Every open order, by priority'}</span></div><span class="vsep"></span>
+    ${tset(all,st.tool==='c'?'hz':'',st.tool==='c'?'display:grid;grid-template-columns:repeat(4,auto);gap:0 6px;max-width:960px':st.tool==='a'?'max-width:820px':'max-width:900px')}<span class="vsep"></span>
+    <div style="flex:1;display:grid;grid-template-columns:${mode==='beacon'?'auto auto':'1fr'};gap:8px 26px;align-content:start;min-width:380px">${c.detail.replace(/\b380\b/g,'300')}</div></div>`;
+  const top=`<div class="band fr" style="left:24px;top:24px;height:72px;padding:0 10px 0 22px"><span class="kick lt">Plan view</span><span class="vsep"></span>${leaveBtn()}</div><div class="abs" style="right:24px;top:24px">${tele()}</div>`;
+  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,0,{ringTagAbove:true})}${bar}${top}</div>`;
+}
+function cyC(mode){
+  const c=cyContent(mode);
+  const menu=`<div class="brk${PH('proposal: no dithered panels in this view; bracket frames, translucent')}" style="position:absolute;left:24px;top:120px;width:${st.tool==='b'?432:330}px;padding:18px 18px;display:flex;flex-direction:column;gap:12px">
+    ${mode==='build'?`<span class="lt" style="color:var(--accent)">Buildings</span>${tset(c.tools,'col',st.tool==='b'?'width:396px':'')}<span class="lt" style="color:var(--accent)">Plan pieces</span>${tset(c.pieces,'col',st.tool==='b'?'width:396px':'')}`:tset(c.tools,'col')}</div>`;
+  const head=`<div class="abs" style="left:24px;top:24px;display:flex;gap:18px;align-items:center"><span class="lt" style="color:var(--accent)">Plan view</span>${modeTabs(mode,'brk tabs').replace('class="brk tabs"','class="tabs brk" style="background:'+BR('var(--accent)','14px')+',rgba(5,3,20,.66)"')}<div class="brk" style="padding:6px 8px">${leaveBtn()}</div></div>`;
+  const detail=`<div class="brk${PH('the picked tool’s settings, under the telemetry','b')}" style="position:absolute;right:24px;top:236px;width:380px;padding:18px 20px;display:flex;flex-direction:column;gap:12px">${mode==='build'?`<div class="tag hi" style="position:relative;left:0;top:0;padding:0 0 0 12px;background:none"><span class="tk">Shelter</span><span class="tx">Fits 4 ${D} timber 18, soil 6</span></div>`:''}${c.detail.replace(/340/g,'380')}</div>`;
+  const corners=`<div class="abs" style="right:24px;top:24px">${tele('brk dim tele')}</div>
+    <div class="brk dim tele" style="position:absolute;left:380px;bottom:24px;width:600px"><div class="k"><span>AI</span><span></span></div>${LOG.slice(-3).map(l=>`<div class="logl" style="font-size:var(--t3)">${l[1]}</div>`).join('')}</div>
+    <div class="brk dim tele${PH('scanner corner: a minimap or scan readout, not designed','')}" style="position:absolute;left:24px;bottom:24px;width:330px;height:150px"><div class="k"><span>Scan</span><span>survey 2 ${D} 41%</span></div>${progress(.41,290,true)}</div>`;
+  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,120,{noCursorTag:true})}${menu}${head}${corners}${detail}</div>`;
+}
+const CY={a:['A · Side panel','The decided notched, dithered panel down the left: Build / Beacons / Orders tabs, tool buttons, then the picked tool’s settings; telemetry and Leave at the top right.',cyA],
+  b:['B · Bottom bar','The map editor’s layout D carried over: a dithered bar along the bottom with the tabs, all the tools in a row and the settings at the right; the model keeps the top.',cyB],
+  c:['C · Cyber-native','No dithered panels in this view: translucent corner-bracket frames in cyan (the Google batch’s corner panels, loosely), settings pinned near the cursor, log and scanner in the corners.',cyC]};
+
+// ======================================================================================
+// 7 · map editor
+// ======================================================================================
+function meCurrent(){return `<div class="screen"><img class="world${PH('real capture, map editor today (map-editor-3-real-3, 2026-10-24)','b')}" src="assets/map-editor-current.jpg" alt="" style="position:absolute"></div>`;}
+const ME_TOOLS=()=>[['hose','Hose','H','on'],['drain','Drain','J'],['spring','Spring','K']];
+function mePanel(x,y,w,compact){
+  return `<div class="fr main fill-dither" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;padding:20px 22px 24px;display:flex;flex-direction:column;gap:16px">
+    <nav class="tabs fr">${['Terrain','Water','Life','Checks','Map'].map((t,i)=>`<span class="tab lt${i===1?' on':''}" style="${compact?'padding:0 12px':''}">${i===1?lit(t):t}</span>`).join('')}</nav>
+    <div class="inl" style="gap:10px;flex-wrap:wrap"><span class="chip" style="min-height:34px;font-size:var(--t3)">Water</span><span class="chip" style="min-height:34px;font-size:var(--t3);color:var(--warm)">Stale</span><span class="chip on" style="min-height:34px;font-size:var(--t3)">Running 1×</span></div>
+    <div class="inl" style="align-items:flex-start;gap:14px;padding:12px 14px;background:rgba(253,162,67,.10);box-shadow:inset 6px 0 0 0 var(--warm)"><span style="width:10px;height:10px;background:var(--warm);margin-top:8px;flex:none"></span><span class="small" style="white-space:normal">Brushes faded 0.519 m³ of water. Rebuild to restore it.</span></div>
+    <div class="inl" style="gap:16px">${btn('primary','Rebuild','R')}${btn('secondary','Add water','',' off')}</div>
+    <div class="inl" style="gap:16px">${btn('secondary','Pause','P')}${cycle(['0.5×','1×','2×','4×','8×'],1,250)}</div>
+    <div class="hsep"></div>
+    <div class="fld"><span class="lt lbl">World water</span><div class="inl" style="gap:12px;align-items:baseline"><span class="big">3 060</span><span class="small">m³</span></div></div>
+    <dl class="facts r${PH('the books as facts rows; dev numbers move to the dev menu','b')}" style="position:relative"><dt class="lt">Brushed in</dt><dd>+0.000 m³</dd><dt class="lt">Residual</dt><dd>${M}0.000 m³</dd><dt class="lt">As of</dt><dd>tick 986</dd></dl></div>`;
+}
+function meB(){
+  const bar=`<div class="fr fill-dither${PH('bottom bar: the decided dithered panel band with a notched top line (today a flat navy strip)','')}" style="position:absolute;left:0;right:0;bottom:0;height:${st.tool==='b'?172:160}px;padding:16px 32px;display:flex;align-items:center;gap:26px;box-shadow:0 -3px 0 0 var(--panel),0 0 48px rgba(176,55,196,.30)">
+    <div class="fld"><span class="lt lbl">Stage</span><span class="lt" style="color:var(--ink)">Water</span></div><span class="vsep"></span>
+    <div class="fld"><span class="lt lbl">Tools</span>${tset(ME_TOOLS(),st.tool==='c'?'hz':'',st.tool==='c'?'flex-direction:row;gap:0':'flex-wrap:nowrap')}</div><span class="vsep"></span>
+    <div class="fld"><span class="lt lbl">Brush size</span>${slider(['1','2','4','8','16'],2,300)}</div><span class="vsep"></span>
+    <div class="fld"><span class="lt lbl">History</span><div class="inl" style="gap:12px">${btn('secondary','Undo','Z')}${btn('secondary','Redo','Y','off')}</div></div>
+    <span style="flex:1"></span><span class="lt inl" style="gap:10px;color:var(--ink2);white-space:nowrap">${key('Tab')}Hide panel</span></div>`;
+  const circle=`<div class="abs${PH('brush circle: the colony’s amber footprint','b')}" style="left:520px;top:470px;width:180px;height:100px;border:3px solid rgba(255,181,71,.7);border-radius:50%"></div><div style="position:absolute;left:606px;top:516px">${POINTER}</div>`;
+  return shellScreen(circle+mePanel(1196,32,692)+bar,MAP,false);
+}
+function meC(){
+  const pieces=`<div class="abs" style="left:32px;bottom:32px;display:flex;gap:18px;align-items:flex-end">
+    <div class="band fr" style="position:relative;padding:14px 20px;gap:20px;align-items:center"><div class="fld"><span class="lt kick">Water</span><span class="note">Stage 2 of 3</span></div><span class="vsep"></span>${tset(ME_TOOLS(),'',st.tool==='c'?'':'flex-wrap:nowrap')}</div>
+    <div class="band fr" style="position:relative;padding:14px 22px;gap:24px"><div class="fld"><span class="lt lbl">Brush</span>${slider(['1','2','4','8','16'],2,240)}</div><span class="vsep"></span><div class="inl" style="gap:12px">${btn('secondary','Undo','Z')}${btn('secondary','Redo','Y','off')}</div></div></div>`;
+  const circle=`<div class="abs" style="left:520px;top:470px;width:180px;height:100px;border:3px solid rgba(255,181,71,.7);border-radius:50%"></div><div style="position:absolute;left:606px;top:516px">${POINTER}</div>`;
+  const hide=`<div class="band fr${PH('proposal: Tab folds the panel away; this box stays with the warning count','br')}" style="right:32px;bottom:32px;padding:8px 18px;gap:14px"><span class="lt" style="color:var(--warm)">1 warning</span><span class="vsep" style="margin:4px 0"></span><span class="lt inl" style="gap:10px;color:var(--ink2);white-space:nowrap">${key('Tab')}Fold panel</span></div>`;
+  return shellScreen(circle+mePanel(1256,32,632,true).replace('<dl class="facts r','<dl style="display:none" class="facts r')+pieces+hide,MAP,false);
+}
+const ME={a:['A · Current (capture)','The map editor as it runs today (layout D, as picked): flat navy bottom bar, dev lines and warnings in large Gridlite in the panel.',meCurrent],
+  b:['B · Layout D in the shared parts','Same places as today; the bar becomes the dithered panel band, tools use the shared tool buttons, warnings become a warm notice row in Pixelify, the books become facts rows with the big Gridlite number, dev lines leave.',meB],
+  c:['C · Floating pieces','Layout D broken into floating tab-bar boxes so more map shows: stage + tools, brush + history, and the panel narrower; Tab folds the panel to a small box.',meC]};
+
+// ======================================================================================
+// page
+// ======================================================================================
+const SCREENS=[
+ {id:'parts',name:'0 · Shared parts',sub:'<span class="kept">Kept as decided:</span> panel, buttons, tabs, keycaps, list rows, chips, round 4 controls, cards. <b>New (proposals):</b> tool buttons (the bar’s switch), tags pinned to things, priority dots, world marks, a corner-bracket instrument frame.',frames:()=>[['',parts]]},
+ {id:'title',name:'1 · Main screen, New world, Load',sub:'The main screen is the pause hub in its startup form today (Continue, Load, New world, Map editor, Settings, Quit). <span class="kept">New world (round 4) and the save rows are kept as built.</span> The main screen arrangement is open: options below.',
+  frames:()=>{const T={a:['A · As built','The hub, centred, over the stand-in picture (today’s title).',titleA],b:['B · Hub + worlds','The hub at left; saves and saved maps listed beside it, so Continue and Load are one screen.',titleB],c:['C · Title on the world','A large title over the world, the hub’s buttons in a tab-bar box, and a card for what Continue opens.',titleC]};
+   return [...(st.title==='all'?['a','b','c']:[st.title]).map(k=>[T[k][0]+' — '+T[k][1],T[k][2],'title-'+k]),['New world (kept: round 4, as built)',newWorld,'newworld'],['Load (kept: save rows as built; layout from save_slots.tscn)',loadPage,'load']];}},
+ {id:'loading',name:'2 · Loading',sub:'<span class="kept">Decided (“looks great”): shown as it is, the real capture (load-progress-fix, 2026-10-25).</span>',frames:()=>[['Loading (capture, kept)',loading,'loading']]},
+ {id:'pause',name:'3 · Pause hub and the tabbed page',sub:'<span class="kept">The hub (Paused, its items as second buttons) and the tabbed page (tab strip, clock, main panel, hints) are decided layouts; Field guide (round 3) and Settings (round 4 controls) are kept.</span> <b>Populations is not designed yet:</b> three proposals. Click a tab on the frame to switch.',
+  frames:()=>{const out=[['Pause hub (kept)',pauseHub,'pause']];
+   if(st.tabp==='guide')out.push(['Tabbed page · Field guide (kept)',()=>tabbedShell('guide',fieldGuide()),'guide']);
+   else if(st.tabp==='settings')out.push(['Tabbed page · Settings (kept: round 4 controls, today’s settings)',()=>tabbedShell('settings',settingsTab()),'settings']);
+   else (st.pop==='all'?['a','b','c']:[st.pop]).forEach(k=>out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2]()),'populations-'+k]));
+   return out;}},
+ {id:'summon',name:'4 · Summon colonists',sub:'<span class="kept">Kept as built (summon-ages, 2026-10-25): title, hot rule, two selectable rows, Back and Summon.</span> Rebuilt from the shared parts to show it matches.',frames:()=>[['Summon (kept)',summon,'summon']]},
+ {id:'hud',name:'5 · Colony HUD over the world',sub:'Today’s HUD is interim and unstyled. Same content in every option: tools (Brush, Plan view, and Build and Beacon, which now <b>open the plan view</b>; Hunter’s rack and Latrine move into it), colonist chips, the AI log, a refused mark with its hover line, an order card with priority dots, an en-route and a waiting mark, the animal panel, a notice, time and Paused. Background: the locked orthographic capture (2026-10-25).',
+  frames:()=>(st.hud==='all'?['a','b','c']:[st.hud]).map(k=>[HUD[k][0]+' — '+HUD[k][1],HUD[k][2],'hud-'+k])},
+ {id:'cyber',name:'6 · The cyber plan view (building and beacons)',sub:'Every building, plan piece and beacon is placed here (Wrysk, 2026-10-26). Shown: the build menu (buildings, workbench locked until crafting, plan pieces by material), a <b>white</b> ghost following the cursor, a <b>blocked</b> ghost, <b>amber</b> placed-but-unbuilt ghosts with priority dots, a drone arc, a bracketed colonist; beacons with radius ring, Until, crew; the orders overview. <b>Enter and leave: Tab, or the Plan view / Build / Beacon tool buttons in the HUD; Leave plan view or Tab or Esc to go back</b> (proposal). The view’s look itself is a stand-in.',
+  frames:()=>(st.cy==='all'?['a','b','c']:[st.cy]).map(k=>[CY[k][0]+' — '+CY[k][1],()=>CY[k][2](st.cym),'cyber-'+k+'-'+st.cym])},
+ {id:'me',name:'7 · Map editor',sub:'<span class="kept">Layout D is kept (bottom bar, tabbed panel).</span> A is today’s real look; B and C are style options that bring it into the shared parts. The water stage is shown, as in the capture.',
+  frames:()=>(st.me==='all'?['a','b','c']:[st.me]).map(k=>[ME[k][0]+' — '+ME[k][1],ME[k][2],'mapeditor-'+k])},
+];
+const native=new Set();
+function render(){
+  save();
+  document.body.classList.toggle('showph',st.ph==='on');
+  const page=document.getElementById('page');
+  const shot=document.body.classList.contains('shot');
+  if(shot){
+    const f=SHOTS[hp.get('shot')];page.innerHTML=`<div class="frame">${f?f():'unknown shot'}</div>`;
+  }else{
+    page.innerHTML=SCREENS.map(s=>`<section class="scr" id="${s.id}"><h2>${s.name}</h2><div class="sub">${s.sub}</div>${s.frames().map(([t,f,id])=>`<h4>${t}</h4><div class="frame${native.has(id)?' native':''}" data-id="${id||s.id}">${f()}</div>`).join('')}</section>`).join('');
+    page.querySelectorAll('[data-tabp]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();st.tabp=el.dataset.tabp;sync();render();}));
+    page.querySelectorAll('[data-cym]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();st.cym=el.dataset.cym;sync();render();}));
+    page.querySelectorAll('.frame').forEach(fr=>fr.addEventListener('click',()=>{const id=fr.dataset.id;native.has(id)?native.delete(id):native.add(id);fr.classList.toggle('native');fit();}));
+  }
+  fit();paintDither();
+}
+function fit(){
+  document.querySelectorAll('.frame').forEach(fr=>{
+    const nat=document.body.classList.contains('shot')||fr.classList.contains('native');
+    const w=nat?1920:Math.min(1920,fr.parentElement.clientWidth);
+    fr.style.width=w+'px';const s=w/1920;fr.style.height=(1080*s)+'px';
+    fr.firstElementChild.style.transform=`scale(${s})`;
+  });
+}
+function sync(){document.querySelectorAll('.seg[data-k]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===st[s.dataset.k])));}
+document.querySelectorAll('.seg[data-k] button').forEach(b=>b.onclick=()=>{st[b.parentElement.dataset.k]=b.dataset.v;sync();render();});
+document.getElementById('jump').innerHTML=SCREENS.map(s=>`<a href="#${s.id}">${s.name}</a>`).join('');
+// #shot=<id>&tool=a&mark=a renders one screen at 1:1 (the PNGs in shots/)
+const SHOTS={parts,
+  'title-a':titleA,'title-b':titleB,'title-c':titleC,newworld:newWorld,load:loadPage,loading,pause:pauseHub,
+  guide:()=>tabbedShell('guide',fieldGuide()),settings:()=>tabbedShell('settings',settingsTab()),
+  'populations-a':()=>tabbedShell('pop',popA()),'populations-b':()=>tabbedShell('pop',popB()),'populations-c':()=>tabbedShell('pop',popC()),
+  summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC};
+for(const k of ['a','b','c'])for(const m of ['build','beacon','orders'])SHOTS[`cyber-${k}-${m}`]=()=>CY[k][2](m);
+const hp=new URLSearchParams(location.hash.slice(1));
+if(hp.has('shot')){document.body.classList.add('shot');document.querySelector('.bar').style.display='none';
+  for(const k of ['tool','mark','ph'])if(hp.get(k))st[k]=hp.get(k);}
+window.addEventListener('resize',()=>{fit();});
+sync();
+document.fonts.ready.then(()=>{render();});
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# FORK-LIB validation replay of FILM-BUDGET (film-budget.toml; 12 h reading
+# runs/film-budget-2026-10-27/reading.txt): the same arms, forked from the library's m240 and
+# m720 saves for 3 h. The paired effects should match the 12 h reading at matching horizons in
+# sign and rough size: tip film_organic 3x main at m180-m420, 11x at m720 (where main's film had
+# run down to 2.9), film_sites +5-9k to m600; snail stomach_fill_mean higher on the tip late.
+kind = "ab"
+name = "film-budget-fork"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+est_h = 3
+expect = ["flora.film_max_depth_m", "flora.film_extinction_per_m"]
+expect_metric = ["film_organic", "film_sites"]
+start_library = { ages = [240, 720] }
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "ff36e45f1e4d1a199e75bbc122c4aaf8462f2039"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "a549fafb52c1a7b3871ab36d9ed0c36f2f7f0d0a"

@@ -485,7 +485,8 @@ pub(crate) fn upkeep(cx: &Ctx<'_>, seats: &[Seat], state: &mut ColonyState) {
 pub fn place_at(fauna: &mut Fauna, world: &VoxelView<'_>, x: u32, z: u32) -> Result<u64, String> {
     crate::install(fauna).map_err(|e| format!("{e:#}"))?;
     let wc = world.config;
-    if x >= wc.width || z >= wc.depth {
+    // Player input must name an existing column, even on a torus.
+    if x >= wc.width || cubarium_voxel::Wrap::ring(wc.width, wc.depth).z(i64::from(z)).is_none() {
         return Err(format!("pile column ({x}, {z}) is outside the world"));
     }
     let knobs = fauna.config().settlement;

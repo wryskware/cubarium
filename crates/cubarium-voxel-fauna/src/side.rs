@@ -616,6 +616,8 @@ side_table! {
         flushes: crate::flush::Flush,
         host_quests: u64,
         hunt_paths: crate::PackPath,
+        pit_escape: u64,
+        hatch_quests: (),
     }
 }
 

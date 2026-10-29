@@ -1,6 +1,6 @@
 ---
 design_status: leaning
-last_reviewed: 2026-10-26
+last_reviewed: 2026-10-27
 ---
 
 # Cubarium — game-design direction
@@ -14,6 +14,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## Principles
 
+- **Colonists can enrich the world** (2026-10-27): "the world shouldnt necessarily be better off
+  without the colonists. colonists can enrich and create a fuller world thats more fun to watch."
+  Stewardship should offer positive possibilities for the living world as well as consequences
+  for extraction. Specific mechanics remain open.
+- **Art, species attachment and local stories are selling points** (2026-10-27): "a big selling
+  point for Cubarium would be the artwork and relatability to the alien species, as well as story
+  building in an isolated world. another reason why real arists is a must-have."
+  Wrysk intends commissioned art to replace generated assets; the existing art direction remains
+  his. Funding context is recorded in `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Balance through roles** (2026-10-05): "too many nutrients locked in a mushroom infestation?
   something should be thiving that eats them because theyre so abundant. this idea should go for
   everything. ... numbers arent always enough." Ask what should thrive on a runaway stock; rates
@@ -76,6 +85,37 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     Headroom: "we gotta leave room at the tallest map point so that plants and animals can still fit
     ... itd be okay if its just enough height for colonists and maybe some of their buildings".
     Letting life go above the grid locally: open.
+  - All six concepts wanted (2026-10-27): "i remember liking all of them; we just started with that
+    one". The stacked masses go in the New World picker and the Map Editor ("yeah we should add it").
+  - Caldera: a big fall, about 200 L/s against the terrarium spring's 1.6–8 L/s (2026-10-27): "i like the
+    idea of a massive flow, if we can make that happen".
+  - Karst round 1 is the right direction; round 2 goes after the tower shapes first (2026-10-28, on
+    uneven setbacks, rubbly soft towers, no stripes, broader channels, fewer slimmer towers): "k go on
+    to round 2".
+  - Caldera redesign (2026-10-28, after round 1): the crater lake on top is the spring source, and a
+    waterfall out of the caldera feeds a river through the valley around it: "what if the top is a
+    lake and also the spring source, and then theres a waterfall out of the caldera the goes down to
+    a river that runs through the valley area around it". With round 2's look fixes ("you can do
+    option 1 but with my feedback as well").
+  - Caldera round 2 "looks really good" (2026-10-28). A wish, not a requirement: more flat ground along
+    the crater lake's shores, or a softer outer slope, so that "you progress tech enough to build stairs
+    up to the top and its like a perfect safe habitat and theres room there to build homes and
+    workshops ... but anyway it looks good as it is too. lets worry about water cost later."
+    Chosen the same day, from the topographic maps (rim top about 44–74 m² flat, a 4–6 m cliff ring all
+    round): a flat shore bench just above the lake inside the rim, keeping the outer cliff so the top stays
+    safe and needs stairs: "yeah B, go with the shore bench". Not chosen: softening the outer slope.
+  - Karst round 2 (2026-10-28): "looks really bad. everything is flat and the karsts are tiny and sparse
+    and nothing could use them. the first round looked better. i think the agents are taking the flux
+    illustrations too literally rather than taking their general idea." Next round close to option 1
+    (raise the islands, rough the towers): "keep the number of karsts but make them bigger".
+  - Natural terrain, not vector shapes (2026-10-28): "the waterways look programitically drawn in a
+    vector drawing tool... what happened to like using natural fractal land algorithms? im sure there
+    are all sorts of different variants for base terrain and then we can add features on and then do a
+    blending step". A shared pipeline (base terrain → add features → blend) is the leaning; Astra
+    xhigh reviews the process and proposes it.
+  - Map views (2026-10-28): full-size 2D topographic maps (height heat map, water shaded), from "a
+    small tool / library that reads a map file and generates a 2d topographic map from it".
+- **Water sleep** (2026-10-28): built but untested at scale → ship it on: "if so, just use it anyway".
 - **Founding** (2026-10-23): "waay too much time spent on water physics ... just like plop them down
   do some checks, move on?" Set lakes and moisture directly (basins filled to spill level); a fix
   that changes how a founded world looks is still Wrysk's call.
@@ -85,6 +125,11 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   decides drawing only** ("yeah go with A"): ecology runs the same watched or not. Groundcover
   becomes a per-face carpet, trees and glowcaps stay stands; chunked HPA* pathfinding ("i like the
   suggestions"); vine as a rock-seep drinker later.
+- **Sim speed** (2026-10-27): "the biggest idea i think would be reducing the sim voxel size, and making
+  the finer details more cosmetic, or use some LoD system"; water "i want the local detail, but maybe its
+  possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
+  roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
+  same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
 
 ## Water and weather
 
@@ -128,6 +173,19 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Glowcap**: caves and dark overhangs ("really love", 2026-10-01); coexists with plants ("normal
   mushrooms grow under trees and are symbiotes"); stands get eaten (2026-10-07: "theyre still
   growing too fast ... and not getting eaten"). Candle-like flicker; not near-IR.
+  2026-10-26, after the slow-rot test found the sun killing ~97% of new glowcaps on open litter: "maybe
+  mushrooms dont need that much shade? just enough dampness? or maybe theres kinds of fungi that dont
+  need shade. its a red dwarf, so the light spectrum is way red-shifted compared to earth, so this
+  probably affects what kind of light the fungi can tollerate"; "we could also model it more realistically,
+  with more of the fungi's body in the micelium than in the fruiting body" (leaning;
+  `runs/rot-eco-2026-10-26/why/report.md`). 2026-10-27, on the plan (mycelium in the litter and soil, hurt by
+  drying not light; caps a small share; mycelium grows with the food in reach): "mushroom plan sounds good. caps
+  can also pop up at night, since regular fungi can make their fruiting bodies pretty fast too like after a wet
+  spell i think".
+- **More fungi** (2026-10-27, to come back to): "the less UV light should mean theyre much more able to grow
+  abundantly on the planet. we can make like large fungal stands like primitive earth and make them either
+  partly edible (glowcaps should be edible by colonists too i thikh) or even dangerous depending on the route
+  we go".
 - **Latticevine** (dossier D15): rock-face ivy; takes the tallest walls, grows up walls and down
   from overhangs, spreads by runners, dormant in drought; must be easy to see ("i cant really tell
   where any latticevine is", 2026-10-02).
@@ -138,6 +196,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   visited; chain lanternjaw → bellwing → berries → seedporter → seed spread. 2026-10-22: bloomcrown
   nectar cut to a quarter, vine flowers in clusters, the bloomcrown's "swelling heart" fruit for
   seedporters and colonists.
+- **Glassfilm light under a red sun** (2026-10-27): on letting the film live deeper, "we could lift it a
+  bit at least. on the other hand, we're dealing with a much redder spectrum. doesnt IR get readily
+  absorbed by water?"; then "yeah B.": water takes the red dwarf's light fast (about 2 /m, against
+  0.8 for Earth-like red), and film growth levels off in bright light (half speed at about 15 % of
+  full light). So the film's lower edge is set by light, about 2 m in open water and shallower
+  under cover, not by a fixed depth; the deep middle of a lake stays bare.
 - **Other**: "drained soil should still hold water" (2026-09-23); glassfilm "should definitely die
   when it dries out" (2026-10-02).
 
@@ -163,6 +227,20 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   one litter a year" (2026-10-06). Wrysk wants some way of noticing when a hunt happens.
 - **Bellwings and snails** (2026-10-06/09): bellwings breed fast ("the point of having the
   population boom was so that they can be eaten"); ripple-snails are amphibious and lay on land.
+  2026-10-27: a boom should cost something ("having them explode doesnt really affect the ecosystem
+  (though it should)"). "sure do A": in a boom the larvae can strip their host plants, then starve
+  and crash (boom and bust); crops become a larva host once farming exists. Check whether booms
+  follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
+  because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
+  larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
+  once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
+  (most eggs die unhatched). "yes do A": a hatchling with no host in reach at dusk goes looking
+  for one nearby, and lives free as a scavenger if it finds none. The adult-nearby hatch block goes
+  off: "im not sure adult nearby is something we still need tbh. seems like the population is
+  already fairly self limiting. try without that and if it explodes, we can turn it back on, or
+  instead of "any" its a max-of-N." Snail and capgnawer young dying of old age before they grow
+  up: "we really need to fix growth for those other species." Not by a longer life: "48h snails
+  seems too long. id prefer they grow faster if possible."
 - **Rhythms** (2026-10-09; Wrysk confirmed 2026-10-26 that this supersedes the 2026-10-06 diurnal
   pass): rhythms are leanings with random rests, not on/off. Littershredder "randomly always active
   … just take random breaks"; capgnawer nocturnal-leaning; grazers mostly day, vigilant at night;
@@ -219,6 +297,51 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Lifespans and meals**: "2 days irl is probably about the right lifespan to cap at" (2026-10-15);
   alien stage lengths tuned "around what gives good average larval and adult numbers"; Veilhounds
   "only need to eat one big meal every 1-2 days" (2026-10-02); a game day is 2 h real at 1×.
+- **Numbers track the world, no hard caps** (2026-10-26): "512 might only want to start with 2 packs. it
+  can grow given B to reach a natural carrying capacity. if theres not enough resources for the hounds,
+  then the weaker packs will start to die off. i wouldnt make it a strict limit in pack or population
+  number. if we can get numbers to naturally track their environment, thats ideal." His example cascade:
+  colonists pen all the grazers behind fences, the hounds die out or shrink, "and ideally that would
+  cascade into something like bellwing population explosion which destroys the colony's crops".
+- **Failure scenarios as design targets** (2026-10-26): "come up with these kind of predicted failure
+  scenarios and then see if there's a way to match our game ecology so that those scenarios can come
+  about. i suspect this means adding more ecological niches. as things start to settle." Plan to make 1–2
+  that "work and play out in a 24h-real world which we can time lapse and show eco stats for", as pitch
+  deck slides: "the scope of this game might require some investment money ... lots of eco-training
+  means ++AWS credits" (figures later). 2026-10-27: a failure scenario must reach the colonists: "the
+  failure mode has to affect the colonists though. like its a lose-game scenario." Look past the
+  current roster for it: "i wanna think out of the box on this like in case there are other animals or
+  niches we should add cuz im not sure our food web is really complete or robust right now."
+  Chains he likes (2026-10-27): "starving veilhounds should definitely be more bold and attack colonists
+  for food": overhunting, or fencing off all the frondgrazers as livestock with none left for the hounds,
+  makes them very aggressive toward colonists, driven by hunger and by the disposition-toward-colonists
+  meter. Disease "is always a good route" (snail version not set: "unclear why colonists would kill off
+  the snails"); colonists might kill lanternjaws out of fear, "or maybe lanterjaw tails have really
+  valueable "glow orb" material that lets colonists build artificial lights. i like that version."
+  Lanternjaws "should be" scavengers, and could be the night insect hunter ("or one possibility").
+- **Veilhounds hunt on hunger; young come to the kill** (2026-10-26): the "one big meal every 1-2 days" line
+  "as only like, roughly what to expect of their metabolism ... they should just make big kills based on
+  hunger (or predicted hunger)". On half-eaten carcasses: "do they actually get full? if so then maybe
+  bigger packs will fix that without any changes. also, the young can come out and eat it too; they dont
+  need to be confined to the den."
+- **Veilhounds drag kills home** (2026-10-26): "veilhounds should maybe bring their kills back within 10m
+  of the den too. unless its like a giant loftstrider they couldnt reasonably move."
+- **The pack feeds a wounded hound; hunger gets it up** (2026-10-28, on the lie-up trap: a wounded hound
+  heals only from its reserve, so a starving one never healed or hunted): "in the wild i guess itd either
+  have to or rely on the pack to bring it food (which i think might be cooler)", then "yeah go ahead with C"
+  = a lying-up hound lies up at the den and packmates feed it as they feed pups; if it is still starving
+  (alone, or the pack lean), hunger gets it up to hunt despite the wound.
+- **Littershredders go for carrion** (2026-10-27, after the slow-rot test found them taking the biggest pile, not
+  the best food): "yah do A" (eat by what a bite builds) and "are they able to smell? cuz yeah if so then carrion
+  should draw them more than litter".
+- **Juveniles keep a buffer and eat more for their size** (2026-10-26): growth only from the reserve above
+  about half full, plus bigger young appetites: "yeah id do A and tbh B isnt really a bad thing to add
+  either. i guess we can see how the numbers look."
+- **Loftstrider calves nurse lightly** (2026-10-26, "lets do A for calves"): about 1 real hour at about
+  half the seedporter's milk rate, the calf at its mother's side meanwhile. Earlier: "they
+  could nurse but i wouldnt put it on the level or length that seedporters do". He wants to revisit why
+  juveniles of most species run near starving ("any extra energy goes straight into growth instead of
+  reserves").
 - **Loftstrider delayed entry** (2026-10-07): "im not expecting a world to support loftstriders
   until groves of vaultrees are established".
 
@@ -238,6 +361,10 @@ ambient piece stays a mode.
   scenario through the first dry season, "enough for a demo"; Timberborn's progression as model,
   default difficulty like Timberborn on hard; Frostpunk's societal layer later. Long game: the Core
   wears out until it breaks, rebuilding it the big goal.
+- **Animals' sentiment toward the colonists** (2026-10-26, a line to explore): "the animals' general
+  senitment towards the colonists, which i think is definitely something we do want to explore and whcih
+  can evolve over time based on your choices". It grew out of the party-mode idea (Ideas not decided),
+  where friendly social animals join in.
 - **Arrival and population** (2026-10-22/25): "i dont think colonists can come in on a fresh world
   with only founders"; summoning unlocks on a grown world passing a readiness check ("C was the
   plan"); landing party 3 ("id start with 3 tbh") with ~1.5 game days of food. Arrival age is a
@@ -259,6 +386,9 @@ ambient piece stays a mode.
   model (`design/art-direction/cyber-model.md`); orders as offers with priority dots, weighed
   against fear, hunger and temperament; the model shows only what the colony knows ("yeah B"). Out:
   crew chiefs.
+- **Building and beacons from the cyber view** (2026-10-26): "all building i think should be from the
+  cyber menu. same with like placing beacons." Every building (store, shelter, rack, latrine, pile, walls,
+  digs) and every beacon is placed in the AI's plan view, not from the normal world view.
 - **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
   worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most
@@ -344,9 +474,20 @@ ambient piece stays a mode.
   dots with glow focus"; settings dot row as progress ("dot row is honestly cleaner"); pause menu as
   hub plus a tabbed page (Field guide, Populations, Settings); loading screen as a neon panel over
   the dimmed world ("looks great"; "it should make the menu go away too").
+- **Whole-UI mockup round** (2026-10-26): "lets do some html mockups of the entire UI, including the map
+  editor cuz i think there's some style improvements that could work there too. and its good to do
+  everything together to keep a consistent design language."
 
 ## Ideas not decided
 
+- **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
+  bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
+  animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
+  bump and sway with the music, seedporters and maybe even some veilhounds. (basically the higher sentient,
+  social animals)".
+- **Eco stats in the game** (2026-10-26): "eco stats might even be an item that colonists can build at
+  some point, or literally just that they place sensors in the wild which collect stats for them (more
+  realistic and cooler imo)".
 - **Map editor** (2026-10-24, in planning; `design/map-editor-plan-2026-10-24.md`): "games of this
   genre typically do include map editors ... i dont wanna design every asteroid, cube world by hand.
   maybe edit some." Generated terrain stays primary. Calls so far: its own main-screen mode; terrain

@@ -88,11 +88,11 @@ core.reproduction.clutch_max = 3
 core.reproduction.nest_radius_m = 1.0
 core.reproduction.nest_crowd_max = 8
 # Generation time (D1b, 2026-10-05): the gut's throughput scales with body as small
-# animals' does (intake at a full stomach ~ body^0.75, Kleiber: a hatchling digests faster
+# animals' does (intake at a full stomach ~ body^e, e 0.5 here: a hatchling digests faster
 # per unit of itself), and a mature body earmarks 0.8 of its net income for its next full
 # clutch (the brood) and grows on the rest, so it lays at laying size instead of first
 # growing to body_max. Plausible, untuned.
-gut.mass_exponent = 0.75
+# YOUNG-GROWTH-2 (2026-10-27): gut.mass_exponent (0.5 for this lineage) and core.growth_reserve_floor (0.25) are the code defaults.
 core.reproduction.brood_share = 0.8
 # The capgnawer package (2026-10-05, proposal §3.1E): numbers that follow the fungus.
 # Eggs go within half a metre of a glowcap holding caps; a ready layer waits up to a
@@ -117,6 +117,18 @@ taste_by_yield = true
 capgnawer_stay_worth = 0.25
 
 [fauna.founders.loftstrider]
+# LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/direction.md, "Loftstrider calves
+# nurse lightly"): about 1 real hour of nursing at about half the seedporter's milk rate, the calf
+# at its mother's side meanwhile ("not on the level or length that seedporters do").
+nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 real hour (the seedporter's 7200 s halved)
+nursing.nurse_rate_per_s = 0.0001 # LS-NURSE: half the seedporter's 2e-4 of her body per second
+nursing.nurse_efficiency = 0.8 # LS-NURSE: the seedporter's (milk synthesis ~80 %)
+nursing.nurse_reserve_floor = 0.25 # LS-NURSE: the seedporter's; a fraction of her own cap, so no body scaling
+nursing.nurse_radius_m = 2.2 # LS-NURSE: contact is one adult length (the seedporter's 0.5 m is its own length)
+nursing.follow_m = 1.8 # LS-NURSE: the seedporter's 0.4 m x 4.4 (adult length 2.2 / 0.5), inside the contact radius
+nursing.follow_pull = 0.8 # LS-NURSE: the seedporter's; a fraction of its turn, no scaling
+nursing.leash_m = 3.0 # LS-NURSE: young.follow_m, the comfort its roam starts from at weaning; "at its mother's side"
+nursing.mother_memory_s = 120.0 # LS-NURSE: the seedporter's; a time, not a length (herding memory_s is 60 for both)
 # LS-BROWSE (Wrysk 2026-10-14, "yes on loftstriders"): leaves are picked, not gulped, and a
 #  stand's bites shrink as it is stripped, so a family eats a few minutes at a tree and moves on.
 foliage_handling = 0.9
@@ -170,11 +182,11 @@ core.reproduction.clutch_max = 3
 core.reproduction.nest_radius_m = 1.0
 core.reproduction.nest_crowd_max = 8
 # Generation time (D1b, 2026-10-05): the gut's throughput scales with body as small
-# animals' does (intake at a full stomach ~ body^0.75, Kleiber: a hatchling digests faster
+# animals' does (intake at a full stomach ~ body^e, e 0.5 here: a hatchling digests faster
 # per unit of itself), and a mature body earmarks 0.8 of its net income for its next full
 # clutch (the brood) and grows on the rest, so it lays at laying size instead of first
 # growing to body_max. Plausible, untuned.
-gut.mass_exponent = 0.75
+# YOUNG-GROWTH-2 (2026-10-27): gut.mass_exponent (0.5 for this lineage) and core.growth_reserve_floor (0.25) are the code defaults.
 core.reproduction.brood_share = 0.8
 # A full clutch first, as the capgnawer: wait up to a quarter world day for the clutch
 # its reserve cap can hold.
@@ -298,16 +310,19 @@ mycelium_graze_fraction = 0.5
 # fifth of open sun, an understorey's light. Plausible, untuned.
 sun_shade_max = 0.2
 sun_cap_loss_per_s = 0.0006
-sun_mycelium_loss_per_s = 0.01
+# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/direction.md Flora): the sun dries the
+# caps, by the ground's dryness, not the mycelium, which dies back only as its ground dries;
+# caps flush on damp ground, by day or night, and the mycelium grows with the food in its box.
+# alpha, the cap rates and the new knobs are the preset's own (SpeciesConfig::glowcap): C2's
+# foliage_rate 0.00024 and senescence 0.00006 are dropped below.
+sun_mycelium_loss_per_s = 0.0
 # Its own dark habitat (darkness of its sky) shelters it from that drying, in proportion.
 sun_dark_shelter = 1.0
 defence_half_life_s = 731.8835772795675
-foliage_rate = 0.00024
 maintenance = 0.0003279210074532441
 propagule_rate = 0.0008198025186331102
 seed_attrition_per_s = 0.00022772292184253064
 seed_max_age_s = 4391.301463677405
-senescence = 0.00006
 substrate_uptake_per_s = 0.032792100745324404
 wood_rate = 0.003279210074532441
 
@@ -539,8 +554,15 @@ fungal_half_life_s = 300.0
 starter_litter_organic = 0.13232116851858008
 
 [fauna.predation]
-egg_upkeep_per_s = 0.000008198025186331102
-egg_viability_median_s = 26347.80878206443
+# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): a laid egg's early dusks fall
+# while its parent still sits on it, and by the time the parent has gone the egg was dying;
+# with the questing hatchling an older egg's dusk is worth reaching. The viability median
+# doubles, 7.3 h to 14.6 h (7.3-29 h at the spread of 2), and the upkeep falls from 8.2e-6 to
+# 3.5e-6, so it runs an egg (1.47 x body_min at lay) down to a hatchling only after
+# ln 1.47 / 3.5e-6, about 30 h, past its viability rather than at 13 h, inside it
+# (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
+egg_upkeep_per_s = 3.5e-6
+egg_viability_median_s = 52700.0
 wound_heal_per_s = 0.00045544584368506117
 
 

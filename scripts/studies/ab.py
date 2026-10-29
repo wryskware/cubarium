@@ -267,7 +267,7 @@ def parameter_probe(command, target, log):
                     process.wait(timeout=2)
 
 
-def preflight(out, arms, expect, wrapper, slot_base=0):
+def preflight(out, arms, expect, wrapper, slot_base=0, allow_identical=False):
     values = {}
     for index, (name, arm) in enumerate(arms.items()):
         unchanged(arm)
@@ -301,7 +301,7 @@ def preflight(out, arms, expect, wrapper, slot_base=0):
         print(f"preflight {baseline} -> {name}: {len(changes)} changed keys", flush=True)
         for key, (old, new) in changes.items():
             print(f"  {key}: {old!r} → {new!r}", flush=True)
-        if not changes and arms[baseline]["binary_sha256"] == arms[name]["binary_sha256"]:
+        if not changes and arms[baseline]["binary_sha256"] == arms[name]["binary_sha256"] and not allow_identical:
             raise GuardError(f"{baseline}/{name}: identical binary and expanded config")
         missing = [key for key in expect if key not in changes]
         if missing:
@@ -311,9 +311,13 @@ def preflight(out, arms, expect, wrapper, slot_base=0):
 
 
 def early_read(out, stage, arm_names, seeds, metrics, minute):
-    """Read the exact sim-minute, compare numeric values across every paired seed."""
+    """Read the exact sim-minute, compare numeric values across every paired seed.
+
+    `minute` is one minute for every seed, or {seed: minute} (forks start at their save's minute)."""
     identical = True
+    minutes = minute
     for seed in seeds:
+        minute = minutes[str(seed)] if isinstance(minutes, dict) else minutes
         observed = {}
         for name in arm_names:
             path = stage / name / f"s{seed}" / "census.csv"
@@ -342,10 +346,10 @@ def early_read(out, stage, arm_names, seeds, metrics, minute):
     return not identical
 
 
-def census_argv(binary, hours, source, root, threads, segment_min):
+def census_argv(binary, hours, source, root, threads, segment_min, check_minute=3):
     """One staged census run, without placement or priority (callers add those)."""
     return [str(binary), str(hours), *source, "heuristic", f"threads={threads}", f"vitals={root / 'vitals'}",
-            f"run={root / 'run'}", "check_min=3", f"segment_min={segment_min}", "keep=3"]
+            f"run={root / 'run'}", f"check_min={check_minute}", f"segment_min={segment_min}", "keep=3"]
 
 
 def jobs_for(stage, arms, seeds, args, wrapper, hours, starts=None):
@@ -356,7 +360,7 @@ def jobs_for(stage, arms, seeds, args, wrapper, hours, starts=None):
             slot = args.slot_base + len(jobs)
             source = [f"load={starts[name, seed]}"] if starts else [f'config={arm["config"]}', f"seed={seed}"]
             command = prefix(wrapper, slot) + census_argv(arm["binary"], hours, source, root,
-                                                          args.threads, args.segment_min)
+                                                          args.threads, args.segment_min, getattr(args, "check_minute", 3))
             arm["commands"].append(dict(kind=stage.name, seed=seed, argv=command, line=shlex.join(command)))
             jobs.append(dict(arm=name, seed=seed, slot=slot, command=command, state="queued"))
     return jobs
@@ -456,6 +460,8 @@ def main(argv=None):
     parser.add_argument("--max-parallel", type=int)
     parser.add_argument("--slot-base", type=int, default=0)
     parser.add_argument("--segment-min", type=int, default=15)
+    parser.add_argument("--check-minute", type=int, default=3,
+                        help="census liveness check minute; a value past the horizon runs without an early counter gate")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     out = args.out.resolve()
@@ -465,7 +471,7 @@ def main(argv=None):
     owns_output = False
     try:
         seeds, expect, metrics = seed_list(args.seeds), names(args.expect), names(args.expect_metric)
-        if args.threads < 1 or args.slot_base < 0 or args.segment_min < 1 or args.early_minute < 1 or not math.isfinite(args.hours) or args.hours <= 0:
+        if args.threads < 1 or args.slot_base < 0 or args.segment_min < 1 or args.check_minute < 1 or args.early_minute < 1 or not math.isfinite(args.hours) or args.hours <= 0:
             raise GuardError("require positive threads, minutes, hours and nonnegative slot-base")
         if not args.preflight_only and args.early_read and metrics and args.hours * 60 < args.early_minute:
             raise GuardError("--hours ends before --early-minute")

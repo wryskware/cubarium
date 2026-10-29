@@ -397,11 +397,14 @@ fn eggs_draw_a_12_h_median_viability_and_thresholds_around_6() {
 // ------------------------------------------------------------------ case 16
 
 /// The hatching trigger itself: footfall at its threshold, at dusk, no adult within the
-/// test's own 4 m suppression radius.
+/// test's own 4 m suppression radius (the adult-nearby block on, at its any-adult count:
+/// LJ-QUEST turned it off by default).
 #[test]
 fn the_hatching_trigger_needs_footfall_dusk_and_no_adult_within_4_m() {
     let cfg = crate::PredationConfig {
         hatch_suppress_m: 4.0,
+        hatch_suppress: true,
+        hatch_suppress_max_adults: 0,
         ..crate::PredationConfig::default()
     };
     assert!(egg_hatches(&cfg, 3, 3, true, None));
@@ -439,17 +442,21 @@ fn fast_afternoon() -> (World, u64) {
 }
 
 /// One egg of `threshold`, a grazer walking past it within 2 m through the afternoon,
-/// and optionally an adult lanternjaw `adult_m` away. The step a lanternjaw hatched, if
+/// and optionally an adult lanternjaw `adult_m` away, with the adult-nearby block on at its
+/// any-adult count (LJ-QUEST turned it off by default). The step a lanternjaw hatched, if
 /// one did by 30 steps after dusk, and dusk.
 fn afternoon(threshold: u32, adult_m: Option<f64>) -> (Option<u64>, u64, Fauna) {
     let (mut world, dusk) = fast_afternoon();
     let mut flora = Flora::new(FloraConfig::default());
     // Every egg past its gate hatches at this dusk: the per-dusk draw is not what this
     // case is about.
-    let mut fauna = Fauna::new(FaunaConfig {
+    let mut config = FaunaConfig {
         hatch_chance_per_dusk: 1.0,
         ..crate::rhythm::fixed_config()
-    });
+    };
+    config.predation.hatch_suppress = true;
+    config.predation.hatch_suppress_max_adults = 0;
+    let mut fauna = Fauna::new(config);
     bury(&mut fauna, &world, EGG_SITE, 1);
     fauna
         .clutches

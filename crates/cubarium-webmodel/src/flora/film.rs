@@ -43,7 +43,7 @@ pub fn growth(
         c.film_growth_per_s
     };
     let grown = if cap > 0.0 {
-        (rate * light * stock * (1.0 - stock / cap) * dt).max(0.0)
+        (rate * cubarium_voxel_flora::film_light_response(c, light) * stock * (1.0 - stock / cap) * dt).max(0.0)
     } else {
         0.0
     };
@@ -271,7 +271,7 @@ impl super::model::Model {
                 rich_weight += e;
             }
             h.film_growth += b.faces
-                * b.light
+                * cubarium_voxel_flora::film_light_response(c, b.light)
                 * if b.land {
                     c.film_land_growth_per_s
                 } else {

@@ -1,5 +1,5 @@
 {
-  "_about": "The new-world picker's catalog: what each choice is called and says. Sizes map to a config file (relative to the repository root) and its [width, height, depth]; `terrain` and `climate` name the preset that config already uses, so picking it sends nothing over the file's own tables. Terrain and climate entries are shown only when the session's `presets` query lists that name. Descriptions come from the presets' own doc comments.",
+  "_about": "The new-world picker's catalog: what each choice is called and says. Sizes map to a config file (relative to the repository root) and its [width, height, depth]; `terrain` and `climate` name the preset that config already uses, so picking it sends nothing over the file's own tables. Terrain and climate entries are shown only when the session's `presets` query lists that name. Descriptions come from the presets' own doc comments. A size may name a `default_terrain`, chosen when that size is picked. A terrain may name the `sizes` (ids) it is offered with, and its own `size`, which then replaces the size's [width, height, depth] (its config and topology stay the size's): the stacked masses come only on the square world, 32 m tall, never on a ring or a 16 m world the recipe refuses.",
   "sizes": [
     {
       "id": "widescreen",
@@ -97,7 +97,8 @@
       "terrain": "terrarium",
       "climate": "tropical_jungle",
       "candidates": 2,
-      "description": "512 \u00d7 128 \u00d7 512: a square world 64 m each way that wraps round in both directions. Free camera only. Founding takes minutes."
+      "description": "A square world 64 m each way that wraps round in both directions: 512 \u00d7 256 \u00d7 512 (32 m tall) for the stacked masses, 512 \u00d7 128 \u00d7 512 (16 m) for the terrarium. Free camera only. Founding takes minutes.",
+      "default_terrain": "terrain-stack"
     },
     {
       "id": "custom",
@@ -120,6 +121,19 @@
       "name": "terrarium",
       "label": "Terrarium",
       "description": "The desktop terrarium: storeys, halls, arches, spires, a lake and a spring."
+    },
+    {
+      "name": "terrain-stack",
+      "label": "Stacked masses",
+      "description": "Stacked rock masses round a big lake, with one or two landmark uplands 20 to 24 m high. 512 \u00d7 256 \u00d7 512: 32 m tall.",
+      "sizes": [
+        "w512"
+      ],
+      "size": [
+        512,
+        256,
+        512
+      ]
     },
     {
       "name": "terrarium-small",

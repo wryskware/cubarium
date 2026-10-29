@@ -19,17 +19,37 @@ that commit (binary:<commit>:<arch>:voxel_census). Preflight reuses ab.py: confi
 from the arm's own tree at its commit, the resolved expand=/params= diff, --expect keys,
 identical-arm refusal. The early stage runs every seed to early_minute; ab.py's early_read
 is the identical-results tripwire; continuations load only their own checkpoints.
+
+**Forks from the saved-start library** (FORK-LIB, Wrysk 2026-10-28 "go with A"; labkit/library.py):
+
+    start_library = { ages = [240, 720] }   # optional: path = DIR, tolerance_min = 10
+    hours = 3                               # the fork window, from each save's minute
+
+Every (arm, seed, age) loads the same listed save of the library (runs/checkpoints/library/
+<config stem>/current unless `path` names one; the generation is pinned at submit). A unit is
+"<seed>a<age>". Preflight probes each save with each arm's binary: a refused save aborts with
+"library needs a regrow"; each arm then gets the set= lines that take the save's plant and
+animal config to the arm's own fresh resolution (a code default the tip changed would otherwise
+run main's saved value), proved by a second probe. A world difference between arms is refused
+(found fresh); main's world drift since the library grew is refused too, except the two water
+numerics a load can set (water_sleep=, water_deadband=). The early stage (early_minute, default
+5) ends in the identity tripwire: each run loaded its save (path, minute, the first row's
+counts), ran its arm's binary, and resolved exactly its arm's parameters. An arm's `threads`
+overrides the spec's (an A/A by thread count is allowed: the fork noise band).
 """
 
 import argparse
 import contextlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 import threading
+import tomllib
 
 from ..core import Abort, Kind, Spawn, SpecError, Task
+from .. import library
 
 STUDIES = Path(__file__).resolve().parents[4] / "scripts/studies"
 if str(STUDIES) not in sys.path:
@@ -86,6 +106,11 @@ class AB(Kind):
             arm.update(tree=pinned["tree"], commit=pinned["commit"], dirty=pinned["dirty"], pinned=True)
             if arm.get("config"):
                 arm["config"] = str(ctx.path(spec, arm["config"]))
+            if "threads" in arm and (not isinstance(arm["threads"], int) or arm["threads"] < 1):
+                raise SpecError(f"arm {name}: threads must be a positive integer")
+        if spec.get("start_library") is not None:
+            spec.setdefault("early_minute", 5)
+            spec.setdefault("seeds", "library")  # every seed the library lists
         defaults = dict(config_path="config/desktop/terrarium-wide.toml", seeds="1-8", hours=2, threads=1,
                         early_minute=20, early_read=True, segment_min=15, preflight_only=False, slot_base=0,
                         stall_min=30, mem_gb=3)
@@ -93,13 +118,51 @@ class AB(Kind):
             spec.setdefault(key, value)
         spec["expect"] = listed(spec.get("expect"))
         spec["expect_metric"] = listed(spec.get("expect_metric"))
-        spec["seed_list"] = seed_list(str(spec["seeds"]))
+        lib = spec.get("start_library")
+        if lib is not None:
+            self.validate_library(spec, lib, ctx)
+        else:
+            spec["seed_list"] = seed_list(str(spec["seeds"]))
         if spec["threads"] < 1 or spec["segment_min"] < 1 or spec["early_minute"] < 1 or spec["hours"] <= 0:
             raise SpecError("require positive threads, minutes and hours")
         if not spec["preflight_only"] and spec["early_read"] and spec["expect_metric"] \
                 and spec["hours"] * 60 < spec["early_minute"]:
             raise SpecError("hours ends before early_minute")
         return spec
+
+    @staticmethod
+    def validate_library(spec, lib, ctx):
+        if not isinstance(lib, dict) or not isinstance(lib.get("ages"), list) or not lib["ages"]:
+            raise SpecError("start_library needs ages = [minutes, ...]")
+        try:
+            ages = [int(a) for a in lib["ages"]]
+            tolerance = int(lib.get("tolerance_min", 10))
+            if lib.get("generation"):
+                where = Path(lib["generation"])  # pinned at submit; a revalidation keeps it
+            elif lib.get("path"):
+                where = ctx.path(spec, lib["path"])
+            else:
+                where = library.default_root(ctx.repo) / library.default_name(spec["config_path"])
+            generation, manifest = library.read(where)
+            seeds = sorted({s["seed"] for s in manifest["saves"]}) if spec["seeds"] == "library" \
+                else seed_list(str(spec["seeds"]))
+            saves = library.select(manifest, generation, seeds, ages, tolerance)
+        except (OSError, ValueError) as error:
+            raise SpecError(f"start_library: {error}") from error
+        if Path(manifest["config_path"]).name != Path(spec["config_path"]).name:
+            raise SpecError(f"start_library: the library grew under {manifest['config_path']}, "
+                            f"this job's config_path is {spec['config_path']}")
+        if spec["early_minute"] < 3:
+            raise SpecError("start_library: early_minute must reach the fork's first liveness check (3)")
+        if spec["hours"] * 60 <= spec["early_minute"]:
+            raise SpecError("start_library: hours must run past early_minute")
+        lib.update(ages=ages, tolerance_min=tolerance, generation=str(generation), commit=manifest["commit"],
+                   saves=saves)
+        spec["seed_list"] = list(saves)
+
+    @staticmethod
+    def threads_of(spec, name):
+        return spec["arms"][name].get("threads", spec["threads"])
 
     def keys(self, job, ctx, arch=None):
         arch = arch or job.state.get("arch", ctx.arch)
@@ -113,38 +176,54 @@ class AB(Kind):
 
     def stage_tasks(self, job, ctx, stage, hours, binaries, starts=None, seeds=None):
         spec, tasks = job.spec, []
+        saves = (spec.get("start_library") or {}).get("saves")
         for seed in spec["seed_list"] if seeds is None else seeds:
             for name in spec["arms"]:
                 root = job.out / stage / name / f"s{seed}"
                 arm = spec["arms"][name]
+                threads = self.threads_of(spec, name)
                 relative = Path(arm["config"]).relative_to(arm["tree"]) if arm.get("config") else Path(spec["config_path"])
                 config = job.out / name / "source" / relative
                 files = {str(job.out / name): "{job}/" + name}
+                fork = saves is not None and not starts
                 if starts:
                     checkpoint = starts[name][str(seed)]
                     files[checkpoint] = "{job}/" + Path(checkpoint).relative_to(job.out).as_posix()
                     source = [f"load={checkpoint}"]
+                elif fork:
+                    # The library save, and the arm's set= lines from preflight (an @args file the
+                    # census_resume launcher expands; a resume reads them back from run/args).
+                    checkpoint = saves[str(seed)]["dir"]
+                    files[checkpoint] = "{job}/library/" + name + "/" + str(seed)
+                    source = [f"load={checkpoint}", f"@args={self.fork_args(job, name, seed)}",
+                              f"params={root / 'params.toml'}"]
                 else:
                     source = [f"config={config}", f"seed={seed}"]
                 if binaries[name] == arm.get("bin"):
                     files[arm["bin"]] = "{job}/inputs/" + name + "/binary"
-                argv = abtool.census_argv(binaries[name], hours, source, root, spec["threads"], spec["segment_min"])
-                start_minute = float((Path(checkpoint) / "minute").read_text()) if starts else 0
-                resume = ["{python}", "{lab}/census_resume.py", binaries[name], "{out}", str(spec["threads"]), *argv[1:]]
-                tasks.append(Task(name=f"{stage}-{name}-s{seed}", argv=argv, threads=spec["threads"],
+                argv = abtool.census_argv(binaries[name], hours, source, root, threads, spec["segment_min"])
+                start_minute = float((Path(checkpoint) / "minute").read_text()) if starts or fork else 0
+                resume = ["{python}", "{lab}/census_resume.py", binaries[name], "{out}", str(threads), *argv[1:]]
+                if fork:
+                    argv = list(resume)
+                tasks.append(Task(name=f"{stage}-{name}-s{seed}", argv=argv, threads=threads,
                                   mem_gb=spec["mem_gb"], l3=True, arch=job.state.get("arch", ctx.arch),
-                                  hosts=spec.get("hosts"), files=files,
+                                  hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), files=files,
                                   outputs=str(root),
                                   stdout=str(root / "census.csv"), stderr=str(root / "err.log"),
                                   inputs=[binaries[name][7:-1]] if binaries[name].startswith("{input:") else [],
                                   liveness=dict(minute_file="run/status", stall_min=spec["stall_min"]),
                                   fail_marker="run/FAILED", retries=1, resume_argv=resume, est_h=spec.get("est_h"),
                                   # Continuations load the early checkpoint from home (progress below).
-                                  fetch_checkpoints=[f"run/ckpt/m{int(spec['early_minute']):06d}"]
+                                  fetch_checkpoints=[f"run/ckpt/m{int(start_minute + spec['early_minute']):06d}"]
                                   if stage == "early" else False,
                                   meta=dict(stage=stage, arm=name, seed=seed, start_minute=start_minute,
                                             total_minutes=hours * 60)))
         return tasks
+
+    @staticmethod
+    def fork_args(job, name, unit):
+        return job.out / name / "fork" / f"{unit}.json"
 
     def binaries(self, job, ctx, placeholders=True):
         keys = self.keys(job, ctx) if placeholders else self.keys(job, ctx, ctx.arch)
@@ -159,7 +238,8 @@ class AB(Kind):
         return result
 
     def horizons(self, spec):
-        early = spec["early_read"] and bool(spec["expect_metric"])
+        # A fork always runs the early stage: it ends in the identity tripwire.
+        early = spec["early_read"] and bool(spec["expect_metric"]) or spec.get("start_library") is not None
         return early, (spec["early_minute"] / 60 if early else spec["hours"])
 
     def plan(self, job, ctx):
@@ -190,8 +270,12 @@ class AB(Kind):
                                 expect_metric=spec["expect_metric"], args={k: v for k, v in spec.items()
                                                                             if not k.startswith("_")}, lab_job=job.id)
                 abtool.save_manifest(job.out, manifest)
+                # An A/A by thread count (the fork noise band) has identical binaries and configs.
+                by_threads = len({self.threads_of(spec, n) for n in arms}) > 1
                 manifest["diff"] = abtool.preflight(job.out, resolved, spec["expect"], ctx.run_study,
-                                                    spec["slot_base"])
+                                                    spec["slot_base"], allow_identical=by_threads)
+                if spec.get("start_library") is not None:
+                    manifest["fork"] = self.fork_preflight(job, ctx, resolved)
                 abtool.save_manifest(job.out, manifest)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 return Abort(str(error))
@@ -199,6 +283,70 @@ class AB(Kind):
         job.state["diff_keys"] = {n: len(d) for n, d in manifest["diff"].items()}
         job.state["preflight_log"] = log.getvalue()[-2000:]
         return None
+
+    def fork_preflight(self, job, ctx, arms):
+        """Each arm's set= lines over each library save, proved by probe (the code-default trap)."""
+        spec, lib = job.spec, job.spec["start_library"]
+        generation = Path(lib["generation"])
+        baseline = next(iter(arms))
+        fresh = {n: abtool.resolved_values(tomllib.loads((job.out / n / "expanded.toml").read_text()), arm)
+                 for n, arm in arms.items()}
+        grown = dict(tree=arms[baseline]["tree"], commit=lib["commit"])
+        library_fresh = abtool.resolved_values(tomllib.loads((generation / "expanded.toml").read_text()), grown)
+        world_args = library.world_check(fresh, library_fresh)
+        if world_args:
+            print(f"fork: main's water numerics moved since the library grew; every arm loads with "
+                  f"{' '.join(world_args)}", flush=True)
+        world_keys = [k for k in library.WORLD_LOAD_ARGS if any(a.startswith(library.WORLD_LOAD_ARGS[k] + "=")
+                                                              for a in world_args)]
+        prefix = abtool.prefix(ctx.run_study, spec["slot_base"])
+        plan = {}
+        for name, arm in arms.items():
+            folder = job.out / name / "fork"
+            folder.mkdir(parents=True, exist_ok=True)
+            for unit, save in lib["saves"].items():
+                loaded = folder / f"{unit}.loaded.toml"
+                command = prefix + [arm["binary"], "0", f"load={save['dir']}", f"params={loaded}", "threads=1"]
+                try:
+                    data = abtool.parameter_probe(command, loaded, folder / f"{unit}.loaded.log")
+                except abtool.GuardError as error:
+                    raise abtool.GuardError(f"library needs a regrow: arm {name}'s binary ({arm['commit'][:8]}) "
+                                            f"refuses save {save['dir']}: {error}") from error
+                sets = library.sets_for(fresh[name], abtool.resolved_values(data, arm))
+                extra = sets + world_args
+                self.fork_args(job, name, unit).write_text(json.dumps(extra, indent=0) + "\n")
+                proved = folder / f"{unit}.params.toml"
+                command = prefix + [arm["binary"], "0", f"load={save['dir']}", *extra, f"params={proved}", "threads=1"]
+                try:
+                    data = abtool.parameter_probe(command, proved, folder / f"{unit}.params.log")
+                except abtool.GuardError as error:
+                    raise abtool.GuardError(f"arm {name} save {unit}: the set= lines do not load: {error}") from error
+                wrong = library.mismatches(fresh[name], abtool.resolved_values(data, arm), keys=world_keys)
+                if wrong:
+                    raise abtool.GuardError(f"arm {name} save {unit}: set= cannot bring {len(wrong)} keys to the "
+                                            f"arm's own resolution ({', '.join(wrong[:8])}); found fresh")
+                plan.setdefault(name, {})[unit] = dict(sets=len(sets), world=world_args, save=save["dir"],
+                                                       params=str(proved))
+            print(f"fork {name}: {plan[name][next(iter(plan[name]))]['sets']} set= lines over the library's "
+                  f"config ({generation.name})", flush=True)
+        job.state["fork"] = plan
+        return plan
+
+    def identity(self, job, views):
+        """The minute 2-5 tripwire: every early fork run loaded its save and ran its own arm."""
+        saves = job.spec["start_library"]["saves"]
+        problems = []
+        for view in views:
+            if view.state != "done":
+                continue
+            name, unit = view.task.meta["arm"], str(view.task.meta["seed"])
+            arm = job.state["arms"][name]
+            expected = abtool.resolved_values(
+                tomllib.loads(Path(job.state["fork"][name][unit]["params"]).read_text()), arm)
+            for problem in library.identity(view.out, name, arm, saves[unit], expected,
+                                            lambda data, arm=arm: abtool.resolved_values(data, arm), unit):
+                problems.append(f"{view.name}: {problem}")
+        return problems
 
     @staticmethod
     def complete_seeds(job, views):
@@ -238,14 +386,24 @@ class AB(Kind):
                     log.write(f"dropped seed {seed} from every arm's continuation: {'; '.join(why)}\n")
         spec = job.spec
         arms = job.state["arms"]
-        with logged(job.out / "early.log"):
-            try:
-                different = abtool.early_read(job.out, job.out / "early", list(arms), seeds,
-                                              spec["expect_metric"], spec["early_minute"])
-            except (OSError, ValueError) as error:
-                return Abort(f"early read: {error}")
-        if not different:
-            return Abort("early-identical: every expected metric identical across all seeds")
+        lib = spec.get("start_library")
+        if lib is not None:
+            problems = self.identity(job, views)
+            with open(job.out / "early.log", "a") as log:
+                log.write("identity tripwire: " + ("; ".join(problems) if problems else
+                          f"every run loaded its library save and ran its own arm ({len(views)} runs)") + "\n")
+            if problems:
+                return Abort("identity tripwire: " + "; ".join(problems[:6]))
+        minute = {u: lib["saves"][u]["minute"] + spec["early_minute"] for u in lib["saves"]} if lib else spec["early_minute"]
+        if spec["early_read"] and spec["expect_metric"]:
+            with logged(job.out / "early.log"):
+                try:
+                    different = abtool.early_read(job.out, job.out / "early", list(arms), seeds,
+                                                  spec["expect_metric"], minute)
+                except (OSError, ValueError) as error:
+                    return Abort(f"early read: {error}")
+            if not different:
+                return Abort("early-identical: every expected metric identical across all seeds")
         rest = spec["hours"] - spec["early_minute"] / 60
         if rest <= 0:
             return None
@@ -253,7 +411,8 @@ class AB(Kind):
         for view in views:
             if str(view.task.meta.get("seed")) not in {str(s) for s in seeds}:
                 continue
-            checkpoint = view.out / "run/ckpt" / f"m{spec['early_minute']:06d}"
+            at = minute[str(view.task.meta["seed"])] if isinstance(minute, dict) else minute
+            checkpoint = view.out / "run/ckpt" / f"m{at:06d}"
             if not (checkpoint / "minute").is_file():
                 return Abort(f"missing early checkpoint: {checkpoint}")
             starts.setdefault(view.task.meta["arm"], {})[str(view.task.meta["seed"])] = str(checkpoint)

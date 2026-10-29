@@ -1,0 +1,55 @@
+# LJ-QUEST A/B (2026-10-27): main dd7c1aee against the lj-hatch tip 12823b96, both on the
+# wide terrarium as each commit ships it. The tip has the questing hatchling, eggs viable twice
+# as long, and the adult-nearby hatch block off (Wrysk 2026-10-27: "yes do A"; "try without
+# that and if it explodes, we can turn it back on, or instead of "any" its a max-of-N").
+# Prediction: runs/lj-quest-2026-10-27/prediction.md. The tip is predicted at about 25 adults
+# (12-40) and 18-60 lanternjaw bodies at h12; main ran 0-9 bodies.
+#
+# early_minute 75: no dusk falls before about minute 43, so the first hatching (and with it
+# the arms' first difference) comes at minutes 43-63.
+#
+# Read first: the arms differ (founders_lanternjaw, eggs_hatched_lanternjaw, dormant_eggs). On
+# the tip: laid-egg hatch share = lj_hatched_laid / eggs_laid_lanternjaw above 0.3 by minute 720,
+# and lj_laid_recruits above 0 by minute 360 (continuation/tip/s*/census.csv; lj_* and
+# hatch_quest* are tip-only columns, counted from the continuation's start at minute 75).
+# Then kills_lanternjaw_bellwing, kills_lanternjaw_ripple-snail and kills_lanternjaw_capgnawer
+# per world-day against the prediction, and the hatch_quest_hosted / hatch_quest_gave_up
+# split (the unmeasured quest success rate). err.log `lj_chain:` and `lj_body:` (origin=,
+# adult_at=) carry the per-run detail.
+name = "lj-quest"
+kind = "ab"
+priority = -5
+out = "/home/wrysk/wryskware/cubarium/runs/lj-quest-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+expect = [
+    "fauna.hatch_quest",
+    "fauna.predation.egg_viability_median_s",
+    "fauna.predation.egg_upkeep_per_s",
+]
+expect_metric = ["founders_lanternjaw", "eggs_hatched_lanternjaw", "dormant_eggs", "riders_attached"]
+seeds = "1-3"
+hours = 12
+threads = 3
+segment_min = 20
+early_minute = 75
+# The 2026-10-25 wide 24 h ran about 31 h wall on eidolon at threads 3; 12 h with more
+# lanternjaws on the tip, about 16 h.
+est_h = 16
+hosts = ["ec2", "eidolon", "desktop"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "dd7c1aee"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "12823b96"
+
+# Explosion (prediction: > 90 lanternjaw bodies, about 60 adults, where their bellwing
+# demand reaches bellwing births): stop the job if any tip world passes it.
+[[stop]]
+when = "founders_lanternjaw > 90"
+arms = ["tip"]
+scope = "any"
+action = "abort"
+reason = "lanternjaw explosion on the tip: more than 90 bodies (block off)"

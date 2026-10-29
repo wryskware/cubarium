@@ -1447,13 +1447,31 @@ pub(crate) fn fruit_in_reach(
     reach: f64,
     stands: Option<Option<Site>>,
 ) -> Option<(Bloom, f64)> {
+    let broad = reach + 3.0 * view.config.voxel_m + 1.0;
+    debug_assert!(crate::near::x_sorted(fv.stands));
+    let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, p.0, broad);
+    let got = match stands {
+        None => fruit_in_reach_among(view, fv, p, reach, stands, std::iter::empty()),
+        Some(Some(site)) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands_on(site).iter()),
+        Some(None) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands[r0].iter().chain(fv.stands[r1].iter())),
+    };
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let scan = fruit_in_reach_among(view, fv, p, reach, stands, fv.stands.iter());
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::FruitReach, scan == got);
+    }
+    got
+}
+
+pub(crate) fn fruit_in_reach_among<'a>(
+    view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64,
+    stands: Option<Option<Site>>, candidates: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>,
+) -> Option<(Bloom, f64)> {
     let c = view.config;
     let v = c.voxel_m;
     let wrap_m = c.wrap_m();
     let mut best: Option<(f64, Bloom, f64)> = None;
-    for stand in fv
-        .stands
-        .iter()
+    for stand in candidates
         .filter(|s| s.fruit > 0.0 && stands.is_some_and(|only| only.is_none_or(|site| site == s.site)))
     {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
@@ -1605,24 +1623,36 @@ impl OpenAir {
         let (w, d, h) = (c.width as usize, c.depth as usize, c.height as usize);
         let wrap_z = c.topology.wraps_z();
         let idx = |x: usize, y: usize, z: usize| (z * h + y) * w + x;
-        let air = |x: usize, y: usize, z: usize| -> bool {
-            if y == 0 || view.is_solid(x as i64, y as u32, z as u32) {
-                return false;
-            }
-            let Some(s) = view.highest_support_in(x as i64, z as u32, 0, (y - 1) as u32) else {
-                return false;
-            };
-            let top = surface_m(s, v);
-            let water = view.standing_depth_m(x as i64, s, z as u32);
-            let base = y as f64 * v;
-            base <= top + band_max_m + EPS && base + EPS >= top + water
-        };
         let cells = w * h * d;
-        let mut visited = vec![0u64; cells.div_ceil(64)];
+        // Evaluate each supported void run once. The old voxel predicate searched down
+        // for its support and summed the same standing water for every voxel and rejected
+        // flood neighbour: a height-squared scan when columns had no solid masks.
+        let mut open = vec![0u64; cells.div_ceil(64)];
+        for z in 0..d {
+            for x in 0..w {
+                for s in view.supports_in_column(x as i64, z as u32) {
+                    let top = surface_m(s, v);
+                    let water = view.standing_depth_m(x as i64, s, z as u32);
+                    for y in s as usize + 1..h {
+                        let base = y as f64 * v;
+                        if !(base <= top + band_max_m + EPS)
+                            || view.is_solid(x as i64, y as u32, z as u32)
+                        {
+                            break;
+                        }
+                        if base + EPS >= top + water {
+                            let k = idx(x, y, z);
+                            open[k / 64] |= 1 << (k % 64);
+                        }
+                    }
+                }
+            }
+        }
+        let mut visited = vec![0u64; open.len()];
         let mut stack = Vec::new();
         // Keep only membership, not component labels. A second flood from the winning
         // seed avoids retaining a world-sized list of that component's cells.
-        let mut flood = |seed: usize, bits: &mut [u64], allowed: Option<&[u64]>| {
+        let mut flood = |seed: usize, bits: &mut [u64], allowed: &[u64]| {
             bits[seed / 64] |= 1 << (seed % 64);
             stack.push(seed);
             let mut n = 0usize;
@@ -1633,7 +1663,7 @@ impl OpenAir {
                     let k = idx(a, b, cc);
                     let mask = 1 << (k % 64);
                     if bits[k / 64] & mask == 0
-                        && allowed.map_or_else(|| air(a, b, cc), |air| air[k / 64] & mask != 0)
+                        && allowed[k / 64] & mask != 0
                     {
                         bits[k / 64] |= mask;
                         stack.push(k);
@@ -1663,25 +1693,25 @@ impl OpenAir {
         };
         let mut largest = 0;
         let mut seed = None;
-        for z in 0..d {
-            for y in 0..h {
-                for x in 0..w {
-                    let k = idx(x, y, z);
-                    if visited[k / 64] & (1 << (k % 64)) != 0 || !air(x, y, z) {
-                        continue;
-                    }
-                    let n = flood(k, &mut visited, None);
-                    // max_by_key selected the last component when sizes tied.
-                    if n >= largest {
-                        largest = n;
-                        seed = Some(k);
-                    }
+        // Bit order is the old z/y/x seed order, including last-component-wins ties.
+        for word in 0..open.len() {
+            loop {
+                let remaining = open[word] & !visited[word];
+                if remaining == 0 {
+                    break;
+                }
+                let k = word * 64 + remaining.trailing_zeros() as usize;
+                let n = flood(k, &mut visited, &open);
+                if n >= largest {
+                    largest = n;
+                    seed = Some(k);
                 }
             }
         }
-        let mut open = vec![0u64; visited.len()];
+        // Reuse the candidate buffer: two bitsets, as before.
+        open.fill(0);
         if let Some(seed) = seed {
-            flood(seed, &mut open, Some(&visited));
+            flood(seed, &mut open, &visited);
         }
         OpenAir {
             width: w,
@@ -1839,6 +1869,31 @@ mod open_air_bits_tests {
                 }
             }
             assert_eq!(bits.open.len(), bits.cells.div_ceil(64));
+        }
+    }
+
+    #[test]
+    fn supported_runs_match_dense_air_across_tall_word_boundaries() {
+        use cubarium_voxel::{Command, Config, Material, World};
+        for height in [130, 256, 259] {
+            let mut world = World::empty(Config {
+                width: 3, height, depth: 3, voxel_m: 0.25, ..Config::default()
+            });
+            for z in 0..3 {
+                for x in 0..3 {
+                    for y in [0, 125, 127, 128, 254, 255, 257] {
+                        if y < height && (x + z + y) % 3 != 0 {
+                            world.apply(Command::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
+                        }
+                    }
+                }
+            }
+            for y in [126, 128, 129, 255, 256] {
+                if y < height {
+                    world.apply(Command::AddWater { x: 0, y, z: 1, volume_m3: 0.25f64.powi(3) });
+                }
+            }
+            parity(&world);
         }
     }
 

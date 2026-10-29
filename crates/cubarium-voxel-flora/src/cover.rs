@@ -520,9 +520,14 @@ struct Runtime {
     /// ownership and stocks change neither geometry nor slots.
     wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>,
     /// FAUNA-GROW: the same wall-face slots by cell of [`WALL_CELL`] × [`WALL_CELL`] columns
-    /// (`(x / WALL_CELL, z / WALL_CELL)`), for the queries within a radius; invalidated with
-    /// `wall_columns`.
+    /// (`(x / WALL_CELL, z / WALL_CELL)`), patched on face insertion and slot swaps so
+    /// growth does not make the next local query rebuild all faces.
     wall_cells: std::sync::OnceLock<FxHashMap<(u32, u32), Vec<u32>>>,
+    /// Live flowers in storage order; patched with spur changes and slot swaps.
+    flower_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
+    /// All faces in the flower phase, including drained members of a bloom.
+    /// Beacon geometry reads those too; nectar withdrawals do not move them.
+    flower_phase_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
     /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
@@ -600,12 +605,27 @@ impl Cover {
     /// flower holding nectar, in no particular order — what a flyer's light sense and its
     /// floral smell read, without the copy and sort of [`Cover::faces`].
     pub fn flowers(&self) -> impl Iterator<Item = &CoveredFace> + '_ {
-        self.faces.iter().filter(|c| c.in_flower())
+        self.flowers_in_slots().map(|(_, c)| c)
     }
 
     /// [`Cover::flowers`], each with its storage slot ([`Cover::in_slot`]).
     pub fn flowers_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
-        self.faces.iter().enumerate().filter(|(_, c)| c.in_flower())
+        let slots = self.rt.flower_slots.get_or_init(|| self.faces.iter().enumerate()
+            .filter(|(_, c)| c.in_flower()).map(|(i, _)| i as u32).collect());
+        #[cfg(feature = "profile")]
+        if cubarium_voxel::profile::oracle::on() {
+            let scan: Vec<_> = self.faces.iter().enumerate().filter(|(_, c)| c.in_flower()).map(|(i, _)| i as u32).collect();
+            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::BeaconFlowers,
+                slots.iter().copied().eq(scan));
+        }
+        slots.iter().map(|&i| (i as usize, &self.faces[i as usize]))
+    }
+
+    /// Flower-phase faces in storage order, including those holding no nectar.
+    pub fn flower_phase_in_slots(&self) -> impl Iterator<Item = (usize, &CoveredFace)> + '_ {
+        let slots = self.rt.flower_phase_slots.get_or_init(|| self.faces.iter().enumerate()
+            .filter(|(_, c)| c.spur == SpurPhase::Flower).map(|(i, _)| i as u32).collect());
+        slots.iter().map(|&i| (i as usize, &self.faces[i as usize]))
     }
 
     /// **The bloom `face` flowers in** (POLLINATION-2, Wrysk 2026-10-22: "one bloom spans
@@ -833,8 +853,18 @@ impl Cover {
 
     fn add_face(&mut self, cf: CoveredFace, dist: u32, parent: Option<Face>) {
         self.rt.wall_columns.take();
-        self.rt.wall_cells.take();
         let slot = self.faces.len() as u32;
+        if !cf.face.dir.is_underside() {
+            if let Some(cells) = self.rt.wall_cells.get_mut() {
+                cells.entry((cf.face.x / WALL_CELL, cf.face.z / WALL_CELL)).or_default().push(slot);
+            }
+        }
+        if let Some(flowers) = self.rt.flower_slots.get_mut() {
+            if cf.in_flower() { flowers.insert(slot); }
+        }
+        if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
+            if cf.spur == SpurPhase::Flower { flowers.insert(slot); }
+        }
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
         let faces = &self.faces;
@@ -848,9 +878,31 @@ impl Cover {
     /// Remove the record in `slot`, swapping the last one in; returns it.
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
         self.rt.wall_columns.take();
-        self.rt.wall_cells.take();
         let faces = &self.faces;
         self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
+        let last = self.faces.len() - 1;
+        if let Some(cells) = self.rt.wall_cells.get_mut() {
+            let removed = self.faces[slot].face;
+            let moved = self.faces[last].face;
+            if !removed.dir.is_underside() {
+                if let Some(bucket) = cells.get_mut(&(removed.x / WALL_CELL, removed.z / WALL_CELL)) {
+                    bucket.retain(|&s| s != slot as u32);
+                }
+            }
+            if slot != last && !moved.dir.is_underside() {
+                if let Some(bucket) = cells.get_mut(&(moved.x / WALL_CELL, moved.z / WALL_CELL)) {
+                    for s in bucket { if *s == last as u32 { *s = slot as u32; } }
+                }
+            }
+        }
+        if let Some(flowers) = self.rt.flower_slots.get_mut() {
+            flowers.remove(&(slot as u32));
+            if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
+        }
+        if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
+            flowers.remove(&(slot as u32));
+            if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
+        }
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
         self.rt.index.remove(&cf.face);
@@ -1888,6 +1940,8 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 }
             }
 
+            let was_flower = f.in_flower();
+            let was_flower_phase = f.spur == SpurPhase::Flower;
             // Spurs.
             match f.spur {
                 SpurPhase::Bare => {
@@ -2013,6 +2067,17 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                         f.spur = SpurPhase::Bare;
                         f.spur_timer_s = f.spur_timer_s.min(0.0);
                     }
+                }
+            }
+
+            if was_flower != f.in_flower() {
+                if let Some(flowers) = rt.flower_slots.get_mut() {
+                    if f.in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+                }
+            }
+            if was_flower_phase != (f.spur == SpurPhase::Flower) {
+                if let Some(flowers) = rt.flower_phase_slots.get_mut() {
+                    if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
                 }
             }
 
@@ -2668,6 +2733,12 @@ impl Flora {
         f.visits = 0;
         f.nectar = if phase == SpurPhase::Flower { stock } else { 0.0 };
         f.fruit = if phase == SpurPhase::Fruit { stock } else { 0.0 };
+        if let Some(flowers) = cover.rt.flower_slots.get_mut() {
+            if f.in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+        }
+        if let Some(flowers) = cover.rt.flower_phase_slots.get_mut() {
+            if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+        }
         let net = stock - old;
         self.ledger.seeded_organic_in += net;
         self.ledger.seeded_energy_in += e * net;
@@ -2763,6 +2834,9 @@ impl Flora {
             want
         };
         let owner = f.owner;
+        if !f.in_flower() {
+            if let Some(flowers) = cover.rt.flower_slots.get_mut() { flowers.remove(&(s as u32)); }
+        }
         let mineral = self.vine_mineral_out(owner, self.config.latticevine.mineral_fraction * took);
         let taken = Taken {
             organic: took,

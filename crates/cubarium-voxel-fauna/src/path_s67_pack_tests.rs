@@ -140,7 +140,7 @@ fn old_den_pick(fauna: &Fauna, world: &World, glowcap: &cubarium_voxel_flora::Sp
     let v = DV;
     let ring = f64::from(DW) * v;
     let graph = fauna.pack_routes.get(&VH.index()).map(|c| c.graph().clone()).expect("the graph renew_dens read");
-    let n = anchor_node(fauna, &graph, anchor, v).expect("the anchor on the graph");
+    let n = anchor_node(fauna, &graph, anchor, &view).expect("the anchor on the graph");
     let k = graph.components[n];
     graph
         .faces
