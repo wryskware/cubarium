@@ -877,3 +877,7 @@ fn a_kill_splits_by_its_reach() {
         assert!(held <= m.carcass_laid * (1.0 + 1e-12));
     }
 }
+
+// BW-STARVE-FIX: independent checks that the model's growth floor is a young body's.
+#[path = "tests_growth_floor_indep.rs"]
+mod growth_floor_indep;

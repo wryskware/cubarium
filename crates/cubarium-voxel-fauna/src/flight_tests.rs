@@ -53,6 +53,8 @@ mod understorey_perch;
 mod bw_loop_2_perch_indep;
 #[path = "bw_loop_2_band_top_indep_tests.rs"]
 mod bw_loop_2_band_top_indep;
+#[path = "bw_starve_indep_tests.rs"]
+mod bw_starve_indep;
 
 const V: f64 = 0.25;
 const BW: Founder = Founder::Bellwing;
