@@ -552,13 +552,18 @@ def for_task_row(learner, store, row, task, jobs=None):
         return Estimate()
 
 
-def left_label(estimate, est_h, elapsed_h, fmt):
-    """(time left, overrun note) for a running task: `~` when learned, `?` for a kind hint,
-    plain from est_h, "?" when nothing is known."""
+def left_label(estimate, est_h, elapsed_h, fmt, set_left_h=None):
+    """(time left, overrun note) for a running task: `(set)` when `lab estimate` gave it
+    (`set_left_h`, hours from now), `~` when learned, `?` for a kind hint, plain from est_h
+    ("overdue X" past it), "?" when nothing is known."""
     note = ""
     if estimate.overrun_h is not None and elapsed_h > estimate.overrun_h:
         what = "bound" if estimate.bound_h is not None else "learned high"
         note = f"  OVERRUN (past {what} {fmt(estimate.overrun_h)})"
+    if set_left_h is not None:
+        if set_left_h > 0:
+            return "~" + fmt(set_left_h) + " (set)", note
+        return f"overdue {fmt(-set_left_h)} (set)", note
     if estimate.usable:
         left = estimate.eta_h if estimate.from_now else estimate.eta_h - elapsed_h
         return "~" + fmt(max(0.0, left)), note
@@ -566,5 +571,7 @@ def left_label(estimate, est_h, elapsed_h, fmt):
     if estimate.level == "kind" and estimate.eta_h is not None:
         hint = "?" + fmt(max(0.0, estimate.eta_h - elapsed_h))
     if est_h:
-        return fmt(max(0.0, est_h - elapsed_h)) + (f" ({hint})" if hint else ""), note
+        if elapsed_h >= est_h:
+            return f"overdue {fmt(elapsed_h - est_h)} (est_h {fmt(est_h)})", note
+        return fmt(est_h - elapsed_h) + (f" ({hint})" if hint else ""), note
     return hint or "?", note

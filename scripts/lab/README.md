@@ -210,6 +210,17 @@ under `[lab]` in the host inventory (default **30 minutes**: the usual 0.4–0.5
 backfills use spare capacity while an overdue task still runs. For example, a 30-minute
 grace admits a 0.4-hour backfill but blocks a 2-hour one.
 
+Whoever knows how long a running task really has left tells labd with `lab estimate JOB[/TASK]
+--left H` (hours from now; a job alone sets each of its running tasks). Its end, the time set plus H
+plus any time frozen since, comes before the learned eta and `est_h` in running ends, so reservation
+starts and backfill plan with it; once it passes, the slide above applies again. A later estimate
+replaces the earlier one. It lives in the attempt's `live` record (it survives a labd restart and ends
+with the attempt), is never learned from, and changes no admission span, idle-overcommit cap,
+preemption or timeout. `lab status` and `lab top` show it as `~15.0h (set)`; a task past a plain
+`est_h` shows `overdue X`. Pending, finished and unknown targets are refused (event `estimate-set`,
+or `control-error`). (2026-10-29: a 16 h `est_h` two-stage study with 15–20 h still to run held its
+8 threads "free in 30 minutes" and kept two 2.4 h backfills behind a reservation.)
+
 The reserved task keeps priority/FIFO admission when the overdue tasks finish; new backfill
 must still end before its reserved start or leave it room. A backfill already admitted in the sliding window
 may run past a start that later turns real, delaying the reservation until it frees enough

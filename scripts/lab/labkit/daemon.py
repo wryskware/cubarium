@@ -11,6 +11,7 @@ while it is down; on start the first poll reconciles them from their rc.json fil
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import datetime
 import fcntl
 import glob
 import hashlib
@@ -36,7 +37,7 @@ from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reserv
                     unprobed_benefit)
 from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
-from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
+from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
@@ -473,6 +474,8 @@ class Daemon:
                                      budget_left_usd=round(self.ec2.budget()["remaining"], 2))
                 elif command["op"] == "priority":
                     self.set_priority(command["job"], int(command["priority"]), command.get("preempt"))
+                elif command["op"] == "estimate":
+                    self.set_estimate(command["target"], command["left_h"])
                 elif command["op"] in ("pause", "resume"):
                     self.pause_control(command["op"], command["target"])
                 elif command["op"] == "share":
@@ -578,6 +581,42 @@ class Daemon:
         self.store.update("jobs", dict(id=job_id), priority=priority, spec=json.dumps(spec))
         self.events.emit("priority-changed", job=job_id, priority=priority, was=row["priority"],
                          preempt=bool(spec.get("preempt")))
+
+    def set_estimate(self, target, left_h):
+        """`lab estimate JOB[/TASK] --left H`: a running task has H hours left from now (each running
+        task of a job given alone). Kept in the attempt's live column, so it survives a restart and
+        ends with the attempt; predicted_end uses it first. Never learned from: est_h and history stay."""
+        left_h = float(left_h)
+        if not (math.isfinite(left_h) and left_h > 0):
+            raise ValueError(f"--left must be a positive number of hours, not {left_h}")
+        job_id, _, name = target.partition("/")
+        job = self.store.one("SELECT state FROM jobs WHERE id=?", job_id)
+        if not job:
+            raise ValueError(f"no job {job_id}")
+        if job["state"] in TERMINAL:
+            raise ValueError(f"job {job_id} already ended ({job['state']})")
+        rows = self.store.q("SELECT * FROM tasks WHERE job=?" + (" AND name=?" if name else ""),
+                            *((job_id, name) if name else (job_id,)))
+        if name and not rows:
+            raise ValueError(f"no task {target}")
+        if name and rows[0]["state"] != "running":
+            raise ValueError(f"task {target} is {rows[0]['state']}, not running")
+        rows = [row for row in rows if row["state"] == "running"]
+        if not rows:
+            raise ValueError(f"job {job_id} has no running tasks")
+        now = self.clock()
+        stamp = lambda t: datetime.datetime.fromtimestamp(t).isoformat(timespec="seconds")
+        for row in rows:
+            try:
+                was = self.predicted_end(row, self.running_task(row), row["host"], now)
+            except Exception:  # noqa: BLE001 - the old end is only reported
+                was = None
+            live = json.loads(row["live"] or "{}")
+            live["estimate"] = dict(at=now, left_h=left_h, frozen_s=frozen_seconds(row, now))
+            self.store.update("tasks", dict(job=job_id, name=row["name"]), live=json.dumps(live))
+            self.events.emit("estimate-set", job=job_id, task=row["name"], left_h=left_h,
+                             end=stamp(now + left_h * 3600), was=stamp(was) if was is not None else "unknown",
+                             was_overdue=was is not None and was <= now)
 
     def pause_control(self, op, target):
         """`lab pause|resume JOB` or `JOB/TASK`. A job pause freezes its running tasks and holds its
@@ -1962,11 +2001,14 @@ class Daemon:
         return found
 
     def predicted_end(self, row, task, host, now):
-        """A running task's estimated end: the learned eta (from now when a simulation reports
+        """A running task's estimated end: the end `lab estimate` set, else the learned eta (from now when a simulation reports
         its minute, else from its start, frozen time added), else started + est_h, else None.
         The caller slides an end at or before now (overdue_grace_min)."""
         if row["started"] is None:
             return None
+        set_end = operator_end(row, now)   # `lab estimate`: first, ahead of the eta and est_h
+        if set_end is not None:
+            return set_end
         execution = None
         if row["exec_id"] is not None:
             execution = self.store.one("SELECT progress_start FROM executions WHERE id=?", row["exec_id"])

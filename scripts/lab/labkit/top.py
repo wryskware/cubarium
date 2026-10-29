@@ -15,7 +15,7 @@ from .core import Task, gpu_lane
 from .gpuguard import HOLD_KEY, WATCH_KEY
 from .hosts import Host, Inventory, group_label, lane, local_groups
 from .outlook import Work, hours_label, project
-from .preempt import frozen_info, frozen_seconds, paused_info
+from .preempt import frozen_info, frozen_seconds, operator_end, paused_info
 from .store import Store, TERMINAL
 from .stops import rule_labels
 
@@ -96,6 +96,7 @@ class Progress:
     total: float | None = None
     rate: float | None = None       # work units per second
     estimate: bool = False
+    set_left: float | None = None   # seconds left that `lab estimate` gave a running task
 
     @property
     def fraction(self):
@@ -103,6 +104,8 @@ class Progress:
 
     @property
     def eta(self):
+        if self.set_left is not None:
+            return max(0, self.set_left)
         if self.total is None or self.done is None:
             return None
         remaining = max(0, self.total - self.done)
@@ -113,6 +116,9 @@ class Progress:
         bar = '?' if fraction is None else '█' * int(fraction * 8) + '░' * (8 - int(fraction * 8))
         percent = '?' if fraction is None else f'{fraction * 100:.0f}%'
         mark = '~' if self.estimate else ''
+        if self.set_left is not None:
+            when = f'~{duration(self.set_left)} (set)' if self.set_left > 0 else f'overdue {duration(-self.set_left)} (set)'
+            return f'[{bar}] {mark}{percent} ETA {when}'
         return f'[{bar}] {mark}{percent} ETA {mark}{duration(self.eta)}'
 
 
@@ -209,6 +215,14 @@ class Dashboard:
         return learn.for_task_row(self.learner, self.store, view, task, self.learn_jobs)
 
     def task(self, job, row, now):
+        """A task's Progress; a running task's `lab estimate` replaces its ETA (marked set)."""
+        progress = self.measured(job, row, now)
+        set_end = operator_end(row, now) if row['state'] == 'running' and row['started'] is not None else None
+        if set_end is not None:
+            progress.set_left = set_end - now
+        return progress
+
+    def measured(self, job, row, now):
         spec = json.loads(row['spec'])
         root = Path(spec.get('outputs') or Path(job['out']) / row['name'])
         if job['kind'] == 'batch':
@@ -337,7 +351,11 @@ class Dashboard:
                 progress = self.task(job, row, now)
                 elapsed_h = max(0, now - row['started'] - frozen_seconds(row, now)) / 3600 \
                     if row['started'] is not None else 0
-                if not progress.estimate and progress.eta is not None and progress.eta > 0:
+                if progress.set_left is not None:
+                    hours = progress.set_left / 3600   # `lab estimate`, ahead of measured and learned
+                    if hours <= 0:
+                        hours, problem = None, 'over estimate'
+                elif not progress.estimate and progress.eta is not None and progress.eta > 0:
                     hours = progress.eta / 3600
                 elif learned.usable and row['started'] is not None:
                     hours = learned.eta_h if learned.from_now else learned.eta_h - elapsed_h

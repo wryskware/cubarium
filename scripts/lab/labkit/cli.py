@@ -23,7 +23,7 @@ from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
 from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
-from .preempt import frozen_info, frozen_seconds, paused_info
+from .preempt import frozen_info, frozen_seconds, operator_end, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
 
@@ -197,7 +197,9 @@ def cmd_status(args, paths):
             elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
             # `~` learned eta, `?` a kind-level hint, plain from est_h (labkit/learn.py).
             learned = learn.for_task_row(learner, store, row, Task.from_dict(spec), jobs)
-            eta, note = learn.left_label(learned, est, elapsed, fmt_h)
+            set_end = operator_end(row, now)
+            eta, note = learn.left_label(learned, est, elapsed, fmt_h,
+                                         None if set_end is None else (set_end - now) / 3600)
             frozen = frozen_info(row)
             if frozen and frozen.get("paused"):
                 paused = frozen["paused"]
@@ -635,6 +637,33 @@ def cmd_priority(args, paths):
     print(f"priority {args.priority}{flag} queued for {args.job}")
 
 
+def cmd_estimate(args, paths):
+    """Tell labd how many hours a running task (each running task of a job) has left, from now."""
+    import math
+    if not (math.isfinite(args.left) and args.left > 0):
+        raise SpecError(f"--left must be a positive number of hours, not {args.left:g}")
+    job_id, _, name = args.target.partition("/")
+    store = Store(paths, readonly=True)
+    row = store.one("SELECT state FROM jobs WHERE id=?", job_id)
+    if row is None:
+        raise SpecError(f"no job {job_id}")
+    if row["state"] in TERMINAL:
+        raise SpecError(f"job {job_id} already ended ({row['state']})")
+    tasks = store.q("SELECT name, state FROM tasks WHERE job=?" + (" AND name=?" if name else ""),
+                    *((job_id, name) if name else (job_id,)))
+    if name and not tasks:
+        raise SpecError(f"no task {args.target}")
+    if name and tasks[0]["state"] != "running":
+        raise SpecError(f"task {args.target} is {tasks[0]['state']}, not running; only a running task takes an estimate")
+    running = [t["name"] for t in tasks if t["state"] == "running"]
+    if not running:
+        raise SpecError(f"job {job_id} has no running tasks; only a running task takes an estimate")
+    spool(paths, "control", dict(op="estimate", target=args.target, left_h=args.left),
+          f"{time.time():.6f}-estimate")
+    print(f"estimate queued: {fmt_h(args.left)} left from now for {job_id}/" + ", ".join(running)
+          + " (lab events: estimate-set / control-error)")
+
+
 def cmd_approve(args, paths):
     if args.what != "ec2":
         raise SpecError("only `lab approve ec2 ID` exists")
@@ -977,6 +1006,10 @@ def main(argv=None):
     group = p.add_mutually_exclusive_group()
     group.add_argument("--preempt", action="store_true")
     group.add_argument("--no-preempt", action="store_true")
+    p = sub.add_parser("estimate", help="lab estimate JOB[/TASK] --left H: a running task (each running task of "
+                       "a job) has H hours left from now; reservations and backfill plan with it, never learned from")
+    p.add_argument("target")
+    p.add_argument("--left", type=float, required=True, metavar="H", help="hours left, from now (positive)")
     p = sub.add_parser("pause", help="lab pause JOB|JOB/TASK: freeze running tasks (systemd freezer / SIGSTOP) "
                        "and free their threads for other work; a job pause also holds its pending tasks")
     p.add_argument("target")
