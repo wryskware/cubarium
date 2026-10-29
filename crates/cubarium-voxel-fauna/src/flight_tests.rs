@@ -47,6 +47,12 @@ use crate::{
 mod tall_air_indep;
 #[path = "underside_loop_tests.rs"]
 mod underside_loop;
+#[path = "understorey_perch_tests.rs"]
+mod understorey_perch;
+#[path = "bw_loop_2_perch_indep_tests.rs"]
+mod bw_loop_2_perch_indep;
+#[path = "bw_loop_2_band_top_indep_tests.rs"]
+mod bw_loop_2_band_top_indep;
 #[path = "bw_starve_indep_tests.rs"]
 mod bw_starve_indep;
 

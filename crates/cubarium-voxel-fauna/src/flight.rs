@@ -373,16 +373,20 @@ pub(crate) fn foliage_layer_index(layer: &StandLayer) -> u8 {
     layer.foliage_index.unwrap_or(0) as u8
 }
 
-/// The layer a stand anchor names, now: `None` when the stand or the layer is gone or
-/// holds no foliage.
+/// The layer a stand anchor names, now, that `at` accepts: `None` when the stand or the
+/// layer is gone or holds no foliage.
 ///
-/// A face may hold a plant and a fungus (`FaceLayer`): the plant's layer first, then the
-/// fungus's, so a perch on a lone glowcap still finds its cap.
-fn anchored_layer(fv: &FloraView<'_>, site: Site, layer: u8) -> Option<StandLayer> {
+/// A face may hold two stands (`FaceLayer`: a plant over an understorey plant or a fungus),
+/// and the anchor names the face and the layer's foliage index, not which of them: every
+/// stand's layer of that index is tried, so a perch on a lone glowcap still finds its cap
+/// and one on an understorey crown finds that crown, not the top plant's layer of the same
+/// index (BW-LOOP-2: a bellwing on a velvetpad under a lanternberry failed its hold every
+/// tick, the lanternberry's layer 0 three cells higher, and paid a takeoff back onto it).
+fn anchored_layer(fv: &FloraView<'_>, site: Site, layer: u8, at: impl Fn(&StandLayer) -> bool) -> Option<StandLayer> {
     fv.stands_on(site).iter().find_map(|stand| {
         fv.profile_layers(stand)
             .into_iter()
-            .find(|l| l.foliage_index == Some(usize::from(layer)) && l.stock > 0.0)
+            .find(|l| l.foliage_index == Some(usize::from(layer)) && l.stock > 0.0 && at(l))
     })
 }
 
@@ -411,17 +415,15 @@ pub(crate) fn perch_holds(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, 
                 && view.standing_depth_m(i64::from(site.x), site.y, site.z) <= puddle_m
         }
         PerchAnchor::Stand { .. } | PerchAnchor::Field { .. } => {
-            let l = match perch.anchor {
-                PerchAnchor::Stand { site, layer } => anchored_layer(fv, site, layer),
-                PerchAnchor::Field { site, species, layer } => anchored_field_layer(fv, site, species, layer),
-                _ => None,
-            };
-            let Some(l) = l else {
-                return false;
-            };
-            match perch.kind {
+            // The body is at the layer's underside (hanging) or its top.
+            let at = |l: &StandLayer| match perch.kind {
                 PerchKind::Underside => ((l.cell as f64 * v) - shape.h - y).abs() <= PERCH_SLACK_M,
                 _ => (((l.cell + 1) as f64 * v) - y).abs() <= PERCH_SLACK_M,
+            };
+            match perch.anchor {
+                PerchAnchor::Stand { site, layer } => anchored_layer(fv, site, layer, at).is_some(),
+                PerchAnchor::Field { site, species, layer } => anchored_field_layer(fv, site, species, layer).is_some_and(|l| at(&l)),
+                _ => false,
             }
         }
         PerchAnchor::Vine(face) => fv.cover.face(face).is_some(),
