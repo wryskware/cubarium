@@ -97,6 +97,37 @@ Of the four sources the brief named, two are deterministic (estimates, the overd
 labd's own code. The other two (host pins, EC2 type and tail timing) are judgement calls, which is where
 an advisor earns its cost.
 
+### Measured after the deterministic fixes (plan B step 2, 2026-10-29)
+Live history (LAB-HISTORY) over the 25 h from 10-28 10:15 to 10-29 11:15, after EASY backfill, LAB-NEEDS,
+LAB-LEARN, EC2-TAIL and LAB-REBOOT. Same replay method as above, at one-minute steps:
+- Eligibility is the host each task later started on.
+- L3 group room, memory and outside load are not modelled, so "packable" is an upper bound.
+- Rows with no `ended` (cancelled, no `rc.json`) end at their `recorded` time.
+
+| host | capacity th-h | idle th-h | idle while a task waited | packable |
+| --- | ---: | ---: | ---: | ---: |
+| desktop | 700 | 178 (25 %) | 177 | 117 (17 %) |
+| eidolon | 600 | 77 (13 %) | 15 | 12 (2 %) |
+
+- **Eidolon is solved.** Idle fell from 59 % to 13 %, and nearly all of that 13 % had nothing waiting that could
+  run there.
+- **The desktop residual is reservation holds.** Of the 117 packable thread-hours:
+  - 72 were 3-thread fork runs;
+  - 34 were the 12-thread shredder timing run, which needs one L3 group;
+  - the rest were small.
+
+  Their waits are all class `reserved`: 595 thread-hours on the desktop, plus 76 for outside load.
+- Two causes are known:
+  - **The overdue slide.** sim-gc-paired had `est_h` 16 for a run of about 40 h. From 06:00 to 11:05 it read as
+    "ends in 30 min" and kept 3-thread forks waiting. `lab estimate` (LAB-ESTIMATE, in test) lets the job's owner correct it.
+  - **A worker's detached 3 h A/B outside labd,** 01:00-04:08, counted as outside load. Briefs now send every run
+    over 5 min through labd.
+- The rest is L3 group room for the 12- and 16-thread reservations, which this replay can't separate.
+- Finished runs over 10 min used 74 % of the CPU threads they were charged.
+
+Next is step 3 (the advice-only advisor), on Wrysk's answer to §9's model question. Before blaming the scheduler for
+the desktop residual, split the `reserved` class by cause: host full, group room, or a held reservation.
+
 ## 2. Post-mortems and learned estimates (no API)
 
 ### Schema: table `postmortems` in `labd.sqlite`
