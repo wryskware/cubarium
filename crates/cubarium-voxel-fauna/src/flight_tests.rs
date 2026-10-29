@@ -49,6 +49,10 @@ mod tall_air_indep;
 mod underside_loop;
 #[path = "understorey_perch_tests.rs"]
 mod understorey_perch;
+#[path = "bw_loop_2_perch_indep_tests.rs"]
+mod bw_loop_2_perch_indep;
+#[path = "bw_loop_2_band_top_indep_tests.rs"]
+mod bw_loop_2_band_top_indep;
 
 const V: f64 = 0.25;
 const BW: Founder = Founder::Bellwing;
