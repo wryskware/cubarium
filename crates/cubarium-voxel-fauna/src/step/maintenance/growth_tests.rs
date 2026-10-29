@@ -8,11 +8,17 @@ use cubarium_voxel_flora::Taken;
 const LINEAGE: Founder = Founder::Blind;
 
 fn fixture(floor: f64, reserve: f64, brood: f64, rate: f64, max: f64) -> (Fauna, u64) {
+    fixture_born(floor, reserve, brood, rate, max, max)
+}
+
+/// [`fixture`] with its `birth_body` (the body of 2.0 is young below it, adult at or
+/// over it).
+fn fixture_born(floor: f64, reserve: f64, brood: f64, rate: f64, max: f64, birth: f64) -> (Fauna, u64) {
     let mut config = FaunaConfig::default();
     let p = &mut config.founders[LINEAGE.index()];
     p.core.body_min = 0.1;
     p.core.body_max = max;
-    p.core.birth_body = max;
+    p.core.birth_body = birth;
     p.core.reserve_cap = 0.5;
     p.core.growth_max_per_s = rate;
     p.core.growth_reserve_floor = floor;
@@ -202,4 +208,30 @@ fn the_growth_buffer_does_not_sate_a_young_body() {
         let a = animal(&fauna, id);
         close(hunger(&a, &sc), want);
     }
+}
+
+/// **Only a young body holds the growth floor** (BW-STARVE-FIX; Wrysk 2026-10-26:
+/// juveniles keep a buffer). Floor 0.4, a body of 2.0 under `body_max` 10 at a fifth of
+/// its reserve cap (reserve 0.2 of cap 1.0): an adult (its `birth_body` 1.0, an adult
+/// that shrank) regrows at the floorless rate, `growth_max_per_s · DT · 0.2`; a young
+/// one (`birth_body` 10) builds nothing, as below its floor before. Hunger reads the same
+/// split: the young's buffer does not sate, the adult's reserve does.
+#[test]
+fn an_adult_under_body_max_regrows_below_the_floor_and_a_young_holds_it() {
+    let (floor, reserve, rate) = (0.4, 0.2, 0.1);
+    let (mut adult, a_id) = fixture_born(floor, reserve, 0.0, rate, 10.0, 1.0);
+    let (mut young, y_id) = fixture_born(floor, reserve, 0.0, rate, 10.0, 10.0);
+    let cap = adult.config.founder(LINEAGE).core.reserve_of(2.0);
+    close(cap, 1.0);
+    one_growth(&mut adult);
+    one_growth(&mut young);
+    close(animal(&adult, a_id).body - 2.0, rate * DT * reserve / cap);
+    close(animal(&young, y_id).body, 2.0);
+    close(animal(&young, y_id).reserve, reserve);
+    let sc_a = adult.config.founder(LINEAGE).core;
+    let sc_y = young.config.founder(LINEAGE).core;
+    assert!(!sc_a.holds_growth_floor(2.0) && sc_y.holds_growth_floor(2.0));
+    close(super::hunger(&animal(&young, y_id), &sc_y), 1.0);
+    let a = animal(&adult, a_id);
+    close(super::hunger(&a, &sc_a), 1.0 - a.reserve / sc_a.reserve_of(a.body));
 }

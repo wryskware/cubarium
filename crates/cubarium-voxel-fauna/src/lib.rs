@@ -2669,9 +2669,13 @@ pub struct SpeciesConfig {
     /// `growth_max_per_s · DT` of new structure at a full reserve, until `body_max`.
     /// Below full, its rate scales with the fraction above `growth_reserve_floor`.
     pub growth_max_per_s: f64,
-    /// Fraction of reserve capacity held back from structural growth (dimensionless,
-    /// 0..=1). Growth scales from zero at this floor to full speed at a full reserve;
-    /// 1 disables growth. Brood and this buffer overlap rather than adding.
+    /// Fraction of reserve capacity a **young** body holds back from structural growth
+    /// (dimensionless, 0..=1; YOUNG-GROWTH, 2026-10-27: juveniles keep a buffer). Below
+    /// `birth_body` (and `body_max`, [`SpeciesConfig::holds_growth_floor`]) growth scales
+    /// from zero at this floor to full speed at a full reserve, and 1 stops it; a body at
+    /// or over `birth_body` that is under `body_max` (an adult that shrank) grows from
+    /// any reserve, at the rate its fullness gives. Brood and this buffer overlap rather
+    /// than adding.
     #[serde(default = "default_growth_reserve_floor")]
     pub growth_reserve_floor: f64,
     /// Structure below which it is dead. Also a newborn's body.
@@ -2825,6 +2829,14 @@ impl SpeciesConfig {
     /// "what it is holding" or clamp to it.
     pub fn reserve_of(&self, body: f64) -> f64 {
         self.reserve_cap * body
+    }
+
+    /// Whether a body of this size holds `growth_reserve_floor` of its reserve back: a
+    /// young body, under `birth_body` and under `body_max`. The one test both growth
+    /// (`grow`) and hunger (`hunger`) apply, here and in the webmodel's mirror, so the
+    /// buffer growth never spends is the buffer hunger never counts as sating.
+    pub fn holds_growth_floor(&self, body: f64) -> bool {
+        body < self.birth_body && body < self.body_max
     }
 }
 
