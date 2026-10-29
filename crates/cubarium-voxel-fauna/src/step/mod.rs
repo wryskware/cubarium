@@ -571,6 +571,9 @@ mod vh_bold_tests;
 #[path = "../vh_isle_tests.rs"]
 mod vh_isle_tests;
 #[cfg(test)]
+#[path = "../vh_bold_indep_tests.rs"]
+mod vh_bold_indep_tests;
+#[cfg(test)]
 #[path = "../senses_core_tests.rs"]
 mod senses_core_tests;
 #[cfg(test)]

@@ -46,6 +46,10 @@ use cubarium_voxel_flora::FloraView;
 mod testpass3_drop_tests;
 
 #[cfg(test)]
+#[path = "vh_isle_indep_tests.rs"]
+mod vh_isle_indep_tests;
+
+#[cfg(test)]
 #[path = "sp_stuck_tests.rs"]
 mod sp_stuck_tests;
 
