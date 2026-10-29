@@ -1679,10 +1679,13 @@ impl Controller for HoverSip {
             if self.resting {
                 return self.act(0.0, 0.0, 0.0, 0.0);
             }
-            // Take off: drop from an underside; out from under low cover; else up.
+            // Take off: drop from an underside; out from under low cover, or from a perch at
+            // the band's top, where "up" goes nowhere (BW-LOOP-2: perched on a crown top at
+            // the band's ceiling over the ground beside it, each replan paid a takeoff that
+            // rose nothing and set it back down); else up.
             return if hanging {
                 self.act(1.0, 0.0, 0.0, -1.0)
-            } else if overhead < cfg.bellwing_roost_ceiling {
+            } else if overhead < cfg.bellwing_roost_ceiling || altitude >= 1.0 - BAND_TOP_TOLERANCE {
                 self.act(1.0, 0.0, 0.0, 0.0)
             } else {
                 self.act(0.0, 0.0, 0.0, 1.0)
@@ -2636,6 +2639,36 @@ mod tests {
         // Not a forager: the search leaves it alone.
         let mut c = Scripted::new(vec![Actions { forward: 1.0, turn: 0.0, feed: 0.0 }]);
         assert_eq!(seek(&mut c, &quiet(&manifest)), Seek::Unknown, "a scripted body");
+    }
+
+    /// **BW-LOOP-2: perched at the band's top, the hover-sip teacher does not order up.**
+    /// A bellwing perched on a crown top at its band's ceiling (over the lower ground beside
+    /// the crown) cannot rise: "up" was a paid takeoff that went nowhere and set it back down,
+    /// one every replan (the terrarium-wide save at m723). Open sky overhead, not hanging, not
+    /// resting: at the band's top it takes off forward and level; under the top it takes off
+    /// up, as before.
+    #[test]
+    fn the_hover_sip_teacher_perched_at_the_band_top_takes_off_forward_not_up() {
+        let cfg = TeacherConfig::default();
+        let manifest = Founder::Bellwing.manifest();
+        let (selfm, air) = (module_slot(&manifest, "Self"), module_slot(&manifest, "Air"));
+        let order = |altitude: f64| {
+            let mut c = HoverSip::with_config(cfg);
+            let mut o = quiet(&manifest);
+            o[selfm.offset + 8] = altitude;
+            o[selfm.offset + 9] = 1.0;
+            o[air.offset] = 1.0;
+            o[air.offset + 2] = 1.0;
+            match c.drive(&o) {
+                Response::Body(a, b) => (a.forward, b.lift),
+                r => panic!("the teacher answers bounded actions: {r:?}"),
+            }
+        };
+        let (forward, lift) = order(1.0);
+        assert!(lift <= 0.0, "at the band's top it does not order up: lift {lift}");
+        assert!(forward > 0.0, "it takes off forward: forward {forward}");
+        let (_, lift) = order(0.5);
+        assert!(lift > 0.0, "under the band's top it still takes off up: lift {lift}");
     }
 }
 
